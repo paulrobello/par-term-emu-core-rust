@@ -8,7 +8,8 @@
 //! buffers are `Arc`-shared), so a caller holds the lock only for the capture
 //! and renders from the detached [`TerminalRenderSnapshot`].
 
-use super::{render_grid, ScreenshotConfig, ScreenshotResult, SixelRenderMode};
+use super::{render_grid_with_borders, ScreenshotConfig, ScreenshotResult, SixelRenderMode};
+use crate::cell_borders::{BorderSet, BorderStore};
 use crate::cursor::Cursor;
 use crate::graphics::{GraphicsStoreSnapshot, TerminalGraphic};
 use crate::grid::Grid;
@@ -24,6 +25,7 @@ struct RenderTheme {
     use_bold_color: bool,
     bold_brightening: bool,
     faint_text_alpha: f32,
+    default_fg: (u8, u8, u8),
     default_bg: (u8, u8, u8),
 }
 
@@ -42,6 +44,9 @@ pub struct TerminalRenderSnapshot {
     /// The graphics the render may draw. Empty when the snapshot was taken
     /// with a `scrollback_offset`: the live path renders no graphics there.
     graphics: GraphicsStoreSnapshot,
+    /// The border table the grid's border ids index, in id order
+    /// (`borders[id - 1]`), copied from the terminal's store.
+    borders: Vec<BorderSet>,
     theme: RenderTheme,
 }
 
@@ -59,6 +64,23 @@ impl TerminalRenderSnapshot {
     /// The graphics captured alongside the view.
     pub fn graphics(&self) -> &GraphicsStoreSnapshot {
         &self.graphics
+    }
+
+    /// The border table the view's border ids index, in id order:
+    /// `borders()[id - 1]` is the set interned as `id`. Empty when the
+    /// terminal had interned no set.
+    pub fn borders(&self) -> &[BorderSet] {
+        &self.borders
+    }
+
+    /// The captured border table as a store. The table was copied from a
+    /// valid store, so rebuilding it cannot fail; a table edited into an
+    /// invalid one (the empty set, or too many sets) reads as empty rather
+    /// than panicking, the way a restored snapshot clamps its ids.
+    fn border_store(&self) -> BorderStore {
+        BorderStore::from_sets(self.borders.clone())
+            .map(|(store, _)| store)
+            .unwrap_or_default()
     }
 
     /// Apply the captured theme values to `config`: the same fills
@@ -82,10 +104,10 @@ impl TerminalRenderSnapshot {
 
 impl Terminal {
     /// Copy the state a screenshot render reads: the scrollback-offset grid
-    /// view, cursor, theme values, and graphics store. Graphics pixel buffers
-    /// are `Arc`-shared, so the capture is a grid-cell clone plus reference
-    /// bumps; hold the terminal lock for this call, then drop it and render
-    /// from the returned snapshot.
+    /// view, cursor, theme values, border table and graphics store. Graphics
+    /// pixel buffers are `Arc`-shared, so the capture is a grid-cell clone
+    /// plus reference bumps; hold the terminal lock for this call, then drop
+    /// it and render from the returned snapshot.
     #[cfg(feature = "screenshot")]
     pub fn render_snapshot(&self, scrollback_offset: usize) -> TerminalRenderSnapshot {
         TerminalRenderSnapshot {
@@ -96,12 +118,14 @@ impl Terminal {
             } else {
                 GraphicsStoreSnapshot::default()
             },
+            borders: self.border_store().sets().to_vec(),
             theme: RenderTheme {
                 link_color: self.theme.link_color.to_rgb(),
                 bold_color: self.theme.bold_color.to_rgb(),
                 use_bold_color: self.theme.use_bold_color,
                 bold_brightening: self.host.bold_brightening,
                 faint_text_alpha: self.theme.faint_text_alpha,
+                default_fg: self.theme.default_fg.to_rgb(),
                 default_bg: self.theme.default_bg.to_rgb(),
             },
         }
@@ -128,7 +152,15 @@ pub fn render_terminal_from_snapshot(
     } else {
         snap.graphics.placements()
     };
-    render_grid(&snap.grid, cursor, graphics, config)
+    let borders = snap.border_store();
+    render_grid_with_borders(
+        &snap.grid,
+        cursor,
+        graphics,
+        &borders,
+        snap.theme.default_fg,
+        config,
+    )
 }
 
 /// Render from a snapshot and save the image to `path`; the snapshot-side
@@ -197,7 +229,8 @@ mod tests {
     }
 
     /// The pre-snapshot body of `render_terminal`, kept as the parity
-    /// reference: it reads the live terminal directly instead of a snapshot.
+    /// reference: it reads the live terminal directly instead of a snapshot,
+    /// border store and default foreground included.
     fn live_reference_render(
         term: &Terminal,
         mut config: ScreenshotConfig,
@@ -228,7 +261,14 @@ mod tests {
             } else {
                 &[]
             };
-        render_grid(&grid, cursor, graphics, config)
+        render_grid_with_borders(
+            &grid,
+            cursor,
+            graphics,
+            term.border_store(),
+            term.theme.default_fg.to_rgb(),
+            config,
+        )
     }
 
     #[test]
@@ -313,6 +353,57 @@ mod tests {
         assert_ne!(
             live_now, after,
             "the later output must be visible to a fresh live render"
+        );
+    }
+
+    /// A snapshot carries the border table: a bordered screen renders the
+    /// same from the snapshot as from the live terminal it was taken from,
+    /// and the table is what makes the difference.
+    #[test]
+    fn snapshot_render_carries_cell_borders() {
+        use crate::cell_borders::{
+            BorderChange, BorderColor, BorderSegments, BorderStroke, CellBorderCommand,
+        };
+
+        let mut term = Terminal::with_scrollback(20, 4, 10);
+        term.apply_cell_border(&CellBorderCommand::Pen(BorderChange::Segments {
+            mask: BorderSegments::OUTLINE,
+            stroke: BorderStroke {
+                width: 32,
+                color: BorderColor::Rgb(0xff_0000),
+                centered: true,
+                ..BorderStroke::EMPTY
+            },
+        }))
+        .expect("pen command applies");
+        term.process(b"bordered");
+        assert_ne!(
+            term.active_grid().get(0, 0).unwrap().border_id(),
+            0,
+            "the printed cells take the pen"
+        );
+        let config = ScreenshotConfig::default();
+
+        let snap = term.render_snapshot(0);
+        assert_eq!(snap.borders(), term.border_store().sets());
+        // The pen plus the two wide-character variants interned beside it.
+        assert_eq!(snap.borders().len(), 3);
+
+        let from_snapshot = render_terminal_from_snapshot(&snap, config.clone()).unwrap();
+        let from_live = live_reference_render(&term, config.clone(), 0).unwrap();
+        assert_eq!(
+            from_snapshot, from_live,
+            "a bordered screen renders the same from a snapshot as live"
+        );
+
+        // The table drives the pixels: the same view without it renders the
+        // borders' cells plain, so the bytes differ.
+        let mut plain = snap.clone();
+        plain.borders.clear();
+        let without = render_terminal_from_snapshot(&plain, config).unwrap();
+        assert_ne!(
+            from_snapshot, without,
+            "the border table changes the render"
         );
     }
 
