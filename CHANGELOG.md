@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   border-aware counterpart of `render_grid`, and
   `TerminalRenderSnapshot::borders()` exposes the captured table. A screen
   without borders renders pixel-identically to before.
+- **Cell borders: dead border sets are reclaimed.** When the table of interned
+  border sets (65,535) is full, a command that needs a new set sweeps the ids
+  no cell, pen or saved pen references, compacts the table, rewrites every
+  holder and marks both grids for a repaint, then retries once. Sweeps are
+  limited to one per parse pass and one per second. A pen command that is
+  refused now interns nothing, where it could previously leave one orphan set
+  behind.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline

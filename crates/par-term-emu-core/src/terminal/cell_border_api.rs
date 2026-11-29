@@ -85,12 +85,17 @@ impl Terminal {
     /// not move. A `Query` returns `Ok(())` and changes nothing: the reply is
     /// written by the DCS handler from the configured feature list.
     ///
-    /// When the table is full and a command needs a new set, the error is
-    /// returned: a pen command leaves the pen unchanged, and a rectangle
-    /// stops at the cell that was refused, so the cells before it changed
-    /// and the rest did not. The two masked variants a wide character prints
-    /// with are interned before the pen is committed, so a pen is only ever
-    /// committed with every set a printed character will store.
+    /// When the table is full and a command needs a new set, the ids that
+    /// no cell, pen or saved pen references any more are swept first, the
+    /// table is compacted and every holder is rewritten, and the command is
+    /// retried once. Sweeps are limited to one per parse pass and one per
+    /// second, so a command that arrives too soon, or one whose table holds
+    /// no dead set, is refused: a pen command then leaves the pen unchanged
+    /// and interns nothing, and a rectangle stops at the cell that was
+    /// refused, so the cells before it changed and the rest did not. The two
+    /// masked variants a wide character prints with are interned together
+    /// with the pen, so a pen is only ever committed with every set a
+    /// printed character will store.
     ///
     /// Not gated on [`Self::set_cell_borders`]: that switch decides what the
     /// byte stream may do, and an embedder calling this directly is making
