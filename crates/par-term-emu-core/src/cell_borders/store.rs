@@ -3,12 +3,15 @@
 //! A cell holds a `u32` id, 0 meaning no borders, and the terminal owns one
 //! [`BorderStore`] that maps ids to [`BorderSet`] values. Interning makes
 //! "the cell takes a copy of the pen" a `u32` copy and keeps every cell at
-//! its existing size. Ids start at 1 and are stable for the store's life;
-//! the first cut never reclaims, so the table is capped at
+//! its existing size. Ids start at 1 and stay put until a
+//! [`BorderStore::compact`] rewrites the table, which the terminal runs
+//! when the table is full and an id nothing references any more can be
+//! reclaimed; a compaction is followed by a full repaint, so no other
+//! consumer ever sees an id change. The table is capped at
 //! [`MAX_BORDER_SETS`] and costs nothing until the first border is painted.
 //!
-//! The id is 32 bits where the reference implementation uses 16, so a later
-//! reclamation scheme or a larger table never changes a persisted format.
+//! The id is 32 bits where the reference implementation uses 16, so a larger
+//! table never changes a persisted format.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -110,6 +113,15 @@ impl BorderStore {
     /// stored canonically as [`BorderStroke::EMPTY`], so a cleared segment
     /// is always one value.
     pub fn apply(&mut self, id: u32, change: BorderChange) -> Result<u32, BorderStoreError> {
+        self.intern(self.derive(id, change))
+    }
+
+    /// The set `change` makes from the set interned as `id`, without
+    /// interning it: the value [`Self::apply`] would intern. An out-of-range
+    /// `id` reads as the empty set, so the change applies to a fresh set.
+    /// An absent stroke (width 0) is produced canonically as
+    /// [`BorderStroke::EMPTY`], so a cleared segment is always one value.
+    pub fn derive(&self, id: u32, change: BorderChange) -> BorderSet {
         let mut value = self.get(id);
         match change {
             BorderChange::Segments { mask, stroke } => {
@@ -139,7 +151,86 @@ impl BorderStore {
                 }
             }
         }
-        self.intern(value)
+        value
+    }
+
+    /// Intern every set in `sets` as one unit, returning their ids aligned
+    /// with `sets`.
+    ///
+    /// Either every set is interned or none is: a batch that needs more
+    /// room than the table has left is refused whole
+    /// ([`BorderStoreError::TableFull`]) and nothing changes. A caller that
+    /// commits several sets together (a pen and its two wide-character
+    /// variants) therefore never leaves an orphan behind. The empty set is
+    /// id 0 and a set interned before, or listed twice in the batch, keeps
+    /// its id.
+    pub fn intern_all(&mut self, sets: &[BorderSet]) -> Result<Vec<u32>, BorderStoreError> {
+        // The sets this call adds, with the id each will take.
+        let mut fresh: Vec<(BorderSet, u32)> = Vec::new();
+        let mut ids = Vec::with_capacity(sets.len());
+        for &set in sets {
+            let id = if set == BorderSet::EMPTY {
+                0
+            } else if let Some(&id) = self.ids.get(&set) {
+                id
+            } else if let Some(&(_, id)) = fresh.iter().find(|(added, _)| *added == set) {
+                id
+            } else {
+                if self.sets.len() + fresh.len() >= MAX_BORDER_SETS as usize {
+                    return Err(BorderStoreError::TableFull);
+                }
+                let id = (self.sets.len() + fresh.len()) as u32 + 1;
+                fresh.push((set, id));
+                id
+            };
+            ids.push(id);
+        }
+        for (set, id) in fresh {
+            self.sets.push(set);
+            self.ids.insert(set, id);
+        }
+        Ok(ids)
+    }
+
+    /// Rewrite the table keeping only the sets `is_live` accepts, in their
+    /// relative order under ids `1..=n`, and rebuild the reverse index.
+    ///
+    /// Returns the old-to-new id map: `remap[id]` is the id `id` reads as
+    /// now, 0 for a set that was dropped and for id 0, and `remap.len()`
+    /// is the old table length plus one. The caller rewrites every id it
+    /// holds through the map. A dropped set is gone for good: interning
+    /// the same value again hands out a new id, so ids change only here,
+    /// and a compaction is followed by a full repaint.
+    pub fn compact(&mut self, mut is_live: impl FnMut(u32) -> bool) -> Vec<u32> {
+        let mut remap = Vec::with_capacity(self.sets.len() + 1);
+        let mut kept = 0u32;
+        remap.push(0);
+        for index in 0..self.sets.len() {
+            if is_live(index as u32 + 1) {
+                kept += 1;
+                remap.push(kept);
+            } else {
+                remap.push(0);
+            }
+        }
+        // In place: every kept set moves down to the next live slot, which
+        // swaps a dropped set (already passed) up into its old position.
+        let mut next = 0;
+        for index in 0..self.sets.len() {
+            if remap[index + 1] != 0 {
+                self.sets.swap(index, next);
+                next += 1;
+            }
+        }
+        self.sets.truncate(next);
+        self.ids.clear();
+        self.ids.extend(
+            self.sets
+                .iter()
+                .enumerate()
+                .map(|(index, set)| (*set, index as u32 + 1)),
+        );
+        remap
     }
 
     /// The interned sets in id order: `sets()[id - 1]` is the set interned
@@ -641,5 +732,136 @@ mod tests {
             BorderStoreError::InvalidTable.to_string(),
             "border set table read from a snapshot is invalid"
         );
+    }
+
+    /// `derive` is `apply` without the interning: the same value, nothing
+    /// stored, with the same canonical absent stroke and out-of-range read.
+    #[test]
+    fn derive_is_apply_without_interning() {
+        let mut store = BorderStore::new();
+        let lined = store
+            .apply(0, segments(BorderSegments::LEFT, stroke(16)))
+            .unwrap();
+        let derived = store.derive(lined, segments(BorderSegments::TOP, stroke(8)));
+        assert_eq!(store.len(), 1, "derive interns nothing");
+        assert_eq!(derived.stroke(BorderSegments::TOP_LEFT), stroke(8));
+        assert_eq!(derived.stroke(BorderSegments::LEFT_TOP), stroke(16));
+        assert_eq!(
+            store.apply(lined, segments(BorderSegments::TOP, stroke(8))),
+            Ok(store.intern(derived).unwrap())
+        );
+        assert_eq!(store.len(), 2);
+        let odd = BorderStroke {
+            width: 0,
+            priority: 3,
+            ..BorderStroke::EMPTY
+        };
+        assert_eq!(
+            store.derive(lined, segments(BorderSegments::LEFT, odd)),
+            BorderSet::EMPTY
+        );
+        let rounded = joints(BorderJoints::CORNERS, true, None, None);
+        let from_empty = store.derive(u32::MAX, rounded);
+        assert_eq!(from_empty.joints, BorderJoints::CORNERS);
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            store.apply(u32::MAX, rounded),
+            Ok(store.intern(from_empty).unwrap())
+        );
+    }
+
+    /// `intern_all` lands a batch whole or not at all. A set interned
+    /// before, or listed twice in the batch, keeps one id and costs one
+    /// slot; the empty set is 0.
+    #[test]
+    fn intern_all_interns_a_batch_whole_or_not_at_all() {
+        let mut store = BorderStore::new();
+        let (a, b, c) = (colored(1), colored(2), colored(3));
+        assert_eq!(store.intern_all(&[]), Ok(vec![]));
+        assert_eq!(
+            store.intern_all(&[BorderSet::EMPTY, a, a, BorderSet::EMPTY]),
+            Ok(vec![0, 1, 1, 0])
+        );
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.intern_all(&[b, a, c]), Ok(vec![2, 1, 3]));
+        assert_eq!(store.sets(), &[a, b, c]);
+        assert_eq!(store.get(2), b, "the reverse index was kept");
+
+        // One slot left: a batch needing two is refused whole.
+        let mut store = BorderStore::new();
+        for index in 0..MAX_BORDER_SETS - 1 {
+            store.intern(colored(index)).unwrap();
+        }
+        assert_eq!(
+            store.intern_all(&[colored(MAX_BORDER_SETS), colored(MAX_BORDER_SETS + 1)]),
+            Err(BorderStoreError::TableFull)
+        );
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize - 1, "nothing landed");
+        assert_eq!(store.get(MAX_BORDER_SETS), BorderSet::EMPTY);
+        // The same new set twice fits one slot, and an interned set is free.
+        let last = colored(MAX_BORDER_SETS);
+        assert_eq!(
+            store.intern_all(&[last, last]),
+            Ok(vec![MAX_BORDER_SETS, MAX_BORDER_SETS])
+        );
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize);
+        assert_eq!(
+            store.intern_all(&[colored(5), colored(0xff_ffff)]),
+            Err(BorderStoreError::TableFull)
+        );
+        assert_eq!(store.intern_all(&[colored(5), colored(5)]), Ok(vec![6, 6]));
+    }
+
+    /// `compact` keeps the live sets in their relative order under
+    /// `1..=n`, maps every dropped id to 0, and rebuilds the index: a kept
+    /// set interns to its new id and a dropped one starts over.
+    #[test]
+    fn compact_keeps_live_sets_in_order_and_maps_dropped_ids_to_zero() {
+        let mut store = BorderStore::new();
+        for index in 1..=6 {
+            store.intern(colored(index)).unwrap();
+        }
+        let remap = store.compact(|id| id % 2 == 1);
+        assert_eq!(remap, vec![0, 1, 0, 2, 0, 3, 0]);
+        assert_eq!(store.len(), 3);
+        assert_eq!(store.sets(), &[colored(1), colored(3), colored(5)]);
+        assert_eq!(store.get(2), colored(3));
+        assert_eq!(store.get(4), BorderSet::EMPTY);
+        assert_eq!(store.intern(colored(5)), Ok(3), "the index was rebuilt");
+        assert_eq!(store.intern(colored(2)), Ok(4), "a dropped set starts over");
+        assert_eq!(
+            store.intern(colored(7)),
+            Ok(5),
+            "new sets continue the table"
+        );
+        assert_eq!(
+            store.apply(1, segments(BorderSegments::LEFT, stroke(16))),
+            Ok(6)
+        );
+
+        // Nothing live empties the table; the next set is id 1 again.
+        let remap = store.compact(|_| false);
+        assert_eq!(remap, vec![0; 7]);
+        assert!(store.is_empty());
+        assert_eq!(store.get(1), BorderSet::EMPTY);
+        assert_eq!(store.intern(colored(9)), Ok(1));
+
+        // A full table compacts to its two live sets, first and last.
+        let mut store = BorderStore::new();
+        for index in 0..MAX_BORDER_SETS {
+            store.intern(colored(index)).unwrap();
+        }
+        let remap = store.compact(|id| id == 1 || id == MAX_BORDER_SETS);
+        assert_eq!(remap.len(), MAX_BORDER_SETS as usize + 1);
+        assert_eq!(&remap[..3], &[0, 1, 0]);
+        assert_eq!(remap[MAX_BORDER_SETS as usize], 2);
+        assert_eq!(
+            remap[2..MAX_BORDER_SETS as usize],
+            vec![0u32; MAX_BORDER_SETS as usize - 2]
+        );
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get(2), colored(MAX_BORDER_SETS - 1));
+        assert_eq!(store.sets(), &[colored(0), colored(MAX_BORDER_SETS - 1)]);
+        assert_eq!(store.intern(colored(MAX_BORDER_SETS - 1)), Ok(2));
     }
 }
