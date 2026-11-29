@@ -9,6 +9,7 @@ A comprehensive guide for using the par-term-emu-core-rust library in pure Rust 
   - [Feature Combinations](#feature-combinations)
   - [Build Commands](#build-commands)
 - [Basic Terminal Usage](#basic-terminal-usage)
+- [Cell Borders (Experimental)](#cell-borders-experimental)
 - [Resize and Scrollback Modes](#resize-and-scrollback-modes)
 - [PTY Session](#pty-session-shell-interaction)
 - [Macro Recording and Playback](#macro-recording-and-playback)
@@ -189,6 +190,111 @@ fn main() {
 > **Note:** The `process()` method is thread-safe for reading but requires `&mut self` for modifications. For concurrent access, wrap `Terminal` in `Arc<Mutex<Terminal>>`.
 
 > **Resize Behavior:** When terminal width changes, the visible screen is reflowed--wrapped lines are unwrapped (width increase) or re-wrapped (width decrease). Stored scrollback lines keep the width they scrolled off at and are not rebuilt. All cell attributes are preserved. Height-only changes do not trigger reflow. To reflow the scrollback together with the screen, see [Resize and Scrollback Modes](#resize-and-scrollback-modes).
+
+## Cell Borders (Experimental)
+
+> **Experimental:** The cell border protocol (`DCS 1 + b`) is an unratified draft. The API below is stable for this release, but the wire format may change.
+
+The protocol is **off by default** because the library cannot know what your renderer draws. A `Terminal` discards every `cell-border` DCS as an unknown sequence and never answers the capability query until you turn it on, and that is the honest state for an embedder whose viewers cannot draw borders: the application detects no support and falls back to box-drawing characters. Turning it on without drawing what you advertise is silent layout loss for the application. The wire grammar, pen lifetime and caps are in [VT_TECHNICAL_REFERENCE.md](VT_TECHNICAL_REFERENCE.md#cell-borders-dcs-1--b); the design is in [ARCHITECTURE.md](ARCHITECTURE.md#7-cell-borders).
+
+### Turning the protocol on
+
+Two switches, both on `Terminal`, both host configuration (they survive RIS and a snapshot restore and are never serialized):
+
+- `set_cell_borders(enabled)` decides whether commands in the byte stream are applied. Off, they are discarded. On, `pen` and the rectangle commands change the pen and the screen.
+- `set_cell_border_features(Some(features))` sets the list the query (`DCS 1 + b cell-border;q ST`) is answered with, and also enables the protocol, because a terminal that advertises borders must store them. `None` stops answering and leaves storing as it was. `CellBorderFeatures::REQUIRED` is the five features every version 1 terminal reports (`pen,rect,half,center,palette`); add `STYLE`, `ROUND`, `PRIORITY`, `OUTSIDE` and `RADIUS` only if your renderer draws them.
+
+Pick the switch by what the `Terminal` is:
+
+- A `Terminal` that owns the PTY and whose viewer draws borders: set a feature list that names exactly what the viewer draws.
+- A `Terminal` that only mirrors bytes (a multiplexer's pane emulator, a streaming mirror) stores borders but must never answer, because it does not own the PTY: call `set_cell_borders(true)` and leave the feature list `None`.
+- A `Terminal` whose viewer cannot draw borders: leave both off.
+
+`apply_cell_border(&CellBorderCommand)` applies one already-parsed command directly and is not gated on either switch; an embedder calling it is making its own choice. `parse_cell_border(&[u8])` is the public parser if you need to turn a payload into a command yourself.
+
+### Reading a cell's set
+
+A cell holds a `u32` border id (0 = no borders) and `Terminal::border_store()` lends the table it indexes; `BorderStore::get(id)` returns the `BorderSet` (twelve strokes, eight joint flags, an outside color and a radius) and reads an unknown id as the empty set, so it never panics. `Terminal::border_pen()` returns the current pen. Ids are stable between table compactions and a compaction is followed by a full repaint, so a renderer that rebuilds per damage generation never sees an id change under it.
+
+```rust
+use par_term_emu_core_rust::cell_borders::{BorderSegments, CellBorderFeatures};
+use par_term_emu_core_rust::terminal::Terminal;
+
+let mut term = Terminal::new(80, 24);
+// Advertise only what the viewer draws. Some(..) also turns storing on.
+term.set_cell_border_features(Some(CellBorderFeatures::REQUIRED));
+
+term.process(b"\x1bP1+bcell-border;set;255;16;ff0000;0;0;5;20\x1b\\");
+// A query followed by DA1 answers in order: the border reply, then DA1.
+term.process(b"\x1bP1+bcell-border;q\x1b\\\x1b[c");
+let replies = term.drain_responses();
+assert!(replies.starts_with(b"\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette\x1b\\"));
+
+let store = term.border_store();
+let cell = term.active_grid().get(0, 0).expect("cell (0, 0)");
+let set = store.get(cell.border_id());
+assert!(!set.is_empty());
+// The stroke on one segment; an absent segment is `BorderStroke::EMPTY`.
+let stroke = set.stroke(BorderSegments::TOP_LEFT);
+assert_eq!(stroke.width, 16);
+```
+
+### Drawing with the geometry engine
+
+Do not re-derive the drawing rules. `cell_borders::border_geometry` is a pure function of a cell's set, its four neighbours' sets and the cell size in device pixels, and it is the single source of those rules for every rasteriser (the screenshot renderer is the reference consumer; a TypeScript port is pinned to a golden fixture generated from it). It emits every `BorderRect` to paint, in paint order, each carrying a `BorderPaint` (a stroke or the outside color), a coverage `alpha` (255 except on anti-aliased arc edges) and a `layer()` of `OutsideFill`, `BelowText` or `AboveText`.
+
+```rust
+use par_term_emu_core_rust::cell_borders::{
+    border_geometry, BorderNeighbors, BorderRect, BorderSet,
+};
+use par_term_emu_core_rust::terminal::Terminal;
+
+/// Collect the rectangles one grid draws, in canvas pixels and bucketed by layer.
+fn collect_rects(term: &Terminal, cell_w: u32, cell_h: u32) -> Vec<(i32, i32, BorderRect)> {
+    let store = term.border_store();
+    let grid = term.active_grid();
+    let mut out = Vec::new();
+    let neighbor = |col: usize, row: usize| -> Option<BorderSet> {
+        let cell = grid.get(col, row)?;
+        (cell.border_id() != 0).then(|| store.get(cell.border_id()))
+    };
+    for row in 0..grid.rows() {
+        for col in 0..grid.cols() {
+            let Some(cell) = grid.get(col, row) else { continue };
+            if cell.border_id() == 0 {
+                continue;
+            }
+            let set = store.get(cell.border_id());
+            let neighbors = BorderNeighbors {
+                left: neighbor(col.checked_sub(1).unwrap_or(usize::MAX), row),
+                right: neighbor(col + 1, row),
+                above: neighbor(col, row.checked_sub(1).unwrap_or(usize::MAX)),
+                below: neighbor(col, row + 1),
+            };
+            let (origin_x, origin_y) = (col as i32 * cell_w as i32, row as i32 * cell_h as i32);
+            border_geometry(
+                &mut |rect| out.push((origin_x, origin_y, rect)),
+                set,
+                neighbors,
+                cell_w,
+                cell_h,
+            );
+        }
+    }
+    out
+}
+```
+
+A renderer that consumes the rectangles must honour these rules:
+
+- **Clip to the viewport.** Coordinates are device pixels relative to the cell's top-left. A centred stroke straddles the cell edge, so a rectangle may be negative or extend past the cell; `BorderRect::w` and `h` are always positive. Cell dimensions are clamped to `MAX_CELL_PIXELS` (256) by the engine.
+- **Paint in three layers, not per cell.** A strictly per-cell order cannot satisfy the protocol, because a neighbour's centred stroke overflows into this cell. Paint every cell background first, then the `OutsideFill` rectangles, then `BelowText`, then text and its decorations, then `AboveText`. Within a layer, paint in the order the engine emitted (rows top to bottom, cells left to right, segments in bit order); later rectangles cover earlier ones.
+- **Draw the cursor last, with one exception.** The text cursor draws above borders, except that a block cursor draws below above-text borders.
+- **Resolve colors at draw time.** A stroke's `Palette` color and `DefaultFg`, and an outside `DefaultBg`, follow theme changes like text colors; `render_grid_with_borders` takes the default foreground for that reason.
+- **Redraw neighbour rows.** Joins and arcs depend on the cells above and below, so a changed row needs its neighbours redrawn too. The core already marks the rows above and below a rectangle command as damaged; a renderer that diffs per row must apply the same expansion.
+- **Skip everything when the table is empty.** `BorderStore::is_empty()` means no bordered cell exists, and the engine costs nothing.
+
+The styled ANSI export, the Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders yet. The screenshot renderer does, through `screenshot::render_grid_with_borders`; `render_terminal` and `save_terminal` draw the terminal's borders, and SVG output does not.
 
 ## Resize and Scrollback Modes
 
