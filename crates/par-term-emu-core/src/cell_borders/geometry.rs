@@ -559,7 +559,7 @@ fn emit_geometry(
         if s.width == 0 {
             continue;
         }
-        let t = stroke_thickness(s, cell_width);
+        let t = stroke_thickness(s, w as u32);
         let lo = band_start(i, s, w, h);
         let (pa, pb) = (ARMS[i][0], ARMS[i][1]);
         let d = direction(pa, pb);

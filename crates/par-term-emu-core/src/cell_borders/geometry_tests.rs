@@ -565,9 +565,23 @@ fn geometry_hostile_inputs_never_panic() {
         u32::MAX,
     );
     let limit = MAX_CELL_PIXELS as i32;
-    assert!(rects
-        .iter()
-        .all(|r| r.x >= -limit && r.x + r.w <= 2 * limit));
+    assert!(rects.iter().all(|r| {
+        r.x >= -limit && r.x + r.w <= 2 * limit && r.y >= -limit && r.y + r.h <= 2 * limit
+    }));
+    // The straight-line thickness uses the clamped cell width, like every
+    // other measure: a quarter-cell stroke in a cell far wider than the
+    // clamp is as thick as it is at the clamp, not as the real width.
+    let mut rects = Vec::new();
+    border_geometry(
+        &mut |r| rects.push(r),
+        test_set(H_LEFT, solid(64), 0),
+        BorderNeighbors::default(),
+        1000,
+        100,
+    );
+    assert_eq!(rects.len(), 1);
+    let r = rects[0];
+    assert_eq!((r.x, r.y, r.w, r.h), (0, 18, 128, 64));
     // The rounded raster terminates at the clamp with finite output. The
     // worst case, every joint rounded at a quarter-cell stroke, measured
     // 180 ms in a debug build (9133 rectangles) when `MAX_CELL_PIXELS` was chosen; a
