@@ -1369,6 +1369,11 @@ impl Terminal {
         fresh.kitty_parser.allow_file_media = self.kitty_parser.allow_file_media;
         fresh.kitty_parser.retain_temp_files = self.kitty_parser.retain_temp_files;
 
+        // Cell border enablement is host configuration; the table, the pen
+        // and every border on a cell reset with the grid.
+        fresh.borders.enabled = self.borders.enabled;
+        fresh.borders.features = self.borders.features;
+
         // Graphics limits survive; store contents reset with the grid.
         fresh.graphics.sixel_limits = self.graphics.sixel_limits;
         fresh.graphics.cell_dimensions = self.graphics.cell_dimensions;

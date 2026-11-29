@@ -1,16 +1,19 @@
-//! Cell border pen (card 2): the pen reaches every cell the terminal writes
-//! or blanks, and nothing else changes while the pen is empty.
+//! Cell border pen (card 2) and wire protocol (card 4): the pen reaches
+//! every cell the terminal writes or blanks, `DCS 1 + b` commands reach the
+//! pen and the screen once enabled, and nothing changes while the switches
+//! are off and the pen is empty.
 //!
 //! Everything is driven through `Terminal::process` and
-//! `Terminal::apply_cell_border`, reading cells off the active grid. The two
+//! `Terminal::apply_cell_border`, reading cells off the active grid. The
 //! tests named after the reference implementation's `stream_terminal.zig`
-//! cases are ports; the reference's rectangle `set` is replaced by an ECH
-//! with the pen, because rectangle commands are a later card.
+//! cases are ports; its rectangle `set` is replaced by an ECH with the pen
+//! in the pen tests, because the pen tests pin the pen alone.
 
 use crate::cell::Cell;
 use crate::cell_borders::{
     BorderChange, BorderColor, BorderJoints, BorderSegments, BorderSet, BorderStoreError,
-    BorderStroke, BorderStyle, CellBorderCommand, MAX_BORDER_SETS,
+    BorderStroke, BorderStyle, CellBorderCommand, CellBorderFeatures, MAX_BORDER_SETS,
+    MAX_CELL_BORDER_PAYLOAD_BYTES,
 };
 use crate::color::{Color, NamedColor};
 #[cfg(feature = "serde")]
@@ -789,30 +792,44 @@ fn a_bordered_blank_cell_counts_as_content_for_row_bookkeeping() {
 // ─── apply_cell_border ─────────────────────────────────────────────────────
 
 #[test]
-fn apply_cell_border_ignores_query_and_paint_and_refuses_when_the_table_is_full() {
+fn apply_cell_border_ignores_query_paints_and_refuses_when_the_table_is_full() {
     let mut t = Terminal::new(8, 4);
     apply(&mut t, pen_segments(BorderSegments::TOP, 16));
     let p = pen_id(&t);
     t.process(b"x");
     assert_eq!(t.apply_cell_border(&CellBorderCommand::Query), Ok(()));
-    assert_eq!(
-        t.apply_cell_border(&CellBorderCommand::Paint {
-            change: BorderChange::Segments {
-                mask: BorderSegments::ALL,
-                stroke: outline(16),
-            },
-            rows: 4,
-            cols: 8,
-        }),
-        Ok(())
-    );
-    assert_eq!(pen_id(&t), p);
-    assert_eq!(id(&t, 0, 0), p);
-    assert_eq!(id(&t, 1, 0), 0, "paint is a later card");
+    let all = CellBorderCommand::Paint {
+        change: BorderChange::Segments {
+            mask: BorderSegments::ALL,
+            stroke: outline(16),
+        },
+        rows: 4,
+        cols: 8,
+    };
+    // Explicitly applied: the Rust entry point is not gated on the switch.
+    assert_eq!(t.apply_cell_border(&all), Ok(()));
+    assert_eq!(pen_id(&t), p, "a rectangle never moves the pen");
+    assert_eq!(id(&t, 0, 0), p, "the rectangle starts at the cursor");
+    let painted = set(&t, 1, 0);
+    assert_eq!(painted.strokes[11].width, 16);
+    let lined = id(&t, 1, 0);
+    assert!((1..8).all(|col| id(&t, col, 0) == lined));
 
     // A full table refuses a pen change needing a new set; nothing changes.
     let mut t = Terminal::new(8, 4);
-    for index in 0..MAX_BORDER_SETS {
+    fill_table(&mut t);
+    assert_eq!(
+        t.apply_cell_border(&pen_segments(BorderSegments::TOP, 16)),
+        Err(BorderStoreError::TableFull)
+    );
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
+}
+
+/// Intern distinct sets until the table holds [`MAX_BORDER_SETS`].
+fn fill_table(t: &mut Terminal) {
+    let mut index = 0u32;
+    while t.border_store().len() < MAX_BORDER_SETS as usize {
         let mut set = BorderSet::EMPTY;
         set.set_stroke(
             BorderSegments::TOP_LEFT,
@@ -822,12 +839,51 @@ fn apply_cell_border_ignores_query_and_paint_and_refuses_when_the_table_is_full(
             },
         );
         t.borders.store.intern(set).expect("room");
+        index += 1;
     }
+}
+
+/// A rectangle whose first cells land on interned sets but whose fourth
+/// needs a new one stops there: the first three are painted, the fourth and
+/// the rest keep what they had, and the error names the full table.
+#[test]
+fn a_rectangle_stops_at_a_full_table_and_leaves_the_rest_unchanged() {
+    let mut t = Terminal::new(8, 1);
+    let all = BorderChange::Segments {
+        mask: BorderSegments::ALL,
+        stroke: outline(16),
+    };
+    // The set the blank cells land on; cell 3 carries joints only, which the
+    // change turns into a new set (segments change, joints survive).
+    let lined = t.borders.store.apply(0, all).unwrap();
+    t.process(b"\x1b[1;4H");
+    t.apply_cell_border(&CellBorderCommand::Paint {
+        change: BorderChange::Joints {
+            mask: BorderJoints::CORNERS,
+            round: true,
+            outside: None,
+            radius: None,
+        },
+        rows: 1,
+        cols: 1,
+    })
+    .unwrap();
+    let rounded_id = id(&t, 3, 0);
+    assert_ne!(rounded_id, lined);
+    t.process(b"\x1b[1;1H");
+    fill_table(&mut t);
+    assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
+
     assert_eq!(
-        t.apply_cell_border(&pen_segments(BorderSegments::TOP, 16)),
+        t.apply_cell_border(&CellBorderCommand::Paint {
+            change: all,
+            rows: 1,
+            cols: 8,
+        }),
         Err(BorderStoreError::TableFull)
     );
-    assert_eq!(pen_id(&t), 0);
+    let ids: Vec<u32> = (0..8).map(|col| id(&t, col, 0)).collect();
+    assert_eq!(ids, vec![lined, lined, lined, rounded_id, 0, 0, 0, 0]);
     assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
 }
 
@@ -1012,4 +1068,362 @@ fn restoring_a_tampered_snapshot_clamps_or_rejects_and_never_panics() {
     dst.restore_from_snapshot(huge);
     assert!(dst.border_store().is_empty());
     assert_eq!(primary_id(&dst, 0, 0), 0);
+}
+
+// ─── Wire protocol: DCS routing, reply, rectangles, enablement ─────────────
+//
+// Ports of the three reference `stream_terminal.zig` cases that go through
+// the byte stream, then the behaviours the reference has no switch for.
+
+/// The DCS opener every command shares: `DCS 1 + b cell-border;`.
+const DCS: &str = "\x1bP1+bcell-border;";
+const ST: &str = "\x1b\\";
+/// The reference terminal's reply to `q` for the full feature list.
+const FULL_REPLY: &[u8] =
+    b"\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette,priority,style,round,outside,radius\x1b\\";
+
+/// An 8×4 terminal with cell borders enabled and every feature advertised.
+fn bordered() -> Terminal {
+    let mut term = Terminal::new(8, 4);
+    term.set_cell_borders(true);
+    term.set_cell_border_features(Some(CellBorderFeatures::ALL));
+    term
+}
+
+/// The border set of cell `(col, row)` on the active grid.
+fn set(term: &Terminal, col: usize, row: usize) -> BorderSet {
+    term.border_store().get(id(term, col, row))
+}
+
+/// The `(col, row)` of the cursor.
+fn cursor(term: &Terminal) -> (usize, usize) {
+    (term.cursor.col, term.cursor.row)
+}
+
+/// Rows whose content changed since generation `since`.
+fn content_damage_since(term: &Terminal, since: u64) -> Vec<usize> {
+    let mut rows = Vec::new();
+    term.active_grid()
+        .for_each_content_damage_range_since(since, |top, bottom| {
+            rows.extend(top as usize..=bottom as usize)
+        });
+    rows
+}
+
+/// `cell-border;set;3;16;fg;0;1;1;1` padded with extension fields to a
+/// body of exactly 256 bytes after the `ESC P 1 + b` opener (the cap counts
+/// the namespace), plus `extra` trailing `1`s on the last value.
+fn padded_set(extra: usize) -> Vec<u8> {
+    let mut payload = format!("{}set;3;16;fg;0;1;1;1", DCS);
+    payload.push_str(&";style=solid".repeat(16));
+    payload.push_str(&";priority=1".repeat(3));
+    assert_eq!(
+        payload.len() - "\x1bP1+b".len(),
+        MAX_CELL_BORDER_PAYLOAD_BYTES
+    );
+    payload.extend(std::iter::repeat_n('1', extra));
+    payload.into_bytes()
+}
+
+#[test]
+fn borders_dcs_paints_halves_on_blank_cells_and_clears_on_overwrite() {
+    let mut t = bordered();
+    // Nothing applies before ST.
+    t.process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;80c5b7;0;1;1;2");
+    assert_eq!(id(&t, 2, 1), 0);
+    assert!(t.border_store().is_empty());
+    t.process(b"\x1b\\");
+    let painted = id(&t, 2, 1);
+    assert_ne!(painted, 0);
+    assert!(!cell(&t, 2, 1).is_empty(), "a bordered blank is content");
+    assert_eq!(cursor(&t), (2, 1), "the cursor does not move");
+    let top = BorderStroke {
+        width: 16,
+        color: BorderColor::Rgb(0x80_c5b7),
+        centered: false,
+        above: true,
+        ..BorderStroke::EMPTY
+    };
+    let mut expected = [BorderStroke::EMPTY; 12];
+    expected[0] = top;
+    expected[1] = top;
+    assert_eq!(set(&t, 2, 1).strokes, expected);
+    assert_eq!(id(&t, 3, 1), painted, "the rectangle is two cells wide");
+    assert_eq!((id(&t, 1, 1), id(&t, 2, 0), id(&t, 3, 0)), (0, 0, 0));
+
+    // `clear` removes only the selected segments.
+    t.process(b"\x1bP1+bcell-border;clear;1;1;1\x1b\\");
+    let strokes = set(&t, 2, 1).strokes;
+    assert_eq!((strokes[0].width, strokes[1].width), (0, 16));
+
+    // A malformed colour and a wrong version are ignored whole; SGR 0 leaves
+    // cell borders alone.
+    let before = id(&t, 2, 1);
+    t.process(b"\x1bP1+bcell-border;set;3;16;bad;0;1;1;1\x1b\\");
+    t.process(b"\x1bP2+bcell-border;clear;4095;1;1\x1b\\");
+    assert_eq!(id(&t, 2, 1), before);
+    t.process(b"\x1b[0m");
+    assert_eq!(id(&t, 2, 1), before);
+
+    // Overwriting the bordered blank with an empty pen clears it; the
+    // neighbour keeps both halves.
+    t.process(b" ");
+    assert_eq!(id(&t, 2, 1), 0);
+    assert_eq!(cell(&t, 2, 1).c(), ' ');
+    let strokes = set(&t, 3, 1).strokes;
+    assert_eq!((strokes[0].width, strokes[1].width), (16, 16));
+}
+
+#[test]
+fn borders_query_reply_and_oversized_payload_recovery() {
+    let mut t = bordered();
+    t.process(b"\x1bP1+bcell-border;q\x1b\\");
+    assert_eq!(t.drain_responses(), FULL_REPLY);
+
+    // A 257-byte payload is dropped whole, in one slice or split across
+    // reads, and the next query still answers.
+    let oversized = [b'a'; MAX_CELL_BORDER_PAYLOAD_BYTES + 1];
+    t.process(b"\x1bP1+b");
+    t.process(&oversized);
+    t.process(b"\x1b\\\x1bP1+bcell-border;q\x1b\\");
+    assert_eq!(t.drain_responses(), FULL_REPLY);
+    let mut bytes = format!("{DCS}{}", "a".repeat(MAX_CELL_BORDER_PAYLOAD_BYTES + 1)).into_bytes();
+    bytes.extend_from_slice(b"\x1b\\\x1bP1+bcell-border;q\x1b\\");
+    t.process(&bytes);
+    assert_eq!(t.drain_responses(), FULL_REPLY);
+    assert!(t.border_store().is_empty());
+}
+
+#[test]
+fn borders_round_and_square_rectangles_change_only_joints() {
+    let mut t = bordered();
+    t.process(b"\x1b[2;2H\x1bP1+bcell-border;set;4095;16;fg;0;1;2;3\x1b\\");
+    t.process(b"\x1bP1+bcell-border;round;240;2;2\x1b\\");
+    assert_eq!(set(&t, 1, 1).joints.bits(), 240);
+    assert_eq!(set(&t, 2, 2).joints.bits(), 240);
+    assert_eq!(set(&t, 3, 1).joints.bits(), 0);
+    assert_eq!(set(&t, 1, 1).strokes[11].width, 16);
+    assert_eq!(cursor(&t), (1, 1));
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(set(&t, 3, 1).strokes[11].width, 16, "the set is unchanged");
+    assert_eq!(id(&t, 4, 1), 0, "outside both rectangles");
+
+    // Joints on otherwise blank cells are kept; squaring them all clears
+    // the set.
+    t.process(b"\x1b[4;5H\x1bP1+bcell-border;round;1;1;1\x1b\\");
+    assert_eq!(set(&t, 4, 3).joints.bits(), 1);
+    assert!(set(&t, 4, 3).strokes[0].is_absent());
+    t.process(b"\x1bP1+bcell-border;square;255;1;1\x1b\\");
+    assert_eq!(id(&t, 4, 3), 0);
+}
+
+#[test]
+fn with_borders_disabled_the_same_bytes_change_nothing_and_reply_nothing() {
+    let mut t = Terminal::new(8, 4);
+    assert!(!t.cell_borders_enabled());
+    assert_eq!(t.cell_border_features(), None);
+    t.process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;80c5b7;0;1;1;2\x1b\\");
+    t.process(b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\");
+    t.process(b"\x1bP1+bcell-border;q\x1b\\");
+    t.process(b" ");
+    assert!(t.drain_responses().is_empty());
+    assert_eq!(id(&t, 2, 1), 0);
+    assert_eq!(pen_id(&t), 0);
+    assert!(t.border_store().is_empty());
+
+    // Storing alone never answers.
+    t.set_cell_borders(true);
+    t.process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;80c5b7;0;1;1;2\x1b\\");
+    t.process(b"\x1bP1+bcell-border;q\x1b\\");
+    assert!(t.drain_responses().is_empty());
+    assert_ne!(id(&t, 2, 1), 0);
+
+    // A feature list implies enabled, and answers with exactly that list.
+    let mut t = Terminal::new(8, 4);
+    t.set_cell_border_features(Some(CellBorderFeatures::REQUIRED));
+    assert!(t.cell_borders_enabled());
+    assert_eq!(t.cell_border_features(), Some(CellBorderFeatures::REQUIRED));
+    t.process(b"\x1bP1+bcell-border;q\x1b\\\x1b[2;3H\x1bP1+bcell-border;set;3;16;fg;0;1;1;1\x1b\\");
+    assert_eq!(
+        t.drain_responses(),
+        b"\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette\x1b\\"
+    );
+    assert_ne!(id(&t, 2, 1), 0);
+
+    // Disabling discards commands again but keeps the feature list; clearing
+    // the feature list stops only the reply.
+    t.set_cell_borders(false);
+    t.process(b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\\x1bP1+bcell-border;q\x1b\\");
+    assert!(t.drain_responses().is_empty());
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(t.cell_border_features(), Some(CellBorderFeatures::REQUIRED));
+    t.set_cell_borders(true);
+    t.set_cell_border_features(None);
+    t.process(b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\\x1bP1+bcell-border;q\x1b\\");
+    assert!(t.drain_responses().is_empty());
+    assert_ne!(pen_id(&t), 0);
+}
+
+#[test]
+fn the_reply_precedes_the_da1_reply() {
+    let mut t = bordered();
+    t.process(b"\x1bP1+bcell-border;q\x1b\\\x1b[c");
+    let reply = t.drain_responses();
+    assert_eq!(&reply[..FULL_REPLY.len()], FULL_REPLY);
+    let da1 = &reply[FULL_REPLY.len()..];
+    assert!(da1.starts_with(b"\x1b[?") && da1.ends_with(b"c"), "{da1:?}");
+
+    // Disabled, the DA1 reply still comes, and nothing before it.
+    let mut t = Terminal::new(8, 4);
+    t.process(b"\x1bP1+bcell-border;q\x1b\\\x1b[c");
+    let reply = t.drain_responses();
+    assert!(
+        reply.starts_with(b"\x1b[?") && reply.ends_with(b"c"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn wrong_parameter_intermediate_final_or_namespace_is_ignored() {
+    let mut t = bordered();
+    let ignored = [
+        // Parameter: none, wrong version, subparameters, two parameters.
+        "\x1bP+bcell-border;q\x1b\\",
+        "\x1bP0+bcell-border;q\x1b\\",
+        "\x1bP2+bcell-border;q\x1b\\",
+        "\x1bP1:1+bcell-border;q\x1b\\",
+        "\x1bP1;1+bcell-border;q\x1b\\",
+        // Intermediate: none, another one, two.
+        "\x1bP1bcell-border;q\x1b\\",
+        "\x1bP1$bcell-border;q\x1b\\",
+        "\x1bP1$+bcell-border;q\x1b\\",
+        // Final byte.
+        "\x1bP1+zcell-border;q\x1b\\",
+        // Namespace.
+        "\x1bP1+bcell-borders;q\x1b\\",
+        "\x1bP1+b;q\x1b\\",
+    ];
+    for bytes in ignored {
+        t.process(bytes.as_bytes());
+    }
+    assert!(t.drain_responses().is_empty());
+    assert!(t.border_store().is_empty());
+    t.process(
+        b"\x1bP2+bcell-border;pen;3;16;fg;0;1\x1b\\\x1bP1$bcell-border;set;3;16;fg;0;1;1;1\x1b\\",
+    );
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(id(&t, 0, 0), 0);
+    assert!(t.border_store().is_empty());
+    // The very next well-formed command parses.
+    t.process(b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\");
+    assert_ne!(pen_id(&t), 0);
+}
+
+#[test]
+fn a_payload_of_exactly_256_bytes_is_parsed() {
+    let mut t = bordered();
+    let mut bytes = padded_set(0);
+    assert_eq!(
+        bytes.len(),
+        "\x1bP1+b".len() + MAX_CELL_BORDER_PAYLOAD_BYTES
+    );
+    bytes.extend_from_slice(ST.as_bytes());
+    t.process(&bytes);
+    let top_left = set(&t, 0, 0).stroke(BorderSegments::TOP_LEFT);
+    assert_eq!((top_left.width, top_left.style), (16, BorderStyle::Solid));
+
+    // One byte more is dropped whole.
+    let mut t = bordered();
+    let mut bytes = padded_set(1);
+    bytes.extend_from_slice(ST.as_bytes());
+    t.process(&bytes);
+    assert_eq!(id(&t, 0, 0), 0);
+    assert!(t.border_store().is_empty());
+}
+
+#[test]
+fn rectangle_commands_clip_to_the_screen_and_ignore_scroll_margins() {
+    // All four commands from the bottom-right corner with a 5×5 rectangle:
+    // only the one cell on screen changes, and nothing but the cell moves.
+    let mut t = bordered();
+    t.process(b"\x1b[4;8H\x1bP1+bcell-border;set;255;16;fg;0;1;5;5\x1b\\");
+    let lined = id(&t, 7, 3);
+    assert_ne!(lined, 0);
+    for row in 0..4 {
+        for col in 0..8 {
+            if (col, row) != (7, 3) {
+                assert_eq!(id(&t, col, row), 0, "cell ({col}, {row}) is outside");
+            }
+        }
+    }
+    assert_eq!(set(&t, 7, 3).stroke(BorderSegments::BOTTOM_RIGHT).width, 16);
+    t.process(b"\x1bP1+bcell-border;round;255;5;5\x1b\\");
+    assert_eq!(set(&t, 7, 3).joints.bits(), 255);
+    t.process(b"\x1bP1+bcell-border;square;255;5;5\x1b\\");
+    assert_eq!(id(&t, 7, 3), lined, "squaring every joint restores the set");
+    t.process(b"\x1bP1+bcell-border;clear;255;5;5\x1b\\");
+    assert_eq!(id(&t, 7, 3), 0);
+    assert_eq!(cursor(&t), (7, 3));
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(t.border_store().len(), 2);
+
+    // A rectangle the scroll region excludes is still painted in full.
+    let mut t = bordered();
+    t.process(b"\x1b[1;2r\x1b[3;7H\x1bP1+bcell-border;set;255;16;fg;0;1;5;5\x1b\\");
+    let lined = id(&t, 7, 3);
+    assert_eq!(
+        (id(&t, 6, 2), id(&t, 7, 2), id(&t, 6, 3), id(&t, 7, 3)),
+        (lined, lined, lined, lined)
+    );
+    assert_eq!(t.scroll_region(), (0, 1), "the margins are set and ignored");
+    assert_eq!(id(&t, 5, 2), 0);
+    assert_eq!(id(&t, 7, 1), 0);
+    assert_eq!(cursor(&t), (6, 2));
+}
+
+#[test]
+fn rectangle_commands_damage_the_rows_above_and_below() {
+    let mut t = bordered();
+    t.process(b"\x1b[3;7H");
+    let since = t.active_grid().generation();
+    t.process(b"\x1bP1+bcell-border;set;255;16;fg;0;1;5;5\x1b\\");
+    // Rows 2..=3 are painted, row 1 is the neighbour above, nothing below.
+    assert_eq!(content_damage_since(&t, since), [1, 2, 3]);
+
+    let since = t.active_grid().generation();
+    t.process(b"\x1b[2;3H");
+    t.process(b"\x1bP1+bcell-border;round;15;1;2\x1b\\");
+    assert_eq!(content_damage_since(&t, since), [0, 1, 2]);
+    assert_eq!(set(&t, 2, 1).joints.bits(), 15);
+    assert_eq!(set(&t, 3, 1).joints.bits(), 15);
+}
+
+#[test]
+fn enablement_is_host_configuration_and_survives_ris() {
+    let mut t = bordered();
+    t.process(
+        b"\x1bP1+bcell-border;set;3;16;fg;0;1;1;1\x1b\\\x1bP1+bcell-border;pen;48;16;p2;1;1\x1b\\",
+    );
+    assert_ne!(id(&t, 0, 0), 0);
+    assert_ne!(pen_id(&t), 0);
+    assert_eq!(t.border_store().len(), 2);
+    t.process(b"\x1bc");
+    assert!(t.cell_borders_enabled());
+    assert_eq!(t.cell_border_features(), Some(CellBorderFeatures::ALL));
+    assert!(
+        t.border_store().is_empty(),
+        "the table resets with the grid"
+    );
+    assert_eq!(pen_id(&t), 0);
+    assert_eq!(id(&t, 0, 0), 0);
+    t.process(b"\x1bP1+bcell-border;q\x1b\\");
+    assert_eq!(t.drain_responses(), FULL_REPLY);
+    t.process(b"\x1bP1+bcell-border;set;3;16;fg;0;1;1;1\x1b\\");
+    assert_ne!(id(&t, 0, 0), 0);
+
+    // Switched off, RIS leaves it off.
+    let mut t = Terminal::new(8, 4);
+    t.process(b"\x1bc");
+    assert!(!t.cell_borders_enabled());
+    assert_eq!(t.cell_border_features(), None);
 }

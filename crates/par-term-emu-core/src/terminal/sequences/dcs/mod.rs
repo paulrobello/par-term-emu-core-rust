@@ -1,8 +1,10 @@
 //! DCS (Device Control String) sequence handling dispatcher
 
+mod cell_border;
 mod query;
 mod sixel;
 
+use crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES;
 use crate::debug;
 use crate::graphics::{next_graphic_id, GraphicProtocol, TerminalGraphic};
 use crate::terminal::Terminal;
@@ -13,7 +15,8 @@ use vte::Params;
 /// `action` alone is not enough to route a DCS sequence: Sixel (`DCS q`),
 /// XTGETTCAP (`DCS + q`), and DECRQSS (`DCS $ q`) all share the final byte
 /// `q` and are distinguished only by their intermediate byte(s) (none, `+`,
-/// `$` respectively).
+/// `$` respectively). The cell border protocol (`DCS 1 + b`) is told apart
+/// from other `b` sequences by its parameter as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DcsKind {
     /// `DCS q ... ST` - Sixel graphics
@@ -22,12 +25,33 @@ pub(crate) enum DcsKind {
     XtGetTcap,
     /// `DCS $ q ... ST` - DECRQSS (request selection or setting)
     Decrqss,
+    /// `DCS 1 + b ... ST` - cell border protocol, draft version 1
+    CellBorder,
     /// Any other/unhandled DCS sequence
     Other,
 }
 
-/// Classify a DCS sequence by its final action character and intermediates.
-fn classify_dcs(action: char, intermediates: &[u8]) -> DcsKind {
+/// Whether a DCS sequence carries the cell border protocol's framing: the
+/// protocol version as the one and only parameter, intermediate `+`, final
+/// `b`. The spec requires the sequence be ignored when any of them differ.
+fn is_cell_border_framing(params: &Params, intermediates: &[u8]) -> bool {
+    let mut groups = params.iter();
+    matches!(
+        (groups.next(), groups.next()),
+        (Some(&[1]), None) if intermediates == b"+"
+    )
+}
+
+/// Classify a DCS sequence by its final action character and intermediates,
+/// and for `b` by its parameters too.
+fn classify_dcs(params: &Params, action: char, intermediates: &[u8]) -> DcsKind {
+    if action == 'b' {
+        return if is_cell_border_framing(params, intermediates) {
+            DcsKind::CellBorder
+        } else {
+            DcsKind::Other
+        };
+    }
     if action != 'q' {
         return DcsKind::Other;
     }
@@ -47,6 +71,16 @@ fn classify_dcs(action: char, intermediates: &[u8]) -> DcsKind {
 /// cap: Payload bytes accumulated for one DCS sequence from terminal output.
 const MAX_DCS_BUFFER: usize = 64 * 1024;
 
+/// The payload cap for `kind`: the cell border protocol's own 256-byte cap
+/// for its kind, `MAX_DCS_BUFFER` for every other.
+fn dcs_payload_cap(kind: DcsKind) -> usize {
+    if kind == DcsKind::CellBorder {
+        MAX_CELL_BORDER_PAYLOAD_BYTES
+    } else {
+        MAX_DCS_BUFFER
+    }
+}
+
 impl Terminal {
     /// VTE hook - start of DCS sequence
     pub(in crate::terminal) fn dcs_hook(
@@ -56,7 +90,7 @@ impl Terminal {
         _ignore: bool,
         action: char,
     ) {
-        let kind = classify_dcs(action, intermediates);
+        let kind = classify_dcs(params, action, intermediates);
 
         if kind == DcsKind::Sixel && self.security_state.disable_insecure_sequences {
             debug::log(
@@ -90,12 +124,14 @@ impl Terminal {
         if self.dcs_state.dcs_overflow {
             return;
         }
-        if self.dcs_state.dcs_buffer.len() >= MAX_DCS_BUFFER {
+        // The cell border protocol caps its payload far lower than the rest.
+        let cap = dcs_payload_cap(self.dcs_state.dcs_kind);
+        if self.dcs_state.dcs_buffer.len() >= cap {
             self.dcs_state.dcs_overflow = true;
             crate::debug_log!(
                 "SECURITY",
                 "DCS payload exceeds {} bytes, dropping sequence",
-                MAX_DCS_BUFFER
+                cap
             );
             return;
         }
@@ -187,6 +223,18 @@ impl Terminal {
                 &self.margins,
                 &mut self.response_buffer,
             );
+        } else if self.dcs_state.dcs_kind == DcsKind::CellBorder {
+            // Reply first, then apply: a query never comes back as a command,
+            // and a pen or rectangle command applies only when enabled. A
+            // command the full table refuses is ignored, as the spec allows.
+            if let Some(command) = cell_border::handle_cell_border_payload(
+                &self.dcs_state.dcs_buffer,
+                self.borders.enabled,
+                self.borders.features,
+                &mut self.response_buffer,
+            ) {
+                self.apply_cell_border(&command).ok();
+            }
         } else if self.dcs_state.dcs_kind == DcsKind::Sixel {
             sixel::process_sixel_command(&mut self.dcs_state);
             if let Some(parser) = self.dcs_state.sixel_parser.take() {

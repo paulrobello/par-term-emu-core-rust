@@ -8,7 +8,7 @@ use crate::cell_borders::{BorderSet, BorderStore};
 use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::mouse::{MouseEncoding, MouseMode};
-use crate::terminal::{BorderState, Terminal};
+use crate::terminal::Terminal;
 use crate::zone::Zone;
 
 pub use crate::grid::GridSnapshot;
@@ -251,7 +251,9 @@ impl Terminal {
             .get(snap.saved_border_id as usize)
             .copied()
             .unwrap_or(0);
-        self.borders = BorderState::with_store(store);
+        // The enablement switches are host configuration and survive the
+        // restore; the table, the pen and the cells are what it replaces.
+        self.borders.replace_store(store);
         self.attrs.border_id = border_id;
         self.saved_state.saved_border_id = saved_border_id;
 

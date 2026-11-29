@@ -18,6 +18,7 @@ use super::{
 use crate::cell::CellFlags;
 use crate::cell_borders::{
     BorderJoints, BorderSegments, BorderSet, BorderStore, BorderStoreError, BorderStroke,
+    CellBorderFeatures,
 };
 use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
@@ -806,6 +807,13 @@ pub(crate) struct BorderState {
     /// `(base variant id, spacer variant id)` for every border id a wide
     /// character has been printed with.
     wide: HashMap<u32, (u32, u32)>,
+    /// Whether `cell-border` commands from the byte stream are applied. Host
+    /// configuration, not state learned from the stream: it survives RIS and
+    /// a snapshot restore and is never serialised. Off by default.
+    pub(crate) enabled: bool,
+    /// The feature list the capability query is answered with; `None` never
+    /// answers. Host configuration like `enabled`. Off by default.
+    pub(crate) features: Option<CellBorderFeatures>,
 }
 
 /// The right-edge segments a wide character's base cell drops.
@@ -820,13 +828,13 @@ const WIDE_SPACER_SQUARES: BorderJoints =
     BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
 
 impl BorderState {
-    /// A state holding `store` (a table installed from a snapshot) and no
-    /// cached variants: they are derived again from the new table on demand.
-    pub(crate) fn with_store(store: BorderStore) -> Self {
-        Self {
-            store,
-            wide: HashMap::new(),
-        }
+    /// Install `store`, a table read back from a snapshot, in place of the
+    /// current one and drop the cached variants: they are derived again from
+    /// the new table on demand. The enablement switches are host
+    /// configuration and stay as they were.
+    pub(crate) fn replace_store(&mut self, store: BorderStore) {
+        self.store = store;
+        self.wide = HashMap::new();
     }
 
     /// The `(base, spacer)` border ids a wide character stores when its

@@ -691,3 +691,53 @@ fn test_decrqss_unknown_mnemonic() {
     let response = term.drain_responses();
     assert_eq!(response, b"\x1bP0$r\x1b\\");
 }
+
+// ========== Cell borders (DCS 1 + b) ==========
+
+/// Without its parameter the `+ b` framing is not the cell border protocol.
+/// `Params` cannot be built with a value from here, so the positive and the
+/// other negative parameter cases are driven through `process` in
+/// `terminal/tests/cell_borders.rs`.
+#[test]
+fn test_dcs_hook_cell_border_needs_its_parameter() {
+    let mut term = create_test_terminal();
+    let params = create_empty_params();
+
+    term.dcs_hook(&params, b"+", false, 'b');
+    assert_eq!(term.dcs_state.dcs_kind, DcsKind::Other);
+    assert!(term.dcs_state.sixel_parser.is_none());
+    term.dcs_unhook();
+}
+
+/// The cell border payload cap is far below `MAX_DCS_BUFFER`: a 256-byte
+/// payload is buffered whole and the byte that makes it 257 overflows, so
+/// unhook drops it. Every other kind keeps the 64 KiB cap.
+#[test]
+fn test_dcs_put_cell_border_caps_at_256_bytes() {
+    let mut term = create_test_terminal();
+    term.dcs_state.dcs_active = true;
+    term.dcs_state.dcs_kind = DcsKind::CellBorder;
+    for _ in 0..MAX_CELL_BORDER_PAYLOAD_BYTES {
+        term.dcs_put(b'a');
+    }
+    assert!(!term.dcs_state.dcs_overflow);
+    assert_eq!(
+        term.dcs_state.dcs_buffer.len(),
+        MAX_CELL_BORDER_PAYLOAD_BYTES
+    );
+    term.dcs_put(b'a');
+    assert!(term.dcs_state.dcs_overflow);
+    assert_eq!(
+        term.dcs_state.dcs_buffer.len(),
+        MAX_CELL_BORDER_PAYLOAD_BYTES,
+        "the overflowing byte is not buffered"
+    );
+
+    let mut term = create_test_terminal();
+    term.dcs_state.dcs_active = true;
+    term.dcs_state.dcs_kind = DcsKind::Other;
+    for _ in 0..=MAX_CELL_BORDER_PAYLOAD_BYTES {
+        term.dcs_put(b'a');
+    }
+    assert!(!term.dcs_state.dcs_overflow);
+}

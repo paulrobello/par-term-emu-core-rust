@@ -195,6 +195,50 @@ impl Grid {
         }
     }
 
+    /// Apply `f` to the border id of every cell of the rectangle whose
+    /// top-left is (`left`, `top`), `rows` tall and `cols` wide, clipped to
+    /// the screen; scroll margins do not clip it. `f` takes the cell's
+    /// current border id and returns the id to store, or `None` to stop:
+    /// that cell and every cell after it keep their borders. Returns `false`
+    /// when `f` stopped the sweep. Nothing else in a cell changes.
+    ///
+    /// Every row the sweep reached has its content marked changed, and so do
+    /// the rows directly above and below the rectangle: a cell's shared edges
+    /// and joins are resolved against its neighbours, so a border-only change
+    /// alters what those rows draw.
+    pub(crate) fn map_border_ids(
+        &mut self,
+        top: usize,
+        left: usize,
+        rows: usize,
+        cols: usize,
+        mut f: impl FnMut(u32) -> Option<u32>,
+    ) -> bool {
+        if rows == 0 || cols == 0 || top >= self.rows || left >= self.cols {
+            return true;
+        }
+        let bottom = (top + rows - 1).min(self.rows - 1);
+        let right = (left + cols - 1).min(self.cols - 1);
+        let mut reached = top;
+        let mut completed = true;
+        'rows: for row in top..=bottom {
+            reached = row;
+            for col in left..=right {
+                let cell = &mut self.screen[row][col];
+                let Some(next) = f(cell.border_id()) else {
+                    completed = false;
+                    break 'rows;
+                };
+                cell.border_id = next;
+                if next != 0 {
+                    self.row_used[row] = self.row_used[row].max(col + 1);
+                }
+            }
+        }
+        self.mark_rows_content(top.saturating_sub(1), (reached + 1).min(self.rows - 1));
+        completed
+    }
+
     /// Change attributes in rectangular area
     pub fn change_attributes_in_rectangle(
         &mut self,
