@@ -37,6 +37,26 @@
 #include <stdint.h>
 
 /**
+ * The colour of a stroke. Palette and default colours are resolved when
+ * drawing, so they follow theme changes; they never depend on the cell's
+ * SGR colours.
+ */
+typedef struct BorderColor BorderColor;
+
+/**
+ * The style of one segment: a segment either has a stroke or is absent.
+ *
+ * `width == 0` means absent; the canonical absent stroke is
+ * [`BorderStroke::EMPTY`].
+ */
+typedef struct BorderStroke BorderStroke;
+
+/**
+ * How a stroke is drawn within its width.
+ */
+typedef struct BorderStyle BorderStyle;
+
+/**
  * A terminal emulator covering VT100/VT220/VT320/VT420/VT520 sequences with
  * iTerm2 feature parity: scrollback, true color, Sixel/iTerm2/Kitty graphics,
  * mouse reporting, and shell integration.

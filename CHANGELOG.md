@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `Terminal::set_cell_border_features` are host configuration that
   survives RIS and a snapshot restore. Until an embedder turns them on, every
   such sequence is discarded and the query is never answered.
+- **Cell borders: screenshot rendering.** `render_terminal` and `save_terminal`
+  draw the borders a terminal's cells carry in the protocol's layer order:
+  backgrounds, outside fills, below-text strokes, text, above-text strokes,
+  graphics, then the cursor. New `screenshot::render_grid_with_borders` is the
+  border-aware counterpart of `render_grid`, and
+  `TerminalRenderSnapshot::borders()` exposes the captured table. A screen
+  without borders renders pixel-identically to before.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline

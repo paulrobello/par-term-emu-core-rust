@@ -6,6 +6,7 @@ How to embed the terminal emulator from C, C++, Swift, or any language with a C 
 - **Snapshot functions** — `ptec_terminal_get_state`/`ptec_terminal_free_state`
 - **Observer functions** — `ptec_terminal_add_observer`/`ptec_terminal_remove_observer`
 - **Types** — `Terminal` (opaque), `SharedCell`, `SharedState`, `TermRowRange`, `TermScrollDelta`, `TermCursorState`, `TermModeState`, `TermKeyEvent`, `TermKeyOptions`, `TerminalObserverVtable`, `TermEvent`
+- **Cell border types** — `BorderColor`, `BorderStroke` and `BorderStyle` are opaque typedefs the generator emits because the library re-exports its Rust cell border module. No C function takes or returns them yet: the C ABI can neither read nor write cell borders.
 
 ## Table of Contents
 - [Overview](#overview)
