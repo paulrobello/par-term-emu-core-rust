@@ -11,6 +11,8 @@ mod bookmarks;
 #[cfg(test)]
 mod border_reclaim;
 #[cfg(test)]
+mod cell_border_export;
+#[cfg(test)]
 mod cell_borders;
 #[cfg(test)]
 mod clipboard;

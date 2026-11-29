@@ -688,6 +688,11 @@ impl Terminal {
     /// line (see [`crate::grid::Grid::export_scrollback_styled`]), so a cut
     /// inside a wrapped line keeps only that line's newest rows. Returns the
     /// exported content as a string.
+    ///
+    /// Ansi carries cell borders too, as `cell-border` pen commands in front
+    /// of the cells that hold them; a terminal with
+    /// [`set_cell_borders`](Self::set_cell_borders) enabled rebuilds them
+    /// when it replays the export.
     pub fn export_scrollback(&self, format: ExportFormat, max_lines: Option<usize>) -> String {
         let scrollback_len = self.grid.scrollback_len();
         let lines_to_export = max_lines.unwrap_or(scrollback_len).min(scrollback_len);
@@ -716,7 +721,9 @@ impl Terminal {
                 output.push_str("</pre>");
                 output
             }
-            ExportFormat::Ansi => self.grid.export_scrollback_styled(max_lines),
+            ExportFormat::Ansi => self
+                .grid
+                .export_scrollback_styled_with_borders(max_lines, self.border_store()),
         }
     }
 
@@ -731,6 +738,13 @@ impl Terminal {
     /// last with a region-relative re-position (enabling it homes the
     /// cursor). Pending-wrap state is not modeled as a replayable sequence
     /// and is not encoded.
+    ///
+    /// Cell borders ride along as `cell-border` pen commands in front of the
+    /// cells that hold them, on screen and in the scrollback. A replay
+    /// target with [`set_cell_borders`](Self::set_cell_borders) enabled
+    /// rebuilds them; one without the protocol ignores the commands and shows
+    /// the text alone. The sequence ends with SGR 0, which clears the pen it
+    /// last set, so nothing the target prints afterwards picks it up.
     pub fn export_screen_restore_sequence(&self) -> String {
         let mut out = String::new();
 
@@ -749,7 +763,11 @@ impl Terminal {
             for index in 0..history {
                 out.push('\r');
                 if let Some(line) = self.grid.scrollback_line(index) {
-                    out.push_str(&self.grid.export_row_styled(line));
+                    out.push_str(
+                        &self
+                            .grid
+                            .export_row_styled_with_borders(line, self.border_store()),
+                    );
                 }
                 out.push('\n');
             }
@@ -764,7 +782,11 @@ impl Terminal {
         // screen the source is showing. Under a full-screen app the main
         // screen is written first, so quitting the app returns to it.
         if self.alt_screen_active {
-            out.push_str(&self.grid.export_visible_screen_styled());
+            out.push_str(
+                &self
+                    .grid
+                    .export_visible_screen_styled_with_borders(self.border_store()),
+            );
             out.push_str("\x1b[?1049h");
         }
 
@@ -777,7 +799,11 @@ impl Terminal {
         }
 
         // Screen content: ESC[H anchor, per-row absolute CUP, SGR-diffed cells.
-        out.push_str(&self.active_grid().export_visible_screen_styled());
+        out.push_str(
+            &self
+                .active_grid()
+                .export_visible_screen_styled_with_borders(self.border_store()),
+        );
 
         // Cursor position is addressed absolutely while origin mode is off.
         out.push_str(&format!(
@@ -964,15 +990,24 @@ impl Terminal {
         self.get_logical_lines().join("\n")
     }
 
-    /// Export the visible screen content with ANSI styling
+    /// Export the visible screen content with ANSI styling, carrying cell
+    /// borders as `cell-border` pen commands in front of the cells that hold
+    /// them; a terminal with [`set_cell_borders`](Self::set_cell_borders)
+    /// enabled rebuilds them when it replays the export, and one without
+    /// the protocol ignores the commands. A screen without borders exports
+    /// the same bytes as before.
     pub fn export_visible_screen_styled(&self) -> String {
-        self.active_grid().export_visible_screen_styled()
+        self.active_grid()
+            .export_visible_screen_styled_with_borders(self.border_store())
     }
 
     /// Export the visible screen as newline-framed styled rows — the
-    /// `capture-pane -e` shape (one line per grid row, SGR inline).
+    /// `capture-pane -e` shape (one line per grid row, SGR inline). Cell
+    /// borders ride along as they do in
+    /// [`export_visible_screen_styled`](Self::export_visible_screen_styled).
     pub fn export_visible_screen_styled_lines(&self) -> String {
-        self.active_grid().export_visible_screen_styled_lines()
+        self.active_grid()
+            .export_visible_screen_styled_lines_with_borders(self.border_store())
     }
 
     /// Export entire buffer (scrollback + current screen) as plain text.

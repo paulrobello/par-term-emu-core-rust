@@ -1,5 +1,8 @@
 use super::*;
 use crate::cell::Cell;
+use crate::cell_borders::{
+    BorderColor, BorderJoints, BorderSegments, BorderSet, BorderStore, BorderStroke,
+};
 use crate::color::{Color, NamedColor};
 
 #[test]
@@ -1971,4 +1974,176 @@ fn without_the_switch_the_scrollback_keeps_its_widths() {
     assert_eq!(grid.scrollback_len(), 1);
     assert_eq!(grid.scrollback_line(0).unwrap().len(), 10);
     assert!(grid.take_buffer_reflow().is_none());
+}
+
+/// `ESC P 1 + b cell-border;<payload> ESC \`, from character codes so an
+/// expectation's framing does not come from the encoder's constants.
+fn dcs(payload: &str) -> String {
+    let (esc, backslash) = (0x1b as char, 0x5c as char);
+    format!("{esc}P1+bcell-border;{payload}{esc}{backslash}")
+}
+
+fn sgr0() -> String {
+    format!("{}[0m", 0x1b as char)
+}
+
+fn stroke(width: u8, color: BorderColor, centered: bool, above: bool) -> BorderStroke {
+    BorderStroke {
+        width,
+        color,
+        centered,
+        above,
+        ..BorderStroke::EMPTY
+    }
+}
+
+/// A 4x2 grid: `a` under a red centred top edge, `b` plain, a default blank
+/// with an inside blue left edge at (2,0), and a blank row 1 whose last cell
+/// carries that left edge. Sets are interned in the returned store.
+fn bordered_grid() -> (Grid, BorderStore) {
+    let mut grid = Grid::new(4, 2, 10);
+    let mut store = BorderStore::new();
+    let red = stroke(16, BorderColor::Rgb(0xff_0010), true, true);
+    let blue = stroke(8, BorderColor::Palette(2), false, false);
+    let mut top = BorderSet::EMPTY;
+    top.set_stroke(BorderSegments::TOP, red);
+    let mut left = BorderSet::EMPTY;
+    left.set_stroke(BorderSegments::LEFT, blue);
+    let top = store.intern(top).unwrap();
+    let left = store.intern(left).unwrap();
+    let mut a = Cell::new('a');
+    a.border_id = top;
+    grid.set(0, 0, a);
+    grid.set(1, 0, Cell::new('b'));
+    let mut blank = Cell::new(' ');
+    blank.border_id = left;
+    grid.set(2, 0, blank);
+    let mut tail = Cell::new(' ');
+    tail.border_id = left;
+    grid.set(3, 1, tail);
+    (grid, store)
+}
+
+/// Pins the border-aware exporters' bytes: the pen goes in front of the
+/// character that needs it, the transition to an unbordered cell clears it,
+/// and every row that carried a pen ends with a reset before its SGR 0.
+#[test]
+fn border_aware_styled_exports_golden_bytes() {
+    let (grid, store) = bordered_grid();
+    let red_top = dcs("pen;3;16;ff0010;1;1");
+    let blue_left = dcs("pen;192;8;p2;0;0");
+    let reset = dcs("pen-clear;4095");
+    let row0 = format!("{red_top}a{reset}b{blue_left} {reset}{}", sgr0());
+    let row1 = format!("   {blue_left} {reset}{}", sgr0());
+    assert_eq!(
+        grid.export_row_styled_with_borders(grid.row(0).unwrap(), &store),
+        row0
+    );
+    assert_eq!(
+        grid.export_row_styled_with_borders(grid.row(1).unwrap(), &store),
+        row1
+    );
+    assert_eq!(
+        grid.export_visible_screen_styled_with_borders(&store),
+        format!("\x1b[H\x1b[1;1H{row0}\x1b[2;1H{row1}")
+    );
+    assert_eq!(
+        grid.export_visible_screen_styled_lines_with_borders(&store),
+        format!("{row0}\n{row1}\n")
+    );
+    assert_eq!(
+        grid.export_styled_buffer_with_borders(&store),
+        format!("{row0}\n{row1}\n")
+    );
+    // The border-free twins send no pen commands; a bordered blank still
+    // counts as significant, so it comes out as a space.
+    assert_eq!(grid.export_row_styled(grid.row(0).unwrap()), "ab \x1b[0m");
+    assert_eq!(grid.export_row_styled(grid.row(1).unwrap()), "    \x1b[0m");
+}
+
+/// A wide character's two cells carry masked halves of one pen; the export
+/// sends the joined pen and the replaying terminal re-splits it.
+#[test]
+fn border_aware_row_export_joins_a_wide_characters_pen() {
+    let mut grid = Grid::new(4, 1, 10);
+    let mut store = BorderStore::new();
+    let mut pen = BorderSet::EMPTY;
+    pen.set_stroke(
+        BorderSegments::OUTLINE,
+        stroke(16, BorderColor::DefaultFg, true, true),
+    );
+    pen.joints = BorderJoints::CORNERS;
+    let base = store
+        .intern({
+            let mut set = pen;
+            set.set_stroke(BorderSegments::RIGHT, BorderStroke::EMPTY);
+            set.joints -= BorderJoints::CORNER_TOP_RIGHT.union(BorderJoints::CORNER_BOTTOM_RIGHT);
+            set
+        })
+        .unwrap();
+    let spacer = store
+        .intern({
+            let mut set = pen;
+            set.set_stroke(BorderSegments::LEFT, BorderStroke::EMPTY);
+            set.joints -= BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
+            set
+        })
+        .unwrap();
+    let mut wide = Cell::new('日');
+    wide.flags.set_wide_char(true);
+    wide.border_id = base;
+    let spacer_cell = wide.spacer_after(spacer);
+    grid.set(0, 0, wide);
+    grid.set(1, 0, spacer_cell);
+    assert_eq!(
+        grid.export_row_styled_with_borders(grid.row(0).unwrap(), &store),
+        format!(
+            "{}{}{}日{}{}{}",
+            sgr0(),
+            dcs("pen;255;16;fg;1;1"),
+            dcs("pen-round;15"),
+            dcs("pen-clear;4095"),
+            dcs("pen-square;255"),
+            sgr0()
+        )
+    );
+}
+
+/// Without a border on any cell, the border-aware exports are the border-free
+/// ones, byte for byte.
+#[test]
+fn border_aware_exports_equal_border_free_exports_without_borders() {
+    let mut grid = Grid::new(4, 3, 10);
+    let mut red_bold = Cell::new('A');
+    red_bold.set_fg(Color::Named(NamedColor::Red));
+    red_bold.flags.set_bold(true);
+    grid.set(0, 0, red_bold);
+    grid.set(1, 0, Cell::new('b'));
+    grid.set_line_wrapped(0, true);
+    grid.scroll_up(1);
+    let mut green_bg = Cell::new('x');
+    green_bg.set_bg(Color::Named(NamedColor::Green));
+    grid.set(1, 0, green_bg);
+    grid.set(0, 1, Cell::new('z'));
+    let store = BorderStore::new();
+    assert_eq!(
+        grid.export_styled_buffer_with_borders(&store),
+        grid.export_styled_buffer()
+    );
+    assert_eq!(
+        grid.export_visible_screen_styled_with_borders(&store),
+        grid.export_visible_screen_styled()
+    );
+    assert_eq!(
+        grid.export_visible_screen_styled_lines_with_borders(&store),
+        grid.export_visible_screen_styled_lines()
+    );
+    assert_eq!(
+        grid.export_scrollback_styled_with_borders(None, &store),
+        grid.export_scrollback_styled(None)
+    );
+    assert_eq!(
+        grid.export_row_styled_with_borders(grid.row(0).unwrap(), &store),
+        grid.export_row_styled(grid.row(0).unwrap())
+    );
 }
