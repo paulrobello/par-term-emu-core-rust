@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The right half of a wide character keeps its foreground, background, underline
   color and flags when a width-changing resize rewraps the line. The reflow now
   builds the spacer from the base cell, the same way the write path does.
+- DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`) now erase only unprotected
+  cells, as DECSERA already did. They were dispatched as plain ED and EL and
+  erased DECSCA-protected cells. Erased cells take the SGR background, wide
+  pairs follow DECSERA's pair-edge rule, and `CSI ? 3 J` still clears the
+  saved lines like ED 3.
 
 ## [0.92.0] - 2026-11-27
 
