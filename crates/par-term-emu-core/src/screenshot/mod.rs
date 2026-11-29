@@ -1,8 +1,9 @@
 //! Terminal-to-image rendering (`screenshot` feature).
 //!
 //! [`render_terminal`] and [`save_terminal`] render a [`Terminal`]'s grid,
-//! cursor and inline graphics to PNG, JPEG, SVG or BMP with embedded fonts.
-//! SVG output carries the text only, without the cursor or graphics.
+//! cursor, cell borders and inline graphics to PNG, JPEG, SVG or BMP with
+//! embedded fonts. SVG output carries the text only, without the cursor,
+//! borders or graphics.
 
 mod config;
 mod error;
@@ -20,6 +21,7 @@ pub use snapshot::{
     render_terminal_from_snapshot, save_terminal_from_snapshot, TerminalRenderSnapshot,
 };
 
+use crate::cell_borders::BorderStore;
 use crate::cursor::Cursor;
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
@@ -40,14 +42,43 @@ pub struct CursorInfo {
     pub style: crate::cursor::CursorStyle,
 }
 
-/// Render a grid to an image
+/// Render a grid to an image, without cell borders.
 pub fn render_grid(
     grid: &Grid,
     cursor: Option<&Cursor>,
     graphics: &[TerminalGraphic],
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
-    // SVG doesn't support cursor or sixel rendering yet
+    render_raster(grid, cursor, graphics, None, config)
+}
+
+/// Render a grid to an image, drawing the cell borders its cells carry.
+///
+/// `borders` is the table the cells' border ids index: 0 and an id past the
+/// table mean no borders. `default_fg` is the colour a stroke's `fg` colour
+/// resolves to (the owning terminal's default foreground); a `default`
+/// outside colour resolves to `config.background_color`. A screen with no
+/// bordered cell renders exactly what [`render_grid`] renders.
+pub fn render_grid_with_borders(
+    grid: &Grid,
+    cursor: Option<&Cursor>,
+    graphics: &[TerminalGraphic],
+    borders: &BorderStore,
+    default_fg: (u8, u8, u8),
+    config: ScreenshotConfig,
+) -> ScreenshotResult<Vec<u8>> {
+    render_raster(grid, cursor, graphics, Some((borders, default_fg)), config)
+}
+
+/// The body [`render_grid`] and [`render_grid_with_borders`] share.
+fn render_raster(
+    grid: &Grid,
+    cursor: Option<&Cursor>,
+    graphics: &[TerminalGraphic],
+    borders: Option<(&BorderStore, (u8, u8, u8))>,
+    config: ScreenshotConfig,
+) -> ScreenshotResult<Vec<u8>> {
+    // SVG doesn't support cursor, borders or sixel rendering yet
     if config.format == ImageFormat::Svg {
         return formats::svg::encode(grid, config.font_size, config.padding_px);
     }
@@ -57,7 +88,12 @@ pub fn render_grid(
     let cols = grid.cols();
 
     let mut renderer = Renderer::new(rows, cols, config.clone())?;
-    let image = renderer.render_grid(grid, cursor, graphics)?;
+    let image = match borders {
+        Some((borders, default_fg)) => {
+            renderer.render_grid_with_borders(grid, cursor, graphics, borders, default_fg)?
+        }
+        None => renderer.render_grid(grid, cursor, graphics)?,
+    };
 
     // Encode based on format
     match config.format {

@@ -1,6 +1,10 @@
 use image::{Rgba, RgbaImage};
 
 use crate::cell::{Cell, UnderlineStyle};
+use crate::cell_borders::{
+    border_geometry, BorderColor, BorderLayer, BorderNeighbors, BorderOutside, BorderPaint,
+    BorderRect, BorderSet, BorderStore,
+};
 use crate::cursor::{Cursor, CursorStyle};
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
@@ -91,12 +95,46 @@ impl Renderer {
         Ok(shaper)
     }
 
-    /// Render a grid to an image
+    /// Render a grid to an image, without cell borders.
     pub fn render_grid(
         &mut self,
         grid: &Grid,
         cursor: Option<&Cursor>,
         graphics: &[TerminalGraphic],
+    ) -> ScreenshotResult<RgbaImage> {
+        self.render_grid_with_borders(grid, cursor, graphics, &BorderStore::new(), (0, 0, 0))
+    }
+
+    /// Render a grid to an image, drawing the cell borders its cells carry.
+    ///
+    /// `borders` is the table the cells' border ids index (0 and an id past
+    /// the table mean no borders); `default_fg` is the colour a stroke's
+    /// `fg` colour resolves to. A `default` outside colour resolves to
+    /// `background_color`, like the canvas.
+    ///
+    /// When a border is drawn the draw runs in fixed layers, because a
+    /// strictly per-cell order cannot satisfy the protocol: every cell
+    /// background, then outside fills, below-text strokes, glyphs and their
+    /// decorations, above-text strokes, graphics and the cursor. A block
+    /// cursor blends over borders and the other shapes draw above them, as
+    /// the last layer. Neighbours come from the displayed rows only, so a
+    /// view taken at a scroll offset joins nothing to the lines just outside
+    /// it.
+    ///
+    /// When no border is drawn the layers are empty and the draw keeps the
+    /// per-cell order the renderer always used. The two orders differ on a
+    /// glyph that overflows its cell: the faux-bold copy one pixel to the
+    /// right of a bold glyph is covered there by the next cell's
+    /// background, and would show through under the layered order. Keeping
+    /// the per-cell order makes a border-free screen render pixel for pixel
+    /// as before, and costs a cell without borders nothing.
+    pub fn render_grid_with_borders(
+        &mut self,
+        grid: &Grid,
+        cursor: Option<&Cursor>,
+        graphics: &[TerminalGraphic],
+        borders: &BorderStore,
+        default_fg: (u8, u8, u8),
     ) -> ScreenshotResult<RgbaImage> {
         // Create canvas with background color
         let bg_color = self.config.background_color.unwrap_or((0, 0, 0));
@@ -106,17 +144,49 @@ impl Renderer {
             Rgba([bg_color.0, bg_color.1, bg_color.2, 255]),
         );
 
-        // Render each row - use shaped rendering for lines with Regional Indicators
-        for row in 0..grid.rows() {
-            // Use shaped rendering if the line contains Regional Indicators (flags)
-            // and we have a shaper available
-            if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
-                self.render_shaped_line(&mut image, row, grid)?;
-            } else {
-                // Use normal character-by-character rendering
-                for col in 0..grid.cols() {
-                    if let Some(cell) = grid.get(col, row) {
-                        self.render_cell(&mut image, cell, col, row)?;
+        let strokes = self.collect_borders(grid, borders);
+        if strokes.iter().any(|layer| !layer.is_empty()) {
+            self.render_backgrounds(&mut image, grid);
+            self.paint_border_layer(
+                &mut image,
+                &strokes[BorderLayer::OutsideFill as usize],
+                default_fg,
+            );
+            self.paint_border_layer(
+                &mut image,
+                &strokes[BorderLayer::BelowText as usize],
+                default_fg,
+            );
+            // Render each row - use shaped rendering for lines with Regional Indicators
+            for row in 0..grid.rows() {
+                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                    self.render_shaped_line(&mut image, row, grid)?;
+                } else {
+                    for col in 0..grid.cols() {
+                        if let Some(cell) = grid.get(col, row) {
+                            self.render_cell_text(&mut image, cell, col, row)?;
+                        }
+                    }
+                }
+            }
+            self.paint_border_layer(
+                &mut image,
+                &strokes[BorderLayer::AboveText as usize],
+                default_fg,
+            );
+        } else {
+            for row in 0..grid.rows() {
+                // Use shaped rendering if the line contains Regional Indicators (flags)
+                // and we have a shaper available
+                if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
+                    self.render_row_backgrounds(&mut image, grid, row);
+                    self.render_shaped_line(&mut image, row, grid)?;
+                } else {
+                    // Use normal character-by-character rendering
+                    for col in 0..grid.cols() {
+                        if let Some(cell) = grid.get(col, row) {
+                            self.render_cell(&mut image, cell, col, row)?;
+                        }
                     }
                 }
             }
@@ -149,8 +219,157 @@ impl Renderer {
         Ok(image)
     }
 
-    /// Render a single cell
+    /// Paint every cell's background.
+    fn render_backgrounds(&self, image: &mut RgbaImage, grid: &Grid) {
+        for row in 0..grid.rows() {
+            self.render_row_backgrounds(image, grid, row);
+        }
+    }
+
+    /// Paint one row's cell backgrounds.
+    fn render_row_backgrounds(&self, image: &mut RgbaImage, grid: &Grid, row: usize) {
+        for col in 0..grid.cols() {
+            if let Some(cell) = grid.get(col, row) {
+                self.render_cell_background(image, cell, col, row);
+            }
+        }
+    }
+
+    /// Every border rectangle the grid's bordered cells draw, in canvas
+    /// pixels and bucketed by [`BorderLayer`]. Within a bucket the
+    /// rectangles keep their emission order (cells row by row, then the
+    /// engine's order), so where two overlap the later cell's paints last;
+    /// across buckets only the layer decides. An empty table costs one
+    /// branch and no per-cell work.
+    fn collect_borders(&self, grid: &Grid, borders: &BorderStore) -> [Vec<BorderRect>; 3] {
+        let mut layers: [Vec<BorderRect>; 3] = Default::default();
+        if borders.is_empty() {
+            return layers;
+        }
+        let pad = self.config.padding_px as i32;
+        let (cw, ch) = (self.cell_width as i32, self.cell_height as i32);
+        for row in 0..grid.rows() {
+            for col in 0..grid.cols() {
+                let Some(cell) = grid.get(col, row) else {
+                    continue;
+                };
+                let set = borders.get(cell.border_id());
+                if set.is_empty() {
+                    continue;
+                }
+                let neighbors = BorderNeighbors {
+                    left: neighbor_set(borders, col.checked_sub(1).and_then(|c| grid.get(c, row))),
+                    right: neighbor_set(borders, grid.get(col + 1, row)),
+                    above: neighbor_set(borders, row.checked_sub(1).and_then(|r| grid.get(col, r))),
+                    below: neighbor_set(borders, grid.get(col, row + 1)),
+                };
+                let (ox, oy) = (pad + col as i32 * cw, pad + row as i32 * ch);
+                border_geometry(
+                    &mut |r| {
+                        layers[r.layer() as usize].push(BorderRect {
+                            x: r.x + ox,
+                            y: r.y + oy,
+                            ..r
+                        });
+                    },
+                    set,
+                    neighbors,
+                    self.cell_width,
+                    self.cell_height,
+                );
+            }
+        }
+        layers
+    }
+
+    /// Paint one border layer's rectangles in order. The engine emits them
+    /// unclipped, and a centred stroke on the grid's edge leaves its cell, so
+    /// every rectangle is clipped to the grid's content: the padding stays
+    /// undecorated.
+    fn paint_border_layer(
+        &self,
+        image: &mut RgbaImage,
+        rects: &[BorderRect],
+        default_fg: (u8, u8, u8),
+    ) {
+        let pad = self.config.padding_px as i32;
+        let right = self.canvas_width as i32 - pad;
+        let bottom = self.canvas_height as i32 - pad;
+        for r in rects {
+            let Some(rgb) = self.border_paint_rgb(r.paint, default_fg) else {
+                continue;
+            };
+            let x0 = r.x.max(pad);
+            let y0 = r.y.max(pad);
+            let x1 = (r.x + r.w).min(right);
+            let y1 = (r.y + r.h).min(bottom);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    blend_rgba_pixel(
+                        image,
+                        x as u32,
+                        y as u32,
+                        rgb,
+                        r.alpha,
+                        self.canvas_width,
+                        self.canvas_height,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The colour a border rectangle paints with, resolved at draw time so
+    /// it follows theme changes: an RGB colour as given, a palette index
+    /// through the renderer's palette, `fg` through `default_fg` and the
+    /// default outside colour through `background_color`. `None` when there
+    /// is nothing to paint.
+    fn border_paint_rgb(
+        &self,
+        paint: BorderPaint,
+        default_fg: (u8, u8, u8),
+    ) -> Option<(u8, u8, u8)> {
+        match paint {
+            BorderPaint::Stroke(stroke) => Some(match stroke.color {
+                BorderColor::DefaultFg => default_fg,
+                BorderColor::Rgb(rgb) => rgb24(rgb),
+                BorderColor::Palette(index) => palette_rgb(index),
+            }),
+            BorderPaint::Outside(outside) => match outside {
+                BorderOutside::None => None,
+                BorderOutside::Rgb(rgb) => Some(rgb24(rgb)),
+                BorderOutside::Palette(index) => Some(palette_rgb(index)),
+                BorderOutside::DefaultBg => Some(self.config.background_color.unwrap_or((0, 0, 0))),
+            },
+        }
+    }
+
+    /// Render a single cell: its background, then its glyph and decorations.
     fn render_cell(
+        &mut self,
+        image: &mut RgbaImage,
+        cell: &Cell,
+        col: usize,
+        row: usize,
+    ) -> ScreenshotResult<()> {
+        self.render_cell_background(image, cell, col, row);
+        self.render_cell_text(image, cell, col, row)
+    }
+
+    /// Paint a cell's background. Wide character spacers paint none: the
+    /// base cell's background does not extend into them.
+    fn render_cell_background(&self, image: &mut RgbaImage, cell: &Cell, col: usize, row: usize) {
+        if cell.flags.wide_char_spacer() {
+            return;
+        }
+        let x = col as u32 * self.cell_width + self.config.padding_px;
+        let y = row as u32 * self.cell_height + self.config.padding_px;
+        let (_, bg) = self.resolve_colors(cell);
+        self.render_background(image, x, y, bg);
+    }
+
+    /// Paint a cell's glyph and text decorations, over its background.
+    fn render_cell_text(
         &mut self,
         image: &mut RgbaImage,
         cell: &Cell,
@@ -167,9 +386,6 @@ impl Renderer {
 
         // Resolve effective colors
         let (fg, bg) = self.resolve_colors(cell);
-
-        // Render background
-        self.render_background(image, x, y, bg);
 
         // Render character (if not hidden)
         if !cell.flags.hidden() && cell.c != ' ' {
@@ -542,14 +758,15 @@ impl Renderer {
                 // Fallback to character-by-character rendering
                 for col in 0..grid.cols() {
                     if let Some(cell) = grid.get(col, row) {
-                        self.render_cell(image, cell, col, row)?;
+                        self.render_cell_text(image, cell, col, row)?;
                     }
                 }
                 return Ok(());
             }
         };
 
-        // Render backgrounds and decorations first using normal cell rendering
+        // Render decorations first, then the shaped glyphs below; the
+        // backgrounds were painted before this call
         for col in 0..grid.cols() {
             if let Some(cell) = grid.get(col, row) {
                 let x = col as u32 * self.cell_width + self.config.padding_px;
@@ -560,10 +777,7 @@ impl Renderer {
                     continue;
                 }
 
-                let (fg, bg) = self.resolve_colors(cell);
-
-                // Render background
-                self.render_background(image, x, y, bg);
+                let (fg, _) = self.resolve_colors(cell);
 
                 // Render text decorations (underline, strikethrough, overline)
                 if cell.flags.underline() {
@@ -1080,9 +1294,30 @@ impl Renderer {
     }
 }
 
+/// The border set of a neighbouring cell, or `None` when there is no such
+/// cell on the displayed rows or it carries no borders.
+fn neighbor_set(borders: &BorderStore, cell: Option<&Cell>) -> Option<BorderSet> {
+    let set = borders.get(cell?.border_id());
+    (!set.is_empty()).then_some(set)
+}
+
+/// An opaque `0xRRGGBB` border colour as RGB.
+fn rgb24(rgb: u32) -> (u8, u8, u8) {
+    ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+/// A palette border colour through the renderer's palette, the same one
+/// cell colours resolve through.
+fn palette_rgb(index: u8) -> (u8, u8, u8) {
+    crate::color::Color::Indexed(index).to_rgb()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cell_borders::{
+        BorderJoints, BorderSegments, BorderStroke, BorderStyle, DEFAULT_RADIUS,
+    };
     use crate::cursor::CursorStyle;
     use image::Rgba;
 
@@ -1777,5 +2012,571 @@ mod tests {
             "block cursor should modify pixels in cell area (center pixel: {:?})",
             center
         );
+    }
+
+    // ---- Cell borders -------------------------------------------------------
+
+    const BLACK: (u8, u8, u8) = (0, 0, 0);
+    const RED: (u8, u8, u8) = (255, 0, 0);
+    const GREEN: (u8, u8, u8) = (0, 255, 0);
+    const BLUE: (u8, u8, u8) = (0, 0, 255);
+    const WHITE: (u8, u8, u8) = (255, 255, 255);
+
+    /// A renderer over a black canvas with every colour transform pinned
+    /// off, so asserted pixels are exact.
+    fn border_renderer(rows: usize, cols: usize) -> Renderer {
+        let config = ScreenshotConfig {
+            padding_px: 10,
+            line_height_multiplier: 1.0,
+            background_color: Some(BLACK),
+            iterm2_color_boost: false,
+            minimum_contrast: 0.0,
+            ..ScreenshotConfig::default()
+        };
+        Renderer::new(rows, cols, config).expect("embedded fonts load")
+    }
+
+    /// A cell carrying border set `id`.
+    fn bordered(c: char, id: u32) -> Cell {
+        let mut cell = Cell::new(c);
+        cell.border_id = id;
+        cell
+    }
+
+    fn intern(store: &mut BorderStore, set: BorderSet) -> u32 {
+        store.intern(set).expect("table has room")
+    }
+
+    /// A stroke's thickness in device pixels, the engine's rule: its width
+    /// in 1/256 of the cell width rounded to nearest, one pixel minimum,
+    /// three for a double stroke.
+    fn stroke_thickness(stroke: BorderStroke, cell_width: u32) -> i32 {
+        let t = ((cell_width * u32::from(stroke.width) + 128) / 256) as i32;
+        if stroke.style == BorderStyle::Double {
+            t.max(3)
+        } else {
+            t.max(1)
+        }
+    }
+
+    /// A solid stroke `width`/256 of the cell wide in `rgb`, inside the cell
+    /// or centred on its edge.
+    fn stroke(width: u8, rgb: (u8, u8, u8), centered: bool) -> BorderStroke {
+        BorderStroke {
+            width,
+            color: BorderColor::Rgb((rgb.0 as u32) << 16 | (rgb.1 as u32) << 8 | rgb.2 as u32),
+            centered,
+            ..BorderStroke::EMPTY
+        }
+    }
+
+    fn with_stroke(mask: BorderSegments, stroke: BorderStroke) -> BorderSet {
+        let mut set = BorderSet::EMPTY;
+        set.set_stroke(mask, stroke);
+        set
+    }
+
+    /// The pixel at cell-relative `(dx, dy)`, which may leave the cell into
+    /// the padding.
+    fn px(
+        image: &RgbaImage,
+        r: &Renderer,
+        col: usize,
+        row: usize,
+        dx: i32,
+        dy: i32,
+    ) -> (u8, u8, u8) {
+        let x = r.config.padding_px as i32 + col as i32 * r.cell_width as i32 + dx;
+        let y = r.config.padding_px as i32 + row as i32 * r.cell_height as i32 + dy;
+        let p = image.get_pixel(x as u32, y as u32);
+        (p[0], p[1], p[2])
+    }
+
+    /// Assert two renders of the same grid are pixel-identical, reporting the
+    /// first differences in cell coordinates rather than dumping the image.
+    fn assert_same_pixels(r: &Renderer, got: &RgbaImage, want: &RgbaImage, what: &str) {
+        let pad = r.config.padding_px as i32;
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+        let diffs: Vec<String> = got
+            .pixels()
+            .zip(want.pixels())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .take(8)
+            .map(|(i, (a, b))| {
+                let (x, y) = (
+                    (i % got.width() as usize) as i32,
+                    (i / got.width() as usize) as i32,
+                );
+                let (col, dx) = ((x - pad).div_euclid(cw), (x - pad).rem_euclid(cw));
+                let (row, dy) = ((y - pad).div_euclid(ch), (y - pad).rem_euclid(ch));
+                format!(
+                    "cell ({col},{row})+({dx},{dy}) at ({x},{y}): got {:?} want {:?}",
+                    (a[0], a[1], a[2]),
+                    (b[0], b[1], b[2])
+                )
+            })
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "{what}: {} differing pixels, first ones: {diffs:?}",
+            got.pixels()
+                .zip(want.pixels())
+                .filter(|(a, b)| a != b)
+                .count()
+        );
+    }
+
+    /// An inside outline stays flush inside its cell; a centred one straddles
+    /// the cell edge, and the edge two centred cells share is one line: the
+    /// higher priority's, so the neighbour's stroke never paints over it.
+    #[test]
+    fn borders_inside_and_centred_outlines_share_an_edge_once() {
+        let mut store = BorderStore::new();
+        let inside = intern(
+            &mut store,
+            with_stroke(BorderSegments::OUTLINE, stroke(32, RED, false)),
+        );
+        let mut hot = with_stroke(BorderSegments::OUTLINE, stroke(32, RED, true));
+        for s in hot.strokes.iter_mut() {
+            s.priority = 1;
+        }
+        let centred_hot = intern(&mut store, hot);
+        let centred_blue = intern(
+            &mut store,
+            with_stroke(BorderSegments::OUTLINE, stroke(32, BLUE, true)),
+        );
+
+        let mut grid = Grid::new(3, 1, 0);
+        grid.set(0, 0, bordered(' ', inside));
+        grid.set(1, 0, bordered(' ', centred_hot));
+        grid.set(2, 0, bordered(' ', centred_blue));
+        let mut r = border_renderer(1, 3);
+        let image = r
+            .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+            .unwrap();
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+
+        // Inside outline: on the cell's own edge pixels, interior and padding untouched.
+        assert_eq!(px(&image, &r, 0, 0, 0, ch / 2), RED, "left edge");
+        assert_eq!(px(&image, &r, 0, 0, cw - 1, ch / 2), RED, "right edge");
+        assert_eq!(px(&image, &r, 0, 0, cw / 2, 0), RED, "top edge");
+        assert_eq!(px(&image, &r, 0, 0, cw / 2, ch - 1), RED, "bottom edge");
+        assert_eq!(px(&image, &r, 0, 0, cw / 2, ch / 2), BLACK, "interior");
+        assert_eq!(
+            px(&image, &r, 0, 0, -1, ch / 2),
+            BLACK,
+            "padding left of an inside stroke"
+        );
+
+        // The shared edge (first column of cell 2 at mid-height) is red: cell
+        // 1's priority-1 stroke. Had both drawn, cell 2's blue would be last.
+        assert_eq!(
+            px(&image, &r, 1, 0, cw, ch / 2),
+            RED,
+            "shared edge drawn once, by the winner"
+        );
+        assert_eq!(px(&image, &r, 1, 0, cw / 2, 0), RED, "cell 1's own top");
+        assert_eq!(px(&image, &r, 2, 0, cw / 2, 0), BLUE, "cell 2's own top");
+
+        // Cell 2's right edge is the grid's edge: the centred stroke's outer
+        // half lies in the padding and is clipped there, not into it.
+        assert_eq!(
+            px(&image, &r, 2, 0, cw, ch / 2),
+            BLACK,
+            "padding right of a centred stroke"
+        );
+        assert_eq!(
+            px(&image, &r, 2, 0, cw / 2, -1),
+            BLACK,
+            "padding above a centred stroke"
+        );
+    }
+
+    /// A dashed stroke leaves a gap at each end of every half segment; a
+    /// double stroke is two lines with the cell background between them.
+    #[test]
+    fn borders_dashed_and_double_strokes() {
+        let mut store = BorderStore::new();
+        let dashed = intern(
+            &mut store,
+            with_stroke(
+                BorderSegments::HORIZONTAL,
+                BorderStroke {
+                    width: 32,
+                    style: BorderStyle::Dashed,
+                    ..stroke(32, RED, false)
+                },
+            ),
+        );
+        let double_stroke = BorderStroke {
+            width: 48,
+            style: BorderStyle::Double,
+            ..stroke(48, GREEN, false)
+        };
+        let double = intern(
+            &mut store,
+            with_stroke(BorderSegments::OUTLINE, double_stroke),
+        );
+
+        let mut grid = Grid::new(2, 1, 0);
+        grid.set(0, 0, bordered(' ', dashed));
+        grid.set(1, 0, bordered(' ', double));
+        let mut r = border_renderer(1, 2);
+        let image = r
+            .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+            .unwrap();
+        let (cw, _) = (r.cell_width as i32, r.cell_height as i32);
+
+        // Dashed centreline: the row at the cell's mid-height starts with a
+        // gap, dashes through the middle of the first half, and ends in a gap.
+        let y = r.cell_height as i32 / 2;
+        assert_eq!(
+            px(&image, &r, 0, 0, 0, y),
+            BLACK,
+            "gap before the first dash"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, cw / 4, y),
+            RED,
+            "dash in the left half"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, cw - 1, y),
+            BLACK,
+            "gap after the last dash"
+        );
+
+        // Double top edge: a line, the gap, a line, down from the cell's top.
+        let t = stroke_thickness(double_stroke, r.cell_width);
+        assert!(t >= 3, "a double stroke is at least three pixels: {t}");
+        let line = 1.max((t + 1) / 3);
+        assert_eq!(px(&image, &r, 1, 0, cw / 2, 0), GREEN, "outer line");
+        assert_eq!(
+            px(&image, &r, 1, 0, cw / 2, line),
+            BLACK,
+            "gap between the lines"
+        );
+        assert_eq!(px(&image, &r, 1, 0, cw / 2, t - 1), GREEN, "inner line");
+    }
+
+    /// A rounded corner takes the outside colour, the arc meets the fill
+    /// without a gap, and nothing else does: a square corner is stroke, and
+    /// a rounded one without an outside colour is background. The three
+    /// cells sit a blank cell apart: adjacent outlined cells join, and a
+    /// neighbour's line running into a corner keeps that arm straight.
+    #[test]
+    fn borders_rounded_corner_takes_the_outside_fill() {
+        let outline = with_stroke(BorderSegments::OUTLINE, stroke(32, RED, false));
+        let rounded = BorderJoints::CORNERS;
+        let mut store = BorderStore::new();
+        let square_with_fill = intern(
+            &mut store,
+            BorderSet {
+                outside: BorderOutside::Rgb(0x00_00ff),
+                ..outline
+            },
+        );
+        let rounded_bare = intern(
+            &mut store,
+            BorderSet {
+                joints: rounded,
+                ..outline
+            },
+        );
+        let rounded_filled = intern(
+            &mut store,
+            BorderSet {
+                joints: rounded,
+                outside: BorderOutside::Rgb(0x00_00ff),
+                ..outline
+            },
+        );
+
+        let mut grid = Grid::new(5, 1, 0);
+        grid.set(0, 0, bordered(' ', square_with_fill));
+        grid.set(2, 0, bordered(' ', rounded_bare));
+        grid.set(4, 0, bordered(' ', rounded_filled));
+        let mut r = border_renderer(1, 5);
+        let image = r
+            .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+            .unwrap();
+
+        assert_eq!(
+            px(&image, &r, 0, 0, 0, 0),
+            RED,
+            "a square corner is stroke, however filled"
+        );
+        assert_eq!(
+            px(&image, &r, 2, 0, 0, 0),
+            BLACK,
+            "a rounded corner without an outside colour is background"
+        );
+        assert_eq!(
+            px(&image, &r, 4, 0, 0, 0),
+            BLUE,
+            "a rounded corner takes the outside colour"
+        );
+
+        // The arc's centre for the default radius (half the cell width,
+        // which runs through both half segments of a uniform outline), from
+        // the engine: half the stroke's thickness in from the edge plus r.
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+        let t = stroke_thickness(outline.stroke(BorderSegments::TOP_LEFT), r.cell_width);
+        let radius = (cw * i32::from(DEFAULT_RADIUS) + 128) / 256;
+        let radius = cw.min(ch).min(radius) as f32;
+        let centre = t as f32 / 2.0 + radius;
+        let outer = centre.max((t as f32 - centre).abs());
+        // Beyond the arc's outer edge every pixel of the corner square is
+        // covered by the fill or the arc itself: no seam between them.
+        let mut beyond = 0;
+        for y in 0..centre as i32 {
+            for x in 0..centre as i32 {
+                let (u, v) = (centre - (x as f32 + 0.5), centre - (y as f32 + 0.5));
+                if u * u + v * v <= outer * outer {
+                    continue;
+                }
+                beyond += 1;
+                assert_ne!(
+                    px(&image, &r, 4, 0, x, y),
+                    BLACK,
+                    "seam between the fill and the arc at ({x},{y})"
+                );
+            }
+        }
+        assert!(
+            beyond >= 3,
+            "the corner square has pixels beyond the arc: {beyond}"
+        );
+        // The box's interior, past the arc's inner edge, stays background.
+        assert_eq!(
+            px(
+                &image,
+                &r,
+                4,
+                0,
+                (centre - 1.0) as i32,
+                (centre - 1.0) as i32
+            ),
+            BLACK,
+            "inside the rounded corner"
+        );
+        // The straight edges away from the corners are stroke, as before.
+        assert_eq!(
+            px(&image, &r, 4, 0, 0, ch / 2),
+            RED,
+            "left edge between the arcs"
+        );
+    }
+
+    /// A layer-0 stroke draws under text and a layer-1 stroke over it.
+    #[test]
+    fn borders_layer_below_and_above_text() {
+        let below = with_stroke(BorderSegments::HORIZONTAL, stroke(64, RED, false));
+        let mut above = below;
+        for s in above.strokes.iter_mut() {
+            s.above = true;
+        }
+        let mut store = BorderStore::new();
+        let below = intern(&mut store, below);
+        let above = intern(&mut store, above);
+
+        // A full block paints the whole cell foreground, so where the
+        // centreline ends up is exactly the layer question. The foreground
+        // is an explicit RGB white: the default ANSI white is (192,192,192).
+        let block = |id| {
+            let mut cell = bordered('█', id);
+            cell.set_fg(crate::color::Color::Rgb(255, 255, 255));
+            cell
+        };
+        let mut grid = Grid::new(2, 2, 0);
+        grid.set(0, 0, block(below));
+        grid.set(1, 0, block(above));
+        grid.set(0, 1, bordered(' ', below));
+        let mut r = border_renderer(2, 2);
+        let image = r
+            .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+            .unwrap();
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+
+        assert_eq!(
+            px(&image, &r, 0, 1, cw / 2, ch / 2),
+            RED,
+            "the control cell's centreline draws"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, cw / 2, ch / 2),
+            WHITE,
+            "a layer-0 stroke draws under the glyph"
+        );
+        assert_eq!(
+            px(&image, &r, 1, 0, cw / 2, ch / 2),
+            RED,
+            "a layer-1 stroke draws over the glyph"
+        );
+        assert_eq!(
+            px(&image, &r, 1, 0, cw / 2, 0),
+            WHITE,
+            "the layer-1 stroke covers only its row"
+        );
+    }
+
+    /// The strictly per-cell draw order the renderer used before borders:
+    /// background, glyph, decorations, cell by cell. A screen that draws no
+    /// border must render exactly this through the border-aware entry point
+    /// too, with a non-empty table no cell references and an id past the
+    /// table. (The fixture's bold `X` is what tells the orders apart: its
+    /// faux-bold copy bleeds one pixel into the next cell, which only the
+    /// per-cell order covers.)
+    #[test]
+    fn borders_free_screen_renders_pixel_identically() {
+        fn legacy_render_grid(renderer: &mut Renderer, grid: &Grid) -> RgbaImage {
+            let bg = renderer.config.background_color.unwrap_or((0, 0, 0));
+            let mut image = RgbaImage::from_pixel(
+                renderer.canvas_width,
+                renderer.canvas_height,
+                Rgba([bg.0, bg.1, bg.2, 255]),
+            );
+            for row in 0..grid.rows() {
+                for col in 0..grid.cols() {
+                    let Some(cell) = grid.get(col, row) else {
+                        continue;
+                    };
+                    let x = col as u32 * renderer.cell_width + renderer.config.padding_px;
+                    let y = row as u32 * renderer.cell_height + renderer.config.padding_px;
+                    if cell.flags.wide_char_spacer() {
+                        continue;
+                    }
+                    let (fg, bg) = renderer.resolve_colors(cell);
+                    renderer.render_background(&mut image, x, y, bg);
+                    if !cell.flags.hidden() && cell.c != ' ' {
+                        renderer
+                            .render_char(
+                                &mut image,
+                                cell.c,
+                                GlyphDraw {
+                                    x,
+                                    y,
+                                    fg,
+                                    bold: cell.flags.bold(),
+                                },
+                                bg,
+                                cell.flags.italic(),
+                            )
+                            .unwrap();
+                    }
+                    if cell.flags.underline() {
+                        renderer.render_underline(&mut image, x, y, cell.flags.underline_style, fg);
+                    }
+                    if cell.flags.strikethrough() {
+                        renderer.render_strikethrough(&mut image, x, y, fg);
+                    }
+                    if cell.flags.overline() {
+                        renderer.render_overline(&mut image, x, y, fg);
+                    }
+                }
+            }
+            image
+        }
+
+        use crate::color::Color;
+        let mut grid = Grid::new(8, 3, 0);
+        for (col, c) in "Hello".chars().enumerate() {
+            grid.set(col, 0, Cell::new(c));
+        }
+        let mut red = Cell::new('X');
+        red.set_fg(Color::Rgb(255, 0, 0));
+        red.set_bg(Color::Rgb(0, 0, 255));
+        red.flags.set_bold(true);
+        grid.set(5, 0, red);
+        let mut underlined = Cell::new('U');
+        underlined.flags.set_underline(true);
+        underlined.flags.underline_style = UnderlineStyle::Curly;
+        grid.set(6, 0, underlined);
+        let mut struck = Cell::new('S');
+        struck.flags.set_strikethrough(true);
+        struck.flags.set_overline(true);
+        struck.flags.set_reverse(true);
+        grid.set(7, 0, struck);
+        grid.set(0, 1, Cell::new('█'));
+        grid.set(1, 1, Cell::new('▀'));
+        grid.set(2, 1, Cell::new('世'));
+        let mut spacer = Cell::new(' ');
+        spacer.flags.set_wide_char_spacer(true);
+        grid.set(3, 1, spacer);
+        let mut dim = Cell::new('d');
+        dim.flags.set_dim(true);
+        grid.set(4, 1, dim);
+        let mut hidden = Cell::new('h');
+        hidden.flags.set_hidden(true);
+        grid.set(5, 1, hidden);
+
+        let mut store = BorderStore::new();
+        intern(
+            &mut store,
+            with_stroke(BorderSegments::OUTLINE, stroke(32, RED, true)),
+        );
+        // A cell whose id points past the table has no borders either.
+        grid.get_mut(6, 0).unwrap().border_id = 99;
+
+        let mut r = border_renderer(3, 8);
+        let legacy = legacy_render_grid(&mut r, &grid);
+        let aware = r
+            .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+            .unwrap();
+        assert_same_pixels(
+            &r,
+            &aware,
+            &legacy,
+            "a screen that draws no border renders as the per-cell order",
+        );
+        let plain = r.render_grid(&grid, None, &[]).unwrap();
+        assert_same_pixels(&r, &plain, &legacy, "the border-free entry point");
+    }
+
+    /// Measurement harness, not a gate: the worst case for the border path,
+    /// a full 200x50 screen where every cell carries a rounded outline with
+    /// an outside colour, inside and centred, at a 10x20 and a 16x32 cell.
+    /// Prints the rectangle count and the whole-render time. Run with
+    /// `--ignored --nocapture` in a release build for numbers worth quoting.
+    #[test]
+    #[ignore = "measurement harness: prints the worst-case border render cost; run with --ignored --nocapture"]
+    fn borders_worst_case_render_cost() {
+        let mut grid = Grid::new(200, 50, 0);
+        let runs = 5;
+        for centered in [false, true] {
+            let mut store = BorderStore::new();
+            let mut set = with_stroke(BorderSegments::OUTLINE, stroke(16, RED, centered));
+            set.joints = BorderJoints::CORNERS;
+            set.outside = BorderOutside::Rgb(0x00_00ff);
+            let id = intern(&mut store, set);
+            for row in 0..50 {
+                for col in 0..200 {
+                    grid.set(col, row, bordered(' ', id));
+                }
+            }
+            for (cw, ch) in [(10u32, 20u32), (16, 32)] {
+                let mut r = border_renderer(50, 200);
+                r.cell_width = cw;
+                r.cell_height = ch;
+                r.canvas_width = 200 * cw + 2 * r.config.padding_px;
+                r.canvas_height = 50 * ch + 2 * r.config.padding_px;
+                let rects: usize = r.collect_borders(&grid, &store).iter().map(Vec::len).sum();
+                let _ = r
+                    .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+                    .unwrap();
+                let start = std::time::Instant::now();
+                for _ in 0..runs {
+                    let _ = r
+                        .render_grid_with_borders(&grid, None, &[], &store, WHITE)
+                        .unwrap();
+                }
+                let per = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+                let placement = if centered { "centred" } else { "inside" };
+                eprintln!(
+                    "200x50 rounded {placement} outline, cell {cw}x{ch}: {rects} border rectangles, whole render {per:.0} us (mean of {runs})"
+                );
+            }
+        }
     }
 }
