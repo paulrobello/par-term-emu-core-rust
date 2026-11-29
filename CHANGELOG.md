@@ -11,8 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cell border protocol data model (`par_term_emu_core_rust::cell_borders`):
   border sets and strokes, the strict `DCS 1 + b cell-border` payload parser,
   an interned store with stable ids capped at 65,535 sets, shared-edge
-  resolution, and a `fuzz-cell_border` target. No terminal behaviour changes
+  resolution, and a `fuzz-cell_border` target. No terminal behavior changes
   yet.
+- **Cell borders: shared geometry engine.** `cell_borders::border_geometry`
+  turns a cell's border set, its four neighbours and the cell size into the
+  rectangles every rasteriser draws (CPU screenshot, GPU quads, web port).
+  Ported from the reference with its integer arithmetic: Unicode box-drawing
+  joins for double lines, per-half-segment dashes and dots, rounded joints,
+  radius clamping and continuation, 4x4-supersampled arcs, and the outside
+  fill on its own layer. Pinned by a 66-case golden fixture for the
+  TypeScript port.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline
