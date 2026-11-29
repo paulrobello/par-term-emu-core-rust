@@ -44,6 +44,7 @@ mod state;
 pub mod trigger;
 mod write;
 // Themed `impl Terminal` blocks split out of this hub file (ARC-003).
+mod border_reclaim;
 mod cell_border_api;
 mod damage;
 mod events_api;
@@ -1248,6 +1249,7 @@ impl Terminal {
     /// original early return when data is being buffered for synchronized-
     /// update coalescing rather than parsed immediately.
     fn process_internal(&mut self, data: &[u8]) -> bool {
+        self.borders.begin_pass();
         let responses_before = self.response_buffer.len();
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());

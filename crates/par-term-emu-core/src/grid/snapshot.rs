@@ -3,6 +3,7 @@
 //! Lives in `grid` so the grid can capture and restore itself without
 //! depending on the `terminal` layer; `terminal::replay_snapshot` re-exports it.
 
+use super::Grid;
 use crate::cell::Cell;
 use crate::zone::Zone;
 
@@ -48,5 +49,47 @@ impl GridSnapshot {
         };
         self.cells.iter_mut().for_each(&map);
         self.scrollback_cells.iter_mut().for_each(&map);
+    }
+}
+
+impl Grid {
+    /// Call `visit` with the border id of every cell that carries one, on
+    /// the screen and in the scrollback. Screen cells at or past
+    /// `row_used` are `Cell::default()` and skipped; a scrollback line is
+    /// visited whole, since a compact line is only as long as its written
+    /// cells. The sweep that decides which interned sets are still
+    /// referenced runs this over both grids.
+    pub(crate) fn for_each_border_id(&self, mut visit: impl FnMut(u32)) {
+        for (row, &used) in self.screen.iter().zip(&self.row_used) {
+            for cell in &row[..used] {
+                if cell.border_id != 0 {
+                    visit(cell.border_id);
+                }
+            }
+        }
+        for line in &self.scrollback_rows {
+            for cell in line.iter() {
+                if cell.border_id != 0 {
+                    visit(cell.border_id);
+                }
+            }
+        }
+    }
+
+    /// Map every cell's border id through `remap` (`remap[id]` is the id
+    /// `id` reads as now; a missing entry reads as no borders) and mark
+    /// every row's content changed, so a renderer holding any earlier
+    /// generation repaints the grid rather than drawing a reused id.
+    pub(crate) fn remap_border_ids(&mut self, remap: &[u32]) {
+        let map = |cell: &mut Cell| {
+            cell.border_id = remap.get(cell.border_id as usize).copied().unwrap_or(0)
+        };
+        for row in &mut self.screen {
+            row.iter_mut().for_each(&map);
+        }
+        for line in &mut self.scrollback_rows {
+            line.iter_mut().for_each(&map);
+        }
+        self.mark_rows_content(0, self.rows.saturating_sub(1));
     }
 }

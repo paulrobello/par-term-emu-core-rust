@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Character set designation for G0/G1 charset slots.
 ///
@@ -814,6 +815,14 @@ pub(crate) struct BorderState {
     /// The feature list the capability query is answered with; `None` never
     /// answers. Host configuration like `enabled`. Off by default.
     pub(crate) features: Option<CellBorderFeatures>,
+    /// Reclamation budget: whether this parse pass already ran a sweep.
+    /// Reset at the start of every pass, so one pass costs at most one.
+    swept_this_pass: bool,
+    /// When the last sweep ran; `None` until the first.
+    last_sweep: Option<Instant>,
+    /// How many sweeps have run since the table was installed. Tests read
+    /// it to prove the no-exhaustion path never sweeps.
+    sweeps: u64,
 }
 
 /// The right-edge segments a wide character's base cell drops.
@@ -831,7 +840,8 @@ impl BorderState {
     /// Install `store`, a table read back from a snapshot, in place of the
     /// current one and drop the cached variants: they are derived again from
     /// the new table on demand. The enablement switches are host
-    /// configuration and stay as they were.
+    /// configuration and stay as they were, and so does the sweep budget: a
+    /// restore does not buy a fresh sweep.
     pub(crate) fn replace_store(&mut self, store: BorderStore) {
         self.store = store;
         self.wide = HashMap::new();
@@ -855,18 +865,6 @@ impl BorderState {
         pair
     }
 
-    /// [`Self::wide_variants`] for a pen about to be committed: the
-    /// variants are made now so a full table refuses the pen command whole,
-    /// before any cell carries the pen.
-    pub(crate) fn ensure_wide_variants(&mut self, id: u32) -> Result<(), BorderStoreError> {
-        if id == 0 || self.wide.contains_key(&id) {
-            return Ok(());
-        }
-        let pair = self.try_wide_variants(id)?;
-        self.wide.insert(id, pair);
-        Ok(())
-    }
-
     fn try_wide_variants(&mut self, id: u32) -> Result<(u32, u32), BorderStoreError> {
         let set = self.store.get(id);
         let base = self
@@ -876,6 +874,99 @@ impl BorderState {
             .store
             .intern(masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES))?;
         Ok((base, spacer))
+    }
+
+    /// The sets a pen holding `set` needs interned before it commits: the
+    /// set itself and the two variants a wide character printed with it
+    /// stores on its cells. Interning them as one batch
+    /// ([`BorderStore::intern_all`]) makes a full table refuse the pen
+    /// command whole, with no pen set left behind.
+    pub(crate) fn wide_variant_batch(set: BorderSet) -> [BorderSet; 3] {
+        [
+            set,
+            masked(set, WIDE_BASE_DROPS, WIDE_BASE_SQUARES),
+            masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES),
+        ]
+    }
+
+    /// Remember that pen `id` prints its wide characters with
+    /// `(base, spacer)`, the ids [`Self::wide_variant_batch`] interned to.
+    /// Id 0 needs no entry: it never reaches the cache.
+    pub(crate) fn cache_wide_variants(&mut self, id: u32, base: u32, spacer: u32) {
+        if id != 0 {
+            self.wide.insert(id, (base, spacer));
+        }
+    }
+
+    /// Mark `base` and `spacer` in `live` for every cached pair whose key
+    /// is already live: the cache promises that a live key resolves to its
+    /// pair, so a live key keeps both variants with it. A dead key keeps
+    /// nothing: its entry is dropped by [`Self::remap_wide_variants`].
+    pub(crate) fn mark_cached_variants(&self, live: &mut [bool]) {
+        for (key, (base, spacer)) in &self.wide {
+            if live.get(*key as usize).copied().unwrap_or(false) {
+                for id in [*base, *spacer] {
+                    if let Some(slot) = live.get_mut(id as usize) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rebuild the cache through `remap` after a compaction: keys and both
+    /// ids of every value are old ids. An entry whose key was dropped goes,
+    /// so the cache never keeps a set alive on its own.
+    pub(crate) fn remap_wide_variants(&mut self, remap: &[u32]) {
+        let map = |id: u32| remap.get(id as usize).copied().unwrap_or(0);
+        self.wide = self
+            .wide
+            .iter()
+            .filter_map(|(key, (base, spacer))| {
+                let key = map(*key);
+                (key != 0).then_some((key, (map(*base), map(*spacer))))
+            })
+            .collect();
+    }
+
+    /// Start of a parse pass: this pass has not swept yet.
+    pub(crate) fn begin_pass(&mut self) {
+        self.swept_this_pass = false;
+    }
+
+    /// Whether a sweep may run now: at most one per pass, and
+    /// `interval` at least between two.
+    pub(crate) fn sweep_allowed(&self, interval: std::time::Duration) -> bool {
+        !self.swept_this_pass && self.last_sweep.is_none_or(|at| at.elapsed() >= interval)
+    }
+
+    /// Charge the budget for a sweep, fruitful or not: both scan every cell.
+    pub(crate) fn record_sweep(&mut self) {
+        self.swept_this_pass = true;
+        self.last_sweep = Some(Instant::now());
+        self.sweeps += 1;
+    }
+
+    /// How many sweeps have run since the table was installed.
+    #[cfg(test)]
+    pub(crate) fn sweep_count(&self) -> u64 {
+        self.sweeps
+    }
+
+    /// Test hook: forget the pass and the clock, so the next full table may
+    /// sweep however recent the last one was.
+    #[cfg(test)]
+    pub(crate) fn allow_sweep_now(&mut self) {
+        self.swept_this_pass = false;
+        self.last_sweep = None;
+    }
+
+    /// Test hook: the opposite of [`Self::allow_sweep_now`]. Pins the clock
+    /// so the interval refuses a sweep however slowly the test runs, where
+    /// a real `Instant` would release under load.
+    #[cfg(test)]
+    pub(crate) fn hold_sweep_clock(&mut self) {
+        self.last_sweep = Instant::now().checked_add(std::time::Duration::from_secs(3600));
     }
 }
 

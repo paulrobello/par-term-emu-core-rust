@@ -101,8 +101,7 @@ impl Terminal {
     ) -> Result<(), BorderStoreError> {
         match command {
             CellBorderCommand::Pen(change) => {
-                let next = self.borders.store.apply(self.attrs.border_id, *change)?;
-                self.borders.ensure_wide_variants(next)?;
+                let next = self.intern_border_pen(*change)?;
                 self.attrs.border_id = next;
                 Ok(())
             }
@@ -117,7 +116,28 @@ impl Terminal {
     /// `change` to each cell of the rectangle from the cursor and intern the
     /// result per cell. The first cell whose result cannot be interned ends
     /// the sweep, and its error is returned.
+    ///
+    /// When that refusal is a full table, the dead ids are swept
+    /// ([`Terminal::reclaim_borders`]) and the rectangle is painted again. A
+    /// change is idempotent, so the cells the first pass already painted come
+    /// out the same, and a sweep that freed nothing refuses at the same cell.
     fn paint_cell_border_rectangle(
+        &mut self,
+        change: BorderChange,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(), BorderStoreError> {
+        match self.paint_rectangle_once(change, rows, cols) {
+            Err(BorderStoreError::TableFull) => {
+                self.reclaim_borders();
+                self.paint_rectangle_once(change, rows, cols)
+            }
+            painted => painted,
+        }
+    }
+
+    /// One pass of [`Self::paint_cell_border_rectangle`], without the sweep.
+    fn paint_rectangle_once(
         &mut self,
         change: BorderChange,
         rows: u16,

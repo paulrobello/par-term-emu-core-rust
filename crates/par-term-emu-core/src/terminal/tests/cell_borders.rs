@@ -792,7 +792,7 @@ fn a_bordered_blank_cell_counts_as_content_for_row_bookkeeping() {
 // ─── apply_cell_border ─────────────────────────────────────────────────────
 
 #[test]
-fn apply_cell_border_ignores_query_paints_and_refuses_when_the_table_is_full() {
+fn apply_cell_border_ignores_query_paints_and_reclaims_a_full_table_of_dead_sets() {
     let mut t = Terminal::new(8, 4);
     apply(&mut t, pen_segments(BorderSegments::TOP, 16));
     let p = pen_id(&t);
@@ -815,15 +815,18 @@ fn apply_cell_border_ignores_query_paints_and_refuses_when_the_table_is_full() {
     let lined = id(&t, 1, 0);
     assert!((1..8).all(|col| id(&t, col, 0) == lined));
 
-    // A full table refuses a pen change needing a new set; nothing changes.
+    // A full table of sets nothing references is swept before the pen
+    // change is allowed: every one of them goes, and the pen lands as the
+    // table's only set. A table of live sets refuses; see `border_reclaim`.
     let mut t = Terminal::new(8, 4);
     fill_table(&mut t);
     assert_eq!(
         t.apply_cell_border(&pen_segments(BorderSegments::TOP, 16)),
-        Err(BorderStoreError::TableFull)
+        Ok(())
     );
-    assert_eq!(pen_id(&t), 0);
-    assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
+    assert_eq!(pen_id(&t), 1);
+    assert_eq!(t.border_store().len(), 1);
+    assert_eq!(t.border_pen().stroke(BorderSegments::TOP_LEFT), outline(16));
 }
 
 /// Intern distinct sets until the table holds [`MAX_BORDER_SETS`].
@@ -844,8 +847,10 @@ fn fill_table(t: &mut Terminal) {
 }
 
 /// A rectangle whose first cells land on interned sets but whose fourth
-/// needs a new one stops there: the first three are painted, the fourth and
-/// the rest keep what they had, and the error names the full table.
+/// needs a new one stops there while the sweep is not allowed: the first
+/// three are painted, the fourth and the rest keep what they had, and the
+/// error names the full table. With the sweep allowed, the dead sets go and
+/// the same rectangle paints whole.
 #[test]
 fn a_rectangle_stops_at_a_full_table_and_leaves_the_rest_unchanged() {
     let mut t = Terminal::new(8, 1);
@@ -873,18 +878,37 @@ fn a_rectangle_stops_at_a_full_table_and_leaves_the_rest_unchanged() {
     t.process(b"\x1b[1;1H");
     fill_table(&mut t);
     assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
+    let paint = CellBorderCommand::Paint {
+        change: all,
+        rows: 1,
+        cols: 8,
+    };
 
+    // With the sweep clock pinned the rectangle stops as it did before
+    // reclamation: the sweep is not allowed, so the full table stays full.
+    t.borders.hold_sweep_clock();
     assert_eq!(
-        t.apply_cell_border(&CellBorderCommand::Paint {
-            change: all,
-            rows: 1,
-            cols: 8,
-        }),
+        t.apply_cell_border(&paint),
         Err(BorderStoreError::TableFull)
     );
     let ids: Vec<u32> = (0..8).map(|col| id(&t, col, 0)).collect();
     assert_eq!(ids, vec![lined, lined, lined, rounded_id, 0, 0, 0, 0]);
     assert_eq!(t.border_store().len(), MAX_BORDER_SETS as usize);
+
+    // Once the sweep is allowed, the same rectangle sweeps the dead sets
+    // and paints whole. The change is idempotent, so the three cells the
+    // first pass painted come out the same, and the fourth keeps its
+    // rounded joints under the new strokes.
+    let (lined_set, rounded_set) = (set(&t, 1, 0), set(&t, 3, 0));
+    t.borders.allow_sweep_now();
+    assert_eq!(t.apply_cell_border(&paint), Ok(()));
+    assert_eq!(t.border_store().len(), 3);
+    for col in (0..8).filter(|col| *col != 3) {
+        assert_eq!(set(&t, col, 0), lined_set, "cell {col}");
+    }
+    let fourth = set(&t, 3, 0);
+    assert_eq!(fourth.strokes, lined_set.strokes);
+    assert_eq!(fourth.joints, rounded_set.joints);
 }
 
 // ─── Snapshots ─────────────────────────────────────────────────────────────
