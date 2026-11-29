@@ -241,7 +241,7 @@ assert_eq!(stroke.width, 16);
 
 ### Drawing with the geometry engine
 
-Do not re-derive the drawing rules. `cell_borders::border_geometry` is a pure function of a cell's set, its four neighbours' sets and the cell size in device pixels, and it is the single source of those rules for every rasteriser (the screenshot renderer is the reference consumer; a TypeScript port is pinned to a golden fixture generated from it). It emits every `BorderRect` to paint, in paint order, each carrying a `BorderPaint` (a stroke or the outside color), a coverage `alpha` (255 except on anti-aliased arc edges) and a `layer()` of `OutsideFill`, `BelowText` or `AboveText`.
+Do not re-derive the drawing rules. `cell_borders::border_geometry` is a pure function of a cell's set, its four neighbours' sets and the cell size in device pixels, and it is the single source of those rules for every rasteriser (the screenshot renderer is the reference consumer; a TypeScript port is pinned to a golden fixture generated from it). It emits every `BorderRect` to paint. The rectangles are neither in drawing order nor clipped, so the renderer sorts them by `layer()` and clips them to the viewport. Each carries a `BorderPaint` (a stroke or the outside color), a coverage `alpha` (255 except on anti-aliased arc edges) and a `layer()` of `OutsideFill`, `BelowText` or `AboveText`.
 
 ```rust
 use par_term_emu_core_rust::cell_borders::{
@@ -294,7 +294,7 @@ A renderer that consumes the rectangles must honour these rules:
 - **Redraw neighbour rows.** Joins and arcs depend on the cells above and below, so a changed row needs its neighbours redrawn too. The core already marks the rows above and below a rectangle command as damaged; a renderer that diffs per row must apply the same expansion.
 - **Skip everything when the table is empty.** `BorderStore::is_empty()` means no bordered cell exists, and the engine costs nothing.
 
-The styled ANSI export, the Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders yet. The screenshot renderer does, through `screenshot::render_grid_with_borders`; `render_terminal` and `save_terminal` draw the terminal's borders, and SVG output does not.
+The styled ANSI exports carry borders too: `export_screen_restore_sequence`, `export_visible_screen_styled`, `export_visible_screen_styled_lines` and `export_scrollback` in an ANSI format emit `cell-border` pen commands. `cell_borders::encode_pen_transition`, `pen_transition_is_lossy`, `encode_pen_reset` and `encode_paint` write the protocol for any embedder that must redraw a terminal elsewhere. The Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders yet. The screenshot renderer does, through `screenshot::render_grid_with_borders`; `render_terminal` and `save_terminal` draw the terminal's borders, and SVG output does not.
 
 ## Resize and Scrollback Modes
 

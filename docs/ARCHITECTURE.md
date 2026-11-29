@@ -467,13 +467,11 @@ pub struct Terminal {
     tab_stops: Vec<bool>,
     response_buffer: Vec<u8>,
     parser: vte::Parser,
-    osc_scratch: Vec<u8>,               // Reused by the incremental OSC guard (SEC-003)
     pending_wrap: bool,
     pixels: PixelSizeState,             // Text-area pixel width and height (XTWINOPS 14)
     host: HostConfig,                   // Embedder configuration carried whole across RIS (ARC-100)
     conformance_level: ConformanceLevel,
-    warning_bell_volume: u8,
-    margin_bell_volume: u8,
+    bell_volumes: BellVolumeState,      // VT520 warning and margin bell volumes (DECSWBV/DECSMBV)
     default_consumer_gen: u64,          // Damage generation seen by the built-in get_dirty_rows/mark_clean consumer
     selection: Option<Selection>,
 
@@ -510,11 +508,11 @@ pub struct Terminal {
     badge_state: BadgeState,             // OSC 1337 badge format + session vars
     triggers: TriggerState,              // Trigger registry + highlights
     charset_state: CharsetState,         // G0/G1 charset designations
+    output_budget: OutputBudgetState,    // Aggregate memory budget shared by the graphics, iTerm2 multipart and file-transfer stores (ENH-062)
+    parse_buffers: ParseBuffers,         // OSC scratch buffer and the pending print run, reused between parse passes
 
     // Kitty APC pre-filter (vte 0.15 doesn't expose APC payloads to `Perform`)
-    apc_filter_state: ApcFilterState,
-    apc_buffer: Vec<u8>,
-    apc_passthrough: Vec<u8>,
+    apc: ApcPrefilterState,              // Filter state, the in-flight Kitty APC payload, and the scratch buffer for the other bytes
     kitty_parser: KittyParser,
 }
 ```
@@ -525,6 +523,9 @@ Three pieces go further than state grouping (ARC-002):
 
 - **`EventBroker`** (`crates/par-term-emu-core/src/terminal/event_broker.rs`) owns the terminal event queue, the bell queue, the observer registry, the `poll_subscribed_events` subscription filter, the zone and observer ID counters, dispatch-batch extraction, and queue capping. `Terminal` owns one broker and delegates to it, and production code publishes through `EventBroker::push` rather than touching the queue. The queue is capped at `MAX_TERMINAL_EVENTS` (10,000) unpolled events, evicting already-dispatched events first.
 - **`TextAttributes`** is the current SGR pen (foreground, background, underline color, and `CellFlags`) as one `Copy` sub-struct, so the SGR and DECRQSS handlers take the pen instead of the whole terminal.
+- **Capability-scoped handlers.** Most `sequences/` handler families are free functions that take only the sub-structs, grid, or broker they touch instead of `&mut Terminal`. Examples: XTPUSHCOLORS/XTPOPCOLORS/XTREPORTCOLORS take `&mut ColorThemeState`, ICH/DCH and DECSERA take the `Grid`, ANSI SM/RM take `TerminalModes` + `EventBroker`, SGR (`handle_csi_style`) takes `TextAttributes`, `KeyboardState`, and `ColorThemeState`, OSC 9;4 takes `ProgressBellState`, OSC 1337 SetUserVar takes `BadgeState` + `EventBroker`, and the DCS Sixel command takes `DcsState`. Device-query replies go to `response_buffer`, passed as `&mut Vec<u8>`. List the current free functions with `grep -rn '^pub(crate) fn ' crates/par-term-emu-core/src/terminal/sequences/ --exclude=tests.rs`; a handler that still needs `&mut Terminal` is an indented `impl Terminal` method in the same files.
+
+**Deferred observer delivery.** `process()` and `resize()` end by delivering queued events to observers before they return. A caller that holds an exclusive lock around the terminal must not run observer callbacks under it, so `process_deferred()` and `resize_deferred()` do the same work and instead return an `ObserverDispatchBatch`, which the caller delivers with `batch.deliver()` after releasing the lock. `PtySession` uses this in its reader thread (`pty_session/reader.rs`) and its resize path (`pty_session/io.rs`), as does the streaming server's `MuxSessionFactory`. A resize that reflows zones off the scrollback floor delivers their `ZoneScrolledOut` events the same way.
 
 ### 7. Cell Borders
 
@@ -547,16 +548,13 @@ The module depends on no `Terminal` or grid type and compiles under `--no-defaul
 
 **Reclamation.** The table is capped at 65,535 sets. When a command needs a new set and the table is full, `border_reclaim.rs` marks every id a cell of either grid, the pen, the saved pen or a cached wide pair still references, compacts the table, remaps every holder and marks both grids for a full repaint, and the command retries once. A sweep is linear in the number of cells and an application can trigger it on purpose, so it is limited to one per parse pass and one per second; between allowed sweeps a full table refuses new sets and existing sets keep working.
 
-**Geometry engine.** `border_geometry(sink, set, neighbors, cell_width, cell_height)` is a pure function of a cell's set, its four neighbours' sets (`BorderNeighbors`) and the cell size in device pixels. It resolves shared edges, plans joins and arcs, and emits `BorderRect` values in paint order, each with a `BorderPaint` and a coverage alpha; `BorderRect::layer()` sorts them into `OutsideFill`, `BelowText` and `AboveText`. Coordinates are relative to the cell's top-left and a centred stroke straddles the edge, so rectangles may be negative or overflow the cell and the caller clips to the viewport. Cell dimensions are clamped to `MAX_CELL_PIXELS` (256). This engine is the single source of drawing rules for every rasteriser; a port (such as a TypeScript one) is pinned to `fixtures/geometry_golden.json`, generated from it.
+**Geometry engine.** `border_geometry(sink, set, neighbors, cell_width, cell_height)` is a pure function of a cell's set, its four neighbours' sets (`BorderNeighbors`) and the cell size in device pixels. It resolves shared edges, plans joins and arcs, and emits `BorderRect` values, not in drawing order, each with a `BorderPaint` and a coverage alpha; the renderer sorts them by `BorderRect::layer()` into `OutsideFill`, `BelowText` and `AboveText`. Coordinates are relative to the cell's top-left and a centred stroke straddles the edge, so rectangles may be negative or overflow the cell and the caller clips to the viewport. Cell dimensions are clamped to `MAX_CELL_PIXELS` (256). This engine is the single source of drawing rules for every rasteriser; a port (such as a TypeScript one) is pinned to `fixtures/geometry_golden.json`, generated from it.
 
 **Screenshot layering.** `screenshot::render_grid_with_borders` collects every rectangle the grid's bordered cells draw, bucketed by layer. When any border is drawn the draw runs in fixed layers, because a strictly per-cell order cannot satisfy the protocol: every cell background, then outside fills, below-text strokes, glyphs and their decorations, above-text strokes, graphics, and the cursor (a block cursor blends over borders; the other shapes draw above them). Neighbours come from the displayed rows only, so a view taken at a scroll offset joins nothing to the lines just outside it. When no border is drawn the layers are empty and the renderer keeps its per-cell order, which makes a border-free screen render pixel for pixel as before.
 
 **Snapshot format.** `TerminalSnapshot` carries `border_sets` (the table in id order, omitted when empty), `border_id` (the pen, omitted when 0) and `saved_border_id` (omitted when 0), and `CellSerde` carries `border_id` omitted when 0, so a file written before borders existed is byte-identical. Restore installs the table first through `BorderStore::from_sets`, which rejects a table that holds the empty set or more than the cap and remaps duplicate sets, then clamps every out-of-range id to 0. The file is not trusted and restore never panics. The two switches are not part of the snapshot.
 
-**Not carried yet.** The styled ANSI export (`grid/export.rs`), the Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders. The SVG screenshot format does not either.
-- **Capability-scoped handlers.** Most `sequences/` handler families are free functions that take only the sub-structs, grid, or broker they touch instead of `&mut Terminal`. Examples: XTPUSHCOLORS/XTPOPCOLORS/XTREPORTCOLORS take `&mut ColorThemeState`, ICH/DCH and DECSERA take the `Grid`, ANSI SM/RM take `TerminalModes` + `EventBroker`, SGR (`handle_csi_style`) takes `TextAttributes`, `KeyboardState`, and `ColorThemeState`, OSC 9;4 takes `ProgressBellState`, OSC 1337 SetUserVar takes `BadgeState` + `EventBroker`, and the DCS Sixel command takes `DcsState`. Device-query replies go to `response_buffer`, passed as `&mut Vec<u8>`. List the current free functions with `grep -rn '^pub(crate) fn ' crates/par-term-emu-core/src/terminal/sequences/ --exclude=tests.rs`; a handler that still needs `&mut Terminal` is an indented `impl Terminal` method in the same files.
-
-**Deferred observer delivery.** `process()` and `resize()` end by delivering queued events to observers before they return. A caller that holds an exclusive lock around the terminal must not run observer callbacks under it, so `process_deferred()` and `resize_deferred()` do the same work and instead return an `ObserverDispatchBatch`, which the caller delivers with `batch.deliver()` after releasing the lock. `PtySession` uses this in its reader thread (`pty_session/reader.rs`) and its resize path (`pty_session/io.rs`), as does the streaming server's `MuxSessionFactory`. A resize that reflows zones off the scrollback floor delivers their `ZoneScrolledOut` events the same way.
+**Carried by the styled ANSI export.** `grid/export.rs` has border-aware twins of its styled exporters (`export_styled_buffer_with_borders`, `export_visible_screen_styled_with_borders`, `export_visible_screen_styled_lines_with_borders`, `export_scrollback_styled_with_borders`), and the terminal-level exports in `terminal/semantic_snapshot.rs` use them, so the replay sequence, the styled screen and the ANSI scrollback emit `cell-border` pen commands. `cell_borders/encode.rs` writes the protocol: `encode_pen_transition` (with `pen_transition_is_lossy` flagging the one transition pen commands cannot express, which the exporter handles with SGR 0 and a re-sent style), `encode_pen_reset`, `encode_paint` and `wide_pen`. The Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders yet. The SVG screenshot format does not either.
 
 ## ANSI Sequence Processing
 
