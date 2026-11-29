@@ -28,6 +28,7 @@
 //! ([`CellBorderFeatures`](crate::cell_borders::CellBorderFeatures)), so a
 //! change to the draft touches one module.
 
+mod encode;
 mod geometry;
 mod parse;
 mod store;
@@ -35,6 +36,9 @@ mod store;
 #[cfg(test)]
 mod geometry_tests;
 
+pub use encode::{
+    encode_paint, encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen,
+};
 pub use geometry::{
     border_geometry, BorderLayer, BorderNeighbors, BorderPaint, BorderRect, DEFAULT_RADIUS,
     MAX_CELL_PIXELS,
