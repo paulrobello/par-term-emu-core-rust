@@ -50,6 +50,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limited to one per parse pass and one per second. A pen command that is
   refused now interns nothing, where it could previously leave one orphan set
   behind.
+- **Cell borders: the styled ANSI exports carry them.**
+  `export_screen_restore_sequence`, `export_visible_screen_styled`,
+  `export_visible_screen_styled_lines` and `export_scrollback` in an ANSI
+  format emit `cell-border` pen commands, so a terminal with borders enabled
+  rebuilds them on replay, on screen and in the scrollback; `capture-pane -e`
+  and the streaming initial screen inherit this. New
+  `cell_borders::encode_pen_transition`, `pen_transition_is_lossy`,
+  `encode_pen_reset`, `encode_paint` and `wide_pen` write the protocol. A
+  screen without borders exports byte for byte as before.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline
