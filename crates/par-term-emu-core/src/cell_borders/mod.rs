@@ -38,9 +38,9 @@ pub const CELL_BORDER_VERSION: u8 = 1;
 /// The DCS payload namespace every command starts with.
 pub const CELL_BORDER_NAMESPACE: &str = "cell-border";
 
-/// A `cell-border` DCS payload longer than this is ignored whole. The DCS
-/// routing layer drops it first; the parser repeats the check so no caller
-/// can hand it a larger one by mistake.
+/// A `cell-border` DCS payload longer than this is ignored whole. The parser
+/// enforces it on the body it is given, so a caller that buffers payloads
+/// can also drop a longer one before parsing without changing the outcome.
 ///
 /// cap: Bytes of one `cell-border` DCS payload (the body between `ESC P 1 + b` and `ST`) the parser accepts; a longer payload is ignored whole.
 pub const MAX_CELL_BORDER_PAYLOAD_BYTES: usize = 256;
@@ -250,6 +250,12 @@ impl BorderStroke {
 /// A cell's complete border state: the twelve strokes in segment-bit order,
 /// the eight joint flags, one outside colour and one radius shared by all of
 /// the cell's rounded joints.
+///
+/// An absent segment is [`BorderStroke::EMPTY`]. [`BorderStore::intern`]
+/// stores a set exactly as given, so a hand-built set whose absent strokes
+/// differ from `EMPTY` in another field is a distinct, non-empty set that
+/// draws nothing. Build sets with `EMPTY` for absent segments; everything
+/// the parser produces already does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BorderSet {
@@ -400,17 +406,17 @@ bitflags! {
     }
 }
 
-/// The feature names in the order the spec lists them, which is also the
-/// order the reference terminal reports them.
+/// The feature names in the order the reference terminal reports them. The
+/// spec lists `style` before `priority` but fixes no order for the reply.
 const FEATURE_NAMES: [(CellBorderFeatures, &str); 10] = [
     (CellBorderFeatures::PEN, "pen"),
     (CellBorderFeatures::RECT, "rect"),
     (CellBorderFeatures::HALF, "half"),
     (CellBorderFeatures::CENTER, "center"),
     (CellBorderFeatures::PALETTE, "palette"),
+    (CellBorderFeatures::PRIORITY, "priority"),
     (CellBorderFeatures::STYLE, "style"),
     (CellBorderFeatures::ROUND, "round"),
-    (CellBorderFeatures::PRIORITY, "priority"),
     (CellBorderFeatures::OUTSIDE, "outside"),
     (CellBorderFeatures::RADIUS, "radius"),
 ];
@@ -574,10 +580,23 @@ mod tests {
     }
 
     #[test]
+    fn full_feature_list_matches_the_reference_reply() {
+        // The reference terminal's reply, byte for byte (borders.zig).
+        let reply = format!(
+            "\x1bP1+b{CELL_BORDER_NAMESPACE};ok;{CELL_BORDER_VERSION};{}\x1b\\",
+            CellBorderFeatures::ALL
+        );
+        assert_eq!(
+            reply,
+            "\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette,priority,style,round,outside,radius\x1b\\"
+        );
+    }
+
+    #[test]
     fn features_format_canonically_and_parse_ignoring_unknown_names() {
         assert_eq!(
             CellBorderFeatures::ALL.to_string(),
-            "pen,rect,half,center,palette,style,round,priority,outside,radius"
+            "pen,rect,half,center,palette,priority,style,round,outside,radius"
         );
         assert_eq!(
             CellBorderFeatures::REQUIRED.to_string(),
@@ -587,7 +606,7 @@ mod tests {
         let parsed: CellBorderFeatures = "rect,center,pen,teleport,palette,half".parse().unwrap();
         assert_eq!(parsed, CellBorderFeatures::REQUIRED);
         assert_eq!(
-            "pen,rect,half,center,palette,style,round,priority,outside,radius"
+            "pen,rect,half,center,palette,priority,style,round,outside,radius"
                 .parse::<CellBorderFeatures>()
                 .unwrap(),
             CellBorderFeatures::ALL

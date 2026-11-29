@@ -1,9 +1,9 @@
 //! Parser for `cell-border` DCS payloads.
 //!
 //! [`parse_cell_border`] is a pure function from the DCS body to a
-//! [`CellBorderCommand`]. The DCS framing (parameter, intermediate, final
-//! byte, the 256-byte cap) belongs to the routing layer; this module sees
-//! only the body between `ESC P 1 + b` and `ST`.
+//! [`CellBorderCommand`]. The DCS framing (parameter, intermediate and final
+//! byte) belongs to whatever calls this; the module sees only the body
+//! between `ESC P 1 + b` and `ST`, and enforces the 256-byte cap on it.
 //!
 //! Every rule here is strict, as the spec requires: fields are split on `;`
 //! with no whitespace anywhere, decimal fields are ASCII digits in range,
