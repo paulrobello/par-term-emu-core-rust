@@ -367,7 +367,7 @@ For implementation details, see:
 
 **Sixel Support:**
 - `crates/par-term-emu-core/src/sixel.rs` - Sixel parser implementation
-- `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs` - DCS (Device Control String) sequence handling (dispatches to `sixel.rs`, `query.rs`)
+- `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs` - DCS (Device Control String) sequence handling (dispatches to `sixel.rs`, `query.rs`, `cell_border.rs`)
 
 **Terminal Integration:**
 - `crates/par-term-emu-core/src/terminal/graphics.rs` - Graphics storage, scrolling, and position management
