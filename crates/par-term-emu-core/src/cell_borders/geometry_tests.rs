@@ -130,6 +130,9 @@ const TOP_LEFT: u16 = 1;
 const TOP_RIGHT: u16 = 2;
 const RIGHT_TOP: u16 = 4;
 const RIGHT_BOTTOM: u16 = 8;
+/// Used only by the golden cases, which exist under `serde` only; without
+/// the feature the constant would be dead code under `-D warnings`.
+#[cfg(feature = "serde")]
 const BOTTOM_LEFT: u16 = 16;
 const LEFT_TOP: u16 = 64;
 const LEFT_BOTTOM: u16 = 128;
