@@ -295,6 +295,7 @@ Modern terminal features and VT520 extensions.
 **Character protection:**
 - `ESC V` / `ESC W` - Start/End Protected Area (SPA/EPA)
 - `CSI Ps " q` - Select Character Protection Attribute (DECSCA, Ps: 0/2=unprotected, 1=protected)
+- `CSI ? Ps J` / `CSI ? Ps K` - Selective erase in display / line (DECSED / DECSEL, Ps as for ED / EL; erases only unprotected cells)
 
 > See [VT_TECHNICAL_REFERENCE.md#modern-extensions](VT_TECHNICAL_REFERENCE.md#modern-extensions) for detailed behavior and VT520 conformance level effects.
 

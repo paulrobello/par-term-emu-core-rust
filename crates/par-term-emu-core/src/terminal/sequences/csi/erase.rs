@@ -105,6 +105,50 @@ pub(crate) fn handle_csi_erase(
     }
 }
 
+/// DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`): the ED and EL ranges
+/// over the cells that are not DECSCA-protected; `cursor` is `(col, row)`.
+pub(crate) fn handle_csi_selective_erase(
+    grid: &mut Grid,
+    graphics_store: &mut GraphicsStore,
+    events: &mut EventBroker,
+    bg: Color,
+    cursor: (usize, usize),
+    action: char,
+    params: &Params,
+) {
+    let (cursor_col, cursor_row) = cursor;
+    let n = params
+        .iter()
+        .next()
+        .and_then(|p| p.first())
+        .copied()
+        .unwrap_or(0);
+    match (action, n) {
+        ('J', 0) => grid.selective_clear_screen_below(cursor_col, cursor_row, bg),
+        ('J', 1) => grid.selective_clear_screen_above(cursor_col, cursor_row, bg),
+        ('J', 2) => {
+            grid.selective_clear_with_bg(bg);
+            graphics_store.clear();
+            graphics_store.clear_scrollback_graphics();
+            events.push(crate::terminal::TerminalEvent::ScreenCleared {
+                include_scrollback: false,
+            });
+            debug::log(
+                debug::DebugLevel::Debug,
+                "CLEAR",
+                "Selective-cleared screen and graphics (DECSED 2)",
+            );
+        }
+        // DECSED 3 has no selective form: like ED 3 it clears the screen
+        // and the saved lines, protection notwithstanding.
+        ('J', 3) => handle_csi_erase(grid, graphics_store, events, bg, cursor, 'J', params),
+        ('K', 0) => grid.selective_clear_line_right(cursor_col, cursor_row, bg),
+        ('K', 1) => grid.selective_clear_line_left(cursor_col, cursor_row, bg),
+        ('K', 2) => grid.selective_clear_row_with_bg(cursor_row, bg),
+        _ => {}
+    }
+}
+
 /// DECSCA - Select Character Protection Attribute
 /// CSI Ps " q
 /// Ps = 0 or 2: disable protection, Ps = 1: enable protection

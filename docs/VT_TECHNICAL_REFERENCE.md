@@ -368,14 +368,15 @@ CSI 49 m    - Default background
 
 ### Character Protection (VT420)
 
-`CSI ? Ps " q` - DECSCA (Select Character Protection Attribute)
+`CSI Ps " q` - DECSCA (Select Character Protection Attribute)
 
 **Parameters:**
-- `Ps = 0` or `2`: Characters are NOT protected (default) - DECSED and DECSERA can erase
-- `Ps = 1`: Characters ARE protected - DECSED and DECSERA cannot erase
+- `Ps = 0` or `2`: Characters are NOT protected (default) - DECSED, DECSEL and DECSERA can erase
+- `Ps = 1`: Characters ARE protected - DECSED, DECSEL and DECSERA cannot erase
 
 **Notes:**
 - When protection is enabled (Ps=1), subsequently printed characters are marked as "guarded"
+- DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`) skip protected cells over the same ranges as ED and EL, which themselves erase protected cells; `CSI ? 3 J` clears the saved lines like ED 3
 - DECSERA (Selective Erase Rectangular Area) respects the guarded flag and skips protected cells
 - DECERA (Erase Rectangular Area) does NOT respect protection and erases all cells
 - The guarded flag is stored per-cell as the `GUARDED` bit in `CellFlags` (`crates/par-term-emu-core/src/cell.rs`, accessed via `CellFlags::guarded()`)

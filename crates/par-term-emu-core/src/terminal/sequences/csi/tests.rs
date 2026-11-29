@@ -1125,6 +1125,219 @@ fn test_decsera_off_grid_or_inverted_rectangle_is_noop() {
     assert!(term.content().starts_with("hello"));
 }
 
+// ─── DECSED / DECSEL (selective erase in display / line) ───────────────────
+
+/// Screen row `row` of `term` with trailing blanks trimmed.
+fn sel_row(term: &Terminal, row: usize) -> String {
+    term.active_grid().row_text(row).trim_end().to_string()
+}
+
+/// Write `text` at the cursor, under DECSCA 1 when `protected`.
+fn write_cells(term: &mut Terminal, text: &str, protected: bool) {
+    if protected {
+        term.process(b"\x1b[1\"q");
+    }
+    term.process(text.as_bytes());
+    if protected {
+        term.process(b"\x1b[0\"q");
+    }
+}
+
+#[test]
+fn decsel_erases_exactly_the_unprotected_cells_in_range() {
+    use crate::cell::Cell;
+    let cell = |term: &Terminal, col: usize| term.active_grid().get(col, 0).unwrap().clone();
+
+    // 0: cursor to end of line. "AB" protected, "CD" not, cursor on B.
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", true);
+    write_cells(&mut term, "CD", false);
+    let kept = [cell(&term, 0), cell(&term, 1)];
+    term.process(b"\x1b[1;2H\x1b[?K");
+    assert_eq!(sel_row(&term, 0), "AB");
+    let kept_after = [cell(&term, 0), cell(&term, 1)];
+    assert_eq!(
+        kept_after, kept,
+        "protected cells keep text, colours and flags"
+    );
+
+    // 1: start of line through the cursor, on the protected C, which
+    // keeps its column.
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", false);
+    write_cells(&mut term, "CD", true);
+    let kept: [Cell; 2] = [cell(&term, 2), cell(&term, 3)];
+    term.process(b"\x1b[1;3H\x1b[?1K");
+    assert_eq!(sel_row(&term, 0), "  CD");
+    assert_eq!([cell(&term, 2), cell(&term, 3)], kept);
+
+    // 2: the whole line.
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", true);
+    write_cells(&mut term, "CD", false);
+    let kept = [cell(&term, 0), cell(&term, 1)];
+    term.process(b"\x1b[?2K");
+    assert_eq!(sel_row(&term, 0), "AB");
+    assert_eq!([cell(&term, 0), cell(&term, 1)], kept);
+}
+
+#[test]
+fn decsed_erases_exactly_the_unprotected_cells_in_range() {
+    // Row 0 "AB" protected + "CD" not, row 1 "E" protected + "F" not,
+    // row 2 "GH" not.
+    fn screen() -> Terminal {
+        let mut term = Terminal::new(10, 3);
+        write_cells(&mut term, "AB", true);
+        write_cells(&mut term, "CD", false);
+        term.process(b"\r\n");
+        write_cells(&mut term, "E", true);
+        write_cells(&mut term, "F", false);
+        term.process(b"\r\n");
+        write_cells(&mut term, "GH", false);
+        term
+    }
+    let rows = |term: &Terminal| [sel_row(term, 0), sel_row(term, 1), sel_row(term, 2)];
+
+    // 0: cursor (on B) to the end of the screen.
+    let mut term = screen();
+    term.process(b"\x1b[1;2H\x1b[?J");
+    assert_eq!(rows(&term), ["AB", "E", ""]);
+
+    // 1: start of the screen through the cursor (on F): the rows above
+    // lose their unprotected cells too.
+    let mut term = screen();
+    term.process(b"\x1b[2;2H\x1b[?1J");
+    assert_eq!(rows(&term), ["AB", "E", "GH"]);
+
+    // 2: the whole screen, reported like ED 2.
+    let mut term = screen();
+    term.poll_events();
+    term.process(b"\x1b[?2J");
+    assert_eq!(rows(&term), ["AB", "E", ""]);
+    assert!(term.poll_events().iter().any(|e| matches!(
+        e,
+        TerminalEvent::ScreenCleared {
+            include_scrollback: false
+        }
+    )));
+}
+
+#[test]
+fn plain_ed_and_el_still_erase_protected_cells() {
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", true);
+    write_cells(&mut term, "CD", false);
+    term.process(b"\x1b[1;2H\x1b[K");
+    assert_eq!(sel_row(&term, 0), "A");
+
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", true);
+    write_cells(&mut term, "CD", false);
+    term.process(b"\x1b[1;2H\x1b[J");
+    assert_eq!(sel_row(&term, 0), "A");
+}
+
+#[test]
+fn selective_erase_fills_erased_cells_with_the_sgr_background() {
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "AB", true);
+    write_cells(&mut term, "CD", false);
+    let kept_bg = term.active_grid().get(0, 0).unwrap().bg();
+    term.process(b"\x1b[41m\x1b[?2K");
+    let grid = term.active_grid();
+    assert_eq!(sel_row(&term, 0), "AB");
+    assert_eq!(grid.get(0, 0).unwrap().bg(), kept_bg);
+    assert_eq!(grid.get(2, 0).unwrap().bg(), Color::Named(NamedColor::Red));
+    assert_eq!(grid.get(3, 0).unwrap().bg(), Color::Named(NamedColor::Red));
+}
+
+#[test]
+fn selective_erase_blanks_an_orphaned_unprotected_wide_half() {
+    // "A" then a wide character on columns 1-2, all unprotected.
+    fn screen() -> Terminal {
+        let mut term = Terminal::new(10, 3);
+        term.process("A中".as_bytes());
+        term
+    }
+    let flags = |term: &Terminal, col: usize| term.active_grid().get(col, 0).unwrap().flags;
+
+    // DECSEL 1 through the base (cursor on column 1): the spacer outside
+    // the range is blanked with it.
+    let mut term = screen();
+    term.process(b"\x1b[1;2H\x1b[?1K");
+    assert_eq!(sel_row(&term, 0), "");
+    assert!(!flags(&term, 2).wide_char_spacer());
+
+    // DECSEL 0 from the spacer (cursor on column 2): the base outside the
+    // range is blanked with it.
+    let mut term = screen();
+    term.process(b"\x1b[1;3H\x1b[?K");
+    assert_eq!(sel_row(&term, 0), "A");
+    assert!(!flags(&term, 1).wide_char());
+}
+
+#[test]
+fn selective_erase_leaves_protected_wide_halves_alone() {
+    // A protected wide character survives DECSEL 1 through its base.
+    let mut term = Terminal::new(10, 3);
+    write_cells(&mut term, "A", false);
+    write_cells(&mut term, "中", true);
+    let kept = [
+        term.active_grid().get(1, 0).unwrap().clone(),
+        term.active_grid().get(2, 0).unwrap().clone(),
+    ];
+    term.process(b"\x1b[1;2H\x1b[?1K");
+    let grid = term.active_grid();
+    assert_eq!(sel_row(&term, 0), " 中");
+    assert_eq!(
+        [
+            grid.get(1, 0).unwrap().clone(),
+            grid.get(2, 0).unwrap().clone()
+        ],
+        kept
+    );
+
+    // A protected spacer stays (orphaned) when its unprotected base is
+    // erased, and a protected base stays when its unprotected spacer is
+    // erased. DECSCA covers both halves of a wide character at once, so
+    // the mixed pairs are built by hand.
+    let mut term = Terminal::new(10, 3);
+    term.process("A中".as_bytes());
+    term.active_grid_mut().row_mut(0).unwrap()[2]
+        .flags
+        .set_guarded(true);
+    term.process(b"\x1b[1;2H\x1b[?1K");
+    let grid = term.active_grid();
+    assert!(!grid.get(1, 0).unwrap().flags.wide_char());
+    assert!(grid.get(2, 0).unwrap().flags.wide_char_spacer());
+
+    let mut term = Terminal::new(10, 3);
+    term.process("A中".as_bytes());
+    term.active_grid_mut().row_mut(0).unwrap()[1]
+        .flags
+        .set_guarded(true);
+    term.process(b"\x1b[1;3H\x1b[?K");
+    let grid = term.active_grid();
+    assert!(grid.get(1, 0).unwrap().flags.wide_char());
+    assert!(!grid.get(2, 0).unwrap().flags.wide_char_spacer());
+}
+
+#[test]
+fn decsed_3_still_clears_scrollback() {
+    let mut term = Terminal::new(10, 3);
+    for line in ["one", "two", "three", "four", "five", "six"] {
+        term.process(line.as_bytes());
+        term.process(b"\r\n");
+    }
+    assert!(term.active_grid().scrollback_len() > 0);
+    term.process(b"\x1b[?3J");
+    assert_eq!(term.active_grid().scrollback_len(), 0);
+    assert_eq!(
+        (0..3).map(|row| sel_row(&term, row)).collect::<Vec<_>>(),
+        ["", "", ""]
+    );
+}
+
 // ─── Synchronized Updates ──────────────────────────────────────────────────
 
 #[test]

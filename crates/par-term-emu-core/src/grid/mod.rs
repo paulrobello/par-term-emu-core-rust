@@ -449,6 +449,20 @@ impl Grid {
         end: usize,
         bg: PackedColor,
     ) {
+        self.split_wide_chars_if(row, start, end, bg, |_| true);
+    }
+
+    /// [`Grid::split_wide_chars_at`] for a selective erase: a half outside
+    /// the span is blanked only when `erase` resets its partner inside the
+    /// span and holds for that half too (a protected half stays).
+    pub(crate) fn split_wide_chars_if(
+        &mut self,
+        row: usize,
+        start: usize,
+        end: usize,
+        bg: PackedColor,
+        erase: impl Fn(&Cell) -> bool,
+    ) {
         let end = end.min(self.cols);
         if row >= self.rows || start >= end {
             return;
@@ -456,8 +470,14 @@ impl Grid {
         let cells = &mut self.screen[row];
         // A wide character just left of the span loses its spacer, and a
         // spacer just right of it loses its wide character.
-        let head = start > 0 && cells[start - 1].flags.wide_char();
-        let spacer = end < self.cols && cells[end].flags.wide_char_spacer();
+        let head = start > 0
+            && cells[start - 1].flags.wide_char()
+            && erase(&cells[start - 1])
+            && erase(&cells[start]);
+        let spacer = end < self.cols
+            && cells[end].flags.wide_char_spacer()
+            && erase(&cells[end])
+            && erase(&cells[end - 1]);
         if !(head || spacer) {
             return;
         }

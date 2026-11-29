@@ -79,7 +79,7 @@ impl Terminal {
                 self.handle_csi_cursor(action, params, intermediates);
             }
             'J' | 'K' | 'X' => {
-                self.handle_csi_erase_dispatch(action, params);
+                self.handle_csi_erase_dispatch(action, params, intermediates);
             }
             'S' | 'T' => {
                 self.handle_csi_scroll(action, params, intermediates);
@@ -204,23 +204,36 @@ impl Terminal {
         }
     }
 
-    /// ED / EL / ECH: erase through the grid handler, then apply the xterm
-    /// wrap-state rules for right-part erases.
-    fn handle_csi_erase_dispatch(&mut self, action: char, params: &Params) {
+    /// ED / EL / ECH, or DECSED / DECSEL when the only intermediate is `?`:
+    /// erase through the grid handler, then apply the xterm wrap-state
+    /// rules for right-part erases.
+    fn handle_csi_erase_dispatch(&mut self, action: char, params: &Params, intermediates: &[u8]) {
         let grid = if self.alt_screen_active {
             &mut self.alt_grid
         } else {
             &mut self.grid
         };
-        erase::handle_csi_erase(
-            grid,
-            &mut self.graphics.graphics_store,
-            &mut self.events,
-            self.attrs.bg,
-            (self.cursor.col, self.cursor.row),
-            action,
-            params,
-        );
+        if intermediates == b"?" && matches!(action, 'J' | 'K') {
+            erase::handle_csi_selective_erase(
+                grid,
+                &mut self.graphics.graphics_store,
+                &mut self.events,
+                self.attrs.bg,
+                (self.cursor.col, self.cursor.row),
+                action,
+                params,
+            );
+        } else {
+            erase::handle_csi_erase(
+                grid,
+                &mut self.graphics.graphics_store,
+                &mut self.events,
+                self.attrs.bg,
+                (self.cursor.col, self.cursor.row),
+                action,
+                params,
+            );
+        }
         // xterm parity: a right-part erase kills the wrap state.
         // ClearRight (EL 0, and ECH which routes through it) ends
         // with LineClrWrapped + ResetWrap — "with the right part
