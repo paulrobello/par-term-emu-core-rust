@@ -286,6 +286,7 @@ Modern terminal features and VT520 extensions.
 - `CSI ? 2004 h/l` - Bracketed paste mode (wrap pasted text)
 - `CSI ? 2026 h/l` - Synchronized updates (flicker-free rendering)
 - `CSI ? 80 h/l` - Sixel display mode, DECSDM (set: paint at home position, no scrolling; reset: paint at the cursor)
+- `DCS 1 + b cell-border;...  ST` - Cell borders, draft protocol (off by default; see [DCS Sequences](#dcs-sequences))
 
 **VT520 features:**
 - `CSI Ps SP u` - Set Margin-Bell Volume (DECSMBV, Ps = 0-8)
@@ -496,6 +497,24 @@ Supported mnemonics:
 - `m` - SGR attributes, e.g. `DCS 1 $ r 0;1;4m ST` for bold+underline
 - ` q` (space + `q`) - DECSCUSR cursor style, e.g. `DCS 1 $ r 2 q ST` for steady block
 - `r` - DECSTBM scroll margins, e.g. `DCS 1 $ r 1;24r ST`
+
+### Cell Borders (DCS 1 + b) — experimental
+
+`DCS 1 + b cell-border;OP[;FIELD]* ST`
+
+Draft version 1 of an unratified protocol that draws thin, styled lines on the edges and centrelines of cells without spending a character position. Off by default: a `Terminal` discards the sequence and never answers the query until the embedder turns it on, and only the screenshot renderer draws borders. Border pen and rectangle commands never move the cursor.
+
+- `q` - Capability query. Reply: `DCS 1 + b cell-border;ok;1;FEATURES ST`, e.g. `DCS 1 + b cell-border;ok;1;pen,rect,half,center,palette ST` for the five mandatory features. Detect support by sending `q` immediately followed by DA1 (`CSI c`): a border reply before the DA1 reply means support.
+- `pen;MASK;WIDTH;COLOR;PLACEMENT;LAYER` - Set the selected pen segments to the stroke
+- `pen-clear;MASK` - Remove the selected pen segments
+- `set;MASK;WIDTH;COLOR;PLACEMENT;LAYER;ROWS;COLS` - Set the selected segments on every cell of a rectangle from the cursor
+- `clear;MASK;ROWS;COLS` - Remove the selected segments from a rectangle
+- `pen-round;JOINTS` / `pen-square;JOINTS` - Round or square the selected pen joints
+- `round;JOINTS;ROWS;COLS` / `square;JOINTS;ROWS;COLS` - Round or square the selected joints of a rectangle
+
+Every cell the terminal writes or blanks takes a copy of the pen; SGR 0 and DECSTR clear it; DECSC/DECRC save and restore it; RIS clears it and every border. A malformed command is ignored whole, as is a payload over 256 bytes.
+
+> See [VT_TECHNICAL_REFERENCE.md#cell-borders-dcs-1--b](VT_TECHNICAL_REFERENCE.md#cell-borders-dcs-1--b) for the grammar, segment and joint masks, the pen lifetime, shared edges and this implementation's caps and switches.
 
 ## APC Sequences
 
