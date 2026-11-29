@@ -505,6 +505,25 @@ impl Cell {
         self.width as usize
     }
 
+    /// The spacer cell that follows this one once it is two columns wide:
+    /// the same foreground, background, underline colour and flags, with
+    /// the wide-char flag cleared, the spacer flag set and no character.
+    #[inline]
+    pub(crate) fn spacer_after(&self) -> Cell {
+        let mut flags = self.flags;
+        flags.set_wide_char(false);
+        flags.set_wide_char_spacer(true);
+        Cell {
+            c: ' ',
+            combining: None,
+            fg: self.fg,
+            bg: self.bg,
+            underline_color: self.underline_color,
+            flags,
+            width: 1,
+        }
+    }
+
     /// Get the full grapheme cluster as a String
     ///
     /// This reconstructs the complete grapheme cluster by combining the base character

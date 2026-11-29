@@ -410,9 +410,7 @@ impl Grid {
             new_cells.push(cell.clone());
             current_col += char_width;
             for _ in 1..char_width {
-                let mut spacer = Cell::default();
-                spacer.flags.set_wide_char_spacer(true);
-                new_cells.push(spacer);
+                new_cells.push(cell.spacer_after());
             }
         }
         wrapped_flags.push(false);
@@ -423,6 +421,7 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use crate::cell::Cell;
+    use crate::color::Color;
     use crate::grid::{Grid, ScrollDamage, MAX_SCROLL_OPS};
 
     fn grid() -> Grid {
@@ -549,6 +548,95 @@ mod tests {
         let since = g.generation();
         g.restore_from_snapshot(&snap);
         assert!(g.scroll_damage_since(since).full_redraw);
+    }
+
+    const PAIR_FG: Color = Color::Rgb(1, 2, 3);
+    const PAIR_BG: Color = Color::Rgb(10, 20, 30);
+    const PAIR_UNDERLINE: Color = Color::Rgb(200, 100, 50);
+
+    /// A styled two-column cell: a non-default foreground, background and
+    /// underline colour plus bold, so a spacer rebuilt without its
+    /// attributes fails.
+    fn styled_wide(c: char) -> Cell {
+        let mut cell = Cell::new(c);
+        cell.width = 2;
+        cell.flags.set_wide_char(true);
+        cell.flags.set_bold(true);
+        cell.set_fg(PAIR_FG);
+        cell.set_bg(PAIR_BG);
+        cell.set_underline_color(Some(PAIR_UNDERLINE));
+        cell
+    }
+
+    /// Row 0 of an 8-column grid: `prefix`, then the styled pair, then
+    /// `suffix` (the row must be exactly full).
+    fn grid_with_styled_pair(prefix: &str, suffix: &str) -> Grid {
+        let mut g = Grid::new(8, 4, 100);
+        for (col, c) in prefix.chars().enumerate() {
+            g.set(col, 0, Cell::new(c));
+        }
+        let base = styled_wide('中');
+        g.set(prefix.len(), 0, base);
+        let mut spacer = Cell::default();
+        spacer.flags.set_wide_char_spacer(true);
+        g.set(prefix.len() + 1, 0, spacer);
+        for (i, c) in suffix.chars().enumerate() {
+            g.set(prefix.len() + 2 + i, 0, Cell::new(c));
+        }
+        assert_eq!(prefix.len() + 2 + suffix.len(), g.cols());
+        g
+    }
+
+    /// Both halves of the pair at `(col, row)`: the base keeps the glyph,
+    /// the spacer is still the spacer, and each carries the base's
+    /// foreground, background, underline colour and bold flag.
+    fn assert_styled_pair(g: &Grid, col: usize, row: usize) {
+        let base = g.get(col, row).unwrap();
+        let spacer = g.get(col + 1, row).unwrap();
+        assert_eq!(base.c, '中');
+        assert!(base.flags.wide_char());
+        assert!(!base.flags.wide_char_spacer());
+        assert!(spacer.flags.wide_char_spacer());
+        assert!(!spacer.flags.wide_char());
+        assert_eq!(spacer.c, ' ');
+        assert_eq!(spacer.width(), 1);
+        for cell in [base, spacer] {
+            assert_eq!(cell.fg(), PAIR_FG);
+            assert_eq!(cell.bg(), PAIR_BG);
+            assert_eq!(cell.underline_color(), Some(PAIR_UNDERLINE));
+            assert!(cell.flags.bold());
+        }
+    }
+
+    #[test]
+    fn resize_rewrap_keeps_wide_char_spacer_attributes() {
+        // a b c d e 中(spacer) f: narrowing to 5 columns fills row 0 exactly
+        // before the pair, so the pair moves whole onto row 1.
+        let mut g = grid_with_styled_pair("abcde", "f");
+
+        g.resize(5, 4);
+
+        assert!(g.is_line_wrapped(0));
+        assert_eq!(g.get(4, 0).unwrap().c, 'e');
+        assert_styled_pair(&g, 0, 1);
+        assert_eq!(g.get(2, 1).unwrap().c, 'f');
+    }
+
+    #[test]
+    fn resize_rewrap_moves_a_wide_pair_whole_off_the_wrap_boundary() {
+        // a b c d 中(spacer) e f: at 5 columns the base would land in the
+        // last column and its spacer on the next row. The rewrap checks the
+        // pair's full width first, so column 4 is padded and the pair moves
+        // whole onto row 1 with its attributes intact.
+        let mut g = grid_with_styled_pair("abcd", "ef");
+
+        g.resize(5, 4);
+
+        assert!(g.is_line_wrapped(0));
+        assert!(g.get(4, 0).unwrap().is_empty());
+        assert_styled_pair(&g, 0, 1);
+        assert_eq!(g.get(2, 1).unwrap().c, 'e');
+        assert_eq!(g.get(3, 1).unwrap().c, 'f');
     }
 
     #[test]

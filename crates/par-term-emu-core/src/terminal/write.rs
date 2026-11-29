@@ -95,29 +95,12 @@ fn is_unpaired_regional_indicator(prev: &Cell) -> bool {
     grapheme::is_regional_indicator(prev.c) && prev.combining_is_empty()
 }
 
-/// The spacer cell that follows `base` once it is two columns wide.
-#[inline]
-fn spacer_after(base: &Cell) -> Cell {
-    let mut flags = base.flags;
-    flags.set_wide_char(false);
-    flags.set_wide_char_spacer(true);
-    Cell {
-        c: ' ',
-        combining: None,
-        fg: base.fg,
-        bg: base.bg,
-        underline_color: base.underline_color,
-        flags,
-        width: 1,
-    }
-}
-
 /// Mark `cell` as a two-column character and return its spacer.
 #[inline]
 fn widen_with_spacer(cell: &mut Cell) -> Cell {
     cell.width = 2;
     cell.flags.set_wide_char(true);
-    spacer_after(cell)
+    cell.spacer_after()
 }
 
 impl Terminal {
@@ -730,7 +713,9 @@ impl Terminal {
 
             // Extract spacer cell properties from target cell first
             let spacer = if cursor_col < cols {
-                self.active_grid().get(prev_col, prev_row).map(spacer_after)
+                self.active_grid()
+                    .get(prev_col, prev_row)
+                    .map(Cell::spacer_after)
             } else {
                 None
             };
