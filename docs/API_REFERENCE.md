@@ -2429,6 +2429,8 @@ Complete capture of terminal state at a point in time. Defined in `crates/par-te
 - `fg` / `bg` / `underline_color`: Current drawing colors
 - `flags` (`CellFlags`): Current cell attribute flags
 - `saved_fg` / `saved_bg` / `saved_underline_color` / `saved_flags`: Saved drawing state
+- `border_sets` (`Vec<BorderSet>`): The interned cell border table in id order (`border_sets[id - 1]`); omitted from serialization when empty, and a file without it reads as no borders
+- `border_id` / `saved_border_id` (`u32`): The current and DECSC-saved cell border pen ids (0 = empty pen); omitted from serialization when 0
 - `title` (`String`): Terminal title
 - Terminal modes: `auto_wrap`, `origin_mode`, `insert_mode`, `reverse_video`, `line_feed_new_line_mode`, `application_cursor`, `application_keypad`, `bracketed_paste`, `focus_tracking`, `mouse_mode`, `mouse_encoding`, `use_lr_margins`, `left_margin`, `right_margin`, `keyboard_flags`, `modify_other_keys_mode`, `char_protected`, `bold_brightening`
 - `scroll_region_top` / `scroll_region_bottom` (`usize`): Scroll region bounds
