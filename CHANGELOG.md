@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Cell border protocol data model (`par_term_emu_core_rust::cell_borders`):
+  border sets and strokes, the strict `DCS 1 + b cell-border` payload parser,
+  an interned store with stable ids capped at 65,535 sets, shared-edge
+  resolution, and a `fuzz-cell_border` target. No terminal behaviour changes
+  yet.
+
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline
   color and flags when a width-changing resize rewraps the line. The reflow now
