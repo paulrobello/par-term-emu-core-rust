@@ -612,6 +612,30 @@ exposure is bounded by the decode caps in the
 [Resource Limits Reference](#resource-limits-reference). Blocked sequences are
 logged at Debug level under the `SECURITY` target.
 
+### Cell Border DCS (experimental)
+
+The cell border protocol (`DCS 1 + b cell-border;...  ST`, off by default; see
+[VT_TECHNICAL_REFERENCE.md](VT_TECHNICAL_REFERENCE.md#cell-borders-dcs-1--b))
+is parsed strictly, as its spec requires. The DCS dispatcher classifies the
+sequence by parameter, intermediate and final byte together, so any other `b`
+sequence stays an unknown DCS, and it buffers at the protocol's own
+`MAX_CELL_BORDER_PAYLOAD_BYTES` cap: a payload over 256 bytes trips the buffer
+and the whole sequence is dropped at `ST`, never applied in part. The payload
+parser (`crates/par-term-emu-core/src/cell_borders/parse.rs`) rejects a command
+whole on any malformed field; the only lenient area is the `key=value`
+extension fields, which cannot make the terminal do anything the positional
+fields did not already allow. Every distinct border set an application paints
+is interned in a per-terminal table capped at `MAX_BORDER_SETS`, so an
+application that computes a new color per cell per frame cannot grow memory
+without bound: past the cap, dead sets are reclaimed by a sweep whose cost is
+bounded by the grid, and that sweep is rate limited to one per parse pass and
+one per second, so between allowed sweeps a full table simply refuses new sets.
+Borders are a cell attribute like a background color and never affect text
+selection or copying: they are never copied as characters and keep their own
+color under inverse, faint, conceal, blink and selection highlighting. A table
+read back from a snapshot is untrusted input: one that holds the empty set or
+more than the cap is rejected whole, and out-of-range ids clamp to no borders.
+
 ### OSC 7 Directory Reports
 
 OSC 7 and iTerm2's OSC 1337 `CurrentDir` tell the emulator what the shell
