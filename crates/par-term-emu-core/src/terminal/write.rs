@@ -98,7 +98,7 @@ fn is_unpaired_regional_indicator(prev: &Cell) -> bool {
 /// Mark `cell` as a two-column character and return its spacer. The pair
 /// stores a masked variant of its border set on each half: the base takes
 /// `pair.0` (the right edge dropped), the spacer `pair.1` (the left edge
-/// dropped); see `BorderState::wide_variants`.
+/// dropped); see `Terminal::wide_pair_for`.
 #[inline]
 fn widen_with_spacer(cell: &mut Cell, pair: (u32, u32)) -> Cell {
     cell.width = 2;
@@ -114,7 +114,7 @@ impl Terminal {
     /// written earlier. `None` when the cell is off the screen.
     fn widen_cell_at(&mut self, col: usize, row: usize) -> Option<Cell> {
         let border_id = self.active_grid().get(col, row)?.border_id;
-        let pair = self.borders.wide_variants(border_id);
+        let pair = self.wide_pair_for(border_id);
         let cell = self.active_grid_mut().get_mut(col, row)?;
         Some(widen_with_spacer(cell, pair))
     }
@@ -768,7 +768,7 @@ impl Terminal {
                 .active_grid()
                 .get(prev_col, prev_row)
                 .map_or(0, |cell| cell.border_id);
-            let pair = self.borders.wide_variants(first_border_id);
+            let pair = self.wide_pair_for(first_border_id);
 
             // Extract spacer cell properties from target cell first
             let spacer = if cursor_col < cols {

@@ -847,33 +847,24 @@ impl BorderState {
         self.wide = HashMap::new();
     }
 
-    /// The `(base, spacer)` border ids a wide character stores when its
-    /// pen or cell carries `id`. Memoised per id; on a cache miss both
-    /// variants are built from the set (one interning each) and stored.
-    /// Interning needs room in the table: when there is none, the variants
-    /// cannot be made and the pair falls back to `id` on both halves, so
-    /// the borders still draw rather than vanish.
-    pub(crate) fn wide_variants(&mut self, id: u32) -> (u32, u32) {
-        if id == 0 {
-            return (0, 0);
-        }
-        if let Some(&pair) = self.wide.get(&id) {
-            return pair;
-        }
-        let pair = self.try_wide_variants(id).unwrap_or((id, id));
-        self.wide.insert(id, pair);
-        pair
+    /// The `(base, spacer)` border ids a wide character stores when its pen
+    /// or cell carries `id`, when they are cached: `None` until a pen
+    /// command committed the pair or a print derived it, and again after a
+    /// restore or a sweep dropped the entry. `Terminal::wide_pair_for` fills
+    /// a miss.
+    pub(crate) fn cached_wide_variants(&self, id: u32) -> Option<(u32, u32)> {
+        self.wide.get(&id).copied()
     }
 
-    fn try_wide_variants(&mut self, id: u32) -> Result<(u32, u32), BorderStoreError> {
-        let set = self.store.get(id);
-        let base = self
-            .store
-            .intern(masked(set, WIDE_BASE_DROPS, WIDE_BASE_SQUARES))?;
-        let spacer = self
-            .store
-            .intern(masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES))?;
-        Ok((base, spacer))
+    /// Intern the `(base, spacer)` variants a wide character printed with
+    /// `id` stores, as one batch: either both land or neither does
+    /// ([`BorderStore::intern_all`]), so a table without room for the pair
+    /// never keeps one half of it. The result is not cached; that is the
+    /// caller's, once it commits.
+    pub(crate) fn intern_wide_variants(&mut self, id: u32) -> Result<(u32, u32), BorderStoreError> {
+        let [_, base, spacer] = Self::wide_variant_batch(self.store.get(id));
+        let ids = self.store.intern_all(&[base, spacer])?;
+        Ok((ids[0], ids[1]))
     }
 
     /// The sets a pen holding `set` needs interned before it commits: the

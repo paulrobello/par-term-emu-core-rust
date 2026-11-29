@@ -316,6 +316,97 @@ fn wide_pairs_survive_a_sweep_on_both_halves() {
     );
 }
 
+/// A pen whose wide-character variants were never interned, as a snapshot
+/// restore or a rectangle leaves it, meets a full table: printing a wide
+/// character sweeps and stores the masked pair. The print path used to
+/// intern the two variants one at a time, with no sweep, and keep whatever
+/// landed.
+#[test]
+fn a_wide_print_on_a_full_table_sweeps_and_gets_the_masked_pair() {
+    let mut t = Terminal::new(8, 4);
+    let pen = t.borders.store.intern(outline(1)).expect("room");
+    t.attrs.border_id = pen;
+    assert_eq!(
+        t.borders.cached_wide_variants(pen),
+        None,
+        "the pen has no pair yet"
+    );
+    fill_with_dead_sets(&mut t);
+
+    t.process("\u{4E2D}".as_bytes());
+
+    let (base_set, spacer_set) = masked_pair(outline(1));
+    assert_eq!(
+        (
+            t.border_store().get(id(&t, 0, 0)),
+            t.border_store().get(id(&t, 1, 0)),
+        ),
+        (base_set, spacer_set),
+        "each half stores its own masked variant"
+    );
+    assert_eq!(t.border_sweeps(), 1, "the print swept the dead sets");
+}
+
+/// A pair the table cannot hold leaves no orphan behind, and its fallback
+/// is not cached: the fallback used to stay forever, so a later print never
+/// got the masked pair even once a sweep had made room.
+#[test]
+fn a_wide_print_that_cannot_intern_leaves_no_orphan_and_heals() {
+    // Room for the pen and one more set; the pair needs two.
+    let mut t = full_of_live_sets(2);
+    let pen = t
+        .borders
+        .store
+        .intern(outline(0xff_ff_ff))
+        .expect("room for the pen");
+    t.attrs.border_id = pen;
+    assert_eq!(
+        t.pen_wide_pair(),
+        (pen, pen),
+        "the fallback keeps the borders on both halves"
+    );
+    assert_eq!(
+        t.border_store().len(),
+        MAX_BORDER_SETS as usize - 1,
+        "a refused pair interns nothing: no orphan base"
+    );
+    assert_eq!(
+        t.borders.cached_wide_variants(pen),
+        None,
+        "the fallback is not cached"
+    );
+
+    // A full table of dead sets with the sweep refused by the clock: the
+    // pair cannot be interned, so the fallback is used, and again not
+    // cached.
+    let mut t = Terminal::new(8, 4);
+    let pen = t.borders.store.intern(outline(1)).expect("room");
+    t.attrs.border_id = pen;
+    fill_with_dead_sets(&mut t);
+    t.borders.hold_sweep_clock();
+    t.process("\u{4E2D}".as_bytes());
+    assert_eq!((id(&t, 0, 0), id(&t, 1, 0)), (pen, pen));
+    assert_eq!(
+        t.borders.cached_wide_variants(pen),
+        None,
+        "the fallback is not cached"
+    );
+
+    // Once a sweep may run, the next wide character gets the masked pair.
+    t.borders.allow_sweep_now();
+    t.process("\u{65E5}".as_bytes());
+    let (base_set, spacer_set) = masked_pair(outline(1));
+    assert_eq!(
+        (
+            t.border_store().get(id(&t, 2, 0)),
+            t.border_store().get(id(&t, 3, 0)),
+        ),
+        (base_set, spacer_set),
+        "the print healed"
+    );
+    assert_eq!(t.border_sweeps(), 1);
+}
+
 #[test]
 fn a_full_table_of_live_sets_refuses_and_keeps_its_borders() {
     let mut t = full_of_live_sets(0);

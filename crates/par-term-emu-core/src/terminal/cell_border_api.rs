@@ -133,8 +133,7 @@ impl Terminal {
         cols: u16,
     ) -> Result<(), BorderStoreError> {
         match self.paint_rectangle_once(change, rows, cols) {
-            Err(BorderStoreError::TableFull) => {
-                self.reclaim_borders();
+            Err(BorderStoreError::TableFull) if self.reclaim_borders() => {
                 self.paint_rectangle_once(change, rows, cols)
             }
             painted => painted,
@@ -173,6 +172,6 @@ impl Terminal {
     /// The `(base, spacer)` border ids a wide character printed with the
     /// current pen stores on its two cells.
     pub(crate) fn pen_wide_pair(&mut self) -> (u32, u32) {
-        self.borders.wide_variants(self.attrs.border_id)
+        self.wide_pair_for(self.attrs.border_id)
     }
 }

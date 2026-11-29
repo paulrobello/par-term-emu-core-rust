@@ -51,8 +51,42 @@ impl Terminal {
             Err(BorderStoreError::TableFull) => {}
             Err(error) => return Err(error),
         }
-        self.reclaim_borders();
+        if !self.reclaim_borders() {
+            return Err(BorderStoreError::TableFull);
+        }
         self.borders.store.intern_all(sets)
+    }
+
+    /// The `(base, spacer)` border ids a wide character stores when its pen
+    /// or cell carries `id`: the cached pair when there is one, otherwise
+    /// the two variants interned as one batch and cached.
+    ///
+    /// A full table is swept first, once, and `id` is followed through the
+    /// sweep's remap. When the pair still cannot be interned, the character
+    /// stores `id` on both halves, so its borders draw rather than vanish,
+    /// and nothing is cached: the next print tries again.
+    pub(crate) fn wide_pair_for(&mut self, id: u32) -> (u32, u32) {
+        if id == 0 {
+            return (0, 0);
+        }
+        if let Some(pair) = self.borders.cached_wide_variants(id) {
+            return pair;
+        }
+        let (id, pair) = match self.borders.intern_wide_variants(id) {
+            Ok(pair) => (id, pair),
+            Err(_) => {
+                let Some(remap) = self.sweep_borders() else {
+                    return (id, id);
+                };
+                let id = remap.get(id as usize).copied().unwrap_or(id);
+                match self.borders.intern_wide_variants(id) {
+                    Ok(pair) => (id, pair),
+                    Err(_) => return (id, id),
+                }
+            }
+        };
+        self.borders.cache_wide_variants(id, pair.0, pair.1);
+        pair
     }
 
     /// The pen `change` makes from the current pen, interned together with
@@ -77,16 +111,23 @@ impl Terminal {
         self.borders.sweep_count()
     }
 
-    /// Reclaim the ids nothing references: mark, compact, rewrite. A no-op
-    /// when this pass or the interval already paid for a sweep; a sweep
-    /// that finds every set live is charged to the budget like any other.
+    /// Reclaim the ids nothing references: mark, compact, rewrite. Returns
+    /// whether a sweep ran: it does not when this pass or the interval
+    /// already paid for one, and a sweep that finds every set live is
+    /// charged to the budget like any other.
     ///
-    /// The rectangle path calls this directly, then paints again: its
-    /// per-cell intern runs under the grid borrow, so it cannot go through
-    /// [`Self::intern_border_sets`], and a change is idempotent.
-    pub(crate) fn reclaim_borders(&mut self) {
+    /// The rectangle path calls this directly, then paints again only when
+    /// it ran: its per-cell intern runs under the grid borrow, so it cannot
+    /// go through [`Self::intern_border_sets`], and a change is idempotent.
+    pub(crate) fn reclaim_borders(&mut self) -> bool {
+        self.sweep_borders().is_some()
+    }
+
+    /// One sweep when one is allowed, returning the old-to-new id map of its
+    /// compaction (empty when nothing was dead), or `None` when none ran.
+    fn sweep_borders(&mut self) -> Option<Vec<u32>> {
         if !self.borders.sweep_allowed(SWEEP_INTERVAL) {
-            return;
+            return None;
         }
         self.borders.record_sweep();
         fn mark(live: &mut [bool], id: u32) {
@@ -101,7 +142,7 @@ impl Terminal {
         mark(&mut live, self.saved_state.saved_border_id);
         self.borders.mark_cached_variants(&mut live);
         if live[1..].iter().all(|&is_live| is_live) {
-            return;
+            return Some(Vec::new());
         }
         let remap = self.borders.store.compact(|id| live[id as usize]);
         self.grid.remap_border_ids(&remap);
@@ -110,5 +151,6 @@ impl Terminal {
         self.attrs.border_id = map(self.attrs.border_id);
         self.saved_state.saved_border_id = map(self.saved_state.saved_border_id);
         self.borders.remap_wide_variants(&remap);
+        Some(remap)
     }
 }
