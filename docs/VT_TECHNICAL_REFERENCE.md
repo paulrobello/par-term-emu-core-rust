@@ -53,7 +53,7 @@ The terminal implementation uses a modular structure:
 - `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs` - CSI sequence handler (`csi_dispatch_impl()`) with submodules for color_stack, cursor, edit, erase, keyboard, mode, report, scroll, style, window
 - `esc.rs` - ESC sequence handler (`esc_dispatch_impl()`)
 - `crates/par-term-emu-core/src/terminal/sequences/osc/mod.rs` - OSC sequence handler (`osc_dispatch_impl()`) with submodules for clipboard, color, image, iterm, notify, pointer, shell, title
-- `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs` - DCS sequence handler (`dcs_hook()`, `dcs_put()`, `dcs_unhook()`) with submodules for query and sixel
+- `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs` - DCS sequence handler (`dcs_hook()`, `dcs_put()`, `dcs_unhook()`) with submodules for query, sixel and cell borders
 
 **Core components:**
 - `crates/par-term-emu-core/src/terminal/mod.rs` - Terminal core, VTE callbacks, Kitty APC pre-filter (`filter_apc_and_advance()`)
@@ -722,6 +722,7 @@ Character set, origin mode, and wrap flag are not part of the saved snapshot in 
 - Reset tabs to default (every 8 columns)
 - Clear title
 - Reset character attributes (SGR)
+- Clear the border pen and all cell borders, including in scrollback (the cell border switches are host configuration and stay as they are)
 - Move cursor to home (0, 0)
 - Clear saved cursor state
 - Reset mouse tracking and encoding
@@ -1104,6 +1105,209 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 
 **Security:** Can be blocked via `disable_insecure_sequences`
 
+### Cell Borders (DCS 1 + b)
+
+`DCS 1 + b cell-border ; OP [ ; FIELD ]* ST`
+
+> **Experimental:** The cell border protocol is an unratified draft (version 1), not registered with any standards body. A Ghostty fork is the reference implementation. The framing and feature list may change.
+
+Cell borders are thin, independently styled lines drawn on the edges and centrelines of terminal cells. They do not consume character positions: a bordered panel uses the same cells as an unbordered one. A border is a cell attribute, like a background color, so it moves, scrolls, erases and reflows with the cells that carry it. The reference draft is `specs/cell-border-protocol.md` on the `joshka/cell-borders` branch of <https://github.com/joshka/ghostty>; the design record for this implementation is `docs/superpowers/plans/2026-11-29-cell-border-protocol.md`.
+
+**Implementation:**
+- Framing and payload cap in `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs`, the payload handler in `sequences/dcs/cell_border.rs`
+- Grammar in `crates/par-term-emu-core/src/cell_borders/parse.rs` (`parse_cell_border`)
+- Data model, caps and shared-edge resolution in `crates/par-term-emu-core/src/cell_borders/mod.rs`; the interned store in `store.rs`; the drawing rules in `geometry.rs` (`border_geometry`)
+- Pen, switches and rectangle painting in `crates/par-term-emu-core/src/terminal/cell_border_api.rs`; table reclamation in `terminal/border_reclaim.rs`
+
+#### Framing
+
+- `DCS` is `ESC P` and `ST` is `ESC \`. The 8-bit `ST` is accepted wherever this terminal accepts it for other DCS strings. Applications send the 7-bit forms.
+- The DCS carries exactly one numeric parameter, `1` (the protocol version), the intermediate `+` and the final `b`. The sequence is ignored when the parameter, intermediate or final differ: no parameter, `0` or `2`, a subparameter or a second parameter, no intermediate, `$` or two intermediates, or a final other than `b`.
+- The payload starts with the literal namespace `cell-border`. Any other namespace is ignored.
+- Fields are separated by `;`. There is no whitespace; spaces in examples are for reading only.
+- A payload longer than 256 bytes is ignored whole; one of exactly 256 bytes is parsed.
+- A malformed command (unknown operation, missing or extra positional field, out-of-range value, malformed extension field) is ignored entirely. The terminal never applies part of one.
+- No command moves the cursor or changes SGR attributes.
+
+#### Operations
+
+| `OP` | Fields | Reply | Effect |
+|------|--------|-------|--------|
+| `q` | none | yes | Capability query |
+| `pen` | `MASK;STROKE` | no | Set the selected pen segments to `STROKE` |
+| `pen-clear` | `MASK` | no | Remove the selected pen segments |
+| `set` | `MASK;STROKE;ROWS;COLS` | no | Set the selected segments on every cell in a rectangle |
+| `clear` | `MASK;ROWS;COLS` | no | Remove the selected segments from every cell in a rectangle |
+| `pen-round` | `JOINTS` | no | Round the selected pen joints |
+| `pen-square` | `JOINTS` | no | Make the selected pen joints square |
+| `round` | `JOINTS;ROWS;COLS` | no | Round the selected joints of every cell in a rectangle |
+| `square` | `JOINTS;ROWS;COLS` | no | Make the selected joints of every cell in a rectangle square |
+
+`STROKE` is the four fields `WIDTH;COLOR;PLACEMENT;LAYER`.
+
+| Field | Range | Meaning |
+|-------|-------|---------|
+| `MASK` | `1..4095` | Bitwise OR of segment bits |
+| `JOINTS` | `1..255` | Bitwise OR of joint bits |
+| `WIDTH` | `1..64` | Total thickness in 1/256 of the cell width, always at least one device pixel |
+| `COLOR` | `RRGGBB`, `pN` (`N` in `0..255`), or `fg` | Opaque RGB (either case), a palette index, or the default foreground |
+| `PLACEMENT` | `0` or `1` | `0`: inside the cell. `1`: centred on the cell edge |
+| `LAYER` | `0` or `1` | `0`: below text. `1`: above text |
+| `ROWS`, `COLS` | `1..65535` | Rectangle size from the cursor |
+
+Decimal fields have no sign and no leading `+`. Leading zeros are allowed. `WIDTH` `0` is malformed; `MASK` and `JOINTS` `0` select nothing and are malformed.
+
+#### Extension Fields
+
+Stroke commands (`pen`, `set`) and the joint operations accept any number of `KEY=VALUE` fields after their last positional field. `KEY` is one or more of `a-z` and `-`; `VALUE` is one or more of `a-z`, `0-9` and `-`. A field without `=`, an empty key or value, or a character outside those sets makes the command malformed, so hex colors in values are lowercase.
+
+The terminal ignores keys it does not know, and known keys with values it does not know or that are out of range, without rejecting the command. A repeated key's last valid value wins. This lets an application request newer styles and get the version 1 rendering on older terminals; an application that needs exact rendering checks the feature list.
+
+| Key | Values | Applies to | Default |
+|-----|--------|------------|---------|
+| `style` | `solid`, `double`, `dashed`, `dotted` | stroke commands | `solid` |
+| `priority` | `0..15` | stroke commands | `0` |
+| `outside` | lowercase `rrggbb`, `pN`, or `default` | joint operations | none |
+| `radius` | `1..256`, in 1/256 of the cell width | joint operations | terminal default (`128`) |
+
+A joint operation without `outside` or `radius` leaves the stored value unchanged. `radius=0` and out-of-range values leave the radius unset.
+
+#### Capability Query and Detection
+
+```text
+-> DCS 1 + b cell-border;q ST
+<- DCS 1 + b cell-border;ok;VERSION;FEATURES ST
+```
+
+`VERSION` is `1`. `FEATURES` is a comma-separated list. A version 1 terminal reports at least `pen,rect,half,center,palette` and may also report `style`, `round`, `priority`, `outside` and `radius`. Applications ignore feature names they do not recognize. This terminal writes the list in the reference terminal's order: `pen,rect,half,center,palette,priority,style,round,outside,radius`.
+
+| Feature | Meaning |
+|---------|---------|
+| `pen` | `pen` and `pen-clear` |
+| `rect` | `set` and `clear` |
+| `half` | Half outer edges (bits 0-7 individually) |
+| `center` | Centreline arms (bits 8-11) |
+| `palette` | `pN` and `fg` colors |
+| `style` | The `style` key |
+| `round` | The joint operations: rounded corners and forks |
+| `priority` | The `priority` key for shared edges |
+| `outside` | The `outside` key: filling the corner a rounded joint cuts off |
+| `radius` | The `radius` key: the arc radius of rounded joints |
+
+An application detects support without a timeout by sending the query immediately followed by Primary Device Attributes (`CSI c`). Terminals answer in order, so a border reply before the DA1 reply means support, and a DA1 reply with no border reply before it means no support. Terminals and multiplexers that do not know the protocol discard the DCS and still answer DA1. An application must not infer support from `TERM` or `TERM_PROGRAM`; without a reply it falls back to box-drawing characters and reserves the columns and rows those need.
+
+#### Segments and Joints
+
+Each cell has twelve segments: two halves of each outer edge and four centre arms.
+
+```text
+                 TOP_LEFT       TOP_RIGHT
+              +--------------+--------------+
+     LEFT_TOP |              |              | RIGHT_TOP
+              |            V_TOP            |
+              +--- H_LEFT ---+--- H_RIGHT --+
+              |          V_BOTTOM           |
+  LEFT_BOTTOM |              |              | RIGHT_BOTTOM
+              +--------------+--------------+
+                BOTTOM_LEFT    BOTTOM_RIGHT
+```
+
+| Segment | Bit | Mask | | Segment | Bit | Mask |
+|---------|-----|------|---|---------|-----|------|
+| `TOP_LEFT` | 0 | 1 | | `BOTTOM_RIGHT` | 5 | 32 |
+| `TOP_RIGHT` | 1 | 2 | | `LEFT_TOP` | 6 | 64 |
+| `RIGHT_TOP` | 2 | 4 | | `LEFT_BOTTOM` | 7 | 128 |
+| `RIGHT_BOTTOM` | 3 | 8 | | `H_LEFT` | 8 | 256 |
+| `BOTTOM_LEFT` | 4 | 16 | | `H_RIGHT` | 9 | 512 |
+| | | | | `V_TOP` | 10 | 1024 |
+| | | | | `V_BOTTOM` | 11 | 2048 |
+
+| Group | Mask | | Group | Mask |
+|-------|------|---|-------|------|
+| `TOP` | 3 | | `OUTLINE` | 255 |
+| `RIGHT` | 12 | | `HORIZONTAL` | 768 |
+| `BOTTOM` | 48 | | `VERTICAL` | 3072 |
+| `LEFT` | 192 | | `ALL` | 4095 |
+
+A full edge is two halves, not a separate slot: setting `TOP`, then `TOP_LEFT` with another stroke, changes only the left half. Half edges and centre arms together outline any Unicode quadrant or half block; `▘` is outlined by `TOP_LEFT|LEFT_TOP|H_LEFT|V_TOP` (mask 1345).
+
+Eight joint flags decide whether two meeting segments form a square or a rounded corner. Each flag names the quadrant that lies inside its own cell, so a widget can round all four of its corners without writing to its neighbours.
+
+| Joint | Bit | Mask | Arms it joins |
+|-------|-----|------|---------------|
+| `CORNER_TOP_LEFT` | 0 | 1 | `TOP_LEFT` and `LEFT_TOP` |
+| `CORNER_TOP_RIGHT` | 1 | 2 | `TOP_RIGHT` and `RIGHT_TOP` |
+| `CORNER_BOTTOM_RIGHT` | 2 | 4 | `BOTTOM_RIGHT` and `RIGHT_BOTTOM` |
+| `CORNER_BOTTOM_LEFT` | 3 | 8 | `BOTTOM_LEFT` and `LEFT_BOTTOM` |
+| `CENTER_TOP_RIGHT` | 4 | 16 | `V_TOP` and `H_RIGHT` |
+| `CENTER_BOTTOM_RIGHT` | 5 | 32 | `H_RIGHT` and `V_BOTTOM` |
+| `CENTER_BOTTOM_LEFT` | 6 | 64 | `V_BOTTOM` and `H_LEFT` |
+| `CENTER_TOP_LEFT` | 7 | 128 | `H_LEFT` and `V_TOP` |
+
+The corner joints are group `CORNERS` (mask 15) and the centre joints `CENTER` (mask 240). All flags start square. A rounded quadrant takes effect only when both of its arms are present after shared-edge merging and this cell's strokes won; otherwise the flag has no effect. The arc takes the horizontal arm's stroke, is clamped to the cell and to the arms present, and continues into the next collinear half segment when that segment has the identical stroke. The `outside` color fills the corner an arc cuts off, above cell backgrounds and below text and both border layers.
+
+#### The Pen
+
+The pen is a border set held in the cursor's rendition state, alongside the SGR attributes. It starts empty. Every cell the terminal writes or blanks takes a copy of the pen as its border set, replacing what was there; with an empty pen that clears the cell's borders. The pen never affects a cell the terminal does not write or blank: moving the cursor, changing margins and scrolling the viewport leave existing borders as they are.
+
+| Operation | Effect on borders |
+|-----------|--------------------|
+| Printing a character | The cell takes the pen |
+| Printing a wide character | Both cells take the pen, except that the right-hand edge segments and right-hand corner joints are omitted from the first cell, and the left-hand ones from the second, so no line appears inside the glyph |
+| Overwriting half of a wide character | The other half is blanked and takes the pen |
+| ECH, EL, ED (0, 1, 2) | Erased cells take the pen |
+| ED 3 (erase scrollback) | Borders in scrollback are removed with the lines |
+| DECSED, DECSEL (selective erase) | Erased cells take the pen; protected cells keep their borders |
+| ICH, DCH | Shifted cells keep their borders; new blank cells take the pen |
+| IL, DL, SU, SD, linefeed at the bottom margin, RI at the top margin | Moved lines keep their borders; new blank lines take the pen |
+| DECALN | Every cell on the screen takes the pen; the pen itself is unchanged |
+| Any other operation that writes or blanks cells | The written or blanked cells take the pen |
+| Rectangle `set`, `clear`, `round` and `square` | Change only the cells in the rectangle; the pen is unchanged |
+| SGR 0 (including `CSI m`) | Clears the pen, including joints, outside color and radius |
+| Other SGR parameters | The pen is unchanged |
+| DECSC, DECRC | The pen is saved and restored with the other rendition state; DECRC with nothing saved clears the pen and changes nothing else |
+| Modes 1048 and 1049 | Save and restore the pen as DECSC and DECRC do |
+| DECSTR | Clears the pen; borders on cells are unchanged |
+| RIS | Clears the pen and all borders, including in scrollback |
+
+#### Rectangle Rules
+
+`set`, `clear`, `round` and `square` act on the rectangle whose top-left cell is the cursor position, `ROWS` tall and `COLS` wide, clipped to the screen. Scroll margins do not clip it; origin mode affects only where the cursor already is. The cursor and the pen do not move.
+
+- `set` gives every cell in the rectangle the stroke on the selected segments. It does not draw only the perimeter; to outline a panel, set four one-cell-wide strips.
+- `clear` removes the selected segments from every cell in the rectangle.
+- `round` and `square` change the selected joint flags of every cell in the rectangle.
+- Unselected segments and joints are unchanged.
+- Rectangles address physical cells, so a rectangle may give the two cells of a wide character different borders.
+
+#### Shared Edges
+
+A cell's right edge and its right-hand neighbour's left edge are one line, as are a bottom edge and the top edge of the cell below. When both cells have a **centred** stroke on the matching half segment, only one is drawn: the higher `priority`, then the wider, then the right-hand or lower cell. Line style and color do not affect the choice; the winning stroke keeps its own. Inside strokes never merge, and a centred and an inside stroke on the same edge both draw. Merging happens only when drawing: each cell keeps its own border set, so moving or erasing one cell never changes its neighbour, and the result never depends on the order cells were written in.
+
+| Left or upper cell | Right or lower cell |
+|--------------------|---------------------|
+| `RIGHT_TOP` | `LEFT_TOP` |
+| `RIGHT_BOTTOM` | `LEFT_BOTTOM` |
+| `BOTTOM_LEFT` | `TOP_LEFT` |
+| `BOTTOM_RIGHT` | `TOP_RIGHT` |
+
+#### Multiplexers
+
+A multiplexer must not forward these commands through a passthrough (for example tmux `allow-passthrough`): it redraws panes from its own cell state, so forwarded borders would be lost or land in the wrong place. A multiplexer that does not implement the protocol discards the commands and answers DA1 itself, so applications inside it fall back correctly. One that implements it stores borders as cell attributes, answers the query itself only if the outer terminal supports the protocol, and redraws them to the outer terminal with the pen and rectangle commands. Borders are never copied as characters and keep their own color under inverse, faint, conceal, blink and selection.
+
+#### This Implementation
+
+The following is specific to this terminal and not part of the protocol.
+
+- **Off by default.** The library cannot know what its embedder draws, so a `Terminal` discards every `cell-border` DCS as an unknown sequence and never answers the query until the embedder turns the protocol on. A `Terminal` that only mirrors bytes (a multiplexer's pane emulator, a streaming mirror) stores borders and must never answer, because it does not own the PTY; the `Terminal` that owns the PTY answers only when its viewers can draw what it would advertise.
+- **Two switches.** `Terminal::set_cell_borders(enabled)` decides whether commands in the byte stream are applied; off means they are discarded. `Terminal::set_cell_border_features(Some(features))` sets the list the query is answered with and also enables the protocol, because a terminal that advertises borders must store them; `None` stops answering and leaves storing as it was. Advertise only what the active renderer draws: a feature announced and not drawn is silent layout loss for the application. `Terminal::apply_cell_border(command)` applies one parsed command directly and is not gated on either switch; an embedder calling it is making its own choice. See [RUST_USAGE.md](RUST_USAGE.md#cell-borders-experimental).
+- **Host configuration.** Both switches are host configuration, not state learned from the stream: they survive RIS and a snapshot restore, are never serialized, and turning storing off leaves the table, the pen and every border already on a cell as they are.
+- **Payload cap.** A `cell-border` payload longer than 256 bytes (`MAX_CELL_BORDER_PAYLOAD_BYTES`) trips the DCS buffer at that cap and the whole sequence is dropped at `ST`, whether it arrives in one read or split across reads; the next well-formed command still parses.
+- **Table cap and reclamation.** Every distinct border set is interned in a per-terminal table capped at 65,535 sets (`MAX_BORDER_SETS`), and cells hold a 32-bit id into it (0 means no borders). When the table is full and a command needs a new set, the ids that no cell of either grid, the pen, the saved pen or a live wide-character pair references any more are swept: the table is compacted under ids `1..=n`, every holder is rewritten and both grids are marked for a full repaint. A sweep costs one pass over the cells, so it is limited to one per parse pass and one per second. A command that arrives too soon, or one whose table holds no dead set, is refused: a pen command leaves the pen unchanged and interns nothing, and a rectangle stops at the cell that was refused, so the cells before it changed and the rest did not. Existing sets keep working throughout.
+- **Wide characters.** The two masked variants a wide character stores on its halves are interned together with the pen, so a pen is only ever committed with every set a printed character will store, and each half keeps its own set through a resize.
+- **Damage.** A rectangle command marks the rows it painted and the rows directly above and below them, because a cell's geometry depends on its neighbours.
+- **Not carried yet.** The styled ANSI export, the Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders. Only the [screenshot renderer](ARCHITECTURE.md#screenshot-module) draws them; SVG output does not.
+
 ### Kitty Graphics Protocol (APC G)
 
 `APC G <key>=<value>,<key>=<value>;<base64-data> ST`
@@ -1449,6 +1653,7 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 | OSC 934 Named Progress | ✅ Full | `crates/par-term-emu-core/src/terminal/sequences/osc/mod.rs`, `crates/par-term-emu-core/src/terminal/progress.rs` | Multiple concurrent progress bars with unique IDs |
 | OSC 1337 SetUserVar | ✅ Full | `crates/par-term-emu-core/src/terminal/sequences/osc/mod.rs` | Shell integration user variables, base64 decoding, change events |
 | Underline styles | ✅ Full | `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs` | 6 different styles |
+| Cell Borders | ⚠️ Experimental | `crates/par-term-emu-core/src/cell_borders/` | Draft protocol; off by default, drawn by the screenshot renderer only. See [Cell Borders (DCS 1 + b)](#cell-borders-dcs-1--b) |
 
 ### Unicode Support
 
