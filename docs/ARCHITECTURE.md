@@ -15,6 +15,7 @@ Comprehensive internal architecture documentation for par-term-emu-core-rust, a 
   - [4. Grid](#4-grid)
   - [5. Terminal](#5-terminal)
   - [6. Supporting Modules](#6-supporting-modules)
+  - [7. Cell Borders](#7-cell-borders)
 - [ANSI Sequence Processing](#ansi-sequence-processing)
 - [Data Flow](#data-flow)
 - [Python Bindings](#python-bindings)
@@ -109,6 +110,7 @@ Represents a single character cell in the terminal grid. Each cell contains:
 - Foreground color
 - Background color
 - Text attributes (bold, italic, underline, etc.)
+- A border set id (`u32`, 0 = no borders) into the terminal's interned border table (see [7. Cell Borders](#7-cell-borders))
 
 ```rust
 pub struct Cell {
@@ -119,10 +121,11 @@ pub struct Cell {
     pub(crate) underline_color: PackedOptionColor, // SGR 58/59; top bit = present
     pub flags: CellFlags,                         // #[doc(hidden)]
     pub width: u8,                                // #[doc(hidden)]; cached display width (1 or 2)
+    pub(crate) border_id: u32,                    // 0 = no borders; fits the struct's existing padding
 }
 ```
 
-A cell is 40 bytes: colors are packed into `u32` words and combining marks spill to the heap only for cells that carry them. Read colors through the accessor methods, which unpack to `Color`. With the `serde` feature the cell serializes through a `CellSerde` mirror that keeps the pre-packing wire format, so par-mux persistence files and replay snapshots stay byte-compatible.
+A cell is 40 bytes: colors are packed into `u32` words and combining marks spill to the heap only for cells that carry them. The border id sits in the struct's existing padding, so the struct stays exactly 40 bytes. `Cell::is_empty()` is false for a blank cell that carries borders, so a bordered blank counts as content and is never trimmed as trailing whitespace. Read colors through the accessor methods, which unpack to `Color`. With the `serde` feature the cell serializes through a `CellSerde` mirror that keeps the pre-packing wire format, so par-mux persistence files and replay snapshots stay byte-compatible; `border_id` is omitted from a cell without borders, so a file written before borders existed reads back unchanged.
 
 ### 3. Cursor
 
@@ -245,7 +248,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - `tests/` - Terminal unit tests, one file per topic
 - `trigger.rs` - Regex pattern matching (`TriggerEngine` service, `TriggerState`)
 - `write.rs` - Character writing logic
-- Themed `impl Terminal` files (ARC-003): `damage.rs`, `events_api.rs`, `host_config.rs`, `input.rs`, `keyboard_api.rs`, `modes_api.rs`, `notify_progress.rs`, `rect_api.rs`, `sixel_api.rs`, `title_badge.rs`, `tmux_api.rs`, `unicode_api.rs`, `zone_api.rs`
+- Themed `impl Terminal` files (ARC-003): `border_reclaim.rs`, `cell_border_api.rs`, `damage.rs`, `events_api.rs`, `host_config.rs`, `input.rs`, `keyboard_api.rs`, `modes_api.rs`, `notify_progress.rs`, `rect_api.rs`, `sixel_api.rs`, `title_badge.rs`, `tmux_api.rs`, `unicode_api.rs`, `zone_api.rs`
 
 **Rust-only surface:** `graphics_store()` / `graphics_store_mut()` (`terminal/graphics.rs`) hand the unified graphics store (`GraphicsStore`) to Rust embedders directly. They are not exposed to Python, which reaches graphics through the image-query and Sixel/Kitty APIs.
 
@@ -459,14 +462,14 @@ pub struct Terminal {
     alt_screen_active: bool,
     cursor: Cursor,
     alt_cursor: Cursor,
-    attrs: TextAttributes,              // Current SGR pen: fg/bg/underline color + CellFlags (ARC-002)
+    attrs: TextAttributes,              // Current SGR pen: fg/bg/underline color + CellFlags + border pen id (ARC-002)
+    borders: BorderState,               // Interned border table, wide-character variants, the two cell border switches, sweep budget
     tab_stops: Vec<bool>,
     response_buffer: Vec<u8>,
     parser: vte::Parser,
     osc_scratch: Vec<u8>,               // Reused by the incremental OSC guard (SEC-003)
     pending_wrap: bool,
-    pixel_width: usize,
-    pixel_height: usize,
+    pixels: PixelSizeState,             // Text-area pixel width and height (XTWINOPS 14)
     host: HostConfig,                   // Embedder configuration carried whole across RIS (ARC-100)
     conformance_level: ConformanceLevel,
     warning_bell_volume: u8,
@@ -475,7 +478,7 @@ pub struct Terminal {
     selection: Option<Selection>,
 
     // One field per feature sub-struct (ARC-001)
-    saved_state: SavedCursorState,       // DECSC/DECRC saved cursor + SGR colors/flags
+    saved_state: SavedCursorState,       // DECSC/DECRC saved cursor + SGR colors/flags + saved border pen id
     title_state: TitleState,             // Title, title stack, answerback string
     pointer_state: PointerShapeState,    // OSC 22 pointer-shape request
     sync_state: SyncState,               // Synchronized updates (DEC 2026)
@@ -522,6 +525,35 @@ Three pieces go further than state grouping (ARC-002):
 
 - **`EventBroker`** (`crates/par-term-emu-core/src/terminal/event_broker.rs`) owns the terminal event queue, the bell queue, the observer registry, the `poll_subscribed_events` subscription filter, the zone and observer ID counters, dispatch-batch extraction, and queue capping. `Terminal` owns one broker and delegates to it, and production code publishes through `EventBroker::push` rather than touching the queue. The queue is capped at `MAX_TERMINAL_EVENTS` (10,000) unpolled events, evicting already-dispatched events first.
 - **`TextAttributes`** is the current SGR pen (foreground, background, underline color, and `CellFlags`) as one `Copy` sub-struct, so the SGR and DECRQSS handlers take the pen instead of the whole terminal.
+
+### 7. Cell Borders
+
+**Location:** `crates/par-term-emu-core/src/cell_borders/` (re-exported as `par_term_emu_core_rust::cell_borders`), wired into the terminal through `terminal/cell_border_api.rs` and `terminal/border_reclaim.rs`.
+
+Cell borders are an experimental draft protocol (`DCS 1 + b`; see [VT_TECHNICAL_REFERENCE.md](VT_TECHNICAL_REFERENCE.md#cell-borders-dcs-1--b)). The design keeps the wire grammar, the data model and the drawing rules in one pure module, so a change to the draft touches one place.
+
+- `mod.rs` - The types (`BorderSet`, `BorderStroke`, `BorderSegments`, `BorderJoints`, `BorderChange`, `CellBorderCommand`), the caps (`MAX_CELL_BORDER_PAYLOAD_BYTES`, `MAX_BORDER_SETS`), `CellBorderFeatures` and its canonical reply order, and `resolve_shared_edges`, the one geometry rule that belongs with the data because it decides which strokes a cell draws from the sets alone.
+- `parse.rs` - `parse_cell_border`, a pure function from the DCS body to a `CellBorderCommand` with the spec's strict grammar: anything malformed is `None`, so the terminal never applies part of a command. Only the `key=value` extension fields are lenient.
+- `store.rs` - `BorderStore`, the interned table.
+- `geometry.rs` - `border_geometry` and the rectangle types every rasteriser consumes; `geometry_tests.rs` and `fixtures/geometry_golden.json` pin it.
+
+The module depends on no `Terminal` or grid type and compiles under `--no-default-features`.
+
+**Interned store.** A `Cell` holds a `u32` border id, 0 meaning no borders, and the terminal owns one `BorderStore` that maps ids to `BorderSet` values (twelve strokes, eight joint flags, an outside color, a radius). This is the same shape as `hyperlink_id` and `HyperlinkState`. Interning makes "the cell takes a copy of the pen" a `u32` copy, so `Cell` stays 40 bytes (the id sits in its existing padding) and `TextAttributes` stays `Copy`. Ids start at 1 and are stable between compactions: `intern` returns the existing id for a set seen before, `apply`/`derive` change a set through a `BorderChange`, `intern_all` interns a batch whole or not at all (a pen and its two wide-character variants never leave an orphan), and `compact` rewrites the table keeping only the live sets under ids `1..=n` and returns the old-to-new map. A compaction is always followed by a full repaint, so no consumer ever observes an id change. The id is 32 bits where the reference implementation uses 16, so a larger table never changes a persisted format.
+
+**The pen.** The pen is a border id in `TextAttributes::border_id`, saved and restored through `SavedCursorState::saved_border_id`. Every path that builds or blanks a cell reads it where it works: printing and wide-character handling in `terminal/write.rs`, and the erase and edit functions in `grid/erase.rs` and `grid/edit.rs`, whose `*_with_pen` forms take the pen beside the background color (BCE) so that an empty pen behaves exactly as before. The masked pair a wide character stores on its two halves is interned with the pen and cached in `BorderState`, so it is derived once per pen, not per printed character. `Cell::is_empty()` is false for a bordered blank, so trimming and `row_used` bookkeeping treat one as content.
+
+**The two switches.** `BorderState` in `terminal/state.rs` also holds `enabled` and `features`, the two host-configuration switches behind `Terminal::set_cell_borders` and `Terminal::set_cell_border_features`. They are not state learned from the stream: they survive RIS and a snapshot restore and are never serialized. Off by default, the DCS dispatcher in `sequences/dcs/` classifies `1 + b` by parameter, intermediate and final together, caps its payload at 256 bytes, and discards the command; on, the handler answers `cell-border;q` from the feature list into `response_buffer` (so the reply precedes the DA1 reply) and hands pen and rectangle commands to `Terminal::apply_cell_border`. Storing and advertising are separate questions on purpose: a `Terminal` that only mirrors bytes stores borders and never answers.
+
+**Reclamation.** The table is capped at 65,535 sets. When a command needs a new set and the table is full, `border_reclaim.rs` marks every id a cell of either grid, the pen, the saved pen or a cached wide pair still references, compacts the table, remaps every holder and marks both grids for a full repaint, and the command retries once. A sweep is linear in the number of cells and an application can trigger it on purpose, so it is limited to one per parse pass and one per second; between allowed sweeps a full table refuses new sets and existing sets keep working.
+
+**Geometry engine.** `border_geometry(sink, set, neighbors, cell_width, cell_height)` is a pure function of a cell's set, its four neighbours' sets (`BorderNeighbors`) and the cell size in device pixels. It resolves shared edges, plans joins and arcs, and emits `BorderRect` values in paint order, each with a `BorderPaint` and a coverage alpha; `BorderRect::layer()` sorts them into `OutsideFill`, `BelowText` and `AboveText`. Coordinates are relative to the cell's top-left and a centred stroke straddles the edge, so rectangles may be negative or overflow the cell and the caller clips to the viewport. Cell dimensions are clamped to `MAX_CELL_PIXELS` (256). This engine is the single source of drawing rules for every rasteriser; a port (such as a TypeScript one) is pinned to `fixtures/geometry_golden.json`, generated from it.
+
+**Screenshot layering.** `screenshot::render_grid_with_borders` collects every rectangle the grid's bordered cells draw, bucketed by layer. When any border is drawn the draw runs in fixed layers, because a strictly per-cell order cannot satisfy the protocol: every cell background, then outside fills, below-text strokes, glyphs and their decorations, above-text strokes, graphics, and the cursor (a block cursor blends over borders; the other shapes draw above them). Neighbours come from the displayed rows only, so a view taken at a scroll offset joins nothing to the lines just outside it. When no border is drawn the layers are empty and the renderer keeps its per-cell order, which makes a border-free screen render pixel for pixel as before.
+
+**Snapshot format.** `TerminalSnapshot` carries `border_sets` (the table in id order, omitted when empty), `border_id` (the pen, omitted when 0) and `saved_border_id` (omitted when 0), and `CellSerde` carries `border_id` omitted when 0, so a file written before borders existed is byte-identical. Restore installs the table first through `BorderStore::from_sets`, which rejects a table that holds the empty set or more than the cap and remaps duplicate sets, then clamps every out-of-range id to 0. The file is not trusted and restore never panics. The two switches are not part of the snapshot.
+
+**Not carried yet.** The styled ANSI export (`grid/export.rs`), the Python and FFI surfaces, par-mux, the streaming server and the web client do not carry borders. The SVG screenshot format does not either.
 - **Capability-scoped handlers.** Most `sequences/` handler families are free functions that take only the sub-structs, grid, or broker they touch instead of `&mut Terminal`. Examples: XTPUSHCOLORS/XTPOPCOLORS/XTREPORTCOLORS take `&mut ColorThemeState`, ICH/DCH and DECSERA take the `Grid`, ANSI SM/RM take `TerminalModes` + `EventBroker`, SGR (`handle_csi_style`) takes `TextAttributes`, `KeyboardState`, and `ColorThemeState`, OSC 9;4 takes `ProgressBellState`, OSC 1337 SetUserVar takes `BadgeState` + `EventBroker`, and the DCS Sixel command takes `DcsState`. Device-query replies go to `response_buffer`, passed as `&mut Vec<u8>`. List the current free functions with `grep -rn '^pub(crate) fn ' crates/par-term-emu-core/src/terminal/sequences/ --exclude=tests.rs`; a handler that still needs `&mut Terminal` is an indented `impl Terminal` method in the same files.
 
 **Deferred observer delivery.** `process()` and `resize()` end by delivering queued events to observers before they return. A caller that holds an exclusive lock around the terminal must not run observer callbacks under it, so `process_deferred()` and `resize_deferred()` do the same work and instead return an `ObserverDispatchBatch`, which the caller delivers with `batch.deliver()` after releasing the lock. `PtySession` uses this in its reader thread (`pty_session/reader.rs`) and its resize path (`pty_session/io.rs`), as does the streaming server's `MuxSessionFactory`. A resize that reflows zones off the scrollback floor delivers their `ZoneScrolledOut` events the same way.
@@ -558,7 +590,7 @@ The `Terminal` struct implements the `Perform` trait with these methods:
 - `csi_dispatch()`: Handle CSI sequences (cursor movement, colors, etc.)
 - `osc_dispatch()`: Handle OSC sequences (terminal title, etc.)
 - `esc_dispatch()`: Handle ESC sequences (charset selection, etc.)
-- `dcs_hook()`, `dcs_put()`, `dcs_unhook()`: Handle DCS sequences (Sixel graphics, etc.)
+- `dcs_hook()`, `dcs_put()`, `dcs_unhook()`: Handle DCS sequences (Sixel graphics, XTGETTCAP, DECRQSS, cell borders)
 
 ## Data Flow
 
@@ -570,6 +602,7 @@ graph TD
     K[Kitty APC Pre-filter<br/>crates/par-term-emu-core/src/terminal/apc_filter.rs]
     D[VTE Parser]
     E[Perform Trait Methods<br/>crates/par-term-emu-core/src/terminal/sequences/]
+    CB[Cell border store and pen<br/>crates/par-term-emu-core/src/cell_borders/, terminal/border_reclaim.rs]
     F[Grid/Cursor Updates<br/>crates/par-term-emu-core/src/grid/mod.rs, crates/par-term-emu-core/src/cursor.rs]
     G[State Changes]
     H[Python API queries<br/>src/python_bindings/]
@@ -582,7 +615,9 @@ graph TD
     C --> K
     K --> D
     D --> E
+    E --> CB
     E --> F
+    CB --> F
     F --> G
     G --> H
     H --> A
@@ -603,6 +638,7 @@ graph TD
     class C primary
     class D database
     class E,O,X neutral
+    class CB database
     class F active
     class G success
     class K filter
@@ -710,7 +746,7 @@ All public methods are wrapped with `#[pymethods]` and provide:
    - CSI sequences: `crates/par-term-emu-core/src/terminal/sequences/csi/` (directory: `mod.rs` plus per-topic files `color_stack.rs`, `cursor.rs`, `edit.rs`, `erase.rs`, `keyboard.rs`, `mode.rs`, `report.rs`, `scroll.rs`, `style.rs`, `window.rs`)
    - OSC sequences: `crates/par-term-emu-core/src/terminal/sequences/osc/` (directory: `mod.rs` plus per-topic files `clipboard.rs`, `color.rs`, `image.rs`, `iterm.rs`, `notify.rs`, `pointer.rs`, `shell.rs`, `title.rs`)
    - ESC sequences: `crates/par-term-emu-core/src/terminal/sequences/esc.rs`
-   - DCS sequences: `crates/par-term-emu-core/src/terminal/sequences/dcs/` (directory: `mod.rs` plus `query.rs`, `sixel.rs`)
+   - DCS sequences: `crates/par-term-emu-core/src/terminal/sequences/dcs/` (directory: `mod.rs` plus `query.rs`, `sixel.rs`, `cell_border.rs`)
 2. Prefer a capability-scoped free function that takes only the sub-structs it touches (see [Terminal](#5-terminal)); update grid/cursor state as needed
 3. Add tests (each sequence directory has a sibling `tests.rs`)
 
@@ -815,10 +851,11 @@ The screenshot module provides high-quality rendering of terminal content to var
 
 The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screenshot*` forwarding methods were removed in 0.55.0.
 
-- `render_terminal(&Terminal, ScreenshotConfig, scrollback_offset)` / `save_terminal(..)` - render a terminal's grid, cursor, and inline graphics to bytes or a file, applying the terminal's theme colors to the config
-- `render_grid(..)` / `save_grid(..)` - the lower-level form over a bare `Grid`, optional cursor, and graphics slice
+- `render_terminal(&Terminal, ScreenshotConfig, scrollback_offset)` / `save_terminal(..)` - render a terminal's grid, cursor, cell borders, and inline graphics to bytes or a file, applying the terminal's theme colors to the config
+- `render_grid(..)` / `save_grid(..)` - the lower-level form over a bare `Grid`, optional cursor, and graphics slice; draws no cell borders
+- `render_grid_with_borders(grid, cursor, graphics, borders, default_fg, config)` - the border-aware lower-level form: `borders` is the `BorderStore` the cells' border ids index and `default_fg` is the color a stroke's `fg` color resolves to. A screen with no bordered cell renders exactly what `render_grid` renders
 
-`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the text only, without the cursor or graphics.
+`PtySession` forwards to `render_terminal` under a read lock (`pty_session/query.rs`). The Python `screenshot`, `screenshot_to_file`, `screenshot_config`, and `screenshot_to_file_config` methods come from the `impl_terminal_screenshot_methods!` macro in `src/python_bindings/common.rs`, so both `Terminal` and `PtyTerminal` share them. SVG output carries the text only, without the cursor, borders or graphics.
 
 #### Components
 
