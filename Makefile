@@ -105,7 +105,7 @@ help:
 	@echo "  reexports-check - Fail when a par-term-emu-core module has no root re-export at its historical path (ARC-006)"
 	@echo ""
 	@echo "Fuzzing (nightly + cargo-fuzz; not part of checkall):"
-	@echo "  fuzz-all              - Run all ten fuzz targets for FUZZ_SECONDS each (default 60)"
+	@echo "  fuzz-all              - Run all eleven fuzz targets for FUZZ_SECONDS each (default 60)"
 	@echo "  fuzz-terminal_process - Fuzz the whole VTE pipeline"
 	@echo "  fuzz-sixel            - Fuzz the Sixel state machine"
 	@echo "  fuzz-kitty            - Fuzz the Kitty graphics APC parser"
@@ -116,6 +116,7 @@ help:
 	@echo "  fuzz-attach_input     - Fuzz the par-mux attach stdin tokenizer (paste + split invariants)"
 	@echo "  fuzz-ipc_rows         - Fuzz the par-mux reply-row parsers (roster/snapshot rows)"
 	@echo "  fuzz-iterm_transfer   - Fuzz the OSC 1337 file-transfer state machine (ENH-064)"
+	@echo "  fuzz-cell_border      - Fuzz the cell border protocol parser and interned store"
 	@echo ""
 	@echo "Pre-commit Hooks:"
 	@echo "  pre-commit-install   - Install pre-commit hooks"
@@ -1519,4 +1520,7 @@ fuzz-ipc_rows: ## Fuzz the par-mux reply-row parsers (ENH-060)
 fuzz-iterm_transfer: ## Fuzz the OSC 1337 file-transfer state machine (ENH-064)
 	cargo +nightly fuzz run iterm_transfer -- -max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=512
 
-fuzz-all: fuzz-terminal_process fuzz-sixel fuzz-kitty fuzz-apc_filter fuzz-tmux_control fuzz-mux_parse_command fuzz-mux_hook_report fuzz-attach_input fuzz-ipc_rows fuzz-iterm_transfer ## Run all ten fuzz targets for FUZZ_SECONDS each (default 60)
+fuzz-cell_border: ## Fuzz the cell border protocol parser and interned store
+	cargo +nightly fuzz run cell_border -- -max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=512
+
+fuzz-all: fuzz-terminal_process fuzz-sixel fuzz-kitty fuzz-apc_filter fuzz-tmux_control fuzz-mux_parse_command fuzz-mux_hook_report fuzz-attach_input fuzz-ipc_rows fuzz-iterm_transfer fuzz-cell_border ## Run all eleven fuzz targets for FUZZ_SECONDS each (default 60)

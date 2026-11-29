@@ -97,3 +97,10 @@ path = "fuzz_targets/iterm_transfer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cell_border"
+path = "fuzz_targets/cell_border.rs"
+test = false
+doc = false
+bench = false
