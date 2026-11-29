@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The right half of a wide character keeps its foreground, background, underline
+  color and flags when a width-changing resize rewraps the line. The reflow now
+  builds the spacer from the base cell, the same way the write path does.
+
 ## [0.92.0] - 2026-11-27
 
 ### Changed
