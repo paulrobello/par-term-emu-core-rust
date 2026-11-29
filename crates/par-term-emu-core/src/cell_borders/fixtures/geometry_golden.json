@@ -4077,6 +4077,4079 @@
     ]
   },
   {
+    "name": "above text outline 8x16",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": true,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 8,
+    "cell_height": 16,
+    "rects": [
+      {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": true,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "w": 1,
+        "h": 8,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 8,
+        "w": 1,
+        "h": 8,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      }
+    ]
+  },
+  {
+    "name": "above text outline 10x20",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": true,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 10,
+    "cell_height": 20,
+    "rects": [
+      {
+        "x": 0,
+        "y": 0,
+        "w": 5,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": true,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 5,
+        "y": 0,
+        "w": 5,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "w": 1,
+        "h": 10,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 10,
+        "w": 1,
+        "h": 10,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      }
+    ]
+  },
+  {
+    "name": "above text outline 16x32",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": true,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 16,
+    "cell_height": 32,
+    "rects": [
+      {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": true,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 0,
+        "w": 2,
+        "h": 16,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 16,
+        "w": 2,
+        "h": 16,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Solid"
+          }
+        },
+        "alpha": 255
+      }
+    ]
+  },
+  {
+    "name": "dashed centre corner 8x16",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 8,
+    "cell_height": 16,
+    "rects": [
+      {
+        "x": 4,
+        "y": 11,
+        "w": 1,
+        "h": 3,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 5,
+        "y": 8,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 80
+      },
+      {
+        "x": 6,
+        "y": 8,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 4,
+        "y": 9,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 80
+      },
+      {
+        "x": 5,
+        "y": 9,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 6,
+        "y": 9,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 4,
+        "y": 10,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 5,
+        "y": 10,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      }
+    ]
+  },
+  {
+    "name": "dashed centre corner 10x20",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 10,
+    "cell_height": 20,
+    "rects": [
+      {
+        "x": 5,
+        "y": 14,
+        "w": 1,
+        "h": 4,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 6,
+        "y": 10,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 7,
+        "y": 10,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      },
+      {
+        "x": 5,
+        "y": 11,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 6,
+        "y": 11,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 7,
+        "y": 11,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 175
+      },
+      {
+        "x": 5,
+        "y": 12,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      },
+      {
+        "x": 6,
+        "y": 12,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 175
+      }
+    ]
+  },
+  {
+    "name": "dashed centre corner 16x32",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 16,
+    "cell_height": 32,
+    "rects": [
+      {
+        "x": 7,
+        "y": 24,
+        "w": 2,
+        "h": 4,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 12,
+        "y": 15,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 10,
+        "y": 16,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 11,
+        "y": 16,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 191
+      },
+      {
+        "x": 12,
+        "y": 16,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 9,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 10,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 239
+      },
+      {
+        "x": 11,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 12,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 13,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 8,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 9,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 239
+      },
+      {
+        "x": 10,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 11,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 159
+      },
+      {
+        "x": 12,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 8,
+        "y": 19,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 191
+      },
+      {
+        "x": 9,
+        "y": 19,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 10,
+        "y": 19,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 159
+      },
+      {
+        "x": 7,
+        "y": 20,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 8,
+        "y": 20,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 9,
+        "y": 20,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 10,
+        "y": 20,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 9,
+        "y": 21,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      }
+    ]
+  },
+  {
+    "name": "dotted centre corner 8x16",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 8,
+    "cell_height": 16,
+    "rects": [
+      {
+        "x": 4,
+        "y": 12,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 5,
+        "y": 8,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 4,
+        "y": 9,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 5,
+        "y": 9,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 175
+      }
+    ]
+  },
+  {
+    "name": "dotted centre corner 10x20",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 10,
+    "cell_height": 20,
+    "rects": [
+      {
+        "x": 5,
+        "y": 15,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 6,
+        "y": 11,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 7,
+        "y": 11,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 6,
+        "y": 12,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      }
+    ]
+  },
+  {
+    "name": "dotted centre corner 16x32",
+    "set": {
+      "strokes": [
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        }
+      ],
+      "joints": "CENTER_BOTTOM_RIGHT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 16,
+    "cell_height": 32,
+    "rects": [
+      {
+        "x": 7,
+        "y": 24,
+        "w": 2,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 9,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 10,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 11,
+        "y": 17,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 9,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 10,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 11,
+        "y": 18,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 128
+      },
+      {
+        "x": 9,
+        "y": 19,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 10,
+        "y": 19,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 128
+      }
+    ]
+  },
+  {
+    "name": "dashed rounded corner 8x16",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 8,
+    "cell_height": 16,
+    "rects": [
+      {
+        "x": 5,
+        "y": 0,
+        "w": 2,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 4,
+        "w": 1,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 10,
+        "w": 1,
+        "h": 4,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 1,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 2,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      },
+      {
+        "x": 0,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 1,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 2,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 175
+      },
+      {
+        "x": 0,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      },
+      {
+        "x": 1,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 175
+      }
+    ]
+  },
+  {
+    "name": "dashed rounded corner 10x20",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 10,
+    "cell_height": 20,
+    "rects": [
+      {
+        "x": 6,
+        "y": 0,
+        "w": 3,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 5,
+        "w": 1,
+        "h": 3,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 12,
+        "w": 1,
+        "h": 6,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 2,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 3,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 1,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 96
+      },
+      {
+        "x": 2,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 3,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      },
+      {
+        "x": 0,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 1,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 2,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 0,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 1,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 112
+      }
+    ]
+  },
+  {
+    "name": "dashed rounded corner 16x32",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dashed"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 16,
+    "cell_height": 32,
+    "rects": [
+      {
+        "x": 10,
+        "y": 0,
+        "w": 4,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 9,
+        "w": 2,
+        "h": 3,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 20,
+        "w": 2,
+        "h": 8,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 5,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 3,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 4,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 191
+      },
+      {
+        "x": 5,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 2,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 3,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 239
+      },
+      {
+        "x": 4,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 5,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 6,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 1,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 2,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 239
+      },
+      {
+        "x": 3,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 4,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 159
+      },
+      {
+        "x": 5,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 1,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 191
+      },
+      {
+        "x": 2,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 3,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 159
+      },
+      {
+        "x": 0,
+        "y": 5,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 1,
+        "y": 5,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 2,
+        "y": 5,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 223
+      },
+      {
+        "x": 3,
+        "y": 5,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 2,
+        "y": 6,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dashed"
+          }
+        },
+        "alpha": 32
+      }
+    ]
+  },
+  {
+    "name": "dotted rounded corner 8x16",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 8,
+    "cell_height": 16,
+    "rects": [
+      {
+        "x": 6,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 12,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 1,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 2,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      },
+      {
+        "x": 1,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 32
+      }
+    ]
+  },
+  {
+    "name": "dotted rounded corner 10x20",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 10,
+    "cell_height": 20,
+    "rects": [
+      {
+        "x": 7,
+        "y": 0,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 5,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 15,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 1,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 96
+      },
+      {
+        "x": 2,
+        "y": 1,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 1,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 64
+      },
+      {
+        "x": 2,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 48
+      }
+    ]
+  },
+  {
+    "name": "dotted rounded corner 16x32",
+    "set": {
+      "strokes": [
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 32,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Dotted"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        },
+        {
+          "width": 0,
+          "color": "DefaultFg",
+          "centered": false,
+          "above": false,
+          "priority": 0,
+          "style": "Solid"
+        }
+      ],
+      "joints": "CORNER_TOP_LEFT",
+      "outside": "None",
+      "radius": 0
+    },
+    "left": null,
+    "above": null,
+    "right": null,
+    "below": null,
+    "cell_width": 16,
+    "cell_height": 32,
+    "rects": [
+      {
+        "x": 11,
+        "y": 0,
+        "w": 2,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 0,
+        "y": 23,
+        "w": 2,
+        "h": 2,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 2,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 48
+      },
+      {
+        "x": 3,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 4,
+        "y": 2,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 2,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 207
+      },
+      {
+        "x": 3,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 255
+      },
+      {
+        "x": 4,
+        "y": 3,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 128
+      },
+      {
+        "x": 2,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 16
+      },
+      {
+        "x": 3,
+        "y": 4,
+        "w": 1,
+        "h": 1,
+        "paint": {
+          "Stroke": {
+            "width": 32,
+            "color": "DefaultFg",
+            "centered": false,
+            "above": false,
+            "priority": 0,
+            "style": "Dotted"
+          }
+        },
+        "alpha": 128
+      }
+    ]
+  },
+  {
     "name": "rounded centre corner 8x16",
     "set": {
       "strokes": [

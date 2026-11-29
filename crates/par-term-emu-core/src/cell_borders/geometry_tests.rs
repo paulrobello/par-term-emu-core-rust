@@ -689,6 +689,35 @@ fn golden_cases() -> Vec<GoldenCase> {
             BorderNeighbors::default(),
         ),
         (
+            "above text outline",
+            {
+                let mut above = test_set(1 | 2 | 64 | 128, stroke, 0);
+                above.strokes[0].above = true;
+                above
+            },
+            BorderNeighbors::default(),
+        ),
+        (
+            "dashed centre corner",
+            test_set(H_RIGHT | V_BOTTOM, dashed, 32),
+            BorderNeighbors::default(),
+        ),
+        (
+            "dotted centre corner",
+            test_set(H_RIGHT | V_BOTTOM, dotted, 32),
+            BorderNeighbors::default(),
+        ),
+        (
+            "dashed rounded corner",
+            test_set(1 | 2 | 64 | 128, dashed, 1),
+            BorderNeighbors::default(),
+        ),
+        (
+            "dotted rounded corner",
+            test_set(1 | 2 | 64 | 128, dotted, 1),
+            BorderNeighbors::default(),
+        ),
+        (
             "rounded centre corner",
             test_set(H_RIGHT | V_BOTTOM, stroke, 32),
             BorderNeighbors::default(),
