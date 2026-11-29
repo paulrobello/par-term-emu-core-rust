@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   radius clamping and continuation, 4x4-supersampled arcs, and the outside
   fill on its own layer. Pinned by a 66-case golden fixture for the
   TypeScript port.
+- **Cell borders: the border pen.** `Terminal::apply_cell_border` sets a pen
+  that every cell the terminal writes or blanks takes a copy of, like the SGR
+  background. Wide characters store a masked variant on each half, bordered
+  blanks count as content for erases, scrollback and reflow, and replay
+  snapshots persist the border table. No behavior or persisted content
+  changes while the pen is empty. Rust API only; the DCS sequence, rectangle
+  commands and rendering are later cards.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline
