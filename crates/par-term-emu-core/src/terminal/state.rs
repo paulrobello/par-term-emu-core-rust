@@ -16,6 +16,9 @@ use super::{
     RecordingSession, RegexMatch, RenderingHint, Terminal, TerminalEvent,
 };
 use crate::cell::CellFlags;
+use crate::cell_borders::{
+    BorderJoints, BorderSegments, BorderSet, BorderStore, BorderStoreError, BorderStroke,
+};
 use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
 use crate::graphics::budget::{BudgetStore, OutputMemoryBudget, DEFAULT_OUTPUT_MEMORY_BUDGET};
@@ -687,6 +690,11 @@ pub(crate) struct TextAttributes {
     pub(crate) underline_color: Option<Color>,
     /// Current cell flags
     pub(crate) flags: CellFlags,
+    /// The cell border pen: the id of the `BorderSet` every cell the
+    /// terminal writes or blanks takes a copy of, 0 for none. A `u32` so
+    /// this stays `Copy`: the set itself lives in the terminal's
+    /// `BorderStore`.
+    pub(crate) border_id: u32,
 }
 
 impl Default for TextAttributes {
@@ -696,6 +704,7 @@ impl Default for TextAttributes {
             bg: Color::Named(NamedColor::Black),
             underline_color: None,
             flags: CellFlags::default(),
+            border_id: 0,
         }
     }
 }
@@ -712,6 +721,8 @@ pub(crate) struct SavedCursorState {
     pub(crate) saved_underline_color: Option<Color>,
     /// Saved cell flags
     pub(crate) saved_flags: CellFlags,
+    /// The border pen saved with the rest of the rendition
+    pub(crate) saved_border_id: u32,
 }
 
 impl Default for SavedCursorState {
@@ -723,6 +734,7 @@ impl Default for SavedCursorState {
             saved_bg: Color::Named(NamedColor::Black),
             saved_underline_color: None,
             saved_flags: CellFlags::default(),
+            saved_border_id: 0,
         }
     }
 }
@@ -735,9 +747,12 @@ impl SavedCursorState {
         self.saved_bg = attrs.bg;
         self.saved_underline_color = attrs.underline_color;
         self.saved_flags = attrs.flags;
+        self.saved_border_id = attrs.border_id;
     }
 
-    /// DECRC / SCORC: restore the snapshot; a no-op when nothing was saved.
+    /// DECRC / SCORC: restore the snapshot; a no-op when nothing was saved,
+    /// except that the border pen is cleared either way (the protocol's
+    /// DECRC row).
     pub(crate) fn restore(&self, cursor: &mut Cursor, attrs: &mut TextAttributes) {
         if let Some(saved) = self.saved_cursor {
             *cursor = saved;
@@ -745,8 +760,124 @@ impl SavedCursorState {
             attrs.bg = self.saved_bg;
             attrs.underline_color = self.saved_underline_color;
             attrs.flags = self.saved_flags;
+            attrs.border_id = self.saved_border_id;
+        } else {
+            attrs.border_id = 0;
         }
     }
+}
+
+/// Text-area pixel size in width and height (XTWINOPS 14, and the
+/// `CSI 4;h;w t` / `CSI 16 t` reports; ARC-001 sub-struct). Starts derived
+/// from the cell count and follows a resize proportionally until a host
+/// sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PixelSizeState {
+    /// Pixel width of the text area
+    pub(crate) width: usize,
+    /// Pixel height of the text area
+    pub(crate) height: usize,
+}
+
+impl PixelSizeState {
+    /// The size a `cols`×`rows` text area starts with: 10×20 pixels per cell.
+    pub(crate) fn derived(cols: usize, rows: usize) -> Self {
+        Self {
+            width: cols * 10,
+            height: rows * 20,
+        }
+    }
+}
+
+/// Cell border state (ARC-001 sub-struct): the terminal's interned table of
+/// border sets and the cache of wide-character variants.
+///
+/// A cell's `border_id` is an id into `store` (0 = none), and so is the pen
+/// in `TextAttributes`. A wide character does not store the pen whole on
+/// both halves: the base cell drops the right-edge segments and corner
+/// joints, the spacer the left ones, and each stores its own variant as a
+/// separate set. The variants depend only on the pen's set, so they are
+/// interned once per pen id and kept in `wide` (keyed by that id): a run of
+/// wide characters printed with one pen interns nothing per character.
+#[derive(Debug, Default)]
+pub(crate) struct BorderState {
+    /// The interned border sets.
+    pub(crate) store: BorderStore,
+    /// `(base variant id, spacer variant id)` for every border id a wide
+    /// character has been printed with.
+    wide: HashMap<u32, (u32, u32)>,
+}
+
+/// The right-edge segments a wide character's base cell drops.
+const WIDE_BASE_DROPS: BorderSegments = BorderSegments::RIGHT;
+/// The corner joints a wide character's base cell drops.
+const WIDE_BASE_SQUARES: BorderJoints =
+    BorderJoints::CORNER_TOP_RIGHT.union(BorderJoints::CORNER_BOTTOM_RIGHT);
+/// The left-edge segments a wide character's spacer drops.
+const WIDE_SPACER_DROPS: BorderSegments = BorderSegments::LEFT;
+/// The corner joints a wide character's spacer drops.
+const WIDE_SPACER_SQUARES: BorderJoints =
+    BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
+
+impl BorderState {
+    /// A state holding `store` (a table installed from a snapshot) and no
+    /// cached variants: they are derived again from the new table on demand.
+    pub(crate) fn with_store(store: BorderStore) -> Self {
+        Self {
+            store,
+            wide: HashMap::new(),
+        }
+    }
+
+    /// The `(base, spacer)` border ids a wide character stores when its
+    /// pen or cell carries `id`. Memoised per id; on a cache miss both
+    /// variants are built from the set (one interning each) and stored.
+    /// Interning needs room in the table: when there is none, the variants
+    /// cannot be made and the pair falls back to `id` on both halves, so
+    /// the borders still draw rather than vanish.
+    pub(crate) fn wide_variants(&mut self, id: u32) -> (u32, u32) {
+        if id == 0 {
+            return (0, 0);
+        }
+        if let Some(&pair) = self.wide.get(&id) {
+            return pair;
+        }
+        let pair = self.try_wide_variants(id).unwrap_or((id, id));
+        self.wide.insert(id, pair);
+        pair
+    }
+
+    /// [`Self::wide_variants`] for a pen about to be committed: the
+    /// variants are made now so a full table refuses the pen command whole,
+    /// before any cell carries the pen.
+    pub(crate) fn ensure_wide_variants(&mut self, id: u32) -> Result<(), BorderStoreError> {
+        if id == 0 || self.wide.contains_key(&id) {
+            return Ok(());
+        }
+        let pair = self.try_wide_variants(id)?;
+        self.wide.insert(id, pair);
+        Ok(())
+    }
+
+    fn try_wide_variants(&mut self, id: u32) -> Result<(u32, u32), BorderStoreError> {
+        let set = self.store.get(id);
+        let base = self
+            .store
+            .intern(masked(set, WIDE_BASE_DROPS, WIDE_BASE_SQUARES))?;
+        let spacer = self
+            .store
+            .intern(masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES))?;
+        Ok((base, spacer))
+    }
+}
+
+/// `set` with the strokes of `drop` cleared and the joints in `square`
+/// squared: one new value, so the caller interns once.
+fn masked(set: BorderSet, drop: BorderSegments, square: BorderJoints) -> BorderSet {
+    let mut set = set;
+    set.set_stroke(drop, BorderStroke::EMPTY);
+    set.joints = set.joints.difference(square);
+    set
 }
 
 /// Feature 31 command/CWD execution history (ARC-001 sub-struct)

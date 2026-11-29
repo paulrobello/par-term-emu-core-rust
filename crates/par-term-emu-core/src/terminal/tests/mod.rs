@@ -9,6 +9,8 @@ mod basic;
 #[cfg(test)]
 mod bookmarks;
 #[cfg(test)]
+mod cell_borders;
+#[cfg(test)]
 mod clipboard;
 #[cfg(test)]
 mod coverage_gaps;

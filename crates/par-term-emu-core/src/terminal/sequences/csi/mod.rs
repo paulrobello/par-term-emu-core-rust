@@ -156,8 +156,8 @@ impl Terminal {
             '{' => {
                 // { with $ is DECSERA (Selective Erase Rectangular Area)
                 if intermediates.contains(&b'$') {
-                    let bg = self.attrs.bg;
-                    erase::handle_decsera(self.active_grid_mut(), bg, params);
+                    let (bg, border_id) = (self.attrs.bg, self.attrs.border_id);
+                    erase::handle_decsera(self.active_grid_mut(), bg, border_id, params);
                 }
             }
             'L' | 'M' | '@' => {
@@ -205,20 +205,23 @@ impl Terminal {
     }
 
     /// ED / EL / ECH, or DECSED / DECSEL when the only intermediate is `?`:
-    /// erase through the grid handler, then apply the xterm wrap-state
-    /// rules for right-part erases.
+    /// erase through the grid handler with the SGR pen (its background for
+    /// BCE and its border id), then apply the xterm wrap-state rules for
+    /// right-part erases.
     fn handle_csi_erase_dispatch(&mut self, action: char, params: &Params, intermediates: &[u8]) {
         let grid = if self.alt_screen_active {
             &mut self.alt_grid
         } else {
             &mut self.grid
         };
+        let (bg, border_id) = (self.attrs.bg, self.attrs.border_id);
         if intermediates == b"?" && matches!(action, 'J' | 'K') {
             erase::handle_csi_selective_erase(
                 grid,
                 &mut self.graphics.graphics_store,
                 &mut self.events,
-                self.attrs.bg,
+                bg,
+                border_id,
                 (self.cursor.col, self.cursor.row),
                 action,
                 params,
@@ -228,7 +231,8 @@ impl Terminal {
                 grid,
                 &mut self.graphics.graphics_store,
                 &mut self.events,
-                self.attrs.bg,
+                bg,
+                border_id,
                 (self.cursor.col, self.cursor.row),
                 action,
                 params,

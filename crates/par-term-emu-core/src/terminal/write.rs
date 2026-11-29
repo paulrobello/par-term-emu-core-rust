@@ -95,20 +95,37 @@ fn is_unpaired_regional_indicator(prev: &Cell) -> bool {
     grapheme::is_regional_indicator(prev.c) && prev.combining_is_empty()
 }
 
-/// Mark `cell` as a two-column character and return its spacer.
+/// Mark `cell` as a two-column character and return its spacer. The pair
+/// stores a masked variant of its border set on each half: the base takes
+/// `pair.0` (the right edge dropped), the spacer `pair.1` (the left edge
+/// dropped); see `BorderState::wide_variants`.
 #[inline]
-fn widen_with_spacer(cell: &mut Cell) -> Cell {
+fn widen_with_spacer(cell: &mut Cell, pair: (u32, u32)) -> Cell {
     cell.width = 2;
     cell.flags.set_wide_char(true);
-    cell.spacer_after()
+    cell.border_id = pair.0;
+    cell.spacer_after(pair.1)
 }
 
 impl Terminal {
+    /// Widen the cell at (col, row) into a wide pair and return the spacer
+    /// to place after it. The pair's border variants derive from the border
+    /// set the cell already carries, not from the current pen: the cell was
+    /// written earlier. `None` when the cell is off the screen.
+    fn widen_cell_at(&mut self, col: usize, row: usize) -> Option<Cell> {
+        let border_id = self.active_grid().get(col, row)?.border_id;
+        let pair = self.borders.wide_variants(border_id);
+        let cell = self.active_grid_mut().get_mut(col, row)?;
+        Some(widen_with_spacer(cell, pair))
+    }
+
     /// DECALN (`ESC # 8`): fill the screen with default-attribute `E`s,
     /// reset the margins, clear origin mode and home the cursor, as xterm
     /// does (its DECALN clears ORIGIN and calls resetRendition, so the E
     /// cells and the ongoing pen carry default attributes, not the active
-    /// pen). Used to check a screen's alignment, and by vttest.
+    /// pen). The border pen is not SGR rendition and is not listed among the
+    /// operations that clear it, so the E cells take it. Used to check a
+    /// screen's alignment, and by vttest.
     pub(crate) fn screen_alignment_pattern(&mut self) {
         let (cols, rows) = self.size();
         self.modes.origin_mode = false;
@@ -124,6 +141,7 @@ impl Terminal {
             underline_color: PackedOptionColor::pack(None),
             flags: Default::default(),
             width: 1,
+            border_id: self.attrs.border_id,
         };
         self.active_grid_mut().fill_screen(&cell);
         self.margins.scroll_region_top = 0;
@@ -183,6 +201,7 @@ impl Terminal {
             underline_color: PackedOptionColor::pack(self.attrs.underline_color),
             flags,
             width: 1,
+            border_id: self.attrs.border_id,
         };
 
         let mut rest = run;
@@ -202,9 +221,13 @@ impl Terminal {
             let n = rest.len().min(cols - col);
             // Same invariant as the per-character path: halves of wide pairs
             // orphaned at the segment edges are blanked before the overwrite.
-            let bg = pen.bg;
-            self.active_grid_mut()
-                .split_wide_chars_at(row, col, col + n, bg);
+            self.active_grid_mut().split_wide_chars_with_pen(
+                row,
+                col,
+                col + n,
+                pen.bg,
+                pen.border_id,
+            );
             self.active_grid_mut()
                 .write_ascii(col, row, &rest[..n], &pen);
             self.triggers.mark_written(row);
@@ -450,6 +473,15 @@ impl Terminal {
         cell_flags.hyperlink_id = self.hyperlink_state.current_hyperlink_id;
         // Apply character protection (DECSCA)
         cell_flags.set_guarded(self.modes.char_protected);
+        // A wide character stores a masked variant of the pen on each half;
+        // a cell this write blanks (insert mode, a half-overwritten pair)
+        // takes the pen whole.
+        let pen_border_id = self.attrs.border_id;
+        let (base_border_id, spacer_border_id) = if char_width == 2 {
+            self.pen_wide_pair()
+        } else {
+            (pen_border_id, 0)
+        };
 
         let cell = Cell {
             c,
@@ -459,6 +491,7 @@ impl Terminal {
             underline_color: PackedOptionColor::pack(self.attrs.underline_color),
             flags: cell_flags,
             width: char_width as u8,
+            border_id: base_border_id,
         };
 
         let cursor_col = self.cursor.col;
@@ -466,17 +499,22 @@ impl Terminal {
 
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
-            self.active_grid_mut()
-                .insert_chars(cursor_col, cursor_row, char_width);
+            self.active_grid_mut().insert_chars_with_pen(
+                cursor_col,
+                cursor_row,
+                char_width,
+                pen_border_id,
+            );
         }
 
         // A wide character this one half overwrites is blanked.
         let bg = cell.bg;
-        self.active_grid_mut().split_wide_chars_at(
+        self.active_grid_mut().split_wide_chars_with_pen(
             cursor_row,
             cursor_col,
             cursor_col + char_width.max(1),
             bg,
+            pen_border_id,
         );
         self.active_grid_mut().set(cursor_col, cursor_row, cell);
         // New text landed: render damage plus trigger scan
@@ -500,6 +538,7 @@ impl Terminal {
                 underline_color: PackedOptionColor::pack(self.attrs.underline_color),
                 flags: spacer_flags,
                 width: 1, // Spacers always have width 1
+                border_id: spacer_border_id,
             };
             let spacer_col = self.cursor.col - 1;
             let spacer_row = self.cursor.row;
@@ -575,6 +614,7 @@ impl Terminal {
             let norm_form = self.unicode_state.normalization_form;
 
             // Add combining character to the target cell
+            let mut widen = false;
             if let Some(target_cell) = self.active_grid_mut().get_mut(target_col, target_row) {
                 target_cell.combining_push(c);
 
@@ -608,34 +648,39 @@ impl Terminal {
                 // selector). The cell only widens when there is room for the
                 // spacer after it: a wide pair must never end the row
                 // half-written, so at the last column the mark still attaches
-                // but the cell keeps width 1.
-                if !codepoint_widths && cell_should_widen(target_cell, target_col, cols) {
-                    let spacer = widen_with_spacer(target_cell);
-                    self.active_grid_mut()
-                        .set(target_col + 1, target_row, spacer);
-                    // The cursor still sits ON the just-planted spacer (the
-                    // base's write advanced past the base only). A wide
-                    // character's own write leaves the cursor past both of
-                    // its cells; the widened pair must leave it the same
-                    // way, or the next write lands on the spacer and the
-                    // half-overwrite algebra blanks the emoji base — the
-                    // emoji vanished under "ab<U+263A><U+FE0F>b".
-                    self.cursor.col += 1;
-                    // The bump can land the cursor at `cols` when the pair
-                    // ends exactly at the row end; apply the same delayed-
-                    // wrap clamp the normal write path uses, or the next
-                    // character writes out of bounds and is silently
-                    // dropped ("ab☺︎FE0Fb" on a 4-column grid).
-                    if self.cursor.col >= cols {
-                        self.cursor.col = cols - 1;
-                        if self.modes.auto_wrap {
-                            self.pending_wrap = true;
-                        }
+                // but the cell keeps width 1. The widening itself runs once
+                // the cell borrow ends (it needs the border table).
+                widen = !codepoint_widths && cell_should_widen(target_cell, target_col, cols);
+            }
+
+            if widen {
+                let Some(spacer) = self.widen_cell_at(target_col, target_row) else {
+                    return true;
+                };
+                self.active_grid_mut()
+                    .set(target_col + 1, target_row, spacer);
+                // The cursor still sits ON the just-planted spacer (the
+                // base's write advanced past the base only). A wide
+                // character's own write leaves the cursor past both of
+                // its cells; the widened pair must leave it the same
+                // way, or the next write lands on the spacer and the
+                // half-overwrite algebra blanks the emoji base — the
+                // emoji vanished under "ab<U+263A><U+FE0F>b".
+                self.cursor.col += 1;
+                // The bump can land the cursor at `cols` when the pair
+                // ends exactly at the row end; apply the same delayed-
+                // wrap clamp the normal write path uses, or the next
+                // character writes out of bounds and is silently
+                // dropped ("ab☺︎FE0Fb" on a 4-column grid).
+                if self.cursor.col >= cols {
+                    self.cursor.col = cols - 1;
+                    if self.modes.auto_wrap {
+                        self.pending_wrap = true;
                     }
                 }
-
-                self.triggers.mark_written(target_row);
             }
+
+            self.triggers.mark_written(target_row);
             return true;
         }
 
@@ -648,28 +693,33 @@ impl Terminal {
 
         if let Some((target_col, target_row)) = self.last_written_cell(cols) {
             // Check if target cell has ZWJ in combining chars
-            if let Some(target_cell) = self.active_grid().get(target_col, target_row) {
-                if target_cell.combining_has('\u{200D}') {
-                    // Previous cell has ZWJ, add current char as combining
-                    if let Some(target_cell_mut) =
-                        self.active_grid_mut().get_mut(target_col, target_row)
-                    {
-                        target_cell_mut.combining_push(c);
+            let continues_zwj = self
+                .active_grid()
+                .get(target_col, target_row)
+                .is_some_and(|cell| cell.combining_has('\u{200D}'));
+            if !continues_zwj {
+                return false;
+            }
+            // Previous cell has ZWJ, add current char as combining
+            let mut widen = false;
+            if let Some(target_cell_mut) = self.active_grid_mut().get_mut(target_col, target_row) {
+                target_cell_mut.combining_push(c);
 
-                        // Recalculate width if needed. As in the combining
-                        // path above, the cell only widens when the spacer
-                        // still fits on the row.
-                        if cell_should_widen(target_cell_mut, target_col, cols) {
-                            let spacer = widen_with_spacer(target_cell_mut);
-                            self.active_grid_mut()
-                                .set(target_col + 1, target_row, spacer);
-                        }
-
-                        self.triggers.mark_written(target_row);
-                    }
-                    return true;
+                // Recalculate width if needed. As in the combining
+                // path above, the cell only widens when the spacer
+                // still fits on the row; the widening runs after the
+                // borrow ends.
+                widen = cell_should_widen(target_cell_mut, target_col, cols);
+            }
+            if widen {
+                if let Some(spacer) = self.widen_cell_at(target_col, target_row) {
+                    self.active_grid_mut()
+                        .set(target_col + 1, target_row, spacer);
                 }
             }
+
+            self.triggers.mark_written(target_row);
+            return true;
         }
 
         false
@@ -711,24 +761,35 @@ impl Terminal {
             let cursor_col = self.cursor.col;
             let cursor_row = self.cursor.row;
 
+            // The flag becomes a wide pair: its border variants derive from
+            // the set the first half already carries (the pen when it was
+            // written), not from the pen now.
+            let first_border_id = self
+                .active_grid()
+                .get(prev_col, prev_row)
+                .map_or(0, |cell| cell.border_id);
+            let pair = self.borders.wide_variants(first_border_id);
+
             // Extract spacer cell properties from target cell first
             let spacer = if cursor_col < cols {
                 self.active_grid()
                     .get(prev_col, prev_row)
-                    .map(Cell::spacer_after)
+                    .map(|cell| cell.spacer_after(pair.1))
             } else {
                 None
             };
 
             // The spacer overwrites the cursor's cell: blank a wide
             // character it half overwrites (before the indicator widens).
+            let pen_border_id = self.attrs.border_id;
             if let Some(spacer) = &spacer {
                 let bg = spacer.bg;
-                self.active_grid_mut().split_wide_chars_at(
+                self.active_grid_mut().split_wide_chars_with_pen(
                     cursor_row,
                     cursor_col,
                     cursor_col + 1,
                     bg,
+                    pen_border_id,
                 );
             }
 
@@ -737,6 +798,7 @@ impl Terminal {
                 target_cell.combining_push(c);
                 target_cell.width = 2;
                 target_cell.flags.set_wide_char(true);
+                target_cell.border_id = pair.0;
             }
 
             // Create spacer cell at current position
@@ -808,6 +870,7 @@ impl Terminal {
         cell_flags.hyperlink_id = self.hyperlink_state.current_hyperlink_id;
         cell_flags.set_guarded(self.modes.char_protected);
 
+        let pen_border_id = self.attrs.border_id;
         let cell = Cell {
             c,
             combining: None,
@@ -816,6 +879,7 @@ impl Terminal {
             underline_color: PackedOptionColor::pack(self.attrs.underline_color),
             flags: cell_flags,
             width: 1, // Initially width 1, will become 2 when paired
+            border_id: pen_border_id,
         };
 
         let cursor_col = self.cursor.col;
@@ -824,12 +888,17 @@ impl Terminal {
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
             self.active_grid_mut()
-                .insert_chars(cursor_col, cursor_row, 1);
+                .insert_chars_with_pen(cursor_col, cursor_row, 1, pen_border_id);
         }
 
         let bg = cell.bg;
-        self.active_grid_mut()
-            .split_wide_chars_at(cursor_row, cursor_col, cursor_col + 1, bg);
+        self.active_grid_mut().split_wide_chars_with_pen(
+            cursor_row,
+            cursor_col,
+            cursor_col + 1,
+            bg,
+            pen_border_id,
+        );
         self.active_grid_mut().set(cursor_col, cursor_row, cell);
         self.triggers.mark_written(cursor_row);
 
@@ -918,7 +987,8 @@ mod tests {
             ..Cell::default()
         };
         base.fg = PackedColor::pack(crate::color::Color::Rgb(1, 2, 3));
-        let spacer = widen_with_spacer(&mut base);
+        base.border_id = 30;
+        let spacer = widen_with_spacer(&mut base, (31, 32));
         assert_eq!(base.width, 2);
         assert!(base.flags.wide_char());
         assert!(spacer.flags.wide_char_spacer());
@@ -926,6 +996,9 @@ mod tests {
         assert_eq!(spacer.c, ' ');
         assert_eq!(spacer.width, 1);
         assert_eq!(spacer.fg, base.fg);
+        // Each half carries its own masked variant of the base's set.
+        assert_eq!(base.border_id, 31);
+        assert_eq!(spacer.border_id, 32);
     }
     use crate::color::Color;
 

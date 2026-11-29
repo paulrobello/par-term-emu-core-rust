@@ -57,7 +57,7 @@ impl Terminal {
     /// The text-area pixel size `(width, height)` XTWINOPS 14 reports, as
     /// last set by [`Self::set_pixel_size`] (or derived from the cell count).
     pub fn pixel_size(&self) -> (usize, usize) {
-        (self.pixel_width, self.pixel_height)
+        (self.pixels.width, self.pixels.height)
     }
 
     /// Set pixel dimensions for XTWINOPS reporting
@@ -69,8 +69,8 @@ impl Terminal {
     /// client pixels advance the cursor a different number of rows after an
     /// image than the client-side mirror rendering it does.
     pub fn set_pixel_size(&mut self, width_px: usize, height_px: usize) {
-        self.pixel_width = width_px;
-        self.pixel_height = height_px;
+        self.pixels.width = width_px;
+        self.pixels.height = height_px;
         let (cols, rows) = self.size();
         if cols > 0 && rows > 0 && width_px > 0 && height_px > 0 {
             self.graphics.cell_dimensions = ((width_px / cols) as u32, (height_px / rows) as u32);

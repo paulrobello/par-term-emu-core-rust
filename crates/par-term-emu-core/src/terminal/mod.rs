@@ -44,6 +44,7 @@ mod state;
 pub mod trigger;
 mod write;
 // Themed `impl Terminal` blocks split out of this hub file (ARC-003).
+mod cell_border_api;
 mod damage;
 mod events_api;
 mod host_config;
@@ -116,13 +117,13 @@ pub use shell_integration::{CommandExecution, CommandOutput, ShellIntegrationSta
 // State sub-structs live in `state` (ARC-003); re-exported so every
 // `crate::terminal::*` path keeps resolving.
 pub(crate) use state::{
-    ApcPrefilterState, BadgeState, BellVolumeState, BookmarksState, CharsetState, ClipboardState,
-    ClipboardSyncState, ColorPaletteSnapshot, ColorThemeState, CommandHistoryState, DcsState,
-    HostConfig, HyperlinkState, InlineImageState, KeyboardState, MarginState, MouseHistoryState,
-    NotificationState, OutputBudgetState, ParseBuffers, PointerShapeState, ProfilingState,
-    ProgressBellState, RecordingState, RenderingState, SavedCursorState, SearchState,
-    SecurityFlagsState, ShellState, SyncState, TerminalModes, TextAttributes, TitleState,
-    TmuxState, UnicodeConfigState,
+    ApcPrefilterState, BadgeState, BellVolumeState, BookmarksState, BorderState, CharsetState,
+    ClipboardState, ClipboardSyncState, ColorPaletteSnapshot, ColorThemeState, CommandHistoryState,
+    DcsState, HostConfig, HyperlinkState, InlineImageState, KeyboardState, MarginState,
+    MouseHistoryState, NotificationState, OutputBudgetState, ParseBuffers, PixelSizeState,
+    PointerShapeState, ProfilingState, ProgressBellState, RecordingState, RenderingState,
+    SavedCursorState, SearchState, SecurityFlagsState, ShellState, SyncState, TerminalModes,
+    TextAttributes, TitleState, TmuxState, UnicodeConfigState,
 };
 pub use state::{AttributeChangeExtent, Charset, GraphicsState, DEFAULT_MAX_OSC_DATA_LENGTH};
 // Generic helpers relocated to `crate::text_utils` (ARC-009); re-exported so
@@ -216,6 +217,8 @@ pub struct Terminal {
     pub(crate) attrs: TextAttributes,
     /// DECSC/DECRC saved terminal state: cursor + SGR colors/flags (ARC-001 sub-struct)
     pub(crate) saved_state: SavedCursorState,
+    /// Cell border table and wide-character variants (ARC-001 sub-struct)
+    pub(crate) borders: BorderState,
     /// Window title, title stack, answerback string (ARC-001 sub-struct)
     pub(crate) title_state: TitleState,
     pub(crate) pointer_state: PointerShapeState,
@@ -261,10 +264,8 @@ pub struct Terminal {
     pub(crate) kitty_parser: KittyParser,
     /// DECAWM delayed wrap: set after printing in last column
     pub(crate) pending_wrap: bool,
-    /// Pixel width of the text area (XTWINOPS 14)
-    pub(crate) pixel_width: usize,
-    /// Pixel height of the text area (XTWINOPS 14)
-    pub(crate) pixel_height: usize,
+    /// Text-area pixel width and height (XTWINOPS 14; ARC-001 sub-struct)
+    pub(crate) pixels: PixelSizeState,
     /// Embedder configuration carried whole across RIS (ARC-100)
     pub(crate) host: HostConfig,
     /// Security flags: OSC 7 acceptance + insecure-sequence disable (ARC-001 sub-struct)
@@ -372,6 +373,7 @@ impl Terminal {
             alt_cursor: Cursor::new(),
             attrs: TextAttributes::default(),
             saved_state: SavedCursorState::default(),
+            borders: BorderState::default(),
             title_state: TitleState::default(),
             pointer_state: PointerShapeState::default(),
             sync_state: SyncState::default(),
@@ -392,10 +394,9 @@ impl Terminal {
             parse_buffers: ParseBuffers::default(),
             kitty_parser: KittyParser::new(),
             pending_wrap: false,
-            // Initialize pixel dimensions with reasonable defaults (10x20 per cell)
-            // This ensures CSI 14 t queries return valid pixel dimensions after resize
-            pixel_width: cols * 10,
-            pixel_height: rows * 20,
+            // Pixel dimensions start derived from the cell count (10x20 per
+            // cell), so CSI 14 t queries answer before a host sets them.
+            pixels: PixelSizeState::derived(cols, rows),
             host: HostConfig::default(),
             security_state: SecurityFlagsState::default(),
             // VT520 conformance level - default to VT520 for maximum compatibility
@@ -565,13 +566,12 @@ impl Terminal {
 
         // Update pixel dimensions proportionally (10x20 per cell if not explicitly set)
         // This ensures CSI 14 t queries return valid pixel dimensions after resize
-        if self.pixel_width == 0 || self.pixel_height == 0 {
-            self.pixel_width = cols * 10;
-            self.pixel_height = rows * 20;
+        if self.pixels.width == 0 || self.pixels.height == 0 {
+            self.pixels = PixelSizeState::derived(cols, rows);
         } else {
             // Maintain aspect ratio if pixel dimensions were explicitly set
-            self.pixel_width = (self.pixel_width * cols) / old_cols;
-            self.pixel_height = (self.pixel_height * rows) / old_rows;
+            self.pixels.width = (self.pixels.width * cols) / old_cols;
+            self.pixels.height = (self.pixels.height * rows) / old_rows;
         }
 
         // Update session variables for badges
@@ -586,8 +586,8 @@ impl Terminal {
             self.grid.rows(),
             self.alt_grid.cols(),
             self.alt_grid.rows(),
-            self.pixel_width,
-            self.pixel_height
+            self.pixels.width,
+            self.pixels.height
         );
 
         // Update tab stops (guard against zero-width terminal)
@@ -1441,8 +1441,7 @@ impl Terminal {
         // notifications reset.
         std::mem::swap(&mut fresh.tmux.tmux_parser, &mut self.tmux.tmux_parser);
 
-        fresh.pixel_width = self.pixel_width;
-        fresh.pixel_height = self.pixel_height;
+        fresh.pixels = self.pixels;
         std::mem::swap(&mut fresh.profiling, &mut self.profiling);
 
         // RIS swaps in a fresh Terminal whose grid counters start at zero;
@@ -1561,11 +1560,12 @@ impl Terminal {
         self.modes.attribute_change_extent = AttributeChangeExtent::Rectangle;
         self.margins = MarginState::new(cols, rows);
 
-        // SGR default — the fresh-terminal baseline.
+        // SGR default — the fresh-terminal baseline — and an empty border pen.
         self.attrs.fg = Color::Named(NamedColor::White);
         self.attrs.bg = Color::Named(NamedColor::Black);
         self.attrs.underline_color = None;
         self.attrs.flags = CellFlags::default();
+        self.attrs.border_id = 0;
 
         self.charset_state = CharsetState::default();
 

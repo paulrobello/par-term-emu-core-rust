@@ -1,10 +1,32 @@
 //! Character and line editing operations for the terminal grid
+//!
+//! The edits apply no background colour; with a border pen the cells they
+//! blank take the border id alone. The public methods mean "empty pen"; the
+//! terminal calls the `*_with_pen` twins with the live pen.
 
+use crate::cell::Cell;
 use crate::grid::Grid;
+
+/// Reset `cell` to a blank that carries `border_id`.
+fn blank_with_border(cell: &mut Cell, border_id: u32) {
+    cell.reset();
+    cell.border_id = border_id;
+}
 
 impl Grid {
     /// Insert n blank lines at row
     pub fn insert_lines(&mut self, n: usize, row: usize, scroll_bottom: usize) {
+        self.insert_lines_with_pen(n, row, scroll_bottom, 0);
+    }
+
+    /// [`Grid::insert_lines`] with a border pen on the inserted lines.
+    pub(crate) fn insert_lines_with_pen(
+        &mut self,
+        n: usize,
+        row: usize,
+        scroll_bottom: usize,
+        border_id: u32,
+    ) {
         if row >= self.rows || row > scroll_bottom {
             return;
         }
@@ -20,7 +42,7 @@ impl Grid {
         // pointers; the rows pushed past the bottom wrap around to `row`
         // and are blanked. Content generations and wrap flags move with
         // their rows (ENH-038); the inserted blanks take fresh stamps.
-        self.rotate_region(n, row, effective_bottom, false, false);
+        self.rotate_region(n, row, effective_bottom, false, false, border_id);
         self.mark_rows_damage(row, effective_bottom);
         if n > 0 {
             self.record_scroll_op(row, effective_bottom, -(n as i32));
@@ -29,6 +51,18 @@ impl Grid {
 
     /// Delete n lines at row
     pub fn delete_lines(&mut self, n: usize, row: usize, scroll_bottom: usize) {
+        self.delete_lines_with_pen(n, row, scroll_bottom, 0);
+    }
+
+    /// [`Grid::delete_lines`] with a border pen on the lines that fill the
+    /// bottom of the region.
+    pub(crate) fn delete_lines_with_pen(
+        &mut self,
+        n: usize,
+        row: usize,
+        scroll_bottom: usize,
+        border_id: u32,
+    ) {
         if row >= self.rows || row > scroll_bottom {
             return;
         }
@@ -39,7 +73,7 @@ impl Grid {
         // Shift [row + n..=effective_bottom] up by n by rotating row
         // pointers; the deleted rows wrap around to the bottom of the
         // region and are blanked (ENH-038 generations move with them).
-        self.rotate_region(n, row, effective_bottom, true, false);
+        self.rotate_region(n, row, effective_bottom, true, false, border_id);
         self.mark_rows_damage(row, effective_bottom);
         if n > 0 {
             self.record_scroll_op(row, effective_bottom, n as i32);
@@ -48,6 +82,17 @@ impl Grid {
 
     /// Insert n blank characters at position
     pub fn insert_chars(&mut self, col: usize, row: usize, n: usize) {
+        self.insert_chars_with_pen(col, row, n, 0);
+    }
+
+    /// [`Grid::insert_chars`] with a border pen on the inserted blanks.
+    pub(crate) fn insert_chars_with_pen(
+        &mut self,
+        col: usize,
+        row: usize,
+        n: usize,
+        border_id: u32,
+    ) {
         if row >= self.rows || col >= self.cols || n == 0 {
             return;
         }
@@ -58,25 +103,36 @@ impl Grid {
             // A wide character the insertion splits is blanked (both
             // halves), and so is one pushed half off the row, as in xterm.
             if col > 0 && row_cells[col - 1].flags.wide_char() {
-                row_cells[col - 1].reset();
+                blank_with_border(&mut row_cells[col - 1], border_id);
                 if row_cells[col].flags.wide_char_spacer() {
-                    row_cells[col].reset();
+                    blank_with_border(&mut row_cells[col], border_id);
                 }
             }
             for i in ((col + n)..cols).rev() {
                 row_cells[i] = row_cells[i - n].clone();
             }
             for cell in row_cells.iter_mut().skip(col).take(n) {
-                cell.reset();
+                blank_with_border(cell, border_id);
             }
             if row_cells[cols - 1].flags.wide_char() {
-                row_cells[cols - 1].reset();
+                blank_with_border(&mut row_cells[cols - 1], border_id);
             }
         }
     }
 
     /// Delete n characters at position
     pub fn delete_chars(&mut self, col: usize, row: usize, n: usize) {
+        self.delete_chars_with_pen(col, row, n, 0);
+    }
+
+    /// [`Grid::delete_chars`] with a border pen on the vacated blanks.
+    pub(crate) fn delete_chars_with_pen(
+        &mut self,
+        col: usize,
+        row: usize,
+        n: usize,
+        border_id: u32,
+    ) {
         if row >= self.rows || col >= self.cols || n == 0 {
             return;
         }
@@ -88,15 +144,15 @@ impl Grid {
                 row_cells[i] = row_cells[i + n].clone();
             }
             for cell in row_cells.iter_mut().skip(cols - n).take(n) {
-                cell.reset();
+                blank_with_border(cell, border_id);
             }
             // A wide character whose spacer was deleted, and a spacer whose
             // wide character was deleted, are blanked, as in xterm.
             if col > 0 && row_cells[col - 1].flags.wide_char() {
-                row_cells[col - 1].reset();
+                blank_with_border(&mut row_cells[col - 1], border_id);
             }
             if row_cells[col].flags.wide_char_spacer() {
-                row_cells[col].reset();
+                blank_with_border(&mut row_cells[col], border_id);
             }
         }
     }

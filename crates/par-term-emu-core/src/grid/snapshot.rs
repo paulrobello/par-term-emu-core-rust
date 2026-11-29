@@ -36,3 +36,17 @@ pub struct GridSnapshot {
     /// Total number of lines ever scrolled into scrollback
     pub total_lines_scrolled: usize,
 }
+
+impl GridSnapshot {
+    /// Map every cell's border id through `remap` (the table a restore
+    /// installed: `remap[id]` is the id `id` reads as now). An id with no
+    /// entry was never in the table, or the table was rejected whole, and
+    /// reads as no borders; nothing here trusts the file.
+    pub(crate) fn remap_border_ids(&mut self, remap: &[u32]) {
+        let map = |cell: &mut Cell| {
+            cell.border_id = remap.get(cell.border_id as usize).copied().unwrap_or(0)
+        };
+        self.cells.iter_mut().for_each(&map);
+        self.scrollback_cells.iter_mut().for_each(&map);
+    }
+}

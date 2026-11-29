@@ -4,12 +4,20 @@
 //! at a point in time, enabling efficient restore for replay navigation.
 
 use crate::cell::{Cell, CellFlags};
+use crate::cell_borders::{BorderSet, BorderStore};
 use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::mouse::{MouseEncoding, MouseMode};
+use crate::terminal::{BorderState, Terminal};
 use crate::zone::Zone;
 
 pub use crate::grid::GridSnapshot;
+
+/// `true` when a `u32` is zero (serde: skip an absent border pen).
+#[cfg(feature = "serde")]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
 
 /// Complete snapshot of terminal state at a point in time.
 #[derive(Debug, Clone)]
@@ -37,6 +45,22 @@ pub struct TerminalSnapshot {
     pub alt_cursor: Cursor,
     /// Saved cursor (DECSC/DECRC)
     pub saved_cursor: Option<Cursor>,
+
+    // --- Cell borders ---
+    /// The interned border table in id order (`border_sets[id - 1]`), so a
+    /// restored cell's border id means what it meant at capture. Absent
+    /// when no set was interned; a file without it reads as no borders.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub border_sets: Vec<BorderSet>,
+    /// The border pen's id at capture (0 = empty pen)
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
+    pub border_id: u32,
+    /// The DECSC-saved border pen's id (0 = empty pen)
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
+    pub saved_border_id: u32,
 
     // --- Current colors and attributes ---
     /// Current foreground color
@@ -141,12 +165,17 @@ impl TerminalSnapshot {
 
         let tab_stops_size = self.tab_stops.len();
         let title_size = self.title.len();
+        let border_size = self.border_sets.len() * std::mem::size_of::<BorderSet>();
 
-        base + grid_cells + alt_grid_cells + wrapped_size + zone_size + tab_stops_size + title_size
+        base + grid_cells
+            + alt_grid_cells
+            + wrapped_size
+            + zone_size
+            + tab_stops_size
+            + title_size
+            + border_size
     }
 }
-
-use crate::terminal::Terminal;
 
 impl Terminal {
     /// Capture a complete snapshot of the current terminal state.
@@ -165,6 +194,9 @@ impl Terminal {
             cursor: self.cursor,
             alt_cursor: self.alt_cursor,
             saved_cursor: self.saved_state.saved_cursor,
+            border_sets: self.borders.store.sets().to_vec(),
+            border_id: self.attrs.border_id,
+            saved_border_id: self.saved_state.saved_border_id,
             fg: self.attrs.fg,
             bg: self.attrs.bg,
             underline_color: self.attrs.underline_color,
@@ -204,6 +236,25 @@ impl Terminal {
 
     /// Restore the terminal state from a previously captured snapshot.
     pub fn restore_from_snapshot(&mut self, snap: TerminalSnapshot) {
+        let mut snap = snap;
+        // Install the border table first, so every cell's border id means
+        // what it meant at capture. The file is not trusted
+        // (`BorderStore::from_sets`): a rejected table leaves no borders
+        // anywhere, and every id is mapped through the installed table, so
+        // an out-of-range or duplicate-referencing id cannot dangle.
+        let (store, remap) = BorderStore::from_sets(std::mem::take(&mut snap.border_sets))
+            .unwrap_or_else(|_| (BorderStore::new(), Vec::new()));
+        snap.grid.remap_border_ids(&remap);
+        snap.alt_grid.remap_border_ids(&remap);
+        let border_id = remap.get(snap.border_id as usize).copied().unwrap_or(0);
+        let saved_border_id = remap
+            .get(snap.saved_border_id as usize)
+            .copied()
+            .unwrap_or(0);
+        self.borders = BorderState::with_store(store);
+        self.attrs.border_id = border_id;
+        self.saved_state.saved_border_id = saved_border_id;
+
         // Restored rows replace the screen wholesale; pending trigger
         // indices from before the restore point at different text (ARC-064).
         self.triggers.clear_pending();
@@ -319,6 +370,9 @@ mod tests {
             cursor: Cursor::default(),
             alt_cursor: Cursor::default(),
             saved_cursor: None,
+            border_sets: Vec::new(),
+            border_id: 0,
+            saved_border_id: 0,
             fg: Color::Named(NamedColor::White),
             bg: Color::Named(NamedColor::Black),
             underline_color: None,

@@ -66,6 +66,10 @@ impl Terminal {
         ch: char,
     ) {
         let cell = Cell::with_colors(ch, self.attrs.fg, self.attrs.bg);
+        let cell = Cell {
+            border_id: self.attrs.border_id,
+            ..cell
+        };
 
         for row in top..=bottom {
             for col in left..=right {

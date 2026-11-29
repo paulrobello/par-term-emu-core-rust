@@ -22,12 +22,20 @@ pub enum BorderStoreError {
     /// The table already holds [`MAX_BORDER_SETS`] distinct sets and the
     /// value is a new one. Nothing changed: existing sets keep working.
     TableFull,
+    /// A table read back from a snapshot is not a valid interned table: it
+    /// holds the empty set (an id that reads as empty would make cells look
+    /// bordered while drawing nothing) or more than [`MAX_BORDER_SETS`]
+    /// sets. Nothing was installed.
+    InvalidTable,
 }
 
 impl fmt::Display for BorderStoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             BorderStoreError::TableFull => write!(f, "border set table is full"),
+            BorderStoreError::InvalidTable => {
+                write!(f, "border set table read from a snapshot is invalid")
+            }
         }
     }
 }
@@ -132,6 +140,43 @@ impl BorderStore {
             }
         }
         self.intern(value)
+    }
+
+    /// The interned sets in id order: `sets()[id - 1]` is the set interned
+    /// as `id`. This is the table to persist, in a stable order; the
+    /// reverse index is a cache and is rebuilt by [`Self::from_sets`].
+    pub fn sets(&self) -> &[BorderSet] {
+        &self.sets
+    }
+
+    /// Install a table read back from a snapshot, in id order, and rebuild
+    /// the reverse index.
+    ///
+    /// The file is not trusted. A table holding the empty set, or more than
+    /// [`MAX_BORDER_SETS`] sets, is rejected whole. A set the file lists
+    /// more than once is kept once, at its first id, and the later copies
+    /// are remapped to it, so every cell keeps reading the set it referred
+    /// to. The returned table maps every id the file used (`remap[id]`, with
+    /// `remap[0] == 0`) to the id it reads as now; an id the file never
+    /// used has no entry, which callers read as "no borders".
+    pub fn from_sets(sets: Vec<BorderSet>) -> Result<(Self, Vec<u32>), BorderStoreError> {
+        if sets.len() > MAX_BORDER_SETS as usize {
+            return Err(BorderStoreError::InvalidTable);
+        }
+        let mut store = Self::new();
+        let mut remap = Vec::with_capacity(sets.len() + 1);
+        remap.push(0);
+        for set in sets {
+            if set == BorderSet::EMPTY {
+                return Err(BorderStoreError::InvalidTable);
+            }
+            // The two refusals `intern` can make were ruled out above.
+            let id = store
+                .intern(set)
+                .expect("capacity checked and the empty set rejected");
+            remap.push(id);
+        }
+        Ok((store, remap))
     }
 }
 
@@ -502,6 +547,99 @@ mod tests {
         assert_eq!(
             BorderStoreError::TableFull.to_string(),
             "border set table is full"
+        );
+    }
+
+    /// `sets()` is the table in id order and nothing else: the reverse
+    /// index never leaks into what gets persisted.
+    #[test]
+    fn sets_lists_the_table_in_id_order() {
+        let mut store = BorderStore::new();
+        assert!(store.sets().is_empty());
+        let a = colored(1);
+        let b = colored(2);
+        store.intern(a).unwrap();
+        store.intern(b).unwrap();
+        store.intern(a).unwrap();
+        assert_eq!(store.sets(), &[a, b]);
+        assert_eq!(store.sets()[0], store.get(1));
+        assert_eq!(store.sets()[1], store.get(2));
+    }
+
+    /// A table read back installs verbatim, index included: the ids are the
+    /// file's and later interning finds the sets where they were.
+    #[test]
+    fn from_sets_rebuilds_the_index_and_maps_ids_verbatim() {
+        let (a, b, c) = (colored(1), colored(2), colored(3));
+        let (mut store, remap) = BorderStore::from_sets(vec![a, b, c]).unwrap();
+        assert_eq!(remap, vec![0, 1, 2, 3]);
+        assert_eq!(store.len(), 3);
+        assert_eq!(store.sets(), &[a, b, c]);
+        assert_eq!(store.get(2), b);
+        assert_eq!(store.get(4), BorderSet::EMPTY);
+        assert_eq!(store.intern(b), Ok(2), "the index was rebuilt");
+        assert_eq!(
+            store.intern(colored(4)),
+            Ok(4),
+            "new sets continue the table"
+        );
+        assert_eq!(
+            store.apply(3, segments(BorderSegments::LEFT, stroke(8))),
+            Ok(5)
+        );
+        let (empty, remap) = BorderStore::from_sets(Vec::new()).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(remap, vec![0]);
+    }
+
+    /// A set the file lists twice keeps its first id; the later copy reads
+    /// as it, so a cell either id pointed at still shows the same set.
+    #[test]
+    fn from_sets_remaps_duplicates_to_the_first_id() {
+        let (a, b) = (colored(1), colored(2));
+        let (mut store, remap) = BorderStore::from_sets(vec![a, b, a, b]).unwrap();
+        assert_eq!(remap, vec![0, 1, 2, 1, 2]);
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.sets(), &[a, b]);
+        for id in [1usize, 3] {
+            assert_eq!(store.get(remap[id]), a);
+        }
+        for id in [2usize, 4] {
+            assert_eq!(store.get(remap[id]), b);
+        }
+        // The table is shorter than the file's id range: the unused ids read
+        // as empty, and new sets do not collide with a remapped id.
+        assert_eq!(store.get(3), BorderSet::EMPTY);
+        assert_eq!(store.intern(colored(7)), Ok(3));
+    }
+
+    /// The empty set at a nonzero id and an oversized table are refused
+    /// whole; a table at exactly the cap is taken.
+    #[test]
+    fn from_sets_rejects_an_empty_set_and_an_oversized_table() {
+        let a = colored(1);
+        assert_eq!(
+            BorderStore::from_sets(vec![a, BorderSet::EMPTY]),
+            Err(BorderStoreError::InvalidTable)
+        );
+        assert_eq!(
+            BorderStore::from_sets(vec![BorderSet::EMPTY]),
+            Err(BorderStoreError::InvalidTable)
+        );
+        // Checked before any deduplication, so even all-identical rows count.
+        let oversized = vec![a; MAX_BORDER_SETS as usize + 1];
+        assert_eq!(
+            BorderStore::from_sets(oversized),
+            Err(BorderStoreError::InvalidTable)
+        );
+        let full: Vec<BorderSet> = (0..MAX_BORDER_SETS).map(colored).collect();
+        let (store, remap) = BorderStore::from_sets(full).unwrap();
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize);
+        assert_eq!(remap.len(), MAX_BORDER_SETS as usize + 1);
+        assert_eq!(remap[MAX_BORDER_SETS as usize], MAX_BORDER_SETS);
+        assert_eq!(
+            BorderStoreError::InvalidTable.to_string(),
+            "border set table read from a snapshot is invalid"
         );
     }
 }

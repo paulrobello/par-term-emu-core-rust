@@ -78,12 +78,15 @@ fn query_modify_other_keys(keyboard: &KeyboardState, params: &Params, response: 
     }
 }
 
-/// SGR 0 (and the parameterless form): every attribute back to the theme default.
+/// SGR 0 (and the parameterless form): every attribute back to the theme
+/// default, and the border pen emptied. No other SGR parameter touches the
+/// pen.
 fn reset_sgr(attrs: &mut TextAttributes, theme: &ColorThemeState) {
     attrs.flags = CellFlags::default();
     attrs.fg = theme.default_fg;
     attrs.bg = theme.default_bg;
     attrs.underline_color = None;
+    attrs.border_id = 0;
 }
 
 /// Apply one SGR parameter. The `38`/`48`/`58` semicolon forms consume their

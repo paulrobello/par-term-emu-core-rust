@@ -35,10 +35,13 @@ impl Terminal {
     /// Scroll `[top, bottom]` of the active grid up by `n`, keeping
     /// graphics and pending trigger rows with their content. Every
     /// Terminal-level region scroll goes through here so none can skip
-    /// the trigger bookkeeping (ARC-091).
+    /// the trigger bookkeeping (ARC-091). The lines that enter at the
+    /// bottom take the border pen.
     pub(crate) fn scroll_region_up_tracked(&mut self, n: usize, top: usize, bottom: usize) {
         self.scan_departing_trigger_rows(false, n, top, bottom);
-        self.active_grid_mut().scroll_region_up(n, top, bottom);
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .scroll_region_up_with_pen(n, top, bottom, border_id);
         self.adjust_graphics_for_scroll_up(n, top, bottom);
         self.triggers.shift_pending(false, n, top, bottom);
     }
@@ -47,24 +50,32 @@ impl Terminal {
     /// [`Terminal::scroll_region_up_tracked`].
     pub(crate) fn scroll_region_down_tracked(&mut self, n: usize, top: usize, bottom: usize) {
         self.scan_departing_trigger_rows(true, n, top, bottom);
-        self.active_grid_mut().scroll_region_down(n, top, bottom);
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .scroll_region_down_with_pen(n, top, bottom, border_id);
         self.adjust_graphics_for_scroll_down(n, top, bottom);
         self.triggers.shift_pending(true, n, top, bottom);
     }
 
     /// IL: insert `n` blank lines at `row`, pushing `[row, bottom]` down.
-    /// Rows pushed past `bottom` are scanned first (ARC-091).
+    /// Rows pushed past `bottom` are scanned first (ARC-091). The inserted
+    /// lines take the border pen.
     pub(crate) fn insert_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
         self.scan_departing_trigger_rows(true, n, row, bottom);
-        self.active_grid_mut().insert_lines(n, row, bottom);
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .insert_lines_with_pen(n, row, bottom, border_id);
         self.triggers.shift_pending(true, n, row, bottom);
     }
 
     /// DL: delete `n` lines at `row`, pulling `[row, bottom]` up. The
-    /// deleted rows are scanned first (ARC-091).
+    /// deleted rows are scanned first (ARC-091). The lines that fill the
+    /// bottom of the region take the border pen.
     pub(crate) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
         self.scan_departing_trigger_rows(false, n, row, bottom);
-        self.active_grid_mut().delete_lines(n, row, bottom);
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .delete_lines_with_pen(n, row, bottom, border_id);
         self.triggers.shift_pending(false, n, row, bottom);
     }
 

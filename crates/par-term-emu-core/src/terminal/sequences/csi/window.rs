@@ -41,7 +41,7 @@ impl Terminal {
                     host: &self.host,
                     title_state: &mut self.title_state,
                     warning_bell_volume: &mut self.bell_volumes.warning,
-                    pixel_size: (self.pixel_width, self.pixel_height),
+                    pixel_size: (self.pixels.width, self.pixels.height),
                     size: (cols, rows),
                 },
                 params,
@@ -96,6 +96,7 @@ fn handle_rect_ops(
 
             let mut fill_cell = crate::cell::Cell::with_colors(pc, attrs.fg, attrs.bg);
             fill_cell.flags = attrs.flags;
+            fill_cell.border_id = attrs.border_id;
 
             grid.fill_rectangle(fill_cell, top, left, bottom, right);
         }
@@ -125,7 +126,15 @@ fn handle_rect_ops(
             let dst_top = dt.saturating_sub(1);
             let dst_left = dl.saturating_sub(1);
 
-            grid.copy_rectangle(src_top, src_left, src_bottom, src_right, dst_top, dst_left);
+            grid.copy_rectangle_with_pen(
+                src_top,
+                src_left,
+                src_bottom,
+                src_right,
+                dst_top,
+                dst_left,
+                attrs.border_id,
+            );
             // The destination rows change; the untouched source
             // rows must not be marked (false dirty).
         }
@@ -150,7 +159,7 @@ fn handle_rect_ops(
             let bottom = pb.saturating_sub(1);
             let right = pr.saturating_sub(1);
 
-            grid.erase_rectangle_unconditional(top, left, bottom, right);
+            grid.erase_rectangle_unconditional_with_pen(top, left, bottom, right, attrs.border_id);
         }
         'r' | 't' => {
             // DECCARA - Change Attributes in Rectangular Area: CSI Pt ; Pl ; Pb ; Pr ; Ps1 ; Ps2 ... $ r

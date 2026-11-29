@@ -253,13 +253,16 @@ impl Grid {
 
 /// Whether xterm.js would count `cell` as content: a character a program wrote. Blank and erased
 /// cells (a space with the built-in default foreground and no marks, whatever their background)
-/// and the right half of a wide character have none, like xterm.js's null cells.
+/// and the right half of a wide character have none, like xterm.js's null cells. A cell that
+/// carries borders is content whatever its character: a bordered blank must not be trimmed as
+/// trailing whitespace.
 pub(crate) fn has_content(cell: &Cell) -> bool {
     !cell.flags.wide_char_spacer()
-        && cell.c != '\0'
-        && !(cell.c == ' '
-            && cell.combining.is_none()
-            && cell.fg.unpack() == Color::Named(NamedColor::White))
+        && (cell.border_id != 0
+            || (cell.c != '\0'
+                && !(cell.c == ' '
+                    && cell.combining.is_none()
+                    && cell.fg.unpack() == Color::Named(NamedColor::White))))
 }
 
 /// One buffer line (xterm.js `BufferLine`). Cells past `cells.len()` (and below `len`) are null

@@ -11,8 +11,10 @@ impl Grid {
     /// copied. When `to_scrollback` (an upward scroll of a region anchored
     /// at the top of the screen), the rows leaving the top move into the
     /// scrollback, oldest first, and the rows the scrollback evicts are
-    /// reused as the blank rows. Returns how many lines reached the
-    /// scrollback.
+    /// reused as the blank rows. A blank row takes the border pen
+    /// `border_id` (never a background colour): a bordered blank is content,
+    /// so such a row is whole its written part. Returns how many lines
+    /// reached the scrollback.
     pub(in crate::grid) fn rotate_region(
         &mut self,
         n: usize,
@@ -20,6 +22,7 @@ impl Grid {
         bottom: usize,
         up: bool,
         to_scrollback: bool,
+        border_id: u32,
     ) -> usize {
         let n = n.min(bottom + 1 - top);
         if n == 0 {
@@ -47,6 +50,13 @@ impl Grid {
                 self.scroll_row_off(row, used, wrapped);
             } else {
                 self.screen[row][..used].fill(Cell::default());
+            }
+            if border_id != 0 {
+                self.screen[row].fill(Cell {
+                    border_id,
+                    ..Cell::default()
+                });
+                self.row_used[row] = self.cols;
             }
         }
         // Blanked rows changed content; rows that merely moved keep the
@@ -99,6 +109,12 @@ impl Grid {
 
     /// Scroll up by n lines
     pub fn scroll_up(&mut self, n: usize) {
+        self.scroll_up_with_pen(n, 0);
+    }
+
+    /// [`Grid::scroll_up`] with a border pen on the lines that enter at the
+    /// bottom.
+    pub(crate) fn scroll_up_with_pen(&mut self, n: usize, border_id: u32) {
         let n = n.min(self.rows);
         if n == 0 {
             return;
@@ -107,13 +123,19 @@ impl Grid {
         // clone), the rest shift up by pointer, and the n fresh blank rows
         // at the bottom take fresh content stamps (ENH-038).
         let bottom = self.rows - 1;
-        self.rotate_region(n, 0, bottom, true, true);
+        self.rotate_region(n, 0, bottom, true, true, border_id);
         self.mark_rows_damage(0, bottom);
         self.record_scroll_op(0, bottom, n as i32);
     }
 
     /// Scroll down by n lines
     pub fn scroll_down(&mut self, n: usize) {
+        self.scroll_down_with_pen(n, 0);
+    }
+
+    /// [`Grid::scroll_down`] with a border pen on the lines that enter at
+    /// the top.
+    pub(crate) fn scroll_down_with_pen(&mut self, n: usize, border_id: u32) {
         let n = n.min(self.rows);
         if n == 0 {
             return;
@@ -121,13 +143,25 @@ impl Grid {
         // Rows move down by pointer; rows [0, n) land on stale bottom
         // content and are cleared.
         let bottom = self.rows - 1;
-        self.rotate_region(n, 0, bottom, false, false);
+        self.rotate_region(n, 0, bottom, false, false, border_id);
         self.mark_rows_damage(0, bottom);
         self.record_scroll_op(0, bottom, -(n as i32));
     }
 
     /// Scroll up within a region. Returns `false` if parameters are invalid.
     pub fn scroll_region_up(&mut self, n: usize, top: usize, bottom: usize) -> bool {
+        self.scroll_region_up_with_pen(n, top, bottom, 0)
+    }
+
+    /// [`Grid::scroll_region_up`] with a border pen on the lines that enter
+    /// at the bottom of the region.
+    pub(crate) fn scroll_region_up_with_pen(
+        &mut self,
+        n: usize,
+        top: usize,
+        bottom: usize,
+        border_id: u32,
+    ) -> bool {
         if top >= self.rows || bottom >= self.rows || top > bottom {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -142,7 +176,7 @@ impl Grid {
         let whole_screen = top == 0 && bottom == self.rows - 1 && self.max_scrollback > 0;
         if whole_screen && n > 0 {
             // scroll_up marks every row damaged itself.
-            self.scroll_up(n);
+            self.scroll_up_with_pen(n, border_id);
             return true;
         }
         self.mark_rows_damage(top, bottom);
@@ -152,7 +186,7 @@ impl Grid {
 
         // A region anchored at the top of the screen (a status line below
         // it) still sends its departing lines to the scrollback.
-        self.rotate_region(n, top, bottom, true, top == 0);
+        self.rotate_region(n, top, bottom, true, top == 0, border_id);
         if n > 0 {
             self.record_scroll_op(top, bottom, n as i32);
         }
@@ -161,6 +195,18 @@ impl Grid {
 
     /// Scroll down within a region. Returns `false` if parameters are invalid.
     pub fn scroll_region_down(&mut self, n: usize, top: usize, bottom: usize) -> bool {
+        self.scroll_region_down_with_pen(n, top, bottom, 0)
+    }
+
+    /// [`Grid::scroll_region_down`] with a border pen on the lines that
+    /// enter at the top of the region.
+    pub(crate) fn scroll_region_down_with_pen(
+        &mut self,
+        n: usize,
+        top: usize,
+        bottom: usize,
+        border_id: u32,
+    ) -> bool {
         if top >= self.rows || bottom >= self.rows || top > bottom {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -172,7 +218,7 @@ impl Grid {
 
         let n = n.min(bottom - top + 1);
         self.mark_rows_damage(top, bottom);
-        self.rotate_region(n, top, bottom, false, false);
+        self.rotate_region(n, top, bottom, false, false, border_id);
         if n > 0 {
             self.record_scroll_op(top, bottom, -(n as i32));
         }
@@ -365,21 +411,32 @@ impl Grid {
         self.wrapped = new_wrapped;
     }
 
-    fn extract_main_grid_logical_lines(&self, old_cols: usize, old_rows: usize) -> Vec<Vec<Cell>> {
+    fn extract_main_grid_logical_lines(&self, old_cols: usize, old_rows: usize) -> Vec<Line> {
         let mut logical_lines = Vec::new();
-        let mut current_line = Vec::new();
+        let mut current_line: Line = Vec::new();
         for row in 0..old_rows {
             for col in 0..old_cols {
                 if let Some(cell) = self.get(col, row) {
-                    if !cell.flags.wide_char_spacer() {
-                        current_line.push(cell.clone());
+                    if cell.flags.wide_char_spacer() {
+                        continue;
                     }
+                    // The spacer is rebuilt at the new width; it keeps the
+                    // border set it carried, which is a masked variant of
+                    // the base's and not the base's own.
+                    let spacer_border_id = self
+                        .get(col + 1, row)
+                        .filter(|next| next.flags.wide_char_spacer())
+                        .map_or(0, |next| next.border_id);
+                    current_line.push(LogicalCell {
+                        cell: cell.clone(),
+                        spacer_border_id,
+                    });
                 }
             }
             if !self.is_line_wrapped(row) {
                 while current_line
                     .last()
-                    .is_some_and(|c| c.c == ' ' && c.is_empty())
+                    .is_some_and(|lc| lc.cell.c == ' ' && lc.cell.is_empty())
                 {
                     current_line.pop();
                 }
@@ -392,13 +449,13 @@ impl Grid {
         logical_lines
     }
 
-    fn rewrap_logical_line(&self, line: &[Cell], width: usize) -> (Vec<Cell>, Vec<bool>) {
+    fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<bool>) {
         let mut new_cells = Vec::new();
         let mut wrapped_flags = Vec::new();
         let mut current_col = 0;
 
-        for cell in line {
-            let char_width = cell.width();
+        for lc in line {
+            let char_width = lc.cell.width();
             if current_col + char_width > width {
                 while current_col < width {
                     new_cells.push(Cell::default());
@@ -407,16 +464,27 @@ impl Grid {
                 wrapped_flags.push(true);
                 current_col = 0;
             }
-            new_cells.push(cell.clone());
+            new_cells.push(lc.cell.clone());
             current_col += char_width;
             for _ in 1..char_width {
-                new_cells.push(cell.spacer_after());
+                new_cells.push(lc.cell.spacer_after(lc.spacer_border_id));
             }
         }
         wrapped_flags.push(false);
         (new_cells, wrapped_flags)
     }
 }
+
+/// One non-spacer cell of a logical line during a reflow, with the border
+/// id of the spacer that followed it on the screen when it is the base of
+/// a wide pair (0 otherwise, and for a base without a spacer).
+struct LogicalCell {
+    cell: Cell,
+    spacer_border_id: u32,
+}
+
+/// A logical line: the cells of one unwrapped screen line, spacers aside.
+type Line = Vec<LogicalCell>;
 
 #[cfg(test)]
 mod tests {

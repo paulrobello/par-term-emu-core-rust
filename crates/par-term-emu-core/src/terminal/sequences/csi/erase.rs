@@ -1,8 +1,8 @@
 //! Erase-related CSI sequence handling
 //!
 //! Capability boundary (ARC-002): the handlers take the active grid, the
-//! erase background (the SGR pen's bg, for BCE), and — for ED 2/3 — the
-//! graphics store and event broker, not `&mut Terminal`.
+//! erase pen (the SGR pen's `bg`, for BCE, and its border id), and — for ED
+//! 2/3 — the graphics store and event broker, not `&mut Terminal`.
 
 use crate::cell::PackedColor;
 use crate::color::Color;
@@ -13,11 +13,15 @@ use crate::terminal::{EventBroker, TerminalModes};
 use vte::Params;
 
 /// ED (`CSI J`), EL (`CSI K`), and ECH (`CSI X`); `cursor` is `(col, row)`.
+/// Erased cells take `bg` and `border_id`.
+// The capability boundary hands each collaborator in separately (ARC-002).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_csi_erase(
     grid: &mut Grid,
     graphics_store: &mut GraphicsStore,
     events: &mut EventBroker,
     bg: Color,
+    border_id: u32,
     cursor: (usize, usize),
     action: char,
     params: &Params,
@@ -34,13 +38,13 @@ pub(crate) fn handle_csi_erase(
                 .unwrap_or(0);
             match n {
                 0 => {
-                    grid.clear_screen_below(cursor_col, cursor_row, bg);
+                    grid.clear_screen_below_with_pen(cursor_col, cursor_row, bg, border_id);
                 }
                 1 => {
-                    grid.clear_screen_above(cursor_col, cursor_row, bg);
+                    grid.clear_screen_above_with_pen(cursor_col, cursor_row, bg, border_id);
                 }
                 2 => {
-                    grid.clear_with_bg(bg);
+                    grid.clear_with_pen(bg, border_id);
                     graphics_store.clear();
                     graphics_store.clear_scrollback_graphics();
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
@@ -53,7 +57,7 @@ pub(crate) fn handle_csi_erase(
                     );
                 }
                 3 => {
-                    grid.clear_with_bg(bg);
+                    grid.clear_with_pen(bg, border_id);
                     grid.clear_scrollback();
                     graphics_store.clear();
                     graphics_store.clear_scrollback_graphics();
@@ -79,13 +83,13 @@ pub(crate) fn handle_csi_erase(
                 .unwrap_or(0);
             match n {
                 0 => {
-                    grid.clear_line_right(cursor_col, cursor_row, bg);
+                    grid.clear_line_right_with_pen(cursor_col, cursor_row, bg, border_id);
                 }
                 1 => {
-                    grid.clear_line_left(cursor_col, cursor_row, bg);
+                    grid.clear_line_left_with_pen(cursor_col, cursor_row, bg, border_id);
                 }
                 2 => {
-                    grid.clear_row_with_bg(cursor_row, bg);
+                    grid.clear_row_with_pen(cursor_row, bg, border_id);
                 }
                 _ => {}
             }
@@ -99,7 +103,7 @@ pub(crate) fn handle_csi_erase(
                 .copied()
                 .unwrap_or(1) as usize;
             let n = if n == 0 { 1 } else { n };
-            grid.erase_characters(cursor_col, cursor_row, n, bg);
+            grid.erase_characters_with_pen(cursor_col, cursor_row, n, bg, border_id);
         }
         _ => {}
     }
@@ -107,11 +111,14 @@ pub(crate) fn handle_csi_erase(
 
 /// DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`): the ED and EL ranges
 /// over the cells that are not DECSCA-protected; `cursor` is `(col, row)`.
+// The capability boundary hands each collaborator in separately (ARC-002).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_csi_selective_erase(
     grid: &mut Grid,
     graphics_store: &mut GraphicsStore,
     events: &mut EventBroker,
     bg: Color,
+    border_id: u32,
     cursor: (usize, usize),
     action: char,
     params: &Params,
@@ -124,10 +131,14 @@ pub(crate) fn handle_csi_selective_erase(
         .copied()
         .unwrap_or(0);
     match (action, n) {
-        ('J', 0) => grid.selective_clear_screen_below(cursor_col, cursor_row, bg),
-        ('J', 1) => grid.selective_clear_screen_above(cursor_col, cursor_row, bg),
+        ('J', 0) => {
+            grid.selective_clear_screen_below_with_pen(cursor_col, cursor_row, bg, border_id)
+        }
+        ('J', 1) => {
+            grid.selective_clear_screen_above_with_pen(cursor_col, cursor_row, bg, border_id)
+        }
         ('J', 2) => {
-            grid.selective_clear_with_bg(bg);
+            grid.selective_clear_with_pen(bg, border_id);
             graphics_store.clear();
             graphics_store.clear_scrollback_graphics();
             events.push(crate::terminal::TerminalEvent::ScreenCleared {
@@ -141,10 +152,19 @@ pub(crate) fn handle_csi_selective_erase(
         }
         // DECSED 3 has no selective form: like ED 3 it clears the screen
         // and the saved lines, protection notwithstanding.
-        ('J', 3) => handle_csi_erase(grid, graphics_store, events, bg, cursor, 'J', params),
-        ('K', 0) => grid.selective_clear_line_right(cursor_col, cursor_row, bg),
-        ('K', 1) => grid.selective_clear_line_left(cursor_col, cursor_row, bg),
-        ('K', 2) => grid.selective_clear_row_with_bg(cursor_row, bg),
+        ('J', 3) => handle_csi_erase(
+            grid,
+            graphics_store,
+            events,
+            bg,
+            border_id,
+            cursor,
+            'J',
+            params,
+        ),
+        ('K', 0) => grid.selective_clear_line_right_with_pen(cursor_col, cursor_row, bg, border_id),
+        ('K', 1) => grid.selective_clear_line_left_with_pen(cursor_col, cursor_row, bg, border_id),
+        ('K', 2) => grid.selective_clear_row_with_pen(cursor_row, bg, border_id),
         _ => {}
     }
 }
@@ -175,7 +195,7 @@ pub(crate) fn handle_decsca(modes: &mut TerminalModes, params: &Params) {
 /// DECSERA - Selective Erase Rectangular Area
 /// CSI Pt ; Pl ; Pb ; Pr $ {
 /// Erases characters in the specified rectangle that are NOT protected (guarded)
-pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, params: &Params) {
+pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, border_id: u32, params: &Params) {
     let params_vec: Vec<u16> = params
         .iter()
         .flat_map(|subparams| subparams.iter().copied())
@@ -219,11 +239,12 @@ pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, params: &Params) {
             }
         }
     }
-    // Second pass: erase the collected cells with BCE
+    // Second pass: erase the collected cells with BCE and the border pen
     for (col, row) in to_erase {
         if let Some(cells) = grid.row_mut(row) {
             cells[col].reset();
             cells[col].bg = PackedColor::pack(bg);
+            cells[col].border_id = border_id;
         }
     }
 
@@ -240,6 +261,7 @@ pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, params: &Params) {
             {
                 cells[left - 1].reset();
                 cells[left - 1].bg = packed;
+                cells[left - 1].border_id = border_id;
             }
             if right + 1 < cols
                 && cells[right + 1].flags.wide_char_spacer()
@@ -248,6 +270,7 @@ pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, params: &Params) {
             {
                 cells[right + 1].reset();
                 cells[right + 1].bg = packed;
+                cells[right + 1].border_id = border_id;
             }
         }
     }

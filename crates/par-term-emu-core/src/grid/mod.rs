@@ -397,6 +397,7 @@ impl Grid {
                 underline_color: pen.underline_color,
                 flags: pen.flags,
                 width: 1,
+                border_id: pen.border_id,
             };
         }
     }
@@ -438,29 +439,32 @@ impl Grid {
 
     /// Before cells `[start, end)` of screen row `row` are overwritten or
     /// erased, blank the half of a wide character that lies outside the
-    /// span while its other half is inside it (with background `bg`), as
-    /// xterm does: no wide character is left without its spacer and no
-    /// spacer without its character, which would hide the cell next to it
-    /// from rendering and copying.
-    pub(crate) fn split_wide_chars_at(
+    /// span while its other half is inside it, as xterm does: no wide
+    /// character is left without its spacer and no spacer without its
+    /// character, which would hide the cell next to it from rendering and
+    /// copying. The blanked half takes the background `bg` and the border
+    /// pen `border_id`, like every cell the terminal blanks.
+    pub(crate) fn split_wide_chars_with_pen(
         &mut self,
         row: usize,
         start: usize,
         end: usize,
         bg: PackedColor,
+        border_id: u32,
     ) {
-        self.split_wide_chars_if(row, start, end, bg, |_| true);
+        self.split_wide_chars_if(row, start, end, bg, border_id, |_| true);
     }
 
-    /// [`Grid::split_wide_chars_at`] for a selective erase: a half outside
-    /// the span is blanked only when `erase` resets its partner inside the
-    /// span and holds for that half too (a protected half stays).
+    /// [`Grid::split_wide_chars_with_pen`] for a selective erase: a half
+    /// outside the span is blanked only when `erase` resets its partner
+    /// inside the span and holds for that half too (a protected half stays).
     pub(crate) fn split_wide_chars_if(
         &mut self,
         row: usize,
         start: usize,
         end: usize,
         bg: PackedColor,
+        border_id: u32,
         erase: impl Fn(&Cell) -> bool,
     ) {
         let end = end.min(self.cols);
@@ -483,6 +487,7 @@ impl Grid {
         }
         let blank = Cell {
             bg,
+            border_id,
             ..Cell::default()
         };
         if head {

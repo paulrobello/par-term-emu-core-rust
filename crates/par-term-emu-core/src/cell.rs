@@ -271,12 +271,24 @@ pub struct Cell {
     pub(crate) flags: CellFlags,
     /// Cached display width of the character (1 or 2, typically)
     pub(crate) width: u8,
+    /// The cell's border set, as an id into the owning terminal's
+    /// `BorderStore`; 0 means no borders. The id sits in the struct's
+    /// existing padding, so `Cell` stays 40 bytes.
+    pub(crate) border_id: u32,
+}
+
+/// `true` when a `u32` is zero (serde: skip an absent border id).
+#[cfg_attr(not(feature = "serde"), allow(dead_code))]
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Wire-format mirror of [`Cell`] for serde. Field names and value shapes
 /// match the pre-packing derive output exactly (verified against v0.58.0),
 /// so mux persistence files and replay snapshots stay byte-compatible in
-/// both directions.
+/// both directions. `border_id` is absent from a cell without borders, so
+/// a file written before borders existed reads back and re-serializes
+/// unchanged.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(not(feature = "serde"), allow(dead_code))]
 struct CellSerde {
@@ -287,6 +299,8 @@ struct CellSerde {
     underline_color: Option<Color>,
     flags: CellFlags,
     width: u8,
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero_u32"))]
+    border_id: u32,
 }
 
 #[cfg(feature = "serde")]
@@ -300,6 +314,7 @@ impl From<Cell> for CellSerde {
             underline_color: cell.underline_color.unpack(),
             flags: cell.flags,
             width: cell.width,
+            border_id: cell.border_id,
         }
     }
 }
@@ -319,6 +334,7 @@ impl From<CellSerde> for Cell {
             underline_color: PackedOptionColor::pack(s.underline_color),
             flags: s.flags,
             width: s.width,
+            border_id: s.border_id,
         }
     }
 }
@@ -411,6 +427,7 @@ impl Default for Cell {
             underline_color: PackedOptionColor::pack(None),
             flags: CellFlags::default(),
             width: 1, // Space has width 1
+            border_id: 0,
         }
     }
 }
@@ -442,6 +459,7 @@ impl Cell {
             underline_color: PackedOptionColor::pack(None),
             flags: CellFlags::default(),
             width,
+            border_id: 0,
         }
     }
 
@@ -490,9 +508,17 @@ impl Cell {
         &self.flags
     }
 
-    /// Check if this cell is empty (contains a space with default attributes)
+    /// The cell's border set as an id into the owning terminal's
+    /// `BorderStore`; 0 means no borders.
+    #[inline]
+    pub fn border_id(&self) -> u32 {
+        self.border_id
+    }
+
+    /// Check if this cell is empty (a space with default attributes and no
+    /// borders). A blank cell that carries borders is content.
     pub fn is_empty(&self) -> bool {
-        self.c == ' ' && self.flags == CellFlags::default()
+        self.border_id == 0 && self.c == ' ' && self.flags == CellFlags::default()
     }
 
     /// Reset the cell to default state
@@ -508,8 +534,11 @@ impl Cell {
     /// The spacer cell that follows this one once it is two columns wide:
     /// the same foreground, background, underline colour and flags, with
     /// the wide-char flag cleared, the spacer flag set and no character.
+    /// The spacer's border set is its own: a wide pair stores a masked
+    /// variant of the pen on each half, so `border_id` is the spacer's
+    /// variant, not this cell's.
     #[inline]
-    pub(crate) fn spacer_after(&self) -> Cell {
+    pub(crate) fn spacer_after(&self, border_id: u32) -> Cell {
         let mut flags = self.flags;
         flags.set_wide_char(false);
         flags.set_wide_char_spacer(true);
@@ -521,6 +550,7 @@ impl Cell {
             underline_color: self.underline_color,
             flags,
             width: 1,
+            border_id,
         }
     }
 
@@ -667,6 +697,87 @@ mod tests {
             "Cell grew to {} bytes; the packed layout contract is 40",
             std::mem::size_of::<Cell>()
         );
+    }
+
+    /// The border id sits in the struct's existing padding: exactly 40, not
+    /// merely at most, so a later field cannot quietly consume the slack.
+    #[test]
+    fn cell_is_exactly_40_bytes() {
+        assert_eq!(std::mem::size_of::<Cell>(), 40);
+    }
+
+    /// A blank cell that carries borders is content: `is_empty` is the
+    /// trailing-whitespace predicate of both reflow paths.
+    #[test]
+    fn bordered_blank_cell_is_not_empty() {
+        let mut cell = Cell::default();
+        assert!(cell.is_empty());
+        assert_eq!(cell.border_id(), 0);
+        cell.border_id = 7;
+        assert_eq!(cell.border_id(), 7);
+        assert!(!cell.is_empty());
+        assert_ne!(cell, Cell::default());
+        cell.reset();
+        assert!(cell.is_empty());
+        assert_eq!(cell.border_id(), 0);
+        // A fresh cell from a character or a grapheme has no borders either.
+        assert_eq!(Cell::new('A').border_id(), 0);
+        assert_eq!(
+            Cell::with_colors(
+                'A',
+                Color::Named(NamedColor::Red),
+                Color::Named(NamedColor::Blue)
+            )
+            .border_id(),
+            0
+        );
+        assert_eq!(Cell::from_grapheme("e\u{0301}").border_id(), 0);
+    }
+
+    /// The spacer is the base's other half with its own border set: a wide
+    /// pair stores a masked variant of the pen on each cell.
+    #[test]
+    fn spacer_after_takes_its_own_border_id() {
+        let mut base = Cell::new('\u{4E2D}');
+        base.width = 2;
+        base.flags.set_wide_char(true);
+        base.flags.set_bold(true);
+        base.border_id = 11;
+        let spacer = base.spacer_after(12);
+        assert_eq!(spacer.border_id(), 12);
+        assert_eq!(spacer.c, ' ');
+        assert!(spacer.flags.wide_char_spacer());
+        assert!(!spacer.flags.wide_char());
+        assert!(spacer.flags.bold());
+        assert_eq!(base.border_id(), 11, "the base is untouched");
+        assert_eq!(base.spacer_after(0).border_id(), 0);
+    }
+
+    /// A cell without borders serializes exactly as before the field
+    /// existed (no `border_id` key), reads back from bytes that lack it, and
+    /// a bordered cell round-trips.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn cell_serde_skips_an_absent_border_id() {
+        let plain = Cell::with_colors('A', Color::Named(NamedColor::Red), Color::Rgb(1, 2, 3));
+        let json = serde_json::to_string(&plain).unwrap();
+        assert_eq!(
+            json,
+            r#"{"c":"A","combining":[],"fg":{"Named":"Red"},"bg":{"Rgb":[1,2,3]},"underline_color":null,"flags":{"bits":"","underline_style":"None","hyperlink_id":null},"width":1}"#
+        );
+        assert!(!json.contains("border_id"));
+        let pre_border = r#"{"c":"B","combining":[],"fg":{"Named":"White"},"bg":{"Named":"Black"},"underline_color":null,"flags":{"bits":"BOLD","underline_style":"None","hyperlink_id":null},"width":1}"#;
+        let loaded: Cell = serde_json::from_str(pre_border).unwrap();
+        assert_eq!(loaded.border_id(), 0);
+        assert!(loaded.flags.bold());
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), pre_border);
+
+        let mut bordered = plain.clone();
+        bordered.border_id = 42;
+        let json = serde_json::to_string(&bordered).unwrap();
+        assert!(json.ends_with(r#","border_id":42}"#), "{json}");
+        let back: Cell = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, bordered);
     }
 
     /// Named, indexed and RGB colors must round-trip bit-exact through the

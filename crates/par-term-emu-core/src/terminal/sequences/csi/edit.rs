@@ -11,14 +11,28 @@ use crate::grid::Grid;
 use crate::terminal::Terminal;
 use vte::Params;
 
-/// ICH (`CSI @`): insert `n` blank characters at the cursor.
-pub(crate) fn handle_ich(grid: &mut Grid, cursor_col: usize, cursor_row: usize, params: &Params) {
-    grid.insert_characters(cursor_col, cursor_row, count_param(params));
+/// ICH (`CSI @`): insert `n` blank characters at the cursor, carrying the
+/// border pen `border_id`.
+pub(crate) fn handle_ich(
+    grid: &mut Grid,
+    cursor_col: usize,
+    cursor_row: usize,
+    border_id: u32,
+    params: &Params,
+) {
+    grid.insert_chars_with_pen(cursor_col, cursor_row, count_param(params), border_id);
 }
 
-/// DCH (`CSI P`): delete `n` characters at the cursor.
-pub(crate) fn handle_dch(grid: &mut Grid, cursor_col: usize, cursor_row: usize, params: &Params) {
-    grid.delete_characters(cursor_col, cursor_row, count_param(params));
+/// DCH (`CSI P`): delete `n` characters at the cursor; the vacated cells
+/// carry the border pen `border_id`.
+pub(crate) fn handle_dch(
+    grid: &mut Grid,
+    cursor_col: usize,
+    cursor_row: usize,
+    border_id: u32,
+    params: &Params,
+) {
+    grid.delete_chars_with_pen(cursor_col, cursor_row, count_param(params), border_id);
 }
 
 impl Terminal {
@@ -26,6 +40,7 @@ impl Terminal {
         let cursor_row = self.cursor.row;
         let scroll_top = self.margins.scroll_region_top;
         let scroll_bottom = self.margins.scroll_region_bottom;
+        let border_id = self.attrs.border_id;
 
         match action {
             'L' => {
@@ -59,12 +74,24 @@ impl Terminal {
             '@' => {
                 // Insert characters (ICH)
                 let cursor_col = self.cursor.col;
-                handle_ich(self.active_grid_mut(), cursor_col, cursor_row, params);
+                handle_ich(
+                    self.active_grid_mut(),
+                    cursor_col,
+                    cursor_row,
+                    border_id,
+                    params,
+                );
             }
             'P' => {
                 // Delete characters (DCH)
                 let cursor_col = self.cursor.col;
-                handle_dch(self.active_grid_mut(), cursor_col, cursor_row, params);
+                handle_dch(
+                    self.active_grid_mut(),
+                    cursor_col,
+                    cursor_row,
+                    border_id,
+                    params,
+                );
             }
             _ => {}
         }
