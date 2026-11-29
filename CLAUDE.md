@@ -23,7 +23,7 @@ make stubs               # Regenerate python/par_term_emu_core_rust/_native.pyi 
 make completions         # Regenerate crates/par-mux/completions/ shell scripts (after any clap flag/subcommand/doc change in crates/par-mux/src/bin/par_mux/main.rs; completions-check in checkall fails otherwise)
 make release-check       # Pre-release gates: version-lockstep checks + release-notes presence
 make bench               # Criterion VTE throughput benchmarks
-make fuzz-all            # All nine cargo-fuzz targets (fuzz-terminal_process, fuzz-sixel, fuzz-kitty, fuzz-apc_filter, fuzz-tmux_control, fuzz-mux_parse_command, fuzz-mux_hook_report, fuzz-attach_input, fuzz-ipc_rows)
+make fuzz-all            # All ten cargo-fuzz targets (fuzz-terminal_process, fuzz-sixel, fuzz-kitty, fuzz-apc_filter, fuzz-tmux_control, fuzz-mux_parse_command, fuzz-mux_hook_report, fuzz-attach_input, fuzz-ipc_rows, fuzz-iterm_transfer)
 ```
 
 **Never use `cargo build` directly** for PyO3 modules - it will fail at link stage. Always use `make dev` (maturin).
