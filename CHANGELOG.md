@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots persist the border table. No behavior or persisted content
   changes while the pen is empty. Rust API only; the DCS sequence, rectangle
   commands and rendering are later cards.
+- **Cell borders: the wire protocol, off by default.** `DCS 1 + b cell-border`
+  commands now reach the pen and the screen: `set`, `clear`, `round` and
+  `square` paint the rectangle from the cursor (clipped to the screen, scroll
+  margins ignored), `q` is answered `cell-border;ok;1;<features>` ahead of the
+  DA1 reply, and the payload cap is 256 bytes. `Terminal::set_cell_borders`
+  and `Terminal::set_cell_border_features` are host configuration that
+  survives RIS and a snapshot restore. Until an embedder turns them on, every
+  such sequence is discarded and the query is never answered.
 
 ### Fixed
 - The right half of a wide character keeps its foreground, background, underline
