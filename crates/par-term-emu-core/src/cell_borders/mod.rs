@@ -2,26 +2,43 @@
 //!
 //! Cell borders are thin, styled lines drawn on the edges and centrelines of
 //! terminal cells without spending a character position. A cell carries a
-//! [`BorderSet`]: twelve segments with their [`BorderStroke`], eight joint
-//! flags, an outside colour and a radius. The wire protocol is a DCS string,
+//! [`BorderSet`](crate::cell_borders::BorderSet): twelve segments with their
+//! [`BorderStroke`](crate::cell_borders::BorderStroke), eight joint flags, an
+//! outside colour and a radius. The wire protocol is a DCS string,
 //! `DCS 1 + b cell-border;OP[;FIELD]* ST`, parsed by
-//! [`parse_cell_border`] into a [`CellBorderCommand`]. Cells refer to sets by
-//! a `u32` id from the [`BorderStore`], where 0 means no borders.
+//! [`parse_cell_border`](crate::cell_borders::parse_cell_border) into a
+//! [`CellBorderCommand`](crate::cell_borders::CellBorderCommand). Cells refer
+//! to sets by a `u32` id from the
+//! [`BorderStore`](crate::cell_borders::BorderStore), where 0 means no
+//! borders.
 //!
 //! This module is pure data: it depends on no `Terminal` or grid type and
 //! changes no terminal behaviour. Shared-edge resolution
-//! ([`resolve_shared_edges`]) is the one piece of geometry that belongs with
-//! the data model, because it decides which strokes a cell draws from the
-//! sets alone.
+//! ([`resolve_shared_edges`](crate::cell_borders::resolve_shared_edges)) is
+//! the one piece of geometry that belongs with the data model, because it
+//! decides which strokes a cell draws from the sets alone.
+//! [`border_geometry`](crate::cell_borders::border_geometry) turns a set and
+//! its neighbours into the rectangles every rasteriser draws; it too is a
+//! pure function of its inputs.
 //!
 //! The protocol is draft version 1 (joshka/ghostty branch `cell-borders`,
 //! `specs/cell-border-protocol.md`). The framing is isolated in
-//! [`parse_cell_border`] and the advertised feature list is a value
-//! ([`CellBorderFeatures`]), so a change to the draft touches one module.
+//! [`parse_cell_border`](crate::cell_borders::parse_cell_border) and the
+//! advertised feature list is a value
+//! ([`CellBorderFeatures`](crate::cell_borders::CellBorderFeatures)), so a
+//! change to the draft touches one module.
 
+mod geometry;
 mod parse;
 mod store;
 
+#[cfg(test)]
+mod geometry_tests;
+
+pub use geometry::{
+    border_geometry, BorderLayer, BorderNeighbors, BorderPaint, BorderRect, DEFAULT_RADIUS,
+    MAX_CELL_PIXELS,
+};
 pub use parse::parse_cell_border;
 pub use store::{BorderStore, BorderStoreError};
 
