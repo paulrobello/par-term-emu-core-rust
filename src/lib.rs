@@ -73,10 +73,10 @@ pub use par_term_emu_core::pty_session;
 #[cfg(feature = "screenshot")]
 pub use par_term_emu_core::screenshot;
 pub use par_term_emu_core::{
-    ansi_utils, badge, cell, color, color_utils, conformance_level, coprocess, cursor, debug,
-    grapheme, graphics, grid, html_export, keyboard, macros, mouse, pty_error, shell_integration,
-    sixel, terminal, text_utils, tmux_control, unicode_normalization_config, unicode_width_config,
-    zone,
+    ansi_utils, badge, cell, cell_borders, color, color_utils, conformance_level, coprocess,
+    cursor, debug, grapheme, graphics, grid, html_export, keyboard, macros, mouse, pty_error,
+    shell_integration, sixel, terminal, text_utils, tmux_control, unicode_normalization_config,
+    unicode_width_config, zone,
 };
 
 // `#[macro_export]` debug macros: `crate::debug_log!` (root) and

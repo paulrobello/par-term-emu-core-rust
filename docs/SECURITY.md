@@ -1541,6 +1541,8 @@ sections; the numbers live here.
 | `MAX_CONCURRENT_UPLOADS` | 8 | `crates/par-mux/src/mux/uploads.rs:43` | Uploads staged concurrently daemon-wide. |
 | `MAX_UPLOAD_NAME_BYTES` | 200 | `crates/par-mux/src/mux/uploads.rs:46` | Bytes of one `upload-begin` filename (a bare file name, never a |
 | `MAX_BADGE_FORMAT_LENGTH` | 4 KiB | `crates/par-term-emu-core/src/badge.rs:189` | Badge format bytes accepted from one OSC 1337 SetBadgeFormat payload. |
+| `MAX_CELL_BORDER_PAYLOAD_BYTES` | 256 | `crates/par-term-emu-core/src/cell_borders/mod.rs:45` | Bytes of one `cell-border` DCS payload (the body between `ESC P 1 + b` and `ST`) the parser accepts; a longer payload is ignored whole. |
+| `MAX_BORDER_SETS` | 65,535 | `crates/par-term-emu-core/src/cell_borders/mod.rs:53` | Distinct border sets one `BorderStore` interns (ids run 1..=MAX_BORDER_SETS); past it a new set is refused and nothing changes. |
 | `MAX_ANIMATION_FRAMES` | 1,024 | `crates/par-term-emu-core/src/graphics/animation.rs:18` | Frames retained per kitty animation from escape payloads. |
 | `DEFAULT_OUTPUT_MEMORY_BUDGET` | 335,544,320 | `crates/par-term-emu-core/src/graphics/budget.rs:17` | Aggregate bytes of graphics pixels, iTerm2 multipart buffers, and file-transfer payloads retained from untrusted output. |
 | `MAX_IMAGE_DATA_SIZE` | 100 MiB | `crates/par-term-emu-core/src/graphics/iterm.rs:17` | Base64 image bytes accepted from one iTerm2 inline-image sequence. |

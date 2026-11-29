@@ -1,0 +1,507 @@
+//! Interned store of border sets.
+//!
+//! A cell holds a `u32` id, 0 meaning no borders, and the terminal owns one
+//! [`BorderStore`] that maps ids to [`BorderSet`] values. Interning makes
+//! "the cell takes a copy of the pen" a `u32` copy and keeps every cell at
+//! its existing size. Ids start at 1 and are stable for the store's life;
+//! the first cut never reclaims, so the table is capped at
+//! [`MAX_BORDER_SETS`] and costs nothing until the first border is painted.
+//!
+//! The id is 32 bits where the reference implementation uses 16, so a later
+//! reclamation scheme or a larger table never changes a persisted format.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use super::{BorderChange, BorderSet, BorderStroke, MAX_BORDER_SETS};
+
+/// Why a [`BorderStore`] refused a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BorderStoreError {
+    /// The table already holds [`MAX_BORDER_SETS`] distinct sets and the
+    /// value is a new one. Nothing changed: existing sets keep working.
+    TableFull,
+}
+
+impl fmt::Display for BorderStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BorderStoreError::TableFull => write!(f, "border set table is full"),
+        }
+    }
+}
+
+impl std::error::Error for BorderStoreError {}
+
+/// A table of distinct [`BorderSet`] values with stable ids.
+///
+/// Id 0 is always [`BorderSet::EMPTY`] and is never stored. An id that was
+/// never handed out, or 0, reads as the empty set and never panics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BorderStore {
+    /// `sets[id - 1]` is the set interned as `id`.
+    sets: Vec<BorderSet>,
+    /// The reverse index that deduplicates interning.
+    ids: HashMap<BorderSet, u32>,
+}
+
+impl BorderStore {
+    /// An empty store: no sets, every id reads as empty.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of distinct sets interned, at most [`MAX_BORDER_SETS`].
+    pub fn len(&self) -> usize {
+        self.sets.len()
+    }
+
+    /// Whether no set is interned (every id reads as empty).
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty()
+    }
+
+    /// The set interned as `id`; 0, an id never handed out and an id past
+    /// the table all read as [`BorderSet::EMPTY`].
+    pub fn get(&self, id: u32) -> BorderSet {
+        if id == 0 {
+            BorderSet::EMPTY
+        } else {
+            self.sets
+                .get((id - 1) as usize)
+                .copied()
+                .unwrap_or(BorderSet::EMPTY)
+        }
+    }
+    /// Intern `set` and return its stable id.
+    ///
+    /// The empty set is always id 0. A set interned before returns its
+    /// existing id. Interning is faithful: the value is stored as given.
+    pub fn intern(&mut self, set: BorderSet) -> Result<u32, BorderStoreError> {
+        if set == BorderSet::EMPTY {
+            return Ok(0);
+        }
+        if let Some(&id) = self.ids.get(&set) {
+            return Ok(id);
+        }
+        if self.sets.len() >= MAX_BORDER_SETS as usize {
+            return Err(BorderStoreError::TableFull);
+        }
+        let id = self.sets.len() as u32 + 1;
+        self.sets.push(set);
+        self.ids.insert(set, id);
+        Ok(id)
+    }
+
+    /// Apply `change` to the set interned as `id` and intern the result.
+    ///
+    /// The original set is never modified; the caller stores the returned id
+    /// wherever it held `id`. An out-of-range `id` reads as the empty set,
+    /// so the change applies to a fresh set. An absent stroke (width 0) is
+    /// stored canonically as [`BorderStroke::EMPTY`], so a cleared segment
+    /// is always one value.
+    pub fn apply(&mut self, id: u32, change: BorderChange) -> Result<u32, BorderStoreError> {
+        let mut value = self.get(id);
+        match change {
+            BorderChange::Segments { mask, stroke } => {
+                let stroke = if stroke.is_absent() {
+                    BorderStroke::EMPTY
+                } else {
+                    stroke
+                };
+                value.set_stroke(mask, stroke);
+            }
+            BorderChange::Joints {
+                mask,
+                round,
+                outside,
+                radius,
+            } => {
+                value.joints = if round {
+                    value.joints | mask
+                } else {
+                    value.joints & !mask
+                };
+                if let Some(outside) = outside {
+                    value.outside = outside;
+                }
+                if let Some(radius) = radius {
+                    value.radius = radius;
+                }
+            }
+        }
+        self.intern(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cell_borders::{
+        BorderColor, BorderJoints, BorderOutside, BorderSegments, BorderStyle,
+    };
+
+    fn stroke(width: u8) -> BorderStroke {
+        BorderStroke {
+            width,
+            ..BorderStroke::EMPTY
+        }
+    }
+
+    fn segments(mask: BorderSegments, stroke: BorderStroke) -> BorderChange {
+        BorderChange::Segments { mask, stroke }
+    }
+
+    fn joints(
+        mask: BorderJoints,
+        round: bool,
+        outside: Option<BorderOutside>,
+        radius: Option<u16>,
+    ) -> BorderChange {
+        BorderChange::Joints {
+            mask,
+            round,
+            outside,
+            radius,
+        }
+    }
+
+    fn colored(index: u32) -> BorderSet {
+        let mut set = BorderSet::EMPTY;
+        set.set_stroke(
+            BorderSegments::TOP_LEFT,
+            BorderStroke {
+                color: BorderColor::Rgb(index),
+                ..stroke(16)
+            },
+        );
+        set
+    }
+
+    #[test]
+    fn intern_deduplicates_and_empty_maps_to_zero() {
+        let mut store = BorderStore::new();
+        assert!(store.is_empty());
+        assert_eq!(store.intern(BorderSet::EMPTY), Ok(0));
+        assert!(store.is_empty());
+        assert_eq!(store.get(0), BorderSet::EMPTY);
+        assert_eq!(store.get(1), BorderSet::EMPTY);
+
+        let a = colored(1);
+        let b = colored(2);
+        assert_eq!(store.intern(a), Ok(1));
+        assert_eq!(store.intern(a), Ok(1));
+        assert_eq!(store.intern(b), Ok(2));
+        assert_eq!(store.intern(a), Ok(1));
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.get(1), a);
+        assert_eq!(store.get(2), b);
+        assert_eq!(store.get(3), BorderSet::EMPTY);
+        assert_eq!(store.intern(BorderSet::EMPTY), Ok(0));
+        assert_eq!(store.len(), 2);
+    }
+
+    #[test]
+    fn ids_are_stable_across_later_interning() {
+        let mut store = BorderStore::new();
+        let first = store.intern(colored(10)).unwrap();
+        let snapshot: Vec<(u32, BorderSet)> = (1..=40)
+            .map(|i| {
+                let id = store.intern(colored(i)).unwrap();
+                (id, store.get(id))
+            })
+            .collect();
+        for i in 0..1_000 {
+            store.intern(colored(i)).unwrap();
+        }
+        assert_eq!(store.intern(colored(10)), Ok(first));
+        for (id, set) in snapshot {
+            assert_eq!(store.get(id), set);
+            assert_eq!(store.intern(set), Ok(id));
+        }
+    }
+
+    #[test]
+    fn joints_survive_segment_changes() {
+        let mut store = BorderStore::new();
+        let rounded = store
+            .apply(
+                0,
+                joints(BorderJoints::from_bits_truncate(5), true, None, None),
+            )
+            .unwrap();
+        assert_ne!(rounded, 0);
+        assert_eq!(store.get(rounded).joints.bits(), 5);
+        assert!(store
+            .get(rounded)
+            .stroke(BorderSegments::TOP_LEFT)
+            .is_absent());
+        let lined = store
+            .apply(rounded, segments(BorderSegments::TOP, stroke(16)))
+            .unwrap();
+        assert_eq!(store.get(lined).joints.bits(), 5);
+        assert_eq!(
+            store.get(lined).stroke(BorderSegments::TOP_LEFT),
+            stroke(16)
+        );
+        assert_eq!(store.get(rounded).joints.bits(), 5);
+        assert!(store
+            .get(rounded)
+            .stroke(BorderSegments::TOP_LEFT)
+            .is_absent());
+        let squared = store
+            .apply(
+                rounded,
+                joints(BorderJoints::CORNER_TOP_LEFT, false, None, None),
+            )
+            .unwrap();
+        assert_eq!(store.get(squared).joints.bits(), 4);
+        assert_eq!(
+            store.apply(
+                squared,
+                joints(BorderJoints::CORNER_BOTTOM_RIGHT, false, None, None)
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            store.apply(
+                rounded,
+                joints(BorderJoints::from_bits_truncate(5), true, None, None)
+            ),
+            Ok(rounded)
+        );
+    }
+
+    #[test]
+    fn squaring_every_joint_returns_to_id_zero() {
+        let mut store = BorderStore::new();
+        let all = joints(BorderJoints::from_bits_truncate(255), true, None, None);
+        let rounded = store.apply(0, all).unwrap();
+        assert_eq!(store.get(rounded).joints.bits(), 255);
+        assert_eq!(
+            store.apply(
+                rounded,
+                joints(BorderJoints::from_bits_truncate(255), false, None, None)
+            ),
+            Ok(0)
+        );
+        assert_eq!(store.len(), 1);
+        // The other way round: every segment cleared.
+        let lined = store
+            .apply(0, segments(BorderSegments::ALL, stroke(16)))
+            .unwrap();
+        assert_eq!(
+            store.apply(lined, segments(BorderSegments::ALL, BorderStroke::EMPTY)),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn outside_colour_survives_squaring() {
+        let mut store = BorderStore::new();
+        let blue = BorderOutside::Rgb(0x0000ff);
+        let rounded = store
+            .apply(
+                0,
+                joints(BorderJoints::CORNER_TOP_LEFT, true, Some(blue), None),
+            )
+            .unwrap();
+        assert_eq!(store.get(rounded).outside, blue);
+        let more = store
+            .apply(
+                rounded,
+                joints(BorderJoints::CORNER_TOP_RIGHT, true, None, None),
+            )
+            .unwrap();
+        assert_eq!(store.get(more).outside, blue);
+        assert_eq!(store.get(more).joints.bits(), 3);
+        // A joint operation without `outside` leaves the colour; squaring
+        // keeps it stored but unused, so the set is not empty.
+        let squared = store
+            .apply(
+                more,
+                joints(BorderJoints::from_bits_truncate(255), false, None, None),
+            )
+            .unwrap();
+        assert_eq!(store.get(squared).joints.bits(), 0);
+        assert_eq!(store.get(squared).outside, blue);
+        assert_ne!(squared, 0);
+        let cleared = store
+            .apply(
+                squared,
+                joints(
+                    BorderJoints::CORNER_TOP_LEFT,
+                    true,
+                    Some(BorderOutside::None),
+                    None,
+                ),
+            )
+            .unwrap();
+        assert_eq!(store.get(cleared).outside, BorderOutside::None);
+        assert_eq!(
+            store.apply(
+                cleared,
+                joints(BorderJoints::CORNER_TOP_LEFT, false, None, None)
+            ),
+            Ok(0)
+        );
+        assert_eq!(
+            store.apply(
+                0,
+                joints(
+                    BorderJoints::CORNER_TOP_LEFT,
+                    true,
+                    Some(BorderOutside::Palette(3)),
+                    None
+                )
+            ),
+            store.apply(
+                0,
+                joints(
+                    BorderJoints::CORNER_TOP_LEFT,
+                    true,
+                    Some(BorderOutside::Palette(3)),
+                    None
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn radius_survives_joint_changes() {
+        let mut store = BorderStore::new();
+        let rounded = store
+            .apply(
+                0,
+                joints(BorderJoints::CORNER_TOP_LEFT, true, None, Some(96)),
+            )
+            .unwrap();
+        assert_eq!(store.get(rounded).radius, 96);
+        let more = store
+            .apply(
+                rounded,
+                joints(BorderJoints::CORNER_TOP_RIGHT, true, None, None),
+            )
+            .unwrap();
+        assert_eq!(store.get(more).radius, 96);
+        assert_ne!(
+            store.apply(
+                more,
+                joints(BorderJoints::CORNER_TOP_RIGHT, true, None, Some(128))
+            ),
+            Ok(more)
+        );
+        assert_eq!(store.get(rounded).radius, 96);
+        assert_eq!(store.get(more).joints.bits(), 3);
+    }
+
+    #[test]
+    fn absent_strokes_are_stored_canonically() {
+        let mut store = BorderStore::new();
+        let odd = BorderStroke {
+            width: 0,
+            priority: 3,
+            style: BorderStyle::Dotted,
+            ..BorderStroke::EMPTY
+        };
+        let mut set = BorderSet::EMPTY;
+        set.set_stroke(BorderSegments::LEFT, stroke(16));
+        let lined = store.intern(set).unwrap();
+        let cleared = store
+            .apply(lined, segments(BorderSegments::LEFT, odd))
+            .unwrap();
+        assert_eq!(cleared, 0);
+        assert_eq!(store.get(cleared), BorderSet::EMPTY);
+        // Interning itself is faithful.
+        let mut odd_set = BorderSet::EMPTY;
+        odd_set.set_stroke(BorderSegments::LEFT, odd);
+        let odd_id = store.intern(odd_set).unwrap();
+        assert_eq!(store.get(odd_id), odd_set);
+    }
+
+    #[test]
+    fn out_of_range_ids_read_as_empty() {
+        let mut store = BorderStore::new();
+        assert_eq!(store.get(u32::MAX), BorderSet::EMPTY);
+        let id = store
+            .apply(u32::MAX, segments(BorderSegments::TOP, stroke(16)))
+            .unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(store.get(id).stroke(BorderSegments::TOP_LEFT), stroke(16));
+        assert_eq!(store.get(id + 1), BorderSet::EMPTY);
+        assert_eq!(store.get(65_536), BorderSet::EMPTY);
+        // A joints-only change on an out-of-range id starts from empty.
+        let rounded = store
+            .apply(id + 1, joints(BorderJoints::CORNERS, true, None, None))
+            .unwrap();
+        assert_eq!(store.get(rounded).joints, BorderJoints::CORNERS);
+        assert!(store
+            .get(rounded)
+            .stroke(BorderSegments::TOP_LEFT)
+            .is_absent());
+    }
+
+    #[test]
+    fn full_table_refuses_and_keeps_its_contents() {
+        let mut store = BorderStore::new();
+        for index in 0..MAX_BORDER_SETS {
+            let id = store.intern(colored(index)).unwrap();
+            assert_eq!(id, index + 1);
+        }
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize);
+        let last = colored(MAX_BORDER_SETS - 1);
+
+        // A new set is refused and nothing changes.
+        assert_eq!(
+            store.intern(colored(0xff_ffff)),
+            Err(BorderStoreError::TableFull)
+        );
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize);
+        assert_eq!(store.get(MAX_BORDER_SETS), last);
+        assert_eq!(store.get(MAX_BORDER_SETS + 1), BorderSet::EMPTY);
+        assert_eq!(store.get(0), BorderSet::EMPTY);
+
+        // Existing sets still intern, and the empty set is always 0.
+        assert_eq!(store.intern(last), Ok(MAX_BORDER_SETS));
+        assert_eq!(store.intern(BorderSet::EMPTY), Ok(0));
+        assert_eq!(store.intern(store.get(1)), Ok(1));
+
+        // A change that lands on an existing set is fine.
+        let first = store.get(1);
+        assert_eq!(
+            store.apply(
+                0,
+                segments(
+                    BorderSegments::TOP_LEFT,
+                    first.stroke(BorderSegments::TOP_LEFT)
+                )
+            ),
+            Ok(1)
+        );
+        assert_eq!(
+            store.apply(2, segments(BorderSegments::ALL, BorderStroke::EMPTY)),
+            Ok(0)
+        );
+        // One that needs a new set is refused and leaves the source set intact.
+        assert_eq!(
+            store.apply(1, segments(BorderSegments::TOP_RIGHT, stroke(16))),
+            Err(BorderStoreError::TableFull)
+        );
+        assert_eq!(store.get(1), first);
+        assert_eq!(
+            store.apply(1, joints(BorderJoints::CORNERS, true, None, None)),
+            Err(BorderStoreError::TableFull)
+        );
+        assert_eq!(store.get(1), first);
+        assert_eq!(store.len(), MAX_BORDER_SETS as usize);
+        // The full set of ids still round-trips.
+        for id in 1..=MAX_BORDER_SETS {
+            assert_eq!(store.intern(store.get(id)), Ok(id));
+        }
+        assert_eq!(
+            BorderStoreError::TableFull.to_string(),
+            "border set table is full"
+        );
+    }
+}

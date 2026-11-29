@@ -21,6 +21,10 @@ pub mod ansi_utils;
 pub mod badge;
 /// Terminal grid cells: character, colors, and attribute flags.
 pub mod cell;
+/// Cell border protocol data model: border sets, the strict DCS payload
+/// parser, the interned store and shared-edge resolution. Pure data, no
+/// terminal wiring.
+pub mod cell_borders;
 /// Color representation (named, 256-color palette, and true color).
 pub mod color;
 pub mod color_utils;
