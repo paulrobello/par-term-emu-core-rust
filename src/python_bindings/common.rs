@@ -1532,7 +1532,8 @@ macro_rules! impl_terminal_cell_line_queries {
             ///     row: Row index (0-based)
             ///
             /// Returns:
-            ///     Dictionary with boolean flags: bold, italic, underline, etc., or None if out of bounds
+            ///     Attributes | None: Style flags, underline style, hyperlink ID and
+            ///     border masks, or None if out of bounds
             fn get_attributes(
                 &self,
                 col: usize,
@@ -1540,9 +1541,9 @@ macro_rules! impl_terminal_cell_line_queries {
             ) -> pyo3::PyResult<Option<$crate::python_bindings::types::PyAttributes>> {
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
-                    Ok(Some($crate::python_bindings::types::PyAttributes::from(
-                        cell,
-                    )))
+                    Ok(Some(
+                        $crate::python_bindings::types::PyAttributes::from_cell(&t, cell),
+                    ))
                 } else {
                     Ok(None)
                 }
@@ -1610,7 +1611,7 @@ macro_rules! impl_terminal_cell_line_queries {
                                 cell.get_grapheme(),
                                 colors.fg,
                                 colors.bg,
-                                $crate::python_bindings::types::PyAttributes::from(cell),
+                                $crate::python_bindings::types::PyAttributes::from_cell(&t, cell),
                             )
                         })
                     })
@@ -1955,7 +1956,7 @@ macro_rules! impl_terminal_search_select {
                                 cell.get_grapheme(),
                                 colors.fg,
                                 colors.bg,
-                                $crate::python_bindings::types::PyAttributes::from(cell),
+                                $crate::python_bindings::types::PyAttributes::from_cell(&t, cell),
                             )
                         })
                         .collect();
@@ -2389,7 +2390,7 @@ macro_rules! impl_terminal_exports {
                                 cell.get_grapheme(),
                                 colors.fg,
                                 colors.bg,
-                                $crate::python_bindings::types::PyAttributes::from(cell),
+                                $crate::python_bindings::types::PyAttributes::from_cell(&t, cell),
                             ));
                         } else {
                             // Empty cell

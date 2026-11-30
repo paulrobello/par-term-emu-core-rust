@@ -1633,7 +1633,9 @@ def test_decrara_reverse_attributes():
 
 
 def _reverse_at(term: Terminal, col: int, row: int) -> bool:
-    return term.get_attributes(col, row).reverse
+    attrs = term.get_attributes(col, row)
+    assert attrs is not None
+    return attrs.reverse
 
 
 def test_decsace_attribute_change_extent():

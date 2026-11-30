@@ -36,6 +36,53 @@ pub struct PyAttributes {
     pub wide_char_spacer: bool,
     /// Hyperlink ID for OSC 8 links, if the cell is a link
     pub hyperlink_id: Option<u32>,
+    /// Bitmask of the cell border segments that carry a stroke, 0 when the
+    /// cell has none. Bits 0-1 are the left and right halves of the top
+    /// edge, 2-3 the upper and lower halves of the right edge, 4-5 the left
+    /// and right halves of the bottom edge, 6-7 the upper and lower halves
+    /// of the left edge, 8-9 the left and right horizontal centreline arms
+    /// and 10-11 the upper and lower vertical centreline arms.
+    pub border_segment_mask: u16,
+    /// Bitmask of the cell border joints that are rounded, 0 when the cell
+    /// has none. Bits 0-3 are the top-left, top-right, bottom-right and
+    /// bottom-left corner joints, 4-7 the top-right, bottom-right,
+    /// bottom-left and top-left centre joints.
+    pub border_joint_mask: u8,
+}
+
+impl PyAttributes {
+    /// Build the attributes of `cell` with its cell borders resolved through
+    /// `term`'s interned border table (`Terminal::border_store`). A cell
+    /// whose border id is 0 reports 0 masks without touching the table.
+    pub(crate) fn from_cell(term: &crate::terminal::Terminal, cell: &crate::cell::Cell) -> Self {
+        Self::with_borders(cell, || term.border_store().get(cell.border_id()))
+    }
+
+    /// Build the attributes of `cell`, resolving its border set with
+    /// `resolve` only when the cell has a border id; a cell without one
+    /// reports 0 masks and `resolve` is never called.
+    pub(crate) fn with_borders(
+        cell: &crate::cell::Cell,
+        resolve: impl FnOnce() -> crate::cell_borders::BorderSet,
+    ) -> Self {
+        let (border_segment_mask, border_joint_mask) = if cell.border_id() == 0 {
+            (0, 0)
+        } else {
+            let set = resolve();
+            let mut mask = 0u16;
+            for (bit, stroke) in set.strokes.iter().enumerate() {
+                if !stroke.is_absent() {
+                    mask |= 1 << bit;
+                }
+            }
+            (mask, set.joints.bits())
+        };
+        PyAttributes {
+            border_segment_mask,
+            border_joint_mask,
+            ..Self::from(cell)
+        }
+    }
 }
 
 impl From<&crate::cell::Cell> for PyAttributes {
@@ -53,6 +100,8 @@ impl From<&crate::cell::Cell> for PyAttributes {
             wide_char: cell.flags().wide_char(),
             wide_char_spacer: cell.flags().wide_char_spacer(),
             hyperlink_id: cell.flags().hyperlink_id.map(|nz| nz.get()),
+            border_segment_mask: 0,
+            border_joint_mask: 0,
         }
     }
 }
@@ -72,6 +121,8 @@ impl Default for PyAttributes {
             wide_char: false,
             wide_char_spacer: false,
             hyperlink_id: None,
+            border_segment_mask: 0,
+            border_joint_mask: 0,
         }
     }
 }
@@ -102,7 +153,15 @@ impl From<crate::terminal::replay_snapshot::TerminalSnapshot> for PyScreenSnapsh
                 if let Some(cell) = active_grid.cells.get(row * snap.cols + col) {
                     let fg = cell.fg().to_rgb();
                     let bg = cell.bg().to_rgb();
-                    line.push((cell.get_grapheme(), fg, bg, cell.into()));
+                    // The snapshot's own table: `border_sets[id - 1]`; an id
+                    // past the table is the empty set.
+                    let attrs = PyAttributes::with_borders(cell, || {
+                        snap.border_sets
+                            .get(cell.border_id() as usize - 1)
+                            .copied()
+                            .unwrap_or(crate::cell_borders::BorderSet::EMPTY)
+                    });
+                    line.push((cell.get_grapheme(), fg, bg, attrs));
                 }
             }
             lines.push(line);
@@ -555,6 +614,7 @@ mod tests {
             wide_char_spacer: true,
             underline_style: PyUnderlineStyle::Curly,
             hyperlink_id: Some(99),
+            ..Default::default()
         };
 
         assert!(attrs.bold);
@@ -569,6 +629,34 @@ mod tests {
         assert!(attrs.wide_char_spacer);
         assert!(matches!(attrs.underline_style, PyUnderlineStyle::Curly));
         assert_eq!(attrs.hyperlink_id, Some(99));
+    }
+
+    /// `cell-border;set;67;16;fg;0;1;1;2` gives the two cells from (2,1)
+    /// the stroke 67 (top edge + upper-left), then `round;1;1;2` rounds
+    /// their top-left joint. An untouched cell reports 0 for both masks.
+    #[test]
+    fn from_cell_reports_border_masks_through_the_store() {
+        let mut term = crate::terminal::Terminal::new(8, 4);
+        term.set_cell_borders(true);
+        term.process(b"\x1b[2;3H\x1bP1+bcell-border;set;67;16;fg;0;1;1;2\x1b\\");
+        term.process(b"\x1bP1+bcell-border;round;1;1;2\x1b\\");
+
+        let bordered = PyAttributes::from_cell(&term, term.active_grid().get(2, 1).unwrap());
+        assert_eq!(
+            (bordered.border_segment_mask, bordered.border_joint_mask),
+            (67, 1)
+        );
+        let plain = PyAttributes::from_cell(&term, term.active_grid().get(4, 1).unwrap());
+        assert_eq!((plain.border_segment_mask, plain.border_joint_mask), (0, 0));
+
+        // The snapshot path resolves the same id through the snapshot's own
+        // border table, not the live terminal's.
+        let snapshot = PyScreenSnapshot::from(term.capture_snapshot());
+        let (_, _, _, attrs) = &snapshot.lines[1][2];
+        assert_eq!(
+            (attrs.border_segment_mask, attrs.border_joint_mask),
+            (67, 1)
+        );
     }
 
     #[test]

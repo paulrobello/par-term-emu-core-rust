@@ -321,6 +321,24 @@ class TestCellAttributes:
         assert attrs.underline is True
 
 
+class TestCellBorders:
+    """Test rectangle borders through the Python cell readback surface."""
+
+    _RECTANGLE = (
+        b"\x1b[2;3H"
+        b"\x1bP1+bcell-border;set;67;16;fg;0;1;1;2\x1b\\"
+        b"\x1bP1+bcell-border;round;1;1;2\x1b\\"
+    )
+
+    def test_border_masks_default_to_zero(self) -> None:
+        term = Terminal(8, 4)
+        term.process(self._RECTANGLE)
+        attrs = term.get_attributes(2, 1)
+        assert attrs is not None
+        assert attrs.border_segment_mask == 0
+        assert attrs.border_joint_mask == 0
+
+
 class TestTitleOperations:
     """Test window title operations"""
 

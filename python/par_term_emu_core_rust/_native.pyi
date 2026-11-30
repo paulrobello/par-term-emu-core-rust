@@ -51,6 +51,26 @@ class Attributes:
     @bold.setter
     def bold(self, value: Any) -> None: ...
     @property
+    def border_joint_mask(self) -> Any:
+        """Bitmask of the cell border joints that are rounded, 0 when the cell
+        has none. Bits 0-3 are the top-left, top-right, bottom-right and
+        bottom-left corner joints, 4-7 the top-right, bottom-right,
+        bottom-left and top-left centre joints.
+        """
+    @border_joint_mask.setter
+    def border_joint_mask(self, value: Any) -> None: ...
+    @property
+    def border_segment_mask(self) -> Any:
+        """Bitmask of the cell border segments that carry a stroke, 0 when the
+        cell has none. Bits 0-1 are the left and right halves of the top
+        edge, 2-3 the upper and lower halves of the right edge, 4-5 the left
+        and right halves of the bottom edge, 6-7 the upper and lower halves
+        of the left edge, 8-9 the left and right horizontal centreline arms
+        and 10-11 the upper and lower vertical centreline arms.
+        """
+    @border_segment_mask.setter
+    def border_segment_mask(self, value: Any) -> None: ...
+    @property
     def dim(self) -> Any:
         """Dim/faint attribute (SGR 2)"""
     @dim.setter
@@ -1758,7 +1778,7 @@ class PtyTerminal:
             >>> terminal.get_allow_file_media()
             'temp_only'
         """
-    def get_attributes(self, col: Any, row: Any) -> Any:
+    def get_attributes(self, col: Any, row: Any) -> Attributes | None:
         """Get cell attributes at the specified position
 
         Args:
@@ -1766,7 +1786,8 @@ class PtyTerminal:
             row: Row index (0-based)
 
         Returns:
-            Dictionary with boolean flags: bold, italic, underline, etc., or None if out of bounds
+            Attributes | None: Style flags, underline style, hyperlink ID and
+            border masks, or None if out of bounds
         """
     def get_badge_session_variable(self, name: Any) -> Any:
         """Get a session variable value by name
@@ -6103,7 +6124,7 @@ class Terminal:
         Returns:
             List of 16 RGB tuples (r, g, b)
         """
-    def get_attributes(self, col: Any, row: Any) -> Any:
+    def get_attributes(self, col: Any, row: Any) -> Attributes | None:
         """Get cell attributes at the specified position
 
         Args:
@@ -6111,7 +6132,8 @@ class Terminal:
             row: Row index (0-based)
 
         Returns:
-            Dictionary with boolean flags: bold, italic, underline, etc., or None if out of bounds
+            Attributes | None: Style flags, underline style, hyperlink ID and
+            border masks, or None if out of bounds
         """
     def get_average_frame_time(self) -> int:
         """Get average frame time in microseconds

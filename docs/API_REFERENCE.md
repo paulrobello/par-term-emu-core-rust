@@ -298,7 +298,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `get_fg_color(col: int, row: int) -> tuple[int, int, int] | None`: Get foreground color (RGB)
 - `get_bg_color(col: int, row: int) -> tuple[int, int, int] | None`: Get background color (RGB)
 - `get_underline_color(col: int, row: int) -> tuple[int, int, int] | None`: Get underline color (RGB)
-- `get_attributes(col: int, row: int) -> Attributes | None`: Get text attributes
+- `get_attributes(col: int, row: int) -> Attributes | None`: Get text attributes and cell border masks
 - `get_hyperlink(col: int, row: int) -> str | None`: Get hyperlink URL at position (OSC 8)
 - `is_line_wrapped(row: int) -> bool`: Check if line is wrapped from previous line
 
@@ -1314,7 +1314,7 @@ Comprehensive color manipulation functions available as standalone module functi
 
 ### Attributes
 
-Represents text attributes for a cell.
+Represents text and border attributes for a cell.
 
 **Properties:**
 - `bold: bool`: Bold text
@@ -1329,6 +1329,8 @@ Represents text attributes for a cell.
 - `wide_char: bool`: Whether this cell is a wide character (2 columns)
 - `wide_char_spacer: bool`: Whether this cell is a spacer following a wide character
 - `hyperlink_id: int | None`: Hyperlink ID (None if no hyperlink)
+- `border_segment_mask: int`: Mask of segments with a stroke, or `0` if none. Bits 0–7 are the top, right, bottom and left edge halves, in that order (left then right for horizontal edges, top then bottom for vertical edges). Bits 8–11 are the left, right, upper and lower centerline arms.
+- `border_joint_mask: int`: Mask of rounded joints, or `0` if none. Bits 0–3 are the top-left, top-right, bottom-right and bottom-left corners. Bits 4–7 are the top-right, bottom-right, bottom-left and top-left center joints.
 
 ### ShellIntegration
 
