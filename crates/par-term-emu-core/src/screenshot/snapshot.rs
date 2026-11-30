@@ -9,11 +9,12 @@
 //! and renders from the detached [`TerminalRenderSnapshot`].
 
 use super::{render_grid_with_borders, ScreenshotConfig, ScreenshotResult, SixelRenderMode};
-use crate::cell_borders::{BorderSet, BorderStore};
+use crate::cell_borders::{BorderSet, BorderStore, MAX_BORDER_SETS};
 use crate::cursor::Cursor;
 use crate::graphics::{GraphicsStoreSnapshot, TerminalGraphic};
 use crate::grid::Grid;
 use crate::terminal::Terminal;
+use std::borrow::Cow;
 use std::path::Path;
 
 /// Theme values the render path reads from the terminal, copied at capture
@@ -73,14 +74,38 @@ impl TerminalRenderSnapshot {
         &self.borders
     }
 
-    /// The captured border table as a store. The table was copied from a
-    /// valid store, so rebuilding it cannot fail; a table edited into an
-    /// invalid one (the empty set, or too many sets) reads as empty rather
-    /// than panicking, the way a restored snapshot clamps its ids.
-    fn border_store(&self) -> BorderStore {
-        BorderStore::from_sets(self.borders.clone())
-            .map(|(store, _)| store)
-            .unwrap_or_default()
+    /// The captured border table as a store, installed the way a restored
+    /// snapshot installs it (`Terminal::restore_from_snapshot`): the table
+    /// is not trusted. A set listed twice keeps its first id, the empty set
+    /// draws nothing so its id reads as no borders without taking the other
+    /// sets with it, and a table past [`MAX_BORDER_SETS`] installs nothing,
+    /// so every id reads as no borders. The map returned beside the store
+    /// takes every id the table used to the id it reads as now.
+    fn border_store(&self) -> (BorderStore, Vec<u32>) {
+        if self.borders.len() > MAX_BORDER_SETS as usize {
+            return (BorderStore::new(), vec![0; self.borders.len() + 1]);
+        }
+        let mut store = BorderStore::new();
+        let mut remap = Vec::with_capacity(self.borders.len() + 1);
+        remap.push(0);
+        for &set in &self.borders {
+            // The empty set is id 0 and the cap was checked above.
+            remap.push(store.intern(set).expect("capped table, empty set is id 0"));
+        }
+        (store, remap)
+    }
+
+    /// The view with its border ids read through the installed table. A
+    /// table copied from a valid store maps every id to itself, so the grid
+    /// is borrowed; only an edited table pays for the copy.
+    fn grid_with_border_ids(&self, remap: &[u32]) -> Cow<'_, Grid> {
+        if remap.iter().enumerate().all(|(id, to)| id as u32 == *to) {
+            Cow::Borrowed(&self.grid)
+        } else {
+            let mut grid = self.grid.clone();
+            grid.remap_border_ids(remap);
+            Cow::Owned(grid)
+        }
     }
 
     /// Apply the captured theme values to `config`: the same fills
@@ -152,9 +177,10 @@ pub fn render_terminal_from_snapshot(
     } else {
         snap.graphics.placements()
     };
-    let borders = snap.border_store();
+    let (borders, remap) = snap.border_store();
+    let grid = snap.grid_with_border_ids(&remap);
     render_grid_with_borders(
-        &snap.grid,
+        &grid,
         cursor,
         graphics,
         &borders,
@@ -178,6 +204,7 @@ pub fn save_terminal_from_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cell_borders::{BorderColor, BorderSegments, BorderStroke};
     use crate::color::Color;
     use crate::graphics::{next_graphic_id, GraphicProtocol};
     use crate::screenshot::render_terminal;
@@ -427,5 +454,113 @@ mod tests {
             saved,
             render_terminal_from_snapshot(&snap, ScreenshotConfig::default()).unwrap()
         );
+    }
+
+    /// A snapshot of a blank 3x1 screen over black whose border table is
+    /// `table`, the three cells carrying ids 1, 2 and 3.
+    fn snapshot_with_table(table: Vec<BorderSet>) -> TerminalRenderSnapshot {
+        let term = Terminal::with_scrollback(3, 1, 0);
+        let mut snap = term.render_snapshot(0);
+        for col in 0..3 {
+            let cell = snap.grid.get_mut(col, 0).unwrap();
+            cell.set_bg(Color::Rgb(0, 0, 0));
+            cell.border_id = col as u32 + 1;
+        }
+        snap.borders = table;
+        snap
+    }
+
+    /// A set drawing an inside horizontal centreline in `0xRRGGBB`.
+    fn centreline(rgb: u32) -> BorderSet {
+        let mut set = BorderSet::EMPTY;
+        set.set_stroke(
+            BorderSegments::HORIZONTAL,
+            BorderStroke {
+                width: 64,
+                color: BorderColor::Rgb(rgb),
+                ..BorderStroke::EMPTY
+            },
+        );
+        set
+    }
+
+    /// The colour at the centre of cell `col` on row 0 of the rendered
+    /// snapshot, where a horizontal centreline crosses. The 3x1 view with
+    /// the default 10 pixels of padding gives the cell size from the image.
+    fn centre_colour(snap: &TerminalRenderSnapshot, col: usize) -> (u8, u8, u8) {
+        let config = ScreenshotConfig {
+            background_color: Some((0, 0, 0)),
+            iterm2_color_boost: false,
+            minimum_contrast: 0.0,
+            ..ScreenshotConfig::default()
+        };
+        assert_eq!(config.padding_px, 10);
+        let bytes = render_terminal_from_snapshot(snap, config).unwrap();
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        let (cell_width, cell_height) = ((image.width() - 20) / 3, image.height() - 20);
+        let x = 10 + col as u32 * cell_width + cell_width / 2;
+        let y = 10 + cell_height / 2;
+        let p = image.get_pixel(x, y);
+        (p[0], p[1], p[2])
+    }
+
+    /// A set the table lists twice is one set at its first id, and a cell
+    /// holding either id shows it: the render reads a snapshot's table the
+    /// way a restore does. A store never lists a set twice, so the table is
+    /// hand-built.
+    #[test]
+    fn snapshot_render_reads_a_set_listed_twice_through_its_first_id() {
+        let snap = snapshot_with_table(vec![
+            centreline(0xff_0000),
+            centreline(0x00_00ff),
+            centreline(0xff_0000),
+        ]);
+        assert_eq!(centre_colour(&snap, 0), (255, 0, 0));
+        assert_eq!(centre_colour(&snap, 1), (0, 0, 255));
+        assert_eq!(
+            centre_colour(&snap, 2),
+            (255, 0, 0),
+            "id 3 is the first set, listed again"
+        );
+    }
+
+    /// The empty set draws nothing, so it drops out alone: the other sets
+    /// keep their cells and its id reads as no borders.
+    #[test]
+    fn snapshot_render_keeps_the_other_sets_beside_an_empty_set() {
+        let snap = snapshot_with_table(vec![
+            centreline(0xff_0000),
+            BorderSet::EMPTY,
+            centreline(0x00_00ff),
+        ]);
+        assert_eq!(centre_colour(&snap, 0), (255, 0, 0));
+        assert_eq!(
+            centre_colour(&snap, 1),
+            (0, 0, 0),
+            "the empty set draws nothing"
+        );
+        assert_eq!(centre_colour(&snap, 2), (0, 0, 255));
+    }
+
+    /// A table past the cap installs nothing: no border draws, and every
+    /// cell id reads as no borders, in range of the empty table.
+    #[test]
+    fn snapshot_render_installs_nothing_from_an_oversized_table() {
+        let snap = snapshot_with_table(vec![centreline(0xff_0000); MAX_BORDER_SETS as usize + 1]);
+        let (store, remap) = snap.border_store();
+        assert!(store.is_empty());
+        let grid = snap.grid_with_border_ids(&remap);
+        for col in 0..3 {
+            let id = grid.get(col, 0).unwrap().border_id();
+            assert_eq!(id, 0, "cell {col}'s id reads as no borders");
+            assert!(id as usize <= store.len(), "cell {col}'s id is in range");
+        }
+        for col in 0..3 {
+            assert_eq!(
+                centre_colour(&snap, col),
+                (0, 0, 0),
+                "cell {col} draws no border"
+            );
+        }
     }
 }
