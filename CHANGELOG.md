@@ -68,9 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ptec_terminal_read_row_border_masks` without changing the `SharedCell` layout.
   (`cb74b133`, `8e1234ec`, `6dbb5d81`, `99f82fad`)
 - **Cell border streaming for capable viewers.** The streamer sends border
-  snapshots and row updates to viewers that declare support. The bundled web
-  terminal does not advertise or draw borders because its renderer cannot place
-  strokes behind text. (`4dffcd5d`, `c405ff89`, `5b31c0da`)
+  snapshots and row updates to viewers that declare support, including for
+  mux-backed sessions. The bundled web terminal does not advertise or draw
+  borders because its renderer cannot place strokes behind text.
+  (`4dffcd5d`, `c405ff89`, `5b31c0da`, `f1de0614`)
 - **Native cell borders in par-mux attach.** Attach probes the host terminal
   and reports supported border features for the session it views. The
   `[client] cell-borders` setting is available in the settings dialog.
