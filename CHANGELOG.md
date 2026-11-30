@@ -69,8 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots and row updates to viewers that declare support. The bundled web
   terminal does not advertise or draw borders because its renderer cannot place
   strokes behind text. (`4dffcd5d`, `c405ff89`, `5b31c0da`)
+- **Session-scoped border capability reporting in par-mux.** A capable client
+  can report the border features it supports for the session it views.
+  Disconnecting withdraws the report. (`9d258764`)
 
 ### Fixed
+- `make stub-check` rebuilds the native Python extension before importing it,
+  so an older editable build cannot invalidate the check. (`462009ae`)
 - Styled ANSI replay preserves independently painted halves of wide characters,
   including a border on the spacer alone. (`8fab2778`)
 - Bordered screenshots clip glyph overflow consistently, draw the block cursor
