@@ -481,8 +481,8 @@ stubs:
 	uv run python scripts/generate_stubs.py
 	uv run ruff format python/par_term_emu_core_rust/_native.pyi
 
-# Verify the package imports and the shipped stub parses cleanly (ARC-002).
-stub-check:
+# Verify imports against the extension built from this checkout (ARC-002).
+stub-check: dev
 	@echo "Checking Python stub..."
 	@if [ ! -d ".venv" ]; then \
 		echo "Warning: .venv not found. Run 'make setup-venv' first."; \
