@@ -315,7 +315,12 @@ impl StreamingServer {
                             // a viewer that lagged across an exit
                             // transition showed `running` until the NEXT
                             // transition.
+                            let draws_borders =
+                                session.viewer_declares_cell_borders(client_id);
                             for frame in session.lag_resync_frames() {
+                                if !draws_borders && is_border_frame(&frame) {
+                                    continue;
+                                }
                                 if client.send(frame).await.is_err() {
                                     break;
                                 }
@@ -336,7 +341,13 @@ impl StreamingServer {
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    if should_send(&msg, &subscriptions) {
+                    if should_send(&msg, &subscriptions)
+                        // Border frames go only to viewers that can draw
+                        // them; a viewer that declared no support would
+                        // only pay for the bytes.
+                        && !(is_border_frame(&msg)
+                            && !session.viewer_declares_cell_borders(client_id))
+                    {
                         let send_started = std::time::Instant::now();
                         if client.send(msg).await.is_err() {
                             break;
@@ -412,4 +423,13 @@ impl StreamingServer {
         self.run_ws_session(transport, session, read_only, "Axum WebSocket", peer)
             .await
     }
+}
+
+/// Whether `msg` is a cell border frame: sent only to viewers that
+/// declared they can draw borders.
+fn is_border_frame(msg: &ServerMessage) -> bool {
+    matches!(
+        msg,
+        ServerMessage::CellBorders { .. } | ServerMessage::CellBorderRows { .. }
+    )
 }

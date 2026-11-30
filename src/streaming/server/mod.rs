@@ -716,6 +716,11 @@ const SEND_RULES: &[SendRule] = &[
         variants: &["Output"],
         event: Some(EventType::Output),
     },
+    // Borders ride with the output they describe.
+    SendRule {
+        variants: &["CellBorders", "CellBorderRows"],
+        event: Some(EventType::Output),
+    },
     SendRule {
         variants: &["CursorPosition"],
         event: Some(EventType::Cursor),

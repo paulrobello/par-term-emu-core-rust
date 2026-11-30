@@ -83,6 +83,9 @@ mod watcher_common;
 #[cfg(feature = "streaming")]
 pub mod auth_hash;
 
+#[cfg(feature = "streaming")]
+pub(crate) mod cell_borders;
+
 // Env-gated OpenTelemetry metrics for the streamer (kanban 01a18331): a
 // no-op stub without the `otel` feature, real instruments with it.
 #[cfg(feature = "streaming")]

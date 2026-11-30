@@ -388,6 +388,7 @@ pub(crate) mod wire {
         pb, AppAgentEntry, FromWire, Result, StreamingError, ToWire, MAX_INLINE_IMAGE_BYTES,
         MAX_UPLOAD_CHUNK_BYTES,
     };
+    use crate::streaming::protocol::BorderSetInfo;
 
     /// Progress percent: `u8` in the app; the decode clamps to 100.
     pub(crate) mod percent {
@@ -433,6 +434,65 @@ pub(crate) mod wire {
                 )
             })?;
             AppAgentEntry::from_wire(agent)
+        }
+    }
+
+    /// A message field that is a plain struct in the app but optional on
+    /// the wire (protobuf message presence). Encoding always sets it; a
+    /// missing field decodes as the struct's default, never an error: a
+    /// default colour or an empty set draws nothing wrong, where a rejected
+    /// frame would drop the whole update.
+    pub(crate) mod defaulted {
+        use super::{FromWire, Result, ToWire};
+
+        pub(crate) fn to_wire<W, A: ToWire<W>>(v: &A) -> Option<W> {
+            Some(v.to_wire())
+        }
+
+        pub(crate) fn from_wire<W, A: FromWire<W> + Default>(w: Option<W>) -> Result<A> {
+            Ok(w.map(A::from_wire).transpose()?.unwrap_or_default())
+        }
+    }
+
+    /// `BorderSetEntry.set`: present on the wire; a missing set is no set a
+    /// client can index by segment, so it decodes as twelve absent strokes
+    /// (the shape `twelve_strokes` gives a short list), never an error.
+    pub(crate) mod empty_set {
+        use super::{pb, BorderSetInfo, FromWire, Result, ToWire};
+        use crate::streaming::protocol::{BorderStrokeInfo, BORDER_SEGMENT_COUNT};
+
+        pub(crate) fn to_wire(v: &BorderSetInfo) -> Option<pb::BorderSet> {
+            Some(v.to_wire())
+        }
+
+        pub(crate) fn from_wire(w: Option<pb::BorderSet>) -> Result<BorderSetInfo> {
+            Ok(match w {
+                Some(set) => BorderSetInfo::from_wire(set)?,
+                None => BorderSetInfo {
+                    strokes: vec![BorderStrokeInfo::EMPTY; BORDER_SEGMENT_COUNT],
+                    ..BorderSetInfo::default()
+                },
+            })
+        }
+    }
+
+    /// `BorderSet.strokes`: always twelve on the wire (one per segment, in
+    /// bit order). A set that arrives with any other count is not a set a
+    /// client can index by segment, so it decodes as twelve absent strokes.
+    pub(crate) mod twelve_strokes {
+        use super::pb;
+        use crate::streaming::protocol::{BorderStrokeInfo, BORDER_SEGMENT_COUNT};
+
+        pub(crate) fn to_wire(v: &[BorderStrokeInfo]) -> Vec<pb::BorderStroke> {
+            v.iter().map(super::ToWire::to_wire).collect()
+        }
+
+        pub(crate) fn from_wire(w: Vec<pb::BorderStroke>) -> super::Result<Vec<BorderStrokeInfo>> {
+            use super::FromWire;
+            if w.len() != BORDER_SEGMENT_COUNT {
+                return Ok(vec![BorderStrokeInfo::EMPTY; BORDER_SEGMENT_COUNT]);
+            }
+            w.into_iter().map(BorderStrokeInfo::from_wire).collect()
         }
     }
 
@@ -1020,6 +1080,7 @@ mod tests {
             cwd_hostname: None,
             cwd_is_local: None,
             pane_resize_reflow: None,
+            cell_borders: None,
         };
         let encoded = encode_server_message(&msg).unwrap();
         let decoded = decode_server_message(&encoded).unwrap();
@@ -1388,6 +1449,7 @@ mod tests {
             cwd_hostname,
             cwd_is_local,
             pane_resize_reflow,
+            ..
         } = decoded
         else {
             panic!("Wrong message type");

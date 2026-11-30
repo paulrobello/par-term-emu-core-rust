@@ -185,6 +185,7 @@ fn server_fixtures() -> Vec<AppServerMessage> {
             cwd_hostname: Some("mirror-host".into()),
             cwd_is_local: Some(false),
             pane_resize_reflow: None,
+            cell_borders: Some(bordered_update(true)),
         },
         S::Connected {
             cols: 1,
@@ -204,6 +205,7 @@ fn server_fixtures() -> Vec<AppServerMessage> {
             cwd_hostname: None,
             cwd_is_local: None,
             pane_resize_reflow: None,
+            cell_borders: None,
         },
         S::Refresh {
             cols: 7,
@@ -538,7 +540,104 @@ fn server_fixtures() -> Vec<AppServerMessage> {
             window_id: String::new(),
             pane_id: String::new(),
         },
+        // The cell-border side channel: a snapshot with a fully populated
+        // set (every colour kind, the optional outside colour, joints,
+        // radius), a screen row with two runs and a scrollback row, and an
+        // update with a newly defined set and a row that clears (no runs).
+        S::cell_borders(bordered_update(true).sets, bordered_rows()),
+        S::cell_border_rows(vec![border_set_entry(7, true)], bordered_rows()),
+        // An empty update: no rows, no sets.
+        S::cell_border_rows(Vec::new(), Vec::new()),
     ]
+}
+
+/// A border table entry exercising every stroke field, every colour kind
+/// and the optional fields.
+fn border_set_entry(id: u32, outside: bool) -> crate::streaming::protocol::BorderSetEntry {
+    use crate::streaming::protocol::{
+        BorderColorInfo, BorderSetEntry, BorderSetInfo, BorderStrokeInfo, BORDER_SEGMENT_COUNT,
+    };
+    let mut strokes = vec![BorderStrokeInfo::EMPTY; BORDER_SEGMENT_COUNT];
+    strokes[0] = BorderStrokeInfo {
+        width: 32,
+        color: BorderColorInfo::rgb(0x80_c5b7),
+        centered: true,
+        above: false,
+        priority: 3,
+        style: "double".into(),
+    };
+    strokes[8] = BorderStrokeInfo {
+        width: 4,
+        color: BorderColorInfo::palette(7),
+        centered: false,
+        above: true,
+        priority: 0,
+        style: "dotted".into(),
+    };
+    strokes[11] = BorderStrokeInfo {
+        width: 64,
+        color: BorderColorInfo::DEFAULT_FG,
+        centered: false,
+        above: false,
+        priority: 0,
+        style: "dashed".into(),
+    };
+    BorderSetEntry {
+        id,
+        set: BorderSetInfo {
+            strokes,
+            joints: 0b1001_0001,
+            outside: outside.then(|| BorderColorInfo {
+                kind: "default_bg".into(),
+                value: 0,
+            }),
+            radius: 96,
+        },
+    }
+}
+
+fn bordered_rows() -> Vec<crate::streaming::protocol::BorderRow> {
+    use crate::streaming::protocol::{BorderRow, BorderRun};
+    vec![
+        BorderRow {
+            row: -1,
+            runs: vec![BorderRun {
+                col: 0,
+                len: 80,
+                set: 1,
+            }],
+        },
+        BorderRow {
+            row: 4,
+            runs: vec![
+                BorderRun {
+                    col: 0,
+                    len: 1,
+                    set: 1,
+                },
+                BorderRun {
+                    col: 10,
+                    len: 30,
+                    set: 2,
+                },
+            ],
+        },
+        BorderRow {
+            row: 5,
+            runs: vec![],
+        },
+    ]
+}
+
+fn bordered_update(with_sets: bool) -> crate::streaming::protocol::CellBorderUpdate {
+    crate::streaming::protocol::CellBorderUpdate {
+        sets: if with_sets {
+            vec![border_set_entry(1, true), border_set_entry(2, false)]
+        } else {
+            Vec::new()
+        },
+        rows: bordered_rows(),
+    }
 }
 
 fn client_fixtures() -> Vec<AppClientMessage> {
@@ -599,6 +698,12 @@ fn client_fixtures() -> Vec<AppClientMessage> {
             correlation_id: "create-7".into(),
             session_id: "$0".into(),
             name: Some("agent-bench".into()),
+        },
+        C::CellBorderSupport {
+            features: "pen,rect,half,center,palette,priority,style,round,outside,radius".into(),
+        },
+        C::CellBorderSupport {
+            features: String::new(),
         },
     ]
 }
@@ -775,6 +880,7 @@ fn lossy_server_inputs() -> Vec<(&'static str, pb::ServerMessage)> {
                 cwd_hostname: None,
                 cwd_is_local: None,
                 pane_resize_reflow: None,
+                cell_borders: None,
                 graphics: vec![pb::InlineImage {
                     image_id: 1,
                     pane_id: None,
@@ -787,6 +893,44 @@ fn lossy_server_inputs() -> Vec<(&'static str, pb::ServerMessage)> {
                     data: vec![0u8; crate::streaming::protocol::MAX_INLINE_IMAGE_BYTES + 1],
                 }],
             })),
+        ),
+        // A border update whose set lists three strokes (not twelve: it
+        // decodes as twelve absent strokes), whose entry carries no set at
+        // all (the empty default), and whose stroke carries no colour (the
+        // default foreground). The frame is kept, never rejected.
+        (
+            "cell border rows: short stroke list, missing set and colour default",
+            pb::ServerMessage {
+                message: Some(M::CellBorderRows(pb::CellBorderUpdate {
+                    sets: vec![
+                        pb::BorderSetEntry {
+                            id: 3,
+                            set: Some(pb::BorderSet {
+                                strokes: vec![
+                                    pb::BorderStroke {
+                                        width: 32,
+                                        color: None,
+                                        ..Default::default()
+                                    };
+                                    3
+                                ],
+                                joints: 15,
+                                outside: None,
+                                radius: 128,
+                            }),
+                        },
+                        pb::BorderSetEntry { id: 4, set: None },
+                    ],
+                    rows: vec![pb::BorderRow {
+                        row: -2,
+                        runs: vec![pb::BorderRun {
+                            col: 0,
+                            len: 5,
+                            set: 4,
+                        }],
+                    }],
+                })),
+            },
         ),
     ]
 }
@@ -905,7 +1049,7 @@ fn proto_golden_fixtures_cover_every_variant() {
     );
     assert_eq!(
         AppServerMessage::VARIANT_NAMES.len(),
-        48,
+        50,
         "server variant registry count changed - update this count with the enum"
     );
 
@@ -920,7 +1064,7 @@ fn proto_golden_fixtures_cover_every_variant() {
     );
     assert_eq!(
         AppClientMessage::VARIANT_NAMES.len(),
-        18,
+        19,
         "client variant registry count changed - update this count with the enum"
     );
 }

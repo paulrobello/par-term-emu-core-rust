@@ -31,7 +31,9 @@ from par_term_emu_core_rust import (
     PtyTerminal,
     StreamingConfig,
     StreamingServer,
+    decode_client_message,
     decode_server_message,
+    encode_client_message,
 )
 
 try:
@@ -543,6 +545,83 @@ async def test_send_initial_screen_disabled(pty_terminal, streaming_port):
         decoded = decode_server_message(message)
         assert decoded["type"] == "connected"
         assert not decoded.get("initial_screen")
+
+    server.shutdown("test shutdown")
+
+
+# Cell Border Tests
+
+BORDER_FEATURES = "pen,rect,half,center,palette,priority,style,round,outside,radius"
+
+
+@pytest.mark.asyncio
+async def test_cell_border_declaration_round_trips(pty_terminal, streaming_port):
+    """The cell_border_support declaration encodes to its feature list."""
+    server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
+    server.start()
+    wait_for(lambda: port_open(streaming_port))
+
+    decoded = decode_client_message(
+        encode_client_message("cell_border_support", features=BORDER_FEATURES)
+    )
+    assert decoded["type"] == "cell_border_support"
+    assert decoded["features"] == BORDER_FEATURES
+    assert (
+        decode_client_message(
+            encode_client_message("cell_border_support", features="")
+        )["features"]
+        == ""
+    )
+
+    server.shutdown("test shutdown")
+
+
+@pytest.mark.asyncio
+async def test_declaring_viewer_receives_border_rows_with_its_refresh(
+    pty_terminal, streaming_port
+):
+    """A viewer that declares cell-border support gets the session's borders with
+    its refresh: the application's commands are applied once the declaration
+    lands, and the snapshot follows the screen."""
+    server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
+    server.start()
+    wait_for(lambda: port_open(streaming_port))
+
+    uri = f"ws://127.0.0.1:{streaming_port}"
+    async with websockets.connect(uri, close_timeout=1) as websocket:
+        message = await asyncio.wait_for(websocket.recv(), timeout=2.0)
+        assert decode_server_message(message)["type"] == "connected"
+        await websocket.send(
+            encode_client_message("cell_border_support", features=BORDER_FEATURES)
+        )
+        # A top edge on row 2, columns 2-5, painted by the shell.
+        pty_terminal.write_str(
+            "printf '\\033[2;2H\\033P1+bcell-border;set;3;16;fg;0;0;1;4\\033\\\\'\n"
+        )
+        border_rows = None
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while border_rows is None and asyncio.get_running_loop().time() < deadline:
+            await websocket.send(encode_client_message("refresh"))
+            # Drain until the snapshot that follows the refresh, or until the
+            # stream goes quiet, then ask again: the shell may still be
+            # echoing the command.
+            quiet = asyncio.get_running_loop().time() + 1.0
+            while asyncio.get_running_loop().time() < quiet:
+                try:
+                    message = await asyncio.wait_for(websocket.recv(), timeout=0.5)
+                except TimeoutError:
+                    continue
+                decoded = decode_server_message(message)
+                if decoded["type"] == "cell_borders" and decoded["rows"]:
+                    border_rows = decoded
+                    break
+        assert border_rows is not None, (
+            "the declaring viewer receives a border snapshot with rows"
+        )
+        row = next(r for r in border_rows["rows"] if r["row"] == 1)
+        assert [(run["col"], run["len"]) for run in row["runs"]] == [(1, 4)]
+        assert border_rows["sets"], "the snapshot defines the border table"
+        assert border_rows["sets"][0]["set"]["strokes"][0]["width"] == 16
 
     server.shutdown("test shutdown")
 

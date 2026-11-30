@@ -2,8 +2,8 @@
 //! and [`ConnectedBuilder`].
 
 use super::{
-    AgentEntry, CpuStats, DamageRange, DiskStats, InlineImageFrame, LoadAverage, MemoryStats,
-    MuxTreeWorkspace, NetworkInterfaceStats, ThemeInfo,
+    AgentEntry, BorderRow, BorderSetEntry, CellBorderUpdate, CpuStats, DamageRange, DiskStats,
+    InlineImageFrame, LoadAverage, MemoryStats, MuxTreeWorkspace, NetworkInterfaceStats, ThemeInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -274,6 +274,18 @@ pub enum ServerMessage {
             pydict(encode_skip)
         )]
         pane_resize_reflow: Option<bool>,
+        /// The cell borders of `initial_screen`: the border table and every
+        /// bordered screen and scrollback row, taken with the screen under
+        /// the same lock. `None` when the session holds no borders.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(nested)
+        )]
+        cell_borders: Option<CellBorderUpdate>,
     },
 
     /// Screen refresh response (full screen content)
@@ -994,6 +1006,71 @@ pub enum ServerMessage {
         /// The window's single pane (`%N`, default shell)
         pane_id: String,
     },
+
+    /// Cell border snapshot: the border table and every bordered screen and
+    /// scrollback row, replacing the client's whole border state. Sent to a
+    /// session's viewers after an in-band screen restore (a lag resync), so
+    /// the borders follow the screen the restore just rebuilt.
+    #[serde(rename = "cell_borders")]
+    #[cfg_attr(
+        feature = "streaming",
+        proto(oneof_variant = "CellBorders", message = "CellBorderUpdate")
+    )]
+    CellBorders {
+        /// Border table entries the stream has not defined yet
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(nested)
+        )]
+        sets: Vec<BorderSetEntry>,
+        /// Every bordered row, ascending
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(nested)
+        )]
+        rows: Vec<BorderRow>,
+    },
+
+    /// Cell border row updates, following the Output frames they describe:
+    /// each listed row replaces that row's borders (an empty row clears
+    /// it), and `sets` defines the border sets the stream has not defined
+    /// yet. Only a session that holds borders sends them, and only viewers
+    /// that declared cell-border support receive them.
+    #[serde(rename = "cell_border_rows")]
+    #[cfg_attr(
+        feature = "streaming",
+        proto(oneof_variant = "CellBorderRows", message = "CellBorderUpdate")
+    )]
+    CellBorderRows {
+        /// Border table entries the stream has not defined yet
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(nested)
+        )]
+        sets: Vec<BorderSetEntry>,
+        /// The changed rows, ascending; a row with no runs clears it
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(nested)
+        )]
+        rows: Vec<BorderRow>,
+    },
 }
 
 impl From<InlineImageFrame> for ServerMessage {
@@ -1057,6 +1134,9 @@ pub struct ConnectedBuilder {
     /// ENH-045: the session terminal reflows resizes xterm-style;
     /// `None` leaves the field absent on the wire
     pub pane_resize_reflow: Option<bool>,
+    /// The cell borders of `initial_screen`; `None` (the session holds no
+    /// borders) leaves the field absent on the wire
+    pub cell_borders: Option<CellBorderUpdate>,
 }
 
 impl ConnectedBuilder {
@@ -1166,6 +1246,13 @@ impl ConnectedBuilder {
         self
     }
 
+    /// Set the cell borders of `initial_screen`; `None` leaves the field
+    /// absent on the wire
+    pub fn cell_borders(mut self, borders: Option<CellBorderUpdate>) -> Self {
+        self.cell_borders = borders;
+        self
+    }
+
     /// Finish and produce the `Connected` message
     pub fn build(self) -> ServerMessage {
         ServerMessage::Connected {
@@ -1186,6 +1273,7 @@ impl ConnectedBuilder {
             cwd_hostname: self.cwd_hostname,
             cwd_is_local: self.cwd_is_local,
             pane_resize_reflow: self.pane_resize_reflow,
+            cell_borders: self.cell_borders,
         }
     }
 }
@@ -1338,6 +1426,18 @@ impl ServerMessage {
             rows,
             screen_content,
         }
+    }
+
+    /// Create a cell border snapshot: the border table entries a client may
+    /// not hold and every bordered row, replacing its whole border state
+    pub fn cell_borders(sets: Vec<BorderSetEntry>, rows: Vec<BorderRow>) -> Self {
+        Self::CellBorders { sets, rows }
+    }
+
+    /// Create cell border row updates: the rows the preceding output changed,
+    /// each replacing that row's borders, plus newly defined border sets
+    pub fn cell_border_rows(sets: Vec<BorderSetEntry>, rows: Vec<BorderRow>) -> Self {
+        Self::CellBorderRows { sets, rows }
     }
 
     /// Create a new error message

@@ -261,6 +261,21 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+
+    /// Declare the cell-border features this connection can draw, as the
+    /// comma-separated feature list of the protocol's capability reply
+    /// (`"pen,rect,half,center,palette,priority,style,round,outside,radius"`);
+    /// an empty list withdraws the declaration. Sent once after connecting.
+    /// A session advertises the protocol while any connected viewer
+    /// declares support: the application's capability query is answered
+    /// with the features every declaring viewer can draw, and border state
+    /// flows to the declaring viewers.
+    #[serde(rename = "cell_border_support")]
+    CellBorderSupport {
+        /// Comma-separated feature names; unknown names are ignored
+        #[cfg_attr(all(any(feature = "python", feature = "python-test"), feature = "streaming"), pydict(default = String::new()))]
+        features: String,
+    },
 }
 
 /// The kind of a [`ClientMessage::Mouse`] event.
@@ -400,5 +415,11 @@ impl ClientMessage {
             scope,
             max_commands,
         }
+    }
+
+    /// Declare the cell-border features this connection can draw (the
+    /// protocol's comma-separated feature list); an empty string withdraws.
+    pub fn cell_border_support(features: String) -> Self {
+        Self::CellBorderSupport { features }
     }
 }

@@ -11,16 +11,27 @@ enum UploadAdmission {
 }
 
 impl StreamingServer {
-    /// Build a refresh message from the session's current visible terminal
-    /// state. Pure (no side effects, no async) so the tungstenite and axum
-    /// WebSocket handlers share one implementation.
-    pub(super) fn build_refresh_message(
+    /// Build the refresh reply from the session's current visible terminal
+    /// state: the `Refresh` frame, and — for a connection that draws cell
+    /// borders, when the session holds any — the border snapshot that
+    /// rebuilds its border state for the new screen, both read under one
+    /// lock so they describe the same terminal. Pure (no side effects, no
+    /// async) so the tungstenite and axum WebSocket handlers share one
+    /// implementation.
+    pub(super) fn build_refresh_replies(
         terminal_for_refresh: &Arc<RwLock<Terminal>>,
-    ) -> Option<ServerMessage> {
+        with_borders: bool,
+    ) -> Vec<ServerMessage> {
         let terminal = terminal_for_refresh.read();
         let content = terminal.export_visible_screen_styled();
         let (cols, rows) = terminal.size();
-        Some(ServerMessage::refresh(cols as u16, rows as u16, content))
+        let mut replies = vec![ServerMessage::refresh(cols as u16, rows as u16, content)];
+        if with_borders {
+            if let Some(borders) = StreamSessionState::border_snapshot_message_locked(&terminal) {
+                replies.push(borders);
+            }
+        }
+        replies
     }
 
     /// Build a semantic-snapshot message (or an error message for an invalid
@@ -136,6 +147,9 @@ impl StreamingServer {
             crate::streaming::protocol::ClientMessage::ViewerIdentity { kind } => {
                 session.viewer_identity(client_id, &kind);
             }
+            crate::streaming::protocol::ClientMessage::CellBorderSupport { features } => {
+                session.viewer_cell_border_support(client_id, &features);
+            }
             crate::streaming::protocol::ClientMessage::Input { data } => {
                 Self::handle_input(
                     session,
@@ -153,9 +167,8 @@ impl StreamingServer {
                 replies.push(Self::handle_ping());
             }
             crate::streaming::protocol::ClientMessage::RequestRefresh => {
-                if let Some(msg) = Self::build_refresh_message(&session.terminal) {
-                    replies.push(msg);
-                }
+                let with_borders = session.viewer_declares_cell_borders(client_id);
+                replies.extend(Self::build_refresh_replies(&session.terminal, with_borders));
             }
             crate::streaming::protocol::ClientMessage::Subscribe { events } => {
                 Self::handle_subscribe(subscriptions, events);

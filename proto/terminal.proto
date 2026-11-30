@@ -191,7 +191,112 @@ message ServerMessage {
     PaneProcessState pane_process_state = 47;
     // Pane created payload
     PaneCreated pane_created = 48;
+    // Cell border snapshot: the border table and every bordered row, a
+    // whole replacement of the client's border state
+    CellBorderUpdate cell_borders = 49;
+    // Cell border row updates: the rows the preceding Output frames
+    // changed, each a whole replacement of that row's borders, plus the
+    // border sets the stream has not defined yet
+    CellBorderUpdate cell_border_rows = 50;
   }
+}
+
+// =============================================================================
+// Cell borders (side channel)
+//
+// The server holds the exact per-cell border state of its terminal, and
+// sends it as data: a client cannot track the `cell-border` pen from the
+// byte stream alone. A border set is the protocol's set (docs/VT_SEQUENCES.md
+// "cell-border"), carried field for field. Colours resolve at draw time
+// against the theme: palette and default colours follow theme changes.
+// =============================================================================
+
+// A stroke colour, or an outside colour.
+message BorderColor {
+  // "default_fg" | "rgb" | "palette" for a stroke; an outside colour may
+  // also be "default_bg". An unknown kind draws as "default_fg".
+  string kind = 1;
+  // "rgb": 0xRRGGBB; "palette": 0..=255; unused otherwise
+  uint32 value = 2;
+}
+
+// One segment's stroke
+message BorderStroke {
+  // Total thickness in 1/256 of the cell width: 0 means the segment is
+  // absent, otherwise 1..=64
+  uint32 width = 1;
+  // The stroke's colour
+  BorderColor color = 2;
+  // PLACEMENT 1: the stroke is centred on the cell edge
+  bool centered = 3;
+  // LAYER 1: the stroke draws above text
+  bool above = 4;
+  // Shared-edge precedence, 0..=15; higher wins
+  uint32 priority = 5;
+  // "solid" | "double" | "dashed" | "dotted"
+  string style = 6;
+}
+
+// A cell's complete border state: one interned set in the border table.
+message BorderSet {
+  // The twelve strokes in segment-bit order (TOP_LEFT, TOP_RIGHT,
+  // RIGHT_TOP, RIGHT_BOTTOM, BOTTOM_LEFT, BOTTOM_RIGHT, LEFT_TOP,
+  // LEFT_BOTTOM, H_LEFT, H_RIGHT, V_TOP, V_BOTTOM); always twelve
+  repeated BorderStroke strokes = 1;
+  // Rounded joints as a bit set: 1 CORNER_TOP_LEFT, 2 CORNER_TOP_RIGHT,
+  // 4 CORNER_BOTTOM_RIGHT, 8 CORNER_BOTTOM_LEFT, 16 CENTER_TOP_RIGHT,
+  // 32 CENTER_BOTTOM_RIGHT, 64 CENTER_BOTTOM_LEFT, 128 CENTER_TOP_LEFT
+  uint32 joints = 2;
+  // The colour filling the corner a rounded joint cuts off; absent = none
+  BorderColor outside = 3;
+  // Corner radius in 1/256 of the cell width: 0 = the terminal default,
+  // otherwise 1..=256
+  uint32 radius = 4;
+}
+
+// One entry of the border table: the cell `border_id` space.
+message BorderSetEntry {
+  // The set's id; 0 is never a table entry (it means no borders)
+  uint32 id = 1;
+  // The set
+  BorderSet set = 2;
+}
+
+// A run of consecutive cells sharing one border set
+message BorderRun {
+  // First column of the run, 0-based
+  uint32 col = 1;
+  // Number of cells in the run
+  uint32 len = 2;
+  // The border set id; never 0
+  uint32 set = 3;
+}
+
+// The bordered cells of one row. A row in an update replaces the client's
+// whole border state for that row: cells in no run have no borders, and a
+// row with no runs clears the row.
+message BorderRow {
+  // Viewport-relative and signed: 0..=rows-1 is a screen row (0 the top),
+  // -1 the scrollback line directly above the screen, -2 the one above it.
+  // The same numbering as DamageRange for the screen, so a client stores a
+  // row at `baseLineY + row` in its buffer once the bytes are applied.
+  sint32 row = 1;
+  // The row's bordered cells, ascending by column, non-overlapping
+  repeated BorderRun runs = 2;
+}
+
+// A border snapshot or row update. On `Connected` it is the snapshot taken
+// with `initial_screen`; as `cell_borders` (also sent right after a Refresh
+// reply to a connection that declared support) it replaces the client's
+// border state whole; as `cell_border_rows` it follows the Output frames it
+// describes and replaces only the rows it lists. `sets` defines ids the
+// client may not hold yet; an id redefined after the server's table was
+// compacted is sent again.
+message CellBorderUpdate {
+  // Border table entries the client may not hold yet, ascending by id
+  repeated BorderSetEntry sets = 1;
+  // The rows, ascending by row number
+  repeated BorderRow rows = 2;
 }
 
 // Effective pane size and componentwise constraint owners.
@@ -284,6 +389,10 @@ message Connected {
   optional string cwd_hostname = 15;      // OSC 7 hostname accompanying cwd; absent = no OSC 7 host (kernel/spawn cwd is local)
   optional bool cwd_is_local = 16;        // Server-computed locality of cwd (SEC-128); absent = pre-feature server
   optional bool pane_resize_reflow = 17;  // ENH-045: the session terminal reflows resizes xterm-style (mux panes with [daemon] xterm-resize-reflow); absent = pre-0.84 server
+  // The cell borders of `initial_screen`: the border table and every
+  // bordered screen and scrollback row, taken with the screen. Absent when
+  // the session holds no borders or the server predates the side channel.
+  optional CellBorderUpdate cell_borders = 18;
 }
 
 // Full screen refresh response
@@ -692,7 +801,22 @@ message ClientMessage {
     MuxTreeRequest mux_tree_request = 17;
     // Pane create request payload
     PaneCreateRequest pane_create_request = 18;
+    // Cell border support declaration payload
+    CellBorderSupport cell_border_support = 19;
   }
+}
+
+// Declare the cell-border features this connection can draw, as the
+// comma-separated feature list of the protocol's capability reply (e.g.
+// "pen,rect,half,center,palette,priority,style,round,outside,radius"); an
+// empty list withdraws the declaration. Sent once after connecting. A
+// session advertises the protocol while any connected viewer declares
+// support: the application's capability query is answered with the
+// features every declaring viewer can draw, and border state flows to the
+// declaring viewers.
+message CellBorderSupport {
+  // Comma-separated feature names; unknown names are ignored
+  string features = 1;
 }
 
 // The par-mux tree: every workspace, session, window and pane (including

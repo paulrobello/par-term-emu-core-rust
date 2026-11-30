@@ -12,6 +12,7 @@
 //! - `common`: shared leaf types (theme, system stats, damage ranges, size caps)
 //! - `mux_types`: par-mux agent roster and session-tree payloads
 
+mod cell_borders;
 mod client_messages;
 mod common;
 mod events;
@@ -21,6 +22,10 @@ mod server_messages;
 #[cfg(test)]
 mod tests;
 
+pub use cell_borders::{
+    BorderColorInfo, BorderRow, BorderRun, BorderSetEntry, BorderSetInfo, BorderStrokeInfo,
+    CellBorderUpdate, BORDER_SEGMENT_COUNT,
+};
 pub use client_messages::{ClientMessage, MouseEventType};
 pub use common::{
     CpuStats, DamageRange, DiskStats, InlineImageFrame, LoadAverage, MemoryStats,

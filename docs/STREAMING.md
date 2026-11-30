@@ -45,6 +45,7 @@ mode the mux daemon continues owning the sessions.
   - [Connection Flow](#connection-flow)
   - [Event Subscription](#event-subscription)
   - [Mouse, Focus, and Paste](#mouse-focus-and-paste)
+  - [Cell Borders](#cell-borders)
 - [Usage Examples](#usage-examples)
   - [Rust Server](#rust-server)
   - [Python Server](#python-server)
@@ -882,7 +883,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `output` | `data: bytes`, `timestamp?: uint64`, `damage?: DamageRange[]`, `damage_generation?: uint64` | Terminal output data (the timestamp is never populated; see the note below the table). `damage` is a list of `{start_row, end_row}` — 0-based, inclusive, viewport-relative, ascending, non-overlapping — the rows those `data` bytes changed relative to the pane’s previous state. Absent damage fields (both keys missing) mean `“unknown — full scan”`; `damage_generation` present with an empty `damage` list means the chunk changed no viewport row. A chunk whose change cannot be expressed compactly (scroll, alternate-screen switch, RIS, resize, snapshot restore) carries ranges covering the whole viewport — the complete-coverage form; there is no sentinel variant. Clients may always ignore the fields and full-scan. Damage flows end-to-end from the pane terminal’s tracker through `%pane-damage` (docs/MUX.md “Notifications”); mux-backed mirrors attach it when the daemon supplied it, and any chunk without damage information flushes with the fields absent |
 | `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed |
 | `title` | `title: string` | Terminal title changed |
-| `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool` | Connection established. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server |
+| `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate` | Connection established. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server |
 | `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content |
 | `cursor` | `col: uint32`, `row: uint32`, `visible: bool` | Cursor position |
 | `bell` | (none) | Bell event |
@@ -920,6 +921,8 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `agent_state_changed` | `agent?: AgentEntry`, `released: bool` | Roster delta: upsert `agent`, or remove it when `released` is `true` |
 | `mux_tree_snapshot` | `workspaces: MuxTreeWorkspace[]` | Full par-mux tree snapshot (every workspace, session, window and pane). Pushed on connect and after every structural change in mux-backed servers; also the reply to `mux_tree_request`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pane_process_state` | `pane_id: string`, `state: string`, `exit_code?: int` | A mirrored pane's process lifecycle transition: `state` is `running` \| `exited`, `exit_code` rides only with `exited` when the daemon read the status. Sent to the pane's session viewers on the transition and to every connecting viewer as the current state. See [Pane process lifecycle](#pane-process-lifecycle) |
+| `cell_borders` | `sets: BorderSetEntry[]`, `rows: BorderRow[]` | Cell border snapshot: the border table entries the viewer may not hold and every bordered screen and scrollback row, replacing its whole border state. Sent after the `refresh` reply (to a connection that declared `cell_border_support`) and after the in-band screen restore of a lag resync. See [Cell Borders](#cell-borders) |
+| `cell_border_rows` | `sets: BorderSetEntry[]`, `rows: BorderRow[]` | Cell border row updates, following the `output` frames they describe: each listed row replaces that row's borders (a row with no runs clears it), and `sets` defines the border sets the stream has not defined yet. See [Cell Borders](#cell-borders) |
 | `pane_created` | `correlation_id: string`, `session_id: string`, `window_id: string`, `pane_id: string` | Reply to `pane_create_request` on success: the new default-shell window and its single pane, with the request's correlation id echoed. Opt-in server-side (`--allow-pane-create`, default off); daemon refusals arrive as the error message with codes `pane_create_disabled` / `pane_create_read_only` / `pane_create_no_daemon` / `pane_create_failed`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pointer_shape_changed` | `shape?: string` | Pointer shape changed (OSC 22); absent = the client's own pointer applies |
 | `inline_image` | `image_id: uint64`, `pane_id?: uint32`, `format: string`, `width: uint32`, `height: uint32`, `data: bytes`, `col: uint32`, `row: uint32`, `pane?: string` | One image frame a pane app placed (OSC 1337, Sixel, or Kitty), placed at its stored cell; subscription-gated under the Graphics event. See [Inline Images](#inline-images) |
@@ -962,6 +965,7 @@ The connect handshake's replay is bounded: NEWEST graphics seed first — the on
 | `upload_commit` | (none) | Seal the staged file and bracket-paste its PATH into the pane; replies `upload_finished` with the path |
 | `upload_abort` | (none) | Abandon the staged upload (spool file deleted); replies `upload_finished` with `error: "aborted"` |
 | `mux_tree_request` | (none) | Request the current par-mux tree snapshot; answered from the server's cache (no daemon round trip) with `mux_tree_snapshot` |
+| `cell_border_support` | `features: string` | Declare the cell-border features this connection can draw, as the protocol's comma-separated feature list (`"pen,rect,half,center,palette,priority,style,round,outside,radius"`); empty withdraws the declaration. See [Cell Borders](#cell-borders) |
 | `pane_create_request` | `correlation_id: string`, `session_id: string`, `name?: string` | Create one new default-shell window (a single new pane) in the daemon session named by `session_id` (`$N` or name). `name` (≤ 64 bytes, no control characters) names the created window via `new-window -n` — absent keeps the daemon default, violations are refused with `pane_create_failed`. Opt-in server-side (`--allow-pane-create`, default off); read-only connections are refused regardless of the flag. See [Mux tree metadata](#mux-tree-metadata) |
 
 > **Note: protobuf names vs serde-JSON tags.** The tables above use the
@@ -1117,6 +1121,66 @@ The web frontend automatically handles mouse, focus, and paste events based on t
 **Paste Events:**
 - When the server sends `modeChanged` with `mode: "bracketed_paste"` and `enabled: true`, paste events are intercepted and sent as `PasteInput` messages (server wraps in bracketed paste escape sequences)
 - When bracketed paste is not active, xterm.js handles paste normally as keyboard input
+
+### Cell Borders
+
+The cell border protocol (`DCS 1 + b cell-border`, [VT_SEQUENCES.md](VT_SEQUENCES.md)) draws thin, styled
+lines on the edges and centrelines of cells without spending a character position. A terminal that can
+draw them stores an interned border set per cell; the application asks whether the terminal can with
+`cell-border;q` and falls back to box-drawing characters when nothing answers.
+
+The streaming server sends that state as data, not bytes. xterm.js exposes no per-cell attribute store
+and its DCS handler cannot see the leading parameter, so a client cannot track the border pen through the
+byte stream. The server owns the exact per-cell border state of its terminal, and sends it on a side
+channel to viewers that declared `cell_border_support`; nothing is sent for a session without borders.
+
+**Negotiation.** A client sends `cell_border_support` once after connecting, with the features it can draw.
+The server answers the application's capability query for a session it owns while **any connected viewer
+declares support**, with the features every declaring viewer can draw (the intersection), and withdraws
+the answer when the last declaring viewer leaves (plan D13). Storing, once enabled, stays enabled, so the
+terminal state stays faithful for a viewer that joins later. A viewer that cannot draw borders — or one that
+joins after an application already detected support — shows that application without its borders; the layout
+is intact because borders take no space. That is a documented degradation the server cannot prevent: the
+application decided at query time. A declaration over `MAX_CELL_BORDER_PAYLOAD_BYTES` (256 bytes) is dropped.
+
+**The snapshot.** `Connected.cell_borders` carries the border table and every bordered screen and scrollback
+row with `initial_screen`, read under the same lock. A `refresh` reply is followed by a `cell_borders` frame
+(to a declaring viewer) because the refresh rebuilds the client's screen, and a lag resync sends one after
+its in-band screen restore. `cell_borders` replaces the client's whole border state.
+
+**Row updates.** After every `output` frame of a session that holds borders, the server sends
+`cell_border_rows` with the rows the frame damaged and, because a cell's geometry reads its neighbours, the
+rows above and below. Each listed row is a whole replacement of that row's borders: cells in no run have no
+borders, and a row with no runs clears it. `sets` carries the border sets the stream has not defined yet —
+including an id the server's table was compacted onto, so a stale table entry is corrected by value.
+
+**Wire shape.**
+
+```protobuf
+message BorderColor   { string kind = 1; uint32 value = 2; }        // default_fg | rgb | palette | default_bg
+message BorderStroke  { uint32 width = 1; BorderColor color = 2; bool centered = 3; bool above = 4; uint32 priority = 5; string style = 6; }
+message BorderSet     { repeated BorderStroke strokes = 1; uint32 joints = 2; BorderColor outside = 3; uint32 radius = 4; }
+message BorderSetEntry { uint32 id = 1; BorderSet set = 2; }
+message BorderRun     { uint32 col = 1; uint32 len = 2; uint32 set = 3; }
+message BorderRow     { sint32 row = 1; repeated BorderRun runs = 2; }
+message CellBorderUpdate { repeated BorderSetEntry sets = 1; repeated BorderRow rows = 2; }
+```
+
+A set mirrors the protocol's set field for field: twelve strokes in segment-bit order, the eight joint flags as
+a bit set (`1` `CORNER_TOP_LEFT` … `128` `CENTER_TOP_LEFT`), the outside colour, and the radius in 1/256 of the
+cell width. `row` is viewport-relative and signed like `DamageRange` for the screen — `0` the top screen row —
+with negative numbers for scrollback: `-1` is the line directly above the screen. A client stores a row at
+`baseY + row` of its buffer once the bytes before it are applied, so a line keeps its key as the screen scrolls
+it into scrollback; it shifts the key space when its scrollback evicts lines. Colours resolve at draw time
+against the `ThemeInfo`: palette and default colours follow theme changes. A set that arrives with any other
+stroke count than twelve, or a missing colour, draws nothing wrong (absent strokes, the default foreground).
+
+**The web client.** It declares every feature, keeps one border grid per xterm buffer keyed by buffer row
+(`lib/cell-border-grid.ts`), applies updates in the callback of the write before them (`lib/terminal-write-queue.ts`),
+follows scrollback eviction with an xterm marker, and paints the viewport on a canvas over the grid with the
+TypeScript port of the core geometry engine (`lib/cell-border-geometry.ts`, pinned to the engine's golden fixture):
+outside fills, then the strokes below text, then the strokes above text. The DCS inside `initial_screen` is left
+for xterm.js to ignore.
 
 ## Usage Examples
 

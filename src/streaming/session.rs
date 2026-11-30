@@ -6,17 +6,28 @@
 //! `StreamSessionState` (ARC-010) to stop colliding with the terminal
 //! multiplexing `SessionState` in the Python bindings and `par-term`.
 
+use crate::cell_borders::CellBorderFeatures;
 use crate::mouse::{MouseEncoding, MouseMode};
+use crate::streaming::cell_borders::{holds_borders, snapshot, BorderStream};
 use crate::streaming::error::{Result, StreamingError};
 use crate::streaming::inline_image_frame_struct;
-use crate::streaming::protocol::{DamageRange, InlineImageFrame, ServerMessage, ThemeInfo};
+use crate::streaming::protocol::{
+    CellBorderUpdate, DamageRange, InlineImageFrame, ServerMessage, ThemeInfo,
+};
 use crate::terminal::Terminal;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
+
+/// Longest feature list a `cell_border_support` declaration may carry (the
+/// protocol's own payload cap): a longer list is dropped whole, so a client
+/// cannot make the server split an unbounded string.
+///
+/// cap: Bytes of a cell_border_support feature list the server parses.
+const MAX_CELL_BORDER_FEATURES_BYTES: usize = crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES;
 
 /// Shared handle to the PTY's write half, set once a PTY is attached to a
 /// streaming session (QA-114: named alias in place of the inline nested
@@ -241,6 +252,12 @@ pub struct StreamSessionState {
     /// Presence is session-scoped and excludes mirror control connections.
     viewers: parking_lot::Mutex<std::collections::BTreeMap<uuid::Uuid, String>>,
     mux_viewers: parking_lot::Mutex<Vec<String>>,
+    /// The cell-border features each present viewer declared it can draw
+    /// (`cell_border_support`). The session advertises the protocol while
+    /// this holds any entry (plan D13).
+    cell_border_viewers: parking_lot::Mutex<BTreeMap<uuid::Uuid, CellBorderFeatures>>,
+    /// What the session's border update stream has told its viewers.
+    border_stream: parking_lot::Mutex<BorderStream>,
     pane_size_status: parking_lot::RwLock<Option<ServerMessage>>,
     /// The mirrored pane's process lifecycle (`pane_process_state`), kept
     /// current by the mux mirror so a connecting viewer reads the state
@@ -312,6 +329,8 @@ impl StreamSessionState {
             client_count: AtomicUsize::new(0),
             viewers: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
             mux_viewers: parking_lot::Mutex::new(Vec::new()),
+            cell_border_viewers: parking_lot::Mutex::new(BTreeMap::new()),
+            border_stream: parking_lot::Mutex::new(BorderStream::default()),
             pane_size_status: parking_lot::RwLock::new(None),
             pane_process_status: parking_lot::RwLock::new(None),
             last_client_disconnect: parking_lot::RwLock::new(None),
@@ -337,6 +356,9 @@ impl StreamSessionState {
     /// presence. Called by `ViewerGuard` on session teardown.
     pub(crate) fn viewer_leave(&self, id: uuid::Uuid) {
         self.viewers.lock().remove(&id);
+        if self.cell_border_viewers.lock().remove(&id).is_some() {
+            self.apply_cell_border_gate();
+        }
         let _ = self.broadcast_tx.send(self.viewer_presence());
     }
 
@@ -348,6 +370,90 @@ impl StreamSessionState {
         let present = self.viewers.lock().contains_key(&id);
         if matches!(kind, "web" | "mobile") && present {
             self.viewer_join(id, kind);
+        }
+    }
+
+    /// Record which cell-border features a present viewer can draw
+    /// (`cell_border_support`), then re-evaluate the session's advertisement.
+    /// An absent viewer is ignored, like `viewer_identity`; an empty or
+    /// unknown-only feature list withdraws the viewer's declaration.
+    pub(crate) fn viewer_cell_border_support(&self, id: uuid::Uuid, features: &str) {
+        if features.len() > MAX_CELL_BORDER_FEATURES_BYTES {
+            crate::debug_error!(
+                "STREAMING",
+                "Dropping {}-byte cell_border_support declaration on session {}",
+                features.len(),
+                self.id
+            );
+            return;
+        }
+        let present = self.viewers.lock().contains_key(&id);
+        if !present {
+            return;
+        }
+        let features: CellBorderFeatures = features.parse().unwrap_or_default();
+        let mut declared = self.cell_border_viewers.lock();
+        if features.is_empty() {
+            declared.remove(&id);
+        } else {
+            declared.insert(id, features);
+        }
+        drop(declared);
+        self.apply_cell_border_gate();
+    }
+
+    /// Whether the present viewer `id` declared cell-border support.
+    pub(crate) fn viewer_declares_cell_borders(&self, id: uuid::Uuid) -> bool {
+        self.viewers.lock().contains_key(&id) && self.cell_border_viewers.lock().contains_key(&id)
+    }
+
+    /// The border snapshot for a viewer: `None` when the session holds no
+    /// borders.
+    pub(crate) fn border_snapshot_message(&self) -> Option<ServerMessage> {
+        Self::border_snapshot_message_locked(&self.terminal.read())
+    }
+
+    /// The border snapshot of a locked terminal as a frame: `None` when it
+    /// holds no borders.
+    pub(crate) fn border_snapshot_message_locked(terminal: &Terminal) -> Option<ServerMessage> {
+        Self::border_snapshot_locked(terminal)
+            .map(|CellBorderUpdate { sets, rows }| ServerMessage::cell_borders(sets, rows))
+    }
+
+    /// The border snapshot of a locked terminal: `None` when it holds no
+    /// borders.
+    pub(crate) fn border_snapshot_locked(terminal: &Terminal) -> Option<CellBorderUpdate> {
+        holds_borders(terminal).then(|| snapshot(terminal))
+    }
+
+    /// Apply the one gating rule (plan D13): the terminal advertises the
+    /// protocol while any present viewer can draw borders, with the features
+    /// every declaring viewer can draw, and withdraws the advertisement when
+    /// none does. Storing, once enabled, stays enabled: the state stays
+    /// faithful to an application that detected support earlier, so a viewer
+    /// joining later sees the application's borders rather than a stub of
+    /// them.
+    fn apply_cell_border_gate(&self) {
+        let present = self.viewers.lock();
+        let declared = self.cell_border_viewers.lock();
+        let mut common: Option<CellBorderFeatures> = None;
+        for (id, features) in declared.iter() {
+            if !present.contains_key(id) {
+                continue;
+            }
+            common = Some(match common {
+                None => *features,
+                Some(so_far) => so_far & *features,
+            });
+        }
+        drop((present, declared));
+        let mut terminal = self.terminal.write();
+        match common {
+            Some(features) => {
+                terminal.set_cell_borders(true);
+                terminal.set_cell_border_features(Some(features));
+            }
+            None => terminal.set_cell_border_features(None),
         }
     }
 
@@ -599,6 +705,9 @@ impl StreamSessionState {
             // mirroring client gates its reflow on this to stay in
             // lockstep (mux panes under [daemon] xterm-resize-reflow).
             .pane_resize_reflow(Some(terminal.xterm_resize()))
+            // The borders of `initial_screen`, read under the same lock
+            // as the screen; absent when the session holds none.
+            .cell_borders(Self::border_snapshot_locked(&terminal))
             .build()
     }
 
@@ -623,14 +732,18 @@ impl StreamSessionState {
 
     /// The whole-replacement frames a client that lagged the broadcast
     /// receives before the queued replay resumes (card 01a1ce56): the
-    /// screen, the mux pane-size status, the pane's process lifecycle, and
-    /// viewer presence. Every frame is a whole replacement or a stored
-    /// snapshot, so send-then-overwrite converges — dropped roster/tree
-    /// deltas are resynced separately by the ws loop's server snapshots.
+    /// screen, its borders, the mux pane-size status, the pane's process
+    /// lifecycle, and viewer presence. Every frame is a whole replacement or
+    /// a stored snapshot, so send-then-overwrite converges — dropped
+    /// roster/tree deltas are resynced separately by the ws loop's server
+    /// snapshots.
     #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub fn lag_resync_frames(&self) -> Vec<ServerMessage> {
-        let mut frames = Vec::with_capacity(4);
+        let mut frames = Vec::with_capacity(5);
         frames.push(self.screen_resync_frame());
+        if let Some(borders) = self.border_snapshot_message() {
+            frames.push(borders);
+        }
         if let Some(status) = self.pane_size_status() {
             frames.push(status);
         }
@@ -1075,8 +1188,9 @@ impl StreamSessionState {
     }
 
     /// Emit `buffer` as one `output` frame with the batch's merged damage,
-    /// then clear both accumulators. Metrics match the pre-damage loop:
-    /// `bytes_sent` counts the text length only.
+    /// then the border row update for the rows the batch changed (a session
+    /// that holds borders only), then clear both accumulators. Metrics match
+    /// the pre-damage loop: `bytes_sent` counts the text length only.
     fn flush_output_batch(&self, buffer: &mut String, batch: &mut DamageBatch) {
         let data_len = buffer.len();
         let (generation, ranges) = match batch.take() {
@@ -1093,9 +1207,22 @@ impl StreamSessionState {
         };
         let msg = ServerMessage::output_with_damage(std::mem::take(buffer), generation, ranges);
         self.broadcast(msg);
+        if let Some(msg) = self.border_update_message() {
+            self.broadcast(msg);
+        }
         self.metrics
             .bytes_sent
             .fetch_add(data_len, Ordering::Relaxed);
+    }
+
+    /// The border row update following the output just broadcast: the
+    /// rows damaged in the terminal since the previous flush. `None` for a
+    /// session without borders or when nothing changed.
+    fn border_update_message(&self) -> Option<ServerMessage> {
+        let mut stream = self.border_stream.lock();
+        stream
+            .update(&self.terminal.read())
+            .map(|CellBorderUpdate { sets, rows }| ServerMessage::cell_border_rows(sets, rows))
     }
 
     /// Signal this session to shut down
@@ -1604,6 +1731,211 @@ mod tests {
             }
             other => panic!("expected an Output frame, got {other:?}"),
         }
+    }
+
+    const BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
+    const FULL_BORDER_REPLY: &str =
+        "\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette,priority,style,round,outside,radius\x1b\\";
+    const RECT_CENTER_REPLY: &str = "\x1bP1+bcell-border;ok;1;rect,center\x1b\\";
+
+    /// The application's capability query, answered by the session terminal
+    /// as the PTY would see it.
+    fn border_query_reply(session: &StreamSessionState) -> String {
+        let mut terminal = session.terminal.write();
+        terminal.process(BORDER_QUERY);
+        String::from_utf8_lossy(&terminal.drain_responses()).into_owned()
+    }
+
+    /// A session advertises the cell-border protocol while any present
+    /// viewer declares support — so the application's capability query is
+    /// answered — with the features every declaring viewer can draw, and
+    /// withdraws the answer when the last declaring viewer leaves. An absent
+    /// viewer's declaration changes nothing.
+    #[test]
+    fn cell_border_gate_follows_the_declaring_viewers() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = StreamSessionState::new("borders".to_string(), terminal, None, true);
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        let all = "pen,rect,half,center,palette,priority,style,round,outside,radius";
+        assert_eq!(
+            border_query_reply(&session),
+            "",
+            "no viewer: never answered"
+        );
+
+        session.viewer_cell_border_support(a, all);
+        assert_eq!(
+            border_query_reply(&session),
+            "",
+            "an absent viewer cannot declare"
+        );
+
+        session.viewer_join(a, "web");
+        session.viewer_cell_border_support(a, all);
+        assert!(
+            session.terminal.read().cell_borders_enabled(),
+            "the protocol is enabled for the stream"
+        );
+        assert_eq!(border_query_reply(&session), FULL_BORDER_REPLY);
+
+        session.viewer_join(b, "web");
+        session.viewer_cell_border_support(b, "rect,center");
+        assert_eq!(border_query_reply(&session), RECT_CENTER_REPLY);
+        assert!(session.viewer_declares_cell_borders(b));
+
+        // An empty list withdraws b's declaration: a alone draws everything.
+        session.viewer_cell_border_support(b, "");
+        assert!(!session.viewer_declares_cell_borders(b));
+        assert_eq!(border_query_reply(&session), FULL_BORDER_REPLY);
+
+        // A list of unknown names only is empty too.
+        session.viewer_cell_border_support(b, "teleport");
+        assert!(!session.viewer_declares_cell_borders(b));
+
+        session.viewer_leave(a);
+        assert_eq!(
+            border_query_reply(&session),
+            "",
+            "no declaring viewer: withdrawn"
+        );
+        assert!(
+            session.terminal.read().cell_borders_enabled(),
+            "storing stays on once enabled: the state stays faithful"
+        );
+        session.viewer_leave(b);
+    }
+
+    /// `cell_border_support` is capped at the protocol's payload length: a
+    /// longer declaration is dropped whole and leaves the gate as it was.
+    #[test]
+    fn an_oversized_cell_border_declaration_is_dropped() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = StreamSessionState::new("cap".to_string(), terminal, None, true);
+        let a = uuid::Uuid::new_v4();
+        session.viewer_join(a, "web");
+        let long = "pen,".repeat(100);
+        session.viewer_cell_border_support(a, &long);
+        assert!(!session.viewer_declares_cell_borders(a));
+        assert_eq!(border_query_reply(&session), "");
+        session.viewer_leave(a);
+    }
+
+    /// A bordered session's `Connected` carries the snapshot taken with the
+    /// screen; a session without borders carries none.
+    #[test]
+    fn connect_message_carries_the_border_snapshot() {
+        let mut terminal = Terminal::new(80, 24);
+        terminal.set_cell_borders(true);
+        terminal.process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;fg;0;0;1;4\x1b\\");
+        let terminal = Arc::new(RwLock::new(terminal));
+        let session = StreamSessionState::new("snap".to_string(), terminal, None, true);
+        match session.build_connect_message("client-1", false, false) {
+            ServerMessage::Connected {
+                cell_borders,
+                initial_screen,
+                ..
+            } => {
+                let borders = cell_borders.expect("a bordered session carries its snapshot");
+                assert_eq!(borders.sets.len(), 1);
+                assert_eq!(borders.sets[0].id, 1);
+                assert_eq!(borders.sets[0].set.strokes[0].width, 16);
+                assert_eq!(
+                    borders
+                        .rows
+                        .iter()
+                        .map(|r| (r.row, r.runs[0].col, r.runs[0].len))
+                        .collect::<Vec<_>>(),
+                    vec![(1, 2, 4)]
+                );
+                assert!(initial_screen.is_some());
+            }
+            other => panic!("expected Connected, got {other:?}"),
+        }
+        let plain = StreamSessionState::new(
+            "plain".to_string(),
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            None,
+            true,
+        );
+        match plain.build_connect_message("client-2", false, false) {
+            ServerMessage::Connected { cell_borders, .. } => assert!(cell_borders.is_none()),
+            other => panic!("expected Connected, got {other:?}"),
+        }
+    }
+
+    /// The output broadcaster follows each Output frame of a bordered
+    /// session with the border row update for the rows it changed, and
+    /// sends nothing border-related for a session without borders.
+    #[tokio::test]
+    async fn output_broadcaster_follows_output_with_border_rows() {
+        let mut terminal = Terminal::new(80, 24);
+        terminal.set_cell_borders(true);
+        let terminal = Arc::new(RwLock::new(terminal));
+        let session = Arc::new(StreamSessionState::new(
+            "rows".to_string(),
+            Arc::clone(&terminal),
+            None,
+            true,
+        ));
+        let tx = session.get_output_sender();
+        let mut rx = session.broadcast_tx.subscribe();
+        let broadcaster = tokio::spawn({
+            let session = Arc::clone(&session);
+            async move { session.output_broadcaster_loop().await }
+        });
+
+        // Text alone on a session without borders: one frame, no borders.
+        tx.send(OutputChunk::plain("hello".to_string()))
+            .await
+            .unwrap();
+        let first = rx.recv().await.unwrap();
+        assert!(matches!(first, ServerMessage::Output { .. }));
+        assert!(
+            rx.try_recv().is_err(),
+            "no border frame for a borderless session"
+        );
+
+        // A border command reaching the terminal between two chunks.
+        terminal
+            .write()
+            .process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;fg;0;0;1;4\x1b\\");
+        tx.send(OutputChunk::plain(String::new())).await.unwrap();
+        tx.send(OutputChunk::plain("!".to_string())).await.unwrap();
+        let mut frames = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while frames.len() < 2 {
+            let Ok(frame) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                break;
+            };
+            match frame {
+                Ok(ServerMessage::ViewerPresence { .. }) => continue,
+                Ok(frame) => frames.push(frame),
+                Err(_) => break,
+            }
+        }
+        assert!(
+            matches!(frames[0], ServerMessage::Output { .. }),
+            "the output frame first"
+        );
+        match &frames[1] {
+            ServerMessage::CellBorderRows { sets, rows } => {
+                assert_eq!(
+                    sets.len(),
+                    1,
+                    "the set is defined with the first row that uses it"
+                );
+                assert_eq!(
+                    rows.iter()
+                        .map(|r| (r.row, r.runs.len()))
+                        .collect::<Vec<_>>(),
+                    vec![(1, 1)]
+                );
+            }
+            other => panic!("expected border rows after the output, got {other:?}"),
+        }
+        session.shutdown("done".to_string());
+        let _ = broadcaster.await;
     }
 
     /// Card 01a0efb2: `initial_screen` carries the terminal's scrollback,
