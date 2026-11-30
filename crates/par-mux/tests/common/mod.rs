@@ -290,6 +290,25 @@ pub fn spawn_daemon_with_env(fixture: &MuxFixture, env: &[(&str, &Path)]) -> Dae
     )
 }
 
+/// [`spawn_daemon`] under extra `[daemon]` keys: each entry is one
+/// `key = value` TOML line written into the fixture config before the
+/// daemon starts (a mode only the daemon's config turns on, such as
+/// `xterm-resize-reflow`).
+pub fn spawn_daemon_with_daemon_keys(fixture: &MuxFixture, keys: &[String]) -> DaemonGuard {
+    let mut config = String::from("[daemon]\nremain-on-exit = true\n");
+    for key in keys {
+        config.push_str(key);
+        config.push('\n');
+    }
+    std::fs::write(fixture.config_path(), config).expect("write fixture config");
+    spawn_daemon_on(
+        fixture.socket(),
+        Some(&fixture.config_path()),
+        fixture.state_dir(),
+        &[],
+    )
+}
+
 /// [`spawn_daemon`] returning the daemon's named-layout store directory.
 /// The dispatch serves a `--state-dir` daemon under the state file's
 /// directory (card 01a1792e655b752cbcccab2276134eca), so the fixture's

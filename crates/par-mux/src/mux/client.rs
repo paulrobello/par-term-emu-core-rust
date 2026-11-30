@@ -486,6 +486,30 @@ pub struct Reply {
     /// replay already painted. `None` on an error close and from a
     /// pre-fence daemon.
     pub generation: Option<u64>,
+    /// The replayed pane resizes the xterm.js way (`Terminal::set_xterm_resize`,
+    /// ENH-045) and its replay reply says so with `reflow=1` in the closing
+    /// line's flags (card 01a22d75): a client that mirrors the pane's bytes
+    /// resizes its own terminal the same way, or every refit leaves it one
+    /// row off the daemon grid. `false` for every other reply, on an error
+    /// close, and from a daemon older than the flag.
+    pub reflow: bool,
+}
+
+/// The daemon's flag space on a reply's closing line (`%end <command-number>
+/// <ok> …`): the replay fence `gen=<N>` (card 01a205ba) and the replayed
+/// pane's resize reflow `reflow=1` (card 01a22d75). Only the tokens after
+/// the fixed prefix read as flags.
+fn closing_flags(line: &str) -> (Option<u64>, bool) {
+    let mut generation = None;
+    let mut reflow = false;
+    for token in line.split_whitespace().skip(3) {
+        if let Some(digits) = token.strip_prefix("gen=") {
+            generation = digits.parse().ok();
+        } else if token == "reflow=1" {
+            reflow = true;
+        }
+    }
+    (generation, reflow)
 }
 
 impl Drop for MuxClient {
@@ -685,17 +709,14 @@ fn reader_loop(
             {
                 let (_, body) = open.take().expect("the guard matched an open block");
                 // The closing line's trailing tokens are the daemon's flag
-                // space: `gen=<N>` (the replay fence) rides there (card
-                // 01a205ba).
-                let generation = line
-                    .split_whitespace()
-                    .skip(3)
-                    .find_map(|token| token.strip_prefix("gen="))
-                    .and_then(|digits| digits.parse().ok());
+                // space: the replay fence and the replayed pane's resize
+                // reflow ride there (cards 01a205ba, 01a22d75).
+                let (generation, reflow) = closing_flags(&line);
                 let reply = Reply {
                     body,
                     ok: kind == Framing::End,
                     generation,
+                    reflow,
                 };
                 if reply_tx.send(reply).is_err() {
                     break;
@@ -1326,6 +1347,7 @@ mod tests {
                 ],
                 ok: true,
                 generation: None,
+                reflow: false,
             },
             "mismatched framing numbers are content"
         );
@@ -1348,6 +1370,7 @@ mod tests {
                 body: vec!["no such pane: %9".to_string()],
                 ok: false,
                 generation: None,
+                reflow: false,
             }
         );
 
@@ -1952,5 +1975,20 @@ mod tests {
             data: vec![b'z'; 64 * 1024],
         };
         assert!(!notification_overflows(0, notification_bytes(&modest), 0));
+    }
+
+    /// The closing line's flag space carries the replay fence and the
+    /// replayed pane's resize reflow (card 01a22d75). Only the tokens
+    /// after the fixed prefix read as flags, and only `reflow=1` counts.
+    #[test]
+    fn closing_flags_carry_the_fence_and_the_replay_reflow() {
+        assert_eq!(closing_flags("%end 7 1 gen=42 reflow=1"), (Some(42), true));
+        assert_eq!(closing_flags("%end 7 1 reflow=1"), (None, true));
+        assert_eq!(closing_flags("%end 7 1 gen=42"), (Some(42), false));
+        // A pre-flag daemon's plain close, and malformed values.
+        assert_eq!(closing_flags("%end 7 1"), (None, false));
+        assert_eq!(closing_flags("%error 7 1 gen=x reflow=0"), (None, false));
+        // The command number is not a flag.
+        assert_eq!(closing_flags("%end gen=1 1 reflow=1"), (None, true));
     }
 }

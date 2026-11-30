@@ -217,6 +217,7 @@ fn two_session_query(
             body: body.lines().map(str::to_string).collect(),
             ok: true,
             generation: None,
+            reflow: false,
         })
     }
 }
@@ -309,6 +310,7 @@ fn picked_target_stays_out_of_the_way() {
             body: vec!["$0: only".to_string()],
             ok: true,
             generation: None,
+            reflow: false,
         })
     };
     assert_eq!(
@@ -334,6 +336,7 @@ fn prefer_default_workspace_picks_the_default_workspaces_session() {
                 body: body.lines().map(str::to_string).collect(),
                 ok: true,
                 generation: None,
+                reflow: false,
             })
         },
         None,
@@ -364,6 +367,7 @@ fn prefer_default_workspace_falls_back_to_the_first_workspace() {
                 body: body.lines().map(str::to_string).collect(),
                 ok: true,
                 generation: None,
+                reflow: false,
             })
         },
         None,
@@ -392,6 +396,7 @@ fn prefer_default_workspace_keeps_the_single_workspace_rule() {
                     body: body.lines().map(str::to_string).collect(),
                     ok: true,
                     generation: None,
+                    reflow: false,
                 })
             },
             None,

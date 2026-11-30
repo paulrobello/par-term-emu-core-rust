@@ -29,6 +29,9 @@ mod render_input;
 mod render_latency;
 #[path = "mux_attach/render_layout.rs"]
 mod render_layout;
+#[cfg(unix)]
+#[path = "mux_attach/render_reflow.rs"]
+mod render_reflow;
 // Every test in this suite is unix-only.
 #[cfg(unix)]
 #[path = "mux_attach/render_sessions.rs"]

@@ -448,6 +448,65 @@ fn refresh_client_seed_with_graphics_carries_a_placement_manifest() {
     );
 }
 
+/// The replay reply's closing flags advertise the pane's resize reflow
+/// (ENH-045 lockstep, card 01a22d75): a pane whose terminal reflows the
+/// xterm.js way carries `reflow=1`, so the attach TUI's mirror can resize
+/// its emulator the same way; a default-reflow pane's reply carries no
+/// such flag. Both keep the `gen=` fence.
+#[test]
+fn replay_reply_flags_carry_reflow_only_for_an_xterm_reflow_pane() {
+    for reflow in [false, true] {
+        let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(ShellPaneFactory {
+            xterm_resize_reflow: reflow,
+            ..ShellPaneFactory::default()
+        }))));
+        let clients = Arc::new(Mutex::new(Vec::new()));
+        let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+        let ctx = Ctx {
+            layouts_dir: None,
+            output_epoch: &__output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+        };
+        let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
+        run("new-session -s main");
+        let pane = {
+            let guard = tree.lock();
+            let session = guard.sessions()[0];
+            let window = guard.session(session).unwrap().windows[0];
+            guard.window(window).unwrap().panes()[0]
+        };
+        assert_eq!(
+            tree.lock()
+                .pane(pane)
+                .unwrap()
+                .terminal()
+                .read()
+                .xterm_resize(),
+            reflow,
+            "the pane terminal runs the factory's reflow mode"
+        );
+        let reply = run(&format!("refresh-client -t %{}", pane.0));
+        let (body, ok) = reply_parts(&reply);
+        assert!(ok, "the replay answers ok: {reply:?}");
+        assert!(!body.is_empty(), "the replay carries a screen: {reply:?}");
+        let closing = reply.lines().last().expect("a closing line");
+        assert!(
+            closing.starts_with("%end ") && closing.contains(" gen="),
+            "the fence flag stays on the closing line: {closing}"
+        );
+        assert_eq!(
+            closing.contains("reflow=1"),
+            reflow,
+            "reflow={reflow}: closing line {closing}"
+        );
+    }
+}
+
 /// Spawns the first pane as a shell; every later spawn fails.
 struct FirstSpawnOnly(AtomicBool);
 

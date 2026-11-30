@@ -942,7 +942,7 @@ impl Connection {
                             // Same rule as the dispatch's first export: the
                             // stamp is read alongside the body, and rides
                             // the flags, not the body.
-                            &format!("1 gen={stamp}"),
+                            &replay_reply_flags(&term, stamp),
                         )
                     },
                     &self.output_epoch,

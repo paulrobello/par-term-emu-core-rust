@@ -264,11 +264,13 @@ impl PaneRenderer {
     }
 
     /// Install a new layout: pane terminals are created for new leaves,
-    /// dropped for gone ones, and re-fit to their rect's geometry. The
-    /// re-fit reflows the emulator exactly as the daemon's pane terminal
-    /// reflowed, so a surviving pane needs no replay; a pane new to the
-    /// renderer starts empty and the caller replays it. A focus on a pane
-    /// that left the layout moves to the first pane.
+    /// dropped for gone ones, and re-fit to their rect's geometry. A
+    /// surviving pane's emulator re-fits the way the daemon's pane did
+    /// once its replay has put the two on the same resize reflow mode
+    /// ([`Self::set_pane_resize_reflow`]), so it needs no replay; a pane
+    /// new to the renderer starts empty in the default mode and the caller
+    /// replays it. A focus on a pane that left the layout moves to the
+    /// first pane.
     ///
     /// # Panics
     ///
@@ -603,16 +605,34 @@ impl PaneRenderer {
 
     /// Give `pane` a fresh emulator at its current size — a respawned
     /// process starts on a clean grid, and the dead one's frozen screen
-    /// must not mix with the replay. A pane the layout does not hold is
-    /// ignored.
+    /// must not mix with the replay. The resize reflow mode carries over:
+    /// it is the daemon's pane's, and the replay that follows the reset
+    /// decides it again. A pane the layout does not hold is ignored.
     pub fn reset_pane(&mut self, pane: u32) {
         let Some(rect) = self.layout.iter().find(|r| r.pane == pane).copied() else {
             return;
         };
+        let reflow = self
+            .emulators
+            .get(&pane)
+            .is_some_and(|emulator| emulator.terminal().xterm_resize());
         let (cols, rows) = self.emulator_size(&rect);
-        self.emulators
-            .insert(pane, PaneEmulator::with_cell_px(cols, rows, self.cell_px));
+        let mut emulator = PaneEmulator::with_cell_px(cols, rows, self.cell_px);
+        emulator.set_xterm_resize(reflow);
+        self.emulators.insert(pane, emulator);
         self.frames.dirty = true;
+    }
+
+    /// Put `pane`'s emulator on the daemon pane's resize reflow mode
+    /// (ENH-045): `on` when the pane's replay reply carried `reflow=1`.
+    /// From then on an in-place re-fit moves the emulator's lines the way
+    /// the daemon's grid moved, so the pane's next output lands on the
+    /// same rows in both (card 01a22d75). A pane the layout does not hold
+    /// is ignored; nothing visible changes.
+    pub fn set_pane_resize_reflow(&mut self, pane: u32, on: bool) {
+        if let Some(emulator) = self.emulators.get_mut(&pane) {
+            emulator.set_xterm_resize(on);
+        }
     }
 
     /// Feed one pane's `%output` (or replay) bytes. A pane the layout

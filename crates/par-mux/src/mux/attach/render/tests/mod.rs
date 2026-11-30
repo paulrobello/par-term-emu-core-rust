@@ -37,6 +37,7 @@ mod session_layouts;
 mod session_menus;
 mod session_notifications;
 mod session_paste_options;
+mod session_reflow;
 mod session_resize_replay;
 mod session_roster_sidebar;
 mod session_seed_push;
@@ -1643,6 +1644,9 @@ struct FakeScript {
     /// Card 01a205ba: replies whose closing line carries the `gen=<N>`
     /// fence flag, as a real daemon's replay reply does.
     gen_replies: std::collections::HashMap<String, (String, u64)>,
+    /// Replies whose closing line carries the given flag space verbatim
+    /// (`gen=` plus what rides beside it, such as `reflow=1`).
+    flag_replies: std::collections::HashMap<String, (String, String)>,
 }
 
 fn fake_daemon(
@@ -1658,6 +1662,7 @@ fn fake_daemon(
         notify,
         delays,
         gen_replies,
+        flag_replies,
     } = script;
     let mut path = std::env::temp_dir();
     path.push(format!("par-mux-render-{tag}-{}.sock", std::process::id()));
@@ -1712,21 +1717,30 @@ fn fake_daemon(
                 std::thread::sleep(*delay);
             }
             let ok = !failing.contains(trimmed) && !failing.contains(&wildcard);
-            // A scripted fence reply always answers ok: the block's
-            // closing line carries the `gen=<N>` flag exactly as the
-            // daemon's replay reply does (card 01a205ba).
-            let block = match gen_replies
+            // A scripted flag reply always answers ok with its closing
+            // line's flag space verbatim; a scripted fence reply carries
+            // the `gen=<N>` flag exactly as the daemon's replay reply
+            // does (card 01a205ba).
+            let block = if let Some((body, flags)) = flag_replies
                 .get(trimmed)
-                .or_else(|| gen_replies.get(&wildcard))
+                .or_else(|| flag_replies.get(&wildcard))
                 .cloned()
             {
-                Some((body, generation)) => crate::mux::emit_block_flags(
-                    number,
-                    &body,
-                    true,
-                    &format!("1 gen={generation}"),
-                ),
-                None => crate::mux::emit_block(number, &reply, ok),
+                crate::mux::emit_block_flags(number, &body, true, &flags)
+            } else {
+                match gen_replies
+                    .get(trimmed)
+                    .or_else(|| gen_replies.get(&wildcard))
+                    .cloned()
+                {
+                    Some((body, generation)) => crate::mux::emit_block_flags(
+                        number,
+                        &body,
+                        true,
+                        &format!("1 gen={generation}"),
+                    ),
+                    None => crate::mux::emit_block(number, &reply, ok),
+                }
             };
             writer.write_all(block.as_bytes()).ok();
             writer.flush().ok();

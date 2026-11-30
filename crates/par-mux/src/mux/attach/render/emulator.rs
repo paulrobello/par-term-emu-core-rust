@@ -143,4 +143,13 @@ impl PaneEmulator {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(cols as usize, rows as usize);
     }
+
+    /// Resize the way the daemon's pane terminal does (ENH-045): on, a
+    /// resize reflows grid and scrollback the way xterm.js does; off (the
+    /// default), the visible screen alone reflows, and a height-only
+    /// change truncates or pads at the bottom. The pane's replay reply
+    /// says which (`reflow=1`, card 01a22d75).
+    pub fn set_xterm_resize(&mut self, on: bool) {
+        self.term.set_xterm_resize(on);
+    }
 }

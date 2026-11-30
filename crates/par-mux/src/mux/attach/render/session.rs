@@ -236,10 +236,12 @@ impl WindowSession {
     /// Install `layout` and return the panes to replay: those new to the
     /// renderer (no emulator state yet) and the `race` panes
     /// ([`Self::drain_around_layout`]). A surviving pane's emulator
-    /// reflows in `apply_layout` exactly as the daemon's pane did, so it
+    /// re-fits in `apply_layout` the way the daemon's pane did, so it
     /// needs no replay — true while the window is displayed (streamed
     /// `%output` and the race handling keep the emulators on the
-    /// daemon's base); a RE-SEED onto a window that went unwatched
+    /// daemon's base) once the pane's replay has put its emulator on the
+    /// pane's resize reflow mode ([`Self::replay_panes`] does; card
+    /// 01a22d75); a RE-SEED onto a window that went unwatched
     /// cannot trust this (a rewrap emits no `%output`, card 01a1fb0094)
     /// and replays every pane instead (see `reseed_window_inner`).
     pub(super) fn install_layout(&mut self, layout: Vec<PaneRect>, race: &[u32]) -> Vec<u32> {
@@ -1033,6 +1035,11 @@ impl WindowSession {
             for attempt in 0..2 {
                 match conn.send_checked(&format!("refresh-client -t %{id}")) {
                     Ok(reply) if reply.ok => {
+                        // The reply says which resize reflow the daemon's
+                        // pane runs: from here on the emulator re-fits the
+                        // same way, so a refit that replays nothing leaves
+                        // it on the daemon's base (card 01a22d75).
+                        self.renderer.set_pane_resize_reflow(id, reply.reflow);
                         let bytes = reply.body.join("\n").into_bytes();
                         self.renderer.feed_replay(id, &bytes);
                         // The reply's export-time generation fences this

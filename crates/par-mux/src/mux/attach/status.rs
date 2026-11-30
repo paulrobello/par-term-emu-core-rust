@@ -1303,6 +1303,7 @@ mod tests {
             ok: true,
             body,
             generation: None,
+            reflow: false,
         };
         got.apply_snapshot_reply(&reply, 1).expect("applies");
         assert_eq!(got.restored_age, Some(7));

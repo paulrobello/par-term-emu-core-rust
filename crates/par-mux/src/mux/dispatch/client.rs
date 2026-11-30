@@ -174,11 +174,30 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
             Outcome::ok_flags(
                 ctx,
                 &replay_reply_body(&terminal, graphics),
-                &format!("1 gen={}", target.apply_generation()),
+                &replay_reply_flags(&terminal, target.apply_generation()),
             )
         }
         None => Outcome::err(ctx, &format!("no such pane: {pane}")),
     }
+}
+
+/// The closing line's flag space of a pane replay reply: the export-time
+/// apply stamp `gen=<N>`, the client's replay fence (card 01a205ba), and
+/// `reflow=1` when the pane's terminal resizes the xterm.js way (ENH-045).
+/// A client that mirrors the pane's bytes reads the second token to resize
+/// its own terminal the same way (card 01a22d75): a refit replays no pane
+/// that is already on screen, so a mirror left on the default reflow sits
+/// one row off this grid after every change to the pane's row count. Read
+/// under the same guard as the body.
+pub(crate) fn replay_reply_flags(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    generation: u64,
+) -> String {
+    let mut flags = format!("1 gen={generation}");
+    if terminal.xterm_resize() {
+        flags.push_str(" reflow=1");
+    }
+    flags
 }
 
 /// The streaming `Connected.graphics` replay caps the seed section
