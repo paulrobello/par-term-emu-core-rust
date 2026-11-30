@@ -434,6 +434,17 @@ impl StreamSessionState {
     /// joining later sees the application's borders rather than a stub of
     /// them.
     fn apply_cell_border_gate(&self) {
+        // A mirror only stores borders. Its drain reports the live viewer
+        // intersection to the daemon, which owns the application-facing PTY.
+        if self.graphics_panes.read().is_some() {
+            return;
+        }
+        let common = self.viewer_cell_border_features();
+        let mut terminal = self.terminal.write();
+        terminal.set_cell_border_features(common);
+    }
+
+    pub(super) fn viewer_cell_border_features(&self) -> Option<CellBorderFeatures> {
         let present = self.viewers.lock();
         let declared = self.cell_border_viewers.lock();
         let mut common: Option<CellBorderFeatures> = None;
@@ -446,15 +457,7 @@ impl StreamSessionState {
                 Some(so_far) => so_far & *features,
             });
         }
-        drop((present, declared));
-        let mut terminal = self.terminal.write();
-        match common {
-            Some(features) => {
-                terminal.set_cell_borders(true);
-                terminal.set_cell_border_features(Some(features));
-            }
-            None => terminal.set_cell_border_features(None),
-        }
+        common
     }
 
     /// Build the `ViewerPresence` message: this session's own viewers merged
@@ -1143,6 +1146,22 @@ impl StreamSessionState {
                     match msg {
                         Some(chunk) => {
                             if !chunk.data.is_empty() {
+                                #[cfg(feature = "mux")]
+                                if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
+                                    if !buffer.is_empty() {
+                                        self.flush_output_batch(&mut buffer, &mut batch);
+                                    }
+                                    self.broadcast(ServerMessage::output_with_damage(chunk.data, None, Vec::new()));
+                                    // RIS invalidates the old border table and rows even when
+                                    // the replacement screen has no borders.
+                                    let CellBorderUpdate { sets, rows } = self
+                                        .border_stream
+                                        .lock()
+                                        .replace(&self.terminal.read());
+                                    self.broadcast(ServerMessage::cell_borders(sets, rows));
+                                    last_flush = tokio::time::Instant::now();
+                                    continue;
+                                }
                                 // A batch never mixes kinds (see the method
                                 // doc): the batch's kind follows its damage
                                 // state — `Some(Some(_))` holds only

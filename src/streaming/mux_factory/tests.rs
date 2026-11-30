@@ -7,6 +7,7 @@ use super::*;
 use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::SessionFactory;
 use crate::streaming::session::StreamSessionState;
+use crate::terminal::Terminal;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -261,6 +262,222 @@ fn mirror_session(server: &Arc<StreamingServer>, session_id: &str) -> Arc<Stream
         metadata: false,
     };
     server.resolve_session(&params).expect("mux-backed session")
+}
+
+fn cell_border_tree() -> (MuxTree, Arc<RwLock<Terminal>>, Arc<RwLock<Terminal>>) {
+    let factory = ShellPaneFactory {
+        default_command: Some(
+            if cfg!(unix) {
+                "sleep 120"
+            } else {
+                "ping -n 120 127.0.0.1 >nul"
+            }
+            .into(),
+        ),
+        ..Default::default()
+    };
+    let mut tree = MuxTree::new(Box::new(factory));
+    let main = tree.new_workspace("first");
+    let first = tree.new_session("first-session", 80, 24).expect("session");
+    tree.new_workspace("second");
+    let second = tree.new_session("second-session", 80, 24).expect("session");
+    tree.select_workspace(main).expect("select first");
+    let pane_terminal = |id| {
+        let window = tree.session(id).expect("session").windows[0];
+        let pane = tree.window(window).expect("window").active;
+        tree.pane(pane).expect("pane").terminal()
+    };
+    let first = pane_terminal(first);
+    let second = pane_terminal(second);
+    (tree, first, second)
+}
+
+fn serve_cell_border_tree(socket: &std::path::Path, tree: MuxTree) -> ServingGuard {
+    let daemon = MuxServer::bind_with_tree(socket, tree).expect("bind");
+    ServingGuard {
+        shutdown: daemon.shutdown_handle(),
+        serving: Some(std::thread::spawn(move || daemon.run())),
+    }
+}
+
+#[test]
+fn cell_border_report_follows_the_mirror_and_clears_on_reconnect() {
+    use crate::cell_borders::CellBorderFeatures as Features;
+
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().expect("socket dir");
+    let socket = dir.path().join("s");
+    let (tree, first_term, second_term) = cell_border_tree();
+    let _serving = serve_cell_border_tree(&socket, tree);
+    let mut control = MuxClient::connect(&socket).expect("control client");
+    let server = streaming(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let a = uuid::Uuid::new_v4();
+    let b = uuid::Uuid::new_v4();
+    session.viewer_join(a, "web");
+    session.viewer_join(b, "mobile");
+    session.viewer_cell_border_support(a, "pen,rect,unknown");
+    session.viewer_cell_border_support(b, "pen,round");
+
+    let wait_for_features = |want_first, want_second| {
+        wait("the daemon's per-session cell border features", || {
+            let got = (
+                first_term.read().cell_border_features(),
+                second_term.read().cell_border_features(),
+            );
+            (got != (want_first, want_second)).then(|| format!("{got:?}"))
+        });
+    };
+    wait_for_features(Some(Features::PEN), None);
+    assert!(session.terminal.read().cell_borders_enabled());
+    assert_eq!(session.terminal.read().cell_border_features(), None);
+
+    // Disjoint declarations cannot advertise a usable feature list.
+    session.viewer_cell_border_support(b, "round");
+    wait_for_features(None, None);
+    session.viewer_leave(b);
+    wait_for_features(Some(Features::PEN | Features::RECT), None);
+
+    control.send("select-workspace -t second").expect("switch");
+    wait_for_features(None, Some(Features::PEN | Features::RECT));
+    session.viewer_cell_border_support(a, "");
+    wait_for_features(None, None);
+    session.viewer_cell_border_support(a, "pen");
+    wait_for_features(None, Some(Features::PEN));
+
+    // Close while the viewer still declares support. Only dropping the
+    // mirror connection can retire the old report before it is reopened.
+    assert!(server.close_session(&session.id, "test disconnect".into()));
+    let reconnected = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    wait_for_features(None, None);
+    reconnected.viewer_join(a, "web");
+    reconnected.viewer_cell_border_support(a, "rect");
+    wait_for_features(None, Some(Features::RECT));
+    assert!(server.close_session(&reconnected.id, "test cleanup".into()));
+}
+
+#[test]
+fn cell_border_snapshot_replays_seeded_borders_and_clears_on_retarget() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().expect("socket dir");
+    let socket = dir.path().join("s");
+    let (tree, first, _) = cell_border_tree();
+    // Seed the daemon's real terminal before the mirror connects.
+    first
+        .write()
+        .process(b"\x1b[2;2H\x1bP1+bcell-border;set;3;16;fg;0;0;1;4\x1b\\");
+    assert!(first.read().active_grid().get(1, 1).unwrap().border_id() != 0);
+    let _serving = serve_cell_border_tree(&socket, tree);
+    let mut control = MuxClient::connect(&socket).expect("control client");
+    let server = streaming(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    let Some(ServerMessage::CellBorders { rows, .. }) = session.border_snapshot_message() else {
+        panic!("the new mirror did not store the daemon's seeded borders");
+    };
+    assert!(rows
+        .iter()
+        .any(|row| row.row == 1 && row.runs.iter().any(|run| run.col == 1 && run.len == 4)));
+
+    let mut frames = session.broadcast_tx.subscribe();
+    control
+        .send("select-workspace -t second")
+        .expect("retarget");
+    rt.block_on(async {
+        tokio::time::timeout(CEILING, async {
+            let mut saw_restore = false;
+            loop {
+                match frames.recv().await.expect("mirror still open") {
+                    ServerMessage::Output { data, .. } if data.starts_with('\x1b') => {
+                        saw_restore = true
+                    }
+                    ServerMessage::CellBorders { rows, sets } => {
+                        assert!(saw_restore, "the snapshot must follow the screen restore");
+                        assert!(
+                            rows.is_empty() && sets.is_empty(),
+                            "the second pane has no borders"
+                        );
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("clearing border snapshot");
+    });
+    assert!(server.close_session(&session.id, "test cleanup".into()));
+}
+
+#[test]
+fn cell_border_discovery_is_optional_on_an_older_daemon() {
+    use interprocess::TryClone as _;
+    use std::io::{BufRead, BufReader};
+
+    let rt = runtime();
+    let _entered = rt.enter();
+    let dir = tempfile::tempdir().expect("socket dir");
+    let socket = dir.path().join("s");
+    let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+    let (seen, commands) = std::sync::mpsc::channel();
+    let daemon = std::thread::spawn(move || {
+        let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
+        let mut writer = stream.try_clone().expect("clone socket");
+        for (i, line) in BufReader::new(stream).lines().enumerate() {
+            let line = line.expect("read command");
+            let (body, ok) = match line.as_str() {
+                "version" => ("0.80.0", true),
+                "list-commands" => ("unknown command: list-commands", false),
+                "pane-info -t %0 -M" => ("%0 @1 80x24", true),
+                "refresh-client -t %0 -G" => ("LEGACY", true),
+                // The reader's drop uses this command to wake its blocked read.
+                "list-panes" => ("%0", true),
+                _ => ("unknown command", false),
+            };
+            if seen.send(line).is_err()
+                || writer
+                    .write_all(crate::mux::emit_block(i as u32, body, ok).as_bytes())
+                    .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let server = streaming(&socket);
+    let session = mirror(&server, "%0");
+    assert!(has_line(&session.terminal.read().content(), "LEGACY"));
+    let viewer = uuid::Uuid::new_v4();
+    session.viewer_join(viewer, "web");
+    session.viewer_cell_border_support(viewer, "pen,rect");
+    assert_eq!(session.terminal.read().cell_border_features(), None);
+
+    let mut status_polls = 0;
+    let deadline = Instant::now() + CEILING;
+    while status_polls < 3 {
+        let cmd = commands
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("mirror still polls status");
+        assert!(
+            !cmd.starts_with("set-client-cell-borders"),
+            "unexpected legacy command: {cmd}"
+        );
+        status_polls += usize::from(cmd == "pane-info -t %0 -M");
+    }
+    assert!(server.close_session(&session.id, "test cleanup".into()));
+    // EOF proves that the closed mirror released its long-lived control connection.
+    while commands
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .is_ok()
+    {}
+    assert!(
+        daemon.is_finished()
+            || matches!(
+                commands.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            )
+    );
+    daemon.join().expect("legacy daemon thread");
 }
 
 /// Card 01a16ab7 criterion 3: with a mirror following the daemon's

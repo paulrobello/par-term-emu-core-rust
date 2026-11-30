@@ -8,6 +8,7 @@ use super::mirror::{
     publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
+use crate::cell_borders::CellBorderFeatures;
 use crate::mux::LocalStream;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::ServerMessage;
@@ -138,6 +139,7 @@ pub(super) fn spawn_drain(
     session_id: String,
     socket: PathBuf,
     server: Option<std::sync::Weak<StreamingServer>>,
+    cell_border_reports: bool,
 ) {
     let mut drain = Drain {
         link,
@@ -147,6 +149,8 @@ pub(super) fn spawn_drain(
         server,
         parser: TmuxControlParser::new(true),
         reply_scan: ReplyScan::default(),
+        cell_border_reports,
+        reported_borders: None,
         next_status: Instant::now(),
         // Reused scratch for the Output guard's live pane-id comparison so
         // the per-notification check allocates nothing (QA-004).
@@ -179,6 +183,8 @@ struct Drain {
     server: Option<std::sync::Weak<StreamingServer>>,
     parser: TmuxControlParser,
     reply_scan: ReplyScan,
+    cell_border_reports: bool,
+    reported_borders: Option<(u32, CellBorderFeatures)>,
     next_status: Instant,
     pane_guard_buf: String,
 }
@@ -195,7 +201,7 @@ impl Drain {
             // Reply-scan filter prefix, hoisted: the per-line comparison
             // must not allocate (QA-004).
             let pane_prefix = format!("%{} ", self.link.pane());
-            if !self.poll_status() {
+            if self.sync_cell_border_report().is_err() || !self.poll_status() {
                 break;
             }
             let mut queue = match self.pull_batch() {
@@ -210,6 +216,41 @@ impl Drain {
                 break;
             }
         }
+    }
+
+    /// Reconcile on the existing drain tick, including idle panes. Only
+    /// this thread writes reports, so a retarget and a viewer change cannot
+    /// race each other into sending an old pane report after the new one.
+    fn sync_cell_border_report(&mut self) -> io::Result<()> {
+        if !self.cell_border_reports {
+            return Ok(());
+        }
+        let pane = self.link.pane();
+        let desired = self
+            .link
+            .session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|session| session.viewer_cell_border_features())
+            .filter(|features| !features.is_empty())
+            .map(|features| (pane, features));
+        if desired == self.reported_borders {
+            return Ok(());
+        }
+        let mut guard = self.link.writer.lock();
+        let writer = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        // Clear the old target first: if the new pane vanished before the
+        // daemon handles the report, it must not retain the old one.
+        if self.reported_borders.is_some_and(|(old, _)| old != pane) || desired.is_none() {
+            writeln!(writer, "set-client-cell-borders -c")?;
+        }
+        if let Some((pane, features)) = desired {
+            writeln!(writer, "set-client-cell-borders -t %{pane} -f {features}")?;
+        }
+        writer.flush()?;
+        self.reported_borders = desired;
+        Ok(())
     }
 
     /// Send the once-a-second `pane-info` poll when due. `false` when the
@@ -429,6 +470,7 @@ impl Drain {
             );
         }
         link.alive.store(false, Ordering::Relaxed);
+        link.writer.lock().take();
         if !link.closed.load(Ordering::Relaxed) {
             if let Some(server) = self.server.as_ref().and_then(std::sync::Weak::upgrade) {
                 server.close_session(&self.session_id, "mux pane closed".to_string());
@@ -1070,7 +1112,14 @@ mod tests {
             let link = buffering_link();
             *link.writer.lock() = Some(writer_end);
             let lines = MuxLines::spawn(reader_end).expect("reader");
-            spawn_drain(Arc::clone(&link), lines, "pane-1".to_string(), socket, None);
+            spawn_drain(
+                Arc::clone(&link),
+                lines,
+                "pane-1".to_string(),
+                socket,
+                None,
+                false,
+            );
             Self {
                 link,
                 daemon,

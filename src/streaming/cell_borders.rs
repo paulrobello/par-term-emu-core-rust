@@ -220,6 +220,27 @@ pub(crate) struct BorderStream {
 }
 
 impl BorderStream {
+    /// Replace the viewer's entire border state, including the delta baseline.
+    #[cfg(feature = "mux")]
+    pub(crate) fn replace(&mut self, terminal: &Terminal) -> CellBorderUpdate {
+        let update = if holds_borders(terminal) {
+            snapshot(terminal)
+        } else {
+            CellBorderUpdate {
+                sets: Vec::new(),
+                rows: Vec::new(),
+            }
+        };
+        self.damage_generation = terminal.damage_generation();
+        self.bordered = update.rows.iter().map(|row| row.row).collect();
+        self.known = update
+            .sets
+            .iter()
+            .map(|entry| (entry.id, terminal.border_store().get(entry.id)))
+            .collect();
+        update
+    }
+
     /// The row update for the screen rows damaged since the last call,
     /// following the Output frame that carried those changes. `None` when
     /// the session holds no borders or nothing changed.

@@ -222,6 +222,15 @@ impl SessionFactory for MuxSessionFactory {
         let daemon_stamp =
             negotiate_version(&mut writer, &reader, timeout).map_err(|e| fail("version", e))?;
         log_daemon_skew(session_id, daemon_stamp.as_deref());
+        let cell_border_reports = match command(&mut writer, &reader, "list-commands", timeout) {
+            Ok(lines) => lines.iter().any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some("set-client-cell-borders") && words.any(|w| w == "features")
+            }),
+            // Older daemons may not have list-commands at all.
+            Err(err) if err.kind() == io::ErrorKind::Other => false,
+            Err(err) => return Err(fail("list-commands", err)),
+        };
 
         // Any %output these queries race is superseded by the seed below.
         let pane = self
@@ -240,6 +249,7 @@ impl SessionFactory for MuxSessionFactory {
             .ok_or_else(|| fail("pane-info", io::Error::other(format!("bad reply {info:?}"))))?;
 
         let mut terminal = Terminal::with_scrollback(cols, rows, self.scrollback);
+        terminal.set_cell_borders(true);
         // ENH-045 lockstep: when the daemon's pane terminal reflows
         // resizes (pane-info's reflow=1), the mirror must run the same
         // mode — pane truth and the mirrored grid would otherwise diverge
@@ -313,6 +323,7 @@ impl SessionFactory for MuxSessionFactory {
             session_id.to_string(),
             self.socket.clone(),
             self.streaming_server.read().clone(),
+            cell_border_reports,
         );
         self.sessions
             .write()
@@ -420,11 +431,8 @@ impl SessionFactory for MuxSessionFactory {
         if let Some(link) = self.sessions.write().remove(session_id) {
             link.closed.store(true, Ordering::Relaxed);
             *link.sink.lock() = Sink::Closed;
-            if let Some(mut writer) = link.writer.lock().take() {
-                // Wake the drain on a quiet pane so it drops MuxLines too.
-                let _ = writeln!(writer, "list-panes");
-                let _ = writer.flush();
-            }
+            // The drain wakes at its next poll and drops the connection.
+            // Last-viewer teardown can run on a WebSocket runtime worker.
         }
     }
 

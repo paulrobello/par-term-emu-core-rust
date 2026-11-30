@@ -634,7 +634,9 @@ fn apply_workspace_target(
             );
         }
     }
-    forward(link, restore.as_bytes(), None);
+    // The old pane's partial UTF-8 and parser state cannot carry over.
+    link.pending_utf8.lock().clear();
+    forward(link, format!("\x1bc{restore}").as_bytes(), None);
 }
 
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave

@@ -1143,6 +1143,12 @@ joins after an application already detected support — shows that application w
 is intact because borders take no space. That is a documented degradation the server cannot prevent: the
 application decided at query time. A declaration over `MAX_CELL_BORDER_PAYLOAD_BYTES` (256 bytes) is dropped.
 
+For mux-backed sessions, the mirror stores borders but leaves replies to the daemon that owns the pane.
+The mirror reports its viewers' common features on its control connection when the daemon supports the
+command. Reports follow pane retargeting and are withdrawn when the connection closes. An idle mirror
+can take up to one second to report a change. Retargeting sends a replacement border snapshot after the
+screen restore, even if the new pane has no borders.
+
 **The snapshot.** `Connected.cell_borders` carries the border table and every bordered screen and scrollback
 row with `initial_screen`, read under the same lock. A `refresh` reply is followed by a `cell_borders` frame
 (to a declaring viewer) because the refresh rebuilds the client's screen, and a lag resync sends one after
