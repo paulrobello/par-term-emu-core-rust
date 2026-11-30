@@ -2987,6 +2987,247 @@ mod tests {
         );
     }
 
+    /// SHA-256 (FIPS 180-4) of `bytes`, here because the crate's `sha2`
+    /// dependency sits behind `self-update`, which the screenshot tests do
+    /// not build with.
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        let mut data = bytes.to_vec();
+        let bits = (bytes.len() as u64).wrapping_mul(8);
+        data.push(0x80);
+        while data.len() % 64 != 56 {
+            data.push(0);
+        }
+        data.extend_from_slice(&bits.to_be_bytes());
+        for block in data.as_chunks::<64>().0 {
+            let mut w = [0u32; 64];
+            for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+                w[i] = u32::from_be_bytes(*word);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ (!e & g);
+                let t1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[i])
+                    .wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }
+            for (slot, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+                *slot = slot.wrapping_add(v);
+            }
+        }
+        let mut digest = [0u8; 32];
+        for (slot, v) in digest.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+            slot.copy_from_slice(&v.to_be_bytes());
+        }
+        digest
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The FIPS 180-2 vectors, one per padding shape: empty, one block and
+    /// two blocks.
+    #[test]
+    fn test_sha256_known_answers() {
+        assert_eq!(
+            hex(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hex(&sha256(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    /// A bold glyph whose ink reaches its cell's right edge at the default
+    /// size, for the digest below (which has no renderer to probe first).
+    const SPILLING: char = 'X';
+
+    /// The per-cell draw order, which a bordered screen's other cells must
+    /// reproduce, pinned by the SHA-256 of the border-free render's bytes
+    /// over the screens that show it: a bold glyph's spill under its
+    /// neighbour's background, the same spill into the padding from the last
+    /// column, padding on with every colour transform, padding off with the
+    /// text decorations, a shaped Regional Indicator row and a wide cell
+    /// over its spacer. The last two hide their fallback glyphs, because the
+    /// renderer takes CJK and emoji from system fonts and the bytes would
+    /// differ per machine; what they pin is the row's backgrounds and the
+    /// spacer's lack of one. A digest that moves means the per-cell pixels
+    /// moved, and the layered order's clip ([`Renderer::glyph_right_edge`])
+    /// must be revisited with them.
+    #[test]
+    fn borders_free_render_digests() {
+        fn digest(
+            rows: usize,
+            cols: usize,
+            config: ScreenshotConfig,
+            fill: impl FnOnce(&mut Grid),
+        ) -> String {
+            let mut grid = Grid::new(cols, rows, 0);
+            fill(&mut grid);
+            let mut r = Renderer::new(rows, cols, config).expect("embedded fonts load");
+            let image = r.render_grid(&grid, None, &[]).unwrap();
+            hex(&sha256(image.as_raw()))
+        }
+        let mut r = border_renderer(1, 1);
+        let glyph = r.font_cache.get_glyph(SPILLING, true, false);
+        assert!(
+            glyph.metrics.xmin + glyph.metrics.width as i32 >= r.cell_width as i32,
+            "{SPILLING:?} bold reaches its cell's right edge"
+        );
+
+        assert_eq!(
+            digest(1, 6, pinned_config(10), |g| {
+                g.set(0, 0, bold(SPILLING));
+                g.set(1, 0, cover());
+                g.set(2, 0, bold(SPILLING));
+                g.set(3, 0, cover());
+            }),
+            "9a59b0b8aebabe3807c32d19bf9c88b3fa97fe194e8e15160b42d496281d9723",
+            "a bold glyph's spill under the next cell's background"
+        );
+        assert_eq!(
+            digest(1, 6, pinned_config(10), |g| {
+                for (col, c) in "Hello".chars().enumerate() {
+                    g.set(col, 0, Cell::new(c));
+                }
+                g.set(5, 0, bold(SPILLING));
+            }),
+            "290b033ef3a0b8de9f0ccf8f90c215f35f81d38d9591d8370e7c6d109b0e1031",
+            "the last column's spill into the padding"
+        );
+        assert_eq!(
+            digest(2, 8, ScreenshotConfig::default(), |g| {
+                for (col, c) in "Hello".chars().enumerate() {
+                    g.set(col, 0, Cell::new(c));
+                }
+                g.set(5, 0, bold(SPILLING));
+                let mut underlined = Cell::new('U');
+                underlined.flags.set_underline(true);
+                underlined.flags.underline_style = UnderlineStyle::Curly;
+                g.set(6, 0, underlined);
+                let mut struck = Cell::new('S');
+                struck.flags.set_strikethrough(true);
+                struck.flags.set_overline(true);
+                struck.flags.set_reverse(true);
+                g.set(7, 0, struck);
+                g.set(0, 1, Cell::new('\u{2588}'));
+                g.set(1, 1, Cell::new('\u{2580}'));
+                let mut dim = Cell::new('d');
+                dim.flags.set_dim(true);
+                g.set(2, 1, dim);
+                let mut hidden = Cell::new('h');
+                hidden.flags.set_hidden(true);
+                g.set(3, 1, hidden);
+            }),
+            "e62084319c64af169a4c64d7667c11ade48503ccc6ed7a1d9e7fd337048a97f0",
+            "padding on, every colour transform on"
+        );
+        assert_eq!(
+            digest(1, 6, pinned_config(0), |g| {
+                let mut curly = Cell::new('U');
+                curly.flags.set_underline(true);
+                curly.flags.underline_style = UnderlineStyle::Curly;
+                g.set(0, 0, curly);
+                let mut double = Cell::new('D');
+                double.flags.set_underline(true);
+                double.flags.underline_style = UnderlineStyle::Double;
+                g.set(1, 0, double);
+                let mut struck = Cell::new('S');
+                struck.flags.set_strikethrough(true);
+                struck.flags.set_overline(true);
+                g.set(2, 0, struck);
+                let mut dotted = Cell::new('o');
+                dotted.flags.set_underline(true);
+                dotted.flags.underline_style = UnderlineStyle::Dotted;
+                g.set(3, 0, dotted);
+                let mut dashed = Cell::new('t');
+                dashed.flags.set_underline(true);
+                dashed.flags.underline_style = UnderlineStyle::Dashed;
+                g.set(4, 0, dashed);
+                let mut straight = Cell::new('-');
+                straight.flags.set_underline(true);
+                g.set(5, 0, straight);
+            }),
+            "bb5310ca222bb21eec17cdb3352bb9d28ab0ed8e5acd5ee04223fbdefde34501",
+            "padding off, the text decorations"
+        );
+        assert_eq!(
+            digest(1, 4, pinned_config(10), |g| {
+                for (col, c) in ['\u{1F1FA}', '\u{1F1F8}'].into_iter().enumerate() {
+                    let mut cell = Cell::new(c);
+                    cell.set_bg(Color::Rgb(0, 0, 255));
+                    cell.flags.set_hidden(true);
+                    g.set(col, 0, cell);
+                }
+                let mut underlined = Cell::new('U');
+                underlined.flags.set_underline(true);
+                g.set(2, 0, underlined);
+            }),
+            "ae326e8bf7e3bccf55714d28d6e56f95044471cf60bf26a660003847870daef4",
+            "a shaped Regional Indicator row: backgrounds, then decorations"
+        );
+        assert_eq!(
+            digest(1, 4, pinned_config(10), |g| {
+                let mut wide = Cell::new('\u{4E16}');
+                wide.set_bg(Color::Rgb(255, 0, 0));
+                wide.flags.set_hidden(true);
+                g.set(0, 0, wide);
+                let mut spacer = Cell::new(' ');
+                spacer.set_bg(Color::Rgb(0, 0, 255));
+                spacer.flags.set_wide_char_spacer(true);
+                g.set(1, 0, spacer);
+                g.set(2, 0, cover());
+            }),
+            "bf034afb770328649c506059f6942a34766f9f6ab3a19e5d3eae686deb15ac2e",
+            "a wide cell over its spacer: the spacer paints no background"
+        );
+    }
+
     /// Measurement harness, not a gate: the worst case for the border path,
     /// a full 200x50 screen where every cell carries a rounded outline with
     /// an outside colour, inside and centred, at a 10x20 and a 16x32 cell.
