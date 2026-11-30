@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   border sets and strokes, the strict `DCS 1 + b cell-border` payload parser,
   an interned store with stable ids capped at 65,535 sets, shared-edge
   resolution, and a `fuzz-cell_border` target. The protocol is an experimental,
-  unratified draft and is off by default in the core.
+  unratified draft and is off by default in the core. (`617e8d9a`)
 - **Cell borders: shared geometry engine.** `cell_borders::border_geometry`
   turns a cell's border set, its four neighbours and the cell size into the
   rectangles every rasteriser draws (CPU screenshot, GPU quads, web port).
@@ -20,13 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joins for double lines, per-half-segment dashes and dots, rounded joints,
   radius clamping and continuation, 4x4-supersampled arcs, and the outside
   fill on its own layer. The Rust and TypeScript implementations match the
-  same 81-case golden fixture.
+  same 81-case golden fixture. Geometry also bounds stroke thickness to the
+  clamped cell size. (`47a75537`, `92c9b9d4`, `5b6493fc`)
 - **Cell borders: the border pen.** `Terminal::apply_cell_border` sets a pen
   that every cell the terminal writes or blanks takes a copy of, like the SGR
   background. Wide characters store a masked variant on each half, bordered
   blanks count as content for erases, scrollback and reflow, and replay
   snapshots persist the border table. Screens and snapshots without borders
-  retain their previous behavior.
+  retain their previous behavior. (`d75d03c3`)
 - **Cell borders: the wire protocol, off by default.** `DCS 1 + b cell-border`
   commands now reach the pen and the screen: `set`, `clear`, `round` and
   `square` paint the rectangle from the cursor (clipped to the screen, scroll
@@ -34,21 +35,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DA1 reply, and the payload cap is 256 bytes. `Terminal::set_cell_borders`
   and `Terminal::set_cell_border_features` are host configuration that
   survives RIS and a snapshot restore. Until an embedder turns them on, every
-  such sequence is discarded and the query is never answered.
+  such sequence is discarded and the query is never answered. (`04c09a2f`, `e92349b7`)
 - **Cell borders: screenshot rendering.** `render_terminal` and `save_terminal`
   draw the borders a terminal's cells carry in the protocol's layer order:
   backgrounds, outside fills, below-text strokes, text, above-text strokes,
   graphics, then the cursor. New `screenshot::render_grid_with_borders` is the
   border-aware counterpart of `render_grid`, and
   `TerminalRenderSnapshot::borders()` exposes the captured table. A screen
-  without borders renders pixel-identically to before.
+  without borders renders pixel-identically to before. (`a58ce4ab`, `19750168`)
 - **Cell borders: dead border sets are reclaimed.** When the table of interned
   border sets (65,535) is full, a command that needs a new set sweeps the ids
   no cell, pen or saved pen references, compacts the table, rewrites every
   holder and marks both grids for a repaint, then retries once. Sweeps are
   limited to one per parse pass and one per second. A pen command that is
   refused now interns nothing, where it could previously leave one orphan set
-  behind.
+  behind. Wide pairs and rectangle paints retry as a unit.
+  (`b3ab4bbc`, `c3776b03`, `e8d648a0`)
 - **Cell borders: the styled ANSI exports carry them.**
   `export_screen_restore_sequence`, `export_visible_screen_styled`,
   `export_visible_screen_styled_lines` and `export_scrollback` in an ANSI
@@ -57,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the streaming initial screen inherit this. New
   `cell_borders::encode_pen_transition`, `pen_transition_is_lossy`,
   `encode_pen_reset`, `encode_paint` and `wide_pen` write the protocol. A
-  screen without borders exports byte for byte as before.
+  screen without borders exports byte for byte as before. (`9cc29a6a`, `e74d79f5`)
 - **Cell borders in Python and C.** Python exposes segment and joint masks on
   `Attributes` and provides `set_cell_borders` and `cell_border_features` for
   `Terminal`. C ABI v7 adds a border presence bit and
@@ -81,12 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payload limit. (`f1599790`)
 - The right half of a wide character keeps its foreground, background, underline
   color and flags when a width-changing resize rewraps the line. The reflow now
-  builds the spacer from the base cell, the same way the write path does.
+  builds the spacer from the base cell, the same way the write path does. (`258ad08a`)
 - DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`) now erase only unprotected
   cells, as DECSERA already did. They were dispatched as plain ED and EL and
   erased DECSCA-protected cells. Erased cells take the SGR background, wide
   pairs follow DECSERA's pair-edge rule, and `CSI ? 3 J` still clears the
-  saved lines like ED 3.
+  saved lines like ED 3. (`2d3f3a58`)
 
 ## [0.92.0] - 2026-11-27
 
