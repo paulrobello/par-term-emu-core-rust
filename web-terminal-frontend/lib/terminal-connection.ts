@@ -43,6 +43,7 @@ export interface TerminalConnectionCallbacks {
   onOutput?(data: string): void;
   onConnected?(connected: ServerCase<'connected'>): void;
   onServerResize?(resize: ServerCase<'resize'>): void;
+  onCellBorders?(update: ServerCase<'cellBorders'>, snapshot: boolean): void;
   onRefresh?(refresh: ServerCase<'refresh'>): void;
   onTitle?(title: ServerCase<'title'>): void;
   onServerError?(message: string): void;
@@ -279,6 +280,11 @@ export class TerminalConnection {
         this.callbacks.onOutput?.(sharedDecoder.decode(output.data));
         break;
       }
+
+      case 'cellBorders':
+      case 'cellBorderRows':
+        this.callbacks.onCellBorders?.(msg.message.value, msg.message.case === 'cellBorders');
+        break;
 
       case 'connected':
         this.callbacks.onConnected?.(msg.message.value);

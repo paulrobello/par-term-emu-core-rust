@@ -15,6 +15,7 @@ import {
   createMouseMessage,
   createFocusMessage,
   createPasteMessage,
+  createCellBorderSupportMessage,
   themeToXtermOptions,
 } from '@/lib/protocol';
 import { TerminalConnection } from '@/lib/terminal-connection';
@@ -24,6 +25,10 @@ import { UploadSurface } from '@/components/UploadSurface';
 import { cursorForPointerShape } from '@/lib/pointer-shape';
 import { inlineImageSequence } from '@/lib/inline-image';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
+import type { IMarker } from '@xterm/xterm';
+import { BorderGrid } from '@/lib/cell-border-grid';
+import { drawCellBorders, type BorderTheme } from '@/lib/cell-border-overlay';
+import { WriteQueue, type QueueItem } from '@/lib/terminal-write-queue';
 import {
   clamp,
   clampPan,
@@ -153,6 +158,21 @@ const sharedDecoder = new TextDecoder();
 // Maximum snapshot size (1MB) to prevent UI freeze from large payloads
 const MAX_SNAPSHOT_SIZE = 1024 * 1024;
 
+// Border colours until the server's theme arrives: the initial xterm theme
+// above, as a border theme.
+const DEFAULT_BORDER_THEME: BorderTheme = {
+  background: { r: 10, g: 10, b: 10 },
+  foreground: { r: 224, g: 224, b: 224 },
+  normal: [
+    { r: 26, g: 26, b: 26 }, { r: 248, g: 113, b: 113 }, { r: 74, g: 222, b: 128 }, { r: 251, g: 191, b: 36 },
+    { r: 96, g: 165, b: 250 }, { r: 192, g: 132, b: 252 }, { r: 34, g: 211, b: 238 }, { r: 224, g: 224, b: 224 },
+  ],
+  bright: [
+    { r: 136, g: 136, b: 136 }, { r: 252, g: 165, b: 165 }, { r: 134, g: 239, b: 172 }, { r: 253, g: 224, b: 71 },
+    { r: 147, g: 197, b: 253 }, { r: 216, g: 180, b: 254 }, { r: 103, g: 232, b: 249 }, { r: 245, g: 245, b: 245 },
+  ],
+};
+
 // The server's mouse tracking modes, by their exact modeChanged names (see
 // docs/STREAMING.md "Mouse, Focus, and Paste"). Tracking is on while any of
 // them is enabled; there is no generic "mouse_tracking" name.
@@ -170,11 +190,25 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   const connectionRef = useRef<TerminalConnection | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
 
-  // RAF-batched write buffer for performance optimization
-  // Instead of writing to terminal on every WebSocket message, we buffer
-  // writes and flush once per animation frame (60fps = 16ms batches)
-  const writeBufferRef = useRef<string[]>([]);
+  // RAF-batched, ordered apply queue: writes coalesce and flush once per
+  // animation frame (60fps = 16ms batches); a cell border update applies
+  // in the callback of the write before it, never beside it.
+  const writeQueueRef = useRef<WriteQueue | null>(null);
+  if (writeQueueRef.current === null) writeQueueRef.current = new WriteQueue();
   const rafIdRef = useRef<number | null>(null);
+  const applyBorderItemRef = useRef<(item: Extract<QueueItem, { kind: 'borders' }>) => void>(() => {});
+
+  // Cell borders (lib/cell-border-grid.ts): one grid per xterm buffer,
+  // keyed by buffer row. `borderMarkerRef` tracks scrollback eviction.
+  const normalBordersRef = useRef<BorderGrid | null>(null);
+  if (normalBordersRef.current === null) normalBordersRef.current = new BorderGrid();
+  const altBordersRef = useRef<BorderGrid | null>(null);
+  if (altBordersRef.current === null) altBordersRef.current = new BorderGrid();
+  const borderCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const borderMarkerRef = useRef<IMarker | null>(null);
+  const borderMarkerLineRef = useRef(0);
+  const borderThemeRef = useRef<BorderTheme | null>(null);
+  const borderPaintedRef = useRef(false);
 
   // Local echo (predictive input) for perceived latency reduction
   // Tracks characters we've echoed locally before server confirmation
@@ -265,14 +299,16 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     if (cursor) host.style.cursor = cursor;
   };
 
-  // Flush buffered writes to terminal - called once per animation frame
+  // Drain the apply queue - called once per animation frame
   const flushWrites = useCallback(() => {
-    if (writeBufferRef.current.length > 0 && xtermRef.current) {
-      // Join all buffered data and write once
-      xtermRef.current.write(writeBufferRef.current.join(''));
-      writeBufferRef.current = [];
-    }
     rafIdRef.current = null;
+    const term = xtermRef.current;
+    const queue = writeQueueRef.current;
+    if (!term || !queue) return;
+    queue.drain(
+      (data, done) => term.write(data, done),
+      (item) => applyBorderItemRef.current(item),
+    );
   }, []);
 
   // Buffer a write and schedule RAF flush if not already scheduled
@@ -297,10 +333,19 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     }
 
     if (filteredData.length > 0) {
-      writeBufferRef.current.push(filteredData);
+      writeQueueRef.current?.push({ kind: 'write', data: filteredData });
       if (!rafIdRef.current) {
         rafIdRef.current = requestAnimationFrame(flushWrites);
       }
+    }
+  }, [flushWrites]);
+
+  // Queue a write (or a cell border update, after the writes already
+  // queued) and schedule the flush that applies it.
+  const queueWrite = useCallback((item: QueueItem) => {
+    writeQueueRef.current?.push(item);
+    if (!rafIdRef.current) {
+      rafIdRef.current = requestAnimationFrame(flushWrites);
     }
   }, [flushWrites]);
 
@@ -314,6 +359,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
 
     // Update xterm.js theme
     xtermRef.current.options.theme = xtermTheme;
+    borderThemeRef.current = theme as BorderTheme;
 
     const bgHex = xtermTheme.background || '#000000';
 
@@ -460,6 +506,66 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     fitAddonRef.current = fitAddon;
     xtermRef.current = term;
 
+    // Cell borders (lib/cell-border-grid.ts): the server names rows
+    // relative to the viewport, so an update stores its rows at the
+    // buffer's `baseY + row` once the bytes before it are applied. One
+    // grid per xterm buffer; scrollback rows always belong to the normal
+    // buffer. A snapshot follows a screen replacement and forgets the rest.
+    const normalBorders = normalBordersRef.current;
+    const altBorders = altBordersRef.current;
+    if (!normalBorders || !altBorders) return;
+    const activeBorders = (): BorderGrid => (term.buffer.active.type === 'alternate' ? altBorders : normalBorders);
+    applyBorderItemRef.current = (item) => {
+      const { update, snapshot } = item;
+      if (snapshot) {
+        normalBorders.clear();
+        altBorders.clear();
+        borderMarkerRef.current?.dispose();
+        borderMarkerRef.current = null;
+      }
+      const buffer = term.buffer.active;
+      const rows = term.rows;
+      const cols = term.cols;
+      const screen = update.rows.filter((r) => r.row >= 0);
+      const history = update.rows.filter((r) => r.row < 0);
+      if (history.length > 0) {
+        normalBorders.update({ sets: update.sets, rows: history }, term.buffer.normal.baseY, rows, cols);
+      }
+      const target = buffer.type === 'alternate' ? altBorders : normalBorders;
+      if (screen.length > 0) target.update({ sets: update.sets, rows: screen }, buffer.baseY, rows, cols);
+      scheduleLayout();
+    };
+
+    // xterm evicts the oldest scrollback line one ring step at a time
+    // once the buffer is full, and every remaining line moves up a buffer
+    // row. A marker on a scrollback line follows that shift exactly (the
+    // marker's `line` drops by the number evicted) and is re-anchored
+    // before its own line is evicted; the shift only matters in the normal
+    // buffer, the alternate one has no scrollback.
+    const anchorBorderMarker = (): void => {
+      borderMarkerRef.current?.dispose();
+      const normal = term.buffer.normal;
+      const target = normal.baseY > 0 ? normal.baseY - 1 : 0;
+      const marker = term.registerMarker(target - (normal.baseY + normal.cursorY));
+      borderMarkerRef.current = marker;
+      borderMarkerLineRef.current = marker.line;
+    };
+    const syncBorderEviction = (): void => {
+      if (term.buffer.active.type !== 'normal') return;
+      const marker = borderMarkerRef.current;
+      if (!marker || marker.isDisposed) {
+        anchorBorderMarker();
+        return;
+      }
+      const evicted = borderMarkerLineRef.current - marker.line;
+      if (evicted > 0) normalBorders.trim(evicted);
+      borderMarkerLineRef.current = marker.line;
+      if (marker.line <= 0) anchorBorderMarker();
+    };
+    const onWriteParsed = term.onWriteParsed(() => syncBorderEviction());
+    const onBufferChange = term.buffer.onBufferChange(() => scheduleLayout());
+    const onTermScroll = term.onScroll(() => scheduleLayout());
+
     // Lay the grid out in the view: a phone zooms (font size) and pans the
     // full pane grid; everyone dot-fills the view's surplus beyond the grid.
     //
@@ -538,6 +644,48 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           : null;
       paintDots(rightDotsRef.current, rightStrip, grid, cellW, cellH);
       paintDots(bottomDotsRef.current, bottom && bottom.height >= cellH ? bottom : null, grid, cellW, cellH);
+      paintBorderOverlay(grid, cellW, cellH);
+    };
+    // The cell borders of the visible viewport, on a canvas laid over the
+    // grid. It rides the host's transform on a phone, so it pans and zooms
+    // with the text.
+    const paintBorderOverlay = (grid: Rect, cellW: number, cellH: number): void => {
+      const canvas = borderCanvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return;
+      canvas.style.left = `${grid.left}px`;
+      canvas.style.top = `${grid.top}px`;
+      canvas.style.width = `${grid.width}px`;
+      canvas.style.height = `${grid.height}px`;
+      canvas.style.transform = terminalRef.current?.style.transform ?? '';
+      const dpr = window.devicePixelRatio || 1;
+      const pixelWidth = Math.round(grid.width * dpr);
+      const pixelHeight = Math.round(grid.height * dpr);
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      const borders = activeBorders();
+      if (borders.isEmpty) {
+        if (borderPaintedRef.current) {
+          ctx.clearRect(0, 0, pixelWidth, pixelHeight);
+          borderPaintedRef.current = false;
+        }
+        return;
+      }
+      const buffer = term.buffer.active;
+      drawCellBorders(
+        borders,
+        { viewportY: buffer.viewportY, rows: term.rows, cols: term.cols, cellW, cellH, dpr },
+        borderThemeRef.current ?? DEFAULT_BORDER_THEME,
+        {
+          clear: () => ctx.clearRect(0, 0, pixelWidth, pixelHeight),
+          fill: (x, y, w, h, fill, alpha) => {
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = fill;
+            ctx.fillRect(x, y, w, h);
+          },
+        },
+      );
+      borderPaintedRef.current = true;
     };
     // `refit` marks a real trigger: recompute the phone's fit-width font.
     const scheduleLayout = (refit = false): void => {
@@ -903,11 +1051,20 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      // Flush any remaining buffered writes before cleanup
-      if (writeBufferRef.current.length > 0 && term) {
-        term.write(writeBufferRef.current.join(''));
-        writeBufferRef.current = [];
-      }
+      // Apply what is still queued before cleanup: cell borders after
+      // the writes before them.
+      writeQueueRef.current?.drain(
+        (data, done) => {
+          term.write(data);
+          done();
+        },
+        (item) => applyBorderItemRef.current(item),
+      );
+      onWriteParsed.dispose();
+      onBufferChange.dispose();
+      onTermScroll.dispose();
+      borderMarkerRef.current?.dispose();
+      borderMarkerRef.current = null;
 
       // Preserve terminal for potential StrictMode remount
       preservedTerminal = term;
@@ -1013,6 +1170,8 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           // Reset and clear terminal on fresh connection
           term.reset();
           term.clear();
+          normalBordersRef.current?.clear();
+          altBordersRef.current?.clear();
 
           // Clear any pending local echo from previous session
           pendingEchoRef.current = [];
@@ -1035,6 +1194,9 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
             } else {
               applyServerSize(term, connected.cols, connected.rows, applyingServerSizeRef);
             }
+            // Declare the cell borders this client can draw before asking
+            // for the screen, so the reply carries the border snapshot.
+            connectionRef.current.send(createCellBorderSupportMessage());
             // Request fresh snapshot
             debugLog('Requesting refresh after connect');
             connectionRef.current.send(createRefreshMessage());
@@ -1076,9 +1238,12 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           term.reset();
           term.clear();
           // Write fresh content - the snapshot should include cursor positioning
+          // The screen content goes through the ordered queue: the server
+          // follows the refresh with the border snapshot, which must apply
+          // once xterm laid the screen out.
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
-            term.write(content);
+            queueWrite({ kind: 'write', data: content });
           }
           // Late-joiner graphic replay renders after the screen restore (it
           // resets the terminal); one render only, then the stash clears so
@@ -1087,11 +1252,14 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           pendingGraphicsRef.current = [];
           for (const frame of pending) {
             const seq = inlineImageSequence(frame);
-            if (seq) term.write(seq);
+            if (seq) queueWrite({ kind: 'write', data: seq });
           }
           // Scroll to bottom to ensure cursor is visible
           term.scrollToBottom();
           term.focus();
+        },
+        onCellBorders: (update, snapshot) => {
+          queueWrite({ kind: 'borders', update, snapshot });
         },
         onTitle: (title) => {
           if (!xtermRef.current) return;
@@ -1202,7 +1370,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     }
 
     connectionRef.current.connect();
-  }, [wsUrl, onRetryingChange, bufferWrite]);
+  }, [wsUrl, onRetryingChange, bufferWrite, queueWrite]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();
@@ -1286,6 +1454,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   return (
     <div ref={containerRef} className="terminal-shell" onClick={handleTerminalClick}>
       <div ref={terminalRef} className="flex-1 terminal-scrollbar" />
+      <canvas ref={borderCanvasRef} className="terminal-border-overlay" aria-hidden="true" />
       <UploadSurface
         state={uploadState}
         enabled={connected}

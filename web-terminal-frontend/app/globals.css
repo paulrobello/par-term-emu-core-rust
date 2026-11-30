@@ -115,6 +115,15 @@
   }
 }
 
+/* Cell borders: a canvas laid over the xterm grid (Terminal.tsx paints it
+   on every render). It must never take a pointer event from the grid. */
+.terminal-border-overlay {
+  position: absolute;
+  z-index: 2;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
 /* Viewport area beyond the pane's grid: dim dots, as tmux fills it. */
 .terminal-dead-space {
   display: none;

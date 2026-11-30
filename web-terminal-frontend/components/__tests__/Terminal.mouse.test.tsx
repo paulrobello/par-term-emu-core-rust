@@ -72,6 +72,21 @@ vi.mock('@xterm/xterm', () => {
     onResize(): { dispose(): void } {
       return { dispose(): void {} };
     }
+    onScroll(): { dispose(): void } {
+      return { dispose(): void {} };
+    }
+    onWriteParsed(): { dispose(): void } {
+      return { dispose(): void {} };
+    }
+    // The buffer surface the cell border sync reads (Terminal.tsx).
+    buffer = {
+      onBufferChange: () => ({ dispose(): void {} }),
+      active: { type: 'normal', baseY: 0, viewportY: 0, cursorY: 0 },
+      normal: { type: 'normal', baseY: 0, viewportY: 0, cursorY: 0 },
+    };
+    registerMarker(offset = 0): { line: number; isDisposed: boolean; dispose(): void } {
+      return { line: offset, isDisposed: false, dispose(): void {} };
+    }
     write(): void {}
     reset(): void {}
     clear(): void {}

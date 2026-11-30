@@ -19,6 +19,7 @@ import {
   ClientMessage,
   ClientMessageSchema,
   InputSchema,
+  CellBorderSupportSchema,
   ClientResizeSchema,
   PingSchema,
   RequestRefreshSchema,
@@ -117,6 +118,17 @@ export function decodeServerMessage(data: ArrayBuffer): ServerMessage {
 /**
  * Create an input message from keyboard data
  */
+export function createCellBorderSupportMessage(): ClientMessage {
+  return create(ClientMessageSchema, {
+    message: {
+      case: 'cellBorderSupport',
+      value: create(CellBorderSupportSchema, {
+        features: 'pen,rect,half,center,palette,priority,style,round,outside,radius',
+      }),
+    },
+  });
+}
+
 export function createInputMessage(data: string): ClientMessage {
   const encoder = new TextEncoder();
   return create(ClientMessageSchema, {
