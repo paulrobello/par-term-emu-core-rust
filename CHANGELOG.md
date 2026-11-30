@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-11-29
+
 ### Added
 - Cell border protocol data model (`par_term_emu_core_rust::cell_borders`):
   border sets and strokes, the strict `DCS 1 + b cell-border` payload parser,
@@ -2887,7 +2889,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.92.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...HEAD
+[0.93.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.90.0...v0.91.0
 [0.90.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.89.0...v0.90.0
