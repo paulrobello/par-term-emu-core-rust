@@ -903,11 +903,11 @@ fn lossy_server_inputs() -> Vec<(&'static str, pb::ServerMessage)> {
             pb::ServerMessage {
                 message: Some(M::CellBorderRows(pb::CellBorderUpdate {
                     sets: vec![
-                        pb::BorderSetEntry {
+                        pb::CellBorderSetEntry {
                             id: 3,
-                            set: Some(pb::BorderSet {
+                            set: Some(pb::CellBorderSet {
                                 strokes: vec![
-                                    pb::BorderStroke {
+                                    pb::CellBorderStroke {
                                         width: 32,
                                         color: None,
                                         ..Default::default()
@@ -919,11 +919,11 @@ fn lossy_server_inputs() -> Vec<(&'static str, pb::ServerMessage)> {
                                 radius: 128,
                             }),
                         },
-                        pb::BorderSetEntry { id: 4, set: None },
+                        pb::CellBorderSetEntry { id: 4, set: None },
                     ],
-                    rows: vec![pb::BorderRow {
+                    rows: vec![pb::CellBorderRow {
                         row: -2,
-                        runs: vec![pb::BorderRun {
+                        runs: vec![pb::CellBorderRun {
                             col: 0,
                             len: 5,
                             set: 4,

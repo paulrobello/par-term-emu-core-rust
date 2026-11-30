@@ -921,8 +921,8 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `agent_state_changed` | `agent?: AgentEntry`, `released: bool` | Roster delta: upsert `agent`, or remove it when `released` is `true` |
 | `mux_tree_snapshot` | `workspaces: MuxTreeWorkspace[]` | Full par-mux tree snapshot (every workspace, session, window and pane). Pushed on connect and after every structural change in mux-backed servers; also the reply to `mux_tree_request`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pane_process_state` | `pane_id: string`, `state: string`, `exit_code?: int` | A mirrored pane's process lifecycle transition: `state` is `running` \| `exited`, `exit_code` rides only with `exited` when the daemon read the status. Sent to the pane's session viewers on the transition and to every connecting viewer as the current state. See [Pane process lifecycle](#pane-process-lifecycle) |
-| `cell_borders` | `sets: BorderSetEntry[]`, `rows: BorderRow[]` | Cell border snapshot: the border table entries the viewer may not hold and every bordered screen and scrollback row, replacing its whole border state. Sent after the `refresh` reply (to a connection that declared `cell_border_support`) and after the in-band screen restore of a lag resync. See [Cell Borders](#cell-borders) |
-| `cell_border_rows` | `sets: BorderSetEntry[]`, `rows: BorderRow[]` | Cell border row updates, following the `output` frames they describe: each listed row replaces that row's borders (a row with no runs clears it), and `sets` defines the border sets the stream has not defined yet. See [Cell Borders](#cell-borders) |
+| `cell_borders` | `sets: CellBorderSetEntry[]`, `rows: CellBorderRow[]` | Cell border snapshot: the border table entries the viewer may not hold and every bordered screen and scrollback row, replacing its whole border state. Sent after the `refresh` reply (to a connection that declared `cell_border_support`) and after the in-band screen restore of a lag resync. See [Cell Borders](#cell-borders) |
+| `cell_border_rows` | `sets: CellBorderSetEntry[]`, `rows: CellBorderRow[]` | Cell border row updates, following the `output` frames they describe: each listed row replaces that row's borders (a row with no runs clears it), and `sets` defines the border sets the stream has not defined yet. See [Cell Borders](#cell-borders) |
 | `pane_created` | `correlation_id: string`, `session_id: string`, `window_id: string`, `pane_id: string` | Reply to `pane_create_request` on success: the new default-shell window and its single pane, with the request's correlation id echoed. Opt-in server-side (`--allow-pane-create`, default off); daemon refusals arrive as the error message with codes `pane_create_disabled` / `pane_create_read_only` / `pane_create_no_daemon` / `pane_create_failed`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pointer_shape_changed` | `shape?: string` | Pointer shape changed (OSC 22); absent = the client's own pointer applies |
 | `inline_image` | `image_id: uint64`, `pane_id?: uint32`, `format: string`, `width: uint32`, `height: uint32`, `data: bytes`, `col: uint32`, `row: uint32`, `pane?: string` | One image frame a pane app placed (OSC 1337, Sixel, or Kitty), placed at its stored cell; subscription-gated under the Graphics event. See [Inline Images](#inline-images) |
@@ -1157,13 +1157,13 @@ including an id the server's table was compacted onto, so a stale table entry is
 **Wire shape.**
 
 ```protobuf
-message BorderColor   { string kind = 1; uint32 value = 2; }        // default_fg | rgb | palette | default_bg
-message BorderStroke  { uint32 width = 1; BorderColor color = 2; bool centered = 3; bool above = 4; uint32 priority = 5; string style = 6; }
-message BorderSet     { repeated BorderStroke strokes = 1; uint32 joints = 2; BorderColor outside = 3; uint32 radius = 4; }
-message BorderSetEntry { uint32 id = 1; BorderSet set = 2; }
-message BorderRun     { uint32 col = 1; uint32 len = 2; uint32 set = 3; }
-message BorderRow     { sint32 row = 1; repeated BorderRun runs = 2; }
-message CellBorderUpdate { repeated BorderSetEntry sets = 1; repeated BorderRow rows = 2; }
+message CellBorderColor   { string kind = 1; uint32 value = 2; }        // default_fg | rgb | palette | default_bg
+message CellBorderStroke  { uint32 width = 1; CellBorderColor color = 2; bool centered = 3; bool above = 4; uint32 priority = 5; string style = 6; }
+message CellBorderSet     { repeated CellBorderStroke strokes = 1; uint32 joints = 2; CellBorderColor outside = 3; uint32 radius = 4; }
+message CellBorderSetEntry { uint32 id = 1; CellBorderSet set = 2; }
+message CellBorderRun     { uint32 col = 1; uint32 len = 2; uint32 set = 3; }
+message CellBorderRow     { sint32 row = 1; repeated CellBorderRun runs = 2; }
+message CellBorderUpdate { repeated CellBorderSetEntry sets = 1; repeated CellBorderRow rows = 2; }
 ```
 
 A set mirrors the protocol's set field for field: twelve strokes in segment-bit order, the eight joint flags as

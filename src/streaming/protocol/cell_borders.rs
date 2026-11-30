@@ -29,7 +29,7 @@ pub const BORDER_SEGMENT_COUNT: usize = 12;
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderColor")
+    proto(wire = "crate::streaming::proto::pb::CellBorderColor")
 )]
 pub struct BorderColorInfo {
     /// `default_fg`, `rgb`, `palette` for a stroke; an outside colour may
@@ -80,7 +80,7 @@ impl BorderColorInfo {
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderStroke")
+    proto(wire = "crate::streaming::proto::pb::CellBorderStroke")
 )]
 pub struct BorderStrokeInfo {
     /// Total thickness in 1/256 of the cell width: 0 means the segment is
@@ -142,7 +142,7 @@ impl BorderStrokeInfo {
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderSet")
+    proto(wire = "crate::streaming::proto::pb::CellBorderSet")
 )]
 pub struct BorderSetInfo {
     /// The twelve strokes in segment-bit order (`TOP_LEFT`, `TOP_RIGHT`,
@@ -208,7 +208,7 @@ impl BorderSetInfo {
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderSetEntry")
+    proto(wire = "crate::streaming::proto::pb::CellBorderSetEntry")
 )]
 pub struct BorderSetEntry {
     /// The set's id; 0 is never a table entry (it means no borders).
@@ -240,7 +240,7 @@ pub struct BorderSetEntry {
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderRun")
+    proto(wire = "crate::streaming::proto::pb::CellBorderRun")
 )]
 pub struct BorderRun {
     /// First column of the run, 0-based.
@@ -265,7 +265,7 @@ pub struct BorderRun {
 #[cfg_attr(feature = "streaming", derive(par_term_emu_derive::ProtoConvert))]
 #[cfg_attr(
     feature = "streaming",
-    proto(wire = "crate::streaming::proto::pb::BorderRow")
+    proto(wire = "crate::streaming::proto::pb::CellBorderRow")
 )]
 pub struct BorderRow {
     /// Viewport-relative and signed: `0..=rows-1` is a screen row (0 the

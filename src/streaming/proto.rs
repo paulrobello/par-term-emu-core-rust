@@ -454,18 +454,18 @@ pub(crate) mod wire {
         }
     }
 
-    /// `BorderSetEntry.set`: present on the wire; a missing set is no set a
+    /// `CellBorderSetEntry.set`: present on the wire; a missing set is no set a
     /// client can index by segment, so it decodes as twelve absent strokes
     /// (the shape `twelve_strokes` gives a short list), never an error.
     pub(crate) mod empty_set {
         use super::{pb, BorderSetInfo, FromWire, Result, ToWire};
         use crate::streaming::protocol::{BorderStrokeInfo, BORDER_SEGMENT_COUNT};
 
-        pub(crate) fn to_wire(v: &BorderSetInfo) -> Option<pb::BorderSet> {
+        pub(crate) fn to_wire(v: &BorderSetInfo) -> Option<pb::CellBorderSet> {
             Some(v.to_wire())
         }
 
-        pub(crate) fn from_wire(w: Option<pb::BorderSet>) -> Result<BorderSetInfo> {
+        pub(crate) fn from_wire(w: Option<pb::CellBorderSet>) -> Result<BorderSetInfo> {
             Ok(match w {
                 Some(set) => BorderSetInfo::from_wire(set)?,
                 None => BorderSetInfo {
@@ -476,18 +476,20 @@ pub(crate) mod wire {
         }
     }
 
-    /// `BorderSet.strokes`: always twelve on the wire (one per segment, in
+    /// `CellBorderSet.strokes`: always twelve on the wire (one per segment, in
     /// bit order). A set that arrives with any other count is not a set a
     /// client can index by segment, so it decodes as twelve absent strokes.
     pub(crate) mod twelve_strokes {
         use super::pb;
         use crate::streaming::protocol::{BorderStrokeInfo, BORDER_SEGMENT_COUNT};
 
-        pub(crate) fn to_wire(v: &[BorderStrokeInfo]) -> Vec<pb::BorderStroke> {
+        pub(crate) fn to_wire(v: &[BorderStrokeInfo]) -> Vec<pb::CellBorderStroke> {
             v.iter().map(super::ToWire::to_wire).collect()
         }
 
-        pub(crate) fn from_wire(w: Vec<pb::BorderStroke>) -> super::Result<Vec<BorderStrokeInfo>> {
+        pub(crate) fn from_wire(
+            w: Vec<pb::CellBorderStroke>,
+        ) -> super::Result<Vec<BorderStrokeInfo>> {
             use super::FromWire;
             if w.len() != BORDER_SEGMENT_COUNT {
                 return Ok(vec![BorderStrokeInfo::EMPTY; BORDER_SEGMENT_COUNT]);

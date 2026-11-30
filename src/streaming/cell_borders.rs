@@ -8,7 +8,7 @@
 //! (and, because a cell's geometry depends on its neighbours, the rows
 //! above and below), each as a whole replacement of that row's borders.
 //!
-//! Rows are viewport-relative and signed like the wire's `BorderRow`: a
+//! Rows are viewport-relative and signed like the wire's `CellBorderRow`: a
 //! screen row `0..=rows-1` reads the active grid, a negative row `-k` the
 //! main grid's scrollback line `k` above the screen.
 

@@ -17,7 +17,7 @@
  * for drawing.
  */
 
-/** One stroke colour, or an outside colour: the wire `BorderColor`. */
+/** One stroke colour, or an outside colour: the wire `CellBorderColor`. */
 export interface BorderColor {
   /** 'default_fg' | 'rgb' | 'palette' for a stroke; an outside colour may also be 'default_bg'. */
   kind: string;
@@ -25,7 +25,7 @@ export interface BorderColor {
   value: number;
 }
 
-/** One segment's stroke: the wire `BorderStroke`. */
+/** One segment's stroke: the wire `CellBorderStroke`. */
 export interface BorderStroke {
   /** Thickness in 1/256 of the cell width; 0 means the segment is absent. */
   width: number;
@@ -37,7 +37,7 @@ export interface BorderStroke {
   style: string;
 }
 
-/** A cell's complete border state: the wire `BorderSet`. */
+/** A cell's complete border state: the wire `CellBorderSet`. */
 export interface BorderSet {
   /** Twelve strokes in segment-bit order. */
   strokes: BorderStroke[];
