@@ -57,6 +57,8 @@ from ._native import (
     adjust_contrast_rgb,
     adjust_hue,
     adjust_saturation,
+    # Cell border functions
+    cell_border_features,
     # Unicode width functions
     char_width,
     char_width_cjk,
@@ -76,6 +78,7 @@ from ._native import (
     rgb_to_ansi_256,
     rgb_to_hex,
     rgb_to_hsl,
+    set_cell_borders,
     str_width,
     str_width_cjk,
 )
@@ -144,6 +147,8 @@ __all__ = [
     "adjust_contrast_rgb",
     "adjust_hue",
     "adjust_saturation",
+    # Cell border functions
+    "cell_border_features",
     # Unicode width functions
     "char_width",
     "char_width_cjk",
@@ -169,6 +174,7 @@ __all__ = [
     "rgb_to_ansi_256",
     "rgb_to_hex",
     "rgb_to_hsl",
+    "set_cell_borders",
     "str_width",
     "str_width_cjk",
 ]

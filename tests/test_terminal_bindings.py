@@ -737,5 +737,17 @@ class TestKittyFileMediaGate:
         assert target.exists(), "disabled t=t must leave the file alone"
 
 
+class TestCellBorderExports:
+    """The package re-exports the module-level cell border functions"""
+
+    def test_package_exports_the_cell_border_functions(self):
+        import par_term_emu_core_rust as pkg
+
+        assert "set_cell_borders" in pkg.__all__
+        assert "cell_border_features" in pkg.__all__
+        assert pkg.set_cell_borders is _native.set_cell_borders
+        assert pkg.cell_border_features is _native.cell_border_features
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
