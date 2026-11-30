@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `pane-info` carries `tui_viewers=<n>`, the number of attach TUIs showing
+  the pane: the attach client (`par-mux attach`, both modes) declares
+  itself with `refresh-client -t <pane> -C WxH -T` once the daemon
+  advertises the `tui` feature token, so a client can tell which pane the
+  TUI shows. A connection that only reports a size is never counted as the
+  TUI, and an attach client older than the token reads `0`. (`e5b717da`)
+
 ### Fixed
+- A streaming mirror's size report no longer counts as viewing its
+  window's active pane. A mirror (`pane-info -M`) now counts toward the
+  one pane it named, in `viewer_count`, in the `done` to `idle` seen rule
+  and in `last_viewed_at`, so a streaming viewer's resize cannot make a
+  supervisor pick a pane nobody shows. (`e5b717da`)
 - When par-mux runs with `xterm-resize-reflow`, the attach render client
   resizes each pane emulator the way the daemon's pane does. Its emulators
   used the default resize, where a height change truncates or pads at the
