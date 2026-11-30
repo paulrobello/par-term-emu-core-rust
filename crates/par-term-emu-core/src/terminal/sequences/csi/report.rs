@@ -2,7 +2,7 @@
 //!
 //! Capability boundary (ARC-002): the pure replies (DSR, DA, XTVERSION,
 //! DECREQTPARM, DECRQCRA) are free functions over the state they report and
-//! the reply buffer. The router and the `CSI … p` family stay on
+//! the reply buffer. The `CSI … p` family stays on
 //! `Terminal`: DECSTR runs `soft_reset` (resets modes, margins, pen,
 //! charsets, saved state, and theme stacks together) and DECRQM reports
 //! modes spread across the cursor, margins, screen, saved-state, and sync
@@ -33,38 +33,43 @@ fn mode_status(set: bool) -> u8 {
     }
 }
 
-impl Terminal {
-    pub(crate) fn handle_csi_report(
-        &mut self,
-        action: char,
-        params: &Params,
-        intermediates: &[u8],
-    ) {
-        let private = intermediates.contains(&b'?');
+/// The state the pure device reports read: the cursor, modes and margins
+/// (CPR), the conformance level (DA), and the reply buffer.
+pub(super) struct ReportCtx<'a> {
+    pub(super) cursor: &'a Cursor,
+    pub(super) modes: &'a TerminalModes,
+    pub(super) margins: &'a MarginState,
+    pub(super) response: &'a mut Vec<u8>,
+    pub(super) conformance_level: ConformanceLevel,
+}
 
-        match action {
-            'n' => report_dsr(
-                &self.cursor,
-                &self.modes,
-                &self.margins,
-                &mut self.response_buffer,
-                params,
-                private,
-            ),
-            'c' => report_device_attributes(
-                self.conformance_level,
-                &mut self.response_buffer,
-                intermediates,
-            ),
-            'q' => report_xtversion(&mut self.response_buffer, intermediates, private),
-            'p' => self.handle_csi_p(params, intermediates),
-            'x' => report_decreqtparm(&mut self.response_buffer, params),
-            _ => {}
-        }
+/// DSR, DA, XTVERSION and DECREQTPARM replies; any other action is ignored.
+pub(super) fn handle_csi_report(
+    ctx: ReportCtx<'_>,
+    action: char,
+    params: &Params,
+    intermediates: &[u8],
+) {
+    let ReportCtx {
+        cursor,
+        modes,
+        margins,
+        response,
+        conformance_level,
+    } = ctx;
+    let private = intermediates.contains(&b'?');
+    match action {
+        'n' => report_dsr(cursor, modes, margins, response, params, private),
+        'c' => report_device_attributes(conformance_level, response, intermediates),
+        'q' => report_xtversion(response, intermediates, private),
+        'x' => report_decreqtparm(response, params),
+        _ => {}
     }
+}
 
+impl Terminal {
     /// `CSI … p` family: DECSCL (`"`), DECSTR (`!`), DECRQM (`$`).
-    fn handle_csi_p(&mut self, params: &Params, intermediates: &[u8]) {
+    pub(super) fn handle_csi_p(&mut self, params: &Params, intermediates: &[u8]) {
         if intermediates.contains(&b'"') {
             // DECSCL - Set Conformance Level: CSI Pl ; Pc " p
             let pl = first_param(params, 65);

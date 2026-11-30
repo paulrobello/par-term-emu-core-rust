@@ -119,7 +119,18 @@ impl Terminal {
                 self.handle_csi_mode(action, params, intermediates);
             }
             'n' | 'c' => {
-                self.handle_csi_report(action, params, intermediates);
+                report::handle_csi_report(
+                    report::ReportCtx {
+                        cursor: &self.cursor,
+                        modes: &self.modes,
+                        margins: &self.margins,
+                        response: &mut self.response_buffer,
+                        conformance_level: self.conformance_level,
+                    },
+                    action,
+                    params,
+                    intermediates,
+                );
             }
             'y' => {
                 if intermediates.contains(&b'*') {
@@ -131,7 +142,18 @@ impl Terminal {
                     };
                     report::handle_decrqcra(grid, &mut self.response_buffer, params);
                 } else {
-                    self.handle_csi_report(action, params, intermediates);
+                    report::handle_csi_report(
+                        report::ReportCtx {
+                            cursor: &self.cursor,
+                            modes: &self.modes,
+                            margins: &self.margins,
+                            response: &mut self.response_buffer,
+                            conformance_level: self.conformance_level,
+                        },
+                        action,
+                        params,
+                        intermediates,
+                    );
                 }
             }
             'q' => {
@@ -141,7 +163,18 @@ impl Terminal {
                 } else if intermediates.contains(&b'"') {
                     erase::handle_decsca(&mut self.modes, params);
                 } else {
-                    self.handle_csi_report(action, params, intermediates);
+                    report::handle_csi_report(
+                        report::ReportCtx {
+                            cursor: &self.cursor,
+                            modes: &self.modes,
+                            margins: &self.margins,
+                            response: &mut self.response_buffer,
+                            conformance_level: self.conformance_level,
+                        },
+                        action,
+                        params,
+                        intermediates,
+                    );
                 }
             }
             't' | 'r' => {
@@ -174,7 +207,18 @@ impl Terminal {
                 } else if intermediates.contains(&b'*') {
                     window::handle_decsace(&mut self.modes, params);
                 } else {
-                    self.handle_csi_report(action, params, intermediates);
+                    report::handle_csi_report(
+                        report::ReportCtx {
+                            cursor: &self.cursor,
+                            modes: &self.modes,
+                            margins: &self.margins,
+                            response: &mut self.response_buffer,
+                            conformance_level: self.conformance_level,
+                        },
+                        action,
+                        params,
+                        intermediates,
+                    );
                 }
             }
             'v' | 'z' => {
@@ -217,7 +261,7 @@ impl Terminal {
             'p' => {
                 // p can be DECSCL (with "), DECSTR (with !), or DECRQM (with $)
                 if has_any_intermediate(intermediates, REPORT_P_INTERMEDIATES) {
-                    self.handle_csi_report(action, params, intermediates);
+                    self.handle_csi_p(params, intermediates);
                 }
             }
             'b' if intermediates.is_empty() => {
