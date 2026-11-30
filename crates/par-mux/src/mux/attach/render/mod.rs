@@ -1139,10 +1139,8 @@ impl WindowSession {
             // `%output` after it feeds normally at the new size: no race
             // list, only the panes new to the renderer replay (ENH-044).
             self.daemon_layout = layout.clone();
-            // A landing that parked its clicked pane (the %layout-change
-            // lagged the landing's drain) re-focuses it here: the install
-            // itself falls back to the first pane, the multi-pane-tab
-            // roster report.
+            // If the layout lagged a reseed, its target focus is parked
+            // here. The layout install alone falls back to the first pane.
             let focus_after = self.pending.layout_focus.take();
             let replay = self.install_layout(layout, &[]);
             self.replay_panes(conn, &replay);

@@ -74,6 +74,122 @@ fn exit_drained_in_a_resize_parks_pending_end() {
     );
 }
 
+#[test]
+fn follow_tab_routes_typing_to_the_active_nonfirst_pane() {
+    assert_follow_routes_typing("follow-tab", false, false);
+}
+
+#[test]
+fn follow_session_routes_typing_to_the_active_nonfirst_pane() {
+    assert_follow_routes_typing("follow-session", true, false);
+}
+
+#[test]
+fn follow_tab_keeps_the_active_nonfirst_pane_zoomed() {
+    assert_follow_routes_typing("follow-zoomed", false, true);
+}
+
+fn assert_follow_routes_typing(tag: &str, cross_session: bool, target_zoomed: bool) {
+    let layout = "0000,80x23,0,0{40x23,0,0,5,40x23,40,0,6}";
+    let (visible, flags) = if target_zoomed {
+        ("0000,80x23,0,0,6", "*Z")
+    } else {
+        (layout, "*")
+    };
+    let landed_layout = format!("%layout-change @1 {layout} {visible} {flags}");
+    let mut notify = std::collections::HashMap::new();
+    for pane in [5, 6] {
+        notify.insert(
+            format!("refresh-client -t %{pane} -C 80x23"),
+            landed_layout.clone(),
+        );
+    }
+    let mut replies = std::collections::HashMap::new();
+    reseed_replies(&mut replies, "@0 main\n@1 * other", "@1", "%5 0 -\n%6 1 *");
+    if cross_session {
+        replies.insert(
+            "list-sessions".to_string(),
+            "$0: work\n$1: other".to_string(),
+        );
+        replies.insert("list-windows -t $0".to_string(), "@0 * main".to_string());
+        replies.insert("list-windows -t $1".to_string(), "@1 * other".to_string());
+    }
+    let (rx, mut conn, mut session) = two_pane_session(
+        tag,
+        FakeScript {
+            replies,
+            notify,
+            ..FakeScript::default()
+        },
+    );
+
+    let mut layout_event = |visible: &str, flags: &str| {
+        session.handle_event(TmuxNotification::LayoutChange {
+            window_id: "@1".to_string(),
+            window_layout: layout.to_string(),
+            window_visible_layout: visible.to_string(),
+            window_raw_flags: flags.to_string(),
+        });
+    };
+    // The outgoing select-pane unzooms a different pane but keeps the
+    // target's zoom. These background layouts precede the follow.
+    if !target_zoomed && !cross_session {
+        layout_event("0000,80x23,0,0,5", "*Z");
+    }
+    layout_event(visible, flags);
+    session.handle_event(TmuxNotification::WindowPaneChanged {
+        window_id: "@1".to_string(),
+        pane_id: "%6".to_string(),
+    });
+    session.handle_event(if cross_session {
+        TmuxNotification::ClientSessionChanged {
+            client: "".to_string(),
+            session_id: "$1".to_string(),
+            name: "other".to_string(),
+        }
+    } else {
+        TmuxNotification::SessionWindowChanged {
+            session_id: "$0".to_string(),
+            window_id: "@1".to_string(),
+        }
+    });
+    session.handle_event(TmuxNotification::WindowPaneChanged {
+        window_id: "@1".to_string(),
+        pane_id: "%6".to_string(),
+    });
+    session
+        .apply_pending(&mut conn, &mut RecordingSink::default())
+        .expect("follow selection");
+    assert_eq!(session.window, "@1");
+    assert_eq!(session.zoomed, target_zoomed);
+    let visible_panes: Vec<u32> = session.renderer.layout().iter().map(|r| r.pane).collect();
+    assert_eq!(
+        visible_panes,
+        if target_zoomed { vec![6] } else { vec![5, 6] }
+    );
+
+    assert!(!session.route_plain(b"hi", &mut conn));
+    settle(&mut session, &mut conn);
+    let lines = drained(&rx);
+    let sends: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with("send-keys"))
+        .collect();
+    assert_eq!(sends, ["send-keys -t %6 -H 68 69"]);
+    assert_eq!(session.renderer.focused(), Some(6));
+    assert!(
+        lines.iter().any(|l| l == "refresh-client -t %6 -C 80x23"),
+        "size report targets the active pane: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("select-pane") || l.starts_with("switch-client")),
+        "follow never re-selects: {lines:?}"
+    );
+}
+
 /// A `pane:N` agent-row click on a pane in ANOTHER window: one merged
 /// round trip — `switch-client -t %pane` resolves the pane's window,
 /// switches, and replies the landed window, which drives the re-seed
@@ -112,9 +228,7 @@ fn focus_pane_on_another_window_selects_looks_up_and_lands() {
 
 /// The cross-window landing focuses the CLICKED pane: a click on the
 /// second pane of the target window must not land with the window's
-/// first pane focused (the re-seed used to fall back to
-/// `focused_pane_or_first`, which returns the new window's first pane
-/// because the renderer's focus is still the old window's).
+/// first pane focused, even if a pane listing would mark that pane active.
 #[test]
 fn focus_pane_on_another_window_lands_focused_on_the_clicked_pane() {
     let layout = "0000,80x23,0,0{40x23,0,0,5,40x23,40,0,6}";
@@ -125,7 +239,7 @@ fn focus_pane_on_another_window_lands_focused_on_the_clicked_pane() {
     );
     let mut replies = std::collections::HashMap::new();
     replies.insert("switch-client -t %6".to_string(), "@1".to_string());
-    reseed_replies(&mut replies, "@0 main\n@1 * other", "@1", "%5\n%6");
+    reseed_replies(&mut replies, "@0 main\n@1 * other", "@1", "%5 0 *\n%6 1 -");
     let (rx, mut conn, mut session) = two_pane_session(
         "roster-second-pane",
         FakeScript {

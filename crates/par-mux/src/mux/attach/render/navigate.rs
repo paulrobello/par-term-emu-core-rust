@@ -1049,9 +1049,9 @@ impl WindowSession {
         landing: bool,
     ) -> bool {
         super::trace_input(format_args!("reseed_window {window}"));
-        let pane = match focus {
-            Some(p) => format!("%{p}"),
-            None => self.focused_pane_or_first(conn, window),
+        let (pane, focus) = match focus {
+            Some(p) => (format!("%{p}"), Some(p)),
+            None => self.reseed_pane(conn, window),
         };
         // Re-fit at the CURRENT renderer's frame extent — the host grid
         // the seed and resize_to derived — then report the renderer's
@@ -1105,8 +1105,7 @@ impl WindowSession {
                 self.replay_panes(conn, &replay);
             }
         }
-        // A roster-click landing keeps the clicked pane focused: the layout
-        // install above falls back to the window's first pane because the
+        // The layout install may fall back to the first pane because the
         // renderer's focus still names the previous window's pane.
         if let Some(p) = focus {
             self.renderer.focus(p);
@@ -1151,12 +1150,8 @@ impl WindowSession {
         self.chrome.tab_strip.reset_scroll();
         self.draw_tab_strip();
         self.pending.clear_view_work();
-        // A landing whose %layout-change lagged the drain (the event not
-        // queued at drain time) parks its clicked pane as the async
-        // install's focus: without it the install falls back to the
-        // window's first pane (the multi-pane-tab roster report). A drain
-        // hit installed already, and an ordinary reseed (focus=None)
-        // clears any stale park.
+        // If %layout-change lagged the drain, the async install still
+        // needs the target focus rather than falling back to the first pane.
         if !drain_installed {
             self.pending.layout_focus = focus;
         }

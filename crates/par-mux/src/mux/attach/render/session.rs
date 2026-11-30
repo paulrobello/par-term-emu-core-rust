@@ -1087,16 +1087,28 @@ impl WindowSession {
         }
     }
 
-    /// A pane id of `window` to hang the size report on: the focused pane
-    /// when it still belongs there, else the window's first pane.
-    pub(super) fn focused_pane_or_first(
+    /// Size-report target and, on a window change, focus from the daemon's
+    /// active marker. Keep the local focus on same-window reseeds and the
+    /// focused-or-first fallback for listings without an active marker.
+    pub(super) fn reseed_pane(
         &self,
         conn: &mut crate::mux::attach::conn::AttachConn,
         window: &str,
-    ) -> String {
+    ) -> (String, Option<u32>) {
         let focused = self.focused_pane();
         if let Ok(reply) = conn.send_checked(&format!("list-panes -t {window}")) {
             if reply.ok {
+                if window != self.window {
+                    for line in &reply.body {
+                        let mut fields = line.split_whitespace();
+                        if let (Some(pane), Some("*")) = (fields.next(), fields.nth(1)) {
+                            if let Some(id) = pane.strip_prefix('%').and_then(|id| id.parse().ok())
+                            {
+                                return (pane.to_string(), Some(id));
+                            }
+                        }
+                    }
+                }
                 let panes: Vec<String> = reply
                     .body
                     .iter()
@@ -1105,14 +1117,14 @@ impl WindowSession {
                     .map(str::to_string)
                     .collect();
                 if panes.contains(&focused) {
-                    return focused;
+                    return (focused, None);
                 }
                 if let Some(first) = panes.first() {
-                    return first.clone();
+                    return (first.clone(), None);
                 }
             }
         }
-        focused
+        (focused, None)
     }
 
     /// Draw the status row: fresh state composed and painted into the row
