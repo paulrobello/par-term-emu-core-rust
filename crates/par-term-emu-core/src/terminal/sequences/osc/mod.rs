@@ -13,7 +13,9 @@ use crate::terminal::{EventBroker, HyperlinkState, SecurityFlagsState, Terminal}
 use std::num::NonZeroU32;
 
 impl Terminal {
-    /// VTE OSC dispatch - handle OSC sequences
+    /// VTE OSC dispatch - handle OSC sequences. The root of the OSC
+    /// fan-out: every family's handler is reached from here, so this is the
+    /// one OSC function that holds `Terminal`.
     pub(in crate::terminal) fn osc_dispatch_impl(
         &mut self,
         params: &[&[u8]],

@@ -56,7 +56,9 @@ fn log_unsupported_csi(action: char) {
 }
 
 impl Terminal {
-    /// VTE CSI dispatch - handle CSI sequences
+    /// VTE CSI dispatch - handle CSI sequences. The root of the CSI
+    /// fan-out: every family's handler is reached from here, so this is the
+    /// one CSI function that holds `Terminal`.
     pub(in crate::terminal) fn csi_dispatch_impl(
         &mut self,
         params: &Params,
@@ -266,6 +268,8 @@ impl Terminal {
     /// (xterm-256color does) draw runs with it: htop's meter bars, dialog
     /// and mc lines. Nothing happens when the sequence does not directly
     /// follow a printed character, or when that was a zero-width one.
+    /// Stays on `Terminal` because it prints through `Perform::print`, the
+    /// full print path.
     pub(crate) fn repeat_last_graphic(&mut self, count: usize) {
         let Some(c) = self.charset_state.rep_char else {
             return;

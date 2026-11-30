@@ -4,6 +4,8 @@ use crate::terminal::Terminal;
 use vte::Params;
 
 impl Terminal {
+    /// SU/SD. Stays on `Terminal`: the tracked region scrolls run the
+    /// trigger engine over the departing rows before the grid moves them.
     pub(crate) fn handle_csi_scroll(
         &mut self,
         action: char,

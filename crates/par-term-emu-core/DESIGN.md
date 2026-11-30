@@ -194,6 +194,48 @@ capability ships as its own pyclass or as a `pub(crate)` sub-struct in
 `terminal/state.rs`. Baselines only ever go down, in the same commit as the
 extraction that lowers them.
 
+### Sequence handlers take capabilities, not `Terminal`
+
+The field ratchet bounds the struct; reachability bounds what one handler
+can touch. Every sub-struct field is `pub(crate)`, so a sequence handler
+that takes `&mut Terminal` holds all of them at once, and a cross-cutting
+change fans out to every handler that does. A handler under
+`terminal/sequences/` therefore takes the sub-structs it uses:
+
+1. Up to about four: plain parameters, as a free function or an inherent
+   method on the sub-struct the handler mainly serves —
+   `handle_decsace(modes: &mut TerminalModes, params: &Params)`,
+   `dcs_put(dcs_state: &mut DcsState, byte: u8)`.
+2. More than about four, or several handlers over the same state: one
+   context struct named for the seam, its fields named for the capability
+   (`grid`, `attrs`, `modes`, `margins`, …) and never a field of type
+   `&mut Terminal`, plus one builder beside it that is the only function in
+   the seam naming `Terminal` (`window_ctx` in `csi/window.rs`, `report_ctx`
+   in `csi/report.rs`, `cwd_capability` for `CwdCapability` in
+   `osc/iterm.rs`).
+3. A handler stays on `&mut self` when a capability signature cannot express
+   it, and its doc comment names the reason: it calls a `Terminal` method
+   whose body needs the whole struct — the tracked scrolls and line inserts
+   (`TriggerEngine::scan_rows` takes `&mut Terminal`), RIS and DECSTR
+   (`reset`, `soft_reset`), the print path (`write_char`, `Perform::print`),
+   the alt-screen swap and synchronized-update flush behind the DEC
+   private-mode table, and graphics placement (`add_placement`,
+   `handle_iterm_image`) — or it is the root of a fan-out (the CSI and OSC
+   dispatchers), or its only way to a sibling capability is a builder that
+   borrows `self` whole (`handle_osc_shell` next to `cwd_capability`).
+
+Example: the router for XTWINOPS, DECSTBM/DECSLRM and the `$` rectangle
+operations in `csi/window.rs` reaches twelve `Terminal` fields. It is
+
+```rust
+pub(super) fn handle_csi_window(ctx: WindowCtx<'_>, action: char, params: &Params, intermediates: &[u8])
+```
+
+over `WindowCtx { grid, attrs, modes, margins, cursor, size, window_ops }`,
+built by `window_ctx(term: &mut Terminal)`; its three leaf handlers
+(`handle_rect_ops`, `handle_xtwinops`, `handle_margins`) are free functions
+over sub-structs.
+
 ## Locking design note — the single `Arc<RwLock<Terminal>>` (ARC-007 finding)
 
 The PTY reader thread's `process()` takes the write lock and every query

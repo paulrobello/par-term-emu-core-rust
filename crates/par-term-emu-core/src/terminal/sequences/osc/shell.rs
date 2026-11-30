@@ -8,6 +8,9 @@ use percent_encoding::percent_decode_str;
 use url::Url;
 
 impl Terminal {
+    /// OSC 7 and OSC 133. Stays on `Terminal`: `cwd_capability` borrows
+    /// `self` whole, so it cannot be taken next to the `&mut self.grid`
+    /// that OSC 133 needs.
     pub(crate) fn handle_osc_shell(&mut self, command: &str, params: &[&[u8]]) {
         match command {
             "7"

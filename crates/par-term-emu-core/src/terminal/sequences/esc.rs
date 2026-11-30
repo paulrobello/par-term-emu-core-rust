@@ -12,7 +12,10 @@ use crate::debug;
 use crate::terminal::{Charset, Terminal};
 
 impl Terminal {
-    /// VTE ESC dispatch - handle ESC sequences
+    /// VTE ESC dispatch - handle ESC sequences. Stays on `Terminal`: RIS
+    /// (`reset`), DECALN, and the IND/RI/NEL scrolls at the region edge are
+    /// whole-`Terminal` operations (the tracked scrolls run the trigger
+    /// engine).
     pub(in crate::terminal) fn esc_dispatch_impl(
         &mut self,
         intermediates: &[u8],

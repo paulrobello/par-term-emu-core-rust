@@ -192,7 +192,9 @@ pub(in crate::terminal) fn dcs_put(dcs_state: &mut DcsState, byte: u8) {
 }
 
 impl Terminal {
-    /// VTE unhook - end of DCS sequence
+    /// VTE unhook - end of DCS sequence. Stays on `Terminal`: the Sixel
+    /// arm places the image (`add_placement`) and the cell-border arm
+    /// applies its command (`apply_cell_border`), both whole-`Terminal`.
     pub(in crate::terminal) fn dcs_unhook(&mut self) {
         if !self.dcs_state.dcs_active {
             return;
