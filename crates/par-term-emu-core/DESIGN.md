@@ -211,8 +211,7 @@ change fans out to every handler that does. A handler under
    (`grid`, `attrs`, `modes`, `margins`, …) and never a field of type
    `&mut Terminal`, plus one builder beside it that is the only function in
    the seam naming `Terminal` (`window_ctx` in `csi/window.rs`, `report_ctx`
-   in `csi/report.rs`, `cwd_capability` for `CwdCapability` in
-   `osc/iterm.rs`).
+   in `csi/report.rs`, `shell_ctx` in `osc/shell.rs`).
 3. A handler stays on `&mut self` when a capability signature cannot express
    it, and its doc comment names the reason: it calls a `Terminal` method
    whose body needs the whole struct — the tracked scrolls and line inserts
@@ -221,8 +220,7 @@ change fans out to every handler that does. A handler under
    the alt-screen swap and synchronized-update flush behind the DEC
    private-mode table, and graphics placement (`add_placement`,
    `handle_iterm_image`) — or it is the root of a fan-out (the CSI and OSC
-   dispatchers), or its only way to a sibling capability is a builder that
-   borrows `self` whole (`handle_osc_shell` next to `cwd_capability`).
+   dispatchers).
 
 Example: the router for XTWINOPS, DECSTBM/DECSLRM and the `$` rectangle
 operations in `csi/window.rs` reaches twelve `Terminal` fields. It is

@@ -67,7 +67,7 @@ impl Terminal {
                 "22" => {
                     pointer::handle_osc_pointer(&mut self.pointer_state, &mut self.events, params)
                 }
-                "7" | "133" => self.handle_osc_shell(command, params),
+                "7" | "133" => shell::handle_osc_shell(shell::shell_ctx(self), command, params),
                 "8" => handle_osc_hyperlink(
                     &mut self.hyperlink_state,
                     &mut self.events,

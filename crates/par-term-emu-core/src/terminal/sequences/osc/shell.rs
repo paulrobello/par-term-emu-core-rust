@@ -7,37 +7,62 @@ use crate::terminal::{CommandHistoryState, EventBroker, ShellState, Terminal};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-impl Terminal {
-    /// OSC 7 and OSC 133. Stays on `Terminal`: `cwd_capability` borrows
-    /// `self` whole, so it cannot be taken next to the `&mut self.grid`
-    /// that OSC 133 needs.
-    pub(crate) fn handle_osc_shell(&mut self, command: &str, params: &[&[u8]]) {
-        match command {
-            "7"
-                // Set current working directory (OSC 7)
-                if self.security_state.accept_osc7 && params.len() >= 2 => {
-                    if let Ok(cwd_url) = std::str::from_utf8(params[1]) {
-                        handle_osc7(&mut self.cwd_capability(), cwd_url);
-                    }
-                }
-            "133"
-                // Shell integration (iTerm2/VSCode)
-                if params.len() >= 2 => {
-                    let abs_line = self.active_grid().scrollback_len() + self.cursor.row;
-                    handle_osc133(
-                        &mut self.shell_state,
-                        &mut self.grid,
-                        &mut self.events,
-                        &mut self.command_history_state,
-                        self.alt_screen_active,
-                        abs_line,
-                        params,
-                    );
-                }
-            _ => {}
-        }
-    }
+pub(super) struct ShellCtx<'a> {
+    cwd: CwdCapability<'a>,
+    grid: &'a mut Grid,
+    alt_screen_active: bool,
+    active_scrollback_len: usize,
+    cursor_row: usize,
+    accept_osc7: bool,
+}
 
+pub(super) fn shell_ctx(term: &mut Terminal) -> ShellCtx<'_> {
+    let active_scrollback_len = term.active_grid().scrollback_len();
+    ShellCtx {
+        cwd: CwdCapability::new(
+            &mut term.shell_state,
+            &mut term.badge_state,
+            &mut term.events,
+            &mut term.command_history_state,
+            term.host.max_cwd_history,
+        ),
+        grid: &mut term.grid,
+        alt_screen_active: term.alt_screen_active,
+        active_scrollback_len,
+        cursor_row: term.cursor.row,
+        accept_osc7: term.security_state.accept_osc7,
+    }
+}
+
+/// OSC 7 and OSC 133.
+pub(super) fn handle_osc_shell(mut ctx: ShellCtx<'_>, command: &str, params: &[&[u8]]) {
+    match command {
+        "7"
+            // Set current working directory (OSC 7)
+            if ctx.accept_osc7 && params.len() >= 2 => {
+                if let Ok(cwd_url) = std::str::from_utf8(params[1]) {
+                    handle_osc7(&mut ctx.cwd, cwd_url);
+                }
+            }
+        "133"
+            // Shell integration (iTerm2/VSCode)
+            if params.len() >= 2 => {
+                let abs_line = ctx.active_scrollback_len + ctx.cursor_row;
+                handle_osc133(
+                    ctx.cwd.shell,
+                    ctx.grid,
+                    ctx.cwd.events,
+                    ctx.cwd.history,
+                    ctx.alt_screen_active,
+                    abs_line,
+                    params,
+                );
+            }
+        _ => {}
+    }
+}
+
+impl Terminal {
     /// Parse OSC 7 payload and return decoded path, hostname, username.
     ///
     /// A decoded path containing NUL or any control character is rejected

@@ -2281,11 +2281,21 @@ fn test_current_dir_rejects_control_chars() {
     // The OSC parser cannot deliver raw C0 controls, but the handler is a
     // pub(crate) seam — it must reject them the way parse_osc7_url does.
     let accept = term.security_state.accept_osc7;
-    super::iterm::handle_current_dir(&mut term.cwd_capability(), accept, "/tmp/a\0b");
+    let handle_current_dir = |term: &mut Terminal, path: &str| {
+        let mut cwd = super::iterm::CwdCapability::new(
+            &mut term.shell_state,
+            &mut term.badge_state,
+            &mut term.events,
+            &mut term.command_history_state,
+            term.host.max_cwd_history,
+        );
+        super::iterm::handle_current_dir(&mut cwd, accept, path);
+    };
+    handle_current_dir(&mut term, "/tmp/a\0b");
     assert_eq!(term.shell_state.shell_integration.cwd(), None);
-    super::iterm::handle_current_dir(&mut term.cwd_capability(), accept, "/tmp/a\nb");
+    handle_current_dir(&mut term, "/tmp/a\nb");
     assert_eq!(term.shell_state.shell_integration.cwd(), None);
 
-    super::iterm::handle_current_dir(&mut term.cwd_capability(), accept, "/tmp/ok");
+    handle_current_dir(&mut term, "/tmp/ok");
     assert_eq!(term.shell_state.shell_integration.cwd(), Some("/tmp/ok"));
 }

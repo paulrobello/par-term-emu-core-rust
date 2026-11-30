@@ -24,7 +24,23 @@ pub(crate) struct CwdCapability<'a> {
     pub(crate) max_cwd_history: usize,
 }
 
-impl CwdCapability<'_> {
+impl<'a> CwdCapability<'a> {
+    pub(super) fn new(
+        shell: &'a mut ShellState,
+        badge: &'a mut BadgeState,
+        events: &'a mut EventBroker,
+        history: &'a mut CommandHistoryState,
+        max_cwd_history: usize,
+    ) -> Self {
+        Self {
+            shell,
+            badge,
+            events,
+            history,
+            max_cwd_history,
+        }
+    }
+
     pub(crate) fn record(&mut self, change: CwdChange) {
         record_cwd_change(
             self.shell,
@@ -38,17 +54,6 @@ impl CwdCapability<'_> {
 }
 
 impl Terminal {
-    /// Borrow the cwd-change capability out of `self`.
-    pub(crate) fn cwd_capability(&mut self) -> CwdCapability<'_> {
-        CwdCapability {
-            shell: &mut self.shell_state,
-            badge: &mut self.badge_state,
-            events: &mut self.events,
-            history: &mut self.command_history_state,
-            max_cwd_history: self.host.max_cwd_history,
-        }
-    }
-
     pub(crate) fn handle_osc_iterm(&mut self, _command: &str, params: &[&[u8]]) {
         if params.len() >= 2 {
             let mut data_parts = Vec::new();
@@ -64,12 +69,26 @@ impl Terminal {
             } else if let Some(payload) = data.strip_prefix("SetUserVar=") {
                 handle_set_user_var(&mut self.badge_state, &mut self.events, payload);
             } else if let Some(payload) = data.strip_prefix("RemoteHost=") {
-                handle_remote_host(&mut self.cwd_capability(), payload);
+                let mut cwd = CwdCapability::new(
+                    &mut self.shell_state,
+                    &mut self.badge_state,
+                    &mut self.events,
+                    &mut self.command_history_state,
+                    self.host.max_cwd_history,
+                );
+                handle_remote_host(&mut cwd, payload);
             } else if let Some(payload) = data.strip_prefix("RequestUpload=") {
                 handle_request_upload(&mut self.events, payload);
             } else if let Some(path) = data.strip_prefix("CurrentDir=") {
                 let accept_osc7 = self.security_state.accept_osc7;
-                handle_current_dir(&mut self.cwd_capability(), accept_osc7, path);
+                let mut cwd = CwdCapability::new(
+                    &mut self.shell_state,
+                    &mut self.badge_state,
+                    &mut self.events,
+                    &mut self.command_history_state,
+                    self.host.max_cwd_history,
+                );
+                handle_current_dir(&mut cwd, accept_osc7, path);
             } else {
                 self.handle_iterm_image(&data);
             }
