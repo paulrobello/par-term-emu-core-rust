@@ -3,8 +3,8 @@
 //! Capability boundary (ARC-002): the rectangle operations (`CSI … $ x/v/z/r/t`),
 //! XTWINOPS/DECSWBV (`CSI … t`), and the margin setters (DECSTBM/DECSLRM)
 //! are free functions over the grid, pen, host config, title state, and
-//! margins they touch. The router stays a `Terminal` method so the arm
-//! order (the `$` forms first, then the bare forms) is unchanged.
+//! margins they touch. The router takes that state as one `WindowCtx` and
+//! matches the `$` forms first, then the bare forms.
 
 use crate::cursor::Cursor;
 use crate::grid::Grid;
@@ -14,49 +14,73 @@ use crate::terminal::{
 };
 use vte::Params;
 
-impl Terminal {
-    pub(crate) fn handle_csi_window(
-        &mut self,
-        action: char,
-        params: &Params,
-        intermediates: &[u8],
-    ) {
-        let (cols, rows) = self.size();
+/// The terminal state the window, margin and rectangle handlers share.
+pub(super) struct WindowCtx<'a> {
+    /// The active screen.
+    grid: &'a mut Grid,
+    attrs: &'a TextAttributes,
+    modes: &'a TerminalModes,
+    margins: &'a mut MarginState,
+    cursor: &'a mut Cursor,
+    /// `(cols, rows)` of the active screen.
+    size: (usize, usize),
+    window_ops: XtwinopsCtx<'a>,
+}
 
-        if intermediates.contains(&b'$') {
-            let extent = self.modes.attribute_change_extent;
-            let grid = if self.alt_screen_active {
-                &mut self.alt_grid
-            } else {
-                &mut self.grid
-            };
-            handle_rect_ops(grid, &self.attrs, extent, (cols, rows), action, params);
-            return;
-        }
+/// Hand the window handler exactly the state it touches: the active screen,
+/// the pen, the modes, the margins and cursor, and the XTWINOPS bundle.
+pub(super) fn window_ctx(term: &mut Terminal) -> WindowCtx<'_> {
+    let size = term.size();
+    let grid = if term.alt_screen_active {
+        &mut term.alt_grid
+    } else {
+        &mut term.grid
+    };
+    WindowCtx {
+        grid,
+        attrs: &term.attrs,
+        modes: &term.modes,
+        margins: &mut term.margins,
+        cursor: &mut term.cursor,
+        size,
+        window_ops: XtwinopsCtx {
+            response: &mut term.response_buffer,
+            host: &term.host,
+            title_state: &mut term.title_state,
+            warning_bell_volume: &mut term.bell_volumes.warning,
+            pixel_size: (term.pixels.width, term.pixels.height),
+            size,
+        },
+    }
+}
 
-        match action {
-            't' => handle_xtwinops(
-                XtwinopsCtx {
-                    response: &mut self.response_buffer,
-                    host: &self.host,
-                    title_state: &mut self.title_state,
-                    warning_bell_volume: &mut self.bell_volumes.warning,
-                    pixel_size: (self.pixels.width, self.pixels.height),
-                    size: (cols, rows),
-                },
-                params,
-                intermediates,
-            ),
-            'r' | 's' => handle_margins(
-                &mut self.margins,
-                &mut self.cursor,
-                self.modes.origin_mode,
-                (cols, rows),
-                action,
-                params,
-            ),
-            _ => {}
-        }
+/// Route `CSI … t/r/s` and the `$` rectangle operations to their handlers.
+pub(super) fn handle_csi_window(
+    ctx: WindowCtx<'_>,
+    action: char,
+    params: &Params,
+    intermediates: &[u8],
+) {
+    let WindowCtx {
+        grid,
+        attrs,
+        modes,
+        margins,
+        cursor,
+        size,
+        window_ops,
+    } = ctx;
+
+    if intermediates.contains(&b'$') {
+        let extent = modes.attribute_change_extent;
+        handle_rect_ops(grid, attrs, extent, size, action, params);
+        return;
+    }
+
+    match action {
+        't' => handle_xtwinops(window_ops, params, intermediates),
+        'r' | 's' => handle_margins(margins, cursor, modes.origin_mode, size, action, params),
+        _ => {}
     }
 }
 

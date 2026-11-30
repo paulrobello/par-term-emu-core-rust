@@ -125,13 +125,18 @@ impl Terminal {
                 }
             }
             't' | 'r' => {
-                self.handle_csi_window(action, params, intermediates);
+                window::handle_csi_window(window::window_ctx(self), action, params, intermediates);
             }
             's' => {
                 // s can be SCOSC (no params) or DECSLRM (with params, only if DECLRMM is set)
                 // We check if there are any parameters to distinguish them
                 if !params.is_empty() && self.margins.use_lr_margins {
-                    self.handle_csi_window(action, params, intermediates);
+                    window::handle_csi_window(
+                        window::window_ctx(self),
+                        action,
+                        params,
+                        intermediates,
+                    );
                 } else {
                     self.handle_csi_cursor(action, params, intermediates);
                 }
@@ -140,7 +145,12 @@ impl Terminal {
                 // x can be DECREQTPARM (no intermediates), rectangular area
                 // operations (with $), or DECSACE (with *).
                 if intermediates.contains(&b'$') {
-                    self.handle_csi_window(action, params, intermediates);
+                    window::handle_csi_window(
+                        window::window_ctx(self),
+                        action,
+                        params,
+                        intermediates,
+                    );
                 } else if intermediates.contains(&b'*') {
                     window::handle_decsace(&mut self.modes, params);
                 } else {
@@ -150,7 +160,12 @@ impl Terminal {
             'v' | 'z' => {
                 // Rectangular area operations (DECCRA, etc.)
                 if intermediates.contains(&b'$') {
-                    self.handle_csi_window(action, params, intermediates);
+                    window::handle_csi_window(
+                        window::window_ctx(self),
+                        action,
+                        params,
+                        intermediates,
+                    );
                 }
             }
             '{' => {
