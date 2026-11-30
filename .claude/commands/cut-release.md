@@ -7,6 +7,17 @@
 - **Gate the Windows target before deploying**: if the release range contains any mux/PTY/cfg-gated Rust change, run `make cross-target-check` (or full `make checkall-ci`) before the push — `make checkall` compiles only the host target, and the 0.79.0 cut burned a full deploy run (42298463237) on a Windows-only `PeerCreds` method/width mismatch that only this check catches.
 - Commit and push
 - Run `make deploy` to trigger the release workflow — it now publishes in dependency order derive → `par-term-emu-core` → `par-mux` → root, each member step polling the crates.io index before the next publish. The `CARGO_REGISTRY_TOKEN` secret carries the needed crates.io scopes and the train has run end to end successfully (0.61.0, 2026-10-16: all 31 jobs green, verified live on both registries) — still watch the run.
-- After deploy completes run `git pull; make install clean`
+- **Approve the `release` environment gate**: once the build jobs are green, the `Create GitHub Release` job (and with it the PyPI and crates.io publishes) waits for a reviewer approval in the `release` environment, so the run sits at status `waiting` indefinitely. An agent approves only with Paul's explicit go-ahead for that cut; his account is the required reviewer. Find the id, then approve, using the environment id — the API rejects the bare deployment id and the `deployment_ids` key:
+  ```bash
+  R=repos/paulrobello/par-term-emu-core-rust; RUN=<run id>
+  gh run view $RUN --json jobs --jq '.jobs[]|select(.status=="waiting")|.name'      # expect "Create GitHub Release"
+  ENV_ID=$(gh api $R/environments/release --jq .id)
+  gh api -X POST "$R/actions/runs/$RUN/pending_deployments" --input - <<JSON
+  {"environment_ids":[$ENV_ID],"state":"approved","comment":"<version> on <sha> approved by Paul via agent"}
+  JSON
+  gh run view $RUN --json jobs --jq '.jobs[]|select(.name=="Create GitHub Release")|.status'   # queued
+  ```
+  A second dispatch does not skip the gate: it re-runs every build and waits again.
+- After deploy completes run `git pull; make install clean`, then verify both registries serve the new version before any dependent (par-term's core pin) moves: `curl -s https://pypi.org/pypi/par-term-emu-core-rust/json | jq -r .info.version` and the crates.io sparse index for `par-term-emu-core`, `par-mux` and the root crate.
 
 $ARGUMENTS
