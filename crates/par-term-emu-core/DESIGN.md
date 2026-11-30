@@ -214,9 +214,8 @@ change fans out to every handler that does. A handler under
    in `csi/report.rs`, `shell_ctx` in `osc/shell.rs`).
 3. A handler stays on `&mut self` when a capability signature cannot express
    it, and its doc comment names the reason: it calls a `Terminal` method
-   whose body needs the whole struct — the tracked scrolls and line inserts
-   (`TriggerEngine::scan_rows` takes `&mut Terminal`), RIS and DECSTR
-   (`reset`, `soft_reset`), the print path (`write_char`, `Perform::print`),
+   whose body needs the whole struct — RIS and DECSTR (`reset`,
+   `soft_reset`), the print path (`write_char`, `Perform::print`),
    the alt-screen swap and synchronized-update flush behind the DEC
    private-mode table, and graphics placement (`add_placement`,
    `handle_iterm_image`) — or it is the root of a fan-out (the CSI and OSC

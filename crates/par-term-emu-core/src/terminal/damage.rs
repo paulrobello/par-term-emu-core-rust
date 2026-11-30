@@ -1,7 +1,124 @@
 //! Damage tracking (ARC-003): dirty rows, damage generations, trigger-tracked
 //! scroll/insert/delete helpers, and dirty-range iteration.
 
-use super::Terminal;
+use super::graphics::{adjust_graphics_for_scroll_down, adjust_graphics_for_scroll_up};
+use super::trigger::TriggerScanCtx;
+use super::{Terminal, TriggerEngine};
+use crate::graphics::GraphicsStore;
+use crate::grid::Grid;
+
+pub(super) struct TrackedRows<'a> {
+    pub(super) grid: &'a mut Grid,
+    scan: TriggerScanCtx<'a>,
+    border_id: u32,
+}
+
+pub(super) struct ScrollCtx<'a> {
+    pub(super) rows: TrackedRows<'a>,
+    graphics: &'a mut GraphicsStore,
+}
+
+pub(super) struct RowOperationCtx<'a> {
+    pub(super) scroll: ScrollCtx<'a>,
+    pub(super) cursor: &'a mut crate::cursor::Cursor,
+    pub(super) pending_wrap: &'a mut bool,
+    pub(super) margins: &'a super::MarginState,
+}
+
+pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
+    let Terminal {
+        grid,
+        alt_grid,
+        alt_screen_active,
+        triggers,
+        events,
+        notifications_state,
+        bookmarks_state,
+        badge_state,
+        attrs,
+        graphics,
+        cursor,
+        pending_wrap,
+        margins,
+        ..
+    } = term;
+    let ctx = ScrollCtx {
+        rows: TrackedRows {
+            grid: if *alt_screen_active { alt_grid } else { grid },
+            scan: TriggerScanCtx {
+                triggers,
+                events,
+                notifications: notifications_state,
+                bookmarks: bookmarks_state,
+                badge: badge_state,
+            },
+            border_id: attrs.border_id,
+        },
+        graphics: &mut graphics.graphics_store,
+    };
+    RowOperationCtx {
+        scroll: ctx,
+        cursor,
+        pending_wrap,
+        margins,
+    }
+}
+
+impl ScrollCtx<'_> {
+    /// Scroll the active region up, preserving graphics and pending trigger rows.
+    pub(super) fn scroll_region_up_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        self.rows.scan_departing_trigger_rows(false, n, top, bottom);
+        self.rows
+            .grid
+            .scroll_region_up_with_pen(n, top, bottom, self.rows.border_id);
+        adjust_graphics_for_scroll_up(self.rows.grid, self.graphics, n, top, bottom);
+        self.rows.scan.triggers.shift_pending(false, n, top, bottom);
+    }
+
+    /// Scroll the active region down, preserving graphics and pending trigger rows.
+    pub(super) fn scroll_region_down_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        self.rows.scan_departing_trigger_rows(true, n, top, bottom);
+        self.rows
+            .grid
+            .scroll_region_down_with_pen(n, top, bottom, self.rows.border_id);
+        adjust_graphics_for_scroll_down(self.graphics, n, top, bottom);
+        self.rows.scan.triggers.shift_pending(true, n, top, bottom);
+    }
+}
+
+impl TrackedRows<'_> {
+    /// A departing row's match reports the visible row it occupied before
+    /// the move (ARC-091).
+    fn scan_departing_trigger_rows(&mut self, down: bool, n: usize, top: usize, bottom: usize) {
+        let grid_rows = self.grid.rows();
+        let departing = self
+            .scan
+            .triggers
+            .take_departing(down, n, top, bottom, grid_rows);
+        if departing.is_empty() {
+            return;
+        }
+        TriggerEngine::scan_rows(self.grid, &mut self.scan, departing);
+    }
+
+    pub(super) fn insert_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
+        self.scan_departing_trigger_rows(true, n, row, bottom);
+        self.grid
+            .insert_lines_with_pen(n, row, bottom, self.border_id);
+        self.scan.triggers.shift_pending(true, n, row, bottom);
+    }
+
+    pub(super) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
+        self.scan_departing_trigger_rows(false, n, row, bottom);
+        self.grid
+            .delete_lines_with_pen(n, row, bottom, self.border_id);
+        self.scan.triggers.shift_pending(false, n, row, bottom);
+    }
+
+    pub(super) fn border_id(&self) -> u32 {
+        self.border_id
+    }
+}
 
 impl Terminal {
     /// Mark a row as dirty (needs redrawing). Damage normally comes from the
@@ -9,74 +126,6 @@ impl Terminal {
     /// non-grid visual changes (cursor shape, selection) and the Python API.
     pub fn mark_row_dirty(&mut self, row: usize) {
         self.active_grid_mut().mark_row_damage(row);
-    }
-
-    /// Scan the pending rows a region scroll is about to push off the
-    /// screen, before the grid moves them (ARC-091). The row selection is
-    /// [`trigger::TriggerState::take_departing`]; a departing row's match
-    /// reports the row it occupied before the scroll.
-    pub(super) fn scan_departing_trigger_rows(
-        &mut self,
-        down: bool,
-        n: usize,
-        top: usize,
-        bottom: usize,
-    ) {
-        let grid_rows = self.active_grid().rows();
-        let departing = self
-            .triggers
-            .take_departing(down, n, top, bottom, grid_rows);
-        if departing.is_empty() {
-            return;
-        }
-        crate::terminal::TriggerEngine::scan_rows(self, departing);
-    }
-
-    /// Scroll `[top, bottom]` of the active grid up by `n`, keeping
-    /// graphics and pending trigger rows with their content. Every
-    /// Terminal-level region scroll goes through here so none can skip
-    /// the trigger bookkeeping (ARC-091). The lines that enter at the
-    /// bottom take the border pen.
-    pub(crate) fn scroll_region_up_tracked(&mut self, n: usize, top: usize, bottom: usize) {
-        self.scan_departing_trigger_rows(false, n, top, bottom);
-        let border_id = self.attrs.border_id;
-        self.active_grid_mut()
-            .scroll_region_up_with_pen(n, top, bottom, border_id);
-        self.adjust_graphics_for_scroll_up(n, top, bottom);
-        self.triggers.shift_pending(false, n, top, bottom);
-    }
-
-    /// Scroll `[top, bottom]` of the active grid down by `n`; the mirror of
-    /// [`Terminal::scroll_region_up_tracked`].
-    pub(crate) fn scroll_region_down_tracked(&mut self, n: usize, top: usize, bottom: usize) {
-        self.scan_departing_trigger_rows(true, n, top, bottom);
-        let border_id = self.attrs.border_id;
-        self.active_grid_mut()
-            .scroll_region_down_with_pen(n, top, bottom, border_id);
-        self.adjust_graphics_for_scroll_down(n, top, bottom);
-        self.triggers.shift_pending(true, n, top, bottom);
-    }
-
-    /// IL: insert `n` blank lines at `row`, pushing `[row, bottom]` down.
-    /// Rows pushed past `bottom` are scanned first (ARC-091). The inserted
-    /// lines take the border pen.
-    pub(crate) fn insert_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
-        self.scan_departing_trigger_rows(true, n, row, bottom);
-        let border_id = self.attrs.border_id;
-        self.active_grid_mut()
-            .insert_lines_with_pen(n, row, bottom, border_id);
-        self.triggers.shift_pending(true, n, row, bottom);
-    }
-
-    /// DL: delete `n` lines at `row`, pulling `[row, bottom]` up. The
-    /// deleted rows are scanned first (ARC-091). The lines that fill the
-    /// bottom of the region take the border pen.
-    pub(crate) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
-        self.scan_departing_trigger_rows(false, n, row, bottom);
-        let border_id = self.attrs.border_id;
-        self.active_grid_mut()
-            .delete_lines_with_pen(n, row, bottom, border_id);
-        self.triggers.shift_pending(false, n, row, bottom);
     }
 
     /// Scan pending rows before content moves somewhere row indices cannot

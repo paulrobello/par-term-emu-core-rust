@@ -326,7 +326,16 @@ impl TriggerState {
     }
 }
 
-use crate::terminal::Terminal;
+use super::{BadgeState, BookmarksState, EventBroker, NotificationState, Terminal};
+use crate::grid::Grid;
+
+pub(super) struct TriggerScanCtx<'a> {
+    pub(super) triggers: &'a mut TriggerState,
+    pub(super) events: &'a mut EventBroker,
+    pub(super) notifications: &'a mut NotificationState,
+    pub(super) bookmarks: &'a mut BookmarksState,
+    pub(super) badge: &'a mut BadgeState,
+}
 
 /// Trigger & automation operations on a [`Terminal`] (ARC-039).
 ///
@@ -384,14 +393,28 @@ impl TriggerEngine {
         }
 
         let rows_to_scan: Vec<usize> = term.triggers.take_pending();
-        Self::scan_rows(term, rows_to_scan);
+        let grid = if term.alt_screen_active {
+            &term.alt_grid
+        } else {
+            &term.grid
+        };
+        Self::scan_rows(
+            grid,
+            &mut TriggerScanCtx {
+                triggers: &mut term.triggers,
+                events: &mut term.events,
+                notifications: &mut term.notifications_state,
+                bookmarks: &mut term.bookmarks_state,
+                badge: &mut term.badge_state,
+            },
+            rows_to_scan,
+        );
     }
 
     /// Scan the given visible rows of the active grid and run the actions
     /// of every match. Callers remove the rows from the pending set first,
     /// so each written row is scanned exactly once (ARC-064).
-    pub(crate) fn scan_rows(term: &mut Terminal, rows_to_scan: Vec<usize>) {
-        let grid = term.active_grid();
+    pub(super) fn scan_rows(grid: &Grid, ctx: &mut TriggerScanCtx<'_>, rows_to_scan: Vec<usize>) {
         let cols = grid.cols();
 
         // Collect row texts and their char-to-grid-col mappings
@@ -419,16 +442,16 @@ impl TriggerEngine {
         // Scan each row
         for (row, text, mapping) in &row_data {
             let matches =
-                term.triggers
+                ctx.triggers
                     .trigger_registry
                     .scan_line(*row, text, Some(mapping.as_slice()));
 
             for trigger_match in &matches {
                 // Execute actions for this match
-                Self::execute_trigger_actions(term, trigger_match);
+                Self::execute_trigger_actions(ctx, trigger_match);
 
                 // Emit event
-                term.events
+                ctx.events
                     .push(crate::terminal::TerminalEvent::TriggerMatched(
                         trigger_match.clone(),
                     ));
@@ -437,9 +460,9 @@ impl TriggerEngine {
     }
 
     /// Execute trigger actions for a match
-    fn execute_trigger_actions(term: &mut Terminal, trigger_match: &TriggerMatch) {
+    fn execute_trigger_actions(ctx: &mut TriggerScanCtx<'_>, trigger_match: &TriggerMatch) {
         let trigger_id = trigger_match.trigger_id;
-        let actions = match term.triggers.trigger_registry.get(trigger_id) {
+        let actions = match ctx.triggers.trigger_registry.get(trigger_id) {
             Some(t) => t.actions.clone(),
             None => return,
         };
@@ -458,7 +481,7 @@ impl TriggerEngine {
                     } else {
                         now.saturating_add(*duration_ms)
                     };
-                    term.triggers.trigger_highlights.push(TriggerHighlight {
+                    ctx.triggers.trigger_highlights.push(TriggerHighlight {
                         row: trigger_match.row,
                         col_start: trigger_match.col,
                         col_end: trigger_match.end_col,
@@ -469,9 +492,8 @@ impl TriggerEngine {
                     // Permanent highlights (duration_ms == 0, expiry u64::MAX)
                     // never age out, so the buffer is bounded by evicting the
                     // oldest instead (QA-197).
-                    while term.triggers.trigger_highlights.len() > term.triggers.max_action_results
-                    {
-                        term.triggers.trigger_highlights.remove(0);
+                    while ctx.triggers.trigger_highlights.len() > ctx.triggers.max_action_results {
+                        ctx.triggers.trigger_highlights.remove(0);
                     }
                 }
                 TriggerAction::Notify { title, message } => {
@@ -480,11 +502,12 @@ impl TriggerEngine {
                     // Apply immediately to terminal notification state so `notifications()`
                     // reflects trigger-driven alerts, consistent with SetVariable/Highlight.
                     // The ActionResult below is retained for host-side polling.
-                    term.enqueue_notification(crate::terminal::notification::Notification::new(
-                        title.clone(),
-                        message.clone(),
-                    ));
-                    term.triggers.push_action_result(ActionResult::Notify {
+                    ctx.notifications
+                        .enqueue(crate::terminal::notification::Notification::new(
+                            title.clone(),
+                            message.clone(),
+                        ));
+                    ctx.triggers.push_action_result(ActionResult::Notify {
                         trigger_id: trigger_match.trigger_id,
                         title,
                         message,
@@ -497,8 +520,9 @@ impl TriggerEngine {
                     // Apply immediately to terminal bookmark state so `get_bookmarks()`
                     // reflects trigger-driven marks, consistent with SetVariable/Highlight.
                     // The ActionResult below is retained for host-side polling.
-                    term.add_bookmark(trigger_match.row as isize, label.clone());
-                    term.triggers.push_action_result(ActionResult::MarkLine {
+                    ctx.bookmarks
+                        .add_bookmark(trigger_match.row as isize, label.clone());
+                    ctx.triggers.push_action_result(ActionResult::MarkLine {
                         trigger_id: trigger_match.trigger_id,
                         row: trigger_match.row,
                         label,
@@ -508,10 +532,7 @@ impl TriggerEngine {
                 TriggerAction::SetVariable { name, value } => {
                     let name = substitute_captures(name, &trigger_match.captures);
                     let value = substitute_captures(value, &trigger_match.captures);
-                    term.badge_state
-                        .session_variables
-                        .custom
-                        .insert(name, value);
+                    ctx.badge.session_variables.custom.insert(name, value);
                 }
                 TriggerAction::RunCommand { command, args } => {
                     let command = substitute_captures(command, &trigger_match.captures);
@@ -519,7 +540,7 @@ impl TriggerEngine {
                         .iter()
                         .map(|a| substitute_captures(a, &trigger_match.captures))
                         .collect();
-                    term.triggers.push_action_result(ActionResult::RunCommand {
+                    ctx.triggers.push_action_result(ActionResult::RunCommand {
                         trigger_id,
                         command,
                         args,
@@ -527,7 +548,7 @@ impl TriggerEngine {
                 }
                 TriggerAction::PlaySound { sound_id, volume } => {
                     let sound_id = substitute_captures(sound_id, &trigger_match.captures);
-                    term.triggers.push_action_result(ActionResult::PlaySound {
+                    ctx.triggers.push_action_result(ActionResult::PlaySound {
                         trigger_id,
                         sound_id,
                         volume: *volume,
@@ -535,7 +556,7 @@ impl TriggerEngine {
                 }
                 TriggerAction::SendText { text, delay_ms } => {
                     let text = substitute_captures(text, &trigger_match.captures);
-                    term.triggers.push_action_result(ActionResult::SendText {
+                    ctx.triggers.push_action_result(ActionResult::SendText {
                         trigger_id,
                         text,
                         delay_ms: *delay_ms,
@@ -547,7 +568,7 @@ impl TriggerEngine {
                     focus_new_pane,
                     target,
                 } => {
-                    term.triggers.push_action_result(ActionResult::SplitPane {
+                    ctx.triggers.push_action_result(ActionResult::SplitPane {
                         trigger_id,
                         direction: direction.clone(),
                         command: command.clone(),

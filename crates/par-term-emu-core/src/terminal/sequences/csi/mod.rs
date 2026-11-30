@@ -104,7 +104,8 @@ impl Terminal {
                 );
             }
             'S' | 'T' => {
-                self.handle_csi_scroll(action, params, intermediates);
+                let ctx = crate::terminal::damage::row_operation_ctx(self);
+                scroll::handle_csi_scroll(ctx.scroll, ctx.margins, action, params);
             }
             'm' => {
                 style::handle_csi_style(
@@ -213,11 +214,13 @@ impl Terminal {
                 }
             }
             'L' | 'M' | '@' => {
-                self.handle_csi_edit(action, params, intermediates);
+                let ctx = crate::terminal::damage::row_operation_ctx(self);
+                edit::handle_csi_edit(ctx.scroll.rows, ctx.cursor, ctx.margins, action, params);
             }
             'P' if !intermediates.contains(&b'#') => {
                 // Bare P is DCH (delete chars)
-                self.handle_csi_edit(action, params, intermediates);
+                let ctx = crate::terminal::damage::row_operation_ctx(self);
+                edit::handle_csi_edit(ctx.scroll.rows, ctx.cursor, ctx.margins, action, params);
             }
             'P' | 'Q' | 'R' => {
                 // With #: XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS. Bare Q

@@ -8,14 +8,17 @@
 //! - Character protection (SPA/EPA)
 //! - Charset designation (SCS): G0/G1 → ASCII or DEC Line Drawing
 
+use crate::cursor::Cursor;
 use crate::debug;
-use crate::terminal::{Charset, Terminal};
+use crate::terminal::{
+    damage::{row_operation_ctx, ScrollCtx},
+    Charset, MarginState, Terminal,
+};
 
 impl Terminal {
     /// VTE ESC dispatch - handle ESC sequences. Stays on `Terminal`: RIS
-    /// (`reset`), DECALN, and the IND/RI/NEL scrolls at the region edge are
-    /// whole-`Terminal` operations (the tracked scrolls run the trigger
-    /// engine).
+    /// (`reset`) and DECALN are whole-`Terminal` operations. IND, RI, and
+    /// NEL use the active-grid scroll and cursor capabilities.
     pub(in crate::terminal) fn esc_dispatch_impl(
         &mut self,
         intermediates: &[u8],
@@ -40,61 +43,9 @@ impl Terminal {
                 if self.cursor.col < self.tab_stops.len() => {
                     self.tab_stops[self.cursor.col] = true;
                 }
-            (b'M', []) => {
-                // Reverse index (RI) - move cursor up one line, scroll if at top
-                self.pending_wrap = false;
-                if self.cursor.row > self.margins.scroll_region_top {
-                    self.cursor.row -= 1;
-                } else {
-                    // At top of scroll region, scroll down
-                    let scroll_top = self.margins.scroll_region_top;
-                    let scroll_bottom = self.margins.scroll_region_bottom;
-                    self.scroll_region_down_tracked(1, scroll_top, scroll_bottom);
-                }
-            }
-            (b'D', []) => {
-                // Index (IND): move cursor down one line; if at bottom of scroll region, scroll the region.
-                // If outside left/right margins (DECLRMM), ignore scroll-at-bottom to match iTerm2.
-                self.pending_wrap = false;
-                let (_, rows) = self.size();
-                let outside_lr_margin = self.margins.use_lr_margins
-                    && (self.cursor.col < self.margins.left_margin || self.cursor.col > self.margins.right_margin);
-                if outside_lr_margin || self.cursor.row < self.margins.scroll_region_bottom {
-                    self.cursor.row += 1;
-                    if self.cursor.row >= rows {
-                        self.cursor.row = rows - 1;
-                    }
-                } else {
-                    // At bottom of scroll region - scroll within region per VT spec
-                    let scroll_top = self.margins.scroll_region_top;
-                    let scroll_bottom = self.margins.scroll_region_bottom;
-                    debug::log_scroll("ind-at-scroll-bottom", scroll_top, scroll_bottom, 1);
-                    self.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
-                }
-            }
-            (b'E', []) => {
-                // Next line (NEL): move to first column of next line; if at bottom of scroll region, scroll the region.
-                self.pending_wrap = false;
-                self.cursor.col = if self.margins.use_lr_margins {
-                    self.margins.left_margin
-                } else {
-                    0
-                };
-                let (_, rows) = self.size();
-                let outside_lr_margin = self.margins.use_lr_margins
-                    && (self.cursor.col < self.margins.left_margin || self.cursor.col > self.margins.right_margin);
-                if outside_lr_margin || self.cursor.row < self.margins.scroll_region_bottom {
-                    self.cursor.row += 1;
-                    if self.cursor.row >= rows {
-                        self.cursor.row = rows - 1;
-                    }
-                } else {
-                    // At bottom of scroll region - scroll within region per VT spec
-                    let scroll_top = self.margins.scroll_region_top;
-                    let scroll_bottom = self.margins.scroll_region_bottom;
-                    debug::log_scroll("nel-at-scroll-bottom", scroll_top, scroll_bottom, 1);
-                    self.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
-                }
+            (b'M' | b'D' | b'E', []) => {
+                let ctx = row_operation_ctx(self);
+                handle_index(ctx.scroll, ctx.cursor, ctx.pending_wrap, ctx.margins, byte);
             }
             (b'c', []) => {
                 // Reset to initial state (RIS)
@@ -144,6 +95,74 @@ impl Terminal {
             (b'B', [b')']) => self.charset_state.g1_charset = Charset::Ascii,
             _ => {}
         }
+    }
+}
+
+fn handle_index(
+    mut ctx: ScrollCtx<'_>,
+    cursor: &mut Cursor,
+    pending_wrap: &mut bool,
+    margins: &MarginState,
+    byte: u8,
+) {
+    match byte {
+        b'M' => {
+            // Reverse index (RI) - move cursor up one line, scroll if at top
+            *pending_wrap = false;
+            if cursor.row > margins.scroll_region_top {
+                cursor.row -= 1;
+            } else {
+                // At top of scroll region, scroll down
+                let scroll_top = margins.scroll_region_top;
+                let scroll_bottom = margins.scroll_region_bottom;
+                ctx.scroll_region_down_tracked(1, scroll_top, scroll_bottom);
+            }
+        }
+        b'D' => {
+            // Index (IND): move cursor down one line; if at bottom of scroll region, scroll the region.
+            // If outside left/right margins (DECLRMM), ignore scroll-at-bottom to match iTerm2.
+            *pending_wrap = false;
+            let rows = ctx.rows.grid.rows();
+            let outside_lr_margin = margins.use_lr_margins
+                && (cursor.col < margins.left_margin || cursor.col > margins.right_margin);
+            if outside_lr_margin || cursor.row < margins.scroll_region_bottom {
+                cursor.row += 1;
+                if cursor.row >= rows {
+                    cursor.row = rows - 1;
+                }
+            } else {
+                // At bottom of scroll region - scroll within region per VT spec
+                let scroll_top = margins.scroll_region_top;
+                let scroll_bottom = margins.scroll_region_bottom;
+                debug::log_scroll("ind-at-scroll-bottom", scroll_top, scroll_bottom, 1);
+                ctx.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+            }
+        }
+        b'E' => {
+            // Next line (NEL): move to first column of next line; if at bottom of scroll region, scroll the region.
+            *pending_wrap = false;
+            cursor.col = if margins.use_lr_margins {
+                margins.left_margin
+            } else {
+                0
+            };
+            let rows = ctx.rows.grid.rows();
+            let outside_lr_margin = margins.use_lr_margins
+                && (cursor.col < margins.left_margin || cursor.col > margins.right_margin);
+            if outside_lr_margin || cursor.row < margins.scroll_region_bottom {
+                cursor.row += 1;
+                if cursor.row >= rows {
+                    cursor.row = rows - 1;
+                }
+            } else {
+                // At bottom of scroll region - scroll within region per VT spec
+                let scroll_top = margins.scroll_region_top;
+                let scroll_bottom = margins.scroll_region_bottom;
+                debug::log_scroll("nel-at-scroll-bottom", scroll_top, scroll_bottom, 1);
+                ctx.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+            }
+        }
+        _ => unreachable!(),
     }
 }
 

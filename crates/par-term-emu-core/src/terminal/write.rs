@@ -265,7 +265,9 @@ impl Terminal {
             let scroll_top = self.margins.scroll_region_top;
             let scroll_bottom = self.margins.scroll_region_bottom;
             debug::log_scroll("wrap-pending-advance", scroll_top, scroll_bottom, 1);
-            self.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+            super::damage::row_operation_ctx(self)
+                .scroll
+                .scroll_region_up_tracked(1, scroll_top, scroll_bottom);
             // Cursor remains at bottom of region
         } else {
             self.cursor.row += 1;
@@ -368,7 +370,9 @@ impl Terminal {
                     let top = self.margins.scroll_region_top;
                     let bottom = self.margins.scroll_region_bottom;
                     debug::log_scroll("newline-at-scroll-bottom", top, bottom, 1);
-                    self.scroll_region_up_tracked(1, top, bottom);
+                    super::damage::row_operation_ctx(self)
+                        .scroll
+                        .scroll_region_up_tracked(1, top, bottom);
                     // Cursor stays at scroll_region_bottom per VT spec
                 } else {
                     // Not at scroll region bottom, or outside region - just move cursor down
@@ -454,7 +458,9 @@ impl Terminal {
             if self.cursor.row == self.margins.scroll_region_bottom && !outside_lr_margin {
                 let scroll_top = self.margins.scroll_region_top;
                 let scroll_bottom = self.margins.scroll_region_bottom;
-                self.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+                super::damage::row_operation_ctx(self)
+                    .scroll
+                    .scroll_region_up_tracked(1, scroll_top, scroll_bottom);
                 // Cursor stays at scroll_region_bottom
             } else {
                 self.cursor.row += 1;
@@ -853,7 +859,9 @@ impl Terminal {
                 let scroll_top = self.margins.scroll_region_top;
                 let scroll_bottom = self.margins.scroll_region_bottom;
                 debug::log_scroll("wrap-pending-regional", scroll_top, scroll_bottom, 1);
-                self.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+                super::damage::row_operation_ctx(self)
+                    .scroll
+                    .scroll_region_up_tracked(1, scroll_top, scroll_bottom);
                 // Cursor remains at bottom of region
             } else {
                 self.cursor.row += 1;

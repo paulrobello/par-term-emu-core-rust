@@ -25,10 +25,6 @@ impl Terminal {
         !self.notifications_state.notifications.is_empty()
     }
 
-    pub(super) fn enqueue_notification(&mut self, notification: Notification) {
-        self.notifications_state.enqueue(notification);
-    }
-
     /// Set maximum OSC 9/777 notifications retained (0 disables buffering)
     pub fn set_max_notifications(&mut self, max: usize) {
         self.notifications_state.max_notifications = max;

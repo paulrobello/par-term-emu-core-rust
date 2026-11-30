@@ -944,20 +944,7 @@ impl Terminal {
     /// Returns the bookmark ID. The list is capped at MAX_BOOKMARKS (1000)
     /// entries; adding beyond the cap evicts the oldest bookmark.
     pub fn add_bookmark(&mut self, row: isize, label: Option<String>) -> usize {
-        let id = self.bookmarks_state.next_bookmark_id;
-        self.bookmarks_state.next_bookmark_id += 1;
-
-        let bookmark = Bookmark {
-            id,
-            row,
-            label: label.unwrap_or_else(|| format!("Bookmark {}", id)),
-        };
-
-        self.bookmarks_state.bookmarks.push(bookmark);
-        while self.bookmarks_state.bookmarks.len() > MAX_BOOKMARKS {
-            self.bookmarks_state.bookmarks.remove(0);
-        }
-        id
+        self.bookmarks_state.add_bookmark(row, label)
     }
 
     /// Get all bookmarks
@@ -1041,5 +1028,24 @@ impl Terminal {
 
         output.push_str("</pre>");
         output
+    }
+}
+
+impl super::BookmarksState {
+    pub(super) fn add_bookmark(&mut self, row: isize, label: Option<String>) -> usize {
+        let id = self.next_bookmark_id;
+        self.next_bookmark_id += 1;
+
+        let bookmark = Bookmark {
+            id,
+            row,
+            label: label.unwrap_or_else(|| format!("Bookmark {}", id)),
+        };
+
+        self.bookmarks.push(bookmark);
+        while self.bookmarks.len() > MAX_BOOKMARKS {
+            self.bookmarks.remove(0);
+        }
+        id
     }
 }

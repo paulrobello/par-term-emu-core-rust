@@ -4,8 +4,82 @@
 //! Supports Sixel, iTerm2, and Kitty graphics protocols via unified GraphicsStore.
 
 use crate::debug;
-use crate::graphics::TerminalGraphic;
+use crate::graphics::{GraphicsStore, TerminalGraphic};
+use crate::grid::Grid;
 use crate::terminal::Terminal;
+
+pub(super) fn adjust_graphics_for_scroll_up(
+    grid: &mut Grid,
+    graphics: &mut GraphicsStore,
+    n: usize,
+    top: usize,
+    bottom: usize,
+) {
+    // Get the current scrollback length from the grid (AFTER it has already scrolled)
+    // We need to pass the OLD scrollback length (before scroll) to graphics store
+    // Since the grid has already grown by `n` lines, subtract `n` to get the old length
+    let scrollback_len = grid.scrollback_len();
+    let old_scrollback_len = scrollback_len.saturating_sub(n);
+
+    // Adjust graphics - pass old_scrollback_len so graphics are placed at the correct position
+    // Graphics entering scrollback should be placed where the text they align with went
+    graphics.adjust_for_scroll_up_with_scrollback(n, top, bottom, old_scrollback_len);
+
+    // At-capacity scrollback eviction shifted every scrollback line up:
+    // the store's scrollback graphics follow, and the evicted lines'
+    // graphics leave the store.
+    let evictions = grid.take_scrollback_evictions();
+    if evictions > 0 {
+        graphics.rebase_scrollback_after_shrink(evictions);
+    }
+
+    // Guard before formatting: this runs on every scrolled line feed, and
+    // `debug::log` would otherwise format + lock the logger per scroll.
+    if debug::is_enabled(debug::DebugLevel::Debug) {
+        debug::log(
+            debug::DebugLevel::Debug,
+            "GRAPHICS",
+            &format!(
+                "Adjusted graphics for scroll_up: n={}, top={}, bottom={}, remaining graphics={}, scrollback={}, old_scrollback_len={} (current={})",
+                n,
+                top,
+                bottom,
+                graphics.graphics_count(),
+                graphics.scrollback_count(),
+                old_scrollback_len,
+                scrollback_len
+            ),
+        );
+    }
+}
+
+/// Adjust graphics positions when scrolling down within a region
+///
+/// When text scrolls down, graphics should scroll down with it.
+///
+/// # Arguments
+/// * `n` - Number of lines scrolled
+/// * `top` - Top of scroll region (0-indexed)
+/// * `bottom` - Bottom of scroll region (0-indexed)
+pub(super) fn adjust_graphics_for_scroll_down(
+    graphics: &mut GraphicsStore,
+    n: usize,
+    top: usize,
+    bottom: usize,
+) {
+    graphics.adjust_for_scroll_down(n, top, bottom);
+
+    if debug::is_enabled(debug::DebugLevel::Debug) {
+        debug::log(
+            debug::DebugLevel::Debug,
+            "GRAPHICS",
+            &format!(
+                "Adjusted graphics for scroll_down: n={}, top={}, bottom={}",
+                n, top, bottom
+            ),
+        );
+    }
+}
 
 impl Terminal {
     /// Get graphics at a specific row
@@ -89,74 +163,6 @@ impl Terminal {
     /// Get mutable access to graphics store
     pub fn graphics_store_mut(&mut self) -> &mut crate::graphics::GraphicsStore {
         &mut self.graphics.graphics_store
-    }
-
-    pub(super) fn adjust_graphics_for_scroll_up(&mut self, n: usize, top: usize, bottom: usize) {
-        // Get the current scrollback length from the grid (AFTER it has already scrolled)
-        // We need to pass the OLD scrollback length (before scroll) to graphics store
-        // Since the grid has already grown by `n` lines, subtract `n` to get the old length
-        let scrollback_len = self.active_grid().scrollback_len();
-        let old_scrollback_len = scrollback_len.saturating_sub(n);
-
-        // Adjust graphics - pass old_scrollback_len so graphics are placed at the correct position
-        // Graphics entering scrollback should be placed where the text they align with went
-        self.graphics
-            .graphics_store
-            .adjust_for_scroll_up_with_scrollback(n, top, bottom, old_scrollback_len);
-
-        // At-capacity scrollback eviction shifted every scrollback line up:
-        // the store's scrollback graphics follow, and the evicted lines'
-        // graphics leave the store.
-        let evictions = self.active_grid_mut().take_scrollback_evictions();
-        if evictions > 0 {
-            self.graphics
-                .graphics_store
-                .rebase_scrollback_after_shrink(evictions);
-        }
-
-        // Guard before formatting: this runs on every scrolled line feed, and
-        // `debug::log` would otherwise format + lock the logger per scroll.
-        if debug::is_enabled(debug::DebugLevel::Debug) {
-            debug::log(
-                debug::DebugLevel::Debug,
-                "GRAPHICS",
-                &format!(
-                    "Adjusted graphics for scroll_up: n={}, top={}, bottom={}, remaining graphics={}, scrollback={}, old_scrollback_len={} (current={})",
-                    n,
-                    top,
-                    bottom,
-                    self.graphics.graphics_store.graphics_count(),
-                    self.graphics.graphics_store.scrollback_count(),
-                    old_scrollback_len,
-                    scrollback_len
-                ),
-            );
-        }
-    }
-
-    /// Adjust graphics positions when scrolling down within a region
-    ///
-    /// When text scrolls down, graphics should scroll down with it.
-    ///
-    /// # Arguments
-    /// * `n` - Number of lines scrolled
-    /// * `top` - Top of scroll region (0-indexed)
-    /// * `bottom` - Bottom of scroll region (0-indexed)
-    pub(super) fn adjust_graphics_for_scroll_down(&mut self, n: usize, top: usize, bottom: usize) {
-        self.graphics
-            .graphics_store
-            .adjust_for_scroll_down(n, top, bottom);
-
-        if debug::is_enabled(debug::DebugLevel::Debug) {
-            debug::log(
-                debug::DebugLevel::Debug,
-                "GRAPHICS",
-                &format!(
-                    "Adjusted graphics for scroll_down: n={}, top={}, bottom={}",
-                    n, top, bottom
-                ),
-            );
-        }
     }
 
     /// Handle iTerm2 inline image (OSC 1337)
@@ -695,7 +701,9 @@ impl Terminal {
                         let scroll_bottom = self.margins.scroll_region_bottom;
 
                         // Scroll the grid and existing graphics
-                        self.scroll_region_up_tracked(scroll_amount, scroll_top, scroll_bottom);
+                        super::damage::row_operation_ctx(self)
+                            .scroll
+                            .scroll_region_up_tracked(scroll_amount, scroll_top, scroll_bottom);
                         self.mark_rows_dirty(scroll_top, scroll_bottom);
 
                         // Adjust new graphic's position for the scroll
@@ -970,7 +978,7 @@ mod tests {
             .add_graphic(create_test_graphic(0, 10, 10, 4));
 
         // Scroll up 3 lines in region 0-23
-        term.adjust_graphics_for_scroll_up(3, 0, 23);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 3, 0, 23);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
         assert_eq!(term.graphics.graphics_store.all_graphics()[0].position.1, 7);
@@ -985,7 +993,7 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 2, 10, 4));
 
-        term.adjust_graphics_for_scroll_up(5, 0, 23);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 5, 0, 23);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 0); // Graphic removed
     }
@@ -1002,7 +1010,7 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 20, 10, 4));
 
-        term.adjust_graphics_for_scroll_up(2, 3, 15);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 2, 3, 15);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 2);
         assert_eq!(term.graphics.graphics_store.all_graphics()[0].position.1, 3); // Moved from 5 to 3
@@ -1022,7 +1030,7 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 2, 10, 6));
 
-        term.adjust_graphics_for_scroll_up(2, 3, 15);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 2, 3, 15);
 
         // Graphic starts above region, so it stays at same position
         assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
@@ -1038,7 +1046,7 @@ mod tests {
             .add_graphic(create_test_graphic(0, 10, 10, 4));
 
         // Scroll down 3 lines in region 0-23
-        term.adjust_graphics_for_scroll_down(3, 0, 23);
+        adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 3, 0, 23);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
         assert_eq!(
@@ -1056,7 +1064,7 @@ mod tests {
             .add_graphic(create_test_graphic(0, 22, 10, 4));
 
         // Scroll down 5 lines - graphic shouldn't move beyond bottom
-        term.adjust_graphics_for_scroll_down(5, 0, 23);
+        adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 5, 0, 23);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
         // Graphic stays at 22 because new_row (27) > bottom (23)
@@ -1078,7 +1086,7 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 20, 10, 4));
 
-        term.adjust_graphics_for_scroll_down(2, 3, 15);
+        adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 2, 3, 15);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 2);
         assert_eq!(term.graphics.graphics_store.all_graphics()[0].position.1, 7); // Moved from 5 to 7
@@ -1097,7 +1105,7 @@ mod tests {
             .add_graphic(create_test_graphic(0, 14, 10, 4));
 
         // Scroll down 3 lines - would go to row 17 which is beyond bottom (15)
-        term.adjust_graphics_for_scroll_down(3, 0, 15);
+        adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 3, 0, 15);
 
         assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
         assert_eq!(
@@ -1150,7 +1158,13 @@ mod tests {
 
         // Scroll up by 186 rows (simulating cursor advancing from 0 to 225, then scrolling back to fit)
         // After scroll: top would be at -186 (clamped to 0), bottom at 38 (visible!)
-        term.adjust_graphics_for_scroll_up(186, 0, 39);
+        adjust_graphics_for_scroll_up(
+            &mut term.grid,
+            &mut term.graphics.graphics_store,
+            186,
+            0,
+            39,
+        );
 
         // Graphic should still exist (bottom is visible)
         assert_eq!(
@@ -1206,7 +1220,7 @@ mod tests {
 
         // Scroll up by 25 rows (more than the graphic's height of 20 rows)
         // Bottom is at row 19, so 25 >= 20 means completely off screen
-        term.adjust_graphics_for_scroll_up(25, 0, 39);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 25, 0, 39);
 
         // Graphic should be removed
         assert_eq!(
@@ -1228,7 +1242,7 @@ mod tests {
             .add_graphic(create_test_graphic(0, 0, 100, 40));
 
         // Scroll up by exactly 20 rows (n >= graphic_bottom means remove)
-        term.adjust_graphics_for_scroll_up(20, 0, 39);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 20, 0, 39);
 
         // Graphic should be removed (boundary condition)
         assert_eq!(
@@ -1705,7 +1719,7 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 0, 10, 4));
 
-        term.adjust_graphics_for_scroll_up(3, 0, 23);
+        adjust_graphics_for_scroll_up(&mut term.grid, &mut term.graphics.graphics_store, 3, 0, 23);
 
         // Graphic moved from placements to scrollback storage
         assert_eq!(term.graphics_count(), 0);
