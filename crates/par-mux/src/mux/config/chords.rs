@@ -66,6 +66,10 @@ pub struct Chords {
     /// Kitty graphics drawn on a kitty-capable host (config
     /// `kitty-graphics`). Default on.
     pub kitty_graphics: bool,
+    /// Cell borders on the host (config `cell-borders`): `auto` (only
+    /// when the host answers the capability query), `on`, or `off`.
+    /// Default `auto`. Live on reload.
+    pub cell_borders: String,
     /// The target-less multi-session picker (config `session-picker`).
     /// Default off. Read at launch: a reload changes the next attach.
     pub session_picker: bool,
@@ -217,6 +221,7 @@ impl Chords {
             copy_mode_auto_exit: true,
             change_cursor_shape: true,
             kitty_graphics: true,
+            cell_borders: "auto".to_string(),
             session_picker: false,
             prefer_default_workspace: false,
             git_status: true,

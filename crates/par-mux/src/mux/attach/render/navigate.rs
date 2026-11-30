@@ -742,6 +742,7 @@ impl WindowSession {
                 copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
                 change_cursor_shape: self.cursor.change_cursor_shape,
                 kitty_graphics: self.kitty.enabled,
+                cell_borders: self.borders.setting.clone(),
                 session_picker: self.session_picker,
                 prefer_default_workspace: self.prefer_default_workspace,
                 git_status: self.git_status,
@@ -1071,6 +1072,7 @@ impl WindowSession {
             return false;
         }
         self.window = window.to_string();
+        self.report_host_borders(conn, &pane);
         // The cue resets with the view, then takes the new window's zoom
         // truth from the layout triple the size report queues below.
         self.zoomed = false;

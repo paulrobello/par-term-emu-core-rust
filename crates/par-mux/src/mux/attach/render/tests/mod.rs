@@ -22,6 +22,7 @@ use ratatui::style::Modifier as RtModifier;
 use std::io::BufRead as _;
 use std::io::Write as _;
 
+mod cell_borders;
 mod chords;
 mod copy_mode_tests;
 mod kitty;
@@ -1265,7 +1266,12 @@ struct CursorSink {
 }
 
 impl FlushSink for CursorSink {
-    fn flush(&mut self, _diff: &[(u16, u16, RtCell)]) {}
+    fn flush(
+        &mut self,
+        _diff: &[(u16, u16, RtCell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+    ) {
+    }
     fn repaint_all(&mut self) {}
     fn place_cursor(&mut self, cursor: Option<(u16, u16, CursorStyle)>) {
         self.placements.push(cursor);
@@ -1416,7 +1422,12 @@ struct AnchorSink {
 }
 
 impl FlushSink for AnchorSink {
-    fn flush(&mut self, _diff: &[(u16, u16, RtCell)]) {}
+    fn flush(
+        &mut self,
+        _diff: &[(u16, u16, RtCell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+    ) {
+    }
     fn repaint_all(&mut self) {}
     fn place_cursor(&mut self, cursor: Option<(u16, u16, CursorStyle)>) {
         self.events.push(match cursor {
@@ -1766,7 +1777,11 @@ struct RecordingSink {
 }
 
 impl FlushSink for RecordingSink {
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)]) {
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+    ) {
         self.cells.extend_from_slice(diff);
     }
     fn repaint_all(&mut self) {}
@@ -1808,7 +1823,11 @@ struct CellSink {
 }
 
 impl FlushSink for CellSink {
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)]) {
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+    ) {
         self.cells.extend(diff.iter().cloned());
     }
     fn repaint_all(&mut self) {}

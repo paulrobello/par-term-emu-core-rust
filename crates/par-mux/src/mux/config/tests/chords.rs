@@ -472,8 +472,41 @@ fn gen_config_display_defaults_equal_with_defaults() {
     assert_eq!(c.kitty_graphics, Some(defaults.kitty_graphics));
     assert_eq!(c.session_picker, Some(defaults.session_picker));
     assert_eq!(
+        c.cell_borders.as_deref(),
+        Some(defaults.cell_borders.as_str())
+    );
+    assert_eq!(
         reload_client_chords(&file, &Chords::with_defaults()).expect("resolves"),
         defaults
+    );
+}
+
+/// `[client] cell-borders` resolves to `auto` when absent, follows each
+/// of its three spellings, keeps the current value on an unknown one (the
+/// file philosophy's warn-and-default, never a reload error), and the
+/// generated config spells the default.
+#[test]
+fn cell_borders_resolve_default_spellings_and_keep_current_on_unknown() {
+    assert_eq!(Chords::with_defaults().cell_borders, "auto");
+    let resolve_with = |text: &str| {
+        let file: ConfigFile = toml::from_str(text).expect("parses");
+        reload_client_chords(&file, &Chords::with_defaults()).map(|c| c.cell_borders)
+    };
+    assert_eq!(resolve_with("").unwrap(), "auto");
+    assert_eq!(
+        resolve_with("[client]\ncell-borders = \"on\"\n").unwrap(),
+        "on"
+    );
+    assert_eq!(
+        resolve_with("[client]\ncell-borders = \"off\"\n").unwrap(),
+        "off"
+    );
+    let mut current = Chords::with_defaults();
+    current.cell_borders = "on".to_string();
+    let file: ConfigFile = toml::from_str("[client]\ncell-borders = \"maybe\"\n").unwrap();
+    assert_eq!(
+        reload_client_chords(&file, &current).unwrap().cell_borders,
+        "on"
     );
 }
 

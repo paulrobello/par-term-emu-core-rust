@@ -1,6 +1,7 @@
 //! The pane renderer's state: layout, focus, emulators, titles, scroll, display
 //! options, and the frame orchestrator.
 
+use super::cell_borders::{symbol_width, CellBorder};
 use super::{DividerHit, Glyphs, PaneChrome, PaneEmulator, PaneRect, PaneRenderer};
 use par_term_emu_core::terminal::Terminal;
 use ratatui::buffer::Cell as RtCell;
@@ -121,6 +122,8 @@ impl PaneRenderer {
             border_plain: options.border_plain,
             palette: None,
             cell_px: (10, 20),
+            emit_borders: false,
+            previous_emit_borders: false,
         }
     }
 
@@ -905,6 +908,72 @@ impl PaneRenderer {
         self.frames.dirty = true;
     }
 
+    /// Whether frames carry the panes' cell borders (see
+    /// [`Self::frame_borders`]). A change forgets the last frame, so the
+    /// next one re-emits every cell: turning it on pens the borders
+    /// already on screen, turning it off reprints their cells bare.
+    pub fn set_cell_borders(&mut self, on: bool) {
+        if self.emit_borders != on {
+            self.emit_borders = on;
+            self.frames.dirty = true;
+        }
+    }
+
+    /// The bordered cells of a diff [`Self::render_frame`] just handed
+    /// out, by index into it and in order: each cell's border resolved
+    /// against the store of the pane it was painted from (the popup's
+    /// pane included). A wide glyph's border comes from both of its
+    /// cells. Empty while cell borders are off.
+    pub(crate) fn frame_borders(&self, diff: &[(u16, u16, RtCell)]) -> Vec<(u32, CellBorder)> {
+        if !self.emit_borders {
+            return Vec::new();
+        }
+        let store_of = |pane: u32| -> Option<&par_term_emu_core::cell_borders::BorderStore> {
+            if let Some(emulator) = self.emulators.get(&pane) {
+                return Some(emulator.terminal().border_store());
+            }
+            self.popup
+                .as_ref()
+                .filter(|view| view.pane == Some(pane))
+                .and_then(|view| view.emulator.as_ref())
+                .map(|emulator| emulator.terminal().border_store())
+        };
+        let mut borders = Vec::new();
+        for (index, &(x, y, ref cell)) in diff.iter().enumerate() {
+            let reference = self.frames.border_at(x, y);
+            if cell.symbol().is_empty() {
+                continue;
+            }
+            let wide = symbol_width(cell.symbol()) == 2;
+            let spacer = if wide {
+                self.frames.border_at(x.saturating_add(1), y)
+            } else {
+                Default::default()
+            };
+            if reference.id == 0 && spacer.id == 0 {
+                continue;
+            }
+            let Some(store) = store_of(reference.pane) else {
+                continue;
+            };
+            let base = store.get(reference.id);
+            let border = if wide {
+                let spacer = if spacer.pane == reference.pane {
+                    store.get(spacer.id)
+                } else {
+                    par_term_emu_core::cell_borders::BorderSet::EMPTY
+                };
+                CellBorder::wide(base, spacer)
+            } else {
+                CellBorder::printed(base)
+            };
+            if let Some(border) = border {
+                borders.push((index as u32, border));
+            }
+        }
+        borders
+    }
+
     /// Paint one frame and return the changed cells against the previous
     /// frame: `(x, y, cell)` triples, the exact list a flush loop writes.
     /// A no-op frame (nothing dirty, or the frame changed nothing) returns
@@ -936,6 +1005,9 @@ impl PaneRenderer {
             self.paint_overlay_highlights();
         }
 
-        self.frames.diff()
+        self.frames.diff(
+            self.emit_borders,
+            std::mem::replace(&mut self.previous_emit_borders, self.emit_borders),
+        )
     }
 }

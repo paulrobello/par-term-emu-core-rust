@@ -160,7 +160,9 @@ impl PaneRenderer {
                 continue;
             }
             for col in from..to.min(inner) {
-                let cell = &mut self.frames.buffer[((x0 + 1 + col) as u16, (y0 + 1 + row) as u16)];
+                let cell = self
+                    .frames
+                    .chrome_cell((x0 + 1 + col) as u16, (y0 + 1 + row) as u16);
                 let style = cell.style().add_modifier(RtModifier::REVERSED);
                 cell.set_style(style);
             }
@@ -193,7 +195,7 @@ impl PaneRenderer {
         // Fill every cell of the box with the theme background first.
         for y in y0..y0 + height + 2 {
             for x in x0..x0 + inner + 2 {
-                let cell = &mut self.frames.buffer[(x as u16, y as u16)];
+                let cell = self.frames.chrome_cell(x as u16, y as u16);
                 cell.reset();
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);
@@ -202,7 +204,7 @@ impl PaneRenderer {
         }
         // Border ring in the accent color (ASCII fallback: `+` corners).
         let mut ring = |x: usize, y: usize, symbol: &str| {
-            let cell = &mut self.frames.buffer[(x as u16, y as u16)];
+            let cell = self.frames.chrome_cell(x as u16, y as u16);
             cell.set_symbol(symbol);
             cell.set_style(accent_style);
         };
@@ -231,7 +233,7 @@ impl PaneRenderer {
                 if x > x0 + inner {
                     break;
                 }
-                let cell = &mut self.frames.buffer[(x as u16, y0 as u16)];
+                let cell = self.frames.chrome_cell(x as u16, y0 as u16);
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(accent_style);
             }
@@ -247,7 +249,7 @@ impl PaneRenderer {
             if row.footer {
                 let band = RtStyle::default().bg(RtColor::Rgb(64, 64, 64));
                 for x in x0 + 1..x0 + inner + 1 {
-                    let cell = &mut self.frames.buffer[(x as u16, (y0 + 1 + i) as u16)];
+                    let cell = self.frames.chrome_cell(x as u16, (y0 + 1 + i) as u16);
                     cell.reset();
                     cell.set_style(band);
                 }
@@ -263,7 +265,9 @@ impl PaneRenderer {
                 if j + width > inner {
                     break;
                 }
-                let cell = &mut self.frames.buffer[((x0 + 1 + j) as u16, (y0 + 1 + i) as u16)];
+                let cell = self
+                    .frames
+                    .chrome_cell((x0 + 1 + j) as u16, (y0 + 1 + i) as u16);
                 j += width;
                 cell.set_symbol(&ch.to_string());
                 if row.accent {
@@ -284,7 +288,7 @@ impl PaneRenderer {
                 let max_start = total.saturating_sub(visible).max(1);
                 let thumb_pos = y0 + 1 + start.min(max_start) * (track - thumb_len) / max_start;
                 for y in thumb_pos..thumb_pos + thumb_len {
-                    let cell = &mut self.frames.buffer[((x0 + inner + 1) as u16, y as u16)];
+                    let cell = self.frames.chrome_cell((x0 + inner + 1) as u16, y as u16);
                     cell.set_symbol("┃");
                     cell.set_style(accent_style);
                 }

@@ -5,7 +5,16 @@
 //! goes through [`FrameBuffers::resize`] or [`FrameBuffers::invalidate`],
 //! so the ENH-044 baseline invariant (both buffers re-fitted together)
 //! holds by construction instead of by caller discipline.
+//!
+//! Beside each cell buffer sits a buffer of [`BorderRef`]s: the pane
+//! cell a frame cell was painted from, and the border id in that pane's
+//! store. Ratatui's cell diff cannot see a border change on an otherwise
+//! equal cell, so the diff runs over both and a border-only change
+//! re-emits its cell. Chrome paints go through [`FrameBuffers::chrome_cell`],
+//! which drops the cell's border: a cell the chrome owns never carries a
+//! pane's borders.
 
+use super::cell_borders::BorderRef;
 use ratatui::buffer::{Buffer, Cell as RtCell};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
@@ -17,6 +26,10 @@ pub(super) struct FrameBuffers {
     pub(super) buffer: Buffer,
     /// The last frame handed out; the diff reads it as the baseline.
     pub(super) prev_buffer: Buffer,
+    /// The border of each cell in `buffer`, row-major beside it.
+    borders: Vec<BorderRef>,
+    /// The border of each cell in `prev_buffer`.
+    prev_borders: Vec<BorderRef>,
     /// The composite is stale — the next frame repaints it.
     pub(super) dirty: bool,
 }
@@ -29,6 +42,8 @@ impl FrameBuffers {
             height,
             buffer: Buffer::empty(area),
             prev_buffer: Buffer::empty(area),
+            borders: vec![BorderRef::default(); usize::from(width) * usize::from(height)],
+            prev_borders: vec![BorderRef::default(); usize::from(width) * usize::from(height)],
             dirty: true,
         }
     }
@@ -40,12 +55,7 @@ impl FrameBuffers {
         if (cols, rows) == (self.width, self.height) {
             return;
         }
-        let area = RtRect::new(0, 0, cols, rows);
-        self.width = cols;
-        self.height = rows;
-        self.buffer = Buffer::empty(area);
-        self.prev_buffer = Buffer::empty(area);
-        self.dirty = true;
+        *self = Self::new(cols, rows);
     }
 
     /// Forget the last painted frame so the next frame's diff emits
@@ -57,6 +67,8 @@ impl FrameBuffers {
         let area = RtRect::new(0, 0, self.width, self.height);
         self.buffer = Buffer::empty(area);
         self.prev_buffer = Buffer::empty(area);
+        self.borders.fill(BorderRef::default());
+        self.prev_borders.fill(BorderRef::default());
         self.dirty = true;
     }
 
@@ -80,6 +92,8 @@ impl FrameBuffers {
         }
         self.dirty = false;
         std::mem::swap(&mut self.buffer, &mut self.prev_buffer);
+        std::mem::swap(&mut self.borders, &mut self.prev_borders);
+        self.borders.fill(BorderRef::default());
         self.buffer.reset();
         if let Some(bg) = bg {
             let bg_style = RtStyle::default().bg(bg);
@@ -89,12 +103,93 @@ impl FrameBuffers {
         true
     }
 
-    /// The painted frame's cell diff against the baseline.
-    pub(super) fn diff(&self) -> Vec<(u16, u16, RtCell)> {
-        self.prev_buffer
-            .diff(&self.buffer)
+    /// Record the border of the pane cell painted into frame cell
+    /// `(x, y)`. Out of range: nothing (the paint clamps to the frame
+    /// before it writes the cell).
+    pub(super) fn set_border(&mut self, x: u16, y: u16, border: BorderRef) {
+        if x < self.width && y < self.height {
+            self.borders[Self::index(x, y, self.width)] = border;
+        }
+    }
+
+    /// The border recorded for frame cell `(x, y)` (the default when
+    /// none was, or out of range).
+    pub(super) fn border_at(&self, x: u16, y: u16) -> BorderRef {
+        if x < self.width && y < self.height {
+            self.borders[Self::index(x, y, self.width)]
+        } else {
+            BorderRef::default()
+        }
+    }
+
+    /// The frame cell `(x, y)` for the chrome to paint into, its border
+    /// dropped: whatever pane cell was there no longer shows. Panics out
+    /// of range exactly as indexing the buffer does.
+    pub(super) fn chrome_cell(&mut self, x: u16, y: u16) -> &mut RtCell {
+        self.borders[Self::index(x, y, self.width)] = BorderRef::default();
+        &mut self.buffer[(x, y)]
+    }
+
+    fn index(x: u16, y: u16, width: u16) -> usize {
+        usize::from(y) * usize::from(width) + usize::from(x)
+    }
+
+    /// The painted frame's cell diff against the baseline, row-major.
+    /// With `borders`, a cell whose border changed joins the diff even
+    /// when its cell did not; the spacer after a wide glyph maps to the
+    /// glyph's own cell, whose pen is derived from both halves.
+    pub(super) fn diff(&self, borders: bool, previous: bool) -> Vec<(u16, u16, RtCell)> {
+        let cells = self.prev_buffer.diff(&self.buffer);
+        let positions: Vec<(u16, u16)> = cells.iter().map(|(x, y, _)| (*x, *y)).collect();
+        let positions = if borders || previous {
+            self.with_border_changes(positions, borders, previous)
+        } else {
+            positions
+        };
+        positions
             .into_iter()
-            .map(|(x, y, cell)| (x, y, cell.clone()))
+            .map(|(x, y)| (x, y, self.buffer[(x, y)].clone()))
             .collect()
+    }
+
+    /// `positions` plus every cell whose border changed since the
+    /// baseline, merged in row-major order.
+    fn with_border_changes(
+        &self,
+        mut positions: Vec<(u16, u16)>,
+        enabled: bool,
+        previous: bool,
+    ) -> Vec<(u16, u16)> {
+        let width = usize::from(self.width);
+        let changed = self
+            .borders
+            .iter()
+            .zip(&self.prev_borders)
+            .enumerate()
+            .filter(|(_, (now, old))| {
+                let now = if enabled && now.id != 0 {
+                    **now
+                } else {
+                    BorderRef::default()
+                };
+                let old = if previous && old.id != 0 {
+                    **old
+                } else {
+                    BorderRef::default()
+                };
+                now != old
+            })
+            .map(|(index, _)| {
+                let (mut x, y) = ((index % width) as u16, (index / width) as u16);
+                if self.buffer[(x, y)].diff_option == ratatui::buffer::CellDiffOption::Skip && x > 0
+                {
+                    x -= 1;
+                }
+                (x, y)
+            });
+        positions.extend(changed);
+        positions.sort_unstable_by_key(|&(x, y)| (y, x));
+        positions.dedup();
+        positions
     }
 }

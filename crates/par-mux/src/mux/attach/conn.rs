@@ -13,6 +13,7 @@ pub(crate) use crate::mux::handshake::stamp_mismatch_is_quiet;
 use crate::mux::handshake::{assess_linked, served_stamp, skew_note};
 pub(crate) use crate::mux::handshake::{parse_command_features, parse_feature_tokens};
 use crossbeam_channel::{Receiver, RecvTimeoutError, TryRecvError};
+use par_term_emu_core::cell_borders::CellBorderFeatures;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use std::io;
 use std::path::Path;
@@ -281,12 +282,30 @@ fn host_colors() -> (&'static str, &'static str) {
 /// `OK`, `Some(false)` for an error reply or a DA1 that arrived with no
 /// kitty answer before it (the host does not speak the protocol), `None`
 /// when the query was not sent or nothing answered in the window.
+/// `cell_borders` is the cell border query's answer: the feature list of
+/// a `cell-border;ok` reply that arrived before DA1, `None` for a DA1
+/// with no such reply (no support), an empty list, or no query.
 #[derive(Default)]
 pub(crate) struct HostProbe {
     pub background: Option<(u8, u8, u8)>,
     pub cell_pixels: Option<(u16, u16)>,
     pub kitty_graphics: Option<bool>,
+    pub cell_borders: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
     pub primer: Vec<u8>,
+    pub awaiting_border_da1: bool,
+}
+
+/// Which queries one probe batch carries. Every one is optional, and
+/// whichever are requested share the batch's single DA1 sentinel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ProbeQueries {
+    /// The render client's frame queries: the OSC 11 background and the
+    /// XTWINOPS cell pixels.
+    pub frame: bool,
+    /// The kitty graphics support query.
+    pub kitty: bool,
+    /// The cell border capability query.
+    pub cell_borders: bool,
 }
 
 /// The image id the kitty support query carries — the client's own; the
@@ -294,14 +313,44 @@ pub(crate) struct HostProbe {
 pub(crate) const KITTY_QUERY_ID: u32 = 31;
 
 /// The kitty graphics support query (a 1x1 RGB direct-data image,
-/// `a=q`) followed by DA1: every terminal answers DA1, and a kitty-capable
-/// one answers the query first, so a DA1 reply with no kitty reply
-/// before it is a definite "unsupported" (kitty's documented detection).
+/// `a=q`).
 #[cfg(unix)]
-pub(crate) const KITTY_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+pub(crate) const KITTY_QUERY_BODY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+
+/// The cell border capability query, `DCS 1 + b cell-border;q ST`.
+#[cfg(unix)]
+pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
+
+/// Primary Device Attributes: the batch's sentinel. Every terminal
+/// answers it, and answers come in order, so a support query's reply
+/// shows up before the DA1 reply or the host does not speak that
+/// protocol (kitty's documented detection; the border spec's).
+#[cfg(unix)]
+pub(crate) const DA1_QUERY: &[u8] = b"\x1b[c";
+
+/// The probe batch for `queries`: the frame queries, then the kitty and
+/// cell border support queries, then the one DA1 sentinel when either
+/// support query rides.
+#[cfg(unix)]
+pub(crate) fn probe_query(queries: ProbeQueries) -> Vec<u8> {
+    let mut query = Vec::new();
+    if queries.frame {
+        query.extend_from_slice(b"\x1b]11;?\x1b\\\x1b[16t");
+    }
+    if queries.kitty {
+        query.extend_from_slice(KITTY_QUERY_BODY);
+    }
+    if queries.cell_borders {
+        query.extend_from_slice(CELL_BORDER_QUERY);
+    }
+    if queries.kitty || queries.cell_borders {
+        query.extend_from_slice(DA1_QUERY);
+    }
+    query
+}
 
 /// Whether a kitty graphics reply payload — the bytes between `ESC _ G`
-/// and the ST — answers [`KITTY_QUERY`]: `Some(true)` for `OK`,
+/// and the ST — answers [`KITTY_QUERY_BODY`]: `Some(true)` for `OK`,
 /// `Some(false)` for an error message, `None` for another id.
 pub(crate) fn kitty_query_reply(payload: &[u8]) -> Option<bool> {
     let text = std::str::from_utf8(payload).ok()?;
@@ -339,26 +388,26 @@ pub(crate) fn kitty_query_reply(payload: &[u8]) -> Option<bool> {
 /// size, so a missed probe can never paint a wrong color or size a pane
 /// grid wrong.
 ///
-/// With `kitty_query` the probe also writes [`KITTY_QUERY`] and waits for
-/// its answer (the kitty reply or the DA1 sentinel) within the same
-/// window; a missed answer stays `None` and a late one reaches the stdin
-/// parser, which reports it.
+/// With `queries.kitty` the probe also writes [`KITTY_QUERY_BODY`] and
+/// waits for its answer (the kitty reply or the DA1 sentinel) within the
+/// same window; a missed answer stays `None` and a late one reaches the
+/// stdin parser, which reports it. `queries.cell_borders` rides the same
+/// way: a `cell-border;ok` reply before DA1 is support, a DA1 without
+/// one is not.
 #[cfg(unix)]
-pub(crate) fn probe_host_terminal(kitty_query: bool) -> HostProbe {
+pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
     use nix::poll;
     use std::io::{Read as _, Write as _};
     use std::os::fd::AsFd as _;
     {
         let mut out = std::io::stdout().lock();
-        let mut query = b"\x1b]11;?\x1b\\\x1b[16t".to_vec();
-        if kitty_query {
-            query.extend_from_slice(KITTY_QUERY);
-        }
+        let query = probe_query(queries);
         if out.write_all(&query).is_err() || out.flush().is_err() {
             return HostProbe::default();
         }
     }
-    let mut kitty_pending = kitty_query;
+    let mut kitty_pending = queries.kitty;
+    let mut borders_pending = queries.cell_borders;
     let deadline = std::time::Instant::now() + Duration::from_millis(150);
     let mut probe = HostProbe::default();
     let mut acc: Vec<u8> = Vec::new();
@@ -399,16 +448,25 @@ pub(crate) fn probe_host_terminal(kitty_query: bool) -> HostProbe {
                         probe.kitty_graphics = Some(ok);
                     }
                 }
+                ProbeReply::CellBorders(features) => {
+                    // An `ok` with no feature draws nothing: no support.
+                    if borders_pending && !features.is_empty() {
+                        probe.cell_borders = Some(features);
+                    }
+                }
                 ProbeReply::DeviceAttributes => {
                     if kitty_pending && probe.kitty_graphics.is_none() {
                         probe.kitty_graphics = Some(false);
                     }
                     kitty_pending = false;
+                    borders_pending = false;
                 }
             }
             acc = leftover;
         }
-        if probe.background.is_some() && probe.cell_pixels.is_some() && !kitty_pending {
+        let frame_done =
+            !queries.frame || (probe.background.is_some() && probe.cell_pixels.is_some());
+        if frame_done && !kitty_pending && !borders_pending {
             break;
         }
         if acc.len() > 256 {
@@ -416,6 +474,7 @@ pub(crate) fn probe_host_terminal(kitty_query: bool) -> HostProbe {
         }
     }
     probe.primer = acc;
+    probe.awaiting_border_da1 = borders_pending;
     probe
 }
 
@@ -493,7 +552,7 @@ fn find_xtwinops_cell_reply(bytes: &[u8]) -> Option<((u16, u16), core::ops::Rang
     Some(((width, height), start..start + "\x1b[6;".len() + end + 1))
 }
 
-/// Locate a complete kitty graphics reply to [`KITTY_QUERY`]
+/// Locate a complete kitty graphics reply to [`KITTY_QUERY_BODY`]
 /// (`ESC _ G i=31 ; OK|<error> ST`) and return whether it is `OK`, plus
 /// its byte span. `None` while absent or incomplete, or when the reply
 /// carries another id.
@@ -507,7 +566,7 @@ fn find_kitty_reply(bytes: &[u8]) -> Option<(bool, core::ops::Range<usize>)> {
 }
 
 /// Locate a complete primary device-attributes reply (`CSI ? Ps… c`, the
-/// DA1 answer that follows [`KITTY_QUERY`]) and return its byte span.
+/// DA1 answer that follows it) and return its byte span.
 #[cfg(unix)]
 fn find_da1_reply(bytes: &[u8]) -> Option<core::ops::Range<usize>> {
     let mut from = 0;
@@ -525,12 +584,36 @@ fn find_da1_reply(bytes: &[u8]) -> Option<core::ops::Range<usize>> {
     None
 }
 
+/// Locate a complete cell border capability reply (`DCS 1 + b
+/// cell-border;ok;VERSION;FEATURES ST`, the answer to
+/// the launch probe) and return its feature list plus its byte
+/// span; unknown feature names are dropped. `None` while absent or
+/// incomplete, or for any other DCS payload (the `q` echo, another
+/// namespace, a non-`ok` answer). The stdin parser's late-reply arm
+/// reads it on every platform.
+pub(crate) fn find_border_reply(
+    bytes: &[u8],
+) -> Option<(CellBorderFeatures, core::ops::Range<usize>)> {
+    let start = bytes.windows(5).position(|w| w == b"\x1bP1+b")?;
+    let body = &bytes[start + 5..];
+    let end = body.windows(2).position(|w| w == b"\x1b\\")?;
+    let payload = std::str::from_utf8(&body[..end]).ok()?;
+    let features = payload
+        .strip_prefix("cell-border;ok;")?
+        .split_once(';')?
+        .1
+        .parse()
+        .ok()?;
+    Some((features, start..start + 5 + end + 2))
+}
+
 /// One probed reply kind, for [`split_around_reply`].
 #[cfg(unix)]
 enum ProbeReply {
     Background((u8, u8, u8)),
     CellPixels((u16, u16)),
     Kitty(bool),
+    CellBorders(CellBorderFeatures),
     DeviceAttributes,
 }
 
@@ -548,6 +631,7 @@ fn split_around_reply(acc: &[u8]) -> Option<(ProbeReply, Vec<u8>)> {
         find_osc_color_reply(acc).map(|(c, span)| (ProbeReply::Background(c), span)),
         find_xtwinops_cell_reply(acc).map(|(p, span)| (ProbeReply::CellPixels(p), span)),
         find_kitty_reply(acc).map(|(ok, span)| (ProbeReply::Kitty(ok), span)),
+        find_border_reply(acc).map(|(features, span)| (ProbeReply::CellBorders(features), span)),
         find_da1_reply(acc).map(|span| (ProbeReply::DeviceAttributes, span)),
     ];
     let (reply, span) = candidates
@@ -561,7 +645,7 @@ fn split_around_reply(acc: &[u8]) -> Option<(ProbeReply, Vec<u8>)> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn probe_host_terminal(_kitty_query: bool) -> HostProbe {
+pub(crate) fn probe_host_terminal(_queries: ProbeQueries) -> HostProbe {
     HostProbe::default()
 }
 
@@ -692,7 +776,9 @@ mod tests {
             match reply {
                 ProbeReply::Background(c) => background = Some(c),
                 ProbeReply::CellPixels(p) => cell_pixels = Some(p),
-                ProbeReply::Kitty(_) | ProbeReply::DeviceAttributes => {}
+                ProbeReply::Kitty(_)
+                | ProbeReply::CellBorders(_)
+                | ProbeReply::DeviceAttributes => {}
             }
             acc = leftover;
         }
@@ -710,7 +796,9 @@ mod tests {
             match reply {
                 ProbeReply::Background(c) => background = Some(c),
                 ProbeReply::CellPixels(p) => cell_pixels = Some(p),
-                ProbeReply::Kitty(_) | ProbeReply::DeviceAttributes => {}
+                ProbeReply::Kitty(_)
+                | ProbeReply::CellBorders(_)
+                | ProbeReply::DeviceAttributes => {}
             }
             acc = leftover;
         }
@@ -778,6 +866,94 @@ mod tests {
         assert!(matches!(reply, ProbeReply::Kitty(false)));
         assert!(split_around_reply(b"\x1b_Gi=9;OK\x1b\\").is_none());
         assert!(split_around_reply(b"\x1b_Gi=31;OK").is_none(), "incomplete");
+    }
+
+    /// The cell border capability query's two answer shapes: a host that
+    /// speaks the protocol answers `cell-border;ok;VERSION;FEATURES`
+    /// before DA1 and the reply yields the feature list (unknown names
+    /// dropped); a DA1 with no border reply before it means no support.
+    /// Both strip in stream order with keystrokes kept for the primer, a
+    /// reply for another DCS namespace is not the query's, and a split
+    /// reply stays pending.
+    #[test]
+    fn cell_border_reply_before_da1_yields_support_and_da1_alone_yields_none() {
+        use par_term_emu_core::cell_borders::CellBorderFeatures;
+        let mut acc: Vec<u8> =
+            b"x\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette,style\x1b\\\x1b[?62;4;22cy"
+                .to_vec();
+        let mut seen = Vec::new();
+        while let Some((reply, leftover)) = split_around_reply(&acc) {
+            seen.push(match reply {
+                ProbeReply::CellBorders(list) => format!("borders {list}"),
+                ProbeReply::DeviceAttributes => "da1".to_string(),
+                _ => "other".to_string(),
+            });
+            acc = leftover;
+        }
+        assert_eq!(
+            seen,
+            [
+                "borders pen,rect,half,center,palette,style".to_string(),
+                "da1".to_string()
+            ]
+        );
+        assert_eq!(acc, b"xy");
+
+        let (reply, leftover) = split_around_reply(b"\x1b[?1;2c").expect("da1 alone");
+        assert!(matches!(reply, ProbeReply::DeviceAttributes));
+        assert!(leftover.is_empty());
+
+        let (reply, _) = split_around_reply(b"\x1bP1+bcell-border;ok;1;pen,rect,fork\x1b\\")
+            .expect("reply with an unknown feature");
+        let ProbeReply::CellBorders(list) = reply else {
+            panic!("expected the border reply");
+        };
+        assert_eq!(list, CellBorderFeatures::PEN | CellBorderFeatures::RECT);
+
+        assert!(split_around_reply(b"\x1bP1+bother;ok\x1b\\").is_none());
+        assert!(
+            split_around_reply(b"\x1bP1+bcell-border;ok;1;pen").is_none(),
+            "incomplete"
+        );
+        assert!(split_around_reply(b"\x1bP1+bcell-border;q\x1b\\").is_none());
+    }
+
+    /// The batch's composition: the kitty query and the border query share
+    /// the one DA1 sentinel, which comes last; neither requested sends
+    /// neither.
+    #[test]
+    fn probe_batch_orders_the_queries_before_the_single_da1_sentinel() {
+        assert_eq!(
+            probe_query(ProbeQueries {
+                frame: true,
+                ..ProbeQueries::default()
+            }),
+            b"\x1b]11;?\x1b\\\x1b[16t"
+        );
+        assert_eq!(
+            probe_query(ProbeQueries {
+                frame: true,
+                kitty: true,
+                ..ProbeQueries::default()
+            }),
+            b"\x1b]11;?\x1b\\\x1b[16t\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c"
+        );
+        assert_eq!(
+            probe_query(ProbeQueries {
+                frame: true,
+                cell_borders: true,
+                ..ProbeQueries::default()
+            }),
+            b"\x1b]11;?\x1b\\\x1b[16t\x1bP1+bcell-border;q\x1b\\\x1b[c"
+        );
+        assert_eq!(
+            probe_query(ProbeQueries {
+                frame: false,
+                kitty: true,
+                cell_borders: true
+            }),
+            b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1bP1+bcell-border;q\x1b\\\x1b[c"
+        );
     }
 
     /// No reply in the window: the probe's fallback shapes — the locator

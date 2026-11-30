@@ -23,6 +23,7 @@ use par_term_emu_core::tmux_control::TmuxNotification;
 use ratatui::buffer::Cell as RtCell;
 use ratatui::style::Color as RtColor;
 use std::collections::{HashMap, VecDeque};
+pub(super) mod cell_borders;
 mod chord_router;
 mod chrome;
 mod copy_mode;
@@ -63,6 +64,7 @@ mod status_patch;
 mod toast;
 mod trace;
 
+use cell_borders::CellBorder;
 use chord_router::ChordRouter;
 use chrome::ChromeRows;
 use cursor::CursorState;
@@ -263,13 +265,22 @@ pub struct PaneRenderer {
     /// image cell-span math uses it, so an image advances the mirror's
     /// cursor by the same rows the daemon's pane advanced.
     cell_px: (u32, u32),
+    /// Whether frames carry the panes' cell borders (config
+    /// `cell-borders` and the host's capability answer, decided by the
+    /// session): the diff then includes border-only changes and the
+    /// flush resolves each bordered cell's pen. The emulators store
+    /// borders either way.
+    emit_borders: bool,
+    previous_emit_borders: bool,
 }
 
 /// Sink the flush loop writes through, so the frame path is testable
 /// headless (the real sink writes to stdout; a test records cells).
 pub(crate) trait FlushSink {
-    /// Write one frame's diff.
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)]);
+    /// Write one frame's diff. `borders` lists the bordered cells by
+    /// index into `diff` (empty for the chrome rows); a sink that cannot
+    /// draw them ignores the list.
+    fn flush(&mut self, diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBorder)]);
     /// Bracket a full repaint (first frame, resize re-fit): the real sink
     /// clears the screen and hides the cursor here.
     fn repaint_all(&mut self);
@@ -445,6 +456,10 @@ struct WindowSession {
     /// The panes' kitty graphics as the host holds them (config
     /// `kitty-graphics`, gated on the host's query answer).
     kitty: kitty::HostGraphics,
+    /// The panes' cell borders on the host (config `cell-borders`, gated
+    /// on the host's capability answer) and the report the daemon holds
+    /// of this client's host.
+    borders: cell_borders::HostBorders,
     /// The color theme choice and the host appearance it follows (config
     /// `theme`/`theme-dark`/`theme-light`; the OSC 11 background and
     /// mode-2031 reports feed the appearance).
@@ -773,6 +788,7 @@ impl WindowSession {
             cursor: CursorState::new(std::time::Instant::now()),
             pointer: pointer::PointerState::default(),
             kitty: kitty::HostGraphics::default(),
+            borders: cell_borders::HostBorders::default(),
             theme: crate::mux::theme::ThemeSelection::default(),
             project_poll: std::time::Instant::now(),
             detach_requested: false,
@@ -847,6 +863,10 @@ impl WindowSession {
             if self.pump_resize(conn, sink, &mut current_size)?.is_break() {
                 return Ok(());
             }
+
+            // 5b. A reload moved the cell border decision: the daemon's
+            //     record of this host follows it.
+            self.flush_border_report(conn);
 
             // 6. Status: the slow-cadence polls, then the throttled re-query.
             if self.pump_status(conn).is_break() {

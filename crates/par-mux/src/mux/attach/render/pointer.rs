@@ -89,7 +89,12 @@ mod tests {
     }
 
     impl FlushSink for RawSink {
-        fn flush(&mut self, _diff: &[(u16, u16, RtCell)]) {}
+        fn flush(
+            &mut self,
+            _diff: &[(u16, u16, RtCell)],
+            _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        ) {
+        }
         fn repaint_all(&mut self) {}
         fn place_cursor(&mut self, _cursor: Option<(u16, u16, CursorStyle)>) {}
         fn write_raw(&mut self, bytes: &[u8]) {

@@ -124,7 +124,6 @@ impl MuxTree {
             kill_detached(pane);
             return Err(MuxError::NoSuchPane(target));
         }
-        self.configure_pane_borders(&pane, self.session_of_window(window_id));
         self.panes.insert(pane_id, pane);
         // Through the choke point: it ends the zoom that would hide the
         // new pane, indexes the new pane (ARC-096), and re-fits every
@@ -1129,8 +1128,13 @@ impl MuxTree {
                 self.pane_window.remove(pane);
             }
         }
+        let session = self.session_of_window(window_id);
         for pane in after {
-            self.pane_window.insert(*pane, window_id);
+            if self.pane_window.insert(*pane, window_id) != Some(window_id) {
+                if let Some(pane) = self.panes.get(pane) {
+                    self.configure_pane_borders(pane, session);
+                }
+            }
         }
     }
 

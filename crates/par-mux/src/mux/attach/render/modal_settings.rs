@@ -389,6 +389,12 @@ const GENERAL_ROWS: &[SettingSpec] = &[
         |v, _| FieldVal::Bool(v.kitty_graphics),
     ),
     SettingSpec::new(
+        "cell-borders",
+        "cell borders",
+        SettingKind::Choice(&["auto", "on", "off"]),
+        |v, _| FieldVal::Text(v.cell_borders.clone()),
+    ),
+    SettingSpec::new(
         "session-picker",
         "session picker",
         SettingKind::Toggle,
@@ -661,6 +667,9 @@ pub(super) struct SettingsValues {
     pub copy_mode_auto_exit: bool,
     pub change_cursor_shape: bool,
     pub kitty_graphics: bool,
+    /// The cell border spelling in force (config `cell-borders`): `auto`,
+    /// `on`, or `off`.
+    pub cell_borders: String,
     pub session_picker: bool,
     pub prefer_default_workspace: bool,
     pub git_status: bool,
@@ -992,6 +1001,7 @@ impl WindowSession {
             copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
             change_cursor_shape: self.cursor.change_cursor_shape,
             kitty_graphics: self.kitty.enabled,
+            cell_borders: self.borders.setting.clone(),
             session_picker: self.session_picker,
             prefer_default_workspace: self.prefer_default_workspace,
             git_status: self.git_status,
@@ -1478,6 +1488,7 @@ mod tests {
             copy_mode_auto_exit: true,
             change_cursor_shape: false,
             kitty_graphics: true,
+            cell_borders: "auto".to_string(),
             session_picker: false,
             prefer_default_workspace: false,
             git_status: true,

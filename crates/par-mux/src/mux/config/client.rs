@@ -420,6 +420,18 @@ pub struct ClientSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub kitty_graphics: Option<bool>,
+    /// Cell borders (the `cell-border` protocol) on the host terminal:
+    /// `auto` (the default — only when the host answers the launch
+    /// capability query), `on` (still requiring a positive reply), or `off`. The pane
+    /// applications' border commands are stored either way; the value
+    /// decides whether the host draws them and whether the panes
+    /// advertise the protocol.
+    #[serde(
+        default,
+        rename = "cell-borders",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cell_borders: Option<String>,
     /// A target-less attach against several sessions opens an inline
     /// session picker instead of refusing (both modes; only when stdin
     /// and stdout are both terminals). Default off.

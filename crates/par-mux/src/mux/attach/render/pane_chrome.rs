@@ -165,7 +165,9 @@ impl PaneRenderer {
             }
             let is_vertical = axis == Axis::Vertical;
             if !is_vertical && vertical.iter().any(|&(vx, vy, _, _)| vx == x && vy == y) {
-                self.frames.buffer[(x, y)].set_symbol(self.glyphs.cross());
+                self.frames
+                    .chrome_cell(x, y)
+                    .set_symbol(self.glyphs.cross());
                 continue;
             }
             let glyph = if is_vertical {
@@ -184,7 +186,7 @@ impl PaneRenderer {
                 active,
                 plain,
             );
-            let cell = &mut self.frames.buffer[(x, y)];
+            let cell = self.frames.chrome_cell(x, y);
             cell.reset();
             if let Some(bg) = self.bg {
                 cell.set_bg(bg);
@@ -259,7 +261,7 @@ impl PaneRenderer {
                     } else {
                         self.glyphs.vertical()
                     };
-                    let cell = &mut self.frames.buffer[(x, y)];
+                    let cell = self.frames.chrome_cell(x, y);
                     cell.reset();
                     if let Some(bg) = self.bg {
                         cell.set_bg(bg);
@@ -287,7 +289,7 @@ impl PaneRenderer {
                 plain_border_style(plain)
             };
             for (j, ch) in chars.into_iter().enumerate() {
-                let cell = &mut self.frames.buffer[(x + j as u16, y)];
+                let cell = self.frames.chrome_cell(x + j as u16, y);
                 cell.reset();
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);

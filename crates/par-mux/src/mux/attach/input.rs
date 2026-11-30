@@ -196,6 +196,10 @@ pub(crate) enum HostReport {
     /// The kitty graphics support query's answer arriving after the
     /// launch probe (`true` = the host answered `OK`).
     KittyGraphics(bool),
+    /// The cell border capability query's answer arriving after the
+    /// launch probe: the replied feature list (`None` for an `ok` with
+    /// no feature, which draws nothing).
+    CellBorders(Option<par_term_emu_core::cell_borders::CellBorderFeatures>),
 }
 
 impl InputParser {
@@ -346,6 +350,31 @@ impl InputParser {
                             self.host_reports.push(HostReport::KittyGraphics(ok));
                         }
                         EscapeScan::Token(Token::Bytes(Vec::new()), 3 + end + 2)
+                    }
+                    None if data.len() > 512 => {
+                        EscapeScan::Token(Token::Bytes(Vec::new()), data.len())
+                    }
+                    None => EscapeScan::Incomplete(data.len()),
+                }
+            }
+            // A cell border capability reply (`ESC P 1 + b … ST`) the
+            // probe's window missed: the support query's late answer,
+            // reported to the session; any other DCS is dropped whole.
+            // Without this arm the reply would forward to the pane as
+            // Alt+P and typed text. The DA1 behind it needs no arm: an
+            // unknown CSI final is already consumed and dropped.
+            b'P' if data.len() >= 5 && &data[2..5] == b"1+b" => {
+                match data[5..].windows(2).position(|w| w == b"\x1b\\") {
+                    Some(end) => {
+                        let reply = &data[..5 + end + 2];
+                        if let Some((features, _)) =
+                            crate::mux::attach::conn::find_border_reply(reply)
+                        {
+                            self.host_reports.push(HostReport::CellBorders(
+                                (!features.is_empty()).then_some(features),
+                            ));
+                        }
+                        EscapeScan::Token(Token::Bytes(Vec::new()), reply.len())
                     }
                     None if data.len() > 512 => {
                         EscapeScan::Token(Token::Bytes(Vec::new()), data.len())
@@ -1108,6 +1137,58 @@ mod tests {
         assert!(parser.take_host_reports().is_empty());
     }
 
+    /// A cell border capability reply (`ESC P 1 + b cell-border;ok;… ST`)
+    /// the probe's window missed is consumed whole (split reads
+    /// included) and queued as the host's answer; the DA1 that follows it
+    /// is dropped like any unknown CSI, and another DCS is dropped
+    /// whole. Without the arm the reply would forward to the pane as
+    /// Alt+P and typed text.
+    #[test]
+    fn late_cell_border_reply_reports_and_never_reaches_the_pane() {
+        use par_term_emu_core::cell_borders::CellBorderFeatures;
+        let forwarded = |tokens: &[Token]| -> Vec<u8> {
+            tokens
+                .iter()
+                .flat_map(|t| match t {
+                    Token::Bytes(b) => b.clone(),
+                    _ => b"<key>".to_vec(),
+                })
+                .collect()
+        };
+        let mut parser = InputParser::default();
+        let tokens = parser.feed(b"a\x1bP1+bcell-border;ok;1;pen,rect\x1b\\\x1b[?62;4;22cb");
+        assert_eq!(forwarded(&tokens), b"ab");
+        assert_eq!(
+            parser.take_host_reports(),
+            vec![HostReport::CellBorders(Some(
+                CellBorderFeatures::PEN | CellBorderFeatures::RECT
+            ))]
+        );
+        assert!(
+            parser.feed(b"\x1bP1+bcell-border;ok;1;pe").is_empty(),
+            "split held"
+        );
+        let tokens = parser.feed(b"n\x1b\\c");
+        assert_eq!(forwarded(&tokens), b"c");
+        assert_eq!(
+            parser.take_host_reports(),
+            vec![HostReport::CellBorders(Some(CellBorderFeatures::PEN))]
+        );
+        let tokens = parser.feed(b"\x1bP1+bcell-border;ok;1;\x1b\\x");
+        assert_eq!(forwarded(&tokens), b"x");
+        assert_eq!(
+            parser.take_host_reports(),
+            vec![HostReport::CellBorders(None)]
+        );
+        // The query echoed, a foreign namespace, and an `ok` with no
+        // FEATURES field: dropped whole, nothing reported.
+        let tokens = parser.feed(
+            b"\x1bP1+bcell-border;q\x1b\\y\x1bP1+bother;1\x1b\\z\x1bP1+bcell-border;ok;1\x1b\\w",
+        );
+        assert_eq!(forwarded(&tokens), b"yzw");
+        assert!(parser.take_host_reports().is_empty());
+    }
+
     /// The mode-2031 color-scheme report (`CSI ? 997 ; 1|2 n`) is
     /// consumed whole (split reads included) and queued as the host
     /// appearance; another private report is dropped, never forwarded.
@@ -1463,4 +1544,83 @@ mod tests {
         assert!(tokens.iter().all(|t| matches!(t, Token::Paste(_))));
         resync_health_check(&parser.feed(b"x"));
     }
+}
+
+/// Passthrough keeps bytes verbatim except for the outstanding launch probe.
+#[derive(Default)]
+pub(super) struct BorderProbeInput {
+    pub(super) pending: Vec<u8>,
+    pub(super) report: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
+    pub(super) awaiting_da1: bool,
+}
+
+impl BorderProbeInput {
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if !self.awaiting_da1 {
+            return bytes.to_vec();
+        }
+        let mut data = std::mem::take(&mut self.pending);
+        data.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < data.len() {
+            let rest = &data[i..];
+            if !self.awaiting_da1 {
+                out.extend_from_slice(rest);
+                break;
+            }
+            const BORDER: &[u8] = b"\x1bP1+bcell-border;ok;";
+            const DA1: &[u8] = b"\x1b[?";
+            if rest.starts_with(BORDER) {
+                if let Some(end) = rest.windows(2).position(|w| w == b"\x1b\\") {
+                    let reply = &rest[..end + 2];
+                    if let Some((features, _)) = super::conn::find_border_reply(reply) {
+                        self.report = (!features.is_empty()).then_some(features);
+                    }
+                    i += reply.len();
+                    continue;
+                }
+                if rest.len() <= 256 {
+                    self.pending.extend_from_slice(rest);
+                    break;
+                }
+            } else if rest.starts_with(DA1) {
+                match rest[DA1.len()..]
+                    .iter()
+                    .position(|b| !b.is_ascii_digit() && *b != b';')
+                {
+                    Some(end) if rest[DA1.len() + end] == b'c' => {
+                        self.awaiting_da1 = false;
+                        i += DA1.len() + end + 1;
+                        continue;
+                    }
+                    None if rest.len() <= 64 => {
+                        self.pending.extend_from_slice(rest);
+                        break;
+                    }
+                    _ => {}
+                }
+            } else if rest.len() > 1 && (BORDER.starts_with(rest) || DA1.starts_with(rest)) {
+                self.pending.extend_from_slice(rest);
+                break;
+            }
+            out.push(data[i]);
+            i += 1;
+        }
+        out
+    }
+}
+
+#[test]
+fn passthrough_probe_filter_preserves_application_replies_after_sentinel() {
+    let mut filter = BorderProbeInput {
+        awaiting_da1: true,
+        ..Default::default()
+    };
+    assert_eq!(filter.feed(b"key\x1bP1+bcell-border;ok;1;pen"), b"key");
+    let application_reply = b"\x1bP1+bcell-border;ok;1;pen,rect\x1b\\";
+    let mut next = b",rect\x1b\\\x1b[?1;2c".to_vec();
+    next.extend_from_slice(application_reply);
+    assert_eq!(filter.feed(&next), application_reply);
+    assert_eq!(filter.report.take().unwrap().to_string(), "pen,rect");
 }

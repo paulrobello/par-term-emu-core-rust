@@ -1,5 +1,6 @@
 //! Cell painting: a pane's live/scrollback grid into its content view, and the modal overlay.
 
+use super::cell_borders::BorderRef;
 use super::{PaneRect, PaneRenderer};
 use par_term_emu_core::cell::CellFlags;
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
@@ -129,6 +130,16 @@ impl PaneRenderer {
                     rect.x + self.geometry.sidebar_w + inset_x + col,
                     rect.y + inset_y + row,
                 );
+                // Recorded before the spacer skip: a wide glyph's pen is
+                // derived from both of its cells.
+                self.frames.set_border(
+                    x,
+                    y,
+                    BorderRef {
+                        pane: rect.pane,
+                        id: core_cell.border_id(),
+                    },
+                );
                 // The wide base already marked this spacer skip; painting
                 // it would clear the mark (reset() clears diff_option).
                 if core_cell.flags().wide_char_spacer() {
@@ -202,7 +213,7 @@ impl PaneRenderer {
                     if y >= self.frames.height {
                         break;
                     }
-                    let cell = &mut self.frames.buffer[(gx, y)];
+                    let cell = self.frames.chrome_cell(gx, y);
                     cell.reset();
                     if let Some(bg) = self.bg {
                         cell.set_bg(bg);

@@ -167,7 +167,7 @@ impl PaneRenderer {
         let content_w = if rail { w } else { w - 1 };
         for y in 0..self.frames.height {
             for x in 0..w {
-                let cell = &mut self.frames.buffer[(x, y)];
+                let cell = self.frames.chrome_cell(x, y);
                 cell.reset();
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);
@@ -189,7 +189,7 @@ impl PaneRenderer {
             // columns (line.x), body rows at col 0.
             if line.active {
                 for x in 0..content_w {
-                    let cell = &mut self.frames.buffer[(x, line.y)];
+                    let cell = self.frames.chrome_cell(x, line.y);
                     cell.reset();
                     cell.set_bg(band);
                 }
@@ -235,7 +235,7 @@ impl PaneRenderer {
                     break;
                 }
                 let is_glyph = if rail { j == 1 } else { ch == STATE_ICON };
-                let cell = &mut self.frames.buffer[(x, line.y)];
+                let cell = self.frames.chrome_cell(x, line.y);
                 cell.set_symbol(&ch.to_string());
                 // The glyph cell carries the status's own shape, so the
                 // working half-circle shows on the rail, the workspace

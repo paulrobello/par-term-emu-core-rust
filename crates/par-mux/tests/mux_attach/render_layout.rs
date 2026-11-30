@@ -2629,3 +2629,92 @@ fn render_mode_kitty_graphics_config_off_sends_nothing() {
     );
     host.killer.kill().ok();
 }
+
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_cell_borders_survive_resize_and_reattach() {
+    use par_term_emu_core::cell_borders::BorderSegments;
+    use par_term_emu_core::terminal::Terminal;
+    let (fixture, _daemon, mut client) = fixture_with_session("cellborderhost");
+    let pane = session_first_pane(&mut client, "att");
+    let dir = tempfile::tempdir().unwrap();
+    let scene = dir.path().join("scene");
+    // The gallery's teal outline stroke, painted in isolation so unrelated
+    // shell startup and chrome cannot satisfy the assertion.
+    std::fs::write(
+        &scene,
+        b"\x1b[2J\x1b[4;5HA\x1b[4;5H\x1bP1+bcell-border;set;3;16;80c5b7;0;1;1;1\x1b\\\x1b[8;1H",
+    )
+    .unwrap();
+    let attach = || {
+        spawn_attach_host(
+            &fixture,
+            &["-t", &pane],
+            "render",
+            KITTY_CLIENT_CONFIG,
+            &[("TERM", "cell-border-test")],
+            false,
+            None,
+        )
+        .0
+    };
+    let mut host = attach();
+    let pen = b"\x1bP1+bcell-border;pen;3;16;80c5b7;0;1\x1b\\";
+    let bytes = cat_into_pane(
+        &mut client,
+        &host,
+        &pane,
+        &scene,
+        pen,
+        "the live bordered cell",
+    );
+    let assert_border = |bytes: &[u8], cols: usize| {
+        let mut term = Terminal::new(cols, 24);
+        term.set_cell_borders(true);
+        term.process(bytes);
+        let grid = term.active_grid();
+        let cell = grid.get(4, 4).unwrap();
+        assert_eq!(cell.c(), 'A');
+        assert_eq!(
+            term.border_store()
+                .get(cell.border_id())
+                .stroke(BorderSegments::TOP)
+                .width,
+            16
+        );
+        assert!(term.border_pen().is_empty());
+    };
+    let mut bytes = bytes;
+    bytes.extend(wait_for_output(
+        &host,
+        b"\x00-never",
+        Duration::from_millis(150),
+    ));
+    assert_border(&bytes, 80);
+    host.master
+        .resize(PtySize {
+            rows: 24,
+            cols: 90,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut bytes = expect_output(&host, pen, common::CEILING, "the resized border");
+    bytes.extend(wait_for_output(
+        &host,
+        b"\x00-never",
+        Duration::from_millis(150),
+    ));
+    assert_border(&bytes, 90);
+    host.killer.kill().ok();
+    let mut second = attach();
+    let mut bytes = expect_output(&second, pen, common::CEILING, "the replayed border");
+    bytes.extend(wait_for_output(
+        &second,
+        b"\x00-never",
+        Duration::from_millis(150),
+    ));
+    assert_border(&bytes, 80);
+    second.killer.kill().ok();
+}

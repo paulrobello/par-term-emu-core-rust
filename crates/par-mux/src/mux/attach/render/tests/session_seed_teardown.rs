@@ -15,7 +15,7 @@ fn settings_row_toggles_the_session_picker() {
     session.enter_settings();
     session.route_stdin_bytes(&mut conn, b"\t\t");
     // The general tab scrolls — reach the picker row before asserting.
-    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjj");
+    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjjj");
     let rows = overlay_text(&session);
     assert!(
         rows.iter()
@@ -45,7 +45,7 @@ fn settings_row_toggles_the_git_badge() {
     // The general tab now carries ten fixed rows (the tab-width rows
     // included) and the panel scrolls — reach the git row before
     // asserting on it.
-    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjjjj");
+    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjjjjj");
     let rows = overlay_text(&session);
     assert!(
         rows.iter()

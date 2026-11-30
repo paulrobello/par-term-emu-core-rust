@@ -636,6 +636,9 @@ impl MuxTree {
         let window_id = window.id;
         for pane in window.panes() {
             self.pane_window.insert(pane, window_id);
+            if let Some(pane) = self.panes.get(&pane) {
+                self.configure_pane_borders(pane, Some(session_id));
+            }
         }
         self.windows.insert(window_id, window);
         self.link_window(session_id, window_id);

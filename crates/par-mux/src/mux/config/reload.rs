@@ -153,6 +153,11 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
         .change_cursor_shape
         .unwrap_or(current.change_cursor_shape);
     let kitty_graphics = file.client.kitty_graphics.unwrap_or(current.kitty_graphics);
+    // The cell border spelling follows the same warn-and-default rule.
+    let cell_borders = match file.client.cell_borders.as_deref() {
+        Some("auto") | Some("on") | Some("off") => file.client.cell_borders.clone().unwrap(),
+        _ => current.cell_borders.clone(),
+    };
     let session_picker = file.client.session_picker.unwrap_or(current.session_picker);
     let prefer_default_workspace = file
         .client
@@ -225,6 +230,7 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
         copy_mode_auto_exit,
         change_cursor_shape,
         kitty_graphics,
+        cell_borders,
         session_picker,
         prefer_default_workspace,
         git_status,

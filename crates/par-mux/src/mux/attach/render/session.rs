@@ -342,6 +342,7 @@ impl WindowSession {
         self.modals.copy_mode_auto_exit = chords.copy_mode_auto_exit;
         self.cursor.change_cursor_shape = chords.change_cursor_shape;
         self.set_kitty_enabled(chords.kitty_graphics);
+        self.set_cell_borders(&chords.cell_borders);
         let eff = crate::mux::config::resolve(file, &crate::mux::config::Overrides::default());
         self.set_border_colors(
             crate::mux::config::parse_hex_color(&eff.border_active_color)
@@ -417,6 +418,7 @@ impl WindowSession {
                 self.notify.outbox.extend_from_slice(b"\x1b]11;?\x1b\\");
             }
             HostReport::KittyGraphics(ok) => self.set_kitty_supported(ok),
+            HostReport::CellBorders(features) => self.observe_host_borders(conn, features),
         }
     }
 
@@ -601,6 +603,7 @@ impl WindowSession {
         pane: &str,
     ) -> Result<bool, String> {
         self.window = window;
+        self.report_host_borders(conn, pane);
 
         // Size report against the window: the daemon resizes the window
         // to the renderer's grid (the T4.C window-size policy) and the
@@ -1211,7 +1214,7 @@ impl WindowSession {
             .into_iter()
             .map(|(x, _y, cell)| (x, bottom, cell))
             .collect();
-        sink.flush(&rebased);
+        sink.flush(&rebased, &[]);
         true
     }
 
@@ -1300,13 +1303,20 @@ impl WindowSession {
         if self.renderer.needs_frame() {
             let mut diff = self.renderer.render_frame();
             if !diff.is_empty() {
+                // Resolved before the rebase: the borders read the frame
+                // buffers' own coordinates.
+                let borders = self.renderer.frame_borders(&diff);
                 // Rebase the owned diff in place: no second vector, no
                 // cell clones (ARC-132).
                 for (x, y, _) in &mut diff {
                     (*x, *y) = geometry.frame_to_host(*x, *y);
                 }
-                sink.flush(&diff);
-                trace_input(format_args!("frame painted cells={}", diff.len()));
+                sink.flush(&diff, &borders);
+                trace_input(format_args!(
+                    "frame painted cells={} borders={}",
+                    diff.len(),
+                    borders.len()
+                ));
                 flushed = true;
             }
         }
@@ -1510,7 +1520,7 @@ impl WindowSession {
         if diff.is_empty() {
             return false;
         }
-        sink.flush(&diff);
+        sink.flush(&diff, &[]);
         true
     }
 
@@ -1528,7 +1538,7 @@ impl WindowSession {
             .into_iter()
             .map(|(x, y, cell)| (x, y + session_rows, cell))
             .collect::<Vec<_>>();
-        sink.flush(&diff);
+        sink.flush(&diff, &[]);
         true
     }
 }

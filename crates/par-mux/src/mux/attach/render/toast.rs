@@ -88,7 +88,7 @@ impl PaneRenderer {
         let dim = RtStyle::default().add_modifier(RtModifier::DIM);
         for y in y0..y0 + h {
             for x in x0..x0 + w {
-                let cell = &mut self.frames.buffer[(x, y)];
+                let cell = self.frames.chrome_cell(x, y);
                 cell.reset();
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);
@@ -116,7 +116,7 @@ impl PaneRenderer {
                 if x >= x0 + w - 1 {
                     break;
                 }
-                let cell = &mut self.frames.buffer[(x, y)];
+                let cell = self.frames.chrome_cell(x, y);
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(style);
             }

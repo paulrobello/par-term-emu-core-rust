@@ -14,7 +14,7 @@
 //!
 //! Fallback: the launch probe asks the host with a kitty query
 //! (`a=q`, followed by DA1 as the answer-ordering sentinel — see
-//! `conn::KITTY_QUERY`). Nothing is ever drawn unless the host answered
+//! `conn::KITTY_QUERY_BODY`). Nothing is ever drawn unless the host answered
 //! `OK` — a host without kitty graphics receives only the one query,
 //! which the seed's screen clear wipes if the host printed it.
 

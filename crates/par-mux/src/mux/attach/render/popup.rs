@@ -13,6 +13,7 @@
 //! (the stream ends) or on prefix + the popup's key again; closing kills
 //! the scratch window.
 
+use super::cell_borders::BorderRef;
 use super::paint::{map_color, map_flags};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
@@ -94,6 +95,9 @@ pub(in crate::mux::attach) struct PopupView {
     pub(super) title: String,
     /// `None` until the stream's seed arrives (the box paints empty).
     pub(super) emulator: Option<PaneEmulator>,
+    /// The mirrored pane's id, once the scratch window answered: the
+    /// key its cells' borders resolve under.
+    pub(super) pane: Option<u32>,
 }
 
 impl PopupView {
@@ -177,7 +181,7 @@ impl PaneRenderer {
         let bg = self.bg;
         for y in outer.y..(outer.y + outer.height).min(height) {
             for x in outer.x..(outer.x + outer.width).min(width) {
-                let cell = &mut self.frames.buffer[(x, y)];
+                let cell = self.frames.chrome_cell(x, y);
                 cell.reset();
                 if let Some(bg) = bg {
                     cell.set_bg(bg);
@@ -202,7 +206,7 @@ impl PaneRenderer {
         for (i, ch) in label.chars().take(room).enumerate() {
             let x = outer.x + 2 + i as u16;
             if x < width && outer.y < height {
-                let cell = &mut self.frames.buffer[(x, outer.y)];
+                let cell = self.frames.chrome_cell(x, outer.y);
                 cell.set_symbol(&ch.to_string());
                 cell.set_style(accent);
             }
@@ -222,10 +226,22 @@ impl PaneRenderer {
                 let Some(core) = grid.get(col as usize, row as usize) else {
                     continue;
                 };
+                let popup_pane = self.popup.as_ref().and_then(|view| view.pane);
                 if core.flags().wide_char_spacer() {
+                    // The spacer never paints, but the base's pen reads it.
+                    if let Some(pane) = popup_pane {
+                        self.frames.set_border(
+                            x,
+                            y,
+                            BorderRef {
+                                pane,
+                                id: core.border_id(),
+                            },
+                        );
+                    }
                     continue;
                 }
-                let cell = &mut self.frames.buffer[(x, y)];
+                let cell = self.frames.chrome_cell(x, y);
                 let mut symbol = String::from(core.c());
                 for comb in core.combining() {
                     symbol.push(*comb);
@@ -236,6 +252,18 @@ impl PaneRenderer {
                     cell.set_bg(map_color(core.bg()));
                 }
                 cell.set_style(map_flags(core.flags()));
+                // After the paint, which drops the cell's border: the
+                // popup's pane content carries its own.
+                if let Some(pane) = popup_pane {
+                    self.frames.set_border(
+                        x,
+                        y,
+                        BorderRef {
+                            pane,
+                            id: core.border_id(),
+                        },
+                    );
+                }
                 if core.width() == 2 && col + 1 < cols && x + 1 < width {
                     self.frames.buffer[(x + 1, y)].set_diff_option(CellDiffOption::Skip);
                 }
@@ -289,6 +317,7 @@ impl WindowSession {
             outer: geometry.outer,
             title: popup.title().to_string(),
             emulator: None,
+            pane: None,
         }));
         self.modals.popup = Some(OpenPopup {
             popup,
@@ -349,6 +378,9 @@ impl WindowSession {
                         if let Some(open) = s.modals.popup.as_mut() {
                             open.pane = Some(pane);
                             open.link = Some(link);
+                        }
+                        if let Some(view) = s.renderer.popup.as_mut() {
+                            view.pane = Some(pane);
                         }
                     }
                     Err(err) => s.drop_popup(c, &format!("popup failed: {err}")),

@@ -206,6 +206,7 @@ fn spawn_attach_host(
     let to_child = SharedWriter(writer.clone());
     let mut from_child = pair.master.try_clone_reader().expect("master reader");
     let answer = SharedWriter(writer);
+    let border_host = env.contains(&("TERM", "cell-border-test"));
     let (tx, rx) = channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -226,25 +227,22 @@ fn spawn_attach_host(
                         // answered once per query.
                         pending.drain(..pos + 4);
                     }
-                    while let Some(pos) = pending
-                        .windows(KITTY_QUERY_PREFIX.len())
-                        .position(|w| w == KITTY_QUERY_PREFIX)
-                    {
-                        let reply: &[u8] = if kitty_host {
-                            b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"
-                        } else {
-                            b"\x1b[?62;22c"
-                        };
+                    while let Some(pos) = pending.windows(3).position(|w| w == b"\x1b[c") {
+                        let requests = &pending[..pos];
                         let mut w = answer.0.lock().expect("writer lock");
-                        let _ = w.write_all(reply);
+                        if kitty_host && output_contains(requests, KITTY_QUERY_PREFIX) {
+                            let _ = w.write_all(b"\x1b_Gi=31;OK\x1b\\");
+                        }
+                        if border_host && output_contains(requests, b"\x1bP1+bcell-border;q\x1b\\")
+                        {
+                            let _ = w.write_all(b"\x1bP1+bcell-border;ok;1;pen,rect,half,center,palette,priority,style,round,outside,radius\x1b\\");
+                        }
+                        let _ = w.write_all(b"\x1b[?62;22c");
                         let _ = w.flush();
-                        pending.drain(..pos + KITTY_QUERY_PREFIX.len());
+                        pending.drain(..pos + 3);
                     }
-                    // Bound the carryover: only a trailing partial query
-                    // prefix can legitimately wait here.
-                    let keep = KITTY_QUERY_PREFIX.len() - 1;
-                    if pending.len() > keep {
-                        pending.drain(..pending.len() - keep);
+                    if pending.len() > 256 {
+                        pending.drain(..pending.len() - 256);
                     }
                     if tx.send(buf[..n].to_vec()).is_err() {
                         break;

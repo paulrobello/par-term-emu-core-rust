@@ -22,10 +22,15 @@ pub struct PaneEmulator {
 }
 
 impl PaneEmulator {
-    /// A fresh emulator at `cols` x `rows`.
+    /// A fresh emulator at `cols` x `rows`, storing the cell borders the
+    /// pane paints and never advertising the protocol: a pane's
+    /// capability query is the daemon's pane terminal's to answer, and
+    /// a mirror must stay silent.
     pub fn new(cols: u16, rows: u16) -> Self {
+        let mut term = Terminal::new(cols as usize, rows as usize);
+        term.set_cell_borders(true);
         Self {
-            term: Terminal::new(cols as usize, rows as usize),
+            term,
             scroll: 0,
             hold_scroll: false,
         }

@@ -288,8 +288,15 @@ impl Session {
 
     /// The pump: forward daemon pushes to stdout, stdin bytes to the pane,
     /// route the prefix, keep the status row current.
-    pub(super) fn pump(&mut self) -> PumpOutcome {
-        let outcome = self.pump_loop();
+    pub(super) fn pump(&mut self, probe: conn::HostProbe) -> PumpOutcome {
+        let mut features = probe.cell_borders;
+        self.report_border_features(features);
+        let mut filter = super::input::BorderProbeInput {
+            awaiting_da1: probe.awaiting_border_da1,
+            ..Default::default()
+        };
+        let mut stdin = Stdin::new_with_primer(probe.primer);
+        let outcome = self.pump_loop(&mut stdin, &mut filter, &mut features);
         // The status row's DECSTBM reservation must not outlive the
         // session: reset the scroll region and unhide whatever the pane
         // left hidden on EVERY exit path (detach, %exit, socket close).
@@ -307,8 +314,28 @@ impl Session {
         let _ = stdout.flush();
     }
 
-    pub(super) fn pump_loop(&mut self) -> PumpOutcome {
-        let mut stdin = Stdin::new();
+    fn report_border_features(
+        &mut self,
+        features: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
+    ) {
+        if self
+            .conn
+            .has_command_feature("set-client-cell-borders", "features")
+        {
+            let _ = self
+                .conn
+                .send_forget(&super::render::cell_borders::report_command(
+                    &self.pane, features,
+                ));
+        }
+    }
+
+    fn pump_loop(
+        &mut self,
+        stdin: &mut Stdin,
+        filter: &mut super::input::BorderProbeInput,
+        features: &mut Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
+    ) -> PumpOutcome {
         let mut status_dirty = StatusDirty::dirty();
         // The flash cue's lifetime in loop polls (~1 s at POLL = 16 ms).
         const FLASH_POLLS: u32 = 60;
@@ -336,6 +363,7 @@ impl Session {
                         if !self.reconnect() {
                             return PumpOutcome::ConnectionClosed;
                         }
+                        self.report_border_features(*features);
                         break;
                     }
                 }
@@ -346,8 +374,12 @@ impl Session {
             //    row's cue paints immediately, not on the next periodic
             //    redraw.
             let prefix_before = self.prefix_pending;
-            if self.pump_stdin(&mut stdin) {
+            let previous_pane = self.pane.clone();
+            if self.pump_stdin(stdin, filter, features) {
                 return PumpOutcome::Detached;
+            }
+            if self.pane != previous_pane {
+                self.report_border_features(*features);
             }
             if self.prefix_pending != prefix_before {
                 status_dirty.mark();
@@ -417,12 +449,22 @@ impl Session {
 
     /// Read available stdin bytes and route them. Returns true on detach
     /// or stdin EOF.
-    pub(super) fn pump_stdin(&mut self, stdin: &mut Stdin) -> bool {
+    fn pump_stdin(
+        &mut self,
+        stdin: &mut Stdin,
+        filter: &mut super::input::BorderProbeInput,
+        features: &mut Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
+    ) -> bool {
         loop {
             match stdin.read_available() {
                 None => return false,
                 Some(Ok(bytes)) if bytes.is_empty() => return true, // EOF
                 Some(Ok(bytes)) => {
+                    let bytes = filter.feed(&bytes);
+                    if let Some(report) = filter.report.take() {
+                        *features = Some(report);
+                        self.report_border_features(*features);
+                    }
                     if self.route_bytes(&bytes) {
                         return true;
                     }

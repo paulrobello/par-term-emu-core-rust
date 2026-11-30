@@ -146,6 +146,7 @@ pub fn render(eff: &EffectiveConfig) -> String {
             copy_mode_auto_exit: Some(defaults.copy_mode_auto_exit),
             change_cursor_shape: Some(defaults.change_cursor_shape),
             kitty_graphics: Some(defaults.kitty_graphics),
+            cell_borders: Some(defaults.cell_borders.clone()),
             session_picker: Some(defaults.session_picker),
             prefer_default_workspace: Some(defaults.prefer_default_workspace),
             git_status: Some(defaults.git_status),

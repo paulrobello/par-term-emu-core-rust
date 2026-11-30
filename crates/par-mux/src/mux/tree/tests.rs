@@ -1090,9 +1090,28 @@ fn joining_the_last_pane_out_of_the_only_window_closes_its_session() {
     let keeper_window = tree.session(keeper).unwrap().windows[0];
     let anchor = tree.window(keeper_window).unwrap().panes()[0];
 
+    use par_term_emu_core::cell_borders::CellBorderFeatures as F;
+    tree.set_client_cell_borders(1, Some((donor, F::REQUIRED | F::ROUND)));
+    tree.set_client_cell_borders(2, Some((keeper, F::REQUIRED | F::STYLE)));
+    assert_eq!(
+        tree.pane(mover)
+            .unwrap()
+            .terminal()
+            .read()
+            .cell_border_features(),
+        Some(F::REQUIRED | F::ROUND)
+    );
     let (dest, src, closed, removed) = tree
         .join_pane(mover, anchor, SplitDirection::Horizontal, 0.5)
         .unwrap();
+    assert_eq!(
+        tree.pane(mover)
+            .unwrap()
+            .terminal()
+            .read()
+            .cell_border_features(),
+        Some(F::REQUIRED | F::STYLE)
+    );
     assert_eq!(dest, keeper_window);
     assert_eq!(src, donor_window);
     assert!(closed);

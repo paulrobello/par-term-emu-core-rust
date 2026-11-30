@@ -110,7 +110,13 @@ fn render_session_inner(
     // With `kitty-graphics` on, the probe also asks the host whether it
     // speaks the kitty graphics protocol; nothing is drawn unless it
     // answers OK (a late answer arrives through the stdin parser).
-    let probe = crate::mux::attach::conn::probe_host_terminal(chords.kitty_graphics);
+    let probe =
+        crate::mux::attach::conn::probe_host_terminal(crate::mux::attach::conn::ProbeQueries {
+            frame: true,
+            kitty: chords.kitty_graphics,
+            cell_borders: true,
+        });
+    session.observe_host_borders(&mut conn, probe.cell_borders);
     if let Some(ok) = probe.kitty_graphics {
         session.set_kitty_supported(ok);
     }

@@ -303,6 +303,14 @@ fn run_inner(
     // resolved (and any malformed one reported) before this point.
     let guard = TerminalGuard::enter();
 
+    let probe = if guard.entered() && chords.cell_borders != "off" {
+        conn::probe_host_terminal(conn::ProbeQueries {
+            cell_borders: true,
+            ..Default::default()
+        })
+    } else {
+        conn::HostProbe::default()
+    };
     let session = match Session::new(
         conn,
         &path,
@@ -321,7 +329,7 @@ fn run_inner(
         }
     };
     let mut session = session;
-    let outcome = session.pump();
+    let outcome = session.pump(probe);
     drop(guard);
     match outcome {
         PumpOutcome::Detached | PumpOutcome::ConnectionClosed => Ok(()),
@@ -1091,10 +1099,6 @@ pub(crate) struct Stdin {
 }
 
 impl Stdin {
-    fn new() -> Self {
-        Self::new_with_primer(Vec::new())
-    }
-
     /// Like [`Self::new`], but `primer` bytes are delivered to the pump
     /// BEFORE anything the tty delivers afterward. The OSC 11 background
     /// probe consumes stdin bytes during its window (keystrokes that land
