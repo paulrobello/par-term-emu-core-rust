@@ -344,7 +344,7 @@ impl WindowSession {
                     s.drop_popup(c, "popup: the command exited");
                     return;
                 };
-                match (s.modals.popup_opener)(s.socket.as_deref(), &format!("%{pane}")) {
+                match (s.modals.popup_opener)(s.modals.socket.as_deref(), &format!("%{pane}")) {
                     Ok(link) => {
                         if let Some(open) = s.modals.popup.as_mut() {
                             open.pane = Some(pane);

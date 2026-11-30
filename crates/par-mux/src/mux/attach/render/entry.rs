@@ -80,7 +80,7 @@ fn render_session_inner(
         session.sidebar.set_prefs_path(path);
     }
     session.settings_path = crate::mux::config::config_file_path();
-    session.socket = Some(path.clone());
+    session.modals.socket = Some(path.clone());
     session.applied_client = client.file.client.clone();
     // `sidebar-on-launch`: the panel width lands on the renderer BEFORE
     // the seed, so the seed's first `refresh-client -C` already reports

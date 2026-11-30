@@ -43,6 +43,9 @@ pub(super) struct ModalStack {
     /// workspaces: until it lapses, that workspace's menu offers
     /// `close group`, which sends `kill-workspace -g`.
     pub(super) group_close: Option<GroupCloseArm>,
+    /// The daemon socket a popup's stream connects to; set only by a
+    /// real attach.
+    pub(super) socket: Option<std::path::PathBuf>,
 }
 
 impl ModalStack {
@@ -61,6 +64,7 @@ impl ModalStack {
             scroll_match_ix: 0,
             copy_mode_auto_exit: chords.copy_mode_auto_exit,
             group_close: None,
+            socket: None,
         }
     }
 

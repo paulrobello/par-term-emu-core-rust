@@ -369,9 +369,6 @@ struct WindowSession {
     /// Copy mode's editor lookup, `($VISUAL, $EDITOR)`: the process
     /// environment in a real attach, swapped by tests.
     editor_lookup: fn() -> (Option<String>, Option<String>),
-    /// The daemon socket a popup's stream connects to; set only by a
-    /// real attach.
-    socket: Option<std::path::PathBuf>,
     /// The `[client]` section last re-resolved (launch or reload). A
     /// `%config-changed` whose re-read file states the same section is
     /// a no-op — the client whose own reload caused the broadcast.
@@ -759,7 +756,6 @@ impl WindowSession {
             git_poll: std::time::Instant::now(),
             settings_path: None,
             editor_lookup: scrollback_edit::env_editor_lookup,
-            socket: None,
             applied_client: crate::mux::config::ClientSection::default(),
             drag: None,
             text_drag: None,
