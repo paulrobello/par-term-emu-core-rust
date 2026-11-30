@@ -1175,12 +1175,13 @@ it into scrollback; it shifts the key space when its scrollback evicts lines. Co
 against the `ThemeInfo`: palette and default colours follow theme changes. A set that arrives with any other
 stroke count than twelve, or a missing colour, draws nothing wrong (absent strokes, the default foreground).
 
-**The web client.** It declares every feature, keeps one border grid per xterm buffer keyed by buffer row
-(`lib/cell-border-grid.ts`), applies updates in the callback of the write before them (`lib/terminal-write-queue.ts`),
-follows scrollback eviction with an xterm marker, and paints the viewport on a canvas over the grid with the
-TypeScript port of the core geometry engine (`lib/cell-border-geometry.ts`, pinned to the engine's golden fixture):
-outside fills, then the strokes below text, then the strokes above text. The DCS inside `initial_screen` is left
-for xterm.js to ignore.
+**The bundled web client does not declare cell-border support and ignores unsolicited border
+snapshots and row updates.** Its xterm.js renderer composites cell backgrounds and glyphs in the
+same pass from the client's point of view. A canvas over the terminal can cover glyphs with
+outside fills or below-text strokes, so border rendering is disabled. External viewers that
+composite all three layers correctly can still negotiate the protocol. A web-only session does
+not answer `cell-border;q`, so applications can fall back to box drawing. If another viewer
+negotiates borders, the bundled client still shows the session without them.
 
 ## Usage Examples
 

@@ -15,7 +15,6 @@ import {
   createMouseMessage,
   createFocusMessage,
   createPasteMessage,
-  createCellBorderSupportMessage,
   themeToXtermOptions,
 } from '@/lib/protocol';
 import { TerminalConnection } from '@/lib/terminal-connection';
@@ -1194,9 +1193,8 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
             } else {
               applyServerSize(term, connected.cols, connected.rows, applyingServerSizeRef);
             }
-            // Declare the cell borders this client can draw before asking
-            // for the screen, so the reply carries the border snapshot.
-            connectionRef.current.send(createCellBorderSupportMessage());
+            // xterm exposes no paint pass between cell backgrounds and glyphs.
+            // Do not declare borders or register a handler for border frames.
             // Request fresh snapshot
             debugLog('Requesting refresh after connect');
             connectionRef.current.send(createRefreshMessage());
@@ -1257,9 +1255,6 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           // Scroll to bottom to ensure cursor is visible
           term.scrollToBottom();
           term.focus();
-        },
-        onCellBorders: (update, snapshot) => {
-          queueWrite({ kind: 'borders', update, snapshot });
         },
         onTitle: (title) => {
           if (!xtermRef.current) return;

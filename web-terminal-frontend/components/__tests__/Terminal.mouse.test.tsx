@@ -13,6 +13,8 @@
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, cleanup, act } from '@testing-library/react';
+import { create } from '@bufbuild/protobuf';
+import { ConnectedSchema } from '@/lib/proto/terminal_pb';
 import type { TerminalConnectionCallbacks } from '@/lib/terminal-connection';
 
 // Capture every TerminalConnectionCallbacks object the component constructs,
@@ -194,6 +196,22 @@ function lastMouse(): Record<string, unknown> | undefined {
 function mouseCount(): number {
   return sentMessages.filter((m) => m.message.case === 'mouse').length;
 }
+
+describe('bundled terminal cell borders', () => {
+  it('requests a refresh without declaring cell-border support', () => {
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term' });
+    const connected = create(ConnectedSchema, { cols: 80, rows: 24, sessionId: 'test' });
+    act(() => constructedCallbacks[0].onConnected?.(connected));
+    expect(sentMessages.map(({ message }) => message.case)).toContain('refresh');
+    expect(sentMessages.map(({ message }) => message.case)).not.toContain('cellBorderSupport');
+  });
+
+  it('does not register a renderer for unsolicited border frames', () => {
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term' });
+    expect(constructedCallbacks).toHaveLength(1);
+    expect(constructedCallbacks[0].onCellBorders).toBeUndefined();
+  });
+});
 
 describe('Terminal mouse mode sync and wheel encoding', () => {
   it('a real tracking mode name enables mouse input; the phantom name does not', () => {
