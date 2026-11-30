@@ -176,7 +176,7 @@ with no features compiles neither pyo3 nor swash nor portable-pty
 
 `Terminal` is the workspace hub: graph in-degree 174 and about 1,120 direct
 upstream references at depth 2 (audit 2026-11-22). The Python bindings
-(`src/python_bindings/`), par-mux (`crates/par-mux/src/mux/pane.rs`),
+(`src/python_bindings/`), par-mux (`crates/par-mux/src/mux/pane/`),
 streaming (`src/streaming/`), the C FFI (`src/ffi.rs`) and the screenshot
 renderer all bind to the one flat struct, so any new field or method on it
 has a blast radius across every consumer and every binding surface.

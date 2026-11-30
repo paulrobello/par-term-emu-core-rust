@@ -619,7 +619,7 @@ impl PaneRenderer {
     /// from the daemon, and the daemon guarantees the captured grid
     /// strictly contains every chunk it broadcast (the PTY reader
     /// invokes the output sink under the terminal write lock —
-    /// `MuxPane::detach_output`'s contract, mux/pane.rs). Returns the
+    /// `MuxPane::detach_output`'s contract, mux/pane/output.rs). Returns the
     /// lines pushed into scrollback while the pane's scroll hold is
     /// set — copy mode's rebase delta.
     pub fn feed_output(&mut self, pane: u32, bytes: &[u8]) -> usize {

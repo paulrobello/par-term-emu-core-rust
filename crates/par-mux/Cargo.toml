@@ -110,7 +110,7 @@ tempfile = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 # tests/mux_attach.rs drives the attach client through a real PTY.
 portable-pty = { workspace = true }
-# pane.rs unit test: a PNG round-trip through the kitty retention path.
+# pane/ unit test: a PNG round-trip through the kitty retention path.
 image = { workspace = true }
 
 [features]

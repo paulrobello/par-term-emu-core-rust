@@ -381,7 +381,7 @@ impl AgentClaim {
 
 /// Clear a pane's whole agent claim — the metadata keys and the typed
 /// telemetry and sequence state — as `pane.release_agent` and the scrape
-/// tick's liveness sweep (`scrape.rs`) both do. The host probe's sample
+/// tick's liveness sweep (`scrape/tick.rs`) both do. The host probe's sample
 /// survives the clear: its project/branch fields attribute the PANE's
 /// directory, not the agent's claim, and wiping them blanked the roster's
 /// project line for a probe cycle on every claim clear (claude's /clear

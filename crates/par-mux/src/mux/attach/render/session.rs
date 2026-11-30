@@ -943,7 +943,7 @@ impl WindowSession {
     /// The output-coverage claim is a daemon contract, not a hope: the
     /// PTY reader invokes the output sink while holding the terminal
     /// write lock (`MuxPane::detach_output`'s no-in-flight contract,
-    /// mux/pane.rs), so a chunk in the client's queue is already in the
+    /// mux/pane/output.rs), so a chunk in the client's queue is already in the
     /// grid any later `refresh-client` replay captures. Traced so the
     /// discarded byte counts stay observable.
     fn defer_seed_events(&mut self, events: Vec<TmuxNotification>) {

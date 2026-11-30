@@ -1333,7 +1333,7 @@ tmux control-mode clients ignore `%` lines they do not recognize, so a client th
 
 A pane's process can report agent state over the control socket by sending one JSON line and reading one JSON reply. herdr's integration scripts port unchanged except the env-var rename (`HERDR_*` → `PAR_MUX_*`).
 
-Every pane process is seeded with the env contract (`crates/par-mux/src/mux/pane.rs`):
+Every pane process is seeded with the env contract (`crates/par-mux/src/mux/pane/lifecycle.rs`):
 
 | Variable | Value |
 |----------|-------|
@@ -1426,7 +1426,7 @@ A dedicated thread sweeps every 30 s (`crates/par-mux/src/mux/host_probe.rs`), w
 
 Panes whose agent reports no state hook (claude, codex, grok, muse, droid, copilot, cursor, qwen, qodercli, devin) get state read from rendered content — OSC title and screen text matched against per-agent pattern rules bundled from herdr (Apache-2.0, credited per file). The scrape runs on the daemon's cadence worker once per second (a background thread that also owns the dead-pane reap and the plugin hook reaps, so no client-side stall can freeze them).
 
-Structural rules (`crates/par-mux/src/mux/scrape.rs`):
+Structural rules (`crates/par-mux/src/mux/scrape/matcher.rs`):
 
 - **Hooks stay primary.** A pane that has ever accepted a hook state report is hook-authoritative until it dies; the tick skips it outright, and a quiet hook agent holds its last claim — except the liveness sweep below, which clears the one thing a quiet hook can never correct: a dead agent.
 - **A scrape never invents state.** An unmatched scrape clears its own earlier guess and yields nothing — never `idle` — with one opt-in exception: a set declaring `idle_fallback = true` (droid, copilot, cursor, whose CLIs draw no idle marker) reads an unmatched screen as `idle` (rule `idle_fallback`) while the process table proves the agent runs in the pane (a process in its tree whose argv names the label or the set's id), herdr's known-agent idle default. No proof (the agent's process gone, or Windows, which has no process table) keeps the pane unknown.
@@ -1748,7 +1748,7 @@ Seed corpora live in `fuzz/corpus/<target>/`; add a corpus file for every new co
 | `crates/par-mux/src/mux/uploads.rs` | Bounded staging for client file uploads (`upload-*` verbs): chunks assemble into one staging directory and `upload-commit` bracket-pastes the file's path into the pane |
 | `crates/par-mux/src/mux/tree/` | The workspace/session/window/pane tree and its operations (`mod.rs` types, accessors, and target resolvers — workspaces included; `lifecycle.rs` create/respawn/kill for all levels; `layout_ops.rs` splits, moves, resizes, and the `mutate_layout` choke point) |
 | `crates/par-mux/src/mux/layout.rs` | The binary `LayoutTree` split geometry and tmux layout strings |
-| `crates/par-mux/src/mux/pane.rs` | `MuxPane` (PTY + `Terminal`), `PaneFactory`, `ShellPaneFactory`, the env contract |
+| `crates/par-mux/src/mux/pane/` | `MuxPane` (PTY + `Terminal`), `PaneFactory`, `ShellPaneFactory`, the env contract (`mod.rs`, `state.rs`, `lifecycle.rs`, `output.rs`, `snapshot.rs`, `error.rs`) |
 | `crates/par-mux/src/mux/ids.rs` | `WorkspaceId`/`SessionId`/`WindowId`/`PaneId` (`+N`/`$N`/`@N`/`%N`) and id allocation |
 | `crates/par-mux/src/mux/ipc.rs` | Cross-platform local socket transport (Unix socket / Windows named pipe), `0600`/DACL binding, stale-path reclamation |
 | `crates/par-mux/src/mux/ipc/` | `rows.rs`: typed reply rows for the fixed-shape listings, shared by the daemon emitters and the client parsers so each wire line's `Display` and `parse` cannot drift apart |
@@ -1760,7 +1760,7 @@ Seed corpora live in `fuzz/corpus/<target>/`; add a corpus file for every new co
 | `crates/par-mux/src/mux/process_cpu.rs` | Cumulative process-group CPU for a pane's child tree, behind `pane-info`'s `cpu_ms=` token |
 | `crates/par-mux/src/mux/worktree.rs` | Git plumbing for the `worktree-*` control commands: argv-only git runs, one-line errors, and the sibling `<repo>-worktrees/<slug>` checkout layout |
 | `crates/par-mux/src/mux/hooks/` | The JSON hook-report grammar: `pane.report_agent`, `pane.report_agent_session`, `pane.report_agent_telemetry`, `pane.release_agent` (`mod.rs` dispatch + shared header/seq/reply helpers, `report.rs` state and session, `telemetry.rs`, `release.rs`) |
-| `crates/par-mux/src/mux/scrape.rs` | The scrape tier engine and its 1 s tick, incl. the claim liveness sweep |
+| `crates/par-mux/src/mux/scrape/` | The scrape tier engine and its 1 s tick, incl. the claim liveness sweep (`source.rs`, `matcher.rs`, `tick.rs`) |
 | `crates/par-mux/src/mux/foreground.rs` | Process-table snapshot + descendant-tree liveness probe for hook claims (macOS `sysctl KERN_PROC_ALL` + `KERN_PROCARGS2` — libproc is ancestry-gated; Linux `/proc`; inert on Windows) |
 | `crates/par-mux/src/mux/agent_resume.rs` | The per-agent resume invocation table |
 | `crates/par-mux/src/mux/win_resume.rs` | Windows resume transport: PE resolution and the cmd bridge batch |
