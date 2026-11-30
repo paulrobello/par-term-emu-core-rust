@@ -162,17 +162,17 @@ pub fn encode_paint(change: BorderChange, rows: u16, cols: u16) -> String {
 /// keeps the rest. An exporter sends this set and the replaying terminal
 /// re-derives both halves by printing the character.
 ///
-/// A rectangle command that later paints a wide character's cells directly
-/// is not recovered: the segments it added to the base's right edge or the
-/// spacer's left edge are dropped again on replay.
+/// For independently painted halves this is only a candidate: it must
+/// reproduce both sets after print masking, or the cells need rectangles.
 pub fn wide_pen(base: BorderSet, spacer: BorderSet) -> BorderSet {
     let mut pen = base;
     for (slot, stroke) in pen.strokes.iter_mut().enumerate() {
-        if stroke.is_absent() {
+        if BorderSegments::RIGHT.contains(segment(slot)) {
             *stroke = spacer.strokes[slot];
         }
     }
-    pen.joints = base.joints | spacer.joints;
+    let right_corners = BorderJoints::CORNER_TOP_RIGHT | BorderJoints::CORNER_BOTTOM_RIGHT;
+    pen.joints = (base.joints - right_corners) | (spacer.joints & right_corners);
     pen
 }
 

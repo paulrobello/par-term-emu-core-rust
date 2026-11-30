@@ -2,11 +2,12 @@
 
 use crate::cell::Cell;
 use crate::cell_borders::{
-    encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen, BorderSet,
-    BorderStore,
+    encode_paint, encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen,
+    BorderChange, BorderJoints, BorderOutside, BorderSegments, BorderSet, BorderStore,
 };
 use crate::color::{Color, NamedColor};
 use crate::grid::Grid;
+use crate::terminal::BorderState;
 
 /// Append the ANSI SGR escape sequence for `fg`/`bg`/`flags` to `result`.
 ///
@@ -184,6 +185,7 @@ fn push_styled_cells_inner(
     last_sig: usize,
     state: &mut SgrState,
     borders: Option<&BorderStore>,
+    cols: usize,
 ) -> bool {
     let mut emitted_sgr = false;
     for (col, cell) in row_cells.iter().enumerate() {
@@ -200,30 +202,51 @@ fn push_styled_cells_inner(
             emitted_sgr = true;
         }
         if let Some(borders) = borders {
-            emitted_sgr |= push_cell_pen(result, state, borders, row_cells, col, cell);
-        }
-        result.push(cell.c);
-        for &combining in cell.combining() {
-            result.push(combining);
+            let spacer = if cell.flags.wide_char() {
+                spacer_set(borders, row_cells, col)
+            } else {
+                BorderSet::EMPTY
+            };
+            let base = borders.get(cell.border_id());
+            // A wide pair no pen prints exactly (a rectangle painted one
+            // half) prints under the empty pen and is then painted cell by
+            // cell.
+            let printed = if cell.flags.wide_char() {
+                exact_wide_pen(base, spacer)
+            } else {
+                Some(base)
+            };
+            let repaint = match printed {
+                Some(pen) => {
+                    emitted_sgr |= push_cell_pen(result, state, pen);
+                    None
+                }
+                None => {
+                    push_cell_pen(result, state, BorderSet::EMPTY);
+                    Some((base, spacer))
+                }
+            };
+            result.push(cell.c);
+            for &combining in cell.combining() {
+                result.push(combining);
+            }
+            if let Some((base, spacer)) = repaint {
+                push_wide_repaint(result, base, spacer, col + 2 == cols);
+                emitted_sgr = true;
+            }
+        } else {
+            result.push(cell.c);
+            for &combining in cell.combining() {
+                result.push(combining);
+            }
         }
     }
     emitted_sgr
 }
 
-/// Bring the receiver's pen to `cell`'s border set ahead of the cell being
-/// written, and record it in `state`. Returns whether anything was emitted.
-fn push_cell_pen(
-    result: &mut String,
-    state: &mut SgrState,
-    borders: &BorderStore,
-    row_cells: &[Cell],
-    col: usize,
-    cell: &Cell,
-) -> bool {
-    if cell.border_id() == 0 && state.pen.is_empty() {
-        return false;
-    }
-    let set = cell_border_set(borders, row_cells, col, cell);
+/// Bring the receiver's pen to `set` ahead of a cell being written, and
+/// record it in `state`. Returns whether anything was emitted.
+fn push_cell_pen(result: &mut String, state: &mut SgrState, set: BorderSet) -> bool {
     if set == state.pen {
         return false;
     }
@@ -240,25 +263,92 @@ fn push_cell_pen(
     true
 }
 
-/// The border set to put on the pen for `cell`. A wide character's base
-/// carries only its half of the pen and its spacer the other half, so the two
-/// are joined back and the replaying terminal re-splits them when it prints
-/// the character.
-fn cell_border_set(
-    borders: &BorderStore,
-    row_cells: &[Cell],
-    col: usize,
-    cell: &Cell,
-) -> BorderSet {
-    let own = borders.get(cell.border_id());
-    if !cell.flags.wide_char() {
-        return own;
-    }
-    let spacer = row_cells
+/// The border set of the spacer after the wide character at `col`, or the
+/// empty set when there is none.
+fn spacer_set(borders: &BorderStore, row_cells: &[Cell], col: usize) -> BorderSet {
+    row_cells
         .get(col + 1)
         .filter(|next| next.flags.wide_char_spacer())
-        .map_or(BorderSet::EMPTY, |next| borders.get(next.border_id()));
-    wide_pen(own, spacer)
+        .map_or(BorderSet::EMPTY, |next| borders.get(next.border_id()))
+}
+
+/// The pen that prints a wide character onto exactly `base` and `spacer`:
+/// the two halves joined back, when the terminal's print masking splits it
+/// into those two again. `None` when no pen does, which is any pair a
+/// rectangle painted onto one half alone: the base's right edge and right
+/// corner joints and the spacer's left ones never survive a print.
+fn exact_wide_pen(base: BorderSet, spacer: BorderSet) -> Option<BorderSet> {
+    let pen = wide_pen(base, spacer);
+    let [_, printed_base, printed_spacer] = BorderState::wide_variant_batch(pen);
+    ((printed_base, printed_spacer) == (base, spacer)).then_some(pen)
+}
+
+/// After a wide character printed under the empty pen, paint each of its
+/// cells up to its stored border set with 1x1 rectangles. The print left the
+/// cursor past the spacer, or on it at the right edge (the wrap pending), so
+/// the moves are relative and a newline-framed export stays independent of
+/// the row it is replayed on. The cursor ends where the print left it.
+fn push_wide_repaint(result: &mut String, base: BorderSet, spacer: BorderSet, at_right_edge: bool) {
+    if !base.is_empty() {
+        result.push_str(if at_right_edge { "\x1b[D" } else { "\x1b[2D" });
+        push_border_paint(result, base);
+        result.push_str("\x1b[C");
+    } else if !at_right_edge {
+        result.push_str("\x1b[D");
+    }
+    push_border_paint(result, spacer);
+    if !at_right_edge {
+        result.push_str("\x1b[C");
+    }
+}
+
+/// The 1x1 rectangle commands that give an empty cell `set`: one `set` per
+/// group of identical strokes, then the joint operation. Segments are set
+/// in place and the cell starts empty, so nothing is cleared. An outside
+/// colour and a radius ride on the joint operation; a set with neither a
+/// rounded joint nor either of them sends nothing for its joints.
+fn push_border_paint(result: &mut String, set: BorderSet) {
+    let mut painted = BorderSegments::empty();
+    for (bit, &stroke) in set.strokes.iter().enumerate() {
+        let own = BorderSegments::from_bits_truncate(1 << bit);
+        if stroke.is_absent() || painted.contains(own) {
+            continue;
+        }
+        let mask = set.strokes.iter().enumerate().fold(
+            BorderSegments::empty(),
+            |mask, (other, &candidate)| {
+                if candidate == stroke {
+                    mask | BorderSegments::from_bits_truncate(1 << other)
+                } else {
+                    mask
+                }
+            },
+        );
+        result.push_str(&encode_paint(BorderChange::Segments { mask, stroke }, 1, 1));
+        painted |= mask;
+    }
+    let outside = (set.outside != BorderOutside::None).then_some(set.outside);
+    let radius = (set.radius != 0).then_some(set.radius);
+    if !set.joints.is_empty() || outside.is_some() || radius.is_some() {
+        // With no rounded joint the square of everything is the carrier for
+        // the outside colour and the radius, as it is for the pen.
+        let round = !set.joints.is_empty();
+        let mask = if round {
+            set.joints
+        } else {
+            BorderJoints::from_bits_truncate(u8::MAX)
+        };
+        result.push_str(&encode_paint(
+            BorderChange::Joints {
+                mask,
+                round,
+                outside,
+                radius,
+            },
+            1,
+            1,
+        ));
+    }
 }
 
 /// Clear the pen at the end of a row, a line or an export when the export
@@ -384,7 +474,14 @@ impl Grid {
         for i in 0..self.scrollback_lines {
             if let Some(line) = self.scrollback_line(i) {
                 let last_sig = self.find_last_significant(line);
-                push_styled_cells_inner(&mut result, line, last_sig, &mut state, borders);
+                push_styled_cells_inner(
+                    &mut result,
+                    line,
+                    last_sig,
+                    &mut state,
+                    borders,
+                    self.cols,
+                );
                 if !self.is_scrollback_wrapped(i) {
                     end_border_pen(&mut result, &mut state);
                     result.push_str("\x1b[0m\n");
@@ -396,7 +493,14 @@ impl Grid {
         for row in 0..self.rows {
             if let Some(line) = self.row(row) {
                 let last_sig = self.find_last_significant(line);
-                push_styled_cells_inner(&mut result, line, last_sig, &mut state, borders);
+                push_styled_cells_inner(
+                    &mut result,
+                    line,
+                    last_sig,
+                    &mut state,
+                    borders,
+                    self.cols,
+                );
                 if row < self.rows - 1 {
                     if !self.is_line_wrapped(row) {
                         end_border_pen(&mut result, &mut state);
@@ -464,7 +568,8 @@ impl Grid {
             return None;
         }
         let mut state = SgrState::reset();
-        let emitted = push_styled_cells_inner(result, row_cells, last_sig, &mut state, borders);
+        let emitted =
+            push_styled_cells_inner(result, row_cells, last_sig, &mut state, borders, self.cols);
         Some(end_border_pen(result, &mut state) || emitted)
     }
 
@@ -594,7 +699,14 @@ impl Grid {
             for i in start..end {
                 if let Some(line) = self.scrollback_line(i) {
                     let last_sig = self.find_last_significant(line);
-                    push_styled_cells_inner(&mut result, line, last_sig, &mut state, borders);
+                    push_styled_cells_inner(
+                        &mut result,
+                        line,
+                        last_sig,
+                        &mut state,
+                        borders,
+                        self.cols,
+                    );
                 }
             }
             end_border_pen(&mut result, &mut state);

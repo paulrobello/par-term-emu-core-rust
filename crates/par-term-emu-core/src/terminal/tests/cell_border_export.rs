@@ -5,7 +5,7 @@
 //! export leaves a pen behind for later output.
 
 use crate::cell::Cell;
-use crate::cell_borders::{BorderJoints, BorderOutside, BorderSegments, BorderSet};
+use crate::cell_borders::{BorderJoints, BorderOutside, BorderSegments, BorderSet, BorderStroke};
 use crate::terminal::{ExportFormat, Terminal};
 
 /// `ESC P 1 + b cell-border;`: where every border DCS starts.
@@ -193,6 +193,148 @@ fn restore_sequence_round_trips_borders_on_screen_and_scrollback() {
     assert_same_screen_borders(&source, &replayed);
     assert_same_scrollback_borders(&source, &replayed);
     assert!(replayed.border_pen().is_empty());
+}
+
+fn replay_wide_borders(source: &Terminal) {
+    let (cols, rows) = source.size();
+    let mut replayed = enabled(cols, rows, 0);
+    replayed.process(source.export_screen_restore_sequence().as_bytes());
+    assert_same_screen_borders(source, &replayed);
+    assert!(replayed.border_pen().is_empty());
+}
+
+/// The newline-framed export carries no row address, so the rectangles must
+/// land on the right cells from whatever row the lines are replayed on, one
+/// row below where a replay from the home row would put them.
+fn replay_lines_borders(source: &Terminal) {
+    let (cols, rows) = source.size();
+    let mut replayed = enabled(cols, rows + 1, 0);
+    replayed.process(b"lead\r\n");
+    let exported = source.export_visible_screen_styled_lines();
+    let lines: Vec<&str> = exported.lines().collect();
+    for (row, line) in lines.iter().take(rows).enumerate() {
+        replayed.process(line.as_bytes());
+        if row + 1 < rows {
+            replayed.process(b"\r\n");
+        }
+    }
+    for row in 0..rows {
+        for col in 0..cols {
+            assert_eq!(
+                borders_at(source, col, row),
+                borders_at(&replayed, col, row + 1),
+                "({col},{row}) borders one row down"
+            );
+            assert_eq!(
+                screen_cell(source, col, row).c(),
+                screen_cell(&replayed, col, row + 1).c(),
+                "({col},{row}) character one row down"
+            );
+        }
+    }
+    assert!(replayed.border_pen().is_empty());
+}
+
+#[test]
+fn restore_wide_spacer_only_top() {
+    let mut source = enabled(8, 2, 0);
+    source.process("A日B".as_bytes());
+    source.process(esc_seq("1;3", 'H').as_bytes());
+    source.process(dcs("set;3;16;ff0000;0;1;1;1").as_bytes());
+    assert_eq!(borders_at(&source, 1, 0), BorderSet::EMPTY);
+    assert_eq!(
+        borders_at(&source, 2, 0)
+            .stroke(BorderSegments::TOP_LEFT)
+            .width,
+        16
+    );
+    replay_wide_borders(&source);
+    replay_lines_borders(&source);
+}
+
+#[test]
+fn restore_wide_base_only_left_and_top() {
+    let mut source = enabled(8, 2, 0);
+    source.process("A日B".as_bytes());
+    source.process(esc_seq("1;2", 'H').as_bytes());
+    source.process(dcs("set;195;16;p2;0;1;1;1").as_bytes());
+    assert_eq!(
+        borders_at(&source, 1, 0)
+            .stroke(BorderSegments::LEFT_TOP)
+            .width,
+        16
+    );
+    assert_eq!(borders_at(&source, 2, 0), BorderSet::EMPTY);
+    replay_wide_borders(&source);
+}
+
+#[test]
+fn restore_wide_halves_with_unrelated_sets() {
+    let mut source = enabled(8, 2, 0);
+    source.process(format!("{}A日", esc_seq("1;6", 'H')).as_bytes());
+    source.process(esc_seq("1;7", 'H').as_bytes());
+    source.process(dcs("set;15;16;ff0000;1;1;1;1;style=double;priority=9").as_bytes());
+    source.process(dcs("round;2;1;1;outside=p4").as_bytes());
+    source.process(esc_seq("1;8", 'H').as_bytes());
+    source.process(dcs("set;195;8;0000ff;0;0;1;1;style=dotted").as_bytes());
+    source.process(dcs("round;1;1;1;radius=96").as_bytes());
+    source.process(b"\r\nnext");
+    assert_eq!(
+        borders_at(&source, 6, 0)
+            .stroke(BorderSegments::RIGHT_TOP)
+            .width,
+        16
+    );
+    assert_eq!(
+        borders_at(&source, 7, 0)
+            .stroke(BorderSegments::LEFT_TOP)
+            .width,
+        8
+    );
+    replay_wide_borders(&source);
+    replay_lines_borders(&source);
+}
+
+/// A wide character ending in the last column leaves the wrap pending, so
+/// the print cursor rests on the spacer rather than past it: the rectangle
+/// moves must start from there and leave it there.
+#[test]
+fn restore_wide_pair_at_the_right_edge() {
+    let mut source = enabled(6, 2, 0);
+    source.process(format!("{}日", esc_seq("1;5", 'H')).as_bytes());
+    source.process(esc_seq("1;5", 'H').as_bytes());
+    source.process(dcs("set;12;16;ff0000;0;1;1;1").as_bytes());
+    source.process(esc_seq("1;6", 'H').as_bytes());
+    source.process(dcs("set;192;8;0000ff;0;0;1;1").as_bytes());
+    assert_eq!(
+        borders_at(&source, 4, 0)
+            .stroke(BorderSegments::RIGHT_TOP)
+            .width,
+        16
+    );
+    assert_eq!(
+        borders_at(&source, 5, 0)
+            .stroke(BorderSegments::LEFT_TOP)
+            .width,
+        8
+    );
+    replay_wide_borders(&source);
+    replay_lines_borders(&source);
+}
+
+#[test]
+fn restore_wide_pen_with_only_right_edge() {
+    let mut source = enabled(8, 2, 0);
+    source.process(dcs("pen;12;16;fg;1;1").as_bytes());
+    source.process("日".as_bytes());
+    source.process(dcs("pen-clear;4095").as_bytes());
+    source.process(b"after");
+    assert_eq!(borders_at(&source, 0, 0), BorderSet::EMPTY);
+    assert_ne!(
+        borders_at(&source, 1, 0).stroke(BorderSegments::RIGHT_TOP),
+        BorderStroke::EMPTY
+    );
+    replay_wide_borders(&source);
 }
 
 #[test]
