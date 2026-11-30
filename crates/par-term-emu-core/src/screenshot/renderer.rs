@@ -119,10 +119,10 @@ impl Renderer {
     /// strictly per-cell order cannot satisfy the protocol: every cell
     /// background, then outside fills, below-text strokes, glyphs and their
     /// decorations, above-text strokes, graphics and the cursor. A block
-    /// cursor blends over borders and the other shapes draw above them, as
-    /// the last layer. Neighbours come from the displayed rows only, so a
-    /// view taken at a scroll offset joins nothing to the lines just outside
-    /// it.
+    /// cursor blends over the text and the below-text strokes, and the
+    /// above-text strokes draw over it; every other cursor shape is the last
+    /// layer. Neighbours come from the displayed rows only, so a view taken
+    /// at a scroll offset joins nothing to the lines just outside it.
     ///
     /// When no border is drawn the layers are empty and the draw keeps the
     /// per-cell order the renderer always used. The two orders differ on a
@@ -150,6 +150,7 @@ impl Renderer {
             Rgba([bg_color.0, bg_color.1, bg_color.2, 255]),
         );
 
+        let cursor = self.cursor_to_draw(cursor, grid);
         let strokes = self.collect_borders(grid, borders);
         let layered = strokes.iter().any(|layer| !layer.is_empty());
         if layered {
@@ -184,6 +185,11 @@ impl Renderer {
                         }
                     }
                 }
+            }
+            // A block cursor blends over the text and the below-text strokes;
+            // the above-text strokes draw over it below.
+            if let Some(cursor) = cursor.filter(|c| is_block(c.style)) {
+                self.render_cursor(&mut image, cursor);
             }
             self.paint_border_layer(
                 &mut image,
@@ -223,16 +229,21 @@ impl Renderer {
             }
         }
 
-        // Render cursor if enabled and visible
-        if self.config.render_cursor {
-            if let Some(cursor) = cursor {
-                if cursor.visible && cursor.row < grid.rows() && cursor.col < grid.cols() {
-                    self.render_cursor(&mut image, cursor);
-                }
-            }
+        // The last layer: every cursor on a border-free screen, and every
+        // shape but a block cursor on a bordered one, which drew above.
+        if let Some(cursor) = cursor.filter(|c| !layered || !is_block(c.style)) {
+            self.render_cursor(&mut image, cursor);
         }
 
         Ok(image)
+    }
+
+    /// The cursor to draw: rendering is enabled, it is visible and it lies
+    /// on the grid.
+    fn cursor_to_draw<'a>(&self, cursor: Option<&'a Cursor>, grid: &Grid) -> Option<&'a Cursor> {
+        cursor.filter(|c| {
+            self.config.render_cursor && c.visible && c.row < grid.rows() && c.col < grid.cols()
+        })
     }
 
     /// The exclusive right edge a glyph at `col` may paint to, in canvas
@@ -1384,6 +1395,12 @@ impl Renderer {
 fn neighbor_set(borders: &BorderStore, cell: Option<&Cell>) -> Option<BorderSet> {
     let set = borders.get(cell?.border_id());
     (!set.is_empty()).then_some(set)
+}
+
+/// Whether a cursor shape fills its cell: the two block shapes, the only
+/// ones that draw under above-text strokes.
+fn is_block(style: CursorStyle) -> bool {
+    matches!(style, CursorStyle::BlinkingBlock | CursorStyle::SteadyBlock)
 }
 
 /// An opaque `0xRRGGBB` border colour as RGB.
@@ -2871,6 +2888,103 @@ mod tests {
         grid.set(3, 2, Cell::new(' '));
 
         assert_layered_matches_border_free(&mut r, &grid, (3, 2), "a downward spill");
+    }
+
+    /// Every cursor shape but the block draws above both stroke layers.
+    #[test]
+    fn borders_bar_cursor_draws_above_both_layers() {
+        let mut set = with_stroke(BorderSegments::TOP, stroke(64, RED, false));
+        set.set_stroke(BorderSegments::BOTTOM, {
+            let mut above = stroke(64, BLUE, false);
+            above.above = true;
+            above
+        });
+        let mut store = BorderStore::new();
+        let id = intern(&mut store, set);
+        let mut grid = Grid::new(1, 1, 0);
+        grid.set(0, 0, bordered(' ', id));
+        let mut config = pinned_config(10);
+        config.render_cursor = true;
+        config.cursor_color = GREEN;
+        let mut r = Renderer::new(1, 1, config).expect("embedded fonts load");
+        let cursor = Cursor {
+            col: 0,
+            row: 0,
+            visible: true,
+            style: CursorStyle::SteadyBar,
+        };
+        let image = r
+            .render_grid_with_borders(&grid, Some(&cursor), &[], &store, WHITE)
+            .unwrap();
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+
+        // The bar is two pixels wide down the cell's left edge, over the
+        // below-text top stroke and the above-text bottom stroke alike.
+        for dy in [0, ch - 1] {
+            assert_eq!(
+                px(&image, &r, 0, 0, 0, dy),
+                GREEN,
+                "the bar covers both layers at dy {dy}"
+            );
+        }
+        // Away from the bar each stroke shows on its own edge.
+        assert_eq!(
+            px(&image, &r, 0, 0, cw / 2, 0),
+            RED,
+            "the below-text top stroke"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, cw / 2, ch - 1),
+            BLUE,
+            "the above-text bottom stroke"
+        );
+    }
+
+    /// A block cursor blends over the text and the below-text strokes, and
+    /// the above-text strokes draw over it: a 50% tint under a layer-1
+    /// stroke leaves the stroke solid where it crosses the cell.
+    #[test]
+    fn borders_block_cursor_draws_under_above_text_strokes() {
+        let mut set = with_stroke(BorderSegments::HORIZONTAL, stroke(64, RED, false));
+        set.set_stroke(BorderSegments::VERTICAL, {
+            let mut above = stroke(64, BLUE, false);
+            above.above = true;
+            above
+        });
+        let mut store = BorderStore::new();
+        let id = intern(&mut store, set);
+        let mut grid = Grid::new(1, 1, 0);
+        grid.set(0, 0, bordered(' ', id));
+        let mut config = pinned_config(10);
+        config.render_cursor = true;
+        config.cursor_color = WHITE;
+        let mut r = Renderer::new(1, 1, config).expect("embedded fonts load");
+        let cursor = Cursor {
+            col: 0,
+            row: 0,
+            visible: true,
+            style: CursorStyle::SteadyBlock,
+        };
+        let image = r
+            .render_grid_with_borders(&grid, Some(&cursor), &[], &store, WHITE)
+            .unwrap();
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+
+        assert_eq!(
+            px(&image, &r, 0, 0, 1, 1),
+            (127, 127, 127),
+            "off the strokes the cursor is its 50% tint over the background"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, 1, ch / 2),
+            (255, 127, 127),
+            "the block cursor blends over a below-text stroke"
+        );
+        assert_eq!(
+            px(&image, &r, 0, 0, cw / 2, 1),
+            BLUE,
+            "an above-text stroke stays solid over the block cursor"
+        );
     }
 
     /// Measurement harness, not a gate: the worst case for the border path,
