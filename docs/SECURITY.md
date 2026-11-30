@@ -1598,7 +1598,7 @@ sections; the numbers live here.
 | `MAX_RESPONSE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/mod.rs:84` | Undrained device-query response bytes retained from processed output. |
 | `MAX_CLIPBOARD_CONTENT_SIZE` | 10 MiB | `crates/par-term-emu-core/src/terminal/mod.rs:151` | Clipboard content bytes accepted from an OSC 52 sequence. |
 | `MAX_BOOKMARKS` | 1,000 | `crates/par-term-emu-core/src/terminal/semantic_snapshot.rs:543` | Bookmark entries retained for one terminal session. |
-| `MAX_DCS_BUFFER` | 65,536 | `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs:71` | Payload bytes accumulated for one DCS sequence from terminal output. |
+| `MAX_DCS_BUFFER` | 65,536 | `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs:72` | Payload bytes accumulated for one DCS sequence from terminal output. |
 | `MAX_SIXEL_DIMENSION` | 16 KiB | `crates/par-term-emu-core/src/terminal/sequences/dcs/sixel.rs:12` | Width or height accepted for a sixel raster declared in a DCS payload. |
 | `MAX_SIXEL_COLORS` | 4,096 | `crates/par-term-emu-core/src/terminal/sequences/dcs/sixel.rs:16` | Color registers accepted in a sixel palette from a DCS payload. |
 | `DEFAULT_MAX_MEMORY_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/snapshot_manager.rs:14` | Memory held by snapshots retained from processed terminal output. |
@@ -1618,10 +1618,11 @@ sections; the numbers live here.
 | `MAX_PASTE_PAYLOAD_BYTES` | 256 KiB | `src/streaming/server/mod.rs:57` | Bytes accepted in one Paste message payload from a streaming client. |
 | `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:96` | Columns a streaming client may request for its terminal. |
 | `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:99` | Rows a streaming client may request for its terminal. |
-| `INPUT_QUEUE_MESSAGES` | 256 | `src/streaming/session.rs:31` | Client input chunks queued per session pending write to the PTY. |
-| `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:40` | Client input bytes queued per session pending write to the PTY. |
-| `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:45` | Graphics frames replayed to one client in the connect handshake. |
-| `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:51` | Aggregate replay payload bytes carried in one connect handshake. |
+| `MAX_CELL_BORDER_FEATURES_BYTES` | `crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES` | `src/streaming/session.rs:29` | Bytes of a cell_border_support feature list the server parses. |
+| `INPUT_QUEUE_MESSAGES` | 256 | `src/streaming/session.rs:42` | Client input chunks queued per session pending write to the PTY. |
+| `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:51` | Client input bytes queued per session pending write to the PTY. |
+| `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:56` | Graphics frames replayed to one client in the connect handshake. |
+| `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:62` | Aggregate replay payload bytes carried in one connect handshake. |
 
 <!-- caps-table:end -->
 
