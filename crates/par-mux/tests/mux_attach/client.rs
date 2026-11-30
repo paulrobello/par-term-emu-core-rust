@@ -1446,8 +1446,23 @@ fn passthrough_workspace_chord_selects_and_lands() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn passthrough_session_landing_survives_a_restart_for_the_next_attach() {
-    let (fixture, mut daemon, client) = fixture_two_session_workspace("passrestart");
-    drop(client);
+    use std::os::unix::fs::PermissionsExt;
+
+    let shell_dir = tempfile::tempdir().expect("private fixture shell directory");
+    let shell = shell_dir.path().join("quiet-shell");
+    // Startup output from the respawned shell can scroll the saved marker
+    // off the split pane's screen before the new attach replays it.
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nunset PROMPT_COMMAND\nexport BASH_SILENCE_DEPRECATION_WARNING=1 PS1='$ '\nexec /bin/bash --noprofile --norc -i\n",
+    )
+    .expect("write quiet fixture shell");
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))
+        .expect("make fixture shell executable");
+    let fixture = MuxFixture::new("passrestart");
+    let shell_env = [("SHELL", shell.as_path())];
+    let mut daemon = common::spawn_daemon_with_env(&fixture, &shell_env);
+    drop(seed_two_session_workspace(&fixture));
     let (mut a, a_err) = spawn_attach(&fixture, &["-t", "$2"]);
     expect_output(
         &a,
@@ -1468,7 +1483,7 @@ fn passthrough_session_landing_survives_a_restart_for_the_next_attach() {
     assert_eq!(child_exit(&mut a, Duration::from_secs(10)), Some(0));
 
     common::sigterm_clean(&mut daemon);
-    let _restarted = common::spawn_daemon(&fixture);
+    let _restarted = common::spawn_daemon_with_env(&fixture, &shell_env);
     wait_listening(fixture.socket());
 
     let mut query = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");

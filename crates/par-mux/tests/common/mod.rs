@@ -276,12 +276,17 @@ impl Drop for DaemonGuard {
 /// [`spawn_daemon_auto_remove`] is for; a fixture daemon must never read
 /// the developer's real config.
 pub fn spawn_daemon(fixture: &MuxFixture) -> DaemonGuard {
+    spawn_daemon_with_env(fixture, &[])
+}
+
+/// Spawn a fixture daemon with child-only environment overrides.
+pub fn spawn_daemon_with_env(fixture: &MuxFixture, env: &[(&str, &Path)]) -> DaemonGuard {
     write_fixture_config(fixture, true);
     spawn_daemon_on(
         fixture.socket(),
         Some(&fixture.config_path()),
         fixture.state_dir(),
-        &[],
+        env,
     )
 }
 

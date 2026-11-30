@@ -1313,7 +1313,17 @@ fn shows_multi(screen: &str) -> bool {
 fn fixture_two_session_workspace(
     tag: &str,
 ) -> (MuxFixture, common::DaemonGuard, par_mux::mux::MuxClient) {
-    let (fixture, daemon, mut client) = fixture_with_session(tag);
+    let fixture = MuxFixture::new(tag);
+    let daemon = common::spawn_daemon(&fixture);
+    let client = seed_two_session_workspace(&fixture);
+    (fixture, daemon, client)
+}
+
+#[cfg(unix)]
+fn seed_two_session_workspace(fixture: &MuxFixture) -> par_mux::mux::MuxClient {
+    wait_listening(fixture.socket());
+    let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
+    common::send(&mut client, "new-session -s att").expect("new-session");
     client.send("new-workspace -n demo").expect("new-workspace");
     seed_multi_pane(&mut client, "$1");
     client
@@ -1328,7 +1338,7 @@ fn fixture_two_session_workspace(
         Duration::from_secs(10),
         "SOLO-MARK executed on the pane screen",
     );
-    (fixture, daemon, client)
+    client
 }
 
 /// The pane count of `window`, by the plain control client.
