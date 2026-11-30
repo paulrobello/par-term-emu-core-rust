@@ -9,19 +9,10 @@ mod shell;
 mod title;
 
 use crate::debug;
-use crate::terminal::{EventBroker, HyperlinkState, Terminal};
+use crate::terminal::{EventBroker, HyperlinkState, SecurityFlagsState, Terminal};
 use std::num::NonZeroU32;
 
 impl Terminal {
-    /// Check if an OSC command should be filtered due to security settings
-    pub(crate) fn is_insecure_osc(&self, command: &str) -> bool {
-        if !self.security_state.disable_insecure_sequences {
-            return false;
-        }
-
-        matches!(command, "52" | "8" | "9" | "777" | "99")
-    }
-
     /// VTE OSC dispatch - handle OSC sequences
     pub(in crate::terminal) fn osc_dispatch_impl(
         &mut self,
@@ -53,7 +44,7 @@ impl Terminal {
         }
 
         if let Ok(command) = std::str::from_utf8(params[0]) {
-            if self.is_insecure_osc(command) {
+            if is_insecure_osc(&self.security_state, command) {
                 crate::debug_log!(
                     "SECURITY",
                     "Blocked insecure OSC {} (disable_insecure_sequences=true)",
@@ -109,6 +100,15 @@ impl Terminal {
             }
         }
     }
+}
+
+/// Check if an OSC command should be filtered due to security settings
+pub(crate) fn is_insecure_osc(security: &SecurityFlagsState, command: &str) -> bool {
+    if !security.disable_insecure_sequences {
+        return false;
+    }
+
+    matches!(command, "52" | "8" | "9" | "777" | "99")
 }
 
 /// OSC 8 hyperlink open/close.

@@ -522,19 +522,19 @@ fn test_is_insecure_osc() {
     let term = Terminal::new(80, 24);
 
     // Without security enabled
-    assert!(!term.is_insecure_osc("0"));
-    assert!(!term.is_insecure_osc("8"));
-    assert!(!term.is_insecure_osc("52"));
+    assert!(!super::is_insecure_osc(&term.security_state, "0"));
+    assert!(!super::is_insecure_osc(&term.security_state, "8"));
+    assert!(!super::is_insecure_osc(&term.security_state, "52"));
 
     // With security enabled
     let mut secure_term = Terminal::new(80, 24);
     secure_term.security_state.disable_insecure_sequences = true;
 
-    assert!(!secure_term.is_insecure_osc("0")); // Title is safe
-    assert!(secure_term.is_insecure_osc("8")); // Hyperlinks
-    assert!(secure_term.is_insecure_osc("52")); // Clipboard
-    assert!(secure_term.is_insecure_osc("9")); // Notifications
-    assert!(secure_term.is_insecure_osc("777")); // Notifications
+    assert!(!super::is_insecure_osc(&secure_term.security_state, "0")); // Title is safe
+    assert!(super::is_insecure_osc(&secure_term.security_state, "8")); // Hyperlinks
+    assert!(super::is_insecure_osc(&secure_term.security_state, "52")); // Clipboard
+    assert!(super::is_insecure_osc(&secure_term.security_state, "9")); // Notifications
+    assert!(super::is_insecure_osc(&secure_term.security_state, "777")); // Notifications
 }
 
 #[test]
