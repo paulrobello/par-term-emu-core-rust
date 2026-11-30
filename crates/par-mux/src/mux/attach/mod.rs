@@ -1230,9 +1230,16 @@ pub(crate) struct TerminalGuard {
 
 impl TerminalGuard {
     fn enter() -> Self {
-        // Raw mode needs a tty; under a test harness (no tty) this is a
-        // no-op so the scaffolding stays exercisable headless.
-        let entered = crossterm::terminal::enable_raw_mode().is_ok();
+        use std::io::IsTerminal as _;
+        // Attach needs a terminal on stdin. crossterm's raw mode falls back
+        // to opening /dev/tty when stdin is not one and would put the
+        // CONTROLLING terminal — a harness's, not the client's — into raw
+        // mode; from a background process group of that terminal the
+        // tcsetattr stops the client with SIGTTOU instead of returning.
+        // Without a terminal on stdin this is a no-op so the scaffolding
+        // stays exercisable headless.
+        let entered =
+            std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok();
         // NO alternate screen here: a pane app's own 1049h/1049l pair (htop,
         // vim, …) would be the SECOND entry, and its leave pops the host
         // back to its main screen — the app-exit screen replaces the pane,

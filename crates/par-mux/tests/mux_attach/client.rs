@@ -1031,6 +1031,125 @@ fn session_picker_off_or_without_a_terminal_keeps_the_refusal_bytes() {
     }
 }
 
+/// stdin from `/dev/null` while the process tree HAS a controlling
+/// terminal: attach must refuse like any headless run and never touch that
+/// terminal. crossterm's raw mode opens `/dev/tty` when stdin is not a
+/// terminal, and the tcsetattr from a background process group of that
+/// terminal stops the client with SIGTTOU — the hang that timed three
+/// suites out at 240 s under a harness that ran the test binary as a job
+/// behind a foreground process on a pane's tty (nextest starts each test
+/// in its own process group). The test builds that shape itself — this
+/// binary re-run as the foreground process of a private PTY, the client
+/// spawned beside it into a background process group — so it bites in CI
+/// as well as in a pane. The foreground process is what keeps the client's
+/// group from being orphaned: an orphaned background group gets EIO from
+/// tcsetattr instead of the stop.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn attach_with_null_stdin_leaves_controlling_terminal_alone() {
+    use std::process::Stdio;
+
+    const FOREGROUND: &str = "PAR_TEST_ATTACH_FOREGROUND";
+    if std::env::var_os(FOREGROUND).is_some() {
+        use std::io::IsTerminal as _;
+        use std::os::unix::process::CommandExt as _;
+        assert!(std::io::stdin().is_terminal(), "foreground PTY required");
+        let (fixture, _daemon, mut client) = fixture_with_two_sessions("nulltty");
+        let expected = expected_refusal(&mut client);
+        std::fs::write(
+            fixture.client_config_path(),
+            "[client]\nsession-picker = true\n",
+        )
+        .expect("write client config");
+        for mode in ["render", "passthrough"] {
+            let stderr = tempfile::NamedTempFile::new().expect("stderr file");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+            command
+                .args(["attach", "--mode", mode, "--socket"])
+                .arg(fixture.socket())
+                .env("PAR_MUX_CONFIG", fixture.client_config_path())
+                .stdin(Stdio::null())
+                .stderr(stderr.reopen().expect("stderr writer"))
+                .process_group(0);
+            // SAFETY: only async-signal-safe syscalls before exec. An
+            // inherited ignored disposition would mask the regression.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::signal(libc::SIGTTOU, libc::SIG_DFL) == libc::SIG_ERR {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut child = common::DaemonGuard::wrap(command.spawn().expect("spawn attach"));
+            let end = Instant::now() + Duration::from_secs(15);
+            let status = loop {
+                if let Some(status) = child.try_wait().expect("poll attach") {
+                    break status;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "{mode}: attach pid {} did not exit within 15 seconds",
+                    child.id()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let stderr = std::fs::read_to_string(stderr.path()).expect("read attach stderr");
+            assert_eq!(status.code(), Some(1), "{mode}: {stderr}");
+            assert_eq!(stderr, expected, "{mode}: the refusal, byte for byte");
+        }
+        return;
+    }
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+    let mut command = CommandBuilder::new(std::env::current_exe().expect("test binary"));
+    command.args([
+        "--exact",
+        "client::attach_with_null_stdin_leaves_controlling_terminal_alone",
+        "--include-ignored",
+        "--nocapture",
+    ]);
+    command.env(FOREGROUND, "1");
+    let mut reader = pair.master.try_clone_reader().expect("master reader");
+    let mut host = pair.slave.spawn_command(command).expect("spawn PTY leader");
+    drop(pair.slave);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        // Linux returns EIO at PTY EOF rather than a zero-length read.
+        let _ = reader.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let end = Instant::now() + Duration::from_secs(45);
+    let status = loop {
+        if let Some(status) = host.try_wait().expect("poll PTY leader") {
+            break status;
+        }
+        if Instant::now() >= end {
+            host.kill().expect("kill timed-out PTY leader");
+            host.wait().expect("reap PTY leader");
+            panic!("PTY leader did not exit within 45 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let bytes = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("PTY output closed");
+    let output = String::from_utf8_lossy(&bytes);
+    assert!(
+        status.success() && output.contains("test result: ok. 1 passed"),
+        "PTY leader status {status}: {output}"
+    );
+}
+
 /// `[client] session-picker = true` with ONE stdio stream a terminal:
 /// stdin redirected (stdout on the PTY), then stdout redirected to a file
 /// (stdin on the PTY). Either way the picker stays off — no footer is
