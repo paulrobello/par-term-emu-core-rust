@@ -69,9 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshots and row updates to viewers that declare support. The bundled web
   terminal does not advertise or draw borders because its renderer cannot place
   strokes behind text. (`4dffcd5d`, `c405ff89`, `5b31c0da`)
-- **Session-scoped border capability reporting in par-mux.** A capable client
-  can report the border features it supports for the session it views.
-  Disconnecting withdraws the report. (`9d258764`)
+- **Native cell borders in par-mux attach.** Attach probes the host terminal
+  and reports supported border features for the session it views. The
+  `[client] cell-borders` setting is available in the settings dialog.
+  Disconnecting withdraws the capability report. (`9d258764`, `4153e4a1`)
 
 ### Fixed
 - `make stub-check` rebuilds the native Python extension before importing it,
