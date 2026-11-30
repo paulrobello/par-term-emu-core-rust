@@ -5,6 +5,7 @@
 //! Most methods here delegate to specialized handlers in other modules.
 
 use crate::debug;
+use crate::terminal::sequences::dcs::{dcs_hook, dcs_put};
 use crate::terminal::{BellEvent, Terminal, TerminalEvent};
 use vte::{Params, Perform};
 
@@ -99,12 +100,20 @@ impl Perform for Terminal {
     fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         self.charset_state.rep_char = None;
         self.flush_print_run();
-        self.dcs_hook(params, intermediates, ignore, action);
+        dcs_hook(
+            &mut self.dcs_state,
+            &self.security_state,
+            self.graphics.sixel_limits,
+            params,
+            intermediates,
+            ignore,
+            action,
+        );
     }
 
     fn put(&mut self, byte: u8) {
         self.flush_print_run();
-        self.dcs_put(byte);
+        dcs_put(&mut self.dcs_state, byte);
     }
 
     fn unhook(&mut self) {

@@ -7,7 +7,8 @@ mod sixel;
 use crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES;
 use crate::debug;
 use crate::graphics::{next_graphic_id, GraphicProtocol, TerminalGraphic};
-use crate::terminal::Terminal;
+use crate::sixel::SixelLimits;
+use crate::terminal::{DcsState, SecurityFlagsState, Terminal};
 use vte::Params;
 
 /// Which DCS sub-protocol is currently active.
@@ -81,117 +82,116 @@ fn dcs_payload_cap(kind: DcsKind) -> usize {
     }
 }
 
-impl Terminal {
-    /// VTE hook - start of DCS sequence
-    pub(in crate::terminal) fn dcs_hook(
-        &mut self,
-        params: &Params,
-        intermediates: &[u8],
-        _ignore: bool,
-        action: char,
-    ) {
-        let kind = classify_dcs(params, action, intermediates);
+/// VTE hook - start of DCS sequence
+pub(in crate::terminal) fn dcs_hook(
+    dcs_state: &mut DcsState,
+    security: &SecurityFlagsState,
+    sixel_limits: SixelLimits,
+    params: &Params,
+    intermediates: &[u8],
+    _ignore: bool,
+    action: char,
+) {
+    let kind = classify_dcs(params, action, intermediates);
 
-        if kind == DcsKind::Sixel && self.security_state.disable_insecure_sequences {
-            debug::log(
-                debug::DebugLevel::Debug,
-                "SECURITY",
-                "Blocked Sixel DCS (disable_insecure_sequences=true)",
-            );
-            return;
-        }
-
-        self.dcs_state.dcs_active = true;
-        self.dcs_state.dcs_action = Some(action);
-        self.dcs_state.dcs_kind = kind;
-        self.dcs_state.dcs_buffer.clear();
-        self.dcs_state.dcs_overflow = false;
-
-        if kind == DcsKind::Sixel {
-            sixel::handle_sixel_hook(&mut self.dcs_state, self.graphics.sixel_limits, params);
-        }
+    if kind == DcsKind::Sixel && security.disable_insecure_sequences {
+        debug::log(
+            debug::DebugLevel::Debug,
+            "SECURITY",
+            "Blocked Sixel DCS (disable_insecure_sequences=true)",
+        );
+        return;
     }
 
-    /// VTE put - data for DCS sequence
-    pub(in crate::terminal) fn dcs_put(&mut self, byte: u8) {
-        if !self.dcs_state.dcs_active {
-            return;
-        }
+    dcs_state.dcs_active = true;
+    dcs_state.dcs_action = Some(action);
+    dcs_state.dcs_kind = kind;
+    dcs_state.dcs_buffer.clear();
+    dcs_state.dcs_overflow = false;
 
-        // SEC-003: bound accumulation. Once tripped, stop buffering (and stop
-        // feeding the Sixel parser — a sequence this size is hostile) and let
-        // unhook drop the whole sequence.
-        if self.dcs_state.dcs_overflow {
-            return;
-        }
-        // The cell border protocol caps its payload far lower than the rest.
-        let cap = dcs_payload_cap(self.dcs_state.dcs_kind);
-        if self.dcs_state.dcs_buffer.len() >= cap {
-            self.dcs_state.dcs_overflow = true;
-            crate::debug_log!(
-                "SECURITY",
-                "DCS payload exceeds {} bytes, dropping sequence",
-                cap
-            );
-            return;
-        }
+    if kind == DcsKind::Sixel {
+        sixel::handle_sixel_hook(dcs_state, sixel_limits, params);
+    }
+}
 
-        if self.dcs_state.dcs_kind == DcsKind::Sixel {
-            let is_sixel_data = (63..=126).contains(&byte);
+/// VTE put - data for DCS sequence
+pub(in crate::terminal) fn dcs_put(dcs_state: &mut DcsState, byte: u8) {
+    if !dcs_state.dcs_active {
+        return;
+    }
 
-            if is_sixel_data {
-                let mut pending_repeat = None;
-                let has_repeat =
-                    !self.dcs_state.dcs_buffer.is_empty() && self.dcs_state.dcs_buffer[0] == b'!';
+    // SEC-003: bound accumulation. Once tripped, stop buffering (and stop
+    // feeding the Sixel parser — a sequence this size is hostile) and let
+    // unhook drop the whole sequence.
+    if dcs_state.dcs_overflow {
+        return;
+    }
+    // The cell border protocol caps its payload far lower than the rest.
+    let cap = dcs_payload_cap(dcs_state.dcs_kind);
+    if dcs_state.dcs_buffer.len() >= cap {
+        dcs_state.dcs_overflow = true;
+        crate::debug_log!(
+            "SECURITY",
+            "DCS payload exceeds {} bytes, dropping sequence",
+            cap
+        );
+        return;
+    }
 
-                if has_repeat {
-                    // Parse repeat count
-                    let s = std::str::from_utf8(&self.dcs_state.dcs_buffer[1..]).unwrap_or("1");
-                    let count = s.parse().unwrap_or(1);
-                    pending_repeat = Some(count);
-                    self.dcs_state.dcs_buffer.clear();
-                } else if !self.dcs_state.dcs_buffer.is_empty() {
-                    // Process any other pending commands (colors)
-                    sixel::process_sixel_command(&mut self.dcs_state);
-                }
+    if dcs_state.dcs_kind == DcsKind::Sixel {
+        let is_sixel_data = (63..=126).contains(&byte);
 
-                // Feed to parser
-                if let Some(parser) = &mut self.dcs_state.sixel_parser {
-                    if let Some(count) = pending_repeat {
-                        parser.parse_repeat(count, byte as char);
-                    } else {
-                        parser.parse_sixel(byte as char);
-                    }
+        if is_sixel_data {
+            let mut pending_repeat = None;
+            let has_repeat = !dcs_state.dcs_buffer.is_empty() && dcs_state.dcs_buffer[0] == b'!';
+
+            if has_repeat {
+                // Parse repeat count
+                let s = std::str::from_utf8(&dcs_state.dcs_buffer[1..]).unwrap_or("1");
+                let count = s.parse().unwrap_or(1);
+                pending_repeat = Some(count);
+                dcs_state.dcs_buffer.clear();
+            } else if !dcs_state.dcs_buffer.is_empty() {
+                // Process any other pending commands (colors)
+                sixel::process_sixel_command(dcs_state);
+            }
+
+            // Feed to parser
+            if let Some(parser) = &mut dcs_state.sixel_parser {
+                if let Some(count) = pending_repeat {
+                    parser.parse_repeat(count, byte as char);
+                } else {
+                    parser.parse_sixel(byte as char);
                 }
-            } else if byte == b'-' {
-                if !self.dcs_state.dcs_buffer.is_empty() {
-                    sixel::process_sixel_command(&mut self.dcs_state);
-                }
-                if let Some(p) = &mut self.dcs_state.sixel_parser {
-                    p.new_line();
-                }
-            } else if byte == b'$' {
-                if !self.dcs_state.dcs_buffer.is_empty() {
-                    sixel::process_sixel_command(&mut self.dcs_state);
-                }
-                if let Some(p) = &mut self.dcs_state.sixel_parser {
-                    p.carriage_return();
-                }
-            } else {
-                // Control chars or parameters (#, ", !, digits)
-                // If starting a new command, process previous one
-                if (byte == b'#' || byte == b'"' || byte == b'!')
-                    && !self.dcs_state.dcs_buffer.is_empty()
-                {
-                    sixel::process_sixel_command(&mut self.dcs_state);
-                }
-                self.dcs_state.dcs_buffer.push(byte);
+            }
+        } else if byte == b'-' {
+            if !dcs_state.dcs_buffer.is_empty() {
+                sixel::process_sixel_command(dcs_state);
+            }
+            if let Some(p) = &mut dcs_state.sixel_parser {
+                p.new_line();
+            }
+        } else if byte == b'$' {
+            if !dcs_state.dcs_buffer.is_empty() {
+                sixel::process_sixel_command(dcs_state);
+            }
+            if let Some(p) = &mut dcs_state.sixel_parser {
+                p.carriage_return();
             }
         } else {
-            self.dcs_state.dcs_buffer.push(byte);
+            // Control chars or parameters (#, ", !, digits)
+            // If starting a new command, process previous one
+            if (byte == b'#' || byte == b'"' || byte == b'!') && !dcs_state.dcs_buffer.is_empty() {
+                sixel::process_sixel_command(dcs_state);
+            }
+            dcs_state.dcs_buffer.push(byte);
         }
+    } else {
+        dcs_state.dcs_buffer.push(byte);
     }
+}
 
+impl Terminal {
     /// VTE unhook - end of DCS sequence
     pub(in crate::terminal) fn dcs_unhook(&mut self) {
         if !self.dcs_state.dcs_active {

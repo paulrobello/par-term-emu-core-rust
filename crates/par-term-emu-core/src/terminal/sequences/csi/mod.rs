@@ -11,8 +11,11 @@ mod scroll;
 mod style;
 mod window;
 
+use crate::cursor::Cursor;
 use crate::debug;
-use crate::terminal::Terminal;
+use crate::graphics::GraphicsStore;
+use crate::grid::Grid;
+use crate::terminal::{ColorThemeState, EventBroker, Terminal, TextAttributes};
 use vte::Params;
 
 /// First parameter as a count; 0 or missing means 1 (the VT default the
@@ -79,7 +82,24 @@ impl Terminal {
                 self.handle_csi_cursor(action, params, intermediates);
             }
             'J' | 'K' | 'X' => {
-                self.handle_csi_erase_dispatch(action, params, intermediates);
+                let grid = if self.alt_screen_active {
+                    &mut self.alt_grid
+                } else {
+                    &mut self.grid
+                };
+                handle_csi_erase_dispatch(
+                    EraseDispatchCtx {
+                        grid,
+                        graphics_store: &mut self.graphics.graphics_store,
+                        events: &mut self.events,
+                        attrs: &self.attrs,
+                        cursor: &self.cursor,
+                        pending_wrap: &mut self.pending_wrap,
+                    },
+                    action,
+                    params,
+                    intermediates,
+                );
             }
             'S' | 'T' => {
                 self.handle_csi_scroll(action, params, intermediates);
@@ -186,7 +206,13 @@ impl Terminal {
                 // With #: XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS. Bare Q
                 // is unused and bare R is the CPR reply an application would
                 // echo, not something we act on.
-                self.handle_csi_color_stack(action, params, intermediates);
+                handle_csi_color_stack(
+                    &mut self.theme,
+                    &mut self.response_buffer,
+                    action,
+                    params,
+                    intermediates,
+                );
             }
             'p' => {
                 // p can be DECSCL (with "), DECSTR (with !), or DECRQM (with $)
@@ -219,83 +245,6 @@ impl Terminal {
         }
     }
 
-    /// ED / EL / ECH, or DECSED / DECSEL when the only intermediate is `?`:
-    /// erase through the grid handler with the SGR pen (its background for
-    /// BCE and its border id), then apply the xterm wrap-state rules for
-    /// right-part erases.
-    fn handle_csi_erase_dispatch(&mut self, action: char, params: &Params, intermediates: &[u8]) {
-        let grid = if self.alt_screen_active {
-            &mut self.alt_grid
-        } else {
-            &mut self.grid
-        };
-        let (bg, border_id) = (self.attrs.bg, self.attrs.border_id);
-        if intermediates == b"?" && matches!(action, 'J' | 'K') {
-            erase::handle_csi_selective_erase(
-                grid,
-                &mut self.graphics.graphics_store,
-                &mut self.events,
-                bg,
-                border_id,
-                (self.cursor.col, self.cursor.row),
-                action,
-                params,
-            );
-        } else {
-            erase::handle_csi_erase(
-                grid,
-                &mut self.graphics.graphics_store,
-                &mut self.events,
-                bg,
-                border_id,
-                (self.cursor.col, self.cursor.row),
-                action,
-                params,
-            );
-        }
-        // xterm parity: a right-part erase kills the wrap state.
-        // ClearRight (EL 0, and ECH which routes through it) ends
-        // with LineClrWrapped + ResetWrap — "with the right part
-        // cleared, we can't be wrapping"; ClearLine (EL 2) resets
-        // the pending wrap; ClearLeft (EL 1) clears neither.
-        let right_erase = match action {
-            'X' => Some(true),
-            'K' => match params
-                .iter()
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(0)
-            {
-                0 => Some(true),
-                2 => Some(false),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(clear_row_flag) = right_erase {
-            self.pending_wrap = false;
-            if clear_row_flag {
-                let row = self.cursor.row;
-                self.active_grid_mut().set_line_wrapped(row, false);
-            }
-        }
-    }
-
-    /// The `CSI # P/Q/R` color-stack sequences; anything without the `#`
-    /// intermediate is unsupported.
-    fn handle_csi_color_stack(&mut self, action: char, params: &Params, intermediates: &[u8]) {
-        if !intermediates.contains(&b'#') {
-            log_unsupported_csi(action);
-            return;
-        }
-        match action {
-            'P' => color_stack::handle_xtpushcolors(&mut self.theme, params),
-            'Q' => color_stack::handle_xtpopcolors(&mut self.theme, params),
-            _ => color_stack::handle_xtreportcolors(&self.theme, &mut self.response_buffer),
-        }
-    }
-
     /// REP (`CSI Ps b`): print the graphic character printed last `count`
     /// more times, through the same path as printed text (charset, pen,
     /// wrapping, wide characters). Programs whose terminfo lists `rep`
@@ -314,6 +263,108 @@ impl Terminal {
         for _ in 0..count {
             vte::Perform::print(self, c);
         }
+    }
+}
+
+/// The state ED / EL / ECH (and DECSED / DECSEL) touch: the active screen,
+/// the graphics store and event broker the erase handlers take, the SGR
+/// pen, the cursor, and the delayed-wrap flag.
+struct EraseDispatchCtx<'a> {
+    grid: &'a mut Grid,
+    graphics_store: &'a mut GraphicsStore,
+    events: &'a mut EventBroker,
+    attrs: &'a TextAttributes,
+    cursor: &'a Cursor,
+    pending_wrap: &'a mut bool,
+}
+
+/// ED / EL / ECH, or DECSED / DECSEL when the only intermediate is `?`:
+/// erase through the grid handler with the SGR pen (its background for
+/// BCE and its border id), then apply the xterm wrap-state rules for
+/// right-part erases.
+fn handle_csi_erase_dispatch(
+    ctx: EraseDispatchCtx<'_>,
+    action: char,
+    params: &Params,
+    intermediates: &[u8],
+) {
+    let EraseDispatchCtx {
+        grid,
+        graphics_store,
+        events,
+        attrs,
+        cursor,
+        pending_wrap,
+    } = ctx;
+    let (bg, border_id) = (attrs.bg, attrs.border_id);
+    if intermediates == b"?" && matches!(action, 'J' | 'K') {
+        erase::handle_csi_selective_erase(
+            grid,
+            graphics_store,
+            events,
+            bg,
+            border_id,
+            (cursor.col, cursor.row),
+            action,
+            params,
+        );
+    } else {
+        erase::handle_csi_erase(
+            grid,
+            graphics_store,
+            events,
+            bg,
+            border_id,
+            (cursor.col, cursor.row),
+            action,
+            params,
+        );
+    }
+    // xterm parity: a right-part erase kills the wrap state.
+    // ClearRight (EL 0, and ECH which routes through it) ends
+    // with LineClrWrapped + ResetWrap — "with the right part
+    // cleared, we can't be wrapping"; ClearLine (EL 2) resets
+    // the pending wrap; ClearLeft (EL 1) clears neither.
+    let right_erase = match action {
+        'X' => Some(true),
+        'K' => match params
+            .iter()
+            .next()
+            .and_then(|p| p.first())
+            .copied()
+            .unwrap_or(0)
+        {
+            0 => Some(true),
+            2 => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(clear_row_flag) = right_erase {
+        *pending_wrap = false;
+        if clear_row_flag {
+            grid.set_line_wrapped(cursor.row, false);
+        }
+    }
+}
+
+/// The `CSI # P/Q/R` color-stack sequences; anything without the `#`
+/// intermediate is unsupported.
+fn handle_csi_color_stack(
+    theme: &mut ColorThemeState,
+    response: &mut Vec<u8>,
+    action: char,
+    params: &Params,
+    intermediates: &[u8],
+) {
+    if !intermediates.contains(&b'#') {
+        log_unsupported_csi(action);
+        return;
+    }
+    match action {
+        'P' => color_stack::handle_xtpushcolors(theme, params),
+        'Q' => color_stack::handle_xtpopcolors(theme, params),
+        _ => color_stack::handle_xtreportcolors(theme, response),
     }
 }
 

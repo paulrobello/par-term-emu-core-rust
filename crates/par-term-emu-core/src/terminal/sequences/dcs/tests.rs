@@ -14,7 +14,15 @@ fn test_dcs_hook_sixel() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     assert!(term.dcs_state.dcs_active);
     assert_eq!(term.dcs_state.dcs_action, Some('q'));
@@ -27,7 +35,15 @@ fn test_dcs_hook_sixel_with_params() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     assert!(term.dcs_state.dcs_active);
     assert_eq!(term.dcs_state.dcs_action, Some('q'));
@@ -40,7 +56,15 @@ fn test_dcs_hook_sixel_blocked_by_security() {
     term.security_state.disable_insecure_sequences = true;
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Should be blocked
     assert!(!term.dcs_state.dcs_active);
@@ -53,7 +77,15 @@ fn test_dcs_hook_non_sixel_action() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'p');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'p',
+    );
 
     assert!(term.dcs_state.dcs_active);
     assert_eq!(term.dcs_state.dcs_action, Some('p'));
@@ -66,12 +98,20 @@ fn test_dcs_put_sixel_data() {
     let params = create_empty_params();
 
     // Start sixel
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     assert!(term.dcs_state.sixel_parser.is_some());
 
     // Send sixel data characters
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Parser should process the data
@@ -83,7 +123,7 @@ fn test_dcs_put_not_active() {
     let mut term = create_test_terminal();
 
     // Try to put data without activating DCS
-    term.dcs_put(b'A');
+    dcs_put(&mut term.dcs_state, b'A');
 
     // Should be ignored
     assert!(!term.dcs_state.dcs_active);
@@ -94,11 +134,19 @@ fn test_dcs_put_color_command() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send color command: #0
-    term.dcs_put(b'#');
-    term.dcs_put(b'0');
+    dcs_put(&mut term.dcs_state, b'#');
+    dcs_put(&mut term.dcs_state, b'0');
 
     assert_eq!(term.dcs_state.dcs_buffer, b"#0");
 }
@@ -108,11 +156,19 @@ fn test_dcs_put_raster_attributes() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send raster attributes: "1;1;100;100
     for &byte in b"\"1;1;100;100" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Should accumulate in buffer
@@ -124,11 +180,19 @@ fn test_dcs_put_repeat_command() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send repeat command: !10?
     for &byte in b"!10?" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Should process when complete
@@ -140,10 +204,18 @@ fn test_dcs_put_carriage_return() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send carriage return
-    term.dcs_put(b'$');
+    dcs_put(&mut term.dcs_state, b'$');
 
     // Parser should handle it
     assert!(term.dcs_state.dcs_active);
@@ -154,10 +226,18 @@ fn test_dcs_put_new_line() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send new line
-    term.dcs_put(b'-');
+    dcs_put(&mut term.dcs_state, b'-');
 
     // Parser should handle it
     assert!(term.dcs_state.dcs_active);
@@ -168,7 +248,15 @@ fn test_dcs_unhook_cleans_up() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     assert!(term.dcs_state.dcs_active);
 
     term.dcs_unhook();
@@ -184,7 +272,15 @@ fn test_dcs_unhook_processes_remaining_buffer() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Add some data to buffer
     term.dcs_state.dcs_buffer.extend_from_slice(b"#0");
@@ -203,11 +299,19 @@ fn test_dcs_unhook_sixel_advances_cursor() {
     let start_col = term.cursor.col;
     let start_row = term.cursor.row;
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Create minimal sixel graphic
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     term.dcs_unhook();
@@ -246,15 +350,31 @@ fn test_dcs_sequence_isolation() {
     let params = create_empty_params();
 
     // Start first DCS
-    term.dcs_hook(&params, &[], false, 'q');
-    term.dcs_put(b'?');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
+    dcs_put(&mut term.dcs_state, b'?');
     term.dcs_unhook();
 
     assert!(!term.dcs_state.dcs_active);
     assert!(term.dcs_state.sixel_parser.is_none());
 
     // Start second DCS
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     assert!(term.dcs_state.dcs_active);
     assert!(term.dcs_state.sixel_parser.is_some());
 }
@@ -269,7 +389,15 @@ fn test_dcs_hook_clears_previous_state() {
     term.dcs_state.dcs_active = true;
 
     // Hook new DCS
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Buffer should be cleared
     assert!(term.dcs_state.dcs_buffer.is_empty());
@@ -282,18 +410,26 @@ fn test_dcs_multiple_commands_in_sequence() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send multiple commands
     for &byte in b"#0" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Buffer should accumulate
     assert_eq!(term.dcs_state.dcs_buffer, b"#0");
 
     // Process by sending data char
-    term.dcs_put(b'?');
+    dcs_put(&mut term.dcs_state, b'?');
 
     // Buffer should be cleared after processing
     assert_eq!(term.dcs_state.dcs_buffer.len(), 0);
@@ -304,15 +440,23 @@ fn test_dcs_color_command_parsing() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send color definition: #1;2;100;100;100
     for &byte in b"#1;2;100;100;100" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Trigger processing with data char
-    term.dcs_put(b'?');
+    dcs_put(&mut term.dcs_state, b'?');
 
     // Should have processed color command
     assert!(term.dcs_state.dcs_buffer.is_empty());
@@ -323,15 +467,23 @@ fn test_dcs_raster_attributes_parsing() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send raster attributes: "1;1;800;600
     for &byte in b"\"1;1;800;600" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Trigger processing with data char
-    term.dcs_put(b'?');
+    dcs_put(&mut term.dcs_state, b'?');
 
     // Should have processed raster command
     assert!(term.dcs_state.dcs_buffer.is_empty());
@@ -344,11 +496,19 @@ fn test_dcs_graphics_list_updated() {
 
     let initial_graphics_count = term.graphics_count();
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
 
     // Send minimal sixel data
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     term.dcs_unhook();
@@ -367,9 +527,17 @@ fn test_sixel_graphics_limit_enforced() {
 
     // Helper to emit a tiny sixel graphic
     let emit_sixel = |term: &mut Terminal| {
-        term.dcs_hook(&params, &[], false, 'q');
+        dcs_hook(
+            &mut term.dcs_state,
+            &term.security_state,
+            term.graphics.sixel_limits,
+            &params,
+            &[],
+            false,
+            'q',
+        );
         for &byte in b"??" {
-            term.dcs_put(byte);
+            dcs_put(&mut term.dcs_state, byte);
         }
         term.dcs_unhook();
     };
@@ -387,9 +555,17 @@ fn test_sixel_graphics_limit_drops_oldest() {
     term.set_max_sixel_graphics(1);
 
     let emit_sixel = |term: &mut Terminal| {
-        term.dcs_hook(&params, &[], false, 'q');
+        dcs_hook(
+            &mut term.dcs_state,
+            &term.security_state,
+            term.graphics.sixel_limits,
+            &params,
+            &[],
+            false,
+            'q',
+        );
         for &byte in b"??" {
-            term.dcs_put(byte);
+            dcs_put(&mut term.dcs_state, byte);
         }
         term.dcs_unhook();
     };
@@ -414,9 +590,17 @@ fn test_dcs_cursor_position_after_graphic() {
     term.cursor.col = 10;
     term.cursor.row = 5;
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
     term.dcs_unhook();
 
@@ -436,9 +620,17 @@ fn test_decsdm_scrolling_mode_is_default() {
     term.cursor.col = 10;
     term.cursor.row = 5;
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
     term.dcs_unhook();
 
@@ -464,9 +656,17 @@ fn test_decsdm_display_mode_places_at_home_without_cursor_move() {
     term.cursor.col = 10;
     term.cursor.row = 5;
 
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     for &byte in b"????" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
     term.dcs_unhook();
 
@@ -528,13 +728,21 @@ fn test_dcs_non_sixel_action_ignored() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, &[], false, 'x');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'x',
+    );
     assert!(term.dcs_state.dcs_active);
     assert_eq!(term.dcs_state.dcs_action, Some('x'));
 
     // Put some data
-    term.dcs_put(b'A');
-    term.dcs_put(b'B');
+    dcs_put(&mut term.dcs_state, b'A');
+    dcs_put(&mut term.dcs_state, b'B');
 
     // Should not create sixel parser
     assert!(term.dcs_state.sixel_parser.is_none());
@@ -551,19 +759,43 @@ fn test_dcs_hook_routes_by_intermediate() {
     let params = create_empty_params();
 
     // No intermediate -> Sixel (unchanged existing behavior)
-    term.dcs_hook(&params, &[], false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        &[],
+        false,
+        'q',
+    );
     assert_eq!(term.dcs_state.dcs_kind, DcsKind::Sixel);
     assert!(term.dcs_state.sixel_parser.is_some());
     term.dcs_unhook();
 
     // '+' intermediate -> XTGETTCAP, must NOT create a sixel parser
-    term.dcs_hook(&params, b"+", false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        b"+",
+        false,
+        'q',
+    );
     assert_eq!(term.dcs_state.dcs_kind, DcsKind::XtGetTcap);
     assert!(term.dcs_state.sixel_parser.is_none());
     term.dcs_unhook();
 
     // '$' intermediate -> DECRQSS, must NOT create a sixel parser
-    term.dcs_hook(&params, b"$", false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        b"$",
+        false,
+        'q',
+    );
     assert_eq!(term.dcs_state.dcs_kind, DcsKind::Decrqss);
     assert!(term.dcs_state.sixel_parser.is_none());
     term.dcs_unhook();
@@ -574,9 +806,17 @@ fn test_dcs_put_xtgettcap_buffers_raw_bytes_not_sixel_parser() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, b"+", false, 'q');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        b"+",
+        false,
+        'q',
+    );
     for &byte in b"544e" {
-        term.dcs_put(byte);
+        dcs_put(&mut term.dcs_state, byte);
     }
 
     // Bytes go straight to the buffer; no sixel parser is ever created for XTGETTCAP.
@@ -703,7 +943,15 @@ fn test_dcs_hook_cell_border_needs_its_parameter() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    term.dcs_hook(&params, b"+", false, 'b');
+    dcs_hook(
+        &mut term.dcs_state,
+        &term.security_state,
+        term.graphics.sixel_limits,
+        &params,
+        b"+",
+        false,
+        'b',
+    );
     assert_eq!(term.dcs_state.dcs_kind, DcsKind::Other);
     assert!(term.dcs_state.sixel_parser.is_none());
     term.dcs_unhook();
@@ -718,14 +966,14 @@ fn test_dcs_put_cell_border_caps_at_256_bytes() {
     term.dcs_state.dcs_active = true;
     term.dcs_state.dcs_kind = DcsKind::CellBorder;
     for _ in 0..MAX_CELL_BORDER_PAYLOAD_BYTES {
-        term.dcs_put(b'a');
+        dcs_put(&mut term.dcs_state, b'a');
     }
     assert!(!term.dcs_state.dcs_overflow);
     assert_eq!(
         term.dcs_state.dcs_buffer.len(),
         MAX_CELL_BORDER_PAYLOAD_BYTES
     );
-    term.dcs_put(b'a');
+    dcs_put(&mut term.dcs_state, b'a');
     assert!(term.dcs_state.dcs_overflow);
     assert_eq!(
         term.dcs_state.dcs_buffer.len(),
@@ -737,7 +985,7 @@ fn test_dcs_put_cell_border_caps_at_256_bytes() {
     term.dcs_state.dcs_active = true;
     term.dcs_state.dcs_kind = DcsKind::Other;
     for _ in 0..=MAX_CELL_BORDER_PAYLOAD_BYTES {
-        term.dcs_put(b'a');
+        dcs_put(&mut term.dcs_state, b'a');
     }
     assert!(!term.dcs_state.dcs_overflow);
 }
