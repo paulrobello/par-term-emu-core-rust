@@ -88,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux no longer tries to put the controlling terminal in raw mode when
   attach stdin is not a terminal. This prevents background attach clients from
   stopping on `SIGTTOU`. (`e06f31c1`)
+- When par-mux attach follows another client to a tab or session, it sends
+  keystrokes to the selected pane instead of the first visible pane. (`47984f78`)
 - Interleaved Kitty graphics chunks with distinct image IDs no longer merge
   into one transmission. Open transmissions share the existing 64 MiB decoded
   payload limit. (`f1599790`)
