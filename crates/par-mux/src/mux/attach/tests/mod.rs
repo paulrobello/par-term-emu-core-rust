@@ -226,6 +226,7 @@ fn management_session(tag: &str) -> (std::sync::mpsc::Receiver<(String, String)>
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     // A status draw writes to the process stdout; in tests that is
     // the captured harness. Idle both flags so route_bytes's tail
@@ -313,6 +314,7 @@ fn scripted_passthrough(
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     let _: Vec<String> = rx.try_iter().collect();
     (rx, session)
@@ -346,5 +348,6 @@ fn passthrough_session(conn: conn::AttachConn, window: &str, pane: &str) -> Sess
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     }
 }

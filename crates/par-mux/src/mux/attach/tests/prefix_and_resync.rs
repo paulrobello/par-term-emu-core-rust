@@ -32,6 +32,7 @@ fn prefix_router_detaches_forwards_and_sends_literal_prefix() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     // Plain bytes forward when the pane is live.
     assert!(!session.route_bytes(b"hello"));
@@ -75,6 +76,7 @@ fn dead_pane_takes_no_stdin_bytes_but_prefix_keys_still_route() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     assert!(
         !session.route_bytes(b"typed while dead"),
@@ -124,6 +126,7 @@ fn status_line_names_the_respawn_chord_when_the_pane_is_dead() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     let line = session.status_line();
     assert!(
@@ -182,6 +185,7 @@ fn resync_feeds_the_shadow_the_restore_stream_verbatim() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     session.resync();
     let cursor = session.emulator.terminal().cursor();
@@ -232,6 +236,7 @@ fn resync_size_reports_the_target_window_before_the_replay() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     session.resync();
     // The connect-time handshake sends its own target-less size report
@@ -328,6 +333,7 @@ fn status_draw_places_the_cursor_at_the_tracked_cell() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
 
     // Replay that parks the cursor (CUP row 3 col 8), then a %output
@@ -415,6 +421,7 @@ fn status_draw_keeps_the_cursor_inside_the_content_region_after_a_scroll() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     // First draw fits the shadow to the host grid's pane geometry.
     let _ = session.status_draw_bytes(24, 80);
@@ -462,6 +469,7 @@ fn status_draw_tracks_the_frozen_cell_when_the_pane_is_dead() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     session.emulator.feed(b"\x1b[5;3H");
     let bytes = session.status_draw_bytes(24, 80);
@@ -514,6 +522,7 @@ fn respawn_chord_resumes_forwarding_after_revival() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        border_queries: Default::default(),
     };
     // The fake daemon answers every unknown command with an ok empty
     // block, so respawn-pane succeeds and clears the dead flag.

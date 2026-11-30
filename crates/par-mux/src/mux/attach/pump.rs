@@ -16,6 +16,7 @@ impl Session {
     pub(super) fn resync(&mut self) {
         // A refused replay must not leave the previous pane's fence armed.
         self.output_fence = None;
+        self.border_queries = Default::default();
         // The shown pane is the window's active pane daemon-side: the
         // seen rule views a window's active pane, and the size report
         // below names the whole window. An explicit `-t %N` attach and
@@ -478,5 +479,64 @@ impl Session {
                 Some(Err(_)) => return true,
             }
         }
+    }
+}
+
+/// The daemon owns capability replies. Never send the same query to the host.
+#[derive(Default)]
+pub(super) struct BorderQueryFilter {
+    matched: usize,
+}
+
+impl BorderQueryFilter {
+    pub(super) fn feed<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let query = super::conn::CELL_BORDER_QUERY;
+        if self.matched == 0 && !bytes.contains(&query[0]) {
+            return std::borrow::Cow::Borrowed(bytes);
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            if byte == query[self.matched] {
+                self.matched += 1;
+                if self.matched == query.len() {
+                    self.matched = 0;
+                }
+                continue;
+            }
+            if self.matched != 0 {
+                // The ST's ESC can begin a new query after a mismatch.
+                if self.matched == query.len() - 1 && byte == query[1] {
+                    out.extend_from_slice(&query[..self.matched - 1]);
+                    self.matched = 2;
+                    continue;
+                }
+                out.extend_from_slice(&query[..self.matched]);
+                self.matched = 0;
+            }
+            if byte == query[0] {
+                self.matched = 1;
+            } else {
+                out.push(byte);
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+}
+
+#[test]
+fn passthrough_drops_only_the_border_query_at_every_chunk_split() {
+    let query = super::conn::CELL_BORDER_QUERY;
+    let before = b"before\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\";
+    let after = b"\x1b[cafter\x1bP1+bcell-border;qx\x1b\\";
+    let stream = [before.as_slice(), query, after.as_slice()].concat();
+    for split in 0..=stream.len() {
+        let mut filter = BorderQueryFilter::default();
+        let mut output = filter.feed(&stream[..split]).into_owned();
+        output.extend_from_slice(&filter.feed(&stream[split..]));
+        assert_eq!(
+            output,
+            [before.as_slice(), after.as_slice()].concat(),
+            "split at {split}"
+        );
     }
 }

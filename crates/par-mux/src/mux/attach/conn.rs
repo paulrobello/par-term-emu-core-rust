@@ -318,7 +318,6 @@ pub(crate) const KITTY_QUERY_ID: u32 = 31;
 pub(crate) const KITTY_QUERY_BODY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
 /// The cell border capability query, `DCS 1 + b cell-border;q ST`.
-#[cfg(unix)]
 pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
 
 /// Primary Device Attributes: the batch's sentinel. Every terminal

@@ -411,6 +411,7 @@ struct Session {
     /// closing flag). `%output` chunks stamped at or before it are
     /// dropped; cleared by an unfenced replay and by `%pane-respawned`.
     output_fence: Option<u64>,
+    border_queries: pump::BorderQueryFilter,
     /// The detach prefix byte.
     prefix: u8,
     /// The prefix byte arrived; the next stdin byte is the command key.
@@ -548,6 +549,7 @@ impl Session {
             flash: None,
             paste: PasteTracker::default(),
             output_fence: None,
+            border_queries: Default::default(),
         };
         session.resync();
         session.refresh_status();
@@ -568,6 +570,16 @@ impl Session {
                 }
                 self.emulator.feed(data);
                 let mut stdout = std::io::stdout().lock();
+                let filtered;
+                let data = if self
+                    .conn
+                    .has_command_feature("set-client-cell-borders", "features")
+                {
+                    filtered = self.border_queries.feed(data);
+                    filtered.as_ref()
+                } else {
+                    data
+                };
                 let _ = write_all_blocking(&mut stdout, data);
                 let _ = stdout.flush();
                 // The startup repaint flood (the daemon's re-fit repaint
@@ -588,6 +600,7 @@ impl Session {
             TmuxNotification::PaneRespawned { pane_id } if *pane_id == self.pane => {
                 self.exited = None;
                 self.output_fence = None;
+                self.border_queries = Default::default();
                 status_dirty.mark();
             }
             TmuxNotification::PaneTitleChanged { pane_id, title } if *pane_id == self.pane => {
