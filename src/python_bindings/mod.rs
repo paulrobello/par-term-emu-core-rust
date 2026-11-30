@@ -7,7 +7,9 @@
 //! - `enums`: Enum types (PyCursorStyle, PyUnderlineStyle)
 //! - `conversions`: Type conversions and parsing utilities
 //! - `color_utils`: Color utility functions for contrast adjustment
+//! - `cell_borders`: Module-level cell border switches for a `Terminal`
 
+pub mod cell_borders;
 pub mod color_utils;
 pub mod common;
 pub mod conversions;
@@ -20,6 +22,7 @@ pub mod terminal;
 pub mod types;
 
 // Re-export public types for convenience
+pub use cell_borders::{cell_border_features, set_cell_borders};
 pub use color_utils::{
     py_adjust_contrast_rgb, py_adjust_hue, py_adjust_saturation, py_char_width, py_char_width_cjk,
     py_color_luminance, py_complementary_color, py_contrast_ratio, py_darken_rgb, py_hex_to_rgb,

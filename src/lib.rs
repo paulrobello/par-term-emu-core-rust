@@ -153,25 +153,26 @@ use pyo3::prelude::*;
 #[cfg(any(feature = "python", feature = "python-test"))]
 #[doc(hidden)]
 pub use python_bindings::{
-    decode_client_message, decode_server_message, encode_client_message, encode_server_message,
-    py_adjust_contrast_rgb, py_adjust_hue, py_adjust_saturation, py_char_width, py_char_width_cjk,
-    py_color_luminance, py_complementary_color, py_contrast_ratio, py_darken_rgb, py_hex_to_rgb,
-    py_hsl_to_rgb, py_is_dark_color, py_is_east_asian_ambiguous, py_lighten_rgb, py_meets_wcag_aa,
-    py_meets_wcag_aaa, py_mix_colors, py_perceived_brightness_rgb, py_rgb_to_ansi_256,
-    py_rgb_to_hex, py_rgb_to_hsl, py_str_width, py_str_width_cjk, PyAmbiguousWidth, PyAttributes,
-    PyBenchmarkResult, PyBenchmarkSuite, PyBookmark, PyClipboardEntry, PyClipboardHistoryEntry,
-    PyClipboardSyncEvent, PyColorHSL, PyColorHSV, PyColorPalette, PyCommandExecution,
-    PyComplianceReport, PyComplianceTest, PyCoprocessConfig, PyCursorStyle, PyCwdChange,
-    PyDamageRegion, PyDetectedItem, PyEscapeSequenceProfile, PyFrameTiming, PyGraphic,
-    PyImageDimension, PyImageFormat, PyImagePlacement, PyImageProtocol, PyInlineImage,
-    PyJoinedLines, PyLineDiff, PyMacro, PyMacroEvent, PyMouseEncoding, PyMouseEvent,
-    PyMousePosition, PyNormalizationForm, PyNotification, PyNotificationConfig,
-    PyNotificationEvent, PyPerformanceMetrics, PyProfilingData, PyProgressBar, PyProgressState,
-    PyPtyTerminal, PyRecordingEvent, PyRecordingSession, PyRegexMatch, PyRenderingHint,
-    PyScreenSnapshot, PyScreenshotConfig, PyScrollbackStats, PySearchMatch, PySelection,
-    PySelectionMode, PyShellIntegration, PyShellIntegrationStats, PySnapshotDiff,
-    PyStreamingConfig, PyStreamingServer, PyTerminal, PyTmuxNotification, PyTrigger,
-    PyTriggerAction, PyTriggerMatch, PyUnderlineStyle, PyUnicodeVersion, PyWidthConfig,
+    cell_border_features, decode_client_message, decode_server_message, encode_client_message,
+    encode_server_message, py_adjust_contrast_rgb, py_adjust_hue, py_adjust_saturation,
+    py_char_width, py_char_width_cjk, py_color_luminance, py_complementary_color,
+    py_contrast_ratio, py_darken_rgb, py_hex_to_rgb, py_hsl_to_rgb, py_is_dark_color,
+    py_is_east_asian_ambiguous, py_lighten_rgb, py_meets_wcag_aa, py_meets_wcag_aaa, py_mix_colors,
+    py_perceived_brightness_rgb, py_rgb_to_ansi_256, py_rgb_to_hex, py_rgb_to_hsl, py_str_width,
+    py_str_width_cjk, set_cell_borders, PyAmbiguousWidth, PyAttributes, PyBenchmarkResult,
+    PyBenchmarkSuite, PyBookmark, PyClipboardEntry, PyClipboardHistoryEntry, PyClipboardSyncEvent,
+    PyColorHSL, PyColorHSV, PyColorPalette, PyCommandExecution, PyComplianceReport,
+    PyComplianceTest, PyCoprocessConfig, PyCursorStyle, PyCwdChange, PyDamageRegion,
+    PyDetectedItem, PyEscapeSequenceProfile, PyFrameTiming, PyGraphic, PyImageDimension,
+    PyImageFormat, PyImagePlacement, PyImageProtocol, PyInlineImage, PyJoinedLines, PyLineDiff,
+    PyMacro, PyMacroEvent, PyMouseEncoding, PyMouseEvent, PyMousePosition, PyNormalizationForm,
+    PyNotification, PyNotificationConfig, PyNotificationEvent, PyPerformanceMetrics,
+    PyProfilingData, PyProgressBar, PyProgressState, PyPtyTerminal, PyRecordingEvent,
+    PyRecordingSession, PyRegexMatch, PyRenderingHint, PyScreenSnapshot, PyScreenshotConfig,
+    PyScrollbackStats, PySearchMatch, PySelection, PySelectionMode, PyShellIntegration,
+    PyShellIntegrationStats, PySnapshotDiff, PyStreamingConfig, PyStreamingServer, PyTerminal,
+    PyTmuxNotification, PyTrigger, PyTriggerAction, PyTriggerMatch, PyUnderlineStyle,
+    PyUnicodeVersion, PyWidthConfig,
 };
 
 // `From<PtyError | ScreenshotError | GraphicsError> for PyErr` live in
@@ -245,6 +246,10 @@ fn register_color_utils(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_rgb_to_hex, m)?)?;
     m.add_function(wrap_pyfunction!(py_hex_to_rgb, m)?)?;
     m.add_function(wrap_pyfunction!(py_rgb_to_ansi_256, m)?)?;
+
+    // Cell border switches for a Terminal (module-level: the pyclasses are frozen)
+    m.add_function(wrap_pyfunction!(set_cell_borders, m)?)?;
+    m.add_function(wrap_pyfunction!(cell_border_features, m)?)?;
 
     Ok(())
 }

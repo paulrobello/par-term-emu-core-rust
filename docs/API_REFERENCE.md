@@ -938,6 +938,13 @@ Controls how character widths are calculated, particularly for East Asian Ambigu
 - `str_width_cjk(s: str) -> int`: Display width of a string using CJK rules
 - `is_east_asian_ambiguous(c: str) -> bool`: Whether a character is East Asian Ambiguous (width depends on locale/context)
 
+**Module-level cell border functions** (call on the package with a `Terminal`, not a `PtyTerminal`, which owns its terminal privately and hands out no handle):
+
+- `set_cell_borders(terminal: Terminal, enabled: bool, features: str | None = None) -> None`: Choose whether `DCS 1 + b cell-border` commands in the byte stream are applied, and what the capability query advertises. Off (the default) the commands are discarded and the masks on `Attributes` read 0. `features` is the spec's comma-separated list of names (`pen`, `rect`, `half`, `center`, `palette`, `priority`, `style`, `round`, `outside`, `radius`); giving it also enables the protocol, and omitting it stores borders without ever answering the query, which is what a mirror that does not own the PTY must do. Raises `ValueError` for an unknown or empty name and leaves the terminal unchanged.
+- `cell_border_features(terminal: Terminal) -> str | None`: The feature list `terminal` advertises, in the spec's order, or `None` when it never answers the capability query.
+
+Rust embedders call `Terminal::set_cell_borders` and `Terminal::set_cell_border_features` directly instead.
+
 ### Progress Bar (OSC 9;4)
 
 Single active progress bar state, separate from the multiple concurrent [Named Progress Bars (OSC 934)](#named-progress-bars-osc-934).

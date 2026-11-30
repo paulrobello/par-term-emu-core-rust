@@ -11,7 +11,7 @@ Tests the Python API for the Rust Terminal implementation, including:
 """
 
 import pytest
-from par_term_emu_core_rust import Terminal
+from par_term_emu_core_rust import Terminal, _native
 
 
 class TestTerminalBasics:
@@ -337,6 +337,80 @@ class TestCellBorders:
         assert attrs is not None
         assert attrs.border_segment_mask == 0
         assert attrs.border_joint_mask == 0
+
+    def test_rectangle_border_masks_once_enabled(self) -> None:
+        """set_cell_borders opts a Terminal in; the rectangle then paints."""
+        term = Terminal(8, 4)
+        _native.set_cell_borders(term, True)
+        term.process(self._RECTANGLE)
+
+        attrs = term.get_attributes(2, 1)
+        assert attrs is not None
+        assert (attrs.border_segment_mask, attrs.border_joint_mask) == (67, 1)
+        cells = term.get_line_cells(1)
+        for col in (2, 3):
+            assert (
+                cells[col][3].border_segment_mask,
+                cells[col][3].border_joint_mask,
+            ) == (67, 1)
+        assert (cells[4][3].border_segment_mask, cells[4][3].border_joint_mask) == (
+            0,
+            0,
+        )
+        assert (cells[1][3].border_segment_mask, cells[1][3].border_joint_mask) == (
+            0,
+            0,
+        )
+
+    def test_set_cell_borders_can_turn_the_protocol_off_again(self) -> None:
+        term = Terminal(8, 4)
+        _native.set_cell_borders(term, True)
+        _native.set_cell_borders(term, False)
+        term.process(self._RECTANGLE)
+        attrs = term.get_attributes(2, 1)
+        assert attrs is not None
+        assert attrs.border_segment_mask == 0
+
+    def test_cell_border_features_round_trip(self) -> None:
+        term = Terminal(8, 4)
+        assert _native.cell_border_features(term) is None
+
+        _native.set_cell_borders(term, True)
+        assert _native.cell_border_features(term) is None
+
+        _native.set_cell_borders(term, True, features="rect,half,round")
+        assert _native.cell_border_features(term) == "rect,half,round"
+
+    def test_cell_border_features_imply_storing(self) -> None:
+        """A feature list enables the protocol, as set_cell_borders(True) does."""
+        term = Terminal(8, 4)
+        _native.set_cell_borders(term, False, features="rect")
+        term.process(self._RECTANGLE)
+        attrs = term.get_attributes(2, 1)
+        assert attrs is not None
+        assert attrs.border_segment_mask == 67
+
+    def test_cell_border_query_is_answered_only_with_features(self) -> None:
+        term = Terminal(8, 4)
+        query = b"\x1bP1+bcell-border;q\x1b\\"
+
+        _native.set_cell_borders(term, True)
+        term.process(query)
+        assert term.drain_responses() == b""
+
+        _native.set_cell_borders(term, True, features="rect,round")
+        term.process(query)
+        assert term.drain_responses() == b"\x1bP1+bcell-border;ok;1;rect,round\x1b\\"
+
+    @pytest.mark.parametrize(
+        "features", ["", "  ", "bogus", "rect,bogus", "rect,,half"]
+    )
+    def test_set_cell_borders_rejects_invalid_features(self, features: str) -> None:
+        """An unknown or empty name must raise, never advertise nothing."""
+        term = Terminal(8, 4)
+        with pytest.raises(ValueError):
+            _native.set_cell_borders(term, True, features=features)
+        assert _native.cell_border_features(term) is None
 
 
 class TestTitleOperations:

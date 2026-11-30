@@ -10029,6 +10029,30 @@ def adjust_saturation(rgb: tuple, amount: float) -> tuple:
         >>> desaturated = adjust_saturation((200, 100, 100), -50)
     """
 
+def cell_border_features(terminal: Any) -> str | None:
+    """The cell border features `terminal` advertises, or `None` when it never
+    answers the capability query.
+
+    The counterpart of `set_cell_borders`' `features` argument: the same
+    comma-separated names in the spec's order, as the query
+    `DCS 1 + b cell-border;q` is answered with. `None` means applications
+    detect no support and fall back, whether or not borders are stored.
+
+    Takes a `Terminal`, not a `PtyTerminal`.
+
+    Args:
+        terminal: The terminal to read.
+
+    Returns:
+        str | None: The advertised feature list, or None when nothing is advertised.
+
+    Example:
+        >>> from par_term_emu_core_rust import Terminal, cell_border_features
+        >>> term = Terminal(80, 24)
+        >>> cell_border_features(term) is None
+        True
+    """
+
 def char_width(c: str, config: Any = None) -> int:
     """Calculate the display width of a character.
 
@@ -10435,6 +10459,44 @@ def rgb_to_hsl(rgb: tuple) -> tuple:
         >>> h, s, l = rgb_to_hsl((255, 0, 0))
         >>> print(f"Red in HSL: H={h:.0f}° S={s:.0f}% L={l:.0f}%")
         Red in HSL: H=0° S=100% L=50%
+    """
+
+def set_cell_borders(terminal: Any, enabled: Any, features: Any = None) -> Any:
+    """Choose whether `DCS 1 + b cell-border` commands in the byte stream are
+    applied, and what the capability query advertises.
+
+    Off (the default) the commands are discarded and the capability query is
+    never answered, so applications fall back to box-drawing characters. On,
+    `pen` and the rectangle commands change the pen and the screen, and the
+    masks appear on `Attributes.border_segment_mask` and
+    `Attributes.border_joint_mask`. This is host configuration, not state
+    learned from the stream: it survives RIS and is not part of a snapshot.
+
+    Takes a `Terminal`, not a `PtyTerminal`: a `PtyTerminal` owns its
+    terminal privately and hands out no handle to pass here.
+
+    Args:
+        terminal: The terminal to configure.
+        enabled: Whether the protocol is applied.
+        features: The feature list the capability query answers with, as the
+            spec's comma-separated names (`"pen,rect,half,center,palette"`).
+            Giving it also enables the protocol, because a terminal that
+            advertises borders must store them. Omit it to store borders and
+            never answer the query, which is what a mirror that does not own
+            the PTY must do. Advertise only what the renderer can draw.
+
+    Raises:
+        ValueError: `features` holds an unknown or empty name; the terminal
+            is left unchanged.
+
+    Returns:
+        None
+
+    Example:
+        >>> from par_term_emu_core_rust import Terminal, set_cell_borders
+        >>> term = Terminal(80, 24)
+        >>> set_cell_borders(term, True)
+        >>> set_cell_borders(term, True, features="pen,rect,half,round")
     """
 
 def str_width(s: str, config: Any = None) -> int:
