@@ -186,7 +186,7 @@ fn split_paste_across_pump_ticks_is_opaque_and_rewrapped() {
     assert!(!session.route_stdin_bytes(&mut conn, b"\x02xcd\x1b[201~"));
     settle(&mut session, &mut conn);
     assert!(
-        !session.input_route.prefix_pending,
+        !session.chords.input_route.prefix_pending,
         "a pasted prefix byte never arms the prefix"
     );
     let lines = drained(&rx);
@@ -240,10 +240,10 @@ fn paste_cancels_a_pending_prefix() {
     let (rx, mut conn, mut session) = paste_session("paste-prefix");
     session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B]);
     settle(&mut session, &mut conn);
-    assert!(session.input_route.prefix_pending);
+    assert!(session.chords.input_route.prefix_pending);
     session.route_stdin_bytes(&mut conn, b"\x1b[200~xd\x1b[201~");
     settle(&mut session, &mut conn);
-    assert!(!session.input_route.prefix_pending);
+    assert!(!session.chords.input_route.prefix_pending);
     let lines = drained(&rx);
     assert_eq!(lines, vec![hex_wire("%1", b"xd")], "{lines:?}");
 }

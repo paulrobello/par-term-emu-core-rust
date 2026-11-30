@@ -242,7 +242,7 @@ impl WindowSession {
         let Some(pane) = self.renderer.focused() else {
             return;
         };
-        self.join_source = Some(pane);
+        self.modals.join_source = Some(pane);
         self.enter_picker(conn);
     }
 
@@ -699,7 +699,7 @@ impl WindowSession {
         }
         let text = self.apply_client_file(&file, "config re-applied");
         self.chrome.flash(text);
-        if matches!(self.modal, Modal::Settings(_)) {
+        if matches!(self.modals.current, Modal::Settings(_)) {
             self.refresh_settings();
         }
     }
@@ -731,15 +731,15 @@ impl WindowSession {
         match crate::mux::config::reload_client_chords(
             file,
             &crate::mux::config::Chords {
-                prefix: self.input_route.prefix,
-                reload: self.input_route.reload_key,
-                management: self.management,
-                resize_step: self.resize_step,
+                prefix: self.chords.input_route.prefix,
+                reload: self.chords.input_route.reload_key,
+                management: self.chords.management,
+                resize_step: self.chords.resize_step,
                 pane_borders: self.render_opts.pane_borders,
                 show_label_in_border: self.render_opts.show_label_in_border,
                 pane_gaps: self.render_opts.pane_gaps,
                 scrollbar_gutter: self.render_opts.scrollbar_gutter,
-                copy_mode_auto_exit: self.copy_mode_auto_exit,
+                copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
                 change_cursor_shape: self.cursor.change_cursor_shape,
                 kitty_graphics: self.kitty.enabled,
                 session_picker: self.session_picker,
@@ -762,7 +762,7 @@ impl WindowSession {
                 theme: self.theme.theme.clone(),
                 theme_dark: self.theme.dark.clone(),
                 theme_light: self.theme.light.clone(),
-                popups: self.popups.clone(),
+                popups: self.modals.popups.clone(),
                 tab_width_min: self.chrome.tab_strip.bounds.min,
                 tab_width_max: self.chrome.tab_strip.bounds.max,
             },
@@ -1077,7 +1077,7 @@ impl WindowSession {
         // The emulators survive the re-seed now, so leaving scroll mode
         // also clears the focused pane's hold rather than relying on a
         // fresh emulator.
-        if matches!(self.modal, Modal::Copy(_)) {
+        if matches!(self.modals.current, Modal::Copy(_)) {
             self.leave_copy_mode();
         }
         let (layout_event, race) = self.drain_around_layout(conn);

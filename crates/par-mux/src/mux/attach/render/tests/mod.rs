@@ -1492,59 +1492,59 @@ fn hidden_pane_cursor_parks_the_host_cursor_as_the_ime_anchor() {
 /// asserts which modal owns input.
 impl WindowSession {
     fn is_prompt(&self) -> bool {
-        matches!(self.modal, Modal::Prompt(_))
+        matches!(self.modals.current, Modal::Prompt(_))
     }
     fn is_help(&self) -> bool {
-        matches!(self.modal, Modal::Help(_))
+        matches!(self.modals.current, Modal::Help(_))
     }
     fn is_picker(&self) -> bool {
-        matches!(self.modal, Modal::Picker(_))
+        matches!(self.modals.current, Modal::Picker(_))
     }
     fn is_resize(&self) -> bool {
-        matches!(self.modal, Modal::Resize)
+        matches!(self.modals.current, Modal::Resize)
     }
     fn is_copy(&self) -> bool {
-        matches!(self.modal, Modal::Copy(_))
+        matches!(self.modals.current, Modal::Copy(_))
     }
     /// Copy mode's state, for assertions.
     fn copy_state(&self) -> &copy_mode::CopyModeState {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Copy(state) => state,
             other => panic!("no copy mode up: {other:?}"),
         }
     }
     fn menu(&self) -> Option<&MenuState> {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Menu(menu) => Some(menu),
             _ => None,
         }
     }
     fn prompt(&self) -> &PromptState {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Prompt(prompt) => prompt,
             other => panic!("no prompt up: {other:?}"),
         }
     }
     fn prompt_mut(&mut self) -> &mut PromptState {
-        match &mut self.modal {
+        match &mut self.modals.current {
             Modal::Prompt(prompt) => prompt,
             other => panic!("no prompt up: {other:?}"),
         }
     }
     fn help(&self) -> &HelpState {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Help(help) => help,
             other => panic!("no help panel up: {other:?}"),
         }
     }
     fn picker(&self) -> &PickerState {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Picker(picker) => picker,
             other => panic!("no picker up: {other:?}"),
         }
     }
     fn picker_mut(&mut self) -> &mut PickerState {
-        match &mut self.modal {
+        match &mut self.modals.current {
             Modal::Picker(picker) => picker,
             other => panic!("no picker up: {other:?}"),
         }
@@ -2171,11 +2171,11 @@ fn group_boundaries_groups_and_sorts_along() {
 fn session_defaults_come_from_chords_with_defaults() {
     let defaults = crate::mux::config::Chords::with_defaults();
     let mut session = WindowSession::new(80, 25);
-    assert_eq!(session.input_route.prefix, defaults.prefix);
-    assert_eq!(session.input_route.literal, defaults.prefix);
-    assert_eq!(session.input_route.reload_key, defaults.reload);
-    assert_eq!(session.management, defaults.management);
-    assert_eq!(session.resize_step, defaults.resize_step);
+    assert_eq!(session.chords.input_route.prefix, defaults.prefix);
+    assert_eq!(session.chords.input_route.literal, defaults.prefix);
+    assert_eq!(session.chords.input_route.reload_key, defaults.reload);
+    assert_eq!(session.chords.management, defaults.management);
+    assert_eq!(session.chords.resize_step, defaults.resize_step);
 
     let file = crate::mux::config::ConfigFile::default();
     assert!(session.apply_chords(&defaults, &file));

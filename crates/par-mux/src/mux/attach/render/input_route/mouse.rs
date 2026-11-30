@@ -145,7 +145,7 @@ impl WindowSession {
         // tracking): the row under the pointer becomes the selected row
         // — the same index the arrow keys move; motion off the panel
         // leaves the selection where it was.
-        if matches!(self.modal, Modal::Menu(_))
+        if matches!(self.modals.current, Modal::Menu(_))
             && mouse.is_motion()
             && !mouse.release
             && mouse.motion_button().is_none()
@@ -336,7 +336,7 @@ impl WindowSession {
 
     /// A press on the picker's filter line: open the filter box.
     fn picker_open_filter(&mut self) {
-        if let Modal::Picker(picker) = &mut self.modal {
+        if let Modal::Picker(picker) = &mut self.modals.current {
             picker.filtering = true;
         }
         self.refresh_picker();
@@ -349,7 +349,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         content: usize,
     ) {
-        if let Modal::Picker(picker) = &mut self.modal {
+        if let Modal::Picker(picker) = &mut self.modals.current {
             picker.selected = picker.start + content;
         }
         self.refresh_picker();
@@ -450,7 +450,8 @@ impl WindowSession {
         // armed drag.
         if self.text_drag.is_some()
             && (mouse.release
-                || (mouse.is_motion() && matches!(self.modal, Modal::None | Modal::Copy(_))))
+                || (mouse.is_motion()
+                    && matches!(self.modals.current, Modal::None | Modal::Copy(_))))
         {
             let (x, content_y) = self.geometry.host_to_content_clamped(x, y);
             return Hit::TextDrag {
@@ -459,13 +460,13 @@ impl WindowSession {
                 release: mouse.release,
             };
         }
-        if matches!(self.modal, Modal::Menu(_)) {
+        if matches!(self.modals.current, Modal::Menu(_)) {
             return self.menu_hit(mouse, x, y);
         }
-        if matches!(self.modal, Modal::Settings(_)) {
+        if matches!(self.modals.current, Modal::Settings(_)) {
             return self.settings_hit(mouse, x, y);
         }
-        if matches!(self.modal, Modal::Layouts(_)) {
+        if matches!(self.modals.current, Modal::Layouts(_)) {
             return self.layouts_hit(mouse, x, y);
         }
         if let Some(hit) = self.toast_hit(mouse, x, y) {
@@ -513,7 +514,7 @@ impl WindowSession {
         if strip > 0 && y > 0 && rx < strip {
             return self.sidebar_hit(mouse, rx, y);
         }
-        match &self.modal {
+        match &self.modals.current {
             // The rename prompt is modal for the pointer too: every event
             // is consumed while it is up.
             Modal::Prompt(_) => return Hit::Consumed,
@@ -574,7 +575,7 @@ impl WindowSession {
     /// agent's pane and dismisses the card. `None` when the report is not
     /// a press on the toast (or a modal other than scroll is up).
     fn toast_hit(&self, mouse: &SgrMouse, x: u16, y: u16) -> Option<Hit> {
-        if !matches!(self.modal, Modal::None | Modal::Copy(_)) || !mouse.is_press() {
+        if !matches!(self.modals.current, Modal::None | Modal::Copy(_)) || !mouse.is_press() {
             return None;
         }
         self.geometry
@@ -786,7 +787,9 @@ impl WindowSession {
                     release: mouse.release,
                 };
             }
-            if self.text_drag.is_some() && matches!(self.modal, Modal::None | Modal::Copy(_)) {
+            if self.text_drag.is_some()
+                && matches!(self.modals.current, Modal::None | Modal::Copy(_))
+            {
                 return Hit::TextDrag {
                     x,
                     y: cy,

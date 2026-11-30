@@ -16,8 +16,8 @@ fn command_menu_settings_opens_the_dialog_and_applies() {
     std::fs::write(&path, "# keep me\n[client]\nprefix = \"C-b\"\n").unwrap();
     session.settings_path = Some(path.clone());
     click_menu_row(&mut session, &mut conn, 0);
-    let Modal::Settings(state) = &session.modal else {
-        panic!("settings opened: {:?}", session.modal);
+    let Modal::Settings(state) = &session.modals.current else {
+        panic!("settings opened: {:?}", session.modals.current);
     };
     assert_eq!(state.section, SettingsSection::Sidebar);
     assert_eq!(
@@ -27,7 +27,7 @@ fn command_menu_settings_opens_the_dialog_and_applies() {
     // Tab three times: the notify section (sidebar, borders, general
     // first), its single row showing the test session's delivery.
     session.route_stdin_bytes(&mut conn, b"\t\t\t");
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("still open");
     };
     assert_eq!(state.section, SettingsSection::Notify);
@@ -59,7 +59,7 @@ fn command_menu_settings_opens_the_dialog_and_applies() {
         &mut conn,
         sgr(0, (x0 + 2 + 10) as u16, (y0 + 3) as u16, false),
     );
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("still open");
     };
     assert_eq!(state.section, SettingsSection::Borders);
@@ -68,19 +68,19 @@ fn command_menu_settings_opens_the_dialog_and_applies() {
     let (x0, y0, _, _) = session.renderer.overlay_geometry().expect("dialog up");
     session.route_mouse(&mut conn, sgr(0, (x0 + 1) as u16, (y0 + 2) as u16, false));
     assert!(
-        matches!(session.modal, Modal::Settings(_)),
+        matches!(session.modals.current, Modal::Settings(_)),
         "the ring is inside"
     );
     session.route_mouse(&mut conn, sgr(0, 1, (y0 + 3) as u16, false));
     assert!(
-        matches!(session.modal, Modal::None),
+        matches!(session.modals.current, Modal::None),
         "a click outside closes"
     );
     assert!(session.renderer.overlay.is_none());
     // Escape closes too.
     click_menu_row_after_reopen(&mut session, &mut conn);
     session.route_stdin_bytes(&mut conn, b"q");
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
     assert!(session.renderer.overlay.is_none());
 }
 
@@ -95,7 +95,7 @@ fn settings_pointer_wheel_moves_selection_with_scroll_into_view() {
     session.enter_settings();
     // The borders tab, one Tab from the opening section.
     session.route_stdin_bytes(&mut conn, b"\t");
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("dialog open");
     };
     assert_eq!(state.section, SettingsSection::Borders);
@@ -109,7 +109,7 @@ fn settings_pointer_wheel_moves_selection_with_scroll_into_view() {
     for _ in 0..(count - 1) {
         session.route_mouse(&mut conn, sgr(65, 40, 12, false));
     }
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("dialog open");
     };
     assert_eq!(state.selected, count - 1, "clamped at the last row");
@@ -119,13 +119,13 @@ fn settings_pointer_wheel_moves_selection_with_scroll_into_view() {
     for _ in 0..(count - 1) {
         session.route_mouse(&mut conn, sgr(64, 40, 12, false));
     }
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("dialog open");
     };
     assert_eq!(state.selected, 0);
     assert_eq!(state.top, 0);
     assert!(
-        matches!(session.modal, Modal::Settings(_)),
+        matches!(session.modals.current, Modal::Settings(_)),
         "wheels never close the dialog"
     );
 }
@@ -221,9 +221,9 @@ fn settings_sound_rows_write_and_apply_live() {
     // `muted agents` (row 4): the prompt takes a comma list.
     session.route_stdin_bytes(&mut conn, b"jjj\r");
     assert!(
-        matches!(session.modal, Modal::Prompt(_)),
+        matches!(session.modals.current, Modal::Prompt(_)),
         "{:?}",
-        session.modal
+        session.modals.current
     );
     session.route_stdin_bytes(&mut conn, b"droid, codex\r");
     settle(&mut session, &mut conn);
@@ -233,7 +233,10 @@ fn settings_sound_rows_write_and_apply_live() {
         "{written}"
     );
     assert_eq!(session.notify.sound.mute, vec!["droid", "codex"]);
-    assert!(matches!(session.modal, Modal::Settings(_)), "dialog back");
+    assert!(
+        matches!(session.modals.current, Modal::Settings(_)),
+        "dialog back"
+    );
     // `done sound` (row 2): a path.
     session.route_stdin_bytes(&mut conn, b"kk\r");
     session.route_stdin_bytes(&mut conn, b"sounds/done.mp3\r");
@@ -346,8 +349,8 @@ fn settings_choice_rows_cycle_with_the_arrows() {
     session.route_stdin_bytes(&mut conn, b"jjjj");
     session.route_key(&mut conn, &TermKeyEvent::functional(TermKey::Right, 0));
     settle(&mut session, &mut conn);
-    let Modal::Settings(state) = &session.modal else {
-        panic!("no prompt opened: {:?}", session.modal)
+    let Modal::Settings(state) = &session.modals.current else {
+        panic!("no prompt opened: {:?}", session.modals.current)
     };
     assert!(
         !std::fs::read_to_string(&path)
@@ -380,16 +383,16 @@ fn settings_prompt_rows_edit_numbers_hex_and_chords() {
     // General tab (two Tabs), `resize step` (row 4): Enter opens the
     // prompt seeded with 1.
     session.route_stdin_bytes(&mut conn, b"\t\tjjjj\r");
-    let Modal::Prompt(prompt) = &session.modal else {
-        panic!("prompt opened: {:?}", session.modal)
+    let Modal::Prompt(prompt) = &session.modals.current else {
+        panic!("prompt opened: {:?}", session.modals.current)
     };
     assert_eq!(prompt.text, "1");
     // A bad number flashes and keeps the prompt up (nothing written).
     session.route_stdin_bytes(&mut conn, b"\x03zzz\r");
     assert!(
-        matches!(session.modal, Modal::Prompt(_)),
+        matches!(session.modals.current, Modal::Prompt(_)),
         "invalid value keeps the prompt: {:?}",
-        session.modal
+        session.modals.current
     );
     assert!(!std::fs::read_to_string(&path)
         .unwrap()
@@ -400,16 +403,16 @@ fn settings_prompt_rows_edit_numbers_hex_and_chords() {
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("resize-step = 3"), "{written}");
     assert_eq!(wait_recorded(&rx, "reload-config"), "reload-config");
-    assert_eq!(session.resize_step, 3, "applied live");
+    assert_eq!(session.chords.resize_step, 3, "applied live");
     assert!(
-        matches!(session.modal, Modal::Settings(_)),
+        matches!(session.modals.current, Modal::Settings(_)),
         "the dialog is back"
     );
     // The borders tab (one back-Tab from general), `focus color` (row
     // 4): the empty seed means the built-in; a hex commits and applies.
     session.route_stdin_bytes(&mut conn, b"hjjjj\r");
-    let Modal::Prompt(prompt) = &session.modal else {
-        panic!("hex prompt opened: {:?}", session.modal)
+    let Modal::Prompt(prompt) = &session.modals.current else {
+        panic!("hex prompt opened: {:?}", session.modals.current)
     };
     assert_eq!(prompt.text, "", "an unset hex seeds empty");
     session.route_stdin_bytes(&mut conn, b"#ff0000\r");
@@ -427,20 +430,23 @@ fn settings_prompt_rows_edit_numbers_hex_and_chords() {
     // The keys tab (four more Tabs from borders), `prefix` (row 0): a
     // chord that does not parse is refused; a good one rebinds.
     session.route_stdin_bytes(&mut conn, b"\t\t\t\t\r");
-    let Modal::Prompt(prompt) = &session.modal else {
-        panic!("chord prompt opened: {:?}", session.modal)
+    let Modal::Prompt(prompt) = &session.modals.current else {
+        panic!("chord prompt opened: {:?}", session.modals.current)
     };
     assert_eq!(prompt.text, "C-b");
     session.route_stdin_bytes(&mut conn, b"\x03zz\r");
-    assert!(matches!(session.modal, Modal::Prompt(_)), "refused");
+    assert!(
+        matches!(session.modals.current, Modal::Prompt(_)),
+        "refused"
+    );
     session.route_stdin_bytes(&mut conn, b"\x03C-a\r");
     settle(&mut session, &mut conn);
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("prefix = \"C-a\""), "{written}");
-    assert_eq!(session.input_route.prefix, 0x01, "rebound live");
+    assert_eq!(session.chords.input_route.prefix, 0x01, "rebound live");
     // Escape from a prompt returns to the dialog, not out of it.
     session.route_stdin_bytes(&mut conn, b"\r\x1b");
-    assert!(matches!(session.modal, Modal::Settings(_)));
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
 }
 
 /// The keys section scrolls: every chord row is reachable and the
@@ -456,7 +462,7 @@ fn settings_keys_section_scrolls_to_every_row() {
     session.enter_settings();
     // Five Tabs: the keys section (sidebar borders general notify keys).
     session.route_stdin_bytes(&mut conn, b"\t\t\t\t\t");
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("open")
     };
     assert_eq!(state.section, SettingsSection::Keys);
@@ -467,7 +473,7 @@ fn settings_keys_section_scrolls_to_every_row() {
     // rows with break-pane, join-pane, the move-tab and tab-strip
     // chords, notify-jump, and the five layout chords aboard).
     session.route_stdin_bytes(&mut conn, &[b'j'; 34][..]);
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("open")
     };
     let last = state.section.row_count(state) - 1;
@@ -480,7 +486,7 @@ fn settings_keys_section_scrolls_to_every_row() {
     assert!(last_row.trim_end().ends_with(" r"), "{last_row}");
     // Up to the first: the window snaps back.
     session.route_stdin_bytes(&mut conn, &[b'k'; 34][..]);
-    let Modal::Settings(state) = &session.modal else {
+    let Modal::Settings(state) = &session.modals.current else {
         panic!("open")
     };
     assert_eq!((state.selected, state.top), (0, 0));
@@ -493,5 +499,5 @@ fn click_menu_row_after_reopen(
     _conn: &mut crate::mux::attach::conn::AttachConn,
 ) {
     session.enter_settings();
-    assert!(matches!(session.modal, Modal::Settings(_)));
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
 }

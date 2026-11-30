@@ -4,7 +4,7 @@ use super::*;
 
 /// Test-side reads of the layouts dialog's state.
 fn layouts_state(session: &WindowSession) -> &super::super::modal_layouts::LayoutsState {
-    match &session.modal {
+    match &session.modals.current {
         Modal::Layouts(state) => state,
         other => panic!("no layouts dialog up: {other:?}"),
     }
@@ -84,7 +84,10 @@ fn layouts_save_flow_prompts_then_sends() {
     session.route_stdin_bytes(&mut conn, b"\r");
     settle(&mut session, &mut conn);
     assert_eq!(wait_recorded(&rx, "save-layout"), "save-layout dev");
-    assert!(matches!(session.modal, Modal::None), "dialog closed");
+    assert!(
+        matches!(session.modals.current, Modal::None),
+        "dialog closed"
+    );
 }
 
 /// A name that already exists asks before overwriting; Esc cancels back
@@ -118,7 +121,7 @@ fn layouts_save_existing_name_confirms_overwrite() {
     session.route_stdin_bytes(&mut conn, b"\r");
     settle(&mut session, &mut conn);
     assert_eq!(wait_recorded(&rx, "save-layout"), "save-layout dev");
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
 }
 
 /// Load… lists the saved layouts, a pick asks to replace the live panes,
@@ -160,7 +163,7 @@ fn layouts_load_flow_picks_confirms_sends_force() {
     session.route_stdin_bytes(&mut conn, b"\r");
     settle(&mut session, &mut conn);
     assert_eq!(wait_recorded(&rx, "load-layout"), "load-layout dev -f");
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
 }
 
 /// A load swaps the tree under every client: the sessions-changed push
@@ -168,9 +171,12 @@ fn layouts_load_flow_picks_confirms_sends_force() {
 #[test]
 fn layouts_modal_closes_on_sessions_changed() {
     let (_rx, _conn, mut session) = layouts_conn("layouts-sc", "");
-    assert!(matches!(session.modal, Modal::Layouts(_)));
+    assert!(matches!(session.modals.current, Modal::Layouts(_)));
     session.handle_event(TmuxNotification::SessionsChanged);
-    assert!(matches!(session.modal, Modal::None), "dialog closed");
+    assert!(
+        matches!(session.modals.current, Modal::None),
+        "dialog closed"
+    );
     assert!(session.renderer.overlay.is_none(), "overlay dropped");
 }
 
@@ -216,7 +222,7 @@ fn layouts_pointer_click_on_footer_is_consumed() {
 fn layouts_pointer_click_outside_closes() {
     let (_rx, mut conn, mut session) = layouts_conn("layouts-click-out", "");
     session.route_mouse(&mut conn, sgr(0, 1, 1, false));
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
     assert!(session.renderer.overlay.is_none());
 }
 
@@ -234,11 +240,11 @@ fn layouts_empty_list_shows_placeholder_and_only_closes() {
     assert!(layouts_overlay_text(&session).contains("(no saved layouts)"));
     click_menu_row(&mut session, &mut conn, 0);
     assert!(
-        matches!(session.modal, Modal::Layouts(_)),
+        matches!(session.modals.current, Modal::Layouts(_)),
         "row click inert"
     );
     session.route_stdin_bytes(&mut conn, b"\r");
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
     settle(&mut session, &mut conn);
     assert!(!drained(&rx).iter().any(|l| l.contains("load-layout")));
 }
@@ -297,7 +303,7 @@ fn layouts_key_spellings_navigate_and_edit() {
         &LayoutsState::Choose { selected: 0 }
     );
     escape_key(&mut session, &mut conn);
-    assert!(matches!(session.modal, Modal::None));
+    assert!(matches!(session.modals.current, Modal::None));
 }
 
 /// Shifted CSI-u text — `ESC[64;2u` decodes to Char '@' carrying the
@@ -407,7 +413,10 @@ fn unbound_alt_chord_with_prefix_armed_is_consumed() {
     let (rx, mut conn, mut session) = layout_chord_session("altunbound");
     session.route_stdin_bytes(&mut conn, &[0x02, 0x1b, b'7']);
     assert!(received_within_300ms(&rx).is_empty());
-    assert!(!session.input_route.prefix_pending, "the prefix is spent");
+    assert!(
+        !session.chords.input_route.prefix_pending,
+        "the prefix is spent"
+    );
 }
 
 /// Without the prefix an Alt key still reaches the pane program.
@@ -453,11 +462,15 @@ fn select_layout_refusal_flashes() {
 fn plain_byte_lookup_does_not_resolve_an_alt_bound_layout_chord() {
     let session = WindowSession::new(90, 26);
     assert_eq!(
-        session.management_key(crate::mux::config::ChordKey::alt(b'1')),
+        session
+            .chords
+            .management_key(crate::mux::config::ChordKey::alt(b'1')),
         Some(ManagementKey::LayoutEvenHorizontal)
     );
     assert_eq!(
-        session.management_key(crate::mux::config::ChordKey::plain(b'1')),
+        session
+            .chords
+            .management_key(crate::mux::config::ChordKey::plain(b'1')),
         None
     );
     assert!(crate::mux::config::management_key("M-1", "popup[0].key").is_err());
@@ -480,7 +493,7 @@ fn alt_non_ascii_chord_with_prefix_flashes_the_ascii_hint() {
             session.chrome.flash_text(),
             Some(non_ascii_chord_hint(ch).as_str())
         );
-        assert!(!session.input_route.prefix_pending);
+        assert!(!session.chords.input_route.prefix_pending);
     }
     assert!(received_within_300ms(&rx).is_empty());
 }

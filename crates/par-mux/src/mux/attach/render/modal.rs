@@ -40,29 +40,14 @@ const COPY_LINE_MOTIONS: &[(char, CopyLineMotion)] = &[
 ];
 
 impl WindowSession {
-    /// Run `f` over copy mode's state, restoring it whatever `f` does.
-    /// `None` when copy mode is not the modal up (the caller then
-    /// treats the key as not its business).
-    fn with_copy_state<R>(&mut self, f: impl FnOnce(&mut CopyModeState) -> R) -> Option<R> {
-        let taken = std::mem::take(&mut self.modal);
-        let Modal::Copy(mut state) = taken else {
-            self.modal = taken;
-            return None;
-        };
-        let out = f(&mut state);
-        self.modal = Modal::Copy(state);
-        Some(out)
-    }
-
     /// Make `modal` the one that owns input, replacing any other. A
     /// replaced copy mode releases its hold on the focused pane
     /// (snapping it to live), since nothing would be left to exit it.
     pub(super) fn open_modal(&mut self, modal: Modal) {
-        if matches!(self.modal, Modal::Copy(_)) && !matches!(modal, Modal::Copy(_)) {
+        if matches!(self.modals.current, Modal::Copy(_)) && !matches!(modal, Modal::Copy(_)) {
             self.exit_copy_state();
         }
-        self.modal = modal;
-        self.input_route.text_utf8 = Default::default();
+        self.modals.open(modal);
     }
 
     /// Enter the sticky resize mode (the `resize` chord): arrows adjust
@@ -73,7 +58,7 @@ impl WindowSession {
         self.open_modal(Modal::Resize);
         self.chrome.flash(format!(
             "resize — arrows move the edge by {}, Enter/q exits",
-            self.resize_step
+            self.chords.resize_step
         ));
     }
 
@@ -94,7 +79,7 @@ impl WindowSession {
             TermKey::Left if ev.modifiers == 0 => self.send_resize(conn, "-L"),
             // Escape, q, Enter (as bytes via route_plain), or anything
             // else: the mode exits and the key is consumed.
-            _ => self.modal = Modal::None,
+            _ => self.modals.close(),
         }
     }
 
@@ -137,18 +122,21 @@ impl WindowSession {
             ("-D", true) => "-U",
             (other, _) => other,
         };
-        let command = format!("resize-pane -t {focused} {flag} {}", self.resize_step);
+        let command = format!(
+            "resize-pane -t {focused} {flag} {}",
+            self.chords.resize_step
+        );
         let _ = conn.send_forget(&command);
     }
 
-    /// Release copy mode's pane plumbing without touching `self.modal`:
+    /// Release copy mode's pane plumbing without touching `self.modals.current`:
     /// clear the selection and painted cursor, drop the match list, and
     /// snap the focused pane's viewport to live (the hold drops).
     pub(super) fn exit_copy_state(&mut self) {
         self.renderer.set_selection(None);
         self.renderer.set_copy_cursor(None);
-        self.scroll_matches.clear();
-        self.scroll_match_ix = 0;
+        self.modals.scroll_matches.clear();
+        self.modals.scroll_match_ix = 0;
         if let Some(id) = self.renderer.focused() {
             self.renderer.exit_scroll_mode(id);
         }
@@ -159,15 +147,15 @@ impl WindowSession {
     /// push (the frozen screen rides along, tmux's frozen-view rule).
     pub(super) fn rebase_copy_state(&mut self, pane: u32, pushed: usize) {
         if matches!(self.renderer.focused(), Some(focused) if focused == pane) {
-            self.with_copy_state(|s| s.rebase(pushed));
+            self.modals.with_copy_state(|s| s.rebase(pushed));
         }
     }
 
     /// Leave copy mode: clear the hold and snap the focused pane to
     /// live.
     pub(super) fn leave_copy_mode(&mut self) {
-        if matches!(self.modal, Modal::Copy(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Copy(_)) {
+            self.modals.close();
         }
         self.exit_copy_state();
     }
@@ -204,7 +192,7 @@ impl WindowSession {
     /// lines read the grid (immutable history), screen lines the frozen
     /// entry snapshot.
     pub(super) fn copy_line_text(&self, line: usize) -> String {
-        let Modal::Copy(state) = &self.modal else {
+        let Modal::Copy(state) = &self.modals.current else {
             return String::new();
         };
         let Some(pane) = self.renderer.focused() else {
@@ -225,11 +213,6 @@ impl WindowSession {
     fn flash_search_line(&mut self, query: &str) {
         self.chrome.flash(format!("search: {query}"));
         self.draw_status_row();
-    }
-
-    /// Whether copy mode's search line is up (its bytes own the run).
-    pub(super) fn copy_search_line_up(&self) -> bool {
-        matches!(&self.modal, Modal::Copy(state) if state.is_searching)
     }
 
     /// One key while copy mode is up, from either input path (a Key
@@ -275,26 +258,31 @@ impl WindowSession {
     /// Backspace deletes, printable chars append. Returns whether the
     /// search line consumed the key.
     fn copy_search_key(&mut self, ev: &TermKeyEvent) -> bool {
-        if !self.with_copy_state(|s| s.is_searching).unwrap_or(false) {
+        if !self
+            .modals
+            .with_copy_state(|s| s.is_searching)
+            .unwrap_or(false)
+        {
             return false;
         }
         match ev.key() {
             TermKey::Escape => {
-                self.with_copy_state(|s| s.cancel_search());
+                self.modals.with_copy_state(|s| s.cancel_search());
                 self.chrome.flash("search cancelled".to_string());
                 self.draw_status_row();
             }
             TermKey::Enter => self.commit_copy_search(),
             TermKey::Backspace => {
-                self.with_copy_state(|s| {
+                self.modals.with_copy_state(|s| {
                     s.search_query.pop();
                 });
                 self.flash_search_line("");
             }
             TermKey::Char if ev.modifiers == 0 => {
                 if let Some(ch) = char::from_u32(ev.codepoint) {
-                    self.with_copy_state(|s| s.search_query.push(ch));
+                    self.modals.with_copy_state(|s| s.search_query.push(ch));
                     let query = self
+                        .modals
                         .with_copy_state(|s| s.search_query.clone())
                         .unwrap_or_default();
                     self.flash_search_line(&query);
@@ -309,7 +297,7 @@ impl WindowSession {
     /// One plain byte while copy mode is up (the route_plain path).
     /// Every byte is consumed: nothing leaks into the pane.
     pub(super) fn copy_mode_byte(&mut self, byte: u8) {
-        if matches!(self.modal, Modal::Copy(_)) {
+        if matches!(self.modals.current, Modal::Copy(_)) {
             if self.copy_search_byte(byte) {
                 return;
             }
@@ -323,38 +311,46 @@ impl WindowSession {
 
     /// The search line's plain-byte path. Returns whether consumed.
     pub(super) fn copy_search_byte(&mut self, byte: u8) -> bool {
-        if !self.with_copy_state(|s| s.is_searching).unwrap_or(false) {
+        if !self
+            .modals
+            .with_copy_state(|s| s.is_searching)
+            .unwrap_or(false)
+        {
             return false;
         }
         match byte {
             0x1b => {
-                self.with_copy_state(|s| s.cancel_search());
+                self.modals.with_copy_state(|s| s.cancel_search());
                 self.chrome.flash("search cancelled".to_string());
                 self.draw_status_row();
             }
             b'\r' | b'\n' => self.commit_copy_search(),
             0x7f => {
-                self.with_copy_state(|s| {
+                self.modals.with_copy_state(|s| {
                     s.search_query.pop();
                 });
                 let query = self
+                    .modals
                     .with_copy_state(|s| s.search_query.clone())
                     .unwrap_or_default();
                 self.flash_search_line(&query);
                 self.draw_status_row();
             }
             b if b.is_ascii_graphic() || b == b' ' => {
-                self.with_copy_state(|s| s.search_query.push(b as char));
+                self.modals
+                    .with_copy_state(|s| s.search_query.push(b as char));
                 let query = self
+                    .modals
                     .with_copy_state(|s| s.search_query.clone())
                     .unwrap_or_default();
                 self.flash_search_line(&query);
                 self.draw_status_row();
             }
             b if b >= 0x80 => {
-                if let Some(ch) = self.input_route.text_utf8.push_printable(b) {
-                    self.with_copy_state(|s| s.search_query.push(ch));
+                if let Some(ch) = self.modals.text_utf8.push_printable(b) {
+                    self.modals.with_copy_state(|s| s.search_query.push(ch));
                     let query = self
+                        .modals
                         .with_copy_state(|s| s.search_query.clone())
                         .unwrap_or_default();
                     self.flash_search_line(&query);
@@ -391,8 +387,8 @@ impl WindowSession {
     /// when `ch` was consumed by one. Each pending flag clears whether
     /// or not `ch` completes its sequence.
     fn copy_mode_pending(&mut self, ch: char) -> bool {
-        if self.with_copy_state(|s| s.pending_mark_set) == Some(true) {
-            self.with_copy_state(|s| {
+        if self.modals.with_copy_state(|s| s.pending_mark_set) == Some(true) {
+            self.modals.with_copy_state(|s| {
                 s.pending_mark_set = false;
                 if ch.is_ascii_lowercase() {
                     s.set_mark(ch);
@@ -400,18 +396,18 @@ impl WindowSession {
             });
             return true;
         }
-        if self.with_copy_state(|s| s.pending_mark_goto) == Some(true) {
-            self.with_copy_state(|s| s.pending_mark_goto = false);
+        if self.modals.with_copy_state(|s| s.pending_mark_goto) == Some(true) {
+            self.modals.with_copy_state(|s| s.pending_mark_goto = false);
             if ch.is_ascii_lowercase() {
-                let jumped = self.with_copy_state(|s| s.goto_mark(ch));
+                let jumped = self.modals.with_copy_state(|s| s.goto_mark(ch));
                 if jumped == Some(true) {
                     self.after_copy_motion();
                 }
             }
             return true;
         }
-        if self.with_copy_state(|s| s.pending_g) == Some(true) {
-            self.with_copy_state(|s| {
+        if self.modals.with_copy_state(|s| s.pending_g) == Some(true) {
+            self.modals.with_copy_state(|s| {
                 s.pending_g = false;
             });
             if ch == 'g' {
@@ -428,20 +424,20 @@ impl WindowSession {
     fn copy_mode_count(&mut self, ch: char) -> bool {
         match ch {
             '0' => {
-                let counted = self.with_copy_state(|s| s.count.is_some()) == Some(true);
+                let counted = self.modals.with_copy_state(|s| s.count.is_some()) == Some(true);
                 if counted {
-                    self.with_copy_state(|s| s.push_count_digit(0));
+                    self.modals.with_copy_state(|s| s.push_count_digit(0));
                 } else {
                     self.copy_motion(CopyModeState::move_to_line_start);
                 }
             }
             '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
                 if let Some(d) = ch.to_digit(10) {
-                    self.with_copy_state(|s| s.push_count_digit(d as u8));
+                    self.modals.with_copy_state(|s| s.push_count_digit(d as u8));
                 }
             }
             'G' => {
-                let count = self.with_copy_state(|s| s.count.take()).flatten();
+                let count = self.modals.with_copy_state(|s| s.count.take()).flatten();
                 match count {
                     Some(n) => self.copy_motion(move |s: &mut CopyModeState| {
                         s.goto_line(n.saturating_sub(1));
@@ -460,7 +456,7 @@ impl WindowSession {
     fn copy_mode_command(&mut self, ch: char) {
         match ch {
             'g' => {
-                self.with_copy_state(|s| s.pending_g = true);
+                self.modals.with_copy_state(|s| s.pending_g = true);
             }
             'v' => self.copy_visual(VisualMode::Char),
             'V' => self.copy_visual(VisualMode::Line),
@@ -470,10 +466,10 @@ impl WindowSession {
             'n' => self.copy_search_walk(false),
             'N' => self.copy_search_walk(true),
             'm' => {
-                self.with_copy_state(|s| s.pending_mark_set = true);
+                self.modals.with_copy_state(|s| s.pending_mark_set = true);
             }
             '\'' => {
-                self.with_copy_state(|s| s.pending_mark_goto = true);
+                self.modals.with_copy_state(|s| s.pending_mark_goto = true);
             }
             'H' => self.copy_viewport_jump(0),
             'M' => self.copy_viewport_jump_mid(),
@@ -492,7 +488,7 @@ impl WindowSession {
         let Some(top) = self.renderer.viewport_top_line(pane) else {
             return;
         };
-        self.with_copy_state(|s| {
+        self.modals.with_copy_state(|s| {
             s.cursor_absolute_line = (top + offset_rows).min(s.max_line());
         });
         self.after_copy_motion();
@@ -500,44 +496,45 @@ impl WindowSession {
 
     /// M: the viewport's middle line.
     fn copy_viewport_jump_mid(&mut self) {
-        let rows = self.with_copy_state(|s| s.rows).unwrap_or(0);
+        let rows = self.modals.with_copy_state(|s| s.rows).unwrap_or(0);
         self.copy_viewport_jump(rows / 2);
     }
 
     /// L: the viewport's bottom line.
     fn copy_viewport_jump_bottom(&mut self) {
-        let rows = self.with_copy_state(|s| s.rows).unwrap_or(0);
+        let rows = self.modals.with_copy_state(|s| s.rows).unwrap_or(0);
         self.copy_viewport_jump(rows.saturating_sub(1));
     }
 
     /// One cursor-or-selection change that needs no line text.
     fn copy_motion(&mut self, motion: impl FnOnce(&mut CopyModeState)) {
-        self.with_copy_state(motion);
+        self.modals.with_copy_state(motion);
         self.after_copy_motion();
     }
 
     /// A motion over the cursor line's text (`^`, the word motions).
     fn copy_line_motion(&mut self, motion: impl FnOnce(&mut CopyModeState, &str)) {
-        let line = self.with_copy_state(|s| s.cursor_absolute_line);
+        let line = self.modals.with_copy_state(|s| s.cursor_absolute_line);
         let text = self.copy_line_text(line.unwrap_or(0));
-        self.with_copy_state(|s| motion(s, &text));
+        self.modals.with_copy_state(|s| motion(s, &text));
         self.after_copy_motion();
     }
 
     /// Enter or leave a visual mode; the selection syncs in
     /// [`Self::after_copy_motion`].
     fn copy_visual(&mut self, mode: VisualMode) {
-        self.with_copy_state(|s| s.toggle_visual(mode));
+        self.modals.with_copy_state(|s| s.toggle_visual(mode));
         self.after_copy_motion();
     }
 
     /// Escape exits visual mode first, then copy mode (par-term's rule).
     fn copy_escape(&mut self) {
         let visual = self
+            .modals
             .with_copy_state(|s| s.visual_mode != VisualMode::None)
             .unwrap_or(false);
         if visual {
-            self.with_copy_state(CopyModeState::clear_visual);
+            self.modals.with_copy_state(CopyModeState::clear_visual);
             self.after_copy_motion();
         } else {
             self.leave_copy_mode();
@@ -557,16 +554,21 @@ impl WindowSession {
             let grid = term.active_grid();
             let (cols, rows) = (grid.cols(), grid.rows());
             let sb_len = grid.scrollback_len();
-            self.with_copy_state(|s| s.update_dimensions(cols, rows, sb_len));
+            self.modals
+                .with_copy_state(|s| s.update_dimensions(cols, rows, sb_len));
         }
-        let Some((line, col)) = self.with_copy_state(|s| (s.cursor_absolute_line, s.cursor_col))
+        let Some((line, col)) = self
+            .modals
+            .with_copy_state(|s| (s.cursor_absolute_line, s.cursor_col))
         else {
             return;
         };
         self.renderer.set_copy_cursor(Some((pane, line, col)));
-        let selection = self.with_copy_state(|s| s.selection(pane));
+        let selection = self.modals.with_copy_state(|s| s.selection(pane));
         let offset = self.renderer.scroll_offset_of(pane);
-        let follow = self.with_copy_state(|s| s.required_scroll_offset(offset));
+        let follow = self
+            .modals
+            .with_copy_state(|s| s.required_scroll_offset(offset));
         self.renderer.set_selection(selection.flatten());
         if let Some(new_offset) = follow.flatten() {
             let current = self.renderer.scroll_offset_of(pane) as isize;
@@ -588,11 +590,11 @@ impl WindowSession {
         self.send_osc52(&text);
         let lines = text.lines().count();
         let chars = text.chars().count();
-        let auto_exit = self.copy_mode_auto_exit;
+        let auto_exit = self.modals.copy_mode_auto_exit;
         if auto_exit {
             self.leave_copy_mode();
         } else {
-            self.with_copy_state(CopyModeState::clear_visual);
+            self.modals.with_copy_state(CopyModeState::clear_visual);
             self.renderer.set_selection(None);
         }
         let msg = if lines > 1 {
@@ -608,7 +610,7 @@ impl WindowSession {
     /// through the frozen-aware line accessor, per row trimmed and
     /// newline joined (the mouse copy's text shape).
     fn copy_yank_text(&mut self) -> Option<String> {
-        let (mode, anchor, cursor) = self.with_copy_state(|s| {
+        let (mode, anchor, cursor) = self.modals.with_copy_state(|s| {
             (
                 s.visual_mode,
                 s.selection_anchor,
@@ -656,7 +658,7 @@ impl WindowSession {
     /// `/` and `?`: the search line rides the status row's flash; typed
     /// bytes append to the state's query until Enter or Escape.
     fn begin_copy_search(&mut self, forward: bool) {
-        self.with_copy_state(|s| {
+        self.modals.with_copy_state(|s| {
             s.start_search(if forward {
                 SearchDirection::Forward
             } else {
@@ -664,6 +666,7 @@ impl WindowSession {
             })
         });
         let dir = self
+            .modals
             .with_copy_state(|s| s.search_direction)
             .unwrap_or(SearchDirection::Forward);
         let prompt = match dir {
@@ -678,8 +681,9 @@ impl WindowSession {
     /// matches once, and land the cursor on the first at-or-after the
     /// copy cursor.
     fn commit_copy_search(&mut self) {
-        self.with_copy_state(|s| s.is_searching = false);
+        self.modals.with_copy_state(|s| s.is_searching = false);
         let query = self
+            .modals
             .with_copy_state(|s| s.search_query.clone())
             .unwrap_or_default();
         if query.is_empty() {
@@ -693,8 +697,8 @@ impl WindowSession {
             self.draw_status_row();
             return;
         }
-        self.scroll_matches = matches;
-        self.scroll_match_ix = 0;
+        self.modals.scroll_matches = matches;
+        self.modals.scroll_match_ix = 0;
         self.copy_search_walk(false);
     }
 
@@ -702,7 +706,10 @@ impl WindowSession {
     /// across scrollback + the frozen screen.
     fn collect_copy_matches(&mut self, query: &str) -> Vec<(usize, usize)> {
         let query_lower = query.to_lowercase();
-        let total = self.with_copy_state(|s| s.total_lines()).unwrap_or(0);
+        let total = self
+            .modals
+            .with_copy_state(|s| s.total_lines())
+            .unwrap_or(0);
         let mut matches = Vec::new();
         for line in 0..total {
             let text = self.copy_line_text(line);
@@ -719,16 +726,18 @@ impl WindowSession {
 
     /// n/N: walk the committed matches from the copy cursor.
     fn copy_search_walk(&mut self, reverse: bool) {
-        let count = self.scroll_matches.len();
+        let count = self.modals.scroll_matches.len();
         if count == 0 {
             self.chrome.flash("no search".to_string());
             self.draw_status_row();
             return;
         }
         let cursor = self
+            .modals
             .with_copy_state(|s| (s.cursor_absolute_line, s.cursor_col))
             .unwrap_or((0, 0));
         let backward = self
+            .modals
             .with_copy_state(|s| {
                 let back = s.search_direction == SearchDirection::Backward;
                 back != reverse
@@ -739,6 +748,7 @@ impl WindowSession {
         // holds over — matches at-or-before (forward) / strictly-before
         // (backward) the cursor.
         let rank = self
+            .modals
             .scroll_matches
             .partition_point(|&(line, col)| match backward {
                 false => (line, col) <= cursor,
@@ -762,17 +772,17 @@ impl WindowSession {
 
     /// Land the copy cursor on match `ix` and flash the position.
     fn copy_search_jump(&mut self, ix: usize) {
-        let Some(&(line, col)) = self.scroll_matches.get(ix) else {
+        let Some(&(line, col)) = self.modals.scroll_matches.get(ix) else {
             self.chrome.flash("no search".to_string());
             self.draw_status_row();
             return;
         };
-        self.with_copy_state(|s| {
+        self.modals.with_copy_state(|s| {
             s.cursor_absolute_line = line;
             s.cursor_col = col.min(s.cols.saturating_sub(1));
         });
-        self.scroll_match_ix = ix;
-        let count = self.scroll_matches.len();
+        self.modals.scroll_match_ix = ix;
+        let count = self.modals.scroll_matches.len();
         let msg = format!("match {} of {}", ix + 1, count);
         self.chrome.flash(msg);
         self.after_copy_motion();

@@ -3,8 +3,8 @@
 //! config-driven display setters.
 
 use super::{
-    copy_mode, trace_input, DragState, FlushSink, Glyphs, Modal, PaneRect, RenderOptions,
-    SessionStripMode, SnapshotFlight, WindowSession, RESTART_TOAST_WINDOW_SECS,
+    trace_input, DragState, FlushSink, Glyphs, Modal, PaneRect, RenderOptions, SessionStripMode,
+    SnapshotFlight, WindowSession, RESTART_TOAST_WINDOW_SECS,
 };
 use crate::mux::attach::status::{Segment, StatusRow};
 use crate::mux::attach::tabs::TabStrip;
@@ -284,11 +284,7 @@ impl WindowSession {
         chords: &crate::mux::config::Chords,
         file: &crate::mux::config::ConfigFile,
     ) -> bool {
-        self.input_route.prefix = chords.prefix;
-        self.input_route.literal = chords.prefix;
-        self.input_route.reload_key = chords.reload;
-        self.management = chords.management;
-        self.resize_step = chords.resize_step;
+        self.chords.apply_chords(chords);
         if self.agent_rows != chords.agent_rows {
             self.agent_rows = chords.agent_rows.clone();
             self.rebuild_agent_section();
@@ -327,7 +323,7 @@ impl WindowSession {
         self.session_picker = chords.session_picker;
         self.git_status = chords.git_status;
         self.git_poll_secs = chords.git_poll_secs;
-        self.popups = chords.popups.clone();
+        self.modals.popups = chords.popups.clone();
         // The border style first, the explicit `pane-borders` flag after
         // it — the style implies a paint mode (herdr = per-pane boxes),
         // and the explicit config key still overrides for any glyph set.
@@ -343,7 +339,7 @@ impl WindowSession {
         self.set_show_label_in_border(chords.show_label_in_border);
         self.set_pane_gaps(chords.pane_gaps);
         self.set_scrollbar_gutter(chords.scrollbar_gutter);
-        self.copy_mode_auto_exit = chords.copy_mode_auto_exit;
+        self.modals.copy_mode_auto_exit = chords.copy_mode_auto_exit;
         self.cursor.change_cursor_shape = chords.change_cursor_shape;
         self.set_kitty_enabled(chords.kitty_graphics);
         let eff = crate::mux::config::resolve(file, &crate::mux::config::Overrides::default());
@@ -1116,25 +1112,6 @@ impl WindowSession {
         focused
     }
 
-    /// Copy mode's status-row badge: the mode word plus the cursor's
-    /// `absolute-line:column`, beside the scroll cue. `None` outside
-    /// copy mode.
-    fn copy_mode_badge(&self) -> Option<String> {
-        let Modal::Copy(state) = &self.modal else {
-            return None;
-        };
-        let mode = match state.visual_mode {
-            copy_mode::VisualMode::None => "COPY",
-            copy_mode::VisualMode::Char => "VISUAL",
-            copy_mode::VisualMode::Line => "V-LINE",
-            copy_mode::VisualMode::Block => "V-BLOCK",
-        };
-        Some(format!(
-            "-- {mode} -- {}:{}",
-            state.cursor_absolute_line, state.cursor_col
-        ))
-    }
-
     /// Draw the status row: fresh state composed and painted into the row
     /// buffer (the pump flushes the diff with the next frame). Hidden,
     /// nothing paints: the row belongs to the pane grid, and the refit's
@@ -1149,14 +1126,14 @@ impl WindowSession {
         if !self.chrome.status_bar_on {
             return;
         }
-        let scroll = if matches!(self.modal, Modal::Copy(_)) {
+        let scroll = if matches!(self.modals.current, Modal::Copy(_)) {
             self.renderer
                 .focused()
                 .map(|id| self.renderer.scroll_offset_of(id))
         } else {
             None
         };
-        let copy_badge = self.copy_mode_badge();
+        let copy_badge = self.modals.copy_mode_badge();
         // The flash cue, the prefix-armed cue, and the zoom marker lead
         // the line and the Help chip RIGHT-ALIGNS at the row's end: all
         // four reserve their widths up front so the composed state
@@ -1173,7 +1150,7 @@ impl WindowSession {
                 shaded: false,
             });
         }
-        if self.input_route.prefix_pending {
+        if self.chords.input_route.prefix_pending {
             head.push(Segment {
                 text: " prefix |".to_string(),
                 bold: true,
@@ -1197,7 +1174,7 @@ impl WindowSession {
                 shaded: false,
             });
         }
-        let chip = status::help_chip(self.input_route.prefix, self.management.help);
+        let chip = status::help_chip(self.chords.input_route.prefix, self.chords.management.help);
         let reserved: usize = head
             .iter()
             .chain(std::iter::once(&chip))
@@ -1342,14 +1319,15 @@ impl WindowSession {
         if self.flush_status_row(sink) {
             flushed = true;
         }
-        let covered =
-            self.renderer.overlay.is_some() || self.modal.hides_cursor() || self.popup_active();
+        let covered = self.renderer.overlay.is_some()
+            || self.modals.current.hides_cursor()
+            || self.modals.popup_active();
         if self.frame_graphics(sink, covered) {
             flushed = true;
         }
         // An open popup owns the cursor: its tracked cell inside the box
         // (hidden while it opens or hides its own cursor).
-        let mut cursor = if self.popup_active() {
+        let mut cursor = if self.modals.popup_active() {
             self.renderer.popup_cursor()
         } else {
             self.renderer.focused_cursor()
@@ -1373,7 +1351,7 @@ impl WindowSession {
         // the pane's cursor would draw it through the panel (the
         // manual-pass report). Hide the host cursor while a modal is up;
         // the next unmodaled frame restores placement.
-        let modal_up = self.renderer.overlay.is_some() || self.modal.hides_cursor();
+        let modal_up = self.renderer.overlay.is_some() || self.modals.current.hides_cursor();
         if modal_up {
             cursor = None;
         }
@@ -1382,7 +1360,7 @@ impl WindowSession {
         // anchors IME preedit and the candidate window there (herdr
         // parks the same way). Not under a modal: the panel owns the
         // screen there.
-        let anchor = if cursor.is_none() && !modal_up && !self.popup_active() {
+        let anchor = if cursor.is_none() && !modal_up && !self.modals.popup_active() {
             self.renderer
                 .focused_ime_anchor()
                 .map(|(x, y)| geometry.frame_to_host(x, y))
@@ -1506,7 +1484,7 @@ impl WindowSession {
             .status
             .windows()
             .iter()
-            .filter(|(id, _)| Some(id.as_str()) != self.popup_window())
+            .filter(|(id, _)| Some(id.as_str()) != self.modals.popup_window())
             .map(|(id, name)| {
                 let text = if dots {
                     format!("{} {name}", self.status.window_agent_status(id).glyph())

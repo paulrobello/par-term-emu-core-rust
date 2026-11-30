@@ -93,8 +93,8 @@ impl WindowSession {
                 .unwrap_or_else(|| "?".to_string());
             let chord = format!(
                 "{} {}",
-                crate::mux::attach::panels::spell_key(self.input_route.prefix),
-                crate::mux::config::spell_chord(&self.management.respawn)
+                crate::mux::attach::panels::spell_key(self.chords.input_route.prefix),
+                crate::mux::config::spell_chord(&self.chords.management.respawn)
             );
             self.chrome.flash(format!(
                 "pane %{pane} exited ({code}) — {chord} respawns when [daemon] remain-on-exit holds the pane"
@@ -146,8 +146,8 @@ impl WindowSession {
         };
         let chord = format!(
             "{} {}",
-            crate::mux::attach::panels::spell_key(self.input_route.prefix),
-            crate::mux::config::spell_chord(&self.management.respawn)
+            crate::mux::attach::panels::spell_key(self.chords.input_route.prefix),
+            crate::mux::config::spell_chord(&self.chords.management.respawn)
         );
         if Some(held) == focused {
             Some(format!("(exited {code} — {chord} respawns)"))

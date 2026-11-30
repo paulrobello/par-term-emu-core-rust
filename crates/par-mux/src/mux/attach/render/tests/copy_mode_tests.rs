@@ -65,7 +65,7 @@ fn yank_reads_frozen_lines_under_continued_output() {
     copy_lines(&mut session, 60);
     chord(&mut session, &mut conn, b'[');
     assert!(session.is_copy());
-    session.copy_mode_auto_exit = false;
+    session.modals.copy_mode_auto_exit = false;
     // Roam to the top of history and anchor a line selection there.
     session.route_plain(b"g", &mut conn);
     session.route_plain(b"g", &mut conn);
@@ -117,7 +117,7 @@ fn block_selection_covers_and_paints() {
     copy_lines(&mut session, 60);
     chord(&mut session, &mut conn, b'[');
     assert!(session.is_copy());
-    session.copy_mode_auto_exit = false;
+    session.modals.copy_mode_auto_exit = false;
     // gg to the top, then a 2x3 block from column 5.
     session.route_plain(b"g", &mut conn);
     session.route_plain(b"g", &mut conn);
@@ -208,7 +208,7 @@ fn yank_auto_exit_follows_the_setting() {
     assert!(!session.is_copy(), "default on: yank exits");
     // Again with the setting off.
     chord(&mut session, &mut conn, b'[');
-    session.copy_mode_auto_exit = false;
+    session.modals.copy_mode_auto_exit = false;
     session.route_plain(b"V", &mut conn);
     session.route_plain(b"y", &mut conn);
     assert!(session.is_copy(), "off: the mode stays up");

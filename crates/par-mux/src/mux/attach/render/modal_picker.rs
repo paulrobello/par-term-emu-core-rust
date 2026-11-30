@@ -139,7 +139,7 @@ impl WindowSession {
     /// picker's filter, cursor, and windowing. The filter matches the
     /// whole row, so a chord fragment finds its action too.
     fn refresh_palette(&mut self, commands: &[(usize, String)]) {
-        let Modal::Picker(picker) = &self.modal else {
+        let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
         let width = commands
@@ -152,9 +152,9 @@ impl WindowSession {
             .map(|(i, label)| {
                 let chord = palette_action_chord(
                     *i,
-                    self.input_route.prefix,
-                    self.input_route.reload_key,
-                    &self.management,
+                    self.chords.input_route.prefix,
+                    self.chords.input_route.reload_key,
+                    &self.chords.management,
                 );
                 let text = match chord {
                     Some(chord) => format!(" {label:<width$}  {chord} "),
@@ -256,17 +256,17 @@ impl WindowSession {
     /// Dismiss the picker: the next frame\'s pane repaint restores the
     /// covered cells.
     pub(super) fn leave_picker(&mut self) {
-        if matches!(self.modal, Modal::Picker(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Picker(_)) {
+            self.modals.close();
         }
-        self.join_source = None;
+        self.modals.join_source = None;
         self.renderer.set_overlay(None);
     }
     /// Re-compose the picker overlay from the live state (filter,
     /// selection, pan). The workspace picker composes its own rows and
     /// rides the same filter/window/footer machinery.
     pub(super) fn refresh_picker(&mut self) {
-        let Modal::Picker(picker) = &self.modal else {
+        let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
         if let Some(commands) = picker.commands.clone() {
@@ -297,7 +297,7 @@ impl WindowSession {
     /// compose uses; the filter line joins the chrome only while a
     /// filter is open or set).
     pub(super) fn picker_visible(&self) -> usize {
-        let filtering = match &self.modal {
+        let filtering = match &self.modals.current {
             Modal::Picker(picker) => picker.filtering || !picker.filter.is_empty(),
             _ => false,
         };
@@ -313,7 +313,7 @@ impl WindowSession {
     /// Move the picker\'s selection cursor by `delta` content rows (the
     /// cursor wraps at the ends of the filtered list) and re-compose.
     pub(super) fn picker_move(&mut self, delta: isize) {
-        let Modal::Picker(picker) = &mut self.modal else {
+        let Modal::Picker(picker) = &mut self.modals.current else {
             return;
         };
         let count = picker.refs.len();
@@ -327,7 +327,7 @@ impl WindowSession {
     /// window — daemon-side `select-window`, then the select+resync
     /// re-seed every switch follows.
     pub(super) fn picker_activate(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let Modal::Picker(picker) = &self.modal else {
+        let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
         let idx = picker.selected.min(picker.refs.len().saturating_sub(1));
@@ -342,7 +342,7 @@ impl WindowSession {
         }
         // Join mode: the picked window receives the offered pane,
         // instead of a landing.
-        if let Some(source) = self.join_source.take() {
+        if let Some(source) = self.modals.join_source.take() {
             let window = match item {
                 PickerRef::Window(i, w) => picker
                     .entries
@@ -382,7 +382,7 @@ impl WindowSession {
             return;
         };
         let window = {
-            let Modal::Picker(picker) = &self.modal else {
+            let Modal::Picker(picker) = &self.modals.current else {
                 return;
             };
             picker
@@ -401,7 +401,7 @@ impl WindowSession {
     /// (`>`- and `*`-marked when active), through the same filter,
     /// cursor, windowing, and footer machinery as the session picker.
     pub(super) fn refresh_ws_picker(&mut self) {
-        let Modal::Picker(picker) = &self.modal else {
+        let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
         let Some(workspaces) = &picker.workspaces else {
@@ -448,7 +448,7 @@ impl WindowSession {
         // Every picker's filter is live from the open: arrows move the
         // selection without leaving the filter (typing owns every other
         // printable key).
-        if let Modal::Picker(picker) = &self.modal {
+        if let Modal::Picker(picker) = &self.modals.current {
             if picker.filtering {
                 match ev.key() {
                     TermKey::Up => return self.picker_move(-1),
@@ -457,7 +457,7 @@ impl WindowSession {
                 }
             }
         }
-        let Modal::Picker(picker) = &mut self.modal else {
+        let Modal::Picker(picker) = &mut self.modals.current else {
             return;
         };
         if picker.filtering {
@@ -496,7 +496,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         byte: u8,
     ) -> bool {
-        let Modal::Picker(picker) = &mut self.modal else {
+        let Modal::Picker(picker) = &mut self.modals.current else {
             return false;
         };
         if picker.filtering {
@@ -520,14 +520,14 @@ impl WindowSession {
                     self.refresh_picker();
                 }
                 b if b >= 0x80 => {
-                    if let Some(ch) = self.input_route.text_utf8.push_printable(b) {
+                    if let Some(ch) = self.modals.text_utf8.push_printable(b) {
                         picker.filter.push(ch);
                         self.refresh_picker();
                     }
                 }
                 _ => {}
             }
-            return matches!(self.modal, Modal::Picker(_));
+            return matches!(self.modals.current, Modal::Picker(_));
         }
         match byte {
             b'/' => {
@@ -540,13 +540,13 @@ impl WindowSession {
             b'q' | 0x1b => self.leave_picker(),
             _ => {}
         }
-        matches!(self.modal, Modal::Picker(_))
+        matches!(self.modals.current, Modal::Picker(_))
     }
     /// Record a picker compose's results on the open picker: the
     /// filtered refs (the selection/click map), the panned window start,
     /// and the panel length (the click hit-test's footer boundary).
     fn store_picker_compose(&mut self, refs: Vec<PickerRef>, start: usize, len: usize) {
-        if let Modal::Picker(picker) = &mut self.modal {
+        if let Modal::Picker(picker) = &mut self.modals.current {
             picker.refs = refs;
             picker.start = start;
             picker.panel_len = len;

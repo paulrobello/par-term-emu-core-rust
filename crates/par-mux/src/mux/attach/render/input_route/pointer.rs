@@ -16,7 +16,7 @@ impl WindowSession {
     /// after the hit dispatch: the shape is the pointer's state, and a
     /// drag-ending release must compute its want from the cleared drag.
     pub(super) fn update_pointer(&mut self, mouse: &SgrMouse) {
-        if !self.cursor.change_cursor_shape || !matches!(self.modal, Modal::None) {
+        if !self.cursor.change_cursor_shape || !matches!(self.modals.current, Modal::None) {
             self.pointer.want(None);
             return;
         }

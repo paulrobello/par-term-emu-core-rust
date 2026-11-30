@@ -23,6 +23,7 @@ use par_term_emu_core::tmux_control::TmuxNotification;
 use ratatui::buffer::Cell as RtCell;
 use ratatui::style::Color as RtColor;
 use std::collections::{HashMap, VecDeque};
+mod chord_router;
 mod chrome;
 mod copy_mode;
 mod cursor;
@@ -41,6 +42,7 @@ mod modal_menu;
 mod modal_picker;
 mod modal_prompt;
 mod modal_settings;
+mod modal_stack;
 mod navigate;
 mod notify;
 mod overlay;
@@ -61,6 +63,7 @@ mod status_patch;
 mod toast;
 mod trace;
 
+use chord_router::ChordRouter;
 use chrome::ChromeRows;
 use cursor::CursorState;
 pub use emulator::PaneEmulator;
@@ -73,6 +76,7 @@ use sidebar_state::SidebarState;
 use status_inflight::{SnapshotFlight, StatusInflight};
 pub(crate) use trace::{trace_cursor, trace_input, trace_none};
 
+use modal_stack::ModalStack;
 use renderer::{RenderOptions, StdoutSink};
 
 /// How long a status-row flash stays up.
@@ -306,21 +310,14 @@ struct WindowSession {
     /// seed's raced panes, and the pump-visible nothing-left-to-show
     /// `End` — see [`StatusInflight`].
     status_inflight: StatusInflight,
-    /// The modal that owns the keyboard (and, for most, the pointer), if
-    /// any: see [`Modal`]. One field, so two open modals are
-    /// unrepresentable.
-    modal: Modal,
-    /// Input routing's live state: the prefix chord machinery, the
-    /// typed-character assemblers, and the stdin tokenizer — see
-    /// [`input_route::InputRouteState`].
-    input_route: input_route::InputRouteState,
-    /// The window/pane management chords (split % / split " / kill x /
-    /// new-window c): the key bytes matched after the prefix. Live
-    /// rebindable by the reload.
-    management: crate::mux::config::Management,
-    /// Cells per resize step (config `resize-step`): each arrow press in
-    /// resize mode and each cell of a divider drag.
-    resize_step: u32,
+    /// The modal stack: the one modal that owns the keyboard (and, for
+    /// most, the pointer), the popup command window that outranks it,
+    /// and the state the modal family shares — see [`ModalStack`]. One
+    /// current modal, so two open modals are unrepresentable.
+    modals: ModalStack,
+    /// Chord routing's live state: the prefix chord machinery, the
+    /// management chord table, and the resize step — see [`ChordRouter`].
+    chords: ChordRouter,
     /// The side panel's agent entry lines (config `agent-rows`).
     agent_rows: Vec<Vec<String>>,
     /// Agent state-change notifications: the delivery, the states that
@@ -372,12 +369,6 @@ struct WindowSession {
     /// Copy mode's editor lookup, `($VISUAL, $EDITOR)`: the process
     /// environment in a real attach, swapped by tests.
     editor_lookup: fn() -> (Option<String>, Option<String>),
-    /// The popup command windows (config `[[client.popup]]`).
-    popups: Vec<crate::mux::popup::Popup>,
-    /// The popup on screen or opening; it owns the input while set.
-    popup: Option<popup::OpenPopup>,
-    /// Opens a popup's pane stream; tests swap it for a fake.
-    popup_opener: popup::PopupOpener,
     /// The daemon socket a popup's stream connects to; set only by a
     /// real attach.
     socket: Option<std::path::PathBuf>,
@@ -413,22 +404,10 @@ struct WindowSession {
     /// last saw it) — bolds a ` Z |` head on the status row. The daemon
     /// holds the truth; a window switch resets the cue.
     zoomed: bool,
-    /// The focused pane a `join-pane` chord is offering: set when the
-    /// join-mode window picker opens, taken by the activation (or cleared
-    /// with the picker's dismissal).
-    join_source: Option<u32>,
     /// The visible-tab index a tab drag was armed on (the press), so the
     /// strip's motion/release can reorder — `None` when no drag is in
     /// flight.
     tab_drag_from: Option<usize>,
-    /// Copy mode's committed search matches (n/N walk them): the
-    /// `(absolute line, column)` of every hit, in line order.
-    scroll_matches: Vec<(usize, usize)>,
-    /// Where the match walk stands.
-    scroll_match_ix: usize,
-    /// Whether a yank leaves copy mode ([`Modal::Copy`]; config
-    /// `copy-mode-auto-exit`). Default on.
-    copy_mode_auto_exit: bool,
     /// The daemon's last known (unzoomed) tree layout, so the
     /// prefix+arrow navigation can aim through a zoom.
     daemon_layout: Vec<PaneRect>,
@@ -477,10 +456,6 @@ struct WindowSession {
     /// view; the pump takes it after the mouse token and exits the same
     /// way prefix `d` does.
     detach_requested: bool,
-    /// A workspace-menu close the daemon refused for its linked worktree
-    /// workspaces: until it lapses, that workspace's menu offers
-    /// `close group`, which sends `kill-workspace -g`.
-    group_close: Option<GroupCloseArm>,
     /// When the frame hold started (step 9's coalescing window): a push
     /// burst still streaming must not frame a partial state and re-frame
     /// a millisecond later — the whole-screen flash-and-repaint of the
@@ -596,7 +571,7 @@ struct MenuState {
 }
 
 /// The modal that owns input. At most one is up; opening one assigns
-/// [`WindowSession::modal`], replacing whatever was there.
+/// [`ModalStack::current`], replacing whatever was there.
 ///
 /// Dispatch precedence, kept identical across the three dispatchers:
 /// a functional key ([`WindowSession::route_key`]) goes to whichever
@@ -766,19 +741,13 @@ impl WindowSession {
             status: status::StatusState::default(),
             chrome: ChromeRows::new(cols),
             status_inflight: StatusInflight::new(),
-            modal: Modal::None,
-            input_route: input_route::InputRouteState::from_chords(&chords),
-            management: chords.management,
-            resize_step: chords.resize_step,
+            modals: ModalStack::from_chords(&chords),
+            chords: ChordRouter::from_chords(&chords),
             agent_rows: chords.agent_rows.clone(),
             notify: notify::NotifyState::default(),
             held: std::collections::HashMap::new(),
             output_fences: std::collections::HashMap::new(),
-            join_source: None,
             tab_drag_from: None,
-            scroll_matches: Vec::new(),
-            scroll_match_ix: 0,
-            copy_mode_auto_exit: chords.copy_mode_auto_exit,
             sidebar_on_launch: chords.sidebar_on_launch,
             session_picker: chords.session_picker,
             prefer_default_workspace: chords.prefer_default_workspace,
@@ -790,9 +759,6 @@ impl WindowSession {
             git_poll: std::time::Instant::now(),
             settings_path: None,
             editor_lookup: scrollback_edit::env_editor_lookup,
-            popups: chords.popups.clone(),
-            popup: None,
-            popup_opener: popup::open_stream,
             socket: None,
             applied_client: crate::mux::config::ClientSection::default(),
             drag: None,
@@ -814,7 +780,6 @@ impl WindowSession {
             theme: crate::mux::theme::ThemeSelection::default(),
             project_poll: std::time::Instant::now(),
             detach_requested: false,
-            group_close: None,
             frame_hold_since: None,
             pending_end: false,
             deferred: std::collections::VecDeque::new(),
@@ -1550,7 +1515,7 @@ impl WindowSession {
             }
             // A layout load swaps the tree under every client: a dialog
             // left up would act on panes that no longer exist.
-            TmuxNotification::SessionsChanged if matches!(self.modal, Modal::Layouts(_)) => {
+            TmuxNotification::SessionsChanged if matches!(self.modals.current, Modal::Layouts(_)) => {
                 self.leave_layouts();
                 self.status_inflight.dirty = true;
                 EventOutcome::Continue
@@ -1606,14 +1571,14 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         bytes: &[u8],
     ) -> bool {
-        let tokens = self.input_route.parser.feed(bytes);
-        for report in self.input_route.parser.take_host_reports() {
+        let tokens = self.chords.input_route.parser.feed(bytes);
+        for report in self.chords.input_route.parser.take_host_reports() {
             self.on_host_report(conn, report);
         }
         for token in tokens {
             // An open popup owns every input (herdr's session-modal
             // popup); its own router handles the prefix chords.
-            if self.popup_active() {
+            if self.modals.popup_active() {
                 match token {
                     Token::Bytes(run) => {
                         if self.popup_route_plain(conn, &run) {

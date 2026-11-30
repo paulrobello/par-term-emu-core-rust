@@ -91,7 +91,7 @@ fn popup_session(
             ..FakeScript::default()
         },
     );
-    session.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
+    session.modals.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
         key: "t".to_string(),
         command: "lazygit".to_string(),
         width: Some(crate::mux::popup::PopupSize::Percent(60).into()),
@@ -99,7 +99,7 @@ fn popup_session(
         description: Some("git".to_string()),
     }])
     .expect("valid");
-    session.popup_opener = fake_opener;
+    session.modals.popup_opener = fake_opener;
     (rx, conn, session)
 }
 
@@ -112,7 +112,7 @@ fn popup_session(
 fn popup_key_opens_a_scratch_window_and_mirrors_its_stream() {
     let (rx, mut conn, mut session) = popup_session("popupopen");
     chord(&mut session, &mut conn, b't');
-    assert!(session.popup_active(), "the popup owns the input");
+    assert!(session.modals.popup_active(), "the popup owns the input");
     let new_window = wait_recorded(&rx, "new-window");
     // The command runs inline now (the start-command cut stops the flag
     // scan at the `--`), so the line carries it verbatim.
@@ -120,7 +120,7 @@ fn popup_key_opens_a_scratch_window_and_mirrors_its_stream() {
     settle(&mut session, &mut conn);
     assert_eq!(wait_recorded(&rx, "list-panes"), "list-panes -t @7");
     settle(&mut session, &mut conn);
-    assert_eq!(session.popup_window(), Some("@7"));
+    assert_eq!(session.modals.popup_window(), Some("@7"));
 
     // The box: 60% x 50% of the 80x23 pane area, centered.
     let outer = session
@@ -223,7 +223,7 @@ fn popup_captures_input_and_its_key_closes_it() {
     // prefix t closes it.
     session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B, b't']);
     settle(&mut session, &mut conn);
-    assert!(!session.popup_active(), "the key closes the popup");
+    assert!(!session.modals.popup_active(), "the key closes the popup");
     assert!(session.renderer.popup.is_none(), "the box is cleared");
     assert_eq!(wait_recorded(&rx, "kill-window"), "kill-window -t @7");
     // Typing reaches the tiled pane again.
@@ -251,16 +251,16 @@ fn popup_closes_when_its_command_exits_and_on_detach() {
     });
     fake_send(StreamEvent::Exited(Some(0)));
     session.drain_popup(&mut conn);
-    assert!(!session.popup_active(), "the exit closes the popup");
+    assert!(!session.modals.popup_active(), "the exit closes the popup");
     assert_eq!(wait_recorded(&rx, "kill-window"), "kill-window -t @7");
 
     chord(&mut session, &mut conn, b't');
     settle(&mut session, &mut conn);
     settle(&mut session, &mut conn);
-    assert!(session.popup_active());
+    assert!(session.modals.popup_active());
     let detached = session.route_stdin_bytes(&mut conn, &[crate::mux::attach::C_B, b'd']);
     assert!(detached, "prefix d still detaches");
-    assert!(!session.popup_active(), "and closes the popup first");
+    assert!(!session.modals.popup_active(), "and closes the popup first");
 }
 
 /// A key no popup claims stays unbound; a pane area under the 6x4
@@ -271,10 +271,13 @@ fn popup_closes_when_its_command_exits_and_on_detach() {
 fn popup_refusals_flash_and_leave_the_panes_in_charge() {
     let (rx, mut conn, mut session) = popup_session("popuprefuse");
     chord(&mut session, &mut conn, b'q');
-    assert!(!session.popup_active(), "an unclaimed key opens nothing");
+    assert!(
+        !session.modals.popup_active(),
+        "an unclaimed key opens nothing"
+    );
     session.refit_renderer(5, 3);
     chord(&mut session, &mut conn, b't');
-    assert!(!session.popup_active());
+    assert!(!session.modals.popup_active());
     assert_eq!(
         session.chrome.flash_text(),
         Some("popup: the pane area is too small")
@@ -296,7 +299,7 @@ fn popup_refusals_flash_and_leave_the_panes_in_charge() {
             ..FakeScript::default()
         },
     );
-    session.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
+    session.modals.popups = crate::mux::popup::validate(&[crate::mux::popup::PopupEntry {
         key: "t".to_string(),
         command: "true".to_string(),
         ..Default::default()
@@ -304,7 +307,10 @@ fn popup_refusals_flash_and_leave_the_panes_in_charge() {
     .expect("valid");
     chord(&mut session, &mut conn, b't');
     settle(&mut session, &mut conn);
-    assert!(!session.popup_active(), "a refused window drops the popup");
+    assert!(
+        !session.modals.popup_active(),
+        "a refused window drops the popup"
+    );
     assert_eq!(
         session.chrome.flash_text(),
         Some("popup failed: no such session")
@@ -350,8 +356,8 @@ fn settings_popup_rows_add_edit_and_delete() {
     assert!(written.contains("width = \"80%\""), "{written}");
     assert!(written.contains("height = 20"), "{written}");
     assert_eq!(wait_recorded(&rx, "reload-config"), "reload-config");
-    assert_eq!(session.popups.len(), 1, "applied live");
-    assert_eq!(session.popups[0].key, b't');
+    assert_eq!(session.modals.popups.len(), 1, "applied live");
+    assert_eq!(session.modals.popups[0].key, b't');
     let rows = overlay_text(&session);
     assert!(
         rows.iter()
@@ -381,14 +387,14 @@ fn settings_popup_rows_add_edit_and_delete() {
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("command = \"htop\""), "{written}");
     assert!(!written.contains("width"), "{written}");
-    assert_eq!(session.popups[0].entry.command, "htop");
+    assert_eq!(session.modals.popups[0].entry.command, "htop");
 
     // An empty commit deletes it: the key is gone from the file.
     session.route_stdin_bytes(&mut conn, b"\r");
     type_and_commit(&mut session, &mut conn, "");
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("popup = []"), "{written}");
-    assert!(session.popups.is_empty(), "deleted live");
+    assert!(session.modals.popups.is_empty(), "deleted live");
 }
 
 /// The config's `[[client.popup]]` tables reach the session on reload,
@@ -405,7 +411,7 @@ fn popup_tables_apply_on_reload() {
     )
     .expect("chords");
     session.apply_chords(&chords, &file);
-    assert_eq!(session.popups.len(), 1);
-    assert_eq!(session.popups[0].key, b't');
-    assert!(session.popup_for_key(b't').is_some());
+    assert_eq!(session.modals.popups.len(), 1);
+    assert_eq!(session.modals.popups[0].key, b't');
+    assert!(session.modals.popup_for_key(b't').is_some());
 }

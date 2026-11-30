@@ -379,7 +379,7 @@ fn palette_arrows_move_while_filtering() {
     session.route_plain(b"\r", &mut conn);
     settle(&mut session, &mut conn);
     drained(&rx);
-    assert!(matches!(session.modal, Modal::Settings(_)));
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
 }
 
 /// Zoom toggles the cue on an ok reply (flash + ` Z |` head on the
@@ -1135,7 +1135,7 @@ fn palette_move_tab_rows_send_the_move_window_command() {
     settle(&mut session, &mut conn);
     let sent = drained(&rx);
     assert!(
-        !matches!(session.modal, Modal::Picker(_)),
+        !matches!(session.modals.current, Modal::Picker(_)),
         "the palette dismissed after running the action"
     );
     assert_eq!(
@@ -1297,11 +1297,11 @@ fn refused_workspace_close_flashes_and_arms_the_group_close() {
     );
     // The offer lapsing while the menu is up never relabels a row that
     // still dispatches the group close.
-    let until = session.group_close.as_ref().expect("armed").until;
-    session.group_close.as_mut().expect("armed").until = std::time::Instant::now();
+    let until = session.modals.group_close.as_ref().expect("armed").until;
+    session.modals.group_close.as_mut().expect("armed").until = std::time::Instant::now();
     session.repaint_menu();
     assert_eq!(overlay_text(&session)[2].trim(), "close group");
-    session.group_close.as_mut().expect("armed").until = until;
+    session.modals.group_close.as_mut().expect("armed").until = until;
     // Another workspace's menu keeps the plain close.
     session.leave_menu();
     session.open_menu(MenuTarget::Workspace("+3".to_string()));
@@ -1322,7 +1322,7 @@ fn refused_workspace_close_flashes_and_arms_the_group_close() {
         ],
         "the view's session lived in linked member +2, so the group close lands"
     );
-    assert!(session.group_close.is_none(), "the offer is spent");
+    assert!(session.modals.group_close.is_none(), "the offer is spent");
 }
 
 /// The group refusal's member list parses out of the daemon's error
@@ -1613,11 +1613,11 @@ fn plain_router_forwards_literals_and_consumes_unbound_keys() {
     // A prefix at the END of one run completes in the next run.
     assert!(!session.route_plain(&[crate::mux::attach::C_B], &mut conn));
     settle(&mut session, &mut conn);
-    assert!(session.input_route.prefix_pending);
+    assert!(session.chords.input_route.prefix_pending);
     assert!(session.route_plain(b"d", &mut conn), "d detaches");
     settle(&mut session, &mut conn);
 
-    session.modal = Modal::Resize;
+    session.modals.current = Modal::Resize;
     assert!(!session.route_plain(b"xyz", &mut conn));
     settle(&mut session, &mut conn);
     assert!(!session.is_resize(), "a typed run leaves resize mode");
@@ -1635,12 +1635,12 @@ fn non_ascii_chord_key_is_swallowed_whole_or_folded() {
     let kanji = "中".as_bytes();
     assert!(!session.route_plain(&[crate::mux::attach::C_B, kanji[0]], &mut conn));
     assert!(
-        session.input_route.prefix_pending,
+        session.chords.input_route.prefix_pending,
         "armed until the character completes"
     );
     assert!(!session.route_plain(&kanji[1..], &mut conn));
     settle(&mut session, &mut conn);
-    assert!(!session.input_route.prefix_pending);
+    assert!(!session.chords.input_route.prefix_pending);
     assert!(drained(&rx).is_empty(), "no byte of it reached the pane");
     assert_eq!(
         session.chrome.flash_text(),
@@ -2873,14 +2873,14 @@ fn mouse_hit_maps_drags_and_the_pointer_modals() {
     );
     session.drag = None;
 
-    session.modal = Modal::Prompt(PromptState {
+    session.modals.current = Modal::Prompt(PromptState {
         text: String::new(),
         target: PromptTarget::Pane,
     });
     assert_eq!(session.mouse_hit(&sgr(0, 10, 6, false)), Hit::Consumed);
-    session.modal = Modal::None;
+    session.modals.current = Modal::None;
 
-    session.modal = Modal::Help(HelpState::default());
+    session.modals.current = Modal::Help(HelpState::default());
     assert_eq!(
         session.mouse_hit(&sgr(64, 10, 6, false)),
         Hit::HelpScroll(-3)
@@ -2890,9 +2890,9 @@ fn mouse_hit_maps_drags_and_the_pointer_modals() {
         Hit::HelpScroll(3)
     );
     assert_eq!(session.mouse_hit(&sgr(0, 10, 6, false)), Hit::Consumed);
-    session.modal = Modal::None;
+    session.modals.current = Modal::None;
 
-    session.modal = Modal::Picker(PickerState::default());
+    session.modals.current = Modal::Picker(PickerState::default());
     session.picker_mut().entries = vec![super::super::super::PickerEntry {
         session_id: "$0".to_string(),
         session_name: "work".to_string(),
@@ -3132,39 +3132,42 @@ fn mouse_rebase_follows_the_pane_border_inset() {
 #[test]
 fn prefix_chord_classifies_bytes_in_precedence_order() {
     let mut session = WindowSession::new(80, 25);
-    assert_eq!(session.prefix_chord(0x12), PrefixChord::Reload);
+    assert_eq!(session.chords.prefix_chord(0x12), PrefixChord::Reload);
     assert_eq!(
-        session.prefix_chord(b'%'),
+        session.chords.prefix_chord(b'%'),
         PrefixChord::Management(ManagementKey::SplitRight)
     );
     assert_eq!(
-        session.prefix_chord(b's'),
+        session.chords.prefix_chord(b's'),
         PrefixChord::Management(ManagementKey::Sidebar)
     );
-    assert_eq!(session.prefix_chord(b'R'), PrefixChord::Resize);
-    assert_eq!(session.prefix_chord(b'?'), PrefixChord::Help);
-    assert_eq!(session.prefix_chord(b'w'), PrefixChord::Picker);
-    assert_eq!(session.prefix_chord(b'd'), PrefixChord::Detach);
-    assert_eq!(session.prefix_chord(b'['), PrefixChord::CopyMode);
-    assert_eq!(session.prefix_chord(b'e'), PrefixChord::EditScrollback);
+    assert_eq!(session.chords.prefix_chord(b'R'), PrefixChord::Resize);
+    assert_eq!(session.chords.prefix_chord(b'?'), PrefixChord::Help);
+    assert_eq!(session.chords.prefix_chord(b'w'), PrefixChord::Picker);
+    assert_eq!(session.chords.prefix_chord(b'd'), PrefixChord::Detach);
+    assert_eq!(session.chords.prefix_chord(b'['), PrefixChord::CopyMode);
+    assert_eq!(
+        session.chords.prefix_chord(b'e'),
+        PrefixChord::EditScrollback
+    );
     for key in *b"np()o" {
-        assert_eq!(session.prefix_chord(key), PrefixChord::Switch);
+        assert_eq!(session.chords.prefix_chord(key), PrefixChord::Switch);
     }
-    assert_eq!(session.prefix_chord(0x02), PrefixChord::Literal);
-    assert_eq!(session.prefix_chord(b'q'), PrefixChord::Unbound);
+    assert_eq!(session.chords.prefix_chord(0x02), PrefixChord::Literal);
+    assert_eq!(session.chords.prefix_chord(b'q'), PrefixChord::Unbound);
 
     // A management key rebound onto a fixed-table byte wins over it.
-    session.management.zoom = crate::mux::config::ChordKey::plain(b'n');
+    session.chords.management.zoom = crate::mux::config::ChordKey::plain(b'n');
     assert_eq!(
-        session.prefix_chord(b'n'),
+        session.chords.prefix_chord(b'n'),
         PrefixChord::Management(ManagementKey::Zoom)
     );
     // The reload key never shadows detach.
-    session.input_route.reload_key = b'd';
-    assert_eq!(session.prefix_chord(b'd'), PrefixChord::Detach);
+    session.chords.input_route.reload_key = b'd';
+    assert_eq!(session.chords.prefix_chord(b'd'), PrefixChord::Detach);
     // Reload outranks a management chord on the same byte.
-    session.input_route.reload_key = b'%';
-    assert_eq!(session.prefix_chord(b'%'), PrefixChord::Reload);
+    session.chords.input_route.reload_key = b'%';
+    assert_eq!(session.chords.prefix_chord(b'%'), PrefixChord::Reload);
 }
 
 /// The flash lives about a second of wall clock, however fast the pump
@@ -3227,14 +3230,17 @@ fn prefix_indicator_paints_the_row_and_clears_on_the_next_key() {
         !session.route_plain(&[crate::mux::attach::C_B], &mut conn),
         "the prefix alone never detaches"
     );
-    assert!(session.input_route.prefix_pending, "the chord is armed");
+    assert!(
+        session.chords.input_route.prefix_pending,
+        "the chord is armed"
+    );
     assert!(
         status_row_text(&mut session).contains("prefix"),
         "the armed prefix paints the row cue"
     );
     assert!(!session.route_plain(b"Q", &mut conn));
     assert!(
-        !session.input_route.prefix_pending,
+        !session.chords.input_route.prefix_pending,
         "the unbound key consumed the chord"
     );
     assert!(
@@ -3256,7 +3262,7 @@ fn reload_chord_flash_paints_on_the_arming_tick() {
     std::fs::write(&path, "[client]\n").unwrap();
     session.settings_path = Some(path);
     drained(&rx);
-    let reload = session.input_route.reload_key;
+    let reload = session.chords.input_route.reload_key;
     assert!(!session.route_plain(&[crate::mux::attach::C_B, reload], &mut conn));
     session.tick_flash(std::time::Instant::now());
     assert!(
@@ -3320,7 +3326,7 @@ fn exit_cue_and_respawn_chord_follow_the_held_pane() {
         pane_id: "%1".to_string(),
         exit_code: None,
     });
-    session.management.respawn = crate::mux::config::ChordKey::plain(b'&');
+    session.chords.management.respawn = crate::mux::config::ChordKey::plain(b'&');
     assert_eq!(
         session.exit_cue().as_deref(),
         Some("(exited ? — C-b & respawns)")
@@ -3478,7 +3484,7 @@ fn settings_chord_prompt_accepts_m_keys() {
     session.enter_settings();
     session.route_stdin_bytes(&mut conn, b"\t\t\t\t\t");
     // layout-even-horizontal sits five rows above the last (respawn).
-    let Modal::Settings(keys_state) = &session.modal else {
+    let Modal::Settings(keys_state) = &session.modals.current else {
         panic!("settings dialog open");
     };
     let row = keys_state.section.row_count(keys_state) - 6;

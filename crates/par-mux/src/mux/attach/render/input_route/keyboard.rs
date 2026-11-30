@@ -10,10 +10,10 @@ use crate::mux::attach::ManagementKey;
 use crate::mux::config::{ChordKey, Chords};
 use par_term_emu_core::keyboard::TermKeyEvent;
 
-/// Input routing's live state: the prefix chord machinery, the
-/// typed-character assemblers, and the stdin tokenizer. Session-level
-/// (not per pump call) because a paste or escape sequence can span two
-/// stdin bursts, and the pump returns between them every frame tick.
+/// Input routing's live state: the prefix chord machinery and the stdin
+/// tokenizer. Session-level (not per pump call) because a paste or escape
+/// sequence can span two stdin bursts, and the pump returns between them
+/// every frame tick.
 pub(in crate::mux::attach::render) struct InputRouteState {
     /// The reload chord: the key byte matched after the prefix, and the
     /// detach prefix itself — both live-rebindable by the reload.
@@ -27,9 +27,6 @@ pub(in crate::mux::attach::render) struct InputRouteState {
     /// / CJK input): its remaining bytes are swallowed whole, never
     /// forwarded as a torn UTF-8 tail.
     pub(in crate::mux::attach::render) prefix_utf8: Option<Utf8Assembler>,
-    /// Reassembles multi-byte characters typed into the modal text
-    /// fields (prompt, picker/help filters, scroll search).
-    pub(in crate::mux::attach::render) text_utf8: Utf8Assembler,
     /// The literal prefix byte to forward when the user types prefix
     /// prefix (rebindable, so it is state, not the C_B constant).
     pub(in crate::mux::attach::render) literal: u8,
@@ -46,7 +43,6 @@ impl InputRouteState {
             reload_key: chords.reload,
             prefix_pending: false,
             prefix_utf8: None,
-            text_utf8: Utf8Assembler::default(),
             literal: chords.prefix,
             parser: InputParser::default(),
         }
@@ -61,7 +57,8 @@ pub(in crate::mux::attach::render) fn non_ascii_chord_hint(ch: char) -> String {
 }
 
 /// What the byte after the prefix means — the pure result of
-/// [`WindowSession::prefix_chord`], which `route_plain` applies.
+/// [`ChordRouter::prefix_chord`](super::super::chord_router::ChordRouter),
+/// which `route_plain` applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::mux::attach::render) enum PrefixChord {
     /// The configurable reload chord.
@@ -101,7 +98,7 @@ impl WindowSession {
         // The copy-mode search line owns the bytes while it is up —
         // before every other router (the pane must see nothing of the
         // query).
-        if self.copy_search_line_up() {
+        if self.modals.copy_search_line_up() {
             for &byte in bytes {
                 self.copy_search_byte(byte);
             }
@@ -117,10 +114,10 @@ impl WindowSession {
             // armed while the character's bytes arrive, then a fullwidth
             // form folds to its ASCII chord byte and anything else is
             // consumed with a hint. No byte of it reaches the pane.
-            if let Some(mut utf8) = self.input_route.prefix_utf8.take() {
+            if let Some(mut utf8) = self.chords.input_route.prefix_utf8.take() {
                 match utf8.push(raw) {
                     Utf8Step::Pending => {
-                        self.input_route.prefix_utf8 = Some(utf8);
+                        self.chords.input_route.prefix_utf8 = Some(utf8);
                         continue;
                     }
                     Utf8Step::Char(ch) => match fold_fullwidth_ascii(ch) {
@@ -139,18 +136,18 @@ impl WindowSession {
                         }
                     }
                 }
-            } else if self.input_route.prefix_pending && raw >= 0x80 {
+            } else if self.chords.input_route.prefix_pending && raw >= 0x80 {
                 let mut utf8 = Utf8Assembler::default();
                 if utf8.push(raw) == Utf8Step::Pending {
-                    self.input_route.prefix_utf8 = Some(utf8);
+                    self.chords.input_route.prefix_utf8 = Some(utf8);
                 } else {
                     self.arm_prefix(false);
                 }
                 continue;
             }
-            if self.input_route.prefix_pending {
+            if self.chords.input_route.prefix_pending {
                 self.arm_prefix(false);
-                match self.prefix_chord(byte) {
+                match self.chords.prefix_chord(byte) {
                     PrefixChord::Reload => self.reload_config(conn),
                     PrefixChord::Management(key) => self.management_chord(key, conn),
                     PrefixChord::Resize => self.enter_resize(),
@@ -173,7 +170,7 @@ impl WindowSession {
                     PrefixChord::Switch => self.prefix_switch(byte, conn),
                     PrefixChord::Literal => to_send.push(byte),
                     PrefixChord::Unbound => {
-                        if self.popup_for_key(byte).is_some() {
+                        if self.modals.popup_for_key(byte).is_some() {
                             self.open_popup(conn, byte);
                             // The popup owns the rest of the run.
                             self.forward_run(conn, &to_send);
@@ -182,9 +179,9 @@ impl WindowSession {
                         }
                     }
                 }
-            } else if byte == self.input_route.prefix {
+            } else if byte == self.chords.input_route.prefix {
                 self.arm_prefix(true);
-            } else if matches!(self.modal, Modal::Copy(_)) {
+            } else if matches!(self.modals.current, Modal::Copy(_)) {
                 // Copy mode's plain keys: q exits, everything graphic
                 // reaches the vi table (the mode owns the keys — nothing
                 // leaks into the pane).
@@ -213,12 +210,12 @@ impl WindowSession {
     /// up (tmux's status-line prefix indication).
     pub(in crate::mux::attach::render) fn arm_prefix(&mut self, on: bool) {
         if !on {
-            self.input_route.prefix_utf8 = None;
+            self.chords.input_route.prefix_utf8 = None;
         }
-        if self.input_route.prefix_pending == on {
+        if self.chords.input_route.prefix_pending == on {
             return;
         }
-        self.input_route.prefix_pending = on;
+        self.chords.input_route.prefix_pending = on;
         self.draw_status_row();
     }
 
@@ -271,7 +268,7 @@ impl WindowSession {
         body: &[u8],
     ) {
         self.arm_prefix(false);
-        if self.feed_modal_run(body, conn) || matches!(self.modal, Modal::Copy(_)) {
+        if self.feed_modal_run(body, conn) || matches!(self.modals.current, Modal::Copy(_)) {
             return;
         }
         let Some(id) = self.renderer.focused() else {
@@ -308,10 +305,10 @@ impl WindowSession {
         // The handler is fixed for the run: a byte that closes this modal
         // ends the run.
         let byte_handler: fn(&mut Self, &mut crate::mux::attach::conn::AttachConn, u8) -> bool =
-            match &self.modal {
+            match &self.modals.current {
                 Modal::None | Modal::Copy(_) => return false,
                 Modal::Resize => {
-                    self.modal = Modal::None;
+                    self.modals.close();
                     return true;
                 }
                 Modal::Prompt(_) => |s, conn, byte| s.prompt_byte(conn, byte),
@@ -329,88 +326,6 @@ impl WindowSession {
         true
     }
 
-    /// Classify the byte after the prefix. Precedence matters where the
-    /// configurable keys collide with the fixed table: reload first (it
-    /// never shadows `d`), then the management chords, then resize, help,
-    /// and picker, then the fixed `d`/`[`/switch arms, then the literal
-    /// prefix; anything else is unbound and consumed.
-    pub(in crate::mux::attach::render) fn prefix_chord(&self, byte: u8) -> PrefixChord {
-        if byte == self.input_route.reload_key && byte != b'd' {
-            return PrefixChord::Reload;
-        }
-        if let Some(key) = self.management_key(ChordKey::plain(byte)) {
-            return PrefixChord::Management(key);
-        }
-        if ChordKey::plain(byte) == self.management.resize {
-            return PrefixChord::Resize;
-        }
-        if ChordKey::plain(byte) == self.management.help {
-            return PrefixChord::Help;
-        }
-        if ChordKey::plain(byte) == self.management.picker {
-            return PrefixChord::Picker;
-        }
-        match byte {
-            b'd' => PrefixChord::Detach,
-            b'[' => PrefixChord::CopyMode,
-            b'e' => PrefixChord::EditScrollback,
-            b'n' | b'p' | b'(' | b')' | b'o' => PrefixChord::Switch,
-            b if b == self.input_route.literal => PrefixChord::Literal,
-            _ => PrefixChord::Unbound,
-        }
-    }
-
-    /// The configurable management chord bound to `byte`, if any (first
-    /// match wins when two keys share a byte).
-    pub(in crate::mux::attach::render) fn management_key(
-        &self,
-        chord: ChordKey,
-    ) -> Option<ManagementKey> {
-        let m = &self.management;
-        let table = [
-            (m.split_right, ManagementKey::SplitRight),
-            (m.split_down, ManagementKey::SplitDown),
-            (m.kill_pane, ManagementKey::KillPane),
-            (m.break_pane, ManagementKey::BreakPane),
-            (m.join_pane, ManagementKey::JoinPane),
-            (m.palette, ManagementKey::Palette),
-            (m.new_window, ManagementKey::NewWindow),
-            (m.swap_prev, ManagementKey::SwapPrev),
-            (m.swap_next, ManagementKey::SwapNext),
-            (m.move_window_left, ManagementKey::MoveWindowLeft),
-            (m.move_window_right, ManagementKey::MoveWindowRight),
-            (m.tab_strip_left, ManagementKey::TabStripLeft),
-            (m.tab_strip_right, ManagementKey::TabStripRight),
-            (m.workspace_next, ManagementKey::WorkspaceNext),
-            (m.workspace_prev, ManagementKey::WorkspacePrev),
-            (m.zoom, ManagementKey::Zoom),
-            (m.rename_window, ManagementKey::RenameWindow),
-            (m.rename_pane, ManagementKey::RenamePane),
-            (m.border_cycle, ManagementKey::BorderCycle),
-            (m.label_toggle, ManagementKey::Labels),
-            (m.workspace_picker, ManagementKey::WorkspacePicker),
-            (m.sidebar, ManagementKey::Sidebar),
-            (m.status_bar, ManagementKey::StatusBar),
-            (m.respawn, ManagementKey::Respawn),
-            (m.notify_jump, ManagementKey::NotifyJump),
-            (
-                m.layout_even_horizontal,
-                ManagementKey::LayoutEvenHorizontal,
-            ),
-            (m.layout_even_vertical, ManagementKey::LayoutEvenVertical),
-            (
-                m.layout_main_horizontal,
-                ManagementKey::LayoutMainHorizontal,
-            ),
-            (m.layout_main_vertical, ManagementKey::LayoutMainVertical),
-            (m.layout_tiled, ManagementKey::LayoutTiled),
-        ];
-        table
-            .into_iter()
-            .find(|(bound, _)| *bound == chord)
-            .map(|(_, key)| key)
-    }
-
     /// One functional key (arrows, function keys, modified keys). The
     /// precedence differs from `route_plain`'s: a pending prefix comes
     /// first (the arrows navigate panes directionally, shift+arrows swap
@@ -423,7 +338,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         ev: &TermKeyEvent,
     ) {
-        if self.input_route.prefix_pending {
+        if self.chords.input_route.prefix_pending {
             self.arm_prefix(false);
             // An Alt+printable-ASCII key is an Alt chord: bound runs, unbound
             // is consumed (tmux drops it too) rather than reaching the arrows.
@@ -431,7 +346,7 @@ impl WindowSession {
                 && ev.key() == par_term_emu_core::keyboard::TermKey::Char
             {
                 if let Some(byte) = u8::try_from(ev.codepoint).ok().filter(u8::is_ascii_graphic) {
-                    if let Some(key) = self.management_key(ChordKey {
+                    if let Some(key) = self.chords.management_key(ChordKey {
                         key: byte,
                         alt: true,
                     }) {
@@ -448,7 +363,7 @@ impl WindowSession {
             self.prefix_pane_arrow(conn, ev);
             return;
         }
-        match &self.modal {
+        match &self.modals.current {
             Modal::Copy(_) => return self.copy_mode_input(conn, ev),
             Modal::Prompt(_) => return self.prompt_key(conn, ev),
             Modal::Menu(_) => return self.menu_key(conn, ev),

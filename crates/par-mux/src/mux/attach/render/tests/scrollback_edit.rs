@@ -256,7 +256,7 @@ fn copy_mode_letters_route_from_typed_bytes() {
     session.renderer.focus(1);
     chord(&mut session, &mut conn, b'[');
     assert!(session.is_copy());
-    session.copy_mode_auto_exit = false;
+    session.modals.copy_mode_auto_exit = false;
     session.route_plain(b"v", &mut conn);
     assert!(session.renderer.selection.is_some(), "typed v anchors");
     session.route_plain(b"y", &mut conn);
@@ -270,7 +270,10 @@ fn copy_mode_letters_route_from_typed_bytes() {
         !session.copy_state().is_searching,
         "Enter committed the query"
     );
-    assert!(!session.scroll_matches.is_empty(), "the query matched");
+    assert!(
+        !session.modals.scroll_matches.is_empty(),
+        "the query matched"
+    );
     assert!(session.is_copy(), "still in copy mode");
     assert!(drained(&rx).is_empty(), "no typed byte reached the pane");
 }

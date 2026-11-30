@@ -110,7 +110,7 @@ impl WindowSession {
 
     /// Re-compose the overlay from the dialog's state.
     pub(super) fn refresh_layouts(&mut self) {
-        let Modal::Layouts(state) = &self.modal else {
+        let Modal::Layouts(state) = &self.modals.current else {
             return;
         };
         let (rows, selected) = compose_layouts(state);
@@ -124,14 +124,14 @@ impl WindowSession {
 
     /// Close the dialog.
     pub(super) fn leave_layouts(&mut self) {
-        if matches!(self.modal, Modal::Layouts(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Layouts(_)) {
+            self.modals.close();
         }
         self.renderer.set_overlay(None);
     }
 
     fn set_layouts_state(&mut self, state: LayoutsState) {
-        self.modal = Modal::Layouts(state);
+        self.modals.current = Modal::Layouts(state);
         self.refresh_layouts();
     }
 
@@ -177,7 +177,7 @@ impl WindowSession {
     }
 
     fn layouts_state(&self) -> Option<&LayoutsState> {
-        match &self.modal {
+        match &self.modals.current {
             Modal::Layouts(state) => Some(state),
             _ => None,
         }
@@ -294,7 +294,7 @@ impl WindowSession {
     }
 
     fn layouts_text_mut(&mut self) -> Option<&mut String> {
-        match &mut self.modal {
+        match &mut self.modals.current {
             Modal::Layouts(LayoutsState::SavePrompt { text }) => Some(text),
             _ => None,
         }
@@ -326,7 +326,7 @@ impl WindowSession {
                 self.refresh_layouts();
             }
             b if typing && b >= 0x80 => {
-                if let Some(ch) = self.input_route.text_utf8.push_printable(b) {
+                if let Some(ch) = self.modals.text_utf8.push_printable(b) {
                     if let Some(text) = self.layouts_text_mut() {
                         text.push(ch);
                     }
@@ -341,7 +341,7 @@ impl WindowSession {
             b'k' if !typing => self.layouts_move(-1),
             _ => {}
         }
-        matches!(self.modal, Modal::Layouts(_))
+        matches!(self.modals.current, Modal::Layouts(_))
     }
 
     /// One key event while the dialog is up (the CSI-u / functional

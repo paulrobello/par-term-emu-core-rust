@@ -21,22 +21,22 @@ impl WindowSession {
     /// Dismiss the help panel: the next frame's pane repaint restores the
     /// covered cells (the frame buffer resets, then panes repaint).
     pub(super) fn leave_help(&mut self) {
-        if matches!(self.modal, Modal::Help(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Help(_)) {
+            self.modals.close();
         }
         self.renderer.set_overlay(None);
     }
     /// Re-compose the overlay from the live panel state (filter/scroll).
     pub(super) fn refresh_help(&mut self) {
-        let Modal::Help(help) = &self.modal else {
+        let Modal::Help(help) = &self.modals.current else {
             return;
         };
         let (filter, filtering, scroll) = (help.filter.clone(), help.filtering, help.scroll);
         let rows = help_rows(
-            self.input_route.prefix,
-            self.input_route.reload_key,
-            self.management,
-            self.resize_step,
+            self.chords.input_route.prefix,
+            self.chords.input_route.reload_key,
+            self.chords.management,
+            self.chords.resize_step,
         );
         // The modal's own chrome (2 border rows) and the footer surround
         // the content window; the filter line joins them only while a
@@ -65,7 +65,7 @@ impl WindowSession {
     /// key is consumed — nothing leaks into the pane.
     pub(super) fn help_key(&mut self, ev: &TermKeyEvent) {
         use par_term_emu_core::keyboard::TermKey;
-        let Modal::Help(help) = &mut self.modal else {
+        let Modal::Help(help) = &mut self.modals.current else {
             return;
         };
         if help.filtering {
@@ -103,7 +103,7 @@ impl WindowSession {
     }
     /// Scroll the help panel's content window (clamped by the compose).
     pub(super) fn help_scroll_by(&mut self, delta: isize) {
-        if let Modal::Help(help) = &mut self.modal {
+        if let Modal::Help(help) = &mut self.modals.current {
             help.scroll = (help.scroll as isize + delta).max(0) as usize;
         }
         self.refresh_help();
@@ -112,7 +112,7 @@ impl WindowSession {
     /// key path takes, for the byte spellings (Backspace pops the filter,
     /// `/` opens it, Enter commits or closes, `q` closes).
     pub(super) fn help_byte(&mut self, byte: u8) -> bool {
-        let Modal::Help(help) = &mut self.modal else {
+        let Modal::Help(help) = &mut self.modals.current else {
             return false;
         };
         if help.filtering {
@@ -127,14 +127,14 @@ impl WindowSession {
                     self.refresh_help();
                 }
                 b if b >= 0x80 => {
-                    if let Some(ch) = self.input_route.text_utf8.push_printable(b) {
+                    if let Some(ch) = self.modals.text_utf8.push_printable(b) {
                         help.filter.push(ch);
                         self.refresh_help();
                     }
                 }
                 _ => {}
             }
-            return matches!(self.modal, Modal::Help(_));
+            return matches!(self.modals.current, Modal::Help(_));
         }
         match byte {
             b'/' => {
@@ -144,6 +144,6 @@ impl WindowSession {
             b'q' | b'\r' => self.leave_help(),
             _ => {}
         }
-        matches!(self.modal, Modal::Help(_))
+        matches!(self.modals.current, Modal::Help(_))
     }
 }

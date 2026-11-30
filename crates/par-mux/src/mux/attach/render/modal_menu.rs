@@ -162,23 +162,13 @@ impl WindowSession {
             MenuTarget::Commands => None,
         }
     }
-    /// Whether `target` is the workspace an unexpired refused close armed
-    /// for `close group`.
-    fn group_close_armed(&self, target: &MenuTarget) -> bool {
-        match (target, &self.group_close) {
-            (MenuTarget::Workspace(id), Some(arm)) => {
-                arm.workspace == *id && std::time::Instant::now() < arm.until
-            }
-            _ => false,
-        }
-    }
     /// Open the context menu for `target`: the tab menu (right-press on
     /// a tab), the workspace menu (a right-press on a workspace row), or
     /// the command menu (the panel's ` menu ` chip). The overlay rides
     /// the same modal machinery the picker uses.
     pub(super) fn open_menu(&mut self, target: MenuTarget) {
         let name = self.menu_name(&target);
-        let armed = self.group_close_armed(&target);
+        let armed = self.modals.group_close_armed(&target);
         let (_rows, actions) = compose_menu_panel(&target, name.as_deref(), armed);
         // The keyboard cursor opens on the first action row (past the
         // name header a tab/workspace menu carries), highlighted like a
@@ -201,7 +191,7 @@ impl WindowSession {
     /// onto the header/footer leaves the selection where it was. No-op
     /// when the selection did not move rows.
     pub(super) fn menu_hover(&mut self, x: u16, y: u16) {
-        let row = match &self.modal {
+        let row = match &self.modals.current {
             Modal::Menu(state) => self.renderer.overlay_row_at(x, y).filter(|&row| {
                 state
                     .actions
@@ -213,7 +203,7 @@ impl WindowSession {
         let Some(row) = row else {
             return;
         };
-        if let Modal::Menu(state) = &mut self.modal {
+        if let Modal::Menu(state) = &mut self.modals.current {
             if state.selected == row {
                 return;
             }
@@ -228,7 +218,7 @@ impl WindowSession {
     pub(super) fn repaint_menu(&mut self) {
         // The label follows the click mapping fixed at open, not the
         // clock, so a row that still dispatches `close group` says so.
-        let (target, selected, armed) = match &self.modal {
+        let (target, selected, armed) = match &self.modals.current {
             Modal::Menu(state) => (
                 state.target.clone(),
                 state.selected,
@@ -239,7 +229,7 @@ impl WindowSession {
         let name = self.menu_name(&target);
         let (rows, _actions) = compose_menu_panel(&target, name.as_deref(), armed);
         let on_action = matches!(
-            self.modal,
+            self.modals.current,
             Modal::Menu(ref state) if matches!(state.actions.get(selected), Some(Some(_)))
         );
         let highlights = match rows.get(selected) {
@@ -257,7 +247,7 @@ impl WindowSession {
     /// wraps, the picker's convention) and re-compose. The header and
     /// footer rows are not stops: the index jumps them.
     pub(super) fn menu_move(&mut self, delta: isize) {
-        let Modal::Menu(state) = &mut self.modal else {
+        let Modal::Menu(state) = &mut self.modals.current else {
             return;
         };
         let rows: Vec<usize> = state
@@ -280,8 +270,8 @@ impl WindowSession {
     /// Dismiss the menu: the next frame's pane repaint restores the
     /// covered cells.
     pub(super) fn leave_menu(&mut self) {
-        if matches!(self.modal, Modal::Menu(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Menu(_)) {
+            self.modals.close();
         }
         self.renderer.set_overlay(None);
     }
@@ -320,14 +310,14 @@ impl WindowSession {
             b'\r' => self.menu_enter(conn),
             _ => {}
         }
-        matches!(self.modal, Modal::Menu(_))
+        matches!(self.modals.current, Modal::Menu(_))
     }
     /// Dispatch the selected action through the click path: `menu_click`
     /// reads the action off the open state's row mapping, closes the
     /// menu first (spends any armed group-close offer), and the action's
     /// own overlay (a rename prompt, the settings dialog) replaces it.
     fn menu_enter(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let Modal::Menu(state) = &self.modal else {
+        let Modal::Menu(state) = &self.modals.current else {
             return;
         };
         let row = state.selected;
@@ -342,7 +332,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         row: usize,
     ) {
-        let Modal::Menu(state) = &self.modal else {
+        let Modal::Menu(state) = &self.modals.current else {
             return;
         };
         let Some(action) = state.actions.get(row).copied().flatten() else {
@@ -352,7 +342,7 @@ impl WindowSession {
         self.leave_menu();
         // Any menu action spends the offer: a stale arm must never
         // group-close by surprise.
-        let arm = self.group_close.take();
+        let arm = self.modals.group_close.take();
         match (target, action) {
             (MenuTarget::Tab(window), MenuAction::Rename) => {
                 self.enter_prompt(PromptTarget::Window(window));
@@ -660,7 +650,7 @@ impl WindowSession {
                     .menu_name(&MenuTarget::Workspace(workspace.to_string()))
                     .unwrap_or_else(|| workspace.to_string());
                 self.chrome.flash(group_refusal_flash(&name, members.len()));
-                self.group_close = Some(GroupCloseArm {
+                self.modals.group_close = Some(GroupCloseArm {
                     workspace: workspace.to_string(),
                     members,
                     until: std::time::Instant::now() + GROUP_CLOSE_WINDOW,

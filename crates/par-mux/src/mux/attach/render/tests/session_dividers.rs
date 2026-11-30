@@ -410,7 +410,7 @@ fn text_selection_release_under_a_full_pointer_modal_ends_the_selection() {
     // Open the settings dialog — a full-pointer modal — while the drag
     // is armed.
     session.enter_settings();
-    assert!(matches!(session.modal, Modal::Settings(_)));
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
 
     // Motion under the modal is consumed by it: the drag neither
     // extends nor scrolls.
@@ -451,7 +451,7 @@ fn text_selection_release_under_a_full_pointer_modal_ends_the_selection() {
         "the release copies what was swept and clears it"
     );
     assert!(
-        matches!(session.modal, Modal::Settings(_)),
+        matches!(session.modals.current, Modal::Settings(_)),
         "the release is the drag's alone: the dialog stays up"
     );
 }

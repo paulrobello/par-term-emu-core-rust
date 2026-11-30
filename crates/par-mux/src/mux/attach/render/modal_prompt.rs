@@ -47,22 +47,22 @@ impl WindowSession {
     /// covered cells. A settings-row prompt returns to the settings
     /// dialog instead of dismissing it.
     pub(super) fn leave_prompt(&mut self) {
-        if let Modal::Prompt(prompt) = &self.modal {
+        if let Modal::Prompt(prompt) = &self.modals.current {
             if let PromptTarget::Setting(edit) = &prompt.target {
                 let back = edit.back.clone();
-                self.modal = Modal::Settings(back);
+                self.modals.current = Modal::Settings(back);
                 self.refresh_settings();
                 return;
             }
         }
-        if matches!(self.modal, Modal::Prompt(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Prompt(_)) {
+            self.modals.close();
         }
         self.renderer.set_overlay(None);
     }
     /// Re-compose the prompt overlay from the edit buffer.
     pub(super) fn refresh_prompt(&mut self) {
-        let Modal::Prompt(prompt) = &self.modal else {
+        let Modal::Prompt(prompt) = &self.modals.current else {
             return;
         };
         let title = match &prompt.target {
@@ -97,27 +97,27 @@ impl WindowSession {
             0x1b => self.leave_prompt(),
             b'\r' => self.commit_prompt(conn),
             0x03 => {
-                if let Modal::Prompt(prompt) = &mut self.modal {
+                if let Modal::Prompt(prompt) = &mut self.modals.current {
                     prompt.text.clear();
                 }
                 self.refresh_prompt();
             }
             0x7f => {
-                if let Modal::Prompt(prompt) = &mut self.modal {
+                if let Modal::Prompt(prompt) = &mut self.modals.current {
                     prompt.text.pop();
                 }
                 self.refresh_prompt();
             }
             b if b.is_ascii_graphic() || b == b' ' => {
-                if let Modal::Prompt(prompt) = &mut self.modal {
+                if let Modal::Prompt(prompt) = &mut self.modals.current {
                     prompt.text.push(b as char);
                 }
                 self.refresh_prompt();
             }
             b if b >= 0x80 => {
                 if let (Some(ch), Modal::Prompt(prompt)) = (
-                    self.input_route.text_utf8.push_printable(b),
-                    &mut self.modal,
+                    self.modals.text_utf8.push_printable(b),
+                    &mut self.modals.current,
                 ) {
                     prompt.text.push(ch);
                     self.refresh_prompt();
@@ -125,7 +125,7 @@ impl WindowSession {
             }
             _ => {}
         }
-        matches!(self.modal, Modal::Prompt(_))
+        matches!(self.modals.current, Modal::Prompt(_))
     }
     /// One key event while the prompt is up: characters append, Escape
     /// cancels, everything else is consumed (the byte path carries the
@@ -139,7 +139,9 @@ impl WindowSession {
         use par_term_emu_core::keyboard::TermKey;
         match ev.key() {
             TermKey::Char => {
-                if let (Some(ch), Modal::Prompt(prompt)) = (prompt_text_char(ev), &mut self.modal) {
+                if let (Some(ch), Modal::Prompt(prompt)) =
+                    (prompt_text_char(ev), &mut self.modals.current)
+                {
                     prompt.text.push(ch);
                 }
             }
@@ -158,7 +160,7 @@ impl WindowSession {
     /// an empty input cancels (an empty name is not expressible on the
     /// wire — the parses require one).
     pub(super) fn commit_prompt(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let Modal::Prompt(prompt) = &self.modal else {
+        let Modal::Prompt(prompt) = &self.modals.current else {
             return;
         };
         let text = prompt.text.trim().to_string();

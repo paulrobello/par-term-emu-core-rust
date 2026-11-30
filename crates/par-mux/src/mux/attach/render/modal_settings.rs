@@ -989,14 +989,14 @@ impl WindowSession {
             border_color: hex(self.render_opts.border_plain),
             theme: self.theme.clone(),
             scrollbar_gutter: self.render_opts.scrollbar_gutter,
-            copy_mode_auto_exit: self.copy_mode_auto_exit,
+            copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
             change_cursor_shape: self.cursor.change_cursor_shape,
             kitty_graphics: self.kitty.enabled,
             session_picker: self.session_picker,
             prefer_default_workspace: self.prefer_default_workspace,
             git_status: self.git_status,
             git_poll_secs: self.git_poll_secs,
-            resize_step: self.resize_step,
+            resize_step: self.chords.resize_step,
             tab_width_min: self.chrome.tab_strip.bounds.min,
             tab_width_max: self.chrome.tab_strip.bounds.max,
             session_strip: self.session_strip_mode.config_value().to_string(),
@@ -1004,15 +1004,15 @@ impl WindowSession {
             notify_delivery: self.notify.delivery.name().to_string(),
             notify_states: self.notify.states.clone(),
             sound: self.notify.sound.clone(),
-            prefix: self.input_route.prefix,
-            reload: self.input_route.reload_key,
-            management: self.management,
+            prefix: self.chords.input_route.prefix,
+            reload: self.chords.input_route.reload_key,
+            management: self.chords.management,
         }
     }
 
     /// Re-compose the overlay from the dialog's state.
     pub(super) fn refresh_settings(&mut self) {
-        let Modal::Settings(state) = &self.modal else {
+        let Modal::Settings(state) = &self.modals.current else {
             return;
         };
         let panel = compose_settings(state, &self.settings_values());
@@ -1023,8 +1023,8 @@ impl WindowSession {
 
     /// Close the dialog.
     pub(super) fn leave_settings(&mut self) {
-        if matches!(self.modal, Modal::Settings(_)) {
-            self.modal = Modal::None;
+        if matches!(self.modals.current, Modal::Settings(_)) {
+            self.modals.close();
         }
         self.renderer.set_overlay(None);
     }
@@ -1035,7 +1035,7 @@ impl WindowSession {
     /// re-grade and the outcome flashes on the status row.
     fn settings_update_integrations(&mut self) {
         let (updated, failed) = crate::mux::integrations::update_outdated_integrations();
-        if let Modal::Settings(state) = &mut self.modal {
+        if let Modal::Settings(state) = &mut self.modals.current {
             state.integrations = integrations_rows();
         }
         if !failed.is_empty() {
@@ -1061,7 +1061,7 @@ impl WindowSession {
     /// arm and why (an absent config directory, mostly).
     fn settings_install_detected(&mut self) {
         let (installed, failed) = crate::mux::integrations::install_detected_hooks();
-        if let Modal::Settings(state) = &mut self.modal {
+        if let Modal::Settings(state) = &mut self.modals.current {
             state.integrations = integrations_rows();
         }
         if !failed.is_empty() {
@@ -1082,7 +1082,7 @@ impl WindowSession {
 
     /// Switch section by `delta` (wrapping).
     fn settings_move_section(&mut self, delta: isize) {
-        let Modal::Settings(state) = &self.modal else {
+        let Modal::Settings(state) = &self.modals.current else {
             return;
         };
         let at = SettingsSection::ALL
@@ -1091,7 +1091,7 @@ impl WindowSession {
             .unwrap_or(0) as isize;
         let next = SettingsSection::ALL
             [(at + delta).rem_euclid(SettingsSection::ALL.len() as isize) as usize];
-        if let Modal::Settings(state) = &mut self.modal {
+        if let Modal::Settings(state) = &mut self.modals.current {
             state.section = next;
             state.selected = 0;
             state.top = 0;
@@ -1102,7 +1102,7 @@ impl WindowSession {
     /// Move the selection by `delta`, clamped to the section's rows, the
     /// body's window following the selection.
     pub(super) fn settings_move_selection(&mut self, delta: isize) {
-        if let Modal::Settings(state) = &mut self.modal {
+        if let Modal::Settings(state) = &mut self.modals.current {
             let count = state.section.row_count(state) + state.popup_rows();
             if count > 0 {
                 state.selected =
@@ -1120,7 +1120,7 @@ impl WindowSession {
     /// Whether the selected row's value changes in place — a toggle or a
     /// choice — so ←/→ cycle it instead of switching sections.
     fn settings_selected_is_discrete(&self) -> bool {
-        let Modal::Settings(state) = &self.modal else {
+        let Modal::Settings(state) = &self.modals.current else {
             return false;
         };
         state
@@ -1140,7 +1140,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         delta: isize,
     ) {
-        let Modal::Settings(state) = &self.modal else {
+        let Modal::Settings(state) = &self.modals.current else {
             return;
         };
         let section = state.section;
@@ -1391,7 +1391,7 @@ impl WindowSession {
             b'\r' | b'\n' | b' ' => self.settings_apply(conn, 1),
             b'u' => {
                 let on_integrations = matches!(
-                    &self.modal,
+                    &self.modals.current,
                     Modal::Settings(state) if state.section == SettingsSection::Integrations
                 );
                 if on_integrations {
@@ -1400,7 +1400,7 @@ impl WindowSession {
             }
             b'i' => {
                 let on_integrations = matches!(
-                    &self.modal,
+                    &self.modals.current,
                     Modal::Settings(state) if state.section == SettingsSection::Integrations
                 );
                 if on_integrations {
@@ -1409,7 +1409,7 @@ impl WindowSession {
             }
             _ => {}
         }
-        matches!(self.modal, Modal::Settings(_))
+        matches!(self.modals.current, Modal::Settings(_))
     }
 
     /// A press at overlay row `row`, column `col` (inner-relative): a
@@ -1420,7 +1420,7 @@ impl WindowSession {
         row: usize,
         col: usize,
     ) {
-        let Modal::Settings(state) = &self.modal else {
+        let Modal::Settings(state) = &self.modals.current else {
             return;
         };
         if row == 0 {
@@ -1446,7 +1446,7 @@ impl WindowSession {
         let count = state.section.row_count(state) + state.popup_rows();
         if index < BODY_ROWS && state.top + index < count {
             let selected = state.top + index;
-            if let Modal::Settings(state) = &mut self.modal {
+            if let Modal::Settings(state) = &mut self.modals.current {
                 state.selected = selected;
             }
             self.settings_apply(conn, 1);

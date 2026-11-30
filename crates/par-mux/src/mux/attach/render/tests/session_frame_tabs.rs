@@ -234,7 +234,7 @@ fn copy_mode_selects_copies_and_searches() {
     // prefix [ enters copy mode; a yank does not exit here.
     session.route_stdin_bytes(&mut conn, &[0x02, b'[']);
     drained(&rx);
-    session.copy_mode_auto_exit = false;
+    session.modals.copy_mode_auto_exit = false;
     // gg to the buffer top first (entry lands at the pane's live
     // cursor, the buffer's bottom row), then `V` anchors a line
     // selection the motions extend.
@@ -272,7 +272,7 @@ fn copy_mode_selects_copies_and_searches() {
         "Enter committed the query"
     );
     assert!(
-        !session.scroll_matches.is_empty(),
+        !session.modals.scroll_matches.is_empty(),
         "the query matched the fed scrollback"
     );
     session.route_plain(b"n", &mut conn);

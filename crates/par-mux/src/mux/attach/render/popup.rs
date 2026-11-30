@@ -245,21 +245,12 @@ impl PaneRenderer {
 }
 
 impl WindowSession {
-    /// The popup bound to the after-prefix `byte`, if any.
-    pub(super) fn popup_for_key(&self, byte: u8) -> Option<&Popup> {
-        self.popups.iter().find(|p| p.key == byte)
-    }
-
-    /// Whether a popup owns the input (open, or still opening).
-    pub(super) fn popup_active(&self) -> bool {
-        self.popup.is_some()
-    }
-
     /// prefix + a popup's key: open it — or, when that popup is the one
     /// up, close it. The box is herdr's geometry over the pane area; an
     /// area under the 6x4 minimum refuses on the flash.
     pub(super) fn open_popup(&mut self, conn: &mut AttachConn, byte: u8) {
         if self
+            .modals
             .popup
             .as_ref()
             .is_some_and(|open| open.popup.key == byte)
@@ -267,10 +258,10 @@ impl WindowSession {
             self.close_popup(conn);
             return;
         }
-        let Some(popup) = self.popup_for_key(byte).cloned() else {
+        let Some(popup) = self.modals.popup_for_key(byte).cloned() else {
             return;
         };
-        if self.popup.is_some() {
+        if self.modals.popup.is_some() {
             return;
         }
         let Some(geometry) = resolve_geometry(
@@ -291,7 +282,7 @@ impl WindowSession {
                 return;
             }
         };
-        if matches!(self.modal, super::Modal::Copy(_)) {
+        if matches!(self.modals.current, super::Modal::Copy(_)) {
             self.leave_copy_mode();
         }
         self.renderer.set_popup(Some(PopupView {
@@ -299,7 +290,7 @@ impl WindowSession {
             title: popup.title().to_string(),
             emulator: None,
         }));
-        self.popup = Some(OpenPopup {
+        self.modals.popup = Some(OpenPopup {
             popup,
             window: None,
             pane: None,
@@ -313,7 +304,7 @@ impl WindowSession {
             let window = reply.body.first().map(|w| w.trim().to_string());
             match window.filter(|w| reply.ok && w.starts_with('@')) {
                 Some(window) => {
-                    if let Some(open) = s.popup.as_mut() {
+                    if let Some(open) = s.modals.popup.as_mut() {
                         open.window = Some(window.clone());
                     } else {
                         // Closed while opening: the window is unwanted.
@@ -338,7 +329,9 @@ impl WindowSession {
             conn,
             &format!("list-panes -t {window}"),
             move |s, c, reply| {
-                if s.popup.as_ref().and_then(|o| o.window.as_deref()) != Some(expected.as_str()) {
+                if s.modals.popup.as_ref().and_then(|o| o.window.as_deref())
+                    != Some(expected.as_str())
+                {
                     return;
                 }
                 let pane = reply
@@ -351,9 +344,9 @@ impl WindowSession {
                     s.drop_popup(c, "popup: the command exited");
                     return;
                 };
-                match (s.popup_opener)(s.socket.as_deref(), &format!("%{pane}")) {
+                match (s.modals.popup_opener)(s.socket.as_deref(), &format!("%{pane}")) {
                     Ok(link) => {
-                        if let Some(open) = s.popup.as_mut() {
+                        if let Some(open) = s.modals.popup.as_mut() {
                             open.pane = Some(pane);
                             open.link = Some(link);
                         }
@@ -371,6 +364,7 @@ impl WindowSession {
     pub(super) fn drain_popup(&mut self, conn: &mut AttachConn) {
         loop {
             let event = match self
+                .modals
                 .popup
                 .as_ref()
                 .and_then(|o| o.link.as_ref())
@@ -420,7 +414,7 @@ impl WindowSession {
     /// as the scratch window's size. An area under the minimum closes
     /// the popup.
     pub(super) fn fit_popup(&mut self, conn: &mut AttachConn) {
-        let Some(open) = self.popup.as_ref() else {
+        let Some(open) = self.modals.popup.as_ref() else {
             return;
         };
         let (width, height) = (open.popup.entry.width(), open.popup.entry.height());
@@ -435,7 +429,7 @@ impl WindowSession {
                 emulator.resize(inner.width, inner.height);
             }
         }
-        if let Some(link) = self.popup.as_mut().and_then(|o| o.link.as_mut()) {
+        if let Some(link) = self.modals.popup.as_mut().and_then(|o| o.link.as_mut()) {
             let _ = link.control.resize(inner.width, inner.height);
         }
     }
@@ -443,7 +437,7 @@ impl WindowSession {
     /// Close the popup: kill its scratch window (the stream ends with
     /// it), clear the box, and hand input back to the panes.
     pub(super) fn close_popup(&mut self, conn: &mut AttachConn) {
-        let Some(open) = self.popup.take() else {
+        let Some(open) = self.modals.popup.take() else {
             return;
         };
         if let Some(window) = &open.window {
@@ -465,17 +459,12 @@ impl WindowSession {
     /// The session is ending (detach, `%exit`, EOF): kill a popup's
     /// scratch window, waiting briefly for the daemon to take it.
     pub(super) fn popup_teardown(&mut self, conn: &mut AttachConn) {
-        if let Some(window) = self.popup.take().and_then(|o| o.window) {
+        if let Some(window) = self.modals.popup.take().and_then(|o| o.window) {
             let _ = conn.send_checked_timeout(
                 &format!("kill-window -t {window}"),
                 std::time::Duration::from_millis(500),
             );
         }
-    }
-
-    /// The scratch window to leave out of this client's tab strip.
-    pub(super) fn popup_window(&self) -> Option<&str> {
-        self.popup.as_ref().and_then(|o| o.window.as_deref())
     }
 
     /// A plain run while a popup owns the input: prefix + the popup's key
@@ -486,9 +475,9 @@ impl WindowSession {
     pub(super) fn popup_route_plain(&mut self, conn: &mut AttachConn, bytes: &[u8]) -> bool {
         let mut to_send = Vec::with_capacity(bytes.len());
         for &byte in bytes {
-            if self.input_route.prefix_pending {
+            if self.chords.input_route.prefix_pending {
                 self.arm_prefix(false);
-                let key = self.popup.as_ref().map(|o| o.popup.key);
+                let key = self.modals.popup.as_ref().map(|o| o.popup.key);
                 if Some(byte) == key {
                     self.popup_send(conn, &to_send);
                     self.close_popup(conn);
@@ -498,10 +487,10 @@ impl WindowSession {
                     self.close_popup(conn);
                     return true;
                 }
-                if byte == self.input_route.literal {
+                if byte == self.chords.input_route.literal {
                     to_send.push(byte);
                 }
-            } else if byte == self.input_route.prefix {
+            } else if byte == self.chords.input_route.prefix {
                 self.arm_prefix(true);
             } else {
                 to_send.push(byte);
@@ -519,7 +508,7 @@ impl WindowSession {
         conn: &mut AttachConn,
         ev: &par_term_emu_core::keyboard::TermKeyEvent,
     ) {
-        if self.input_route.prefix_pending {
+        if self.chords.input_route.prefix_pending {
             self.arm_prefix(false);
             return;
         }
@@ -551,7 +540,7 @@ impl WindowSession {
     /// Forward input to the popup's pane (dropped until the pane is
     /// known — the box is still opening).
     fn popup_send(&mut self, conn: &mut AttachConn, bytes: &[u8]) {
-        let Some(pane) = self.popup.as_ref().and_then(|o| o.pane) else {
+        let Some(pane) = self.modals.popup.as_ref().and_then(|o| o.pane) else {
             return;
         };
         if !bytes.is_empty() {
@@ -630,7 +619,7 @@ impl super::modal_settings::SettingsState {
 impl WindowSession {
     /// The popups as the config file spells them (the dialog's rows).
     pub(super) fn popup_entries(&self) -> Vec<crate::mux::popup::PopupEntry> {
-        self.popups.iter().map(|p| p.entry.clone()).collect()
+        self.modals.popups.iter().map(|p| p.entry.clone()).collect()
     }
 
     /// Enter on a popup row (`index` past the end = the add row): the
