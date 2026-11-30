@@ -14,6 +14,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             cell_pixels,
             chrome,
             graphics,
+            tui,
         } => cmd_refresh_client(
             ctx,
             pane,
@@ -21,6 +22,7 @@ pub(super) fn route_client_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
             cell_pixels,
             chrome.unwrap_or_default(),
             graphics,
+            tui,
         ),
         MuxCommand::ListAgents => cmd_list_agents(ctx),
         MuxCommand::Events { since } => cmd_events(ctx, since),
@@ -47,7 +49,15 @@ pub(super) fn cmd_refresh_client(
     cell_pixels: Option<(u16, u16)>,
     chrome: PaneChrome,
     graphics: bool,
+    tui: bool,
 ) -> Outcome {
+    // `-T`: the connection is the attach TUI until it disconnects. A
+    // dispatch with no connection identity (embedder/test) declares nothing.
+    if tui {
+        if let Some(client_id) = ctx.client_id {
+            ctx.tree.lock().declare_attach_tui(client_id);
+        }
+    }
     // `-p` is applied first and independently of `-C` and of the target:
     // the cell size is daemon-wide state every later re-fit reads
     // (sync_pane_sizes), so a report lands the pixels even when the grid

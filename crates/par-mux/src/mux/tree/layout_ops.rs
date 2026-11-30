@@ -802,7 +802,7 @@ impl MuxTree {
         let identity = |id: u64| {
             format!(
                 "{}:{id}",
-                if self.streaming_mirrors.contains(&id) {
+                if self.streaming_mirrors.contains_key(&id) {
                     "stream"
                 } else {
                     "attach"
@@ -817,29 +817,54 @@ impl MuxTree {
             .unwrap_or_else(|| "-".into());
         let viewers = views
             .iter()
-            .filter(|(id, _)| !self.streaming_mirrors.contains(id))
+            .filter(|(id, _)| !self.streaming_mirrors.contains_key(id))
             .map(|(id, _)| identity(**id))
             .collect::<Vec<_>>()
             .join(",");
         format!("constraint_cols={cols} constraint_rows={rows} viewers={viewers}")
     }
 
-    /// How many attached clients currently view each pane — the seen
-    /// rule's slot: each tracked client counts toward the zoomed pane of
-    /// its focused window, else that window's active pane. The per-pane
-    /// complement of the window-scoped [`Self::viewer_status_tokens`].
+    /// The pane a plain viewer shows: the zoomed pane of its focused
+    /// window, else that window's active pane.
+    fn viewed_pane(&self, client_id: u64) -> Option<PaneId> {
+        let window = self.window(self.client_focus_window(client_id)?)?;
+        Some(window.zoomed.unwrap_or(window.active))
+    }
+
+    /// How many clients currently view each pane — the seen rule's slot. A
+    /// plain viewer counts toward the zoomed pane of its focused window,
+    /// else that window's active pane; a streaming mirror toward the one
+    /// pane it mirrors, whichever window its size report sized. The
+    /// per-pane complement of the window-scoped
+    /// [`Self::viewer_status_tokens`].
     pub(crate) fn viewer_counts(&self) -> std::collections::HashMap<PaneId, usize> {
         let mut counts: std::collections::HashMap<PaneId, usize> = std::collections::HashMap::new();
         for client_id in self.client_views.keys() {
-            if let Some(window_id) = self.client_focus_window(*client_id) {
-                if let Some(window) = self.window(window_id) {
-                    *counts
-                        .entry(window.zoomed.unwrap_or(window.active))
-                        .or_default() += 1;
-                }
+            let pane = match self.streaming_mirrors.get(client_id) {
+                Some(pane) => Some(*pane),
+                None => self.viewed_pane(*client_id),
+            };
+            if let Some(pane) = pane {
+                *counts.entry(pane).or_default() += 1;
             }
         }
         counts
+    }
+
+    /// How many attach TUIs ([`Self::declare_attach_tui`]) show `pane`:
+    /// the slot [`Self::viewer_counts`] reads, restricted to the
+    /// connections that declared themselves.
+    pub(crate) fn tui_viewer_count(&self, pane: PaneId) -> usize {
+        self.attach_tuis
+            .iter()
+            .filter(|client_id| self.viewed_pane(**client_id) == Some(pane))
+            .count()
+    }
+
+    /// Record that `client_id` declared itself the attach TUI
+    /// (`refresh-client -T`), until it disconnects.
+    pub(crate) fn declare_attach_tui(&mut self, client_id: u64) {
+        self.attach_tuis.insert(client_id);
     }
 
     /// Drop `client_id`'s sizing contribution and re-fit the window it was
@@ -849,6 +874,7 @@ impl MuxTree {
         self.set_client_cell_borders(client_id, None);
         self.client_focus.remove(&client_id);
         self.streaming_mirrors.remove(&client_id);
+        self.attach_tuis.remove(&client_id);
         let Some(removed) = self.client_views.remove(&client_id) else {
             return Vec::new();
         };

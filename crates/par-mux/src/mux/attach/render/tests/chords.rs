@@ -533,6 +533,54 @@ fn border_toggle_redeclares_chrome_on_the_next_size_report() {
     );
 }
 
+/// The size report declares the connection the attach TUI (`-T`) against
+/// a daemon that advertises `refresh-client tui`, so `pane-info` can name
+/// the pane it shows. The declaration rides every report, after the
+/// chrome; against a daemon without the token nothing is declared.
+#[test]
+fn the_size_report_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(
+        "list-commands".to_string(),
+        "refresh-client cell-pixels chrome tui\nfeatures replay-held-state".to_string(),
+    );
+    let mut sink = RecordingSink::default();
+    let (rx, mut conn, mut session) = two_pane_session(
+        "tui-declare",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session
+        .resize_to(&mut conn, 80, 23, &mut sink)
+        .expect("resize");
+    assert_eq!(
+        wait_recorded(&rx, "refresh-client"),
+        "refresh-client -t %1 -C 80x23 -T",
+        "the report declares the TUI"
+    );
+    session.set_border_lines("herdr");
+    session
+        .resize_to(&mut conn, 100, 30, &mut sink)
+        .expect("resize");
+    assert_eq!(
+        wait_recorded(&rx, "refresh-client"),
+        "refresh-client -t %1 -C 100x30 -I border=1,gap=0,gutter=0 -T",
+        "the chrome declaration keeps its place ahead of it"
+    );
+
+    // Against a daemon without the token, the TUI never declares itself.
+    let (rx, mut conn, mut session) = two_pane_session("tui-old", FakeScript::default());
+    session
+        .resize_to(&mut conn, 80, 23, &mut sink)
+        .expect("resize");
+    assert_eq!(
+        wait_recorded(&rx, "refresh-client"),
+        "refresh-client -t %1 -C 80x23"
+    );
+}
+
 /// The labels chord flips the in-border titles with a flash; the
 /// status-bar chord hides/shows the row and parks a grid refit; the
 /// sidebar chord opens the panel (roster queried, refit parked) and

@@ -31,13 +31,17 @@ impl Session {
         // at the stale height (the manual-pass htop report; render mode's
         // switch path has always reported). rows-1: the status row stays
         // reserved below the content region — the same pane grid the
-        // shadow emulator is sized to.
+        // shadow emulator is sized to. `-T` declares the connection the
+        // attach TUI, so `pane-info` names the pane passthrough shows.
         let (cols, rows) = conn::terminal_grid();
         if rows >= 2 && cols >= 2 {
             let (pane_cols, pane_rows) = super::status_row::pane_grid(cols, rows);
             let _ = self.conn.send_checked(&format!(
-                "refresh-client -t {} -C {}x{}",
-                self.pane, pane_cols, pane_rows
+                "refresh-client -t {} -C {}x{}{}",
+                self.pane,
+                pane_cols,
+                pane_rows,
+                self.conn.tui_declaration()
             ));
         }
         let reply = match self

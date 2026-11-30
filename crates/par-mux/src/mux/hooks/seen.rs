@@ -17,9 +17,11 @@
 //! focus the client's own selection placed: that report was sent for the
 //! window it left ([`MuxTree::set_client_focus`]). The pane rule makes a
 //! passthrough client, which reports a whole window while showing its
-//! active pane, view that pane alone. Only connections holding a size
-//! report are viewers; one-shot CLI and hook connections never report
-//! one, so they never mark anything seen.
+//! active pane, view that pane alone. A streaming mirror (`pane-info -M`)
+//! shows one pane and views that one, whichever window its size report
+//! sized. Only connections holding a size report are viewers; one-shot
+//! CLI and hook connections never report one, so they never mark anything
+//! seen.
 
 use crate::mux::ids::PaneId;
 use crate::mux::tree::MuxTree;

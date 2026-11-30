@@ -529,8 +529,14 @@ pub struct MuxTree {
     /// window rule ([`ClientView`]). Never persisted: a reconnecting
     /// client re-reports through the attach handshake.
     pub(crate) client_views: HashMap<u64, ClientView>,
-    /// Control connections representing streaming mirrors, not attach viewers.
-    pub(crate) streaming_mirrors: std::collections::HashSet<u64>,
+    /// Control connections representing streaming mirrors, each keyed to
+    /// the pane it mirrors (`pane-info -t <pane> -M`): a mirror shows that
+    /// one pane, never its window's active pane.
+    pub(crate) streaming_mirrors: HashMap<u64, PaneId>,
+    /// Control connections that declared themselves the attach TUI
+    /// (`refresh-client -T`): the viewers `pane-info`'s `tui_viewers=`
+    /// counts.
+    pub(crate) attach_tuis: std::collections::HashSet<u64>,
     /// Per-connection seen focus: the window each viewer shows, for the
     /// `done` -> `idle` seen rule (`hooks::seen`). Kept apart from
     /// [`Self::client_views`], whose window a late size report may move.
@@ -587,7 +593,8 @@ impl MuxTree {
                 std::process::id()
             ),
             client_views: HashMap::new(),
-            streaming_mirrors: std::collections::HashSet::new(),
+            streaming_mirrors: HashMap::new(),
+            attach_tuis: std::collections::HashSet::new(),
             client_focus: HashMap::new(),
             pending_observer_batches: Vec::new(),
             scrape_engine: None,

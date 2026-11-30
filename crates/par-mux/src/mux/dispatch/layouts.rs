@@ -124,6 +124,7 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         fresh.client_bg = guard.client_bg;
         fresh.client_views = std::mem::take(&mut guard.client_views);
         fresh.streaming_mirrors = std::mem::take(&mut guard.streaming_mirrors);
+        fresh.attach_tuis = std::mem::take(&mut guard.attach_tuis);
         fresh.client_focus = std::mem::take(&mut guard.client_focus);
         fresh.scrape_engine = guard.scrape_engine.clone();
         // Silence the outgoing panes so their last bytes cannot reach

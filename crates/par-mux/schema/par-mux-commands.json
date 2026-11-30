@@ -363,16 +363,18 @@
       "name": "refresh-client",
       "features": [
         "cell-pixels",
-        "chrome"
+        "chrome",
+        "tui"
       ],
       "flags": [
         "-C",
         "-G",
         "-I",
         "-p",
+        "-T",
         "-t"
       ],
-      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G] [-G] or [-C WxH] [-p WxH] [-I …]"
+      "synopsis": "-t <pane> [-C WxH] [-p WxH] [-I border=B,gap=N,gutter=G] [-G] [-T] or [-C WxH] [-p WxH] [-I …]"
     },
     {
       "name": "reload-config",

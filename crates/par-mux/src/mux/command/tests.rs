@@ -1636,6 +1636,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     assert_eq!(
@@ -1646,6 +1647,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     // The cell-pixel report rides along or stands alone: a client
@@ -1658,6 +1660,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             cell_pixels: Some((10, 20)),
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     assert_eq!(
@@ -1668,6 +1671,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             cell_pixels: Some((9, 17)),
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     // `-G`: the seed's graphics section — the streaming mirror's flag.
@@ -1679,6 +1683,7 @@ fn parses_refresh_client_with_and_without_a_size_report() {
             cell_pixels: None,
             chrome: None,
             graphics: true,
+            tui: false,
         }
     );
 }
@@ -1700,6 +1705,7 @@ fn parses_refresh_client_chrome_declaration() {
                 gutter: false,
             }),
             graphics: false,
+            tui: false,
         }
     );
     assert!(parse_command("refresh-client -t %0 -C 80x22 -I ring=1").is_err());
@@ -1707,8 +1713,25 @@ fn parses_refresh_client_chrome_declaration() {
     let body = list_commands_body();
     assert!(
         body.lines()
-            .any(|l| l == "refresh-client cell-pixels chrome"),
+            .any(|l| l == "refresh-client cell-pixels chrome tui"),
         "{body}"
+    );
+}
+
+/// `-T` declares the connection the attach TUI (feature token `tui`), so
+/// `pane-info` can name the pane it shows.
+#[test]
+fn parses_refresh_client_tui_declaration() {
+    assert_eq!(
+        parse_command("refresh-client -t %0 -C 80x24 -T").unwrap(),
+        MuxCommand::RefreshClient {
+            pane: Some(Target::Id(PaneId(0))),
+            size: Some((80, 24)),
+            cell_pixels: None,
+            chrome: None,
+            graphics: false,
+            tui: true,
+        }
     );
 }
 
@@ -1725,6 +1748,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             cell_pixels: Some((10, 20)),
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     // Either measurement can appear alone in the target-less form.
@@ -1736,6 +1760,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     assert_eq!(
@@ -1746,6 +1771,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             cell_pixels: Some((10, 20)),
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     // Caps and malformed values reject exactly as the -t form does.
@@ -1762,6 +1788,7 @@ fn parses_target_less_refresh_client_as_a_pure_size_report() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
     // And an invalid pane target still errors in the -t form.
@@ -1800,6 +1827,7 @@ fn refresh_client_rejects_sizes_over_the_caps() {
             cell_pixels: Some((MAX_CELL_PIXELS, MAX_CELL_PIXELS)),
             chrome: None,
             graphics: false,
+            tui: false,
         }
     );
 }
@@ -1881,6 +1909,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         },
         MuxCommand::NewWindow {
             target: None,
@@ -1951,6 +1980,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             cell_pixels: None,
             chrome: None,
             graphics: false,
+            tui: false,
         },
         MuxCommand::ListWindows {
             session: None,

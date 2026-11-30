@@ -1265,6 +1265,58 @@ fn closing_a_resized_mirror_withdraws_its_size_claim() {
     });
 }
 
+/// The `viewer_count=<n>` token of a `pane-info` reply, or `?` when the
+/// reply carries none.
+fn viewer_count(control: &mut MuxClient, pane: &str) -> String {
+    control
+        .send(&format!("pane-info -t {pane}"))
+        .expect("pane-info")
+        .join(" ")
+        .split_whitespace()
+        .find(|token| token.starts_with("viewer_count="))
+        .unwrap_or("viewer_count=?")
+        .to_string()
+}
+
+/// Card 01a22eaa: a streaming mirror shows ONE pane. Its viewer's resize
+/// is a size report like any viewer's, but it counts as viewing the
+/// mirrored pane alone — never the window's active pane, which nobody
+/// shows here.
+#[test]
+fn a_streaming_mirrors_resize_counts_only_toward_the_mirrored_pane() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    // The split's new pane becomes the window's active pane; the mirror
+    // stays on the first.
+    let active = control
+        .send(&format!("split-window -t {pane}"))
+        .expect("split")
+        .into_iter()
+        .map(|l| l.trim().to_string())
+        .find(|l| l.starts_with('%'))
+        .expect("the split's pane");
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let before = pane_size(&mut control, &pane);
+    session.resize_tx.send((70, 20)).expect("viewer resize");
+    // The window re-fits to the report; the split shares the rows.
+    wait("the split window re-fit to the viewer's report", || {
+        let size = pane_size(&mut control, &pane);
+        (size == before).then(|| format!("pane {size:?}"))
+    });
+    assert_eq!(
+        viewer_count(&mut control, &active),
+        "viewer_count=0",
+        "nobody shows the window's active pane"
+    );
+    assert_eq!(
+        viewer_count(&mut control, &pane),
+        "viewer_count=1",
+        "the mirror shows the pane it mirrors"
+    );
+}
+
 async fn next_wire_message(
     socket: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
     mut matches: impl FnMut(&ServerMessage) -> bool,

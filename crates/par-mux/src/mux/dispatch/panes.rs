@@ -480,26 +480,28 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         exit_code,
         status,
         viewer_count,
+        tui_viewers,
         last_viewed,
         last_input,
         reflow,
         parts,
     ) = {
         let mut guard = ctx.tree.lock();
-        if mirror {
-            if let Some(id) = ctx.client_id {
-                guard.streaming_mirrors.insert(id);
-            }
-        }
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
             Err(err) => return Outcome::err(ctx, &err.to_string()),
         };
+        if mirror {
+            if let Some(id) = ctx.client_id {
+                guard.streaming_mirrors.insert(id, pane);
+            }
+        }
         let (Some(target), Some(window)) = (guard.pane(pane), guard.window_of_pane(pane)) else {
             return Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string());
         };
         let (cols, rows) = target.terminal().read().size();
         let viewer_count = guard.viewer_counts().get(&pane).copied().unwrap_or(0);
+        let tui_viewers = guard.tui_viewer_count(pane);
         // Reported fresh while someone watches; the stored stamp serves
         // once the last viewer is gone (that is when it froze).
         let last_viewed = if viewer_count > 0 {
@@ -517,6 +519,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             target.exit_code(),
             guard.viewer_status_tokens(window),
             viewer_count,
+            tui_viewers,
             last_viewed,
             target.last_client_input_at(),
             target.terminal().read().xterm_resize(),
@@ -558,7 +561,10 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     // The presence tail (D35): all whitespace-free key=value tokens, so
     // older clients keep parsing the fixed prefix, and a timestamp with
     // nothing to show stays absent.
-    let mut presence = vec![format!("viewer_count={viewer_count}")];
+    let mut presence = vec![
+        format!("viewer_count={viewer_count}"),
+        format!("tui_viewers={tui_viewers}"),
+    ];
     if last_viewed > 0 {
         presence.push(format!("last_viewed_at={last_viewed}"));
     }

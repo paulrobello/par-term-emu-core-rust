@@ -2922,6 +2922,277 @@ fn a_single_pane_view_does_not_mark_its_siblings_seen() {
     assert_eq!(stored_state(&h, sibling).as_deref(), Some("idle"));
 }
 
+/// Card 01a22eaa's layout: the first window holds `shown` (its active
+/// pane), `sibling`, and `unseen`; the second holds `other_sibling` and
+/// `other_active` (its active pane).
+struct TwoWindowPanes {
+    shown: PaneId,
+    sibling: PaneId,
+    unseen: PaneId,
+    other_sibling: PaneId,
+    other_active: PaneId,
+}
+
+fn two_window_panes(h: &Harness) -> TwoWindowPanes {
+    assert_ok(&h.run("new-session -s main"));
+    let session = h.session_named("main");
+    let first = h.windows_of(session)[0];
+    let shown = h.panes_of(first)[0];
+    assert_ok(&h.run(&format!("split-window -t {shown}")));
+    let sibling = *h.panes_of(first).last().unwrap();
+    assert_ok(&h.run(&format!("split-window -t {sibling}")));
+    let unseen = *h.panes_of(first).last().unwrap();
+    assert_ok(&h.run(&format!("select-pane -t {shown}")));
+    assert_ok(&h.run(&format!("new-window -t {session}")));
+    let second = *h.windows_of(session).last().unwrap();
+    let other_sibling = h.panes_of(second)[0];
+    assert_ok(&h.run(&format!("split-window -t {other_sibling}")));
+    let other_active = *h.panes_of(second).last().unwrap();
+    for (window, active) in [(first, shown), (second, other_active)] {
+        assert_eq!(h.tree.lock().window(window).unwrap().active, active);
+    }
+    TwoWindowPanes {
+        shown,
+        sibling,
+        unseen,
+        other_sibling,
+        other_active,
+    }
+}
+
+/// The `key=value` token of a `pane-info` reply for `pane`, or
+/// `<key>=?` when the reply carries none.
+fn presence_token(h: &Harness, client_id: Option<u64>, pane: PaneId, key: &str) -> String {
+    let info = assert_ok(&h.run_as(client_id, &format!("pane-info -t {pane}"))).join(" ");
+    let prefix = format!("{key}=");
+    info.split_whitespace()
+        .find(|token| token.starts_with(&prefix))
+        .unwrap_or(&format!("{prefix}?"))
+        .to_string()
+}
+
+/// The streamer's wire order as a streaming mirror of `pane`: register
+/// with `pane-info -M`, then the viewer's resize.
+fn mirror_sets_a_size(h: &Harness, client_id: u64, pane: PaneId) {
+    assert_ok(&h.run_as(Some(client_id), &format!("pane-info -t {pane} -M")));
+    assert_ok(&h.run_as(
+        Some(client_id),
+        &format!("refresh-client -t {pane} -C 80x24"),
+    ));
+}
+
+/// A streaming mirror shows ONE pane — the one it named with
+/// `pane-info -M`. Its size report constrains its window like any
+/// viewer's, but it never counts as viewing that window's active pane:
+/// `viewer_count` credits the mirrored pane alone, in the same tab as the
+/// attach TUI or another one, with or without a TUI attached.
+#[test]
+fn a_streaming_mirror_counts_only_toward_the_pane_it_mirrors() {
+    let h = Harness::new();
+    let p = two_window_panes(&h);
+    // The attach TUI shows the first window's active pane.
+    assert_ok(&h.run_as(
+        Some(1),
+        &format!("refresh-client -t {} -C 80x24 -T", p.shown),
+    ));
+
+    // Another tab.
+    mirror_sets_a_size(&h, 2, p.other_sibling);
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "viewer_count"),
+        "viewer_count=0",
+        "nobody shows the window's active pane"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_sibling, "viewer_count"),
+        "viewer_count=1",
+        "the mirror shows the pane it named"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.shown, "viewer_count"),
+        "viewer_count=1",
+        "the TUI's pane is unchanged"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.sibling, "viewer_count"),
+        "viewer_count=0"
+    );
+
+    // The TUI's own tab: a mirror of the window's other pane.
+    mirror_sets_a_size(&h, 3, p.sibling);
+    assert_eq!(
+        presence_token(&h, None, p.shown, "viewer_count"),
+        "viewer_count=1",
+        "the mirror does not double the TUI's pane"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.sibling, "viewer_count"),
+        "viewer_count=1"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.unseen, "viewer_count"),
+        "viewer_count=0"
+    );
+
+    // With no TUI attached the mirror still counts only its own pane.
+    for leaver in [1, 3] {
+        h.tree.lock().clear_client_view(leaver);
+    }
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "viewer_count"),
+        "viewer_count=0"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_sibling, "viewer_count"),
+        "viewer_count=1"
+    );
+}
+
+/// The attach TUI declares itself on its size report
+/// (`refresh-client -t <pane> -C … -T`), so `pane-info` can name the pane
+/// it shows: `tui_viewers=<n>` counts only those connections, on the
+/// zoomed-or-active pane of the TUI's window. A connection that reports a
+/// size without declaring itself is still an attach viewer — never a TUI.
+#[test]
+fn pane_info_names_the_pane_an_attach_tui_shows() {
+    let h = Harness::new();
+    let p = two_window_panes(&h);
+
+    // A size report alone is not a declaration.
+    assert_ok(&h.run_as(
+        Some(4),
+        &format!("refresh-client -t {} -C 80x24", p.other_sibling),
+    ));
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "viewer_count"),
+        "viewer_count=1",
+        "the report still views the window's active pane"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "tui_viewers"),
+        "tui_viewers=0",
+        "a connection that only reports a size is not the TUI"
+    );
+    let status = assert_ok(&h.run(&format!("pane-info -t {}", p.other_active))).join(" ");
+    assert!(
+        status.contains("viewers=attach:4 "),
+        "the attach viewer list is unchanged: {status}"
+    );
+    h.tree.lock().clear_client_view(4);
+
+    // The declaration: the pane the TUI shows is the one a client reads
+    // back, not the pane its report happened to name.
+    assert_ok(&h.run_as(
+        Some(1),
+        &format!("refresh-client -t {} -C 80x24 -T", p.other_sibling),
+    ));
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "tui_viewers"),
+        "tui_viewers=1",
+        "the TUI shows its window's active pane"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_sibling, "tui_viewers"),
+        "tui_viewers=0"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.shown, "tui_viewers"),
+        "tui_viewers=0"
+    );
+
+    // The declaration holds until the connection leaves; a later report
+    // moves it to the window the TUI switched to.
+    assert_ok(&h.run_as(Some(1), &format!("refresh-client -t {} -C 80x24", p.shown)));
+    assert_eq!(
+        presence_token(&h, None, p.shown, "tui_viewers"),
+        "tui_viewers=1"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "tui_viewers"),
+        "tui_viewers=0"
+    );
+    h.tree.lock().clear_client_view(1);
+    assert_eq!(
+        presence_token(&h, None, p.shown, "tui_viewers"),
+        "tui_viewers=0"
+    );
+}
+
+/// The seen rule reads the same attribution. A streaming mirror that sets
+/// a size sees the pane it mirrors — its `done` clears to `idle` and its
+/// `last_viewed_at` is fresh — and nothing else: a pane it does not show
+/// keeps `done`, never stamped, in another tab or in the TUI's own.
+#[test]
+fn a_streaming_mirrors_size_report_sees_only_the_pane_it_mirrors() {
+    let h = Harness::new();
+    let p = two_window_panes(&h);
+    for (pane, seq) in [
+        (p.other_sibling, 1),
+        (p.other_active, 3),
+        (p.sibling, 5),
+        (p.unseen, 7),
+    ] {
+        assert_eq!(finish(&h, pane, seq), "done", "nobody views anything yet");
+    }
+    h.drain();
+
+    // Another tab.
+    mirror_sets_a_size(&h, 2, p.other_sibling);
+    assert_eq!(
+        stored_state(&h, p.other_sibling).as_deref(),
+        Some("idle"),
+        "the mirror shows this pane"
+    );
+    assert_ne!(
+        presence_token(&h, None, p.other_sibling, "last_viewed_at"),
+        "last_viewed_at=?",
+        "being viewed stamps the pane"
+    );
+    let sent = h.drain();
+    assert!(
+        sent.iter()
+            .any(|line| line.starts_with(&format!("%agent-state-changed {}", p.other_sibling))),
+        "the mirrored pane's flip is announced: {sent:?}"
+    );
+    assert_eq!(
+        stored_state(&h, p.other_active).as_deref(),
+        Some("done"),
+        "the window's active pane is not shown"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.other_active, "last_viewed_at"),
+        "last_viewed_at=?",
+        "never viewed, never stamped"
+    );
+    assert_eq!(
+        finish(&h, p.other_active, 9),
+        "done",
+        "a finish after the mirror's report is still unseen"
+    );
+
+    // The TUI's own tab: the TUI shows the first window's active pane and
+    // a mirror its other pane; the third pane is nobody's to see.
+    assert_ok(&h.run_as(
+        Some(1),
+        &format!("refresh-client -t {} -C 80x24 -T", p.shown),
+    ));
+    mirror_sets_a_size(&h, 3, p.sibling);
+    assert_eq!(
+        stored_state(&h, p.sibling).as_deref(),
+        Some("idle"),
+        "the mirror shows this pane"
+    );
+    assert_eq!(
+        stored_state(&h, p.unseen).as_deref(),
+        Some("done"),
+        "a pane nobody shows keeps its done"
+    );
+    assert_eq!(
+        presence_token(&h, None, p.unseen, "last_viewed_at"),
+        "last_viewed_at=?"
+    );
+}
+
 /// A zoomed window shows only its zoomed pane: the panes hidden behind
 /// the zoom are not viewed.
 #[test]

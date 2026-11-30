@@ -298,6 +298,41 @@ fn resync_selects_the_shown_pane_before_the_size_report() {
     );
 }
 
+/// Against a daemon that advertises `refresh-client tui`, the resync's
+/// targeted size report declares the connection the attach TUI (`-T`), so
+/// `pane-info` can name the pane passthrough shows. Unix-only: it pins
+/// `terminal_grid`'s non-tty (80, 24) fallback.
+#[cfg(unix)]
+#[test]
+fn resync_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
+    let (_daemon, path) = FakeDaemon::bind_with_commands(
+        "resync-tui",
+        "list-commands\nrefresh-client cell-pixels chrome tui\nfeatures replay-held-state\n",
+    );
+    let mut session = passthrough_session(
+        conn::AttachConn::connect(&path).expect("connect"),
+        "@0",
+        "%3",
+    );
+    session.resync();
+    // The connect-time handshake sends its own target-less size report
+    // (refresh-client -C WxH -p); the resync's targeted report is the
+    // first refresh-client naming the pane.
+    let report = loop {
+        match _daemon
+            .received
+            .recv_timeout(std::time::Duration::from_secs(5))
+        {
+            Ok((name, line)) if name == "refresh-client" && line.contains("-t %3 -C") => {
+                break line;
+            }
+            Ok(_) => continue,
+            Err(_) => panic!("no size report arrived"),
+        }
+    };
+    assert_eq!(report, "refresh-client -t %3 -C 80x23 -T");
+}
+
 /// chunk containing a CUP and a line feed; the bytes `draw_status`
 /// emits must end with an absolute CUP at the EMULATOR's tracked cell,
 /// not a bare ESC8 restore. A pane scroll landing between the draw and

@@ -474,7 +474,8 @@ impl WindowSession {
 
     /// The window size report (`refresh-client -t <pane> -C WxH`) for the
     /// current renderer, carrying the per-pane chrome declaration (`-I`)
-    /// when the daemon reserves it. Also arms the renderer's reserved
+    /// when the daemon reserves it and the attach TUI declaration (`-T`)
+    /// when the daemon knows the flag. Also arms the renderer's reserved
     /// mode, so its emulators mirror the PTY grids the daemon is about
     /// to size — the rect less the declared chrome.
     pub(super) fn size_report(
@@ -486,8 +487,9 @@ impl WindowSession {
             .set_reserved_chrome(conn.has_command_feature("refresh-client", "chrome"));
         let (cols, rows) = self.renderer.window_size();
         format!(
-            "refresh-client -t {pane} -C {cols}x{rows}{}",
-            conn.chrome_declaration(self.renderer.chrome())
+            "refresh-client -t {pane} -C {cols}x{rows}{}{}",
+            conn.chrome_declaration(self.renderer.chrome()),
+            conn.tui_declaration()
         )
     }
 

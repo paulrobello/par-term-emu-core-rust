@@ -183,6 +183,18 @@ impl AttachConn {
         }
     }
 
+    /// The `refresh-client -C` size-report suffix declaring this
+    /// connection the attach TUI (` -T`) — empty when the daemon predates
+    /// the `tui` feature: an older daemon rejects the unknown flag, so the
+    /// report would not land.
+    pub fn tui_declaration(&self) -> &'static str {
+        if self.has_command_feature("refresh-client", "tui") {
+            " -T"
+        } else {
+            ""
+        }
+    }
+
     /// Send one control command and take its reply block — the query/mutate
     /// path both attach phases use beyond the handshake.
     pub fn send_checked(&mut self, command: &str) -> io::Result<Reply> {

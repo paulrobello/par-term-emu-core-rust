@@ -119,6 +119,9 @@ pub(super) fn parse_refresh_client(a: &Args<'_>) -> Result<MuxCommand, String> {
         // `-G`: the seed's graphics section. tmux's refresh-client has no
         // `-G`; the streaming mirror is the only issuer.
         graphics: a.has_flag("-G"),
+        // `-T`: the attach TUI declares itself. tmux's refresh-client has
+        // no `-T`.
+        tui: a.has_flag("-T"),
     })
 }
 

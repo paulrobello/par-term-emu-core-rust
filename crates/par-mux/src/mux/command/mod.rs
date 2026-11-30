@@ -259,6 +259,10 @@ pub enum MuxCommand {
         /// `Connected.graphics` replays images placed before attach).
         /// Only the seed form carries it; a `-C` size report ignores it.
         graphics: bool,
+        /// `-T`: the issuing connection is the attach TUI (feature token
+        /// `tui`), so `pane-info` can name the pane it shows. The
+        /// declaration holds until the connection disconnects.
+        tui: bool,
     },
     /// Add a window to a session, optionally named.
     NewWindow {
@@ -1672,7 +1676,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     (
         "refresh-client",
         parse_refresh_client,
-        &["cell-pixels", "chrome"],
+        &["cell-pixels", "chrome", "tui"],
     ),
     ("send-keys", parse_send_keys, &[]),
     ("new-window", parse_new_window, &[]),

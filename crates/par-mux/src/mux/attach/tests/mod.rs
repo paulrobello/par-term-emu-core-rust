@@ -43,13 +43,20 @@ struct FakeDaemon {
 
 impl FakeDaemon {
     fn bind(tag: &str) -> (Self, PathBuf) {
+        Self::bind_with_commands(tag, "list-commands\nfeatures replay-held-state\n")
+    }
+
+    /// [`Self::bind`] with a scripted `list-commands` reply — the rows
+    /// whose feature tokens the handshake reads (`refresh-client chrome`).
+    fn bind_with_commands(tag: &str, list_commands: &str) -> (Self, PathBuf) {
         let path = test_socket(tag);
         let _ = std::fs::remove_file(&path);
         let listener = crate::mux::bind_local_listener(&path).expect("bind fake daemon");
         let (tx, received) = channel();
+        let list_commands = list_commands.to_string();
         std::thread::spawn(move || {
             if let Ok(stream) = listener.accept() {
-                serve_one(stream, tx);
+                serve_one(stream, tx, &list_commands);
             }
         });
         (Self { received }, path)
@@ -57,7 +64,11 @@ impl FakeDaemon {
 }
 
 /// Serve one connection: record lines, answer per the scripted table.
-fn serve_one(stream: crate::mux::LocalStream, tx: std::sync::mpsc::Sender<(String, String)>) {
+fn serve_one(
+    stream: crate::mux::LocalStream,
+    tx: std::sync::mpsc::Sender<(String, String)>,
+    list_commands: &str,
+) {
     use interprocess::TryClone as _;
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
@@ -76,7 +87,7 @@ fn serve_one(stream: crate::mux::LocalStream, tx: std::sync::mpsc::Sender<(Strin
         let name = trimmed.split_whitespace().next().unwrap_or("").to_owned();
         let reply = match name.as_str() {
             "version" => "9.9.9+deadbeef".to_string(),
-            "list-commands" => "list-commands\nfeatures replay-held-state\n".to_string(),
+            "list-commands" => list_commands.to_string(),
             "list-panes" => "%0\n".to_string(),
             "list-sessions" => "$0: default\n".to_string(),
             "list-windows" => "@0 * default\n".to_string(),
