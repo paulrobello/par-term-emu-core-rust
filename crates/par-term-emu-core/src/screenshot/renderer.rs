@@ -16,13 +16,16 @@ use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
 
 /// Where and how one glyph is drawn: the cell's top-left pixel, the
-/// foreground color, and whether the faux-bold pass runs.
+/// foreground color, whether the faux-bold pass runs, and the exclusive
+/// right and bottom edges, in canvas pixels, the glyph may paint to.
 #[derive(Debug, Clone, Copy)]
 struct GlyphDraw {
     x: u32,
     y: u32,
     fg: (u8, u8, u8),
     bold: bool,
+    clip_right: u32,
+    clip_bottom: u32,
 }
 
 /// Screenshot renderer
@@ -124,10 +127,13 @@ impl Renderer {
     /// When no border is drawn the layers are empty and the draw keeps the
     /// per-cell order the renderer always used. The two orders differ on a
     /// glyph that overflows its cell: the faux-bold copy one pixel to the
-    /// right of a bold glyph is covered there by the next cell's
-    /// background, and would show through under the layered order. Keeping
-    /// the per-cell order makes a border-free screen render pixel for pixel
-    /// as before, and costs a cell without borders nothing.
+    /// right of a bold glyph is covered there by the next cell's background,
+    /// and would show through under the layered order. Keeping the per-cell
+    /// order makes a border-free screen render pixel for pixel as before,
+    /// and costs a cell without borders nothing. The layered order clips
+    /// every glyph where that background would cover it (`glyph_right_edge`),
+    /// so a bordered screen's other cells render as the per-cell order draws
+    /// them.
     pub fn render_grid_with_borders(
         &mut self,
         grid: &Grid,
@@ -145,7 +151,8 @@ impl Renderer {
         );
 
         let strokes = self.collect_borders(grid, borders);
-        if strokes.iter().any(|layer| !layer.is_empty()) {
+        let layered = strokes.iter().any(|layer| !layer.is_empty());
+        if layered {
             self.render_backgrounds(&mut image, grid);
             self.paint_border_layer(
                 &mut image,
@@ -159,12 +166,21 @@ impl Renderer {
             );
             // Render each row - use shaped rendering for lines with Regional Indicators
             for row in 0..grid.rows() {
+                let clip_bottom = self.clip_bottom(grid, row);
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
-                    self.render_shaped_line(&mut image, row, grid)?;
+                    self.render_shaped_line(&mut image, row, grid, clip_bottom)?;
                 } else {
                     for col in 0..grid.cols() {
                         if let Some(cell) = grid.get(col, row) {
-                            self.render_cell_text(&mut image, cell, col, row)?;
+                            let clip_right = self.glyph_right_edge(grid, col, row);
+                            self.render_cell_text(
+                                &mut image,
+                                cell,
+                                col,
+                                row,
+                                clip_right,
+                                clip_bottom,
+                            )?;
                         }
                     }
                 }
@@ -180,7 +196,7 @@ impl Renderer {
                 // and we have a shaper available
                 if self.shaper.is_some() && Self::row_has_regional_indicators(grid, row) {
                     self.render_row_backgrounds(&mut image, grid, row);
-                    self.render_shaped_line(&mut image, row, grid)?;
+                    self.render_shaped_line(&mut image, row, grid, self.canvas_height)?;
                 } else {
                     // Use normal character-by-character rendering
                     for col in 0..grid.cols() {
@@ -217,6 +233,33 @@ impl Renderer {
         }
 
         Ok(image)
+    }
+
+    /// The exclusive right edge a glyph at `col` may paint to, in canvas
+    /// pixels. In the per-cell order the next cell that paints a background
+    /// covers whatever a glyph spills into it, a wide glyph's spacers paint
+    /// none, and the last cell on the row spills into the padding; a glyph
+    /// clipped here draws the same pixels without the backgrounds between.
+    fn glyph_right_edge(&self, grid: &Grid, col: usize, row: usize) -> u32 {
+        (col + 1..grid.cols())
+            .find(|&c| {
+                grid.get(c, row)
+                    .is_some_and(|cell| !cell.flags.wide_char_spacer())
+            })
+            .map_or(self.canvas_width, |c| {
+                self.config.padding_px + c as u32 * self.cell_width
+            })
+    }
+
+    /// The exclusive bottom edge a glyph on `row` may paint to, in canvas
+    /// pixels: the next row's backgrounds cover a downward spill in the
+    /// per-cell order, and the last row spills into the padding.
+    fn clip_bottom(&self, grid: &Grid, row: usize) -> u32 {
+        if row + 1 < grid.rows() {
+            self.config.padding_px + (row + 1) as u32 * self.cell_height
+        } else {
+            self.canvas_height
+        }
     }
 
     /// Paint every cell's background.
@@ -353,7 +396,7 @@ impl Renderer {
         row: usize,
     ) -> ScreenshotResult<()> {
         self.render_cell_background(image, cell, col, row);
-        self.render_cell_text(image, cell, col, row)
+        self.render_cell_text(image, cell, col, row, self.canvas_width, self.canvas_height)
     }
 
     /// Paint a cell's background. Wide character spacers paint none: the
@@ -369,12 +412,16 @@ impl Renderer {
     }
 
     /// Paint a cell's glyph and text decorations, over its background.
+    /// `clip_right` and `clip_bottom` are the exclusive edges the glyph may
+    /// paint to.
     fn render_cell_text(
         &mut self,
         image: &mut RgbaImage,
         cell: &Cell,
         col: usize,
         row: usize,
+        clip_right: u32,
+        clip_bottom: u32,
     ) -> ScreenshotResult<()> {
         let x = col as u32 * self.cell_width + self.config.padding_px;
         let y = row as u32 * self.cell_height + self.config.padding_px;
@@ -397,6 +444,8 @@ impl Renderer {
                     y,
                     fg,
                     bold: cell.flags.bold(),
+                    clip_right,
+                    clip_bottom,
                 },
                 bg,
                 cell.flags.italic(),
@@ -588,7 +637,8 @@ impl Renderer {
         }
     }
 
-    /// Render a character
+    /// Render a character. A block element fills its cell and never
+    /// reaches the glyph's clip edges.
     fn render_char(
         &mut self,
         image: &mut RgbaImage,
@@ -597,7 +647,18 @@ impl Renderer {
         bg: (u8, u8, u8),
         italic: bool,
     ) -> ScreenshotResult<()> {
-        let GlyphDraw { x, y, fg, bold } = draw;
+        let GlyphDraw {
+            x,
+            y,
+            fg,
+            bold,
+            clip_right,
+            clip_bottom,
+        } = draw;
+        let (clip_right, clip_bottom) = (
+            clip_right.min(self.canvas_width),
+            clip_bottom.min(self.canvas_height),
+        );
         // Get all needed values from font_cache first to avoid multiple mutable borrows
         // For block-drawing characters, render them as filled rectangles for pixel-perfect rendering
         // Font glyphs often have spacing/bearing that causes gaps
@@ -681,8 +742,8 @@ impl Renderer {
                                 py,
                                 fg,
                                 alpha,
-                                self.canvas_width,
-                                self.canvas_height,
+                                clip_right,
+                                clip_bottom,
                             );
                         }
                     }
@@ -710,8 +771,8 @@ impl Renderer {
                                 py,
                                 (r, g, b),
                                 alpha,
-                                self.canvas_width,
-                                self.canvas_height,
+                                clip_right,
+                                clip_bottom,
                             );
                         }
                     }
@@ -738,12 +799,14 @@ impl Renderer {
         }
     }
 
-    /// Render a line using text shaping (for flag emojis and complex emoji)
+    /// Render a line using text shaping (for flag emojis and complex emoji).
+    /// `clip_bottom` is the exclusive bottom edge the glyphs may paint to.
     fn render_shaped_line(
         &mut self,
         image: &mut RgbaImage,
         row: usize,
         grid: &Grid,
+        clip_bottom: u32,
     ) -> ScreenshotResult<()> {
         // Get line text first
         let line_text = grid.row_text(row);
@@ -758,7 +821,14 @@ impl Renderer {
                 // Fallback to character-by-character rendering
                 for col in 0..grid.cols() {
                     if let Some(cell) = grid.get(col, row) {
-                        self.render_cell_text(image, cell, col, row)?;
+                        self.render_cell_text(
+                            image,
+                            cell,
+                            col,
+                            row,
+                            self.canvas_width,
+                            self.canvas_height,
+                        )?;
                     }
                 }
                 return Ok(());
@@ -866,6 +936,8 @@ impl Renderer {
                         y,
                         fg,
                         bold: cell.flags.bold(),
+                        clip_right: self.canvas_width,
+                        clip_bottom,
                     },
                     cell.c,
                 )?;
@@ -875,7 +947,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Render a shaped glyph
+    /// Render a shaped glyph, within its [`GlyphDraw`] clip edges.
     fn render_shaped_glyph(
         &mut self,
         image: &mut RgbaImage,
@@ -883,7 +955,18 @@ impl Renderer {
         draw: GlyphDraw,
         c: char,
     ) -> ScreenshotResult<()> {
-        let GlyphDraw { x, y, fg, bold } = draw;
+        let GlyphDraw {
+            x,
+            y,
+            fg,
+            bold,
+            clip_right,
+            clip_bottom,
+        } = draw;
+        let (clip_right, clip_bottom) = (
+            clip_right.min(self.canvas_width),
+            clip_bottom.min(self.canvas_height),
+        );
         // Get the glyph bitmap from the font cache by glyph ID
         let glyph =
             match self
@@ -958,8 +1041,8 @@ impl Renderer {
                                 py,
                                 fg,
                                 alpha,
-                                self.canvas_width,
-                                self.canvas_height,
+                                clip_right,
+                                clip_bottom,
                             );
                         }
                     }
@@ -987,8 +1070,8 @@ impl Renderer {
                                 py,
                                 (r, g, b),
                                 alpha,
-                                self.canvas_width,
-                                self.canvas_height,
+                                clip_right,
+                                clip_bottom,
                             );
                         }
                     }
@@ -1220,6 +1303,8 @@ impl Renderer {
                         y,
                         fg: top_rgb,
                         bold: false,
+                        clip_right: self.canvas_width,
+                        clip_bottom: self.canvas_height,
                     },
                     bottom_rgb,
                     false,
@@ -1318,6 +1403,7 @@ mod tests {
     use crate::cell_borders::{
         BorderJoints, BorderSegments, BorderStroke, BorderStyle, DEFAULT_RADIUS,
     };
+    use crate::color::Color;
     use crate::cursor::CursorStyle;
     use image::Rgba;
 
@@ -2022,18 +2108,28 @@ mod tests {
     const BLUE: (u8, u8, u8) = (0, 0, 255);
     const WHITE: (u8, u8, u8) = (255, 255, 255);
 
-    /// A renderer over a black canvas with every colour transform pinned
-    /// off, so asserted pixels are exact.
-    fn border_renderer(rows: usize, cols: usize) -> Renderer {
-        let config = ScreenshotConfig {
-            padding_px: 10,
+    /// A config over a black canvas with every colour transform pinned off,
+    /// so asserted pixels are exact, and `padding_px` pixels of padding.
+    fn pinned_config(padding_px: u32) -> ScreenshotConfig {
+        ScreenshotConfig {
+            padding_px,
             line_height_multiplier: 1.0,
             background_color: Some(BLACK),
             iterm2_color_boost: false,
             minimum_contrast: 0.0,
             ..ScreenshotConfig::default()
-        };
-        Renderer::new(rows, cols, config).expect("embedded fonts load")
+        }
+    }
+
+    /// A renderer over a black canvas with every colour transform pinned
+    /// off, so asserted pixels are exact.
+    fn border_renderer(rows: usize, cols: usize) -> Renderer {
+        pinned_renderer(rows, cols, 10)
+    }
+
+    /// [`border_renderer`] with `padding_px` pixels of padding.
+    fn pinned_renderer(rows: usize, cols: usize, padding_px: u32) -> Renderer {
+        Renderer::new(rows, cols, pinned_config(padding_px)).expect("embedded fonts load")
     }
 
     /// A cell carrying border set `id`.
@@ -2095,35 +2191,47 @@ mod tests {
     /// Assert two renders of the same grid are pixel-identical, reporting the
     /// first differences in cell coordinates rather than dumping the image.
     fn assert_same_pixels(r: &Renderer, got: &RgbaImage, want: &RgbaImage, what: &str) {
+        assert_same_pixels_outside(r, got, want, None, what);
+    }
+
+    /// [`assert_same_pixels`] over every pixel outside the cell `skip`, whose
+    /// own strokes are the difference under test.
+    fn assert_same_pixels_outside(
+        r: &Renderer,
+        got: &RgbaImage,
+        want: &RgbaImage,
+        skip: Option<(usize, usize)>,
+        what: &str,
+    ) {
         let pad = r.config.padding_px as i32;
         let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+        let skip = skip.map(|(col, row)| (col as i32, row as i32));
         let diffs: Vec<String> = got
             .pixels()
             .zip(want.pixels())
             .enumerate()
             .filter(|(_, (a, b))| a != b)
-            .take(8)
-            .map(|(i, (a, b))| {
+            .filter_map(|(i, (a, b))| {
                 let (x, y) = (
                     (i % got.width() as usize) as i32,
                     (i / got.width() as usize) as i32,
                 );
                 let (col, dx) = ((x - pad).div_euclid(cw), (x - pad).rem_euclid(cw));
                 let (row, dy) = ((y - pad).div_euclid(ch), (y - pad).rem_euclid(ch));
-                format!(
-                    "cell ({col},{row})+({dx},{dy}) at ({x},{y}): got {:?} want {:?}",
-                    (a[0], a[1], a[2]),
-                    (b[0], b[1], b[2])
-                )
+                (skip != Some((col, row))).then(|| {
+                    format!(
+                        "cell ({col},{row})+({dx},{dy}) at ({x},{y}): got {:?} want {:?}",
+                        (a[0], a[1], a[2]),
+                        (b[0], b[1], b[2])
+                    )
+                })
             })
             .collect();
         assert!(
             diffs.is_empty(),
-            "{what}: {} differing pixels, first ones: {diffs:?}",
-            got.pixels()
-                .zip(want.pixels())
-                .filter(|(a, b)| a != b)
-                .count()
+            "{what}: {} differing pixels, first ones: {:?}",
+            diffs.len(),
+            &diffs[..diffs.len().min(8)]
         );
     }
 
@@ -2459,6 +2567,8 @@ mod tests {
                                     y,
                                     fg,
                                     bold: cell.flags.bold(),
+                                    clip_right: renderer.canvas_width,
+                                    clip_bottom: renderer.canvas_height,
                                 },
                                 bg,
                                 cell.flags.italic(),
@@ -2532,6 +2642,235 @@ mod tests {
         );
         let plain = r.render_grid(&grid, None, &[]).unwrap();
         assert_same_pixels(&r, &plain, &legacy, "the border-free entry point");
+    }
+
+    /// A bold cell in explicit red over an explicit blue background, so its
+    /// faux-bold copy and the background that covers it are exact colours.
+    fn bold(c: char) -> Cell {
+        let mut cell = Cell::new(c);
+        cell.set_fg(Color::Rgb(255, 0, 0));
+        cell.set_bg(Color::Rgb(0, 0, 255));
+        cell.flags.set_bold(true);
+        cell
+    }
+
+    /// A blank cell over an explicit blue background: what covers a
+    /// neighbour's spill in the per-cell order.
+    fn cover() -> Cell {
+        let mut cell = Cell::new(' ');
+        cell.set_bg(Color::Rgb(0, 0, 255));
+        cell
+    }
+
+    /// The first of `candidates` whose bold faux-bold copy puts ink into the
+    /// next cell: only a glyph whose ink reaches its cell's right edge
+    /// spills, and only a spilling glyph tells the two orders apart.
+    fn spilling_glyph(r: &mut Renderer, candidates: &[char]) -> char {
+        let cw = r.cell_width as i32;
+        candidates
+            .iter()
+            .copied()
+            .find(|&c| {
+                let glyph = r.font_cache.get_glyph(c, true, false);
+                glyph.metrics.xmin + glyph.metrics.width as i32 >= cw
+            })
+            .expect("a bold glyph whose ink reaches its cell's right edge")
+    }
+
+    /// Give the cell at `bordered` an inside red outline, render the grid
+    /// through the layered order that forces and the same grid border-free,
+    /// and assert the two agree on every pixel outside that cell.
+    fn assert_layered_matches_border_free(
+        r: &mut Renderer,
+        grid: &Grid,
+        bordered: (usize, usize),
+        what: &str,
+    ) {
+        let mut store = BorderStore::new();
+        let id = intern(
+            &mut store,
+            with_stroke(BorderSegments::OUTLINE, stroke(32, RED, false)),
+        );
+        let mut layered_grid = grid.clone();
+        layered_grid
+            .get_mut(bordered.0, bordered.1)
+            .unwrap()
+            .border_id = id;
+        let layered = r
+            .render_grid_with_borders(&layered_grid, None, &[], &store, WHITE)
+            .unwrap();
+        let plain = r
+            .render_grid_with_borders(grid, None, &[], &BorderStore::new(), WHITE)
+            .unwrap();
+        assert_same_pixels_outside(r, &layered, &plain, Some(bordered), what);
+        let ch = r.cell_height as i32;
+        assert_eq!(
+            px(&layered, r, bordered.0, bordered.1, 0, ch / 2),
+            RED,
+            "{what}: the bordered cell's own stroke draws"
+        );
+    }
+
+    /// Pixels in the columns `dxs` (cell-relative to `col`) across the
+    /// height of `row`'s cells that are not the canvas background.
+    fn ink(
+        image: &RgbaImage,
+        r: &Renderer,
+        col: usize,
+        row: usize,
+        dxs: std::ops::Range<i32>,
+    ) -> usize {
+        (0..r.cell_height as i32)
+            .flat_map(|dy| dxs.clone().map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| px(image, r, col, row, dx, dy) != BLACK)
+            .count()
+    }
+
+    /// One bordered cell anywhere puts the whole screen in the layered
+    /// order, and that order must draw the other cells as the per-cell
+    /// order does. There the next cell's background covers a bold glyph's
+    /// faux-bold copy where it spills into that cell, so under the layered
+    /// order the copy must be clipped rather than left to show.
+    #[test]
+    fn borders_layered_order_covers_a_glyphs_overflow_like_the_per_cell_order() {
+        let mut r = border_renderer(3, 8);
+        let c = spilling_glyph(
+            &mut r,
+            &[
+                'H', 'X', 'W', 'M', 'A', 'V', 'B', 'D', 'O', 'Q', '@', '#', 'w', 'm',
+            ],
+        );
+        let (cw, ch) = (r.cell_width as i32, r.cell_height as i32);
+        let mut grid = Grid::new(8, 3, 0);
+        grid.set(0, 0, bold(c));
+        grid.set(1, 0, cover());
+        grid.set(7, 2, Cell::new(' '));
+
+        // The fixture spills: drawn alone over black, its copy lands in the
+        // next cell.
+        let mut alone =
+            RgbaImage::from_pixel(r.canvas_width, r.canvas_height, Rgba([0, 0, 0, 255]));
+        r.render_char(
+            &mut alone,
+            c,
+            GlyphDraw {
+                x: r.config.padding_px,
+                y: r.config.padding_px,
+                fg: WHITE,
+                bold: true,
+                clip_right: r.canvas_width,
+                clip_bottom: r.canvas_height,
+            },
+            (0, 0, 0),
+            false,
+        )
+        .unwrap();
+        assert!(
+            ink(&alone, &r, 0, 0, cw..cw + 1) > 0,
+            "{c:?} bold spills into the next cell"
+        );
+
+        assert_layered_matches_border_free(&mut r, &grid, (7, 2), "a bold glyph's spill");
+
+        // In the per-cell order the next cell's first column is that cell's
+        // background, top to bottom.
+        let plain = r
+            .render_grid_with_borders(&grid, None, &[], &BorderStore::new(), WHITE)
+            .unwrap();
+        for dy in 0..ch {
+            assert_eq!(
+                px(&plain, &r, 1, 0, 0, dy),
+                BLUE,
+                "the covering cell at dy {dy}"
+            );
+        }
+    }
+
+    /// A wide glyph spans its spacer and the last cell on a row spills into
+    /// the padding, in both orders: the per-cell order's next background
+    /// begins at the next cell that paints one, which a spacer does not and
+    /// the padding never does. With no padding the canvas ends the spill.
+    #[test]
+    fn borders_layered_order_spans_a_wide_glyph_and_the_last_column_spill() {
+        let mut r = border_renderer(3, 6);
+        let c = spilling_glyph(&mut r, &['H', 'X', 'W', 'M', 'A', 'V', 'B', 'D', 'O', 'Q']);
+        let cw = r.cell_width as i32;
+        let mut grid = Grid::new(6, 3, 0);
+        grid.set(0, 0, bold('世'));
+        let mut spacer = Cell::new(' ');
+        spacer.flags.set_wide_char_spacer(true);
+        grid.set(1, 0, spacer);
+        grid.set(2, 0, cover());
+        grid.set(5, 0, bold(c));
+        grid.set(0, 2, Cell::new(' '));
+
+        assert_layered_matches_border_free(
+            &mut r,
+            &grid,
+            (0, 2),
+            "a wide glyph and the last column",
+        );
+        let plain = r
+            .render_grid_with_borders(&grid, None, &[], &BorderStore::new(), WHITE)
+            .unwrap();
+        // With a system CJK font the glyph spans both its cells; without one
+        // it is the main font's tofu, inside the first. Either way the two
+        // orders agree above.
+        if r.font_cache.cjk_font_data().is_some() {
+            assert!(
+                ink(&plain, &r, 0, 0, cw..2 * cw) > 0,
+                "the wide glyph reaches into its spacer"
+            );
+        }
+        assert!(
+            ink(&plain, &r, 5, 0, cw..cw + 2) > 0,
+            "the last column's faux-bold copy reaches the padding"
+        );
+
+        let mut bare = pinned_renderer(3, 6, 0);
+        assert_layered_matches_border_free(&mut bare, &grid, (0, 2), "without padding");
+    }
+
+    /// A row with Regional Indicators is shaped in both orders, after the
+    /// row's backgrounds and with none between its glyphs, so a bold glyph's
+    /// spill into the next cell shows in both alike.
+    #[test]
+    fn borders_layered_order_draws_a_shaped_row_as_the_per_cell_order_does() {
+        let mut r = border_renderer(2, 6);
+        assert!(r.shaper.is_some(), "the embedded fonts provide a shaper");
+        let c = spilling_glyph(&mut r, &['H', 'X', 'W', 'M', 'A', 'V', 'B', 'D', 'O', 'Q']);
+        let mut grid = Grid::new(6, 2, 0);
+        grid.set(0, 0, Cell::new('\u{1F1FA}'));
+        grid.set(1, 0, Cell::new('\u{1F1F8}'));
+        grid.set(3, 0, bold(c));
+        grid.set(4, 0, cover());
+        grid.set(5, 1, Cell::new(' '));
+
+        assert_layered_matches_border_free(&mut r, &grid, (5, 1), "a shaped row");
+    }
+
+    /// A glyph taller than its row spills downward, and the per-cell order
+    /// covers the spill with the next row's backgrounds, on a shaped row as
+    /// on any other; the layered order clips it at the next row and lets the
+    /// last row's spill reach the padding, as that order does.
+    #[test]
+    fn borders_layered_order_covers_a_downward_spill_like_the_per_cell_order() {
+        let mut config = pinned_config(10);
+        config.line_height_multiplier = 0.5;
+        let mut r = Renderer::new(3, 4, config).expect("embedded fonts load");
+        assert!(
+            r.cell_height < (r.font_cache.ascent() - r.font_cache.descent()) as u32,
+            "the fixture's cells are shorter than the font's line"
+        );
+        let mut grid = Grid::new(4, 3, 0);
+        grid.set(0, 0, bold('H'));
+        grid.set(0, 1, cover());
+        grid.set(1, 1, Cell::new('\u{1F1FA}'));
+        grid.set(2, 1, Cell::new('\u{1F1F8}'));
+        grid.set(1, 2, bold('H'));
+        grid.set(3, 2, Cell::new(' '));
+
+        assert_layered_matches_border_free(&mut r, &grid, (3, 2), "a downward spill");
     }
 
     /// Measurement harness, not a gate: the worst case for the border path,
