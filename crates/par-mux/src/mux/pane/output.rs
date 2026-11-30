@@ -57,11 +57,9 @@ impl MuxPane {
         self.session.update_waiter()
     }
 
-    /// The pane's apply stamp (card 01a205ba): the reader's per-read
-    /// generation counter, read at a replay export alongside the seed.
-    /// The pre-guard bump on every chunk is what makes the read
-    /// fence-coherent — a chunk stamped at or before the value seen here
-    /// is provably already reflected in an export taken at this instant.
+    /// Sample the replay fence while holding this pane's terminal read lock.
+    /// The in-flight read's eventual stamp comes from the post-apply bump,
+    /// so any chunk at or below this fence is already on the exported grid.
     pub(crate) fn apply_generation(&self) -> u64 {
         self.session.update_generation()
     }

@@ -169,9 +169,8 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
             let terminal = terminal.read();
             // The export-time apply stamp rides the closing line's flags,
             // not the body: the body is the seed byte stream (card
-            // 01a205ba). The pre-guard per-chunk bump on the same counter
-            // is what makes this read fence-coherent with the `%output`
-            // stamps.
+            // 01a205ba). Sample it under the same read guard as the seed:
+            // an unapplied `%output` chunk's stamp will be higher.
             Outcome::ok_flags(
                 ctx,
                 &replay_reply_body(&terminal, graphics),

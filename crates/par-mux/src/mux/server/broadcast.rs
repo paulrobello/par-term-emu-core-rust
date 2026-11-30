@@ -204,10 +204,9 @@ pub(crate) fn pane_output_sink(
         let line = emit(&TmuxNotification::Output {
             pane_id: pane.clone(),
             // The chunk's apply stamp (card 01a205ba) — the client's replay
-            // fence anchor: the reader bumps it BEFORE the terminal write
-            // guard, which is what makes an export-time read of the same
-            // counter fence-coherent — a stamp at or before the reply's
-            // fence is provably already on the replayed screen.
+            // fence anchor: the reader bumps it AFTER applying the bytes,
+            // while holding the terminal write guard, so a stamp at or
+            // below the replay fence is already on the exported grid.
             generation: Some(stamp),
             data: bytes.to_vec(),
         });

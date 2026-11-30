@@ -81,7 +81,7 @@ pub type OutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// The damage-aware [`OutputCallback`]: called with the raw PTY bytes, the
 /// pane terminal's damage generation after those bytes applied, the
-/// chunk's APPLY STAMP (card 01a205ba — the reader's per-read generation
+/// chunk's APPLY STAMP (card 01a205ba — the reader's post-apply generation
 /// bump, unique per chunk and monotone per pane even when the chunk
 /// changed no grid rows), and the inclusive viewport row ranges
 /// (ascending, 0-based, viewport-relative) they changed since this

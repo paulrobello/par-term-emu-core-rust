@@ -931,8 +931,10 @@ impl Connection {
                         // the dispatch path uses (tree, then terminal read)
                         // so the value cannot trail the exported grid.
                         let tree = tree.lock();
-                        let stamp = tree.pane(id).map_or(0, |pane| pane.apply_generation());
+                        let pane = tree.pane(id);
+                        let terminal = pane.map_or_else(|| Arc::clone(&terminal), |p| p.terminal());
                         let term = terminal.read();
+                        let stamp = pane.map_or(0, |p| p.apply_generation());
                         crate::mux::emit_block_flags(
                             command_number,
                             &replay_reply_body(&term, graphics),

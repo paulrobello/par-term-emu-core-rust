@@ -166,15 +166,7 @@ impl PtySession {
                         // bump after the grid write (see end of the write-guard block)
                         // closes that window.
                         let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
-                        // The chunk's apply stamp (card 01a205ba): the value
-                        // this read's pre-bump produced. The bump happens
-                        // BEFORE the write guard below, which is what makes
-                        // an export-time read of the counter fence-coherent:
-                        // an export blocked on the guard reads the stamp of
-                        // the chunk being applied, one taken after the guard
-                        // drops reads past it.
-                        let stamp_gen = old_gen + 1;
-                        debug::log_generation_change(old_gen, stamp_gen, "PTY read");
+                        debug::log_generation_change(old_gen, old_gen + 1, "PTY read");
 
                         // Feed terminal output to coprocesses
                         {
@@ -203,7 +195,7 @@ impl PtySession {
                         let mut response_bytes: Vec<u8> = Vec::new();
                         // Assigned inside the write guard below; the output
                         // callback dispatch after it reads the pair.
-                        let (damage_gen, damage_ranges): (u64, Vec<(u32, u32)>);
+                        let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
                         let dispatch_batch = {
                             let mut term = terminal.write();
                             let was_alt_screen = term.is_alt_screen_active();
@@ -282,11 +274,10 @@ impl PtySession {
                             // case the pre-processing bump above already preserved the
                             // issue #60 liveness guarantee.
                             let applied_gen = update_generation.fetch_add(1, Ordering::SeqCst);
-                            debug::log_generation_change(
-                                applied_gen,
-                                applied_gen + 1,
-                                "content applied",
-                            );
+                            // Fence with the post-apply bump: a seed exported
+                            // during the early bump must still accept this chunk.
+                            stamp_gen = applied_gen + 1;
+                            debug::log_generation_change(applied_gen, stamp_gen, "content applied");
                             // Still inside the write guard: refresh the
                             // wait-free geometry mirror so `size()` and
                             // `cursor_position()` track processed output
@@ -458,6 +449,65 @@ mod tests {
                 "{kind:?} must stay retryable"
             );
         }
+    }
+
+    #[test]
+    fn replay_fence_does_not_cover_a_read_waiting_to_apply() {
+        struct GatedRead(Option<std::sync::mpsc::Receiver<()>>);
+        impl Read for GatedRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(gate) = self.0.take() else {
+                    return Ok(0);
+                };
+                gate.recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("release read");
+                buf[..4].copy_from_slice(b"BACK");
+                Ok(4)
+            }
+        }
+        let mut session = PtySession::new(80, 24, 0);
+        let (start, gate) = std::sync::mpsc::channel();
+        let (report, chunks) = std::sync::mpsc::channel();
+        session.set_output_callback_with_damage(Arc::new(move |bytes, _, stamp, _| {
+            report
+                .send((bytes.to_vec(), stamp))
+                .expect("test receives callback");
+        }));
+        let manager = Arc::clone(&session.coprocess_manager);
+        // The reader stops after its early generation bump but before it
+        // requests the terminal write lock. A seed can still take a read lock.
+        let block_apply = manager.lock();
+        session.start_reader_thread(
+            Box::new(GatedRead(Some(gate))),
+            Arc::new(Mutex::new(Box::new(std::io::sink()))),
+            None,
+        );
+        let before = session.update_generation();
+        start.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while session.update_generation() == before {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PTY read did not start"
+            );
+            thread::yield_now();
+        }
+        let terminal = session.terminal();
+        let (seed, fence) = {
+            let term = terminal.read();
+            (term.content(), session.update_generation())
+        };
+        drop(block_apply);
+        let (bytes, stamp) = chunks
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(bytes, b"BACK");
+        assert!(!seed.contains("BACK"));
+        assert!(terminal.read().content().contains("BACK"));
+        assert!(
+            stamp > fence,
+            "seed missed BACK but its fence {fence} suppresses chunk {stamp}"
+        );
     }
 
     /// A fake source that always fails with the given error, so the
