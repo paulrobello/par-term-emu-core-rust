@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When par-mux runs with `xterm-resize-reflow`, the attach render client
+  resizes each pane emulator the way the daemon's pane does. Its emulators
+  used the default resize, where a height change truncates or pads at the
+  bottom, so a refit that changed a pane's row count left the emulator one
+  row off the daemon grid and the pane's later updates landed one row above
+  their stale copies as duplicate partial lines. A pane's
+  `refresh-client -t` replay reply now carries `reflow=1` when its terminal
+  runs that mode, and the client sets the emulator's resize mode from it
+  (`mux::client::Reply` gains a public `reflow` field). (`28e7decf`)
+
 ## [0.93.0] - 2026-11-29
 
 ### Added
