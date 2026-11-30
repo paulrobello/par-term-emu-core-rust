@@ -119,18 +119,7 @@ impl Terminal {
                 self.handle_csi_mode(action, params, intermediates);
             }
             'n' | 'c' => {
-                report::handle_csi_report(
-                    report::ReportCtx {
-                        cursor: &self.cursor,
-                        modes: &self.modes,
-                        margins: &self.margins,
-                        response: &mut self.response_buffer,
-                        conformance_level: self.conformance_level,
-                    },
-                    action,
-                    params,
-                    intermediates,
-                );
+                report::handle_csi_report(report::report_ctx(self), action, params, intermediates);
             }
             'y' => {
                 if intermediates.contains(&b'*') {
@@ -143,13 +132,7 @@ impl Terminal {
                     report::handle_decrqcra(grid, &mut self.response_buffer, params);
                 } else {
                     report::handle_csi_report(
-                        report::ReportCtx {
-                            cursor: &self.cursor,
-                            modes: &self.modes,
-                            margins: &self.margins,
-                            response: &mut self.response_buffer,
-                            conformance_level: self.conformance_level,
-                        },
+                        report::report_ctx(self),
                         action,
                         params,
                         intermediates,
@@ -164,13 +147,7 @@ impl Terminal {
                     erase::handle_decsca(&mut self.modes, params);
                 } else {
                     report::handle_csi_report(
-                        report::ReportCtx {
-                            cursor: &self.cursor,
-                            modes: &self.modes,
-                            margins: &self.margins,
-                            response: &mut self.response_buffer,
-                            conformance_level: self.conformance_level,
-                        },
+                        report::report_ctx(self),
                         action,
                         params,
                         intermediates,
@@ -208,13 +185,7 @@ impl Terminal {
                     window::handle_decsace(&mut self.modes, params);
                 } else {
                     report::handle_csi_report(
-                        report::ReportCtx {
-                            cursor: &self.cursor,
-                            modes: &self.modes,
-                            margins: &self.margins,
-                            response: &mut self.response_buffer,
-                            conformance_level: self.conformance_level,
-                        },
+                        report::report_ctx(self),
                         action,
                         params,
                         intermediates,

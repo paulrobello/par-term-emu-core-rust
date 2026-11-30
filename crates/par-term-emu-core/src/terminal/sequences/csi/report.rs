@@ -36,11 +36,22 @@ fn mode_status(set: bool) -> u8 {
 /// The state the pure device reports read: the cursor, modes and margins
 /// (CPR), the conformance level (DA), and the reply buffer.
 pub(super) struct ReportCtx<'a> {
-    pub(super) cursor: &'a Cursor,
-    pub(super) modes: &'a TerminalModes,
-    pub(super) margins: &'a MarginState,
-    pub(super) response: &'a mut Vec<u8>,
-    pub(super) conformance_level: ConformanceLevel,
+    cursor: &'a Cursor,
+    modes: &'a TerminalModes,
+    margins: &'a MarginState,
+    response: &'a mut Vec<u8>,
+    conformance_level: ConformanceLevel,
+}
+
+/// Hand the report handler exactly the state it reads.
+pub(super) fn report_ctx(term: &mut Terminal) -> ReportCtx<'_> {
+    ReportCtx {
+        cursor: &term.cursor,
+        modes: &term.modes,
+        margins: &term.margins,
+        response: &mut term.response_buffer,
+        conformance_level: term.conformance_level,
+    }
 }
 
 /// DSR, DA, XTVERSION and DECREQTPARM replies; any other action is ignored.
