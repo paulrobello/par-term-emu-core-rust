@@ -4581,3 +4581,38 @@ fi
     }
     drop(restored);
 }
+
+#[test]
+fn cell_borders_survive_a_held_pane_restore_without_advertising() {
+    use par_term_emu_core::cell_borders::{BorderSegments, CellBorderFeatures};
+    let (mut tree, pane_id) = held_dead_tree(Some(0));
+    let session = tree
+        .session_of_window(tree.window_of_pane(pane_id).unwrap())
+        .unwrap();
+    tree.set_client_cell_borders(1, Some((session, CellBorderFeatures::REQUIRED)));
+    tree.pane(pane_id).unwrap().with_terminal_mut(|term| {
+        term.process(b"\x1b[H\x1bP1+bcell-border;set;3;16;80c5b7;0;1;1;1\x1b\\");
+        assert!(term.cell_border_features().is_some());
+    });
+    let bytes = serde_json::to_vec(&tree.to_persist_state()).unwrap();
+    let restored = MuxTree::from_persist_state_with_policy(
+        &serde_json::from_slice(&bytes).unwrap(),
+        Box::new(RecordingFactory::default()),
+        true,
+        &Default::default(),
+        "",
+    )
+    .unwrap();
+    let terminal = restored.pane(pane_id).unwrap().terminal();
+    let term = terminal.read();
+    let cell = term.active_grid().get(0, 0).unwrap();
+    assert_eq!(
+        term.border_store()
+            .get(cell.border_id())
+            .stroke(BorderSegments::TOP)
+            .width,
+        16
+    );
+    assert!(term.cell_borders_enabled());
+    assert_eq!(term.cell_border_features(), None);
+}
