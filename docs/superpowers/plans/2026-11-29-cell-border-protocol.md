@@ -411,15 +411,15 @@ Card 17 records the decisions that are still Paul's. It gates only card 12, beca
 | R10 | par-term cannot start until 0.93.0 is on crates.io, and publishing is a release cut | Decide the cut timing up front (Q5). Development can proceed locally through `scripts/with-local-core.sh` |
 | R11 | Store exhaustion. The first cut never reclaims, so an application that computes a new colour per cell per frame can fill the table and then silently stop updating borders while the terminal still advertises them | Card 18 adds sweep-and-compact reclamation. No default is turned on until it is done |
 
-## 10. Open decisions
+## 10. Decisions
 
-These change what gets built. My recommendation is first in each case.
+These change what gets built. Each one records how it was settled.
 
-- **Q1. par-term default.** On: only applications that detect support use the protocol and they fall back otherwise. Off: zero exposure until the spec settles. Affects card 12.
-- **Q2. First-cycle scope.** Core, par-mux and par-term in the first cycle, with the web terminal (card 9) deferred. Affects whether card 9 stays at low priority.
-- **Q3. par-term rendering approach.** Quads from the core geometry engine. The alternative is a dedicated SDF shader pipeline: smoother arcs, less CPU, but a new bind group layout and a second implementation of the join rules. Affects card 11.
-- **Q4. Gating rule.** One rule for par-mux and the streaming server: a session advertises borders when any attached viewer can draw them, and a viewer that cannot shows those applications without borders. The alternative is to require every viewer, so one limited viewer disables it for all, and it still does not protect a late joiner. Affects cards 8 and 9.
-- **Q5. Timing of the 0.93.0 publish.** The par-term cards are blocked until the core is on crates.io.
+- **Q1. par-term default: on, with a toggle on the settings page.** Decided by Paul on 2026-11-29 ("par-term should default on but have a settings page toggle for it"). Only applications that detect support use the protocol and they fall back otherwise. Affects card 12, which lands the setting with default true and the toggle.
+- **Q2. First-cycle scope: everything, including the web terminal.** Work started on the recommendation (core, par-mux and par-term first, card 9 deferred); on 2026-11-29 Paul asked for every outstanding backlog item to be fixed before the release cut, which brings card 9 into this cycle.
+- **Q3. par-term rendering approach: quads from the core geometry engine.** Decided on the recommendation. The alternative is a dedicated SDF shader pipeline: smoother arcs, less CPU, but a new bind group layout and a second implementation of the join rules. Affects card 11.
+- **Q4. Gating rule: any attached viewer.** One rule for par-mux and the streaming server: a session advertises borders when any attached viewer can draw them, and a viewer that cannot shows those applications without borders. Decided on the recommendation. The alternative is to require every viewer, so one limited viewer disables it for all, and it still does not protect a late joiner. Affects cards 8 and 9.
+- **Q5. Timing of the 0.93.0 publish: the release cut that follows the backlog fixes.** Decided by Paul on 2026-11-29 ("fix all outstanding bugs / backlog items you can then run /cut-release"). The par-term cards stay blocked until the core is on crates.io.
 
 ## 11. Follow-ups that are not carded
 
