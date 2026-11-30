@@ -69,7 +69,7 @@ pub struct SharedCell {
     /// Background color — blue component
     pub bg_b: u8,
     /// Bitfield: `TERM_CELL_*` cell attributes (bits 0-11) plus the
-    /// `TERM_ATTR_*` readback bits (12-14)
+    /// `TERM_ATTR_*` readback bits (12-15)
     pub attrs: u16,
     /// Display width of the character (typically 1 or 2)
     pub width: u8,
@@ -78,6 +78,8 @@ pub struct SharedCell {
 /// `SharedCell.attrs` readback bits above the `TERM_CELL_*` attribute bits
 /// (ARC-101). The values are the `TERM_ATTR_*` defines in
 /// terminal_core_layout.h, pinned by `layout_header_defines_match_rust`.
+/// The `u16` is full: every bit 12-15 is assigned, so a further readback
+/// bit needs a new field, not a bit here.
 pub mod attr_bits {
     /// The foreground is the terminal default (OSC 10), not an SGR color.
     pub const DEFAULT_FG: u16 = 1 << 12;
@@ -86,6 +88,10 @@ pub mod attr_bits {
     /// The cell carries combining marks after its base character; read the
     /// full cluster with `ptec_terminal_read_cell_grapheme`.
     pub const HAS_COMBINING: u16 = 1 << 14;
+    /// The cell carries cell borders. Read which segments draw with
+    /// `ptec_terminal_read_row_border_masks`; the bit alone says only that
+    /// at least one does.
+    pub const HAS_BORDERS: u16 = 1 << 15;
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +602,9 @@ impl SharedCell {
         if cell.has_combining_chars() {
             attrs |= attr_bits::HAS_COMBINING;
         }
+        if cell_border_segment_mask(term, cell) != 0 {
+            attrs |= attr_bits::HAS_BORDERS;
+        }
         SharedCell {
             text,
             text_len,
@@ -642,6 +651,24 @@ impl SharedCell {
 /// `layout_header_defines_match_rust` pins them to the header.
 fn mouse_mode_code(mode: MouseMode) -> u8 {
     mode as u8
+}
+
+/// The cell border segment mask of `cell`: a bit per segment of the cell
+/// whose stroke draws anything, in the protocol's segment order (top edge
+/// halves, right, bottom, left, then the four centreline arms). 0 for a
+/// cell whose border id is 0 or whose set has no stroke.
+fn cell_border_segment_mask(term: &Terminal, cell: &crate::cell::Cell) -> u16 {
+    let id = cell.border_id();
+    if id == 0 {
+        return 0;
+    }
+    let mut mask = 0u16;
+    for (bit, stroke) in term.border_store().get(id).strokes.iter().enumerate() {
+        if !stroke.is_absent() {
+            mask |= 1 << bit;
+        }
+    }
+    mask
 }
 
 /// Copy one grid line into a caller buffer — the shared body of
@@ -777,8 +804,10 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// and `TERM_SCROLL_FULL_REDRAW`. Version 6 (additive): the v0.82.0
 /// feature opt-ins — `ptec_terminal_set_xterm_resize`,
 /// `ptec_terminal_set_codepoint_widths`, `ptec_terminal_set_max_scrollback`,
-/// and `ptec_terminal_remove_graphic_everywhere`.
-pub const TERM_CORE_ABI_VERSION: u32 = 6;
+/// and `ptec_terminal_remove_graphic_everywhere`. Version 7 (additive):
+/// cell borders — the `TERM_ATTR_HAS_BORDERS` readback bit and
+/// `ptec_terminal_read_row_border_masks`.
+pub const TERM_CORE_ABI_VERSION: u32 = 7;
 
 /// The ABI version this library implements. A binary detects a mismatch
 /// by comparing this call's return against its compiled-in header macro.
@@ -1162,6 +1191,62 @@ pub unsafe extern "C" fn ptec_terminal_read_scrollback_row(
                 cap,
             )
         }
+    })
+}
+
+/// Copy one grid row's cell border segment masks into a caller-owned buffer.
+/// Each `u16` is the mask of the segments of that cell whose stroke draws
+/// anything, in the protocol's segment order: bit 0 the left half of the
+/// top edge, bit 1 the right half, bits 2-3 the right edge, 4-5 the bottom,
+/// 6-7 the left, 8-9 the horizontal centreline arms and 10-11 the vertical
+/// arms. 0 means the cell draws no border. Stroke width, colour, layer,
+/// joints and radius are not reported here.
+///
+/// Returns the number of masks written; with `out` NULL it returns the
+/// number available from `col_start` (the sizing answer) instead. A line
+/// shorter than the grid is padded with 0. Reads target the active grid and
+/// return 0 for a row outside it. Allocation-free, like `ptec_terminal_read_row`.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` `u16` values, or NULL with `cap` 0
+/// for a sizing call. `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_row_border_masks(
+    term: *const Terminal,
+    row: u32,
+    col_start: u32,
+    out: *mut u16,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let term_ref = unsafe { &*term };
+        let grid = term_ref.active_grid();
+        let Some(row_cells) = grid.row(row as usize) else {
+            return 0;
+        };
+        let cols = grid.cols() as u32;
+        if out.is_null() {
+            return cols.saturating_sub(col_start);
+        }
+        let mut written = 0u32;
+        let mut col = col_start;
+        while col < cols && written < cap {
+            let mask = row_cells
+                .get(col as usize)
+                .map(|cell| cell_border_segment_mask(term_ref, cell))
+                .unwrap_or(0);
+            // SAFETY: `written < cap`, and the caller guarantees `out` is
+            // valid for `cap` writes.
+            unsafe { out.add(written as usize).write(mask) };
+            col += 1;
+            written += 1;
+        }
+        written
     })
 }
 
@@ -2179,14 +2264,14 @@ mod tests {
     /// comparing the two. Bumping one side without the other fails here.
     #[test]
     fn abi_version_matches_header_macro() {
-        assert_eq!(ptec_terminal_abi_version(), 6);
+        assert_eq!(ptec_terminal_abi_version(), TERM_CORE_ABI_VERSION);
         let header = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/include/terminal_core_layout.h"
         ))
         .expect("header readable");
         assert!(
-            header.contains("#define TERM_CORE_ABI_VERSION 6"),
+            header.contains("#define TERM_CORE_ABI_VERSION 7"),
             "header TERM_CORE_ABI_VERSION drifted from ptec_terminal_abi_version()"
         );
     }
@@ -2363,9 +2448,13 @@ mod tests {
             ("TERM_ATTR_DEFAULT_FG", attr_bits::DEFAULT_FG as u32),
             ("TERM_ATTR_DEFAULT_BG", attr_bits::DEFAULT_BG as u32),
             ("TERM_ATTR_HAS_COMBINING", attr_bits::HAS_COMBINING as u32),
+            ("TERM_ATTR_HAS_BORDERS", attr_bits::HAS_BORDERS as u32),
         ]);
         // The readback bits must sit above every CellBitflags bit.
-        let readback = attr_bits::DEFAULT_FG | attr_bits::DEFAULT_BG | attr_bits::HAS_COMBINING;
+        let readback = attr_bits::DEFAULT_FG
+            | attr_bits::DEFAULT_BG
+            | attr_bits::HAS_COMBINING
+            | attr_bits::HAS_BORDERS;
         assert_eq!(CellBitflags::all().bits() & readback, 0);
 
         let text = std::fs::read_to_string(concat!(
@@ -2706,6 +2795,76 @@ mod tests {
         let n = unsafe { ptec_terminal_read_row(term, row, col, buf.as_mut_ptr(), 1) };
         assert_eq!(n, 1);
         buf.remove(0)
+    }
+
+    #[test]
+    fn read_row_flags_cells_with_borders() {
+        let mut term = Terminal::new(8, 4);
+        term.set_cell_borders(true);
+        term.process(b"\x1b[2;3H\x1bP1+bcell-border;set;67;16;fg;0;1;1;2\x1b\\");
+
+        assert_eq!(
+            read_cell(&term, 1, 2).attrs & attr_bits::HAS_BORDERS,
+            attr_bits::HAS_BORDERS
+        );
+        assert_eq!(read_cell(&term, 1, 4).attrs & attr_bits::HAS_BORDERS, 0);
+    }
+
+    /// A rounded joint on an otherwise blank cell draws nothing, so it must
+    /// not raise `TERM_ATTR_HAS_BORDERS`.
+    #[test]
+    fn read_row_does_not_flag_joint_only_borders() {
+        let mut term = Terminal::new(8, 4);
+        term.set_cell_borders(true);
+        term.process(b"\x1bP1+bcell-border;round;1;1;1\x1b\\");
+
+        assert_ne!(term.active_grid().get(0, 0).unwrap().border_id(), 0);
+        assert_eq!(read_cell(&term, 0, 0).attrs & attr_bits::HAS_BORDERS, 0);
+    }
+
+    /// The mask buffer is one `u16` per cell: `ptec_terminal_read_row_border_masks`
+    /// writes `size_of::<u16>()` bytes per element, which the header's
+    /// `sizeof(uint16_t)` assert pins on the C side.
+    #[test]
+    fn border_mask_element_layout_matches_header() {
+        assert_eq!(size_of::<u16>(), 2);
+        assert_eq!(align_of::<u16>(), 2);
+        assert_eq!(attr_bits::HAS_BORDERS, 1 << 15);
+        assert_eq!(
+            attr_bits::DEFAULT_FG
+                | attr_bits::DEFAULT_BG
+                | attr_bits::HAS_COMBINING
+                | attr_bits::HAS_BORDERS,
+            0xF000,
+            "every readback bit 12-15 is assigned exactly once"
+        );
+    }
+
+    #[test]
+    fn read_row_border_masks_match_active_grid() {
+        let mut term = Terminal::new(8, 4);
+        term.set_cell_borders(true);
+        term.process(b"\x1b[2;3H\x1bP1+bcell-border;set;67;16;fg;0;1;1;2\x1b\\");
+
+        let mut masks = [u16::MAX; 5];
+        let read = |row, col, out, cap| unsafe {
+            ptec_terminal_read_row_border_masks(&term, row, col, out, cap)
+        };
+        assert_eq!(read(1, 1, std::ptr::null_mut(), 0), 7);
+        assert_eq!(read(1, 1, masks.as_mut_ptr(), 4), 4);
+        assert_eq!(masks, [0, 67, 67, 0, u16::MAX]);
+        assert_eq!(read(4, 0, std::ptr::null_mut(), 0), 0);
+        assert_eq!(read(4, 0, masks.as_mut_ptr(), 5), 0);
+        assert_eq!(read(1, 8, masks.as_mut_ptr(), 5), 0);
+        assert_eq!(read(1, 0, masks.as_mut_ptr(), 0), 0);
+        assert_eq!(masks, [0, 67, 67, 0, u16::MAX]);
+
+        term.process(b"\x1b[?1049h");
+        assert_eq!(
+            unsafe { ptec_terminal_read_row_border_masks(&term, 1, 1, masks.as_mut_ptr(), 4) },
+            4,
+        );
+        assert_eq!(masks, [0, 0, 0, 0, u16::MAX]);
     }
 
     /// ARC-101 audit probe, replayed through the C entry points: after

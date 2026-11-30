@@ -163,7 +163,7 @@ typedef struct {
   uint8_t bg_b;
   /**
    * Bitfield: `TERM_CELL_*` cell attributes (bits 0-11) plus the
-   * `TERM_ATTR_*` readback bits (12-14)
+   * `TERM_ATTR_*` readback bits (12-15)
    */
   uint16_t attrs;
   /**
@@ -654,6 +654,30 @@ uint32_t ptec_terminal_read_scrollback_row(const Terminal *term,
                                            uint32_t col_start,
                                            SharedCell *out,
                                            uint32_t cap);
+
+/**
+ * Copy one grid row's cell border segment masks into a caller-owned buffer.
+ * Each `u16` is the mask of the segments of that cell whose stroke draws
+ * anything, in the protocol's segment order: bit 0 the left half of the
+ * top edge, bit 1 the right half, bits 2-3 the right edge, 4-5 the bottom,
+ * 6-7 the left, 8-9 the horizontal centreline arms and 10-11 the vertical
+ * arms. 0 means the cell draws no border. Stroke width, colour, layer,
+ * joints and radius are not reported here.
+ *
+ * Returns the number of masks written; with `out` NULL it returns the
+ * number available from `col_start` (the sizing answer) instead. A line
+ * shorter than the grid is padded with 0. Reads target the active grid and
+ * return 0 for a row outside it. Allocation-free, like `ptec_terminal_read_row`.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` `u16` values, or NULL with `cap` 0
+ * for a sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_row_border_masks(const Terminal *term,
+                                             uint32_t row,
+                                             uint32_t col_start,
+                                             uint16_t *out,
+                                             uint32_t cap);
 
 /**
  * Copy the full grapheme cluster of one screen cell — the base character

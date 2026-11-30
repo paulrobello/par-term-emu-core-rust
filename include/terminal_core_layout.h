@@ -31,8 +31,10 @@
  * ptec_terminal_content_dirty_ranges_since, TERM_SCROLL_FULL_REDRAW. Version 6
  * (additive): the v0.82.0 feature opt-ins — ptec_terminal_set_xterm_resize,
  * ptec_terminal_set_codepoint_widths, ptec_terminal_set_max_scrollback, and
- * ptec_terminal_remove_graphic_everywhere. */
-#define TERM_CORE_ABI_VERSION 6
+ * ptec_terminal_remove_graphic_everywhere. Version 7 (additive): cell
+ * borders — the TERM_ATTR_HAS_BORDERS readback bit and
+ * ptec_terminal_read_row_border_masks. */
+#define TERM_CORE_ABI_VERSION 7
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */
 #define TERM_CELL_BOLD 1u             /* bit 0 */
@@ -49,10 +51,12 @@
 #define TERM_CELL_WIDE_CHAR_SPACER 2048u /* bit 11 */
 
 /* Readback bits in SharedCell.attrs above the TERM_CELL_* bits (ARC-101;
- * crate::ffi::attr_bits). */
+ * crate::ffi::attr_bits). Bits 12-15 are all assigned: a further readback
+ * bit needs a new SharedCell field, not a bit here. */
 #define TERM_ATTR_DEFAULT_FG 4096u     /* bit 12: fg is the OSC 10 default */
 #define TERM_ATTR_DEFAULT_BG 8192u     /* bit 13: bg is the OSC 11 default */
 #define TERM_ATTR_HAS_COMBINING 16384u /* bit 14: read the cluster with ptec_terminal_read_cell_grapheme */
+#define TERM_ATTR_HAS_BORDERS 32768u   /* bit 15: the cell draws a border; read which segments with ptec_terminal_read_row_border_masks */
 
 /* Mouse tracking modes — SharedState.mouse_mode / TermModeState.mouse_mode
  * (MouseMode discriminants in mouse.rs). */
@@ -157,6 +161,10 @@
 _Static_assert(sizeof(SharedCell) == 16, "SharedCell must match Rust repr(C) layout");
 _Static_assert(offsetof(SharedCell, attrs) == 12, "SharedCell.attrs offset must match Rust");
 _Static_assert(offsetof(SharedCell, width) == 14, "SharedCell.width offset must match Rust");
+
+/* ptec_terminal_read_row_border_masks writes one uint16_t per cell; the
+ * Rust side writes a u16 (border_mask_element_layout_matches_header). */
+_Static_assert(sizeof(uint16_t) == 2, "border mask elements must be 16-bit");
 
 #ifdef __LP64__
 _Static_assert(sizeof(SharedState) == 80, "SharedState must match Rust repr(C) layout (LP64)");
