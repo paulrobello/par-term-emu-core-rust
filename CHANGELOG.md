@@ -11,23 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cell border protocol data model (`par_term_emu_core_rust::cell_borders`):
   border sets and strokes, the strict `DCS 1 + b cell-border` payload parser,
   an interned store with stable ids capped at 65,535 sets, shared-edge
-  resolution, and a `fuzz-cell_border` target. No terminal behavior changes
-  yet.
+  resolution, and a `fuzz-cell_border` target. The protocol is an experimental,
+  unratified draft and is off by default in the core.
 - **Cell borders: shared geometry engine.** `cell_borders::border_geometry`
   turns a cell's border set, its four neighbours and the cell size into the
   rectangles every rasteriser draws (CPU screenshot, GPU quads, web port).
   Ported from the reference with its integer arithmetic: Unicode box-drawing
   joins for double lines, per-half-segment dashes and dots, rounded joints,
   radius clamping and continuation, 4x4-supersampled arcs, and the outside
-  fill on its own layer. Pinned by a 66-case golden fixture for the
-  TypeScript port.
+  fill on its own layer. The Rust and TypeScript implementations match the
+  same 81-case golden fixture.
 - **Cell borders: the border pen.** `Terminal::apply_cell_border` sets a pen
   that every cell the terminal writes or blanks takes a copy of, like the SGR
   background. Wide characters store a masked variant on each half, bordered
   blanks count as content for erases, scrollback and reflow, and replay
-  snapshots persist the border table. No behavior or persisted content
-  changes while the pen is empty. Rust API only; the DCS sequence, rectangle
-  commands and rendering are later cards.
+  snapshots persist the border table. Screens and snapshots without borders
+  retain their previous behavior.
 - **Cell borders: the wire protocol, off by default.** `DCS 1 + b cell-border`
   commands now reach the pen and the screen: `set`, `clear`, `round` and
   `square` paint the rectangle from the cursor (clipped to the screen, scroll
@@ -59,8 +58,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cell_borders::encode_pen_transition`, `pen_transition_is_lossy`,
   `encode_pen_reset`, `encode_paint` and `wide_pen` write the protocol. A
   screen without borders exports byte for byte as before.
+- **Cell borders in Python and C.** Python exposes segment and joint masks on
+  `Attributes` and provides `set_cell_borders` and `cell_border_features` for
+  `Terminal`. C ABI v7 adds a border presence bit and
+  `ptec_terminal_read_row_border_masks` without changing the `SharedCell` layout.
+  (`cb74b133`, `8e1234ec`, `6dbb5d81`, `99f82fad`)
+- **Cell borders in the web terminal.** The streamer sends border snapshots and
+  row updates to viewers that declare support. The web terminal draws them in
+  an overlay, using the same geometry fixtures as the core. (`4dffcd5d`, `c405ff89`)
 
 ### Fixed
+- Styled ANSI replay preserves independently painted halves of wide characters,
+  including a border on the spacer alone. (`8fab2778`)
+- Bordered screenshots clip glyph overflow consistently, draw the block cursor
+  below above-text strokes, and resolve snapshot border IDs after rebuilding
+  the table. (`6e015d91`, `d91d909a`, `ec6b603b`)
+- par-mux no longer tries to put the controlling terminal in raw mode when
+  attach stdin is not a terminal. This prevents background attach clients from
+  stopping on `SIGTTOU`. (`e06f31c1`)
+- Interleaved Kitty graphics chunks with distinct image IDs no longer merge
+  into one transmission. Open transmissions share the existing 64 MiB decoded
+  payload limit. (`f1599790`)
 - The right half of a wide character keeps its foreground, background, underline
   color and flags when a width-changing resize rewraps the line. The reflow now
   builds the spacer from the base cell, the same way the write path does.
