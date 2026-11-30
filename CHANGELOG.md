@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stopping on `SIGTTOU`. (`e06f31c1`)
 - When par-mux attach follows another client to a tab or session, it sends
   keystrokes to the selected pane instead of the first visible pane. (`47984f78`)
+- Mux replay no longer discards PTY output that was read but not yet applied
+  when the screen was captured. (`0cc8893a`)
+- par-mux passthrough suppresses duplicate cell-border capability replies
+  while forwarding paint commands and leaving DA1 handling unchanged. (`91db6038`)
 - Interleaved Kitty graphics chunks with distinct image IDs no longer merge
   into one transmission. Open transmissions share the existing 64 MiB decoded
   payload limit. (`f1599790`)
