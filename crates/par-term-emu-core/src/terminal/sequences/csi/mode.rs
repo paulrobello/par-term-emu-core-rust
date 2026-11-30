@@ -99,13 +99,15 @@ impl Terminal {
     pub(crate) fn handle_decset(&mut self, param: u16) {
         let old_label = self.dec_mode_label(param);
         self.set_dec_private_mode(param, true);
-        self.emit_mode_changed(param, old_label, true);
+        let new_label = self.dec_mode_label(param);
+        emit_mode_changed(&mut self.events, param, old_label, new_label, true);
     }
 
     pub(crate) fn handle_decrst(&mut self, param: u16) {
         let old_label = self.dec_mode_label(param);
         self.set_dec_private_mode(param, false);
-        self.emit_mode_changed(param, old_label, false);
+        let new_label = self.dec_mode_label(param);
+        emit_mode_changed(&mut self.events, param, old_label, new_label, false);
     }
 
     /// The current value label of one DEC private mode — the single copy of
@@ -219,38 +221,43 @@ impl Terminal {
             }
         }
     }
+}
 
-    /// Push the ModeChanged event when the mode's label actually moved —
-    /// the shared tail of DECSET/DECRST. The alt-screen trio (47/1047/1049)
-    /// emits from the screen-switch helpers instead.
-    fn emit_mode_changed(&mut self, param: u16, old_label: Option<String>, enabled: bool) {
-        if old_label == self.dec_mode_label(param) || matches!(param, 47 | 1047 | 1049) {
-            return;
-        }
-        use crate::terminal::TerminalEvent;
-        let mode_name = match param {
-            1 => "application_cursor",
-            4 => "insert_mode",
-            6 => "origin_mode",
-            7 => "auto_wrap",
-            20 => "line_feed_new_line_mode",
-            25 => "cursor_visible",
-            69 => "lr_margins",
-            9 => "mouse_x10",
-            1000 => "mouse_normal",
-            1002 => "mouse_button_event",
-            1003 => "mouse_any_event",
-            1004 => "focus_tracking",
-            1005 => "mouse_utf8",
-            1006 => "mouse_sgr",
-            1015 => "mouse_urxvt",
-            1049 => "alternate_screen",
-            2004 => "bracketed_paste",
-            2026 => "synchronized_updates",
-            80 => "sixel_display_mode",
-            _ => "unknown",
-        };
-        self.events
-            .push(TerminalEvent::ModeChanged(mode_name.to_string(), enabled));
+/// Push the ModeChanged event when the mode's label actually moved —
+/// the shared tail of DECSET/DECRST. The alt-screen trio (47/1047/1049)
+/// emits from the screen-switch helpers instead.
+fn emit_mode_changed(
+    events: &mut EventBroker,
+    param: u16,
+    old_label: Option<String>,
+    new_label: Option<String>,
+    enabled: bool,
+) {
+    if old_label == new_label || matches!(param, 47 | 1047 | 1049) {
+        return;
     }
+    use crate::terminal::TerminalEvent;
+    let mode_name = match param {
+        1 => "application_cursor",
+        4 => "insert_mode",
+        6 => "origin_mode",
+        7 => "auto_wrap",
+        20 => "line_feed_new_line_mode",
+        25 => "cursor_visible",
+        69 => "lr_margins",
+        9 => "mouse_x10",
+        1000 => "mouse_normal",
+        1002 => "mouse_button_event",
+        1003 => "mouse_any_event",
+        1004 => "focus_tracking",
+        1005 => "mouse_utf8",
+        1006 => "mouse_sgr",
+        1015 => "mouse_urxvt",
+        1049 => "alternate_screen",
+        2004 => "bracketed_paste",
+        2026 => "synchronized_updates",
+        80 => "sixel_display_mode",
+        _ => "unknown",
+    };
+    events.push(TerminalEvent::ModeChanged(mode_name.to_string(), enabled));
 }
