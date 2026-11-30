@@ -17,9 +17,13 @@ use crate::graphics::{
     GraphicsStore, ImageDimension, ImagePlacement, TerminalGraphic, MAX_IMAGE_PIXELS,
 };
 
-/// cap: Decoded bytes one kitty transmission may accumulate across chunks
-/// (SEC-116). The wire side carries base64 (+~33%); its cap lives in
-/// `apc_filter.rs` as `MAX_KITTY_APC_BYTES`.
+/// cap: Decoded bytes the kitty transmissions open at once may hold in
+/// flight, together (SEC-116) — one shared budget, however many streams a
+/// program interleaves, so the worst case stays this cap and is not
+/// multiplied by [`MAX_OPEN_KITTY_TRANSMISSIONS`]. A chunk that would push
+/// the shared total past it refuses the transmission it belongs to and
+/// leaves the others intact. The wire side carries base64 (+~33%); its
+/// per-APC cap lives in `apc_filter.rs` as `MAX_KITTY_APC_BYTES`.
 pub const MAX_KITTY_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 /// cap: Upper bound on one kitty zlib stream's decompressed output
@@ -27,6 +31,18 @@ pub const MAX_KITTY_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 /// allocation the decoder enforces, applied while inflating so a bomb
 /// fails streaming instead of after allocating.
 pub const MAX_KITTY_DECOMPRESSED_BYTES: usize = MAX_IMAGE_PIXELS * 4;
+
+/// cap: Chunked transmissions a terminal holds open at once, keyed by image
+/// id (SEC-116). This state is fed by untrusted program output, so it cannot
+/// grow without bound; the live transmission is one of the
+/// [`MAX_OPEN_KITTY_TRANSMISSIONS`], not additional to them. A transmission
+/// opened at the cap is refused (discarded whole, so its later chunks
+/// restart and are refused again until a slot frees) rather than evicting
+/// an older one, whose remaining chunks would then land in a parser that no
+/// longer holds their predecessors. The streams share one
+/// [`MAX_KITTY_PAYLOAD_BYTES`] payload budget; this cap bounds the parser
+/// state per stream, not the payload total.
+pub const MAX_OPEN_KITTY_TRANSMISSIONS: usize = 8;
 
 // `KittyParser` by stage (ARC-003): key/value + chunk parsing, command
 // dispatch against the graphics store, and payload/medium decoding.
@@ -277,9 +293,8 @@ pub struct KittyParser {
     pub more_chunks: bool,
     /// Accumulated data chunks
     data_chunks: Vec<Vec<u8>>,
-    /// Decoded bytes accumulated so far (SEC-116) — tracks the total
-    /// against [`MAX_KITTY_PAYLOAD_BYTES`]. Lives beside the chunks so
-    /// every `reset()` path (which rebuilds the parser) zeroes it too.
+    /// Decoded bytes accumulated by this transmission (SEC-116). The live
+    /// and parked counts share one [`MAX_KITTY_PAYLOAD_BYTES`] budget.
     data_bytes: usize,
     /// Delete target
     pub delete_target: Option<KittyDeleteTarget>,
@@ -337,6 +352,12 @@ pub struct KittyParser {
     /// and `t=t`) may load payloads from disk at all, and which forms —
     /// see [`FileMediaMode`]. Preserved by [`Self::reset`].
     pub allow_file_media: FileMediaMode,
+    /// The other open chunked transmissions, oldest first, each keyed by
+    /// its `i=` (see [`MAX_OPEN_KITTY_TRANSMISSIONS`]). Only the terminal's
+    /// own parser owns the list: a transmission lifted out to run takes the
+    /// list with it, and a parked parser's own list is empty. Preserved by
+    /// [`Self::reset`], which ends this transmission alone.
+    parked: Vec<KittyParser>,
     /// Raw parameters for debugging
     params: HashMap<String, String>,
 }

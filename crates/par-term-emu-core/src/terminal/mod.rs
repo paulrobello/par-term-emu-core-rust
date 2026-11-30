@@ -885,6 +885,18 @@ impl Terminal {
 
     /// Feed one completed Kitty APC payload to the Kitty parser and act on
     /// the result: query replies, graphic placement, and the q= reply matrix.
+    ///
+    /// The graphics protocol allows other escape codes between the chunks
+    /// of a transmission (m=1), including chunks of other transmissions, so
+    /// one parser cannot hold them all: a probe (`a=q`), put (`a=p`),
+    /// delete, or a rival header would overwrite the accumulated chunks.
+    /// Every open transmission is therefore parked between its chunks,
+    /// keyed by image id, and a payload first makes the transmission it
+    /// continues the live one ([`KittyParser::resume_transmission`]); a
+    /// payload naming no open transmission, such as a probe, runs on the
+    /// fresh live parser and leaves the parked ones alone. Whatever is
+    /// still open afterwards is parked again
+    /// ([`KittyParser::park_transmission`]).
     // Out of line and cold: inlined into `filter_apc_and_advance` this body
     // bloats `process()`, whose plain-text path never sees an APC.
     #[cold]
@@ -900,30 +912,9 @@ impl Terminal {
             }
         };
 
-        // A chunked transmission opened by an earlier frame (m=1) must
-        // survive interleaved Kitty commands: the graphics protocol allows
-        // other escape codes between chunks, and a probe (`a=q`), put
-        // (`a=p`), delete, or another header dispatched mid-transmission
-        // would otherwise overwrite this parser — corrupting or silently
-        // discarding the accumulated chunks (card 01a21eed). A payload with
-        // a DIFFERENT `a=` action parks the open transmission and runs on a
-        // fresh parser; payloads with no `a=` key (bare `m=` continuations)
-        // or the SAME action (kitty-doom's chunked `a=f` edits re-announce
-        // `a=f` on the final chunk) are the next chunk and keep merging into
-        // the open parser. Park, run the new command, then restore.
-        let new_action = KittyParser::payload_action(payload);
-        if self.kitty_parser.more_chunks
-            && new_action.is_some_and(|new| new != self.kitty_parser.action)
-        {
-            let parked = std::mem::take(&mut self.kitty_parser);
-            self.kitty_parser.retain_temp_files = parked.retain_temp_files;
-            self.kitty_parser.allow_file_media = parked.allow_file_media;
-            self.run_kitty_command(payload);
-            self.kitty_parser = parked;
-            return;
-        }
-
+        self.kitty_parser.resume_transmission(payload);
         self.run_kitty_command(payload);
+        self.kitty_parser.park_transmission();
     }
 
     /// Dispatch one Kitty payload against `self.kitty_parser`: chunk

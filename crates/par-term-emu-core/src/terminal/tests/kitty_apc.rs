@@ -211,6 +211,186 @@ fn chunked_transmission_survives_interleaved_put() {
     assert_eq!(data.as_ref(), pixel_data.as_slice());
 }
 
+/// Two chunked `a=T` transmissions for different images, with the chunks
+/// alternating between them, must both complete: each image is stored with
+/// its own payload and dimensions, as if the other transmission were not
+/// in flight. Chunks name their image with `i=`. (f=24 RGB: `AQID` is one
+/// pixel, `BwgJ` + `CgsMDQ4P` the 1x3 image's bytes.)
+#[test]
+fn chunked_by_id_interleaves_transmit_display() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,i=1,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Ga=T,f=24,i=2,s=1,v=3,q=2,m=1;BwgJ\x1b\\");
+    term.process(b"\x1b_Gi=1,m=0;BAUG\x1b\\");
+    term.process(b"\x1b_Gi=2,m=0;CgsMDQ4P\x1b\\");
+
+    assert_eq!(term.graphics_count(), 2, "both images must be displayed");
+    let store = &term.graphics.graphics_store;
+    let (w, h, pixels) = store.get_kitty_image(1).expect("image 1 must complete");
+    assert_eq!((w, h), (2, 1));
+    assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+    let (w, h, pixels) = store.get_kitty_image(2).expect("image 2 must complete");
+    assert_eq!((w, h), (1, 3));
+    assert_eq!(
+        pixels.as_slice(),
+        [7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255]
+    );
+}
+
+/// The kitty-doom animation shape: chunked `a=f` edits of two placed
+/// images, interleaved, each chunk re-announcing `a=f` and its image. Both
+/// images must show their own edited pixels afterwards.
+#[test]
+fn chunked_by_id_interleaves_frame_edits() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,i=1,s=2,v=1,q=2;AAAAAAAA\x1b\\");
+    term.process(b"\x1b_Ga=T,f=24,i=2,s=1,v=3,q=2;AAAAAAAAAAAA\x1b\\");
+    term.process(b"\x1b_Ga=f,r=1,i=1,f=24,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Ga=f,r=1,i=2,f=24,s=1,v=3,q=2,m=1;BwgJ\x1b\\");
+    term.process(b"\x1b_Ga=f,r=1,i=1,q=2,m=0;BAUG\x1b\\");
+    term.process(b"\x1b_Ga=f,r=1,i=2,q=2,m=0;CgsMDQ4P\x1b\\");
+
+    let graphics = term.graphics.graphics_store.all_graphics();
+    let first = graphics
+        .iter()
+        .find(|g| g.kitty_image_id == Some(1))
+        .unwrap();
+    let second = graphics
+        .iter()
+        .find(|g| g.kitty_image_id == Some(2))
+        .unwrap();
+    assert_eq!(first.pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+    assert_eq!(
+        second.pixels.as_slice(),
+        [7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255]
+    );
+}
+
+/// A bare `m=0` frame carries no `a=` or `i=` and so continues the
+/// transmission fed most recently; a second one then completes the only
+/// transmission left open. Neither may be merged into the other.
+#[test]
+fn chunked_by_id_preserves_bare_continuations() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=t,f=24,i=1,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Ga=t,f=24,i=2,s=2,v=1,q=2,m=1;BwgJ\x1b\\");
+    term.process(b"\x1b_Gm=0;CgsM\x1b\\");
+    term.process(b"\x1b_Gm=0;BAUG\x1b\\");
+
+    let store = &term.graphics.graphics_store;
+    let (_, _, pixels) = store
+        .get_kitty_image(2)
+        .expect("bare final chunk must complete the newest open stream");
+    assert_eq!(pixels.as_slice(), [7, 8, 9, 255, 10, 11, 12, 255]);
+    let (_, _, pixels) = store
+        .get_kitty_image(1)
+        .expect("remaining stream must accept a bare final chunk");
+    assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+}
+
+/// A chunked transmission that names no image keeps its single-slot
+/// behavior: the bare final chunk completes it, and the displayed graphic
+/// carries no kitty image id.
+#[test]
+fn chunked_by_id_preserves_anonymous_transmit_display() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Gm=0;BAUG\x1b\\");
+
+    let graphics = term.graphics.graphics_store.all_graphics();
+    assert_eq!(graphics.len(), 1);
+    assert_eq!(graphics[0].kitty_image_id, None);
+    assert_eq!((graphics[0].width, graphics[0].height), (2, 1));
+    assert_eq!(graphics[0].pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+}
+
+/// A same-action command for another image that completes in one frame
+/// while a chunked transmission is open is a command of its own: it stores
+/// its image, and the open transmission still completes with its chunks.
+#[test]
+fn chunked_by_id_single_frame_command_mid_transmission_leaves_stream_intact() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,i=1,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    // Same action, other image, complete in one frame: a command of its own.
+    term.process(b"\x1b_Ga=T,f=24,i=2,s=2,v=1,q=2;AQIDBAUG\x1b\\");
+    term.process(b"\x1b_Gi=1,m=0;BAUG\x1b\\");
+
+    let store = &term.graphics.graphics_store;
+    for id in 1..=2 {
+        let (_, _, pixels) = store
+            .get_kitty_image(id)
+            .unwrap_or_else(|| panic!("image {id} must complete"));
+        assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+}
+
+/// At most `MAX_OPEN_KITTY_TRANSMISSIONS` (8) chunked transmissions stay
+/// open; a ninth is refused and never completes, while the eight admitted
+/// ones each complete with their own payload. Once they have completed,
+/// the refused image can be transmitted again.
+#[test]
+fn chunked_by_id_refuses_new_transmission_at_capacity() {
+    let mut term = Terminal::new(80, 24);
+    for id in 1..=9 {
+        term.process(format!("\x1b_Ga=t,f=24,i={id},s=2,v=1,q=2,m=1;AQID\x1b\\").as_bytes());
+    }
+    for id in (1..=9).rev() {
+        term.process(format!("\x1b_Gi={id},m=0;BAUG\x1b\\").as_bytes());
+    }
+
+    let store = &term.graphics.graphics_store;
+    for id in 1..=8 {
+        let (_, _, pixels) = store
+            .get_kitty_image(id)
+            .unwrap_or_else(|| panic!("admitted image {id} must complete"));
+        assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+    assert!(
+        store.get_kitty_image(9).is_none(),
+        "ninth stream must be refused"
+    );
+
+    term.process(b"\x1b_Ga=t,f=24,i=9,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Gi=9,m=0;BAUG\x1b\\");
+    assert!(
+        term.graphics.graphics_store.get_kitty_image(9).is_some(),
+        "capacity must free up when streams complete"
+    );
+}
+
+/// SEC-116: the in-flight payload budget is one `MAX_KITTY_PAYLOAD_BYTES`
+/// shared by every open transmission, not one per transmission, so
+/// concurrent streams cannot multiply what a program can hold in memory.
+/// Two streams that each fit the cap but exceed it together: the chunk that
+/// crosses the shared total refuses the stream it belongs to (which then
+/// never completes), and the other stream still completes intact. Each
+/// APC carries ~45 MiB of base64, within the per-APC cap.
+#[test]
+fn chunked_by_id_shares_one_payload_budget_across_transmissions() {
+    // 34 MiB decoded per stream (f=32 RGBA, 4096 x 2176 pixels): two of
+    // them are 68 MiB, past the 64 MiB cap.
+    const BYTES: usize = 34 * 1024 * 1024;
+    let pixels = vec![7u8; BYTES];
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pixels);
+    let mut term = Terminal::new(80, 24);
+    for id in 1..=2 {
+        term.process(format!("\x1b_Ga=t,f=32,i={id},s=4096,v=2176,q=2,m=1;{b64}\x1b\\").as_bytes());
+    }
+    term.process(b"\x1b_Gi=2,m=0;\x1b\\");
+    term.process(b"\x1b_Gi=1,m=0;\x1b\\");
+
+    let store = &term.graphics.graphics_store;
+    let (w, h, actual) = store
+        .get_kitty_image(1)
+        .expect("the first stream must complete");
+    assert_eq!((w, h), (4096, 2176));
+    assert_eq!(actual.as_slice(), pixels.as_slice());
+    assert!(
+        store.get_kitty_image(2).is_none(),
+        "the second stream exceeded the shared budget and must not complete"
+    );
+}
+
 #[test]
 fn passes_surrounding_text_through() {
     let mut term = Terminal::new(80, 24);

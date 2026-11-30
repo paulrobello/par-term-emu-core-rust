@@ -40,38 +40,87 @@ impl KittyParser {
     pub fn reset(&mut self) {
         let retain_temp_files = self.retain_temp_files;
         let allow_file_media = self.allow_file_media;
+        let parked = std::mem::take(&mut self.parked);
         *self = Self::default();
         self.retain_temp_files = retain_temp_files;
         self.allow_file_media = allow_file_media;
+        self.parked = parked;
     }
 
-    /// The action a payload carries in its params section (`a=` key), via
-    /// the same mapping [`KittyAction::from_char`] applies during parse.
-    /// `None` when the payload carries no `a=` key — a bare `m=` frame, i.e.
-    /// a continuation of whatever transmission is open.
-    ///
-    /// Emitters that repeat the action key on later chunks of the same
-    /// chunked command (kitty-doom's `a=f` edits) repeat their own action,
-    /// so a payload whose action differs from the open transmission's
-    /// action is a different command arriving between that transmission's
-    /// chunks.
-    pub(crate) fn payload_action(payload: &str) -> Option<KittyAction> {
+    /// Make the transmission `payload` continues the live one, before the
+    /// caller parses `payload` into it. A payload carrying `i=` continues
+    /// the open transmission with that id; one without continues the most
+    /// recently fed open transmission — a bare `m=` frame, or kitty-doom's
+    /// final `a=f` chunk that names no image. A payload whose `a=` action
+    /// differs from the matched transmission's is a command of its own
+    /// (a probe or put between chunks) and resumes nothing, so the caller's
+    /// own park-and-run applies. No match leaves the live parser as is.
+    pub(crate) fn resume_transmission(&mut self, payload: &str) {
+        let (mut action, mut image_id) = (None, None);
         let params = payload
             .split_once(';')
             .map_or(payload, |(params, _)| params);
-        params
-            .split(',')
-            .find_map(|pair| {
-                pair.split_once('=')
-                    .filter(|(key, _)| *key == "a")
-                    .map(|(_, value)| value)
-            })
-            .and_then(|value| value.chars().next())
-            // Same mapping parse_chunk applies (unknown chars fall through
-            // to the default action), so an unknown action char compares
-            // against the open action the same way it would overwrite it
-            // during a merge.
-            .map(|c| KittyAction::from_char(c).unwrap_or_default())
+        for (key, value) in params.split(',').filter_map(|pair| pair.split_once('=')) {
+            match key {
+                "a" => {
+                    if let Some(c) = value.chars().next() {
+                        action = Some(KittyAction::from_char(c).unwrap_or_default());
+                    }
+                }
+                "i" => image_id = Some(value.parse::<u32>().ok()),
+                _ => {}
+            }
+        }
+
+        // The list is oldest first, so its last entry is the transmission
+        // fed most recently: the only one a chunk naming no image can mean.
+        let index = match image_id {
+            Some(id) => self.parked.iter().position(|p| p.image_id == id),
+            None => self.parked.len().checked_sub(1),
+        };
+        if let Some(index) =
+            index.filter(|&index| action.is_none_or(|a| a == self.parked[index].action))
+        {
+            let mut resumed = self.parked.remove(index);
+            resumed.allow_file_media = self.allow_file_media;
+            resumed.retain_temp_files = self.retain_temp_files;
+            resumed.parked = std::mem::take(&mut self.parked);
+            *self = resumed;
+        }
+    }
+
+    /// After parsing a chunk, file the live transmission away if it still
+    /// has chunks outstanding, leaving a fresh live parser for the next
+    /// payload — so every open transmission is parked between its chunks
+    /// and none is privileged. A transmission is refused instead when the
+    /// list is full or already holds its image id (the id would then name
+    /// two streams); a refused one is reset, discarding its chunks, so its
+    /// later chunks restart and are refused again until a slot frees. A
+    /// transmission that completed or failed has already been reset and is
+    /// left alone.
+    pub(crate) fn park_transmission(&mut self) {
+        if !self.more_chunks {
+            return;
+        }
+        let mut parked = std::mem::take(&mut self.parked);
+        // The live parser owns the list; the one being filed away must not
+        // carry it, or the next lift would hand it a stale copy.
+        if parked.len() < MAX_OPEN_KITTY_TRANSMISSIONS
+            && !parked.iter().any(|p| p.image_id == self.image_id)
+        {
+            let open = std::mem::replace(
+                self,
+                Self {
+                    retain_temp_files: self.retain_temp_files,
+                    allow_file_media: self.allow_file_media,
+                    ..Self::default()
+                },
+            );
+            parked.push(open);
+        } else {
+            self.reset();
+        }
+        self.parked = parked;
     }
 
     /// Parse a Kitty graphics payload
@@ -251,7 +300,8 @@ impl KittyParser {
     }
 
     /// Decode one chunk's base64 payload and append it to the transmission,
-    /// enforcing the cumulative [`MAX_KITTY_PAYLOAD_BYTES`] cap.
+    /// charging it to the one [`MAX_KITTY_PAYLOAD_BYTES`] budget every open
+    /// transmission shares.
     fn accumulate_data(&mut self, data_str: &str) -> Result<(), GraphicsError> {
         // Try STANDARD first (with padding), then NO_PAD if that fails
         // This handles both padded and unpadded base64 (Kitty allows both)
@@ -260,9 +310,11 @@ impl KittyParser {
                 base64::Engine::decode(&base64::engine::general_purpose::STANDARD_NO_PAD, data_str)
             })
             .map_err(|e| GraphicsError::Base64Error(e.to_string()))?;
-        if self.data_bytes + decoded.len() > MAX_KITTY_PAYLOAD_BYTES {
-            // Over the cap: drop the accumulated transmission entirely
-            // so a later one starts from zero, not from the overflow.
+        let parked_bytes: usize = self.parked.iter().map(|p| p.data_bytes).sum();
+        if parked_bytes + self.data_bytes + decoded.len() > MAX_KITTY_PAYLOAD_BYTES {
+            // Over the cap: drop this transmission entirely, so a later
+            // chunk of it starts from zero rather than the overflow, and
+            // its bytes return to the budget the others still share.
             self.reset();
             return Err(GraphicsError::KittyError(format!(
                 "payload exceeds {} bytes",
