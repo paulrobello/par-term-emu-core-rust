@@ -610,6 +610,7 @@ fn restore_pane_screen(
         // A pane whose grid file was missing at load (v4) carries no
         // snapshot: nothing to re-hang — the pane keeps its freshly
         // spawned empty terminal rather than failing the boot.
+        restored.set_cell_borders(true);
         let mut snapshot = pane.terminal.clone()?;
         // ARC-113c2: the snapshot's grid dims are state-file input exactly
         // like the window size, so clamp them before

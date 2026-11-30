@@ -601,6 +601,11 @@ pub enum MuxCommand {
         /// `-b rrggbb`: the theme background (OSC 11's answer).
         bg: Option<(u8, u8, u8)>,
     },
+    /// Report cell-border support for the issuing control connection.
+    SetClientCellBorders {
+        /// The host feature list, or `None` to withdraw it.
+        report: Option<(PaneId, par_term_emu_core::cell_borders::CellBorderFeatures)>,
+    },
     /// Retrieve the paste buffer's content.
     ShowBuffer,
     /// Write the paste buffer's content to a pane, as `send-keys` would.
@@ -930,6 +935,7 @@ impl MuxCommand {
             | MuxCommand::ShowBuffer
             | MuxCommand::PasteBuffer { .. }
             | MuxCommand::SetClientColors { .. }
+            | MuxCommand::SetClientCellBorders { .. }
             | MuxCommand::ShowNotification { .. }
             // Reload-config mutates the daemon's in-memory settings
             // copies, but nothing the persistence format carries — the
@@ -1711,6 +1717,11 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("agent-explain", parse_agent_explain, &[]),
     ("adopt-pane", parse_adopt_pane, &[]),
     ("set-buffer", parse_set_buffer, &[]),
+    (
+        "set-client-cell-borders",
+        parse_set_client_cell_borders,
+        &["features"],
+    ),
     ("set-client-colors", parse_set_client_colors, &[]),
     ("set-environment", parse_set_environment, &[]),
     ("show-buffer", parse_show_buffer, &[]),

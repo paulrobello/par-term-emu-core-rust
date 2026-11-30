@@ -136,6 +136,28 @@ pub(super) fn parse_hex_color(raw: &str, flag: &str) -> Result<(u8, u8, u8), Str
     Ok((byte(0), byte(2), byte(4)))
 }
 
+pub(super) fn parse_set_client_cell_borders(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let report = match a.args {
+        ["-c"] => None,
+        ["-t", pane, "-f", list] if !list.starts_with('-') => {
+            let features = list
+                .parse::<par_term_emu_core::cell_borders::CellBorderFeatures>()
+                .unwrap();
+            if features.is_empty() {
+                return Err("set-client-cell-borders: no recognized features".into());
+            }
+            let id = pane
+                .strip_prefix('%')
+                .and_then(|id| id.parse().ok())
+                .map(PaneId)
+                .ok_or("expected %PANE")?;
+            Some((id, features))
+        }
+        _ => return Err("usage: set-client-cell-borders -t %PANE -f FEATURES or -c".into()),
+    };
+    Ok(MuxCommand::SetClientCellBorders { report })
+}
+
 pub(super) fn parse_set_client_colors(a: &Args<'_>) -> Result<MuxCommand, String> {
     let fg = match a.flag("-f") {
         Some(raw) => Some(parse_hex_color(&raw, "-f")?),

@@ -189,6 +189,9 @@ def build_schema(root: Path) -> dict:
         "format": FORMAT,
         "source": "crates/par-mux/src/mux/command/mod.rs COMMANDS + docs/MUX.md Command Reference",
         "daemon_features": daemon_features,
+        "client_settings": {
+            "cell-borders": {"enum": ["auto", "on", "off"], "default": "auto"},
+        },
         "commands": [
             {
                 "name": name,

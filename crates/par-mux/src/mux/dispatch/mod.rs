@@ -284,6 +284,7 @@ fn route_command(
         | MuxCommand::WaitOutput { .. }
         | MuxCommand::SetBuffer { .. }
         | MuxCommand::SetClientColors { .. }
+        | MuxCommand::SetClientCellBorders { .. }
         | MuxCommand::SetEnvironment { .. }
         | MuxCommand::ShowBuffer
         | MuxCommand::PasteBuffer { .. }

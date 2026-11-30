@@ -124,6 +124,7 @@ impl MuxTree {
             kill_detached(pane);
             return Err(MuxError::NoSuchPane(target));
         }
+        self.configure_pane_borders(&pane, self.session_of_window(window_id));
         self.panes.insert(pane_id, pane);
         // Through the choke point: it ends the zoom that would hide the
         // new pane, indexes the new pane (ARC-096), and re-fits every
@@ -846,6 +847,7 @@ impl MuxTree {
     /// displaying — the disconnect path: with the constraining report gone
     /// the window may grow to the remaining viewers' minimum.
     pub fn clear_client_view(&mut self, client_id: u64) -> Vec<WindowId> {
+        self.set_client_cell_borders(client_id, None);
         self.client_focus.remove(&client_id);
         self.streaming_mirrors.remove(&client_id);
         let Some(removed) = self.client_views.remove(&client_id) else {
@@ -997,6 +999,61 @@ impl MuxTree {
                 }
             });
         }
+    }
+
+    fn cell_border_features(
+        &self,
+        session: SessionId,
+    ) -> Option<par_term_emu_core::cell_borders::CellBorderFeatures> {
+        self.client_cell_borders
+            .values()
+            .filter_map(|&(id, f)| (id == session).then_some(f))
+            .reduce(|a, b| a & b)
+    }
+
+    pub(crate) fn set_client_cell_borders(
+        &mut self,
+        id: u64,
+        report: Option<(
+            SessionId,
+            par_term_emu_core::cell_borders::CellBorderFeatures,
+        )>,
+    ) {
+        let old = match report {
+            Some(report) => self.client_cell_borders.insert(id, report),
+            None => self.client_cell_borders.remove(&id),
+        };
+        if old == report {
+            return;
+        }
+        for session in [
+            old.map(|r| r.0)
+                .filter(|id| Some(*id) != report.map(|r| r.0)),
+            report.map(|r| r.0),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let features = self.cell_border_features(session);
+            if let Some(session) = self.sessions.get(&session) {
+                for pane in session
+                    .windows
+                    .iter()
+                    .filter_map(|id| self.windows.get(id))
+                    .flat_map(MuxWindow::panes)
+                    .filter_map(|id| self.panes.get(&id))
+                {
+                    pane.with_terminal_mut(|term| term.set_cell_border_features(features));
+                }
+            }
+        }
+    }
+
+    pub(super) fn configure_pane_borders(&self, pane: &MuxPane, session: Option<SessionId>) {
+        pane.with_terminal_mut(|term| {
+            term.set_cell_borders(true);
+            term.set_cell_border_features(session.and_then(|id| self.cell_border_features(id)));
+        });
     }
 
     /// Apply the recorded cell pixel size to one just-inserted pane — the

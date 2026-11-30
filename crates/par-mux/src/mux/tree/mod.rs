@@ -487,6 +487,13 @@ pub struct MuxTree {
     /// on attach.
     pub(crate) client_fg: Option<Color>,
     pub(crate) client_bg: Option<Color>,
+    client_cell_borders: HashMap<
+        u64,
+        (
+            SessionId,
+            par_term_emu_core::cell_borders::CellBorderFeatures,
+        ),
+    >,
     /// Reverse index pane → window (ARC-096), so [`Self::window_of_pane`]
     /// is a map lookup instead of a scan of every window's layout under
     /// the tree lock. Maintained where a window's pane set changes: in
@@ -566,6 +573,7 @@ impl MuxTree {
             client_cell_pixels: None,
             client_fg: None,
             client_bg: None,
+            client_cell_borders: HashMap::new(),
             pane_window: HashMap::new(),
             window_session: HashMap::new(),
             session_workspace: HashMap::new(),

@@ -6,6 +6,16 @@
     "replay-held-state",
     "window-add-replay"
   ],
+  "client_settings": {
+    "cell-borders": {
+      "enum": [
+        "auto",
+        "on",
+        "off"
+      ],
+      "default": "auto"
+    }
+  },
   "commands": [
     {
       "name": "adopt-pane",
@@ -491,6 +501,18 @@
         "-H"
       ],
       "synopsis": "<content> or -H <hex bytes…> (one byte per token, the send-keys -H form — the escape hatch for content a line-delimited wire cannot carry, newlines included)"
+    },
+    {
+      "name": "set-client-cell-borders",
+      "features": [
+        "features"
+      ],
+      "flags": [
+        "-c",
+        "-f",
+        "-t"
+      ],
+      "synopsis": "-t %PANE -f FEATURES or -c"
     },
     {
       "name": "set-client-colors",

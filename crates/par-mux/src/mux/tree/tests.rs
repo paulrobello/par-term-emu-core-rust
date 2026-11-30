@@ -3276,3 +3276,45 @@ fn resize_pane_relative_and_absolute_agree_on_resizability() {
         }
     }
 }
+
+#[test]
+fn cell_border_reports_gate_queries_and_survive_viewer_changes() {
+    use par_term_emu_core::cell_borders::CellBorderFeatures as F;
+    let mut tree = tree();
+    let session = tree.new_session("border-test", 80, 24).unwrap();
+    let first = tree
+        .window(tree.session(session).unwrap().windows[0])
+        .unwrap()
+        .panes()[0];
+    let reply = |tree: &MuxTree, id| {
+        tree.pane(id).unwrap().with_terminal_mut(|term| {
+            assert!(term.cell_borders_enabled());
+            term.process(b"\x1bP1+bcell-border;q\x1b\\\x1b[c");
+            String::from_utf8(term.drain_responses()).unwrap()
+        })
+    };
+    assert!(reply(&tree, first).starts_with("\x1b[?"));
+    tree.set_client_cell_borders(1, Some((session, F::REQUIRED | F::STYLE)));
+    tree.set_client_cell_borders(2, Some((session, F::REQUIRED | F::ROUND)));
+    let later = tree.new_window(session, "later", 80, 24).unwrap();
+    for id in [first, tree.window(later).unwrap().panes()[0]] {
+        assert!(reply(&tree, id).starts_with(&format!(
+            "\x1bP1+bcell-border;ok;1;{}\x1b\\\x1b[?",
+            F::REQUIRED
+        )));
+    }
+    tree.clear_client_view(2);
+    assert!(reply(&tree, first).contains(",style\x1b\\"));
+    let other = tree.new_session("unrelated", 80, 24).unwrap();
+    let other_pane = tree
+        .window(tree.session(other).unwrap().windows[0])
+        .unwrap()
+        .panes()[0];
+    assert!(reply(&tree, other_pane).starts_with("\x1b[?"));
+    tree.set_client_cell_borders(1, Some((other, F::REQUIRED)));
+    assert!(reply(&tree, first).starts_with("\x1b[?"));
+    assert!(reply(&tree, other_pane).starts_with("\x1bP1+bcell-border;ok;"));
+    tree.clear_client_view(1);
+    assert!(reply(&tree, other_pane).starts_with("\x1b[?"));
+    assert!(reply(&tree, first).starts_with("\x1b[?"));
+}

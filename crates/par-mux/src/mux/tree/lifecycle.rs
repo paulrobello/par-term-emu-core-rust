@@ -309,6 +309,7 @@ impl MuxTree {
             workspace_id,
         } = plan;
         let window_name = window_name.unwrap_or_else(|| name.clone());
+        self.configure_pane_borders(&pane, Some(session_id));
         self.panes.insert(pane_id, pane);
         self.apply_cell_pixels(pane_id, cols, rows);
         self.sessions.insert(
@@ -438,6 +439,7 @@ impl MuxTree {
             kill_detached(pane);
             return Err(MuxError::NoSuchSession(session_id));
         }
+        self.configure_pane_borders(&pane, Some(session_id));
         self.panes.insert(pane_id, pane);
         self.apply_cell_pixels(pane_id, cols, rows);
         self.insert_window(
@@ -624,6 +626,7 @@ impl MuxTree {
             kill_detached(pane);
             return Err(MuxError::NoSuchWindow(plan.window_id));
         }
+        self.configure_pane_borders(&pane, self.session_of_window(plan.window_id));
         let user_title = plan.user_title.clone();
         let old = self
             .panes

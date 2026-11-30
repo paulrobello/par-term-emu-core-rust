@@ -27,6 +27,25 @@ pub(super) fn route_buffer_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outcom
         } => cmd_wait_output(ctx, pane, pattern, timeout_ms, start_line, end_line),
         MuxCommand::SetBuffer { content } => cmd_set_buffer(ctx, content),
         MuxCommand::SetClientColors { fg, bg } => cmd_set_client_colors(ctx, fg, bg),
+        MuxCommand::SetClientCellBorders { report } => {
+            let Some(id) = ctx.client_id else {
+                return Outcome::err(ctx, "set-client-cell-borders requires a control connection");
+            };
+            let mut tree = ctx.tree.lock();
+            let scoped = if let Some((pane, features)) = report {
+                let Some(session) = tree
+                    .window_of_pane(pane)
+                    .and_then(|window| tree.session_of_window(window))
+                else {
+                    return Outcome::err(ctx, "set-client-cell-borders: no such pane");
+                };
+                Some((session, features))
+            } else {
+                None
+            };
+            tree.set_client_cell_borders(id, scoped);
+            Outcome::ok(ctx, "")
+        }
         MuxCommand::SetEnvironment {
             session,
             name,
