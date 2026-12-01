@@ -20,7 +20,7 @@
 # Licensed under the Apache License, Version 2.0 as pattern data derived
 # from herdr; see herdr's LICENSE file for the license text.
 id = "codex"
-version = "2026.09.15.1-parmux2"
+version = "2026.09.15.1-parmux3"
 updated_at = "2026-09-15T00:00:00Z"
 
 # idle_fallback ports herdr's engine default for a known agent with no
@@ -82,6 +82,37 @@ any = [
   { contains = ["yes (y)"] },
   { contains = ["do you want to"], any = [{ contains = ["yes"] }, { contains = ["❯"] }] },
   { contains = ["would you like to"], any = [{ contains = ["yes"] }, { contains = ["❯"] }] },
+]
+
+# The request_user_input menu (codex 0.172, measured 2026-11-30, card
+# 01a22f740617): "Question 1/1 (1 unanswered)" in the composer area while
+# the agent waits on the user. Codex fires no hook event for this menu —
+# its five lifecycle events are SessionStart, UserPromptSubmit,
+# PermissionRequest, Stop and SessionEnd — so the hook tier never sees it
+# and the daemon promotes a hook `working` state on this screen match.
+[[rules]]
+id = "request_user_input_menu"
+state = "question"
+priority = 920
+region = "bottom_non_empty_lines(20)"
+all = [
+  { regex = ['Question\s+\d+/\d+'] },
+  { regex = ['\(\d+ unanswered\)'] },
+]
+
+# The screen after Escape cancels a turn (card 01a22f740b42): codex shows
+# "Conversation interrupted" above its empty composer and fires no Stop
+# hook event, so a hook state set during the interrupted turn would stick
+# forever (hook state outranks the scrape tier). The composer guard keeps
+# a mid-redraw screen from reading as idle.
+[[rules]]
+id = "conversation_interrupted"
+state = "idle"
+priority = 500
+region = "whole"
+all = [
+  { contains = ["Conversation interrupted"] },
+  { regex = ['(?m)^›'] },
 ]
 
 [[rules]]

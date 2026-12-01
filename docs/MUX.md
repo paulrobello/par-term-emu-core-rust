@@ -999,6 +999,18 @@ fanning one report to every discovered socket — including daemons that own
 no matching pane — is harmless. `muse resume` is workspace-scoped, which is
 what makes even a wrong-pane tier-3 pick safe to restore.
 
+Codex fires no hook event for its `request_user_input` menu and no Stop
+when Escape interrupts a turn, so a codex hook state can outlive the
+screen it described. The daemon's scrape tick runs a bounded screen
+override on hook-authoritative panes: a matching `question` scrape rule
+(the tight `request_user_input_menu` pattern) raises a hook `working`
+state to `question`, and a TOP-priority `idle` rule match — which
+certifies no prompt rule matched, since every prompt rule outranks the
+idle rules — lowers a stale hook `working`/`question` state through the
+seen rule (`done` unviewed, `idle` viewed). Provenance stays `hook` and
+`agent_state_rule` records the screen evidence as
+`hook+scrape:<rule-id>`, which `agent-explain` reports.
+
 The droid, copilot, cursor, qwen, qodercli, kimi, devin, and mastracode
 arms are ports of herdr's integrations (Apache-2.0), each entries in the
 agent's own config file whose reporter sends `pane.report_agent_session`

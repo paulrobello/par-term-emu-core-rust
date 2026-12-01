@@ -1325,3 +1325,30 @@ fn agent_prompt_mesh_refuses_when_no_registry_entry_matches() {
         "prompt text must not reach the PTY: {pane_text:?}"
     );
 }
+
+/// A Codex `request_user_input` menu pane reads `question` (the daemon's
+/// hook-screen override), and `agent-prompt` refuses it and types nothing:
+/// the Enter the caller sent could otherwise answer the menu (card
+/// 01a22f740617 criterion 2).
+#[test]
+fn agent_prompt_refuses_a_hook_question_pane_and_types_nothing() {
+    let f = Fixture::new();
+    f.wait_for_shell();
+    f.report("codex", "question", 1);
+    let (lines, ok) = body(&f.run("agent-prompt -t %0 -w -T 600 -- press enter for me"));
+    assert!(!ok, "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("asking a question")),
+        "{lines:?}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let pane_text = {
+        let guard = f.tree.lock();
+        let pane = guard.pane(PANE).expect("pane alive");
+        pane.terminal().read().content()
+    };
+    assert!(
+        !pane_text.contains("press enter for me"),
+        "prompt text must not reach the PTY: {pane_text:?}"
+    );
+}

@@ -182,6 +182,17 @@ pub(crate) fn scrape_tick_with(
                     }
                 }
             }
+            if prior_source.as_deref() == Some("hook") {
+                hook_screen_override(
+                    pane,
+                    engine,
+                    &agent,
+                    pane_id,
+                    &ws,
+                    in_view,
+                    &mut notifications,
+                );
+            }
             continue;
         }
         let Some(set) = engine.set_for(&agent) else {
@@ -309,6 +320,79 @@ pub(crate) fn classify_claimed_pane(
         ws,
         msg: String::new(),
     })
+}
+
+/// The bounded screen-is-truth overrides of hook authority (cards
+/// 01a22f740617 / 01a22f740b42): codex fires no hook event for its
+/// request_user_input menu and no Stop when Escape interrupts a turn, so a
+/// hook state can outlive the screen it described while remaining
+/// permanently authoritative over the scrape tier. The screen breaks the
+/// tie, bounded twice: the override only ever raises to `question` (from
+/// `working`, on any matching question rule), and it only ever lowers to
+/// the seen rule's `idle`/`done` when the top scrape rule is a positive
+/// idle match — every prompt rule outranks the idle rules, so a top idle
+/// match certifies no prompt is on screen. Provenance stays `hook`; the
+/// stale `agent_message` clears; `agent_state_rule` records the screen
+/// evidence as `hook+scrape:<rule>`.
+fn hook_screen_override(
+    pane: &mut MuxPane,
+    engine: &ScrapeEngine,
+    agent: &str,
+    pane_id: PaneId,
+    ws: &str,
+    in_view: bool,
+    notifications: &mut Vec<TmuxNotification>,
+) {
+    let Some(set) = engine.set_for(agent) else {
+        return;
+    };
+    let prior_state = pane.metadata().get("agent_state").map(String::as_str);
+    let snapshot = {
+        let terminal = pane.terminal();
+        let term = terminal.read();
+        PaneSnapshot {
+            title: term.title().to_string(),
+            screen: term.content(),
+        }
+    };
+    let outcome: Option<(&str, &str, bool)> = if prior_state == Some("working") {
+        // A matching question rule raises the state (the menu pattern is
+        // tight enough that the top-rule priority does not matter); with
+        // no question on screen, a top idle match still demotes a stale
+        // working state.
+        set.matches_state(&snapshot, "question")
+            .map(|(state, rule)| (state, rule, false))
+            .or_else(|| {
+                set.evaluate(&snapshot)
+                    .filter(|(state, _)| *state == "idle")
+                    .map(|(state, rule)| (state, rule, true))
+            })
+    } else if matches!(prior_state, Some("working" | "question")) {
+        set.evaluate(&snapshot)
+            .filter(|(state, _)| *state == "idle")
+            .map(|(state, rule)| (state, rule, true))
+    } else {
+        None
+    };
+    let Some((state, rule, needs_seen_derive)) = outcome else {
+        return;
+    };
+    let final_state = if needs_seen_derive {
+        crate::mux::hooks::derive_state(prior_state, "idle", in_view)
+    } else {
+        state
+    };
+    pane.set_metadata("agent_state", final_state);
+    pane.set_metadata("agent_state_rule", &format!("hook+scrape:{rule}"));
+    pane.clear_metadata(&["agent_message"]);
+    notifications.push(TmuxNotification::AgentStateChanged {
+        pane_id: pane_id.to_string(),
+        agent: agent.to_string(),
+        state: final_state.to_string(),
+        source: "hook+scrape".to_string(),
+        ws: ws.to_string(),
+        msg: String::new(),
+    });
 }
 
 #[cfg(test)]
@@ -450,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_report_wins_and_the_tick_never_overwrites_it() {
+    fn a_hook_report_wins_over_the_scrape_tier() {
         let (tree, pane_id) = tree_with_pane();
         {
             let mut guard = tree.lock();
@@ -496,6 +580,166 @@ mod tests {
         let guard = tree.lock();
         let pane = guard.pane(pane_id).expect("pane exists");
         assert!(!pane.metadata().contains_key("agent_state"));
+    }
+
+    // ---- the hook-screen overrides (cards 01a22f740617 / 01a22f740b42) ----
+
+    /// The request_user_input menu on screen raises a hook `working` state
+    /// to `question`, provenance intact. Codex fires no hook event for this
+    /// menu, so without the override the pane read `working` forever.
+    #[test]
+    fn a_codex_menu_screen_promotes_hook_working_to_question() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "working");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(
+            &tree,
+            pane_id,
+            b"\x1b]0;codex\x07Question 1/1 (1 unanswered)\r\n",
+        );
+        let notifications = scrape_tick(&tree, &engine);
+        assert_eq!(notifications.len(), 1, "one transition");
+        assert_eq!(
+            notifications[0],
+            TmuxNotification::AgentStateChanged {
+                pane_id: pane_id.to_string(),
+                agent: "codex".to_string(),
+                state: "question".to_string(),
+                source: "hook+scrape".to_string(),
+                ws: tree
+                    .lock()
+                    .workspace_of_pane(pane_id)
+                    .map(|w| w.to_string())
+                    .unwrap_or_default(),
+                msg: String::new(),
+            }
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "the menu promotes working to question"
+        );
+        assert_eq!(
+            pane.metadata()
+                .get("agent_state_source")
+                .map(String::as_str),
+            Some("hook"),
+            "provenance stays hook"
+        );
+        assert_eq!(
+            pane.metadata().get("agent_state_rule").map(String::as_str),
+            Some("hook+scrape:request_user_input_menu")
+        );
+    }
+
+    /// The demotion arm: a hook `question` from a since-cancelled approval
+    /// prompt, with the interrupted screen showing, falls to the seen
+    /// rule's verdict — `done` here, because no client views the pane.
+    #[test]
+    fn an_interrupted_screen_demotes_a_stale_hook_question_to_done() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(
+            &tree,
+            pane_id,
+            b"Conversation interrupted\x1b\\\r\n\xE2\x80\xBA \r\n",
+        );
+        let notifications = scrape_tick(&tree, &engine);
+        assert_eq!(notifications.len(), 1, "one transition");
+        assert_eq!(
+            notifications[0],
+            TmuxNotification::AgentStateChanged {
+                pane_id: pane_id.to_string(),
+                agent: "codex".to_string(),
+                state: "done".to_string(),
+                source: "hook+scrape".to_string(),
+                ws: tree
+                    .lock()
+                    .workspace_of_pane(pane_id)
+                    .map(|w| w.to_string())
+                    .unwrap_or_default(),
+                msg: String::new(),
+            }
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("done"),
+            "unviewed interrupt demotes to done"
+        );
+        assert_eq!(
+            pane.metadata().get("agent_state_rule").map(String::as_str),
+            Some("hook+scrape:conversation_interrupted")
+        );
+    }
+
+    /// Guards. An approval prompt still open (the `weak_blocker` screen)
+    /// never demotes a hook state: the blocked rule outranks every idle
+    /// rule, so the top match is not idle (card 01a22f740b42 criterion 3).
+    #[test]
+    fn an_open_prompt_screen_never_demotes_hook_state() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(
+            &tree,
+            pane_id,
+            b"do you want to continue? (y) yes (n) no\r\n",
+        );
+        assert!(scrape_tick(&tree, &engine).is_empty());
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "an open prompt holds the hook state"
+        );
+    }
+
+    /// An actively working title (the spinner) outranks the idle rules, so
+    /// the top match is not idle and the override stays out.
+    #[test]
+    fn a_working_title_screen_never_demotes_hook_state() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "working");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(&tree, pane_id, b"\x1b]0;\xe2\xa0\x8b Thinking hard\x07");
+        assert!(scrape_tick(&tree, &engine).is_empty());
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("working"),
+            "a spinner title holds the hook state"
+        );
     }
 
     // ---- the liveness sweep (foreground.rs) over hook claims ----

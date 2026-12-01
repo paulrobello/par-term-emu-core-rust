@@ -396,6 +396,28 @@ impl CompiledSet {
         }
         None
     }
+
+    /// Whether any rule asserting `want` matches, with the rule's id —
+    /// the screen-is-truth probe the hook-authority overrides use: a
+    /// question rule that loses the priority race to a working title
+    /// still names a question on screen.
+    pub(super) fn matches_state(
+        &self,
+        snapshot: &PaneSnapshot,
+        want: &str,
+    ) -> Option<(&str, &str)> {
+        for rule in &self.rules {
+            if rule.state.as_str() != want {
+                continue;
+            }
+            let text = region_text(&rule.region, snapshot);
+            let lines: Vec<&str> = text.lines().collect();
+            if rule.cond.matches(&text, &lines) {
+                return Some((rule.state.as_str(), rule.id.as_str()));
+            }
+        }
+        None
+    }
 }
 
 /// The rule a scrape picks for a snapshot, as `agent-explain` reports it.
