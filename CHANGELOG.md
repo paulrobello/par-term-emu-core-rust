@@ -18,11 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Codex turn interrupted with Escape no longer leaves its pane stuck at
   `working`/`question` forever. Codex fires no Stop event on an interrupt,
   so the same bounded override lowers a stale hook state through the seen
-  rule when the top-priority scrape rule is a positive `idle` match (the
-  new `conversation_interrupted` pattern) — `done` when no client views
-  the pane, `idle` when one does — and never while a prompt pattern still
-  matches the screen. (`d5ae110e`)
-- The pattern data version bumps to `2026.09.15.1-parmux3`.
+  rule only on direct interrupt evidence: an allowlisted rule (`d5ae110e`
+  shipped the top-idle match form; `0407644b` restricts the demotion to
+  `HOOK_DEMOTE_RULES` and hardens `conversation_interrupted` to the
+  interrupt message in the bottom window, an empty composer, and no
+  approval marker — an idle title match or the fallback never demotes, so
+  an unrecognized open prompt holds its hook state) — `done` when no
+  client views the pane, `idle` when one does. (`d5ae110e`, `0407644b`)
+- The pattern data version bumps to `2026.09.15.1-parmux4`.
 
 ## [0.94.0] - 2026-11-30
 

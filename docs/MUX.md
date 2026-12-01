@@ -1004,10 +1004,14 @@ when Escape interrupts a turn, so a codex hook state can outlive the
 screen it described. The daemon's scrape tick runs a bounded screen
 override on hook-authoritative panes: a matching `question` scrape rule
 (the tight `request_user_input_menu` pattern) raises a hook `working`
-state to `question`, and a TOP-priority `idle` rule match — which
-certifies no prompt rule matched, since every prompt rule outranks the
-idle rules — lowers a stale hook `working`/`question` state through the
-seen rule (`done` unviewed, `idle` viewed). Provenance stays `hook` and
+state to `question`, and an ALLOWLISTED interrupt rule — direct evidence
+this turn was interrupted (`HOOK_DEMOTE_RULES`; today only codex ships
+one, `conversation_interrupted`: the message in the bottom window, an
+empty composer line, no approval marker on screen) — lowers a stale hook
+`working`/`question` state through the seen rule (`done` unviewed,
+`idle` viewed). An idle title match or the idle fallback is never
+enough, because prompts exist that no rule reads: if the evidence is
+unclear, the hook's state stays. Provenance stays `hook` and
 `agent_state_rule` records the screen evidence as
 `hook+scrape:<rule-id>`, which `agent-explain` reports.
 
