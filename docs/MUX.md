@@ -1006,8 +1006,11 @@ override on hook-authoritative panes: a matching `question` scrape rule
 (the tight `request_user_input_menu` pattern) raises a hook `working`
 state to `question`, and an ALLOWLISTED interrupt rule — direct evidence
 this turn was interrupted (`HOOK_DEMOTE_RULES`; today only codex ships
-one, `conversation_interrupted`: the message in the bottom window, an
-empty composer line, no approval marker on screen) — lowers a stale hook
+one, `conversation_interrupted`: the interrupt message sitting directly
+above the composer, the composer bare or carrying 0.172.0's placeholder
+("Ask Codex to do anything"), every line below it free of `›`, no
+approval marker on screen — an older interrupt always has other output
+between it and the composer, so it cannot anchor) — lowers a stale hook
 `working`/`question` state through the seen rule (`done` unviewed,
 `idle` viewed). An idle title match or the idle fallback is never
 enough, because prompts exist that no rule reads: if the evidence is

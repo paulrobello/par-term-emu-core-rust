@@ -24,8 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interrupt message in the bottom window, an empty composer, and no
   approval marker — an idle title match or the fallback never demotes, so
   an unrecognized open prompt holds its hook state) — `done` when no
-  client views the pane, `idle` when one does. (`d5ae110e`, `0407644b`)
-- The pattern data version bumps to `2026.09.15.1-parmux4`.
+  client views the pane, `idle` when one does. (`d5ae110e`, `0407644b`,
+  `193338d1` — the last matches the rule to the real 0.172.0 screen: the
+  interrupt message directly above a bare or placeholder composer
+  ("Ask Codex to do anything"), `›`-free lines below, which a title
+  match, the idle fallback, and an older interrupt message cannot
+  reproduce)
+- The pattern data version bumps to `2026.09.15.1-parmux5`.
 
 ## [0.94.0] - 2026-11-30
 
