@@ -1008,7 +1008,10 @@ state to `question`, and an ALLOWLISTED interrupt rule — direct evidence
 this turn was interrupted (`HOOK_DEMOTE_RULES`; today only codex ships
 one, `conversation_interrupted`: the interrupt message sitting directly
 above the composer, the composer bare or carrying 0.172.0's placeholder
-("Ask Codex to do anything"), every line below it free of `›`, no
+("Ask Codex to do anything"), every line below it free of `›` and
+two-space indented (codex's recorded footer shape — a heuristic, not a
+proof: a fully indented unrecognized prompt below the composer would
+still match, no real screen shows one), no
 approval marker on screen — an older interrupt always has other output
 between it and the composer, so it cannot anchor) — lowers a stale hook
 `working`/`question` state through the seen rule (`done` unviewed,

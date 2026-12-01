@@ -113,9 +113,12 @@ all = [
 # anything"; a newer codex that changes the placeholder makes this rule
 # stop matching, which conservatively keeps the hook state). Spaces and
 # tabs may follow the › but never a line break. Every line below the
-# composer is ›-free AND two-space indented (codex's footer lines are; a
-# prompt UI drawn below the composer is not), so an open prompt after the
-# interrupt breaks the match. A title match or the idle
+# composer is ›-free AND two-space indented, the recorded footer
+# shape — but that is a heuristic, not a proof: an unrecognized prompt
+# drawn below the composer whose every line is also two-space indented
+# would still match (no real screen shows one; matching known footer text
+# would close it, at the cost of stopping to match whenever codex
+# rewords its footer). A title match or the idle
 # fallback is never enough: prompts exist that no rule reads.
 [[rules]]
 id = "conversation_interrupted"

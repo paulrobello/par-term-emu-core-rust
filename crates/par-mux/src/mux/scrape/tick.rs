@@ -857,7 +857,7 @@ mod tests {
     /// older interrupt message AND an old ›-prefixed prompt echo sit
     /// INSIDE the bottom window while an unrecognized prompt is open. The
     /// adjacency rule cannot anchor: the old echo is not the placeholder
-    /// composer, and the new prompt's lines break the »-free tail.
+    /// composer, and the new prompt's lines break the ›-free tail.
     #[test]
     fn an_unrecognized_prompt_with_old_interrupt_text_in_the_window_holds() {
         let (tree, pane_id) = tree_with_pane();
