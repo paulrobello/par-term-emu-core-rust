@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tracking. Motion now keeps the drag armed; only the release decides
   (reorder on another tab, the press's own click on the origin, abandon
   off the strip). (`26e243e6`)
+
+- Dragging a window tab through the strip reorders through each tab
+  the pointer crosses again. The first reorder consumed the drag
+  (`tab_drag_from` cleared on the drop), so one gesture moved a tab a
+  single slot and every later motion was inert until a fresh press;
+  motion drops now keep the drag armed with the origin advancing to
+  each drop, the release ends the gesture (still reordering when it
+  lands on another tab), and a failed `move-window` abandons the
+  drag. (`0f58d8c6`)
 - A Codex `request_user_input` menu no longer leaves its pane reported as
   `working`. Codex fires no hook event for the menu, so the daemon's scrape
   tick now runs a bounded screen override on hook-authoritative panes: a
