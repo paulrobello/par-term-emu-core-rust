@@ -824,7 +824,7 @@ mod tests {
     /// (card 01a2300ba4, verbatim bottom 12 non-empty lines): the fresh
     /// interrupt message sits directly above the PLACEHOLDER composer
     /// ("Ask Codex to do anything"), with an older interrupt and an old
-    /// »-prefixed prompt echo also in the window. The adjacency +
+    /// ›-prefixed prompt echo also in the window. The adjacency +
     /// placeholder rule demotes; 0407644b's bare-composer rule did not.
     #[test]
     fn a_real_interrupted_screen_demotes_through_the_placeholder_composer() {
@@ -856,8 +856,9 @@ mod tests {
     /// The peer's feared composition (card 01a2300ba4 criterion 2): an
     /// older interrupt message AND an old ›-prefixed prompt echo sit
     /// INSIDE the bottom window while an unrecognized prompt is open. The
-    /// adjacency rule cannot anchor: the old echo is not the placeholder
-    /// composer, and the new prompt's lines break the ›-free tail.
+    /// adjacency rule cannot anchor: the PICK-MODE lines sit between each
+    /// interrupt message and the composer, so the composer is never
+    /// directly below an interrupt message.
     #[test]
     fn an_unrecognized_prompt_with_old_interrupt_text_in_the_window_holds() {
         let (tree, pane_id) = tree_with_pane();
