@@ -398,6 +398,134 @@ fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
     assert_eq!(session.tab_drag_from, None, "an off-strip release disarms");
 }
 
+/// The continuous-drag defect (Paul, 2026-12-01): the old drop
+/// disarmed on the first reorder, so one gesture moved a tab a single
+/// slot and every later motion fell to `Hit::Consumed` until a fresh
+/// press re-armed. A drag now stays armed across its own reorders —
+/// one `move-window` per tab the pointer crosses, the origin
+/// advancing with each drop — and only the release (or a failed
+/// move) ends it. The fixture's `list-windows` reply is static, so
+/// `-s` resolves from the strip's cached order at each drop; live,
+/// the post-move refresh keeps that the dragged window.
+#[test]
+fn a_continuous_drag_reorders_through_each_tab_it_crosses() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 - main\n@1 - vim\n@2 - ed".to_string(),
+    );
+    let (rx, mut conn) = scripted_conn("tabdragcont", replies);
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session.draw_tab_strip();
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_ok()
+    {}
+
+    fn cell_col(s: &WindowSession, idx: u16) -> u16 {
+        (0..80u16)
+            .find(|&c| s.chrome.tab_strip.hit_test(c) == Some(idx as usize))
+            .expect("tab cell column")
+    }
+
+    session.tab_click(&mut conn, 0);
+    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    settle(&mut session, &mut conn);
+    let moved = wait_recorded(&rx, "move-window");
+    assert!(
+        moved.contains("-s @0") && moved.contains("-t 1"),
+        "the first crossed tab reorders: {moved}"
+    );
+    assert_eq!(
+        session.tab_drag_from,
+        Some(1),
+        "the origin follows the drop; the drag stays armed"
+    );
+
+    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "the drop column alone must not reorder again"
+    );
+
+    session.tab_drop(&mut conn, cell_col(&session, 2), false);
+    settle(&mut session, &mut conn);
+    let moved = wait_recorded(&rx, "move-window");
+    assert!(
+        moved.contains("-s @1") && moved.contains("-t 2"),
+        "the next crossed tab reorders under the same gesture: {moved}"
+    );
+    assert_eq!(session.tab_drag_from, Some(2), "the origin advanced again");
+
+    session.tab_drop(&mut conn, cell_col(&session, 2), true);
+    assert_eq!(session.tab_drag_from, None, "the release disarms");
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "the release sends nothing"
+    );
+}
+
+/// A failed move-window abandons the drag: the origin advanced
+/// optimistically before the daemon answered, and a refused move
+/// brings no strip refresh, so a drag left armed would resolve its
+/// next drop against an origin that never came true.
+#[test]
+fn a_failed_move_window_abandons_the_tab_drag() {
+    let mut script = FakeScript::default();
+    script
+        .replies
+        .insert("list-sessions".to_string(), "$0: work".to_string());
+    script.replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 - main\n@1 - vim".to_string(),
+    );
+    script.failing.insert("move-window -s @0 -t 1".to_string());
+    let (rx, mut conn) = fake_daemon("tabdragfail", script);
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session.draw_tab_strip();
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_ok()
+    {}
+
+    fn cell_col(s: &WindowSession, idx: u16) -> u16 {
+        (0..80u16)
+            .find(|&c| s.chrome.tab_strip.hit_test(c) == Some(idx as usize))
+            .expect("tab cell column")
+    }
+
+    // The drop arms the new origin before the daemon answers.
+    session.tab_click(&mut conn, 0);
+    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    assert_eq!(
+        session.tab_drag_from,
+        Some(1),
+        "the origin advanced optimistically"
+    );
+    // The error reply lands: the drag is abandoned, not stranded on
+    // a stale origin.
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        session.tab_drag_from, None,
+        "a failed move abandons the drag"
+    );
+    let _ = wait_recorded(&rx, "move-window");
+    // No stale-origin drop on later motion.
+    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "the abandoned drag sends nothing"
+    );
+}
+
 /// A wheel over an overflowing strip shifts the visible run toward the
 /// hidden tabs; a strip that fits ignores it (the R6 wheel scroll).
 #[test]

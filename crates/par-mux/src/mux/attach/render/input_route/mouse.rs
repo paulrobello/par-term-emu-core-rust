@@ -905,11 +905,12 @@ impl WindowSession {
     /// armed across same-tab motion and gap/`+`/off-strip columns — a
     /// real drag begins with motion inside the origin tab, and the old
     /// eager `take()` disarmed there, leaving every later event inert
-    /// (Paul's "dragging tabs does nothing", card 01a2301b) — so only a
-    /// release decides: on another tab it reorders, on the origin tab it
-    /// is just the click the press already handled, off the strip it
-    /// abandons the drag. The wheel scroll offset resets with the fresh
-    /// order.
+    /// (Paul's "dragging tabs does nothing", card 01a2301b) — so only
+    /// the release decides, and even a reorder does not: a continuous
+    /// drag reorders through each tab the pointer crosses, the origin
+    /// advancing with each drop (the consumed drop left one reorder per
+    /// gesture, Paul 2026-12-01). A failed move abandons the drag. The
+    /// wheel scroll offset resets with the fresh order.
     pub(in crate::mux::attach::render) fn tab_drop(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
@@ -921,9 +922,14 @@ impl WindowSession {
         };
         let to = self.chrome.tab_strip.hit_test(x);
         match to {
-            // A drop on another tab reorders; the drag is consumed.
+            // A drop on another tab reorders. A MOTION drop keeps the
+            // drag armed — a continuous drag reorders through each tab
+            // the pointer crosses, the origin advancing with each
+            // drop (the consumed drop left one reorder per gesture,
+            // Paul 2026-12-01) — while the RELEASE is the gesture's
+            // end and disarms, its reorder still sending.
             Some(to) if to != from => {
-                self.tab_drag_from = None;
+                self.tab_drag_from = if release { None } else { Some(to) };
                 let Some((id, _)) = self.status.windows().get(from) else {
                     return;
                 };
@@ -936,6 +942,12 @@ impl WindowSession {
                             s.chrome.tab_strip.reset_scroll();
                             s.status_inflight.dirty = true;
                             s.draw_tab_strip();
+                        } else {
+                            // The advanced origin assumes a strip
+                            // refresh that a refused move never
+                            // brings: abandon rather than strand the
+                            // drag.
+                            s.tab_drag_from = None;
                         }
                     },
                 );
