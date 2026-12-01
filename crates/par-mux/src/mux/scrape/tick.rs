@@ -820,6 +820,69 @@ mod tests {
         );
     }
 
+    /// The REAL recorded screen after Escape cancels a codex approval
+    /// (card 01a2300ba4, verbatim bottom 12 non-empty lines): the fresh
+    /// interrupt message sits directly above the PLACEHOLDER composer
+    /// ("Ask Codex to do anything"), with an older interrupt and an old
+    /// »-prefixed prompt echo also in the window. The adjacency +
+    /// placeholder rule demotes; 0407644b's bare-composer rule did not.
+    #[test]
+    fn a_real_interrupted_screen_demotes_through_the_placeholder_composer() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(&tree, pane_id, b"\xE2\x80\xA2 I\xE2\x80\x99ll open the shape picker.\x0D\x0A\xE2\x96\xA0 Conversation interrupted - use /feedback if something went wrong\x0D\x0A\xE2\x80\xA2 Model changed to gpt-6.2-sol high for Default mode.\x0D\x0A\xE2\x80\xBA Run exactly this one shell command, and request approval to run it outside the sandbox: touch /tmp/test/d.txt  Do nothing else.\x0D\x0A\xE2\x80\xA2 I\xE2\x80\x99ll request approval to run the specified command outside the sandbox.\x0D\x0A\xE2\x9C\x97 You canceled the request to run touch /tmp/test/d.txt\x0D\x0A\xE2\x80\xA2 Exited (status 1) touch /tmp/test/d.txt\x0D\x0A  \xE2\x94\x94 (no output)\x0D\x0A\xE2\x96\xA0 Conversation interrupted - use /feedback if something went wrong\x0D\x0A\xE2\x80\xBA Ask Codex to do anything\x0D\x0A  GPT-6.2-Sol high \xC2\xB7 /tmp/test \xC2\xB7 Ready \xC2\xB7 Context 90% left \xC2\xB7 Context 10% used \xC2\xB7 weekly 56% left \xC2\xB7 828K window\x0D\x0A  \xE2\x86\x90 for agents \xC2\xB7 ? for shortcuts      \xE2\x9A\xA0 6 warnings \xC2\xB7 f2 to view\x0D\x0A");
+        let notifications = scrape_tick(&tree, &engine);
+        assert_eq!(notifications.len(), 1, "one transition");
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("done"),
+            "the real cancelled screen demotes (unviewed -> done)"
+        );
+        assert_eq!(
+            pane.metadata().get("agent_state_rule").map(String::as_str),
+            Some("hook+scrape:conversation_interrupted")
+        );
+    }
+
+    /// The peer's feared composition (card 01a2300ba4 criterion 2): an
+    /// older interrupt message AND an old »-prefixed prompt echo sit
+    /// INSIDE the bottom window while an unrecognized prompt is open. The
+    /// adjacency rule cannot anchor: the old echo is not the placeholder
+    /// composer, and the new prompt's lines break the \u00bb-free tail.
+    #[test]
+    fn an_unrecognized_prompt_with_old_interrupt_text_in_the_window_holds() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(&tree, pane_id, b"\xE2\x96\xA0 Conversation interrupted - use /feedback if something went wrong\x0D\x0A\xE2\x80\xBA Run exactly this one shell command: touch /tmp/x  Do nothing else.\x0D\x0A\xE2\x80\xA2 Exited (status 1) touch /tmp/x\x0D\x0A\xE2\x96\xA0 Conversation interrupted - use /feedback if something went wrong\x0D\x0APICK-MODE: [A] fast [B] safe\x0D\x0AEnter choice below:\x0D\x0A\xE2\x80\xBA\x0D\x0A");
+        assert!(
+            scrape_tick(&tree, &engine).is_empty(),
+            "old text inside the window is not interruption evidence"
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "the unrecognized prompt holds the hook state"
+        );
+    }
+
     // ---- the liveness sweep (foreground.rs) over hook claims ----
 
     fn argv(parts: &[&str]) -> Option<Vec<String>> {

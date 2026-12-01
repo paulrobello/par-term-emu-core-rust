@@ -20,7 +20,7 @@
 # Licensed under the Apache License, Version 2.0 as pattern data derived
 # from herdr; see herdr's LICENSE file for the license text.
 id = "codex"
-version = "2026.09.15.1-parmux4"
+version = "2026.09.15.1-parmux5"
 updated_at = "2026-09-15T00:00:00Z"
 
 # idle_fallback ports herdr's engine default for a known agent with no
@@ -101,23 +101,27 @@ all = [
 ]
 
 # The screen after Escape cancels a turn (card 01a22f740b42): codex shows
-# "Conversation interrupted" above its empty composer and fires no Stop
-# hook event, so a hook state set during the interrupted turn would stick
+# "Conversation interrupted" above its composer and fires no Stop hook
+# event, so a hook state set during the interrupted turn would stick
 # forever (hook state outranks the scrape tier). This rule is the demotion
 # allowlist's only member (tick.rs HOOK_DEMOTE_RULES, card 01a22fa87e), so
-# it must assert the interruption directly: the message sits in the
-# BOTTOM window — text that scrolled above it belongs to an earlier turn —
-# the composer line is EMPTY (a bare › with nothing typed), and no
-# approval marker is on screen. A title match or the idle fallback is
-# never enough: prompts exist that no rule reads.
+# it must assert the interruption directly (card 01a2300ba4, measured on a
+# real 0.172.0 screen): the interrupt message is the line IMMEDIATELY
+# above the composer — an older interrupt from a previous turn always has
+# other output drawn between it and the composer — and the composer holds
+# nothing but the bare marker or 0.172.0's placeholder ("Ask Codex to do
+# anything"; a newer codex that changes the placeholder makes this rule
+# stop matching, which conservatively keeps the hook state). Every line
+# below the composer is ›-free, so an open prompt echoing a › option line
+# after the interrupt breaks the match. A title match or the idle
+# fallback is never enough: prompts exist that no rule reads.
 [[rules]]
 id = "conversation_interrupted"
 state = "idle"
 priority = 500
 region = "bottom_non_empty_lines(12)"
 all = [
-  { contains = ["Conversation interrupted"] },
-  { regex = ['(?m)^›\s*$'] },
+  { regex = ['(?m)Conversation interrupted[^\n]*\n+›\s*(Ask Codex to do anything)?\s*(\n[^\n›]*)*\z'] },
 ]
 not = [
   { contains = ["[y/n]"] },
