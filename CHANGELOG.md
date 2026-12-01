@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-01
+
 ### Added
 - A streaming viewer that declares `cell_border_support` after connecting
   is answered with the session's `cell_borders` snapshot — the same frame
@@ -15,14 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vehicles rode the `Connected` handshake (composed before a fresh client
   could have declared), refresh replies and lag resyncs, so a viewer that
   never sends requests never learned the session's table. Withdrawals
-  send nothing; re-declaring after a withdrawal re-sends.
+  send nothing; re-declaring after a withdrawal re-sends. (`0aca8de`)
 
 ### Fixed
 - `par-mux --socket PATH attach` honors the flag again. The attach
   subcommand carries its own `--socket` and neither read the top-level
   one nor counted it as an explicit target, so the multi-server guard
   enumerated the registry and attached the (single live) default daemon
-  instead. Both spellings now land on the named path. (`934d36b2`)
+  instead. Both spellings now land on the named path. (`934d36b2`, `a22ab01`)
 - Dragging a window tab in the attach TUI reorders again. A real drag
   begins with pointer motion inside the origin tab, and the drop handler's
   eager claim release disarmed there — every later event found no drag in
@@ -30,7 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tracking. Motion now keeps the drag armed; only the release decides
   (reorder on another tab, the press's own click on the origin, abandon
   off the strip). (`26e243e6`)
-
 - Dragging a window tab through the strip reorders through each tab
   the pointer crosses again. The first reorder consumed the drag
   (`tab_drag_from` cleared on the drop), so one gesture moved a tab a
@@ -55,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interrupt message in the bottom window, an empty composer, and no
   approval marker — an idle title match or the fallback never demotes, so
   an unrecognized open prompt holds its hook state) — `done` when no
-  client views the pane, `idle` when one does. (`d5ae110e`, `0407644b`,
+  client views the pane, `idle` when one does. (`d5ae110e`, `0407644b`, `b3e05d4`,
   `193338d1` — the last matches the rule to the real 0.172.0 screen: the
   interrupt message directly above a bare or placeholder composer
   ("Ask Codex to do anything"), `›`-free lines below, which a title
@@ -2987,7 +2988,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...HEAD
+[0.95.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.91.0...v0.92.0
