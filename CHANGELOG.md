@@ -61,6 +61,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ("Ask Codex to do anything"), `›`-free lines below, which a title
   match, the idle fallback, and an older interrupt message cannot
   reproduce)
+- A tab drag armed by a strip press disarms again when its release lands
+  below the strip (over a pane, the side panel, or a modal): the router
+  offered the drop handler only from the strip row, so the release fell
+  to the pane area, which pane-forwards it and never touches the armed
+  drag — in any-event mode the next hover motion across another tab then
+  fired `move-window` with no button held. The release now ends the drag
+  wherever it lands, and an off-strip release never reorders (the column
+  hit test is meaningless once the pointer leaves the strip). Motion
+  below the strip is untouched. (`0da4dcaa`)
 - The pattern data version bumps to `2026.09.15.1-parmux6`.
 
 ## [0.94.0] - 2026-11-30
