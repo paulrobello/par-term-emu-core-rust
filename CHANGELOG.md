@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flight, so tab drag did nothing on any terminal with button-motion
   tracking. Motion now keeps the drag armed; only the release decides
   (reorder on another tab, the press's own click on the origin, abandon
-  off the strip). (`<sha>`)
+  off the strip). (`26e243e6`)
 - A Codex `request_user_input` menu no longer leaves its pane reported as
   `working`. Codex fires no hook event for the menu, so the daemon's scrape
   tick now runs a bounded screen override on hook-authoritative panes: a
