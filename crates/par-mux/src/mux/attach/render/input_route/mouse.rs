@@ -73,8 +73,10 @@ pub(in crate::mux::attach::render) enum Hit {
     /// A wheel over an overflowing tab strip: shift the visible run.
     TabWheel(isize),
     /// Motion or release on the strip while a tab drag is armed: the
-    /// raw host column to drop at.
-    TabDrop(u16),
+    /// raw host column to drop at, and whether this is the drag's
+    /// RELEASE (motion keeps the drag armed — the eager take() left a
+    /// real drag inert, card 01a2301b).
+    TabDrop { rx: u16, release: bool },
     /// A left press on the tab strip at this raw host column.
     TabPress(u16),
     /// A left press on the session strip at this raw host column.
@@ -267,7 +269,7 @@ impl WindowSession {
                 self.chrome.tab_strip.wheel(delta);
                 self.draw_tab_strip();
             }
-            Hit::TabDrop(rx) => self.tab_drop(conn, rx),
+            Hit::TabDrop { rx, release } => self.tab_drop(conn, rx, release),
             _ => return None,
         }
         Some(false)
@@ -709,10 +711,10 @@ impl WindowSession {
         }
     }
 
-    /// The tab strip owns the top row: a left press hit-tests the tabs
-    /// and switches windows through the select+resync contract; a RIGHT
-    /// press on a tab opens that window's context menu; no pane focus, no
-    /// pane forwarding, and no drag ever starts there. `rx` is the RAW
+    /// The tab strip owns the top row: a left press hit-tests the tabs,
+    /// arms a tab drag, and switches windows through the select+resync
+    /// contract; a RIGHT press on a tab opens that window's context
+    /// menu; no pane focus, no pane forwarding. `rx` is the RAW
     /// host column.
     fn tab_strip_hit(&self, mouse: &SgrMouse, rx: u16) -> Hit {
         if mouse.is_right_press() {
@@ -745,7 +747,10 @@ impl WindowSession {
         if is_press {
             Hit::TabPress(rx)
         } else if self.tab_drag_from.is_some() {
-            Hit::TabDrop(rx)
+            Hit::TabDrop {
+                rx,
+                release: mouse.release,
+            }
         } else {
             Hit::Consumed
         }
@@ -896,38 +901,54 @@ impl WindowSession {
 
     /// Motion or release on the strip while a tab drag is armed: a drop
     /// on another tab reorders (`move-window -s @from -t <slot>`, the
-    /// %sessions-changed reply refreshing the strip); a drop on the
-    /// origin tab is just the click the press already handled. The wheel
-    /// scroll offset resets with the fresh order.
+    /// %sessions-changed reply refreshing the strip). The drag stays
+    /// armed across same-tab motion and gap/`+`/off-strip columns — a
+    /// real drag begins with motion inside the origin tab, and the old
+    /// eager `take()` disarmed there, leaving every later event inert
+    /// (Paul's "dragging tabs does nothing", card 01a2301b) — so only a
+    /// release decides: on another tab it reorders, on the origin tab it
+    /// is just the click the press already handled, off the strip it
+    /// abandons the drag. The wheel scroll offset resets with the fresh
+    /// order.
     pub(in crate::mux::attach::render) fn tab_drop(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
         x: u16,
+        release: bool,
     ) {
-        let Some(from) = self.tab_drag_from.take() else {
+        let Some(from) = self.tab_drag_from else {
             return;
         };
-        let Some(to) = self.chrome.tab_strip.hit_test(x) else {
-            return;
-        };
-        if to == from {
-            return;
-        }
-        let Some((id, _)) = self.status.windows().get(from) else {
-            return;
-        };
-        let id = id.clone();
-        self.send_then(
-            conn,
-            &format!("move-window -s {id} -t {to}"),
-            |s, _c, reply| {
-                if reply.ok {
-                    s.chrome.tab_strip.reset_scroll();
-                    s.status_inflight.dirty = true;
-                    s.draw_tab_strip();
+        let to = self.chrome.tab_strip.hit_test(x);
+        match to {
+            // A drop on another tab reorders; the drag is consumed.
+            Some(to) if to != from => {
+                self.tab_drag_from = None;
+                let Some((id, _)) = self.status.windows().get(from) else {
+                    return;
+                };
+                let id = id.clone();
+                self.send_then(
+                    conn,
+                    &format!("move-window -s {id} -t {to}"),
+                    |s, _c, reply| {
+                        if reply.ok {
+                            s.chrome.tab_strip.reset_scroll();
+                            s.status_inflight.dirty = true;
+                            s.draw_tab_strip();
+                        }
+                    },
+                );
+            }
+            // The origin tab (or an off-strip column) on MOTION: the
+            // drag keeps waiting. On RELEASE it ends: the origin is the
+            // click the press already handled, off-strip abandons.
+            _ => {
+                if release {
+                    self.tab_drag_from = None;
                 }
-            },
-        );
+            }
+        }
     }
 
     /// Whether the pane's negotiated mouse mode accepts THIS report —

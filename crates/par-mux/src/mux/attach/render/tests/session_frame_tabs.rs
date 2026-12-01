@@ -312,7 +312,7 @@ fn tab_drag_reorders_via_move_window() {
     // Press arms on the first tab; the drop on the second reorders.
     session.tab_click(&mut conn, 0);
     assert_eq!(session.tab_drag_from, Some(0), "the press armed the drag");
-    session.tab_drop(&mut conn, 12);
+    session.tab_drop(&mut conn, 12, true);
     settle(&mut session, &mut conn);
     let moved = wait_recorded(&rx, "move-window");
     assert!(
@@ -323,12 +323,79 @@ fn tab_drag_reorders_via_move_window() {
 
     // A drop on the origin tab sends nothing.
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, 0);
+    session.tab_drop(&mut conn, 0, true);
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
             .is_err(),
         "same-tab drop: no wire line"
     );
+}
+
+/// The live-drag defect (Paul's "dragging tabs does nothing", card
+/// 01a2301b): a real drag begins with MOTION inside the origin tab,
+/// and the old eager `take()` disarmed on it — the later drop onto
+/// the target found nothing armed. Same-tab motion keeps the drag
+/// armed; a release on the origin is just the click the press
+/// already handled.
+#[test]
+fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 - main\n@1 - vim".to_string(),
+    );
+    let (rx, mut conn) = scripted_conn("tabdragmotion", replies);
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session.draw_tab_strip();
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_ok()
+    {}
+
+    // The press arms; motion within the origin tab (and over a gap)
+    // must NOT disarm.
+    session.tab_click(&mut conn, 0);
+    session.tab_drop(&mut conn, 3, false);
+    assert_eq!(
+        session.tab_drag_from,
+        Some(0),
+        "same-tab motion keeps the drag armed"
+    );
+    session.tab_drop(&mut conn, 8, false);
+    assert_eq!(
+        session.tab_drag_from,
+        Some(0),
+        "gap motion keeps the drag armed"
+    );
+
+    // The release on the target reorders and disarms.
+    session.tab_drop(&mut conn, 12, true);
+    settle(&mut session, &mut conn);
+    let moved = wait_recorded(&rx, "move-window");
+    assert!(
+        moved.contains("-s @0") && moved.contains("-t 1"),
+        "the release after motion reorders: {moved}"
+    );
+    assert_eq!(session.tab_drag_from, None, "the drop disarms");
+
+    // A release on the origin disarms quietly (the press already
+    // selected the window).
+    session.tab_click(&mut conn, 0);
+    session.tab_drop(&mut conn, 0, true);
+    assert_eq!(session.tab_drag_from, None, "release on origin disarms");
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "release on origin: no wire line"
+    );
+
+    // A release off the strip (drag abandoned) disarms too.
+    session.tab_click(&mut conn, 0);
+    session.tab_drop(&mut conn, 79, true);
+    assert_eq!(session.tab_drag_from, None, "an off-strip release disarms");
 }
 
 /// A wheel over an overflowing strip shifts the visible run toward the

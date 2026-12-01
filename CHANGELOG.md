@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Dragging a window tab in the attach TUI reorders again. A real drag
+  begins with pointer motion inside the origin tab, and the drop handler's
+  eager claim release disarmed there — every later event found no drag in
+  flight, so tab drag did nothing on any terminal with button-motion
+  tracking. Motion now keeps the drag armed; only the release decides
+  (reorder on another tab, the press's own click on the origin, abandon
+  off the strip). (`<sha>`)
 - A Codex `request_user_input` menu no longer leaves its pane reported as
   `working`. Codex fires no hook event for the menu, so the daemon's scrape
   tick now runs a bounded screen override on hook-authoritative panes: a
@@ -30,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ("Ask Codex to do anything"), `›`-free lines below, which a title
   match, the idle fallback, and an older interrupt message cannot
   reproduce)
-- The pattern data version bumps to `2026.09.15.1-parmux5`.
+- The pattern data version bumps to `2026.09.15.1-parmux6`.
 
 ## [0.94.0] - 2026-11-30
 
