@@ -409,6 +409,8 @@ struct AttachArgs {
     name: Option<String>,
 
     /// Connect to an explicit socket path instead of the named default.
+    /// The top-level `par-mux --socket PATH attach` spelling reaches here
+    /// too: run_attach copies the global flag in when this one is absent.
     #[arg(long, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
 }
@@ -428,14 +430,6 @@ impl AttachCommand {
                     mode,
                 })
             }
-        }
-    }
-
-    /// The `--socket` path as typed, when the user gave one — the
-    /// multi-server ambiguity guard must not override an explicit target.
-    fn explicit_socket(&self) -> Option<&std::path::Path> {
-        match self {
-            AttachCommand::Attach(args) => args.socket.as_deref(),
         }
     }
 

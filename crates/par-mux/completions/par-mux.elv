@@ -119,7 +119,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand -t 'Initial target (session/window/pane, tmux-style — resolves like a send-keys -t target); Phase A''s view attaches to it'
             cand --prefix 'Detach prefix key, tmux spelling (e.g. `C-b`); Phase A routes it'
             cand --mode 'Render pipeline: `render` (the default — the Phase B pane renderer with the input router: mode-aware key re-encode, mouse routing, wheel scrollback) or `passthrough` (pane bytes to the host terminal verbatim, Phase A). Absent = the `[client] mode` from the config file, else render'
-            cand --socket 'Connect to an explicit socket path instead of the named default'
+            cand --socket 'Connect to an explicit socket path instead of the named default. The top-level `par-mux --socket PATH attach` spelling reaches here too: run_attach copies the global flag in when this one is absent'
             cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'

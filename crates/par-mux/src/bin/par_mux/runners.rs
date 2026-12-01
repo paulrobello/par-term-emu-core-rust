@@ -307,6 +307,15 @@ pub(super) fn run_attach(cli: &Cli, attach: &AttachCommand) -> std::process::Exi
             return std::process::ExitCode::from(2);
         }
     };
+    // The top-level `--socket` must reach the attach client: the
+    // resolution ranks the explicit flag first (the documented
+    // precedence), but the subcommand carries its own `--socket` and
+    // silently dropped the global one, so `par-mux --socket PATH attach`
+    // attached by `$PAR_MUX_SOCKET`/the default instead (found driving
+    // the isolated-daemon drag repro, card 01a2301b).
+    if options.socket.is_none() {
+        options.socket = cli.socket.clone();
+    }
     let eff = effective(cli, true);
     if options.prefix.is_none() {
         options.prefix = Some(eff.prefix.clone());
@@ -346,7 +355,12 @@ pub(super) fn run_attach(cli: &Cli, attach: &AttachCommand) -> std::process::Exi
     // explicit target: unchanged behavior (the connect reports no
     // daemon on the resolved path).
     let explicit_target = attach_explicit_target(
-        attach.explicit_socket(),
+        // The global `--socket` is plumbed into `options.socket` above, so
+        // the guard sees it: an explicit flag (either spelling) must keep
+        // the enumeration from overriding it (card 01a2301b — a global
+        // `par-mux --socket PATH attach` silently attached the default
+        // daemon).
+        options.socket.as_deref(),
         attach.explicit_name(),
         std::env::var_os("PAR_MUX_SOCKET").as_deref(),
     );

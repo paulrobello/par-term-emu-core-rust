@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `par-mux --socket PATH attach` honors the flag again. The attach
+  subcommand carries its own `--socket` and neither read the top-level
+  one nor counted it as an explicit target, so the multi-server guard
+  enumerated the registry and attached the (single live) default daemon
+  instead. Both spellings now land on the named path. (`934d36b2`)
 - Dragging a window tab in the attach TUI reorders again. A real drag
   begins with pointer motion inside the origin tab, and the drop handler's
   eager claim release disarmed there — every later event found no drag in

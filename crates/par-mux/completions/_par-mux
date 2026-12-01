@@ -127,7 +127,7 @@ _arguments "${_arguments_options[@]}" : \
 '-t+[Initial target (session/window/pane, tmux-style — resolves like a send-keys -t target); Phase A'\''s view attaches to it]:TARGET:_default' \
 '--prefix=[Detach prefix key, tmux spelling (e.g. \`C-b\`); Phase A routes it]:KEY:_default' \
 '--mode=[Render pipeline\: \`render\` (the default — the Phase B pane renderer with the input router\: mode-aware key re-encode, mouse routing, wheel scrollback) or \`passthrough\` (pane bytes to the host terminal verbatim, Phase A). Absent = the \`\[client\] mode\` from the config file, else render]:MODE:_default' \
-'--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
+'--socket=[Connect to an explicit socket path instead of the named default. The top-level \`par-mux --socket PATH attach\` spelling reaches here too\: run_attach copies the global flag in when this one is absent]:PATH:_files' \
 '--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
