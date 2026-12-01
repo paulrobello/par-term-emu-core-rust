@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A Codex `request_user_input` menu no longer leaves its pane reported as
+  `working`. Codex fires no hook event for the menu, so the daemon's scrape
+  tick now runs a bounded screen override on hook-authoritative panes: a
+  matching `question` rule (the new tight `request_user_input_menu`
+  pattern) raises a hook `working` state to `question`, which
+  `agent-prompt` then refuses (its Enter could otherwise answer the menu).
+  (`d5ae110e`)
+- A Codex turn interrupted with Escape no longer leaves its pane stuck at
+  `working`/`question` forever. Codex fires no Stop event on an interrupt,
+  so the same bounded override lowers a stale hook state through the seen
+  rule when the top-priority scrape rule is a positive `idle` match (the
+  new `conversation_interrupted` pattern) — `done` when no client views
+  the pane, `idle` when one does — and never while a prompt pattern still
+  matches the screen. (`d5ae110e`)
+- The pattern data version bumps to `2026.09.15.1-parmux3`.
+
 ## [0.94.0] - 2026-11-30
 
 ### Added
