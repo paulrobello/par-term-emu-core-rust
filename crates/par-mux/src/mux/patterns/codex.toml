@@ -20,7 +20,7 @@
 # Licensed under the Apache License, Version 2.0 as pattern data derived
 # from herdr; see herdr's LICENSE file for the license text.
 id = "codex"
-version = "2026.09.15.1-parmux3"
+version = "2026.09.15.1-parmux4"
 updated_at = "2026-09-15T00:00:00Z"
 
 # idle_fallback ports herdr's engine default for a known agent with no
@@ -103,16 +103,28 @@ all = [
 # The screen after Escape cancels a turn (card 01a22f740b42): codex shows
 # "Conversation interrupted" above its empty composer and fires no Stop
 # hook event, so a hook state set during the interrupted turn would stick
-# forever (hook state outranks the scrape tier). The composer guard keeps
-# a mid-redraw screen from reading as idle.
+# forever (hook state outranks the scrape tier). This rule is the demotion
+# allowlist's only member (tick.rs HOOK_DEMOTE_RULES, card 01a22fa87e), so
+# it must assert the interruption directly: the message sits in the
+# BOTTOM window — text that scrolled above it belongs to an earlier turn —
+# the composer line is EMPTY (a bare › with nothing typed), and no
+# approval marker is on screen. A title match or the idle fallback is
+# never enough: prompts exist that no rule reads.
 [[rules]]
 id = "conversation_interrupted"
 state = "idle"
 priority = 500
-region = "whole"
+region = "bottom_non_empty_lines(12)"
 all = [
   { contains = ["Conversation interrupted"] },
-  { regex = ['(?m)^›'] },
+  { regex = ['(?m)^›\s*$'] },
+]
+not = [
+  { contains = ["[y/n]"] },
+  { contains = ["yes (y)"] },
+  { contains = ["do you want to"] },
+  { contains = ["would you like to"] },
+  { contains = ["❯"] },
 ]
 
 [[rules]]

@@ -15,6 +15,15 @@ use std::sync::Arc;
 /// pattern stops matching.
 const SCRAPE_KEYS: &[&str] = &["agent_state", "agent_state_source", "agent_state_rule"];
 
+/// The rules the hook-screen override may DEMOTE a hook state on: each
+/// asserts the turn was interrupted, on direct screen evidence. An idle
+/// match alone proves only that no higher rule matched — prompts exist
+/// that no rule reads, and demoting one hides it from `agent-prompt`
+/// (card 01a22fa87e). Only codex ships a member today, which keeps the
+/// demotion codex-scoped; the promotion arm (a matching question rule) is
+/// agent-generic and unchanged.
+const HOOK_DEMOTE_RULES: &[&str] = &["conversation_interrupted"];
+
 /// One heartbeat pass over the tree: scrape every eligible pane, write
 /// transitions into metadata, and return the notifications to broadcast.
 ///
@@ -329,9 +338,10 @@ pub(crate) fn classify_claimed_pane(
 /// permanently authoritative over the scrape tier. The screen breaks the
 /// tie, bounded twice: the override only ever raises to `question` (from
 /// `working`, on any matching question rule), and it only ever lowers to
-/// the seen rule's `idle`/`done` when the top scrape rule is a positive
-/// idle match — every prompt rule outranks the idle rules, so a top idle
-/// match certifies no prompt is on screen. Provenance stays `hook`; the
+/// the seen rule's `idle`/`done` on an allowlisted interrupt rule
+/// (`HOOK_DEMOTE_RULES`) — direct evidence this turn was interrupted. A
+/// title or fallback idle match is never enough: prompts exist that no
+/// rule reads. Provenance stays `hook`; the
 /// stale `agent_message` clears; `agent_state_rule` records the screen
 /// evidence as `hook+scrape:<rule>`.
 fn hook_screen_override(
@@ -357,19 +367,20 @@ fn hook_screen_override(
     };
     let outcome: Option<(&str, &str, bool)> = if prior_state == Some("working") {
         // A matching question rule raises the state (the menu pattern is
-        // tight enough that the top-rule priority does not matter); with
-        // no question on screen, a top idle match still demotes a stale
-        // working state.
+        // tight enough that the top-rule priority does not matter); the
+        // demotion alternative accepts only an allowlisted interrupt rule
+        // (HOOK_DEMOTE_RULES) — never a title match or the idle fallback,
+        // which cannot tell an open prompt the rules do not read.
         set.matches_state(&snapshot, "question")
             .map(|(state, rule)| (state, rule, false))
             .or_else(|| {
                 set.evaluate(&snapshot)
-                    .filter(|(state, _)| *state == "idle")
+                    .filter(|(state, rule)| *state == "idle" && HOOK_DEMOTE_RULES.contains(rule))
                     .map(|(state, rule)| (state, rule, true))
             })
     } else if matches!(prior_state, Some("working" | "question")) {
         set.evaluate(&snapshot)
-            .filter(|(state, _)| *state == "idle")
+            .filter(|(state, rule)| *state == "idle" && HOOK_DEMOTE_RULES.contains(rule))
             .map(|(state, rule)| (state, rule, true))
     } else {
         None
@@ -739,6 +750,73 @@ mod tests {
             pane.metadata().get("agent_state").map(String::as_str),
             Some("working"),
             "a spinner title holds the hook state"
+        );
+    }
+
+    /// The peer's scenario (card 01a22fa87e, criterion 1): a Claude
+    /// AskUserQuestion menu matches no question/blocked/working rule, and
+    /// claude's osc_title_idle matches any "✳ " title — d5ae110e demoted
+    /// the hook question to done/idle off that title alone. The
+    /// allowlist keeps the hook's state.
+    #[test]
+    fn a_claude_menu_screen_holds_the_hook_question_despite_an_idle_title() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "claude");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(
+            &tree,
+            pane_id,
+            b"\x1b]0;\xe2\x9c\xb3 Asking\x07Which colour do you prefer?\r\n\xe2\x9d\xaf 1. Red\r\n  2. Blue\r\nEnter to select\r\n",
+        );
+        assert!(
+            scrape_tick(&tree, &engine).is_empty(),
+            "an idle title alone never demotes a hook question"
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "the unrecognised menu holds the hook state"
+        );
+    }
+
+    /// Stale interrupt text above an open prompt must not demote (card
+    /// 01a22fa87e, criterion 2): the interrupt message has scrolled above
+    /// the bottom window where the unrecognized prompt and its empty
+    /// composer now sit.
+    #[test]
+    fn stale_interrupt_text_above_an_open_prompt_never_demotes() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(
+            &tree,
+            pane_id,
+            b"Conversation interrupted\r\nChoose mode:\r\n[A] fast  [B] safe  [C] custom\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9\r\nl10\r\nl11\r\n\xe2\x80\xba\r\n",
+        );
+        assert!(
+            scrape_tick(&tree, &engine).is_empty(),
+            "interrupt text above the prompt window is not evidence"
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "the unrecognized prompt holds the hook state"
         );
     }
 
