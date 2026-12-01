@@ -854,10 +854,10 @@ mod tests {
     }
 
     /// The peer's feared composition (card 01a2300ba4 criterion 2): an
-    /// older interrupt message AND an old »-prefixed prompt echo sit
+    /// older interrupt message AND an old ›-prefixed prompt echo sit
     /// INSIDE the bottom window while an unrecognized prompt is open. The
     /// adjacency rule cannot anchor: the old echo is not the placeholder
-    /// composer, and the new prompt's lines break the \u00bb-free tail.
+    /// composer, and the new prompt's lines break the »-free tail.
     #[test]
     fn an_unrecognized_prompt_with_old_interrupt_text_in_the_window_holds() {
         let (tree, pane_id) = tree_with_pane();
@@ -880,6 +880,35 @@ mod tests {
             pane.metadata().get("agent_state").map(String::as_str),
             Some("question"),
             "the unrecognized prompt holds the hook state"
+        );
+    }
+
+    /// The peer's point-3 composition (no real screen shows it): an
+    /// unrecognized prompt drawn BELOW the placeholder composer, with no
+    /// › and no approval marker. The two-space-indent tail rejects
+    /// col-0 prompt lines, so the rule cannot match. (parmux6)
+    #[test]
+    fn a_prompt_drawn_below_the_placeholder_composer_holds() {
+        let (tree, pane_id) = tree_with_pane();
+        {
+            let mut guard = tree.lock();
+            let pane = guard.pane_mut(pane_id).expect("pane exists");
+            pane.set_metadata("agent", "codex");
+            pane.set_metadata("agent_state", "question");
+            pane.set_metadata("agent_state_source", "hook");
+        }
+        let engine = ScrapeEngine::load(None);
+        feed(&tree, pane_id, b"\xE2\x96\xA0 Conversation interrupted - use /feedback if something went wrong\x0D\x0A\xE2\x80\xBA Ask Codex to do anything\x0D\x0APICK-MODE: [A] fast [B] safe\x0D\x0AEnter choice below:\x0D\x0A");
+        assert!(
+            scrape_tick(&tree, &engine).is_empty(),
+            "a prompt below the composer is not interruption evidence"
+        );
+        let guard = tree.lock();
+        let pane = guard.pane(pane_id).expect("pane exists");
+        assert_eq!(
+            pane.metadata().get("agent_state").map(String::as_str),
+            Some("question"),
+            "the below-composer prompt holds the hook state"
         );
     }
 

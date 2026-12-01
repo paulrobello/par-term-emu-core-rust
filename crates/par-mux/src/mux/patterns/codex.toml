@@ -20,7 +20,7 @@
 # Licensed under the Apache License, Version 2.0 as pattern data derived
 # from herdr; see herdr's LICENSE file for the license text.
 id = "codex"
-version = "2026.09.15.1-parmux5"
+version = "2026.09.15.1-parmux6"
 updated_at = "2026-09-15T00:00:00Z"
 
 # idle_fallback ports herdr's engine default for a known agent with no
@@ -111,9 +111,11 @@ all = [
 # other output drawn between it and the composer — and the composer holds
 # nothing but the bare marker or 0.172.0's placeholder ("Ask Codex to do
 # anything"; a newer codex that changes the placeholder makes this rule
-# stop matching, which conservatively keeps the hook state). Every line
-# below the composer is ›-free, so an open prompt echoing a › option line
-# after the interrupt breaks the match. A title match or the idle
+# stop matching, which conservatively keeps the hook state). Spaces and
+# tabs may follow the › but never a line break. Every line below the
+# composer is ›-free AND two-space indented (codex's footer lines are; a
+# prompt UI drawn below the composer is not), so an open prompt after the
+# interrupt breaks the match. A title match or the idle
 # fallback is never enough: prompts exist that no rule reads.
 [[rules]]
 id = "conversation_interrupted"
@@ -121,7 +123,7 @@ state = "idle"
 priority = 500
 region = "bottom_non_empty_lines(12)"
 all = [
-  { regex = ['(?m)Conversation interrupted[^\n]*\n+›\s*(Ask Codex to do anything)?\s*(\n[^\n›]*)*\z'] },
+  { regex = ['(?m)Conversation interrupted[^\n]*\n+›[ \t]*(Ask Codex to do anything)?[ \t]*(\n  [^\n›]*)*\z'] },
 ]
 not = [
   { contains = ["[y/n]"] },
