@@ -452,6 +452,124 @@ async fn upload_messages_without_a_mux_pipe_are_refused_inline() {
 }
 
 // =========================================================================
+// Cell-Border Declaration Replies
+// =========================================================================
+
+/// A viewer that declares `cell_border_support` after connecting is
+/// answered with the session's border snapshot as a direct reply — the
+/// same frame a refresh reply carries — because that frame replaces the
+/// client's whole border state. No refresh request is involved, so a
+/// viewer that only declares (ParDeck's no-request invariant) still
+/// learns the session's table.
+#[tokio::test]
+async fn a_late_cell_border_declaration_is_answered_with_the_border_snapshot() {
+    use crate::streaming::protocol::ClientMessage;
+
+    let mut terminal = Terminal::new(80, 24);
+    terminal.set_cell_borders(true);
+    terminal.process(b"\x1b[2;3H\x1bP1+bcell-border;set;3;16;fg;0;0;1;4\x1b\\");
+    let terminal = Arc::new(RwLock::new(terminal));
+    let server = Arc::new(StreamingServer::new(
+        Arc::clone(&terminal),
+        "127.0.0.1:0".to_string(),
+    ));
+    let session = server.get_session("default").expect("default session");
+
+    let client_id = uuid::Uuid::new_v4();
+    session.viewer_join(client_id, "web");
+
+    let dispatch = |msg: ClientMessage| {
+        let server = Arc::clone(&server);
+        let session = Arc::clone(&session);
+        async move {
+            server
+                .handle_client_message(
+                    &session,
+                    super::ConnCtx {
+                        transport_label: "ws-test",
+                        client_id,
+                        read_only: false,
+                    },
+                    &mut None,
+                    &mut None,
+                    msg,
+                )
+                .await
+        }
+    };
+
+    // The first declaration of a bordered session is answered with the
+    // snapshot, unasked.
+    let replies = dispatch(ClientMessage::CellBorderSupport {
+        features: "rect,center".to_string(),
+    })
+    .await;
+    match replies.as_slice() {
+        [ServerMessage::CellBorders { sets, rows }] => {
+            assert_eq!(sets.len(), 1);
+            assert_eq!(sets[0].id, 1);
+            assert_eq!(sets[0].set.strokes[0].width, 16);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.row, r.runs[0].col, r.runs[0].len))
+                    .collect::<Vec<_>>(),
+                vec![(1, 2, 4)]
+            );
+        }
+        other => panic!("expected the border snapshot reply, got {other:?}"),
+    }
+
+    // Re-declaring the same support is not a flip: nothing is sent.
+    let replies = dispatch(ClientMessage::CellBorderSupport {
+        features: "rect,center".to_string(),
+    })
+    .await;
+    assert!(replies.is_empty(), "a re-declaration must not re-send");
+
+    // Withdrawing is silent; re-declaring after a withdrawal re-sends.
+    let replies = dispatch(ClientMessage::CellBorderSupport {
+        features: String::new(),
+    })
+    .await;
+    assert!(replies.is_empty(), "a withdrawal must not send");
+    assert!(!session.viewer_declares_cell_borders(client_id));
+    let replies = dispatch(ClientMessage::CellBorderSupport {
+        features: "rect".to_string(),
+    })
+    .await;
+    assert!(
+        matches!(replies.as_slice(), [ServerMessage::CellBorders { .. }]),
+        "a re-declaration after withdrawal re-sends the snapshot"
+    );
+
+    // A viewer on a session without borders is answered with nothing:
+    // there is no table to hand over.
+    let plain = Arc::new(RwLock::new(Terminal::new(80, 24)));
+    let plain_server = Arc::new(StreamingServer::new(plain, "127.0.0.1:0".to_string()));
+    let plain_session = plain_server
+        .get_session("default")
+        .expect("default session");
+    let plain_id = uuid::Uuid::new_v4();
+    plain_session.viewer_join(plain_id, "web");
+    let replies = plain_server
+        .handle_client_message(
+            &plain_session,
+            super::ConnCtx {
+                transport_label: "ws-test",
+                client_id: plain_id,
+                read_only: false,
+            },
+            &mut None,
+            &mut None,
+            ClientMessage::CellBorderSupport {
+                features: "rect".to_string(),
+            },
+        )
+        .await;
+    assert!(replies.is_empty(), "no borders: no snapshot reply");
+}
+
+// =========================================================================
 // Terminal Size Validation Tests
 // =========================================================================
 

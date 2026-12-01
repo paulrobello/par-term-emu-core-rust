@@ -148,7 +148,14 @@ impl StreamingServer {
                 session.viewer_identity(client_id, &kind);
             }
             crate::streaming::protocol::ClientMessage::CellBorderSupport { features } => {
-                session.viewer_cell_border_support(client_id, &features);
+                // A fresh declaration is answered with the session's
+                // border snapshot (None, i.e. nothing, without borders):
+                // the frame replaces the client's whole border state, so
+                // a viewer that declares after connecting — and never
+                // requests a refresh — still learns the session's table.
+                if session.viewer_cell_border_support(client_id, &features) {
+                    replies.extend(session.border_snapshot_message());
+                }
             }
             crate::streaming::protocol::ClientMessage::Input { data } => {
                 Self::handle_input(

@@ -377,7 +377,10 @@ impl StreamSessionState {
     /// (`cell_border_support`), then re-evaluate the session's advertisement.
     /// An absent viewer is ignored, like `viewer_identity`; an empty or
     /// unknown-only feature list withdraws the viewer's declaration.
-    pub(crate) fn viewer_cell_border_support(&self, id: uuid::Uuid, features: &str) {
+    /// Returns whether this call is a fresh declaration — the viewer was
+    /// undeclared and now declares — so the server can answer it with the
+    /// session's border snapshot.
+    pub(crate) fn viewer_cell_border_support(&self, id: uuid::Uuid, features: &str) -> bool {
         if features.len() > MAX_CELL_BORDER_FEATURES_BYTES {
             crate::debug_error!(
                 "STREAMING",
@@ -385,21 +388,24 @@ impl StreamSessionState {
                 features.len(),
                 self.id
             );
-            return;
+            return false;
         }
         let present = self.viewers.lock().contains_key(&id);
         if !present {
-            return;
+            return false;
         }
         let features: CellBorderFeatures = features.parse().unwrap_or_default();
         let mut declared = self.cell_border_viewers.lock();
-        if features.is_empty() {
-            declared.remove(&id);
-        } else {
-            declared.insert(id, features);
-        }
+        let newly = match features.is_empty() {
+            true => {
+                declared.remove(&id);
+                false
+            }
+            false => declared.insert(id, features).is_none(),
+        };
         drop(declared);
         self.apply_cell_border_gate();
+        newly
     }
 
     /// Whether the present viewer `id` declared cell-border support.

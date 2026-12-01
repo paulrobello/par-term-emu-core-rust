@@ -921,7 +921,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `agent_state_changed` | `agent?: AgentEntry`, `released: bool` | Roster delta: upsert `agent`, or remove it when `released` is `true` |
 | `mux_tree_snapshot` | `workspaces: MuxTreeWorkspace[]` | Full par-mux tree snapshot (every workspace, session, window and pane). Pushed on connect and after every structural change in mux-backed servers; also the reply to `mux_tree_request`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pane_process_state` | `pane_id: string`, `state: string`, `exit_code?: int` | A mirrored pane's process lifecycle transition: `state` is `running` \| `exited`, `exit_code` rides only with `exited` when the daemon read the status. Sent to the pane's session viewers on the transition and to every connecting viewer as the current state. See [Pane process lifecycle](#pane-process-lifecycle) |
-| `cell_borders` | `sets: CellBorderSetEntry[]`, `rows: CellBorderRow[]` | Cell border snapshot: the border table entries the viewer may not hold and every bordered screen and scrollback row, replacing its whole border state. Sent after the `refresh` reply (to a connection that declared `cell_border_support`) and after the in-band screen restore of a lag resync. See [Cell Borders](#cell-borders) |
+| `cell_borders` | `sets: CellBorderSetEntry[]`, `rows: CellBorderRow[]` | Cell border snapshot: the border table entries the viewer may not hold and every bordered screen and scrollback row, replacing its whole border state. Sent after the `refresh` reply (to a connection that declared `cell_border_support`), after the in-band screen restore of a lag resync, and as the direct reply to a fresh `cell_border_support` declaration. See [Cell Borders](#cell-borders) |
 | `cell_border_rows` | `sets: CellBorderSetEntry[]`, `rows: CellBorderRow[]` | Cell border row updates, following the `output` frames they describe: each listed row replaces that row's borders (a row with no runs clears it), and `sets` defines the border sets the stream has not defined yet. See [Cell Borders](#cell-borders) |
 | `pane_created` | `correlation_id: string`, `session_id: string`, `window_id: string`, `pane_id: string` | Reply to `pane_create_request` on success: the new default-shell window and its single pane, with the request's correlation id echoed. Opt-in server-side (`--allow-pane-create`, default off); daemon refusals arrive as the error message with codes `pane_create_disabled` / `pane_create_read_only` / `pane_create_no_daemon` / `pane_create_failed`. See [Mux tree metadata](#mux-tree-metadata) |
 | `pointer_shape_changed` | `shape?: string` | Pointer shape changed (OSC 22); absent = the client's own pointer applies |
@@ -965,7 +965,7 @@ The connect handshake's replay is bounded: NEWEST graphics seed first — the on
 | `upload_commit` | (none) | Seal the staged file and bracket-paste its PATH into the pane; replies `upload_finished` with the path |
 | `upload_abort` | (none) | Abandon the staged upload (spool file deleted); replies `upload_finished` with `error: "aborted"` |
 | `mux_tree_request` | (none) | Request the current par-mux tree snapshot; answered from the server's cache (no daemon round trip) with `mux_tree_snapshot` |
-| `cell_border_support` | `features: string` | Declare the cell-border features this connection can draw, as the protocol's comma-separated feature list (`"pen,rect,half,center,palette,priority,style,round,outside,radius"`); empty withdraws the declaration. See [Cell Borders](#cell-borders) |
+| `cell_border_support` | `features: string` | Declare the cell-border features this connection can draw, as the protocol's comma-separated feature list (`"pen,rect,half,center,palette,priority,style,round,outside,radius"`); empty withdraws the declaration. A fresh declaration of a session that holds borders is answered with a `cell_borders` snapshot. See [Cell Borders](#cell-borders) |
 | `pane_create_request` | `correlation_id: string`, `session_id: string`, `name?: string` | Create one new default-shell window (a single new pane) in the daemon session named by `session_id` (`$N` or name). `name` (≤ 64 bytes, no control characters) names the created window via `new-window -n` — absent keeps the daemon default, violations are refused with `pane_create_failed`. Opt-in server-side (`--allow-pane-create`, default off); read-only connections are refused regardless of the flag. See [Mux tree metadata](#mux-tree-metadata) |
 
 > **Note: protobuf names vs serde-JSON tags.** The tables above use the
@@ -1151,8 +1151,10 @@ screen restore, even if the new pane has no borders.
 
 **The snapshot.** `Connected.cell_borders` carries the border table and every bordered screen and scrollback
 row with `initial_screen`, read under the same lock. A `refresh` reply is followed by a `cell_borders` frame
-(to a declaring viewer) because the refresh rebuilds the client's screen, and a lag resync sends one after
-its in-band screen restore. `cell_borders` replaces the client's whole border state.
+(to a declaring viewer) because the refresh rebuilds the client's screen, a lag resync sends one after
+its in-band screen restore, and a fresh `cell_border_support` declaration is itself answered with one —
+a viewer that declares after connecting learns the session's table without ever sending a `refresh`.
+`cell_borders` replaces the client's whole border state.
 
 **Row updates.** After every `output` frame of a session that holds borders, the server sends
 `cell_border_rows` with the rows the frame damaged and, because a cell's geometry reads its neighbours, the

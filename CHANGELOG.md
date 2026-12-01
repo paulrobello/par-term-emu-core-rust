@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A streaming viewer that declares `cell_border_support` after connecting
+  is answered with the session's `cell_borders` snapshot — the same frame
+  a refresh reply carries — when the session holds borders. The
+  declaration previously only flipped the negotiation gate: snapshot
+  vehicles rode the `Connected` handshake (composed before a fresh client
+  could have declared), refresh replies and lag resyncs, so a viewer that
+  never sends requests never learned the session's table. Withdrawals
+  send nothing; re-declaring after a withdrawal re-sends.
+
 ### Fixed
 - `par-mux --socket PATH attach` honors the flag again. The attach
   subcommand carries its own `--socket` and neither read the top-level
