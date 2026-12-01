@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-11-30
+
 ### Added
 - `pane-info` carries `tui_viewers=<n>`, the number of attach TUIs showing
   the pane: the attach client (`par-mux attach`, both modes) declares
@@ -2920,7 +2922,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...HEAD
+[0.94.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.92.0...v0.93.0
 [0.92.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.90.0...v0.91.0
