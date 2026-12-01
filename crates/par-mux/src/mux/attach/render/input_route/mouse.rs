@@ -72,11 +72,13 @@ pub(in crate::mux::attach::render) enum Hit {
     TabMenu { id: String, anchor: (u16, u16) },
     /// A wheel over an overflowing tab strip: shift the visible run.
     TabWheel(isize),
-    /// Motion or release on the strip while a tab drag is armed: the
-    /// raw host column to drop at, and whether this is the drag's
+    /// Motion or release while a tab drag is armed: the raw host
+    /// column to drop at, the 0-based HOST row (the strip-band check
+    /// lives in [`Self::tab_drop`]), and whether this is the drag's
     /// RELEASE (motion keeps the drag armed — the eager take() left a
-    /// real drag inert, card 01a2301b).
-    TabDrop { rx: u16, release: bool },
+    /// real drag inert, card 01a2301b). A release off the strip band
+    /// is the abandon path (card 01a2337a).
+    TabDrop { rx: u16, row: u16, release: bool },
     /// A left press on the tab strip at this raw host column.
     TabPress(u16),
     /// A left press on the session strip at this raw host column.
@@ -269,7 +271,7 @@ impl WindowSession {
                 self.chrome.tab_strip.wheel(delta);
                 self.draw_tab_strip();
             }
-            Hit::TabDrop { rx, release } => self.tab_drop(conn, rx, release),
+            Hit::TabDrop { rx, row, release } => self.tab_drop(conn, rx, row, release),
             _ => return None,
         }
         Some(false)
@@ -462,6 +464,23 @@ impl WindowSession {
                 release: mouse.release,
             };
         }
+        // An armed tab drag ends at its RELEASE wherever the pointer
+        // is — above the full-pointer modals and the pane area, which
+        // swallowed or pane-forwarded a below-strip release and
+        // stranded the armed drag (card 01a2337a): in any-event mode
+        // the next hover motion across another tab then fired
+        // `move-window` with no button held. The same strand-the-drag
+        // class as the text-selection release above. Motion is NOT
+        // hijacked: crossing tab columns below the strip is not a drag
+        // gesture, and on-strip motion keeps offering drops through
+        // tab_strip_hit.
+        if self.tab_drag_from.is_some() && mouse.release {
+            return Hit::TabDrop {
+                rx: x,
+                row: y,
+                release: true,
+            };
+        }
         if matches!(self.modals.current, Modal::Menu(_)) {
             return self.menu_hit(mouse, x, y);
         }
@@ -533,7 +552,7 @@ impl WindowSession {
             return self.session_strip_hit(mouse, rx);
         }
         if y < self.geometry.strip_rows {
-            return self.tab_strip_hit(mouse, rx);
+            return self.tab_strip_hit(mouse, rx, y);
         }
         // Below the strip, content coordinates are host rows minus the
         // strip row.
@@ -715,8 +734,8 @@ impl WindowSession {
     /// arms a tab drag, and switches windows through the select+resync
     /// contract; a RIGHT press on a tab opens that window's context
     /// menu; no pane focus, no pane forwarding. `rx` is the RAW
-    /// host column.
-    fn tab_strip_hit(&self, mouse: &SgrMouse, rx: u16) -> Hit {
+    /// host column, `y` the 0-based host row (within the strip band).
+    fn tab_strip_hit(&self, mouse: &SgrMouse, rx: u16, y: u16) -> Hit {
         if mouse.is_right_press() {
             let Some(cell) = self.chrome.tab_strip.tab_cell_at(rx) else {
                 return Hit::Consumed;
@@ -749,6 +768,7 @@ impl WindowSession {
         } else if self.tab_drag_from.is_some() {
             Hit::TabDrop {
                 rx,
+                row: y,
                 release: mouse.release,
             }
         } else {
@@ -899,8 +919,8 @@ impl WindowSession {
         self.land_window(conn, &id);
     }
 
-    /// Motion or release on the strip while a tab drag is armed: a drop
-    /// on another tab reorders (`move-window -s @from -t <slot>`, the
+    /// Motion or release while a tab drag is armed: a strip drop on
+    /// another tab reorders (`move-window -s @from -t <slot>`, the
     /// %sessions-changed reply refreshing the strip). The drag stays
     /// armed across same-tab motion and gap/`+`/off-strip columns — a
     /// real drag begins with motion inside the origin tab, and the old
@@ -911,15 +931,28 @@ impl WindowSession {
     /// advancing with each drop (the consumed drop left one reorder per
     /// gesture, Paul 2026-12-01). A failed move abandons the drag. The
     /// wheel scroll offset resets with the fresh order.
+    ///
+    /// The router sends off-strip-band drops only as the drag's RELEASE
+    /// (card 01a2337a): the pointer left the strip, so the column hit
+    /// test is meaningless — a pane sits under the tab's columns — and
+    /// the gesture ends without a reorder, and without forwarding the
+    /// release to the pane (the press never went to the pane).
     pub(in crate::mux::attach::render) fn tab_drop(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
         x: u16,
+        row: u16,
         release: bool,
     ) {
         let Some(from) = self.tab_drag_from else {
             return;
         };
+        // The tab strip's band: host rows [session_strip_rows,
+        // strip_rows).
+        if row < self.geometry.session_strip_rows || row >= self.geometry.strip_rows {
+            self.tab_drag_from = None;
+            return;
+        }
         let to = self.chrome.tab_strip.hit_test(x);
         match to {
             // A drop on another tab reorders. A MOTION drop keeps the

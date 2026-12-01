@@ -312,7 +312,7 @@ fn tab_drag_reorders_via_move_window() {
     // Press arms on the first tab; the drop on the second reorders.
     session.tab_click(&mut conn, 0);
     assert_eq!(session.tab_drag_from, Some(0), "the press armed the drag");
-    session.tab_drop(&mut conn, 12, true);
+    session.tab_drop(&mut conn, 12, 0, true);
     settle(&mut session, &mut conn);
     let moved = wait_recorded(&rx, "move-window");
     assert!(
@@ -323,7 +323,7 @@ fn tab_drag_reorders_via_move_window() {
 
     // A drop on the origin tab sends nothing.
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, 0, true);
+    session.tab_drop(&mut conn, 0, 0, true);
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
             .is_err(),
@@ -358,13 +358,13 @@ fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
     // The press arms; motion within the origin tab (and over a gap)
     // must NOT disarm.
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, 3, false);
+    session.tab_drop(&mut conn, 3, 0, false);
     assert_eq!(
         session.tab_drag_from,
         Some(0),
         "same-tab motion keeps the drag armed"
     );
-    session.tab_drop(&mut conn, 8, false);
+    session.tab_drop(&mut conn, 8, 0, false);
     assert_eq!(
         session.tab_drag_from,
         Some(0),
@@ -372,7 +372,7 @@ fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
     );
 
     // The release on the target reorders and disarms.
-    session.tab_drop(&mut conn, 12, true);
+    session.tab_drop(&mut conn, 12, 0, true);
     settle(&mut session, &mut conn);
     let moved = wait_recorded(&rx, "move-window");
     assert!(
@@ -384,7 +384,7 @@ fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
     // A release on the origin disarms quietly (the press already
     // selected the window).
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, 0, true);
+    session.tab_drop(&mut conn, 0, 0, true);
     assert_eq!(session.tab_drag_from, None, "release on origin disarms");
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
@@ -394,8 +394,67 @@ fn same_tab_motion_keeps_the_drag_armed_until_a_real_drop() {
 
     // A release off the strip (drag abandoned) disarms too.
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, 79, true);
+    session.tab_drop(&mut conn, 79, 0, true);
     assert_eq!(session.tab_drag_from, None, "an off-strip release disarms");
+}
+
+/// The release-below-the-strip defect (card 01a2337a): a drag armed by
+/// a strip press whose RELEASE lands below the strip (over a pane) never
+/// disarms — `mouse_hit` offered `TabDrop` only from the strip row, so
+/// the release fell to the pane area, which forwards it and never
+/// touches `tab_drag_from`. In any-event mode the next hover motion
+/// across another tab then fired `move-window` with no button held.
+/// The release must end the drag wherever it lands, reorder-free, and
+/// the later hover must stay inert.
+#[test]
+fn a_release_below_the_strip_disarms_the_tab_drag() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 - main\n@1 - vim".to_string(),
+    );
+    let (rx, mut conn) = scripted_conn("tabdragbelow", replies);
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session.draw_tab_strip();
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_ok()
+    {}
+
+    fn cell_col(s: &WindowSession, idx: u16) -> u16 {
+        (0..80u16)
+            .find(|&c| s.chrome.tab_strip.hit_test(c) == Some(idx as usize))
+            .expect("tab cell column")
+    }
+
+    // The press arms; the release lands well below the strip (host SGR
+    // row 5, a pane row) under the second tab's columns.
+    session.tab_click(&mut conn, 0);
+    assert_eq!(session.tab_drag_from, Some(0), "the press armed the drag");
+    session.route_mouse(&mut conn, sgr(0, cell_col(&session, 1), 5, true));
+    assert_eq!(
+        session.tab_drag_from, None,
+        "the below-strip release disarms the drag"
+    );
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "the abandoned gesture sends no wire line"
+    );
+
+    // The defect's consequence: a later no-button hover across the
+    // second tab's columns must stay inert — no reorder without a
+    // press re-arming the drag.
+    session.route_mouse(&mut conn, sgr(35, cell_col(&session, 1), 1, false));
+    assert_eq!(session.tab_drag_from, None, "the hover stays disarmed");
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(150))
+            .is_err(),
+        "the hover fires no move-window"
+    );
 }
 
 /// The continuous-drag defect (Paul, 2026-12-01): the old drop
@@ -432,7 +491,7 @@ fn a_continuous_drag_reorders_through_each_tab_it_crosses() {
     }
 
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    session.tab_drop(&mut conn, cell_col(&session, 1), 0, false);
     settle(&mut session, &mut conn);
     let moved = wait_recorded(&rx, "move-window");
     assert!(
@@ -445,14 +504,14 @@ fn a_continuous_drag_reorders_through_each_tab_it_crosses() {
         "the origin follows the drop; the drag stays armed"
     );
 
-    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    session.tab_drop(&mut conn, cell_col(&session, 1), 0, false);
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
             .is_err(),
         "the drop column alone must not reorder again"
     );
 
-    session.tab_drop(&mut conn, cell_col(&session, 2), false);
+    session.tab_drop(&mut conn, cell_col(&session, 2), 0, false);
     settle(&mut session, &mut conn);
     let moved = wait_recorded(&rx, "move-window");
     assert!(
@@ -461,7 +520,7 @@ fn a_continuous_drag_reorders_through_each_tab_it_crosses() {
     );
     assert_eq!(session.tab_drag_from, Some(2), "the origin advanced again");
 
-    session.tab_drop(&mut conn, cell_col(&session, 2), true);
+    session.tab_drop(&mut conn, cell_col(&session, 2), 0, true);
     assert_eq!(session.tab_drag_from, None, "the release disarms");
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
@@ -503,7 +562,7 @@ fn a_failed_move_window_abandons_the_tab_drag() {
 
     // The drop arms the new origin before the daemon answers.
     session.tab_click(&mut conn, 0);
-    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    session.tab_drop(&mut conn, cell_col(&session, 1), 0, false);
     assert_eq!(
         session.tab_drag_from,
         Some(1),
@@ -518,7 +577,7 @@ fn a_failed_move_window_abandons_the_tab_drag() {
     );
     let _ = wait_recorded(&rx, "move-window");
     // No stale-origin drop on later motion.
-    session.tab_drop(&mut conn, cell_col(&session, 1), false);
+    session.tab_drop(&mut conn, cell_col(&session, 1), 0, false);
     assert!(
         rx.recv_timeout(std::time::Duration::from_millis(150))
             .is_err(),
