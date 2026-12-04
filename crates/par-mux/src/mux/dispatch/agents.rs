@@ -10,6 +10,7 @@
 use super::*;
 use crate::mux::command::AGENT_START_DEFAULT_TIMEOUT_MS;
 use crate::mux::scrape::{PaneSnapshot, ScrapeEngine};
+use par_term_emu_core::pty_session::PtyInputHandle;
 use std::time::{Duration, Instant};
 
 /// How often a blocked agent verb re-reads the pane's claim.
@@ -159,22 +160,20 @@ fn shell_word(word: &str) -> String {
 }
 
 /// The checks every parked agent verb repeats between polls: daemon
-/// shutdown and the issuing client hanging up.
-fn interrupted(ctx: &Ctx<'_>, verb: &str) -> Option<Outcome> {
+/// shutdown and the issuing client hanging up. Returns the error message
+/// when interrupted.
+fn interrupted(ctx: &Ctx<'_>, verb: &str) -> Option<String> {
     if ctx
         .shutdown
         .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
     {
-        return Some(Outcome::err(
-            ctx,
-            &format!("{verb}: the daemon is shutting down"),
-        ));
+        return Some(format!("{verb}: the daemon is shutting down"));
     }
     if ctx
         .client_id
         .is_some_and(|id| !ctx.clients.lock().iter().any(|(c, ..)| *c == id))
     {
-        return Some(Outcome::err(ctx, &format!("{verb}: client disconnected")));
+        return Some(format!("{verb}: client disconnected"));
     }
     None
 }
@@ -282,58 +281,109 @@ pub(super) fn cmd_agent_start(
         let pane_cwd = target.persistence_cwd();
         (id, target.child_pid(), input, pane_cwd, engine_of(&guard))
     };
-    // The process table reads the whole OS process list: off the lock.
-    // An unreadable table (Windows) cannot prove the pane busy. A shell
-    // still initializing runs short-lived helpers, so a busy answer is
-    // re-checked for up to SHELL_READY_RETRY (herdr's retry window).
+    // Phase 1: the shell-readiness retry — the process table reads the
+    // whole OS process list off the lock ([`wait_for_shell_prompt`]).
+    // Failure exits before the tag goes on.
+    if let Some(name) = wait_for_shell_prompt(child_pid, timeout) {
+        return Outcome::err(
+            ctx,
+            &format!("agent-start: pane {pane} is not at a shell prompt (running {name})"),
+        );
+    }
+    // Phase 2: tag under the lock, re-checking the pane did not change
+    // hands. From here on every failure untags via [`fail`].
+    if let Err(msg) = tag_pane(ctx.tree, pane, kind, program.as_deref(), args) {
+        return Outcome::err(ctx, &msg);
+    }
+    // Phase 3: type the launch line (append words expanded, shell-quoted).
+    let line = compose_launch_line(
+        program.as_deref(),
+        kind,
+        args,
+        &append_words,
+        pane_cwd.as_deref(),
+        pane,
+    );
+    if let Err(err) = input.write(line.as_bytes()) {
+        return fail(ctx, pane, kind, format!("agent-start: {err}"));
+    }
+    // Phase 4: wait for a hook claim or scrape rule to report the agent
+    // ready under the tag.
+    let typed_at = Instant::now();
+    await_detection(ctx, pane, kind, &engine, typed_at, deadline, timeout)
+}
+
+/// Phase 1 of `agent-start`: whether the pane's foreground is an
+/// interactive shell. The process table reads the whole OS process list:
+/// off the lock. An unreadable table (Windows) cannot prove the pane busy.
+/// A shell still initializing runs short-lived helpers, so a busy answer
+/// is re-checked for up to SHELL_READY_RETRY (herdr's retry window).
+/// Returns the blocking process's name when the pane never reached a
+/// shell prompt.
+fn wait_for_shell_prompt(child_pid: Option<u32>, timeout: Duration) -> Option<String> {
     let retry_until = Instant::now() + SHELL_READY_RETRY.min(timeout);
     loop {
         let foreground = child_pid.and_then(|pid| {
             crate::mux::foreground::ProcessTable::snapshot()
                 .and_then(|table| table.foreground_command(pid))
         });
-        let Some(name) = foreground.filter(|name| !is_shell_name(name)) else {
-            break;
-        };
+        let name = foreground.filter(|name| !is_shell_name(name))?;
         if Instant::now() >= retry_until {
-            return Outcome::err(
-                ctx,
-                &format!("agent-start: pane {pane} is not at a shell prompt (running {name})"),
-            );
+            return Some(name);
         }
         std::thread::sleep(AGENT_POLL);
     }
-    // Tag under the lock, re-checking the pane did not change hands.
-    {
-        let mut guard = ctx.tree.lock();
-        let Some(target) = guard.pane_mut(pane) else {
-            return Outcome::err(ctx, &format!("agent-start: pane {pane} closed"));
-        };
-        if let Some(agent) = target.metadata().get("agent") {
-            return Outcome::err(
-                ctx,
-                &format!("agent-start: pane {pane} already hosts agent {agent}"),
-            );
-        }
-        target.set_metadata("agent", kind);
-        // The typed words survive the session: restore composes the pane's
-        // resume from them (the launch arguments the agent was started
-        // with), with the resume shape itself rebuilt from the persisted
-        // session. The append words ride from config at restore time.
-        if let Ok(json) = serde_json::to_string(
-            &std::iter::once(program.as_deref().unwrap_or(kind))
-                .chain(args.iter().map(String::as_str))
-                .collect::<Vec<_>>(),
-        ) {
-            target.set_metadata("agent_launch_argv", &json);
-        }
+}
+
+/// Phase 2 of `agent-start`: write the `agent` tag plus the launch argv
+/// the pane's resume is composed from, under one lock. Errors mean the
+/// pane closed or changed hands between the shell check and here.
+fn tag_pane(
+    tree: &Arc<Mutex<MuxTree>>,
+    pane: PaneId,
+    kind: &str,
+    program: Option<&str>,
+    args: &[String],
+) -> Result<(), String> {
+    let mut guard = tree.lock();
+    let Some(target) = guard.pane_mut(pane) else {
+        return Err(format!("agent-start: pane {pane} closed"));
+    };
+    if let Some(agent) = target.metadata().get("agent") {
+        return Err(format!(
+            "agent-start: pane {pane} already hosts agent {agent}"
+        ));
     }
-    // `{name}` expands to the pane cwd's basename — the shell's `$PWD`
-    // stem, what an alias's `$(basename "$PWD")` sees. A pane with no
-    // readable cwd falls back to its id; any other `{token}` stays
-    // literal (a quoted word, never executed).
+    target.set_metadata("agent", kind);
+    // The typed words survive the session: restore composes the pane's
+    // resume from them (the launch arguments the agent was started with),
+    // with the resume shape itself rebuilt from the persisted session.
+    // The append words ride from config at restore time.
+    if let Ok(json) = serde_json::to_string(
+        &std::iter::once(program.unwrap_or(kind))
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>(),
+    ) {
+        target.set_metadata("agent_launch_argv", &json);
+    }
+    Ok(())
+}
+
+/// Phase 3 of `agent-start`: the shell command typed into the pane —
+/// program, args, and the `[daemon.agent-append]` words with `{name}`
+/// expanded to the pane cwd's basename (the shell's `$PWD` stem, what an
+/// alias's `$(basename "$PWD")` sees; a pane with no readable cwd falls
+/// back to its id, and any other `{token}` stays literal), each word
+/// shell-quoted, terminated by the Enter that submits it.
+fn compose_launch_line(
+    program: Option<&str>,
+    kind: &str,
+    args: &[String],
+    append_words: &[String],
+    pane_cwd: Option<&std::path::Path>,
+    pane: PaneId,
+) -> String {
     let pane_name = pane_cwd
-        .as_deref()
         .and_then(std::path::Path::file_name)
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| pane.to_string());
@@ -341,30 +391,40 @@ pub(super) fn cmd_agent_start(
         .iter()
         .map(|word| word.replace("{name}", &pane_name))
         .collect();
-    let mut line = std::iter::once(program.as_deref().unwrap_or(kind))
+    let mut line = std::iter::once(program.unwrap_or(kind))
         .chain(args.iter().map(String::as_str))
         .chain(append.iter().map(String::as_str))
         .map(shell_word)
         .collect::<Vec<_>>()
         .join(" ");
     line.push('\r');
-    if let Err(err) = input.write(line.as_bytes()) {
-        untag_undetected(ctx.tree, pane, kind);
-        return Outcome::err(ctx, &format!("agent-start: {err}"));
-    }
-    let typed_at = Instant::now();
+    line
+}
+
+/// Phase 4 of `agent-start`: the detection loop. Every failure exits
+/// through [`fail`], which untags the start that nothing ever claimed.
+fn await_detection(
+    ctx: &Ctx<'_>,
+    pane: PaneId,
+    kind: &str,
+    engine: &ScrapeEngine,
+    typed_at: Instant,
+    deadline: Instant,
+    timeout: Duration,
+) -> Outcome {
     let mut still_working = false;
     let mut settling = false;
     loop {
         match observe(ctx.tree, pane) {
             Observed::Closed => {
-                return Outcome::err(ctx, &format!("agent-start: pane {pane} closed"));
+                return fail(ctx, pane, kind, format!("agent-start: pane {pane} closed"));
             }
             Observed::Exited => {
-                untag_undetected(ctx.tree, pane, kind);
-                return Outcome::err(
+                return fail(
                     ctx,
-                    &format!("agent-start: pane {pane} exited before {kind} was detected"),
+                    pane,
+                    kind,
+                    format!("agent-start: pane {pane} exited before {kind} was detected"),
                 );
             }
             Observed::Live {
@@ -375,21 +435,27 @@ pub(super) fn cmd_agent_start(
                 ..
             } => match (agent, state) {
                 (None, _) => {
-                    return Outcome::err(
+                    return fail(
                         ctx,
-                        &format!("agent-start: {kind} released pane {pane} during startup"),
+                        pane,
+                        kind,
+                        format!("agent-start: {kind} released pane {pane} during startup"),
                     );
                 }
-                (Some(agent), _) if !same_agent(&engine, kind, &agent) => {
-                    return Outcome::err(
+                (Some(agent), _) if !same_agent(engine, kind, &agent) => {
+                    return fail(
                         ctx,
-                        &format!("agent-start: expected {kind}, detected {agent} on {pane}"),
+                        pane,
+                        kind,
+                        format!("agent-start: expected {kind}, detected {agent} on {pane}"),
                     );
                 }
                 (Some(_), Some(state)) if matches!(state.as_str(), "blocked" | "question") => {
-                    return Outcome::err(
+                    return fail(
                         ctx,
-                        &format!(
+                        pane,
+                        kind,
+                        format!(
                             "agent-start: {kind} on {pane} is blocked during startup and is not ready for prompts"
                         ),
                     );
@@ -413,7 +479,6 @@ pub(super) fn cmd_agent_start(
             },
         }
         if Instant::now() >= deadline {
-            untag_undetected(ctx.tree, pane, kind);
             let still = if still_working {
                 " (still working)"
             } else if settling {
@@ -421,20 +486,30 @@ pub(super) fn cmd_agent_start(
             } else {
                 ""
             };
-            return Outcome::err(
+            return fail(
                 ctx,
-                &format!(
+                pane,
+                kind,
+                format!(
                     "agent-start: timed out after {}ms waiting for {kind} on {pane}{still}",
                     timeout.as_millis()
                 ),
             );
         }
-        if let Some(outcome) = interrupted(ctx, "agent-start") {
-            untag_undetected(ctx.tree, pane, kind);
-            return outcome;
+        if let Some(msg) = interrupted(ctx, "agent-start") {
+            return fail(ctx, pane, kind, msg);
         }
         std::thread::sleep(AGENT_POLL.min(deadline.saturating_duration_since(Instant::now())));
     }
+}
+
+/// The tagged pane's failure path: remove the `agent` tag `agent-start`
+/// wrote when no hook or scrape ever claimed the pane under it (a no-op
+/// when something else already claimed it), then reply with `msg`. One
+/// cleanup path so a new exit cannot forget the untag.
+fn fail(ctx: &Ctx<'_>, pane: PaneId, kind: &str, msg: String) -> Outcome {
+    untag_undetected(ctx.tree, pane, kind);
+    Outcome::err(ctx, &msg)
 }
 
 /// Remove the `agent` tag `agent-start` wrote when no hook or scrape ever
@@ -479,105 +554,38 @@ pub(super) fn cmd_agent_prompt(
         PromptDelivery::Pty => (false, None),
         PromptDelivery::Mesh { to } => (true, to),
     };
-    let (pane, agent, prior_state, activity, project, input, paste, focus) = {
-        let guard = ctx.tree.lock();
-        let id = match guard.resolve_pane_target(pane) {
-            Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
-        };
-        let Some(target) = guard.pane(id) else {
-            return Outcome::err(ctx, &format!("no such pane: {id}"));
-        };
-        if !target.is_running() || target.dead() {
-            return Outcome::err(ctx, &format!("agent-prompt: pane {id} has exited"));
-        }
-        let metadata = target.metadata();
-        let Some(agent) = metadata.get("agent").cloned() else {
-            return Outcome::err(ctx, &format!("agent-prompt: pane {id} has no agent"));
-        };
-        let state = metadata.get("agent_state").cloned();
-        match state.as_deref() {
-            Some("blocked") => {
-                return Outcome::err(
-                    ctx,
-                    &format!(
-                        "agent-prompt: {agent} on {id} is blocked and requires interactive input"
-                    ),
-                );
-            }
-            Some("question") => {
-                return Outcome::err(
-                    ctx,
-                    &format!(
-                        "agent-prompt: {agent} on {id} is asking a question and requires interactive input"
-                    ),
-                );
-            }
-            _ => {}
-        }
-        let project = target
-            .persistence_cwd()
-            .and_then(|cwd| cwd.file_name().map(|n| n.to_string_lossy().into_owned()));
-        // Mesh delivery never touches the PTY; the input handle is only
-        // taken for the default PTY write.
-        let input = if mesh {
-            None
-        } else {
-            Some(match target.input_handle() {
-                Ok(input) => input,
-                Err(err) => return Outcome::err(ctx, &format!("agent-prompt: {err}")),
-            })
-        };
-        let (paste, focus) = if mesh {
-            (false, Vec::new())
-        } else {
-            let terminal = target.terminal();
-            let term = terminal.read();
-            // Copilot ignores a synthetic Enter after a focus loss until it
-            // sees focus gained (herdr's submit quirk).
-            let focus = if agent == "copilot" {
-                term.report_focus_in()
-            } else {
-                Vec::new()
-            };
-            (term.bracketed_paste(), focus)
-        };
-        (
-            id,
-            agent,
-            state,
-            target.agent_activity,
-            project,
-            input,
-            paste,
-            focus,
-        )
+    // Phase 1: read the pane's prompt state under one tree lock.
+    let target = match resolve_prompt_pane(ctx, pane, mesh) {
+        Ok(target) => target,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
+    let PromptTarget {
+        pane,
+        agent,
+        prior_state,
+        activity,
+        project,
+        input,
+        paste,
+        focus,
+    } = target;
+    // Phase 2: deliver — the par-mesh CLI for --mesh, otherwise the PTY
+    // paste/Enter write.
     let delivery = if mesh {
         mesh_deliver(&mesh_bin(), &agent, &project, mesh_to.as_deref(), text)
     } else {
         let Some(input) = input else {
             return Outcome::err(ctx, "agent-prompt: internal: no PTY input for PTY delivery");
         };
-        let mut body = focus;
-        if paste {
-            // The paste end marker inside the text would end the paste early
-            // and let the rest arrive as typed keys.
-            body.extend_from_slice(b"\x1b[200~");
-            body.extend_from_slice(text.replace("\x1b[201~", "").as_bytes());
-            body.extend_from_slice(b"\x1b[201~");
-        } else {
-            body.extend_from_slice(text.as_bytes());
-        }
-        let written = input.write(&body).and_then(|()| {
-            std::thread::sleep(PROMPT_SUBMIT_DELAY);
-            input.write(b"\r")
-        });
-        written.map_err(|err| err.to_string())
+        pty_deliver(&input, paste, &focus, text)
     };
     if let Err(err) = delivery {
         return Outcome::err(ctx, &format!("agent-prompt: {err}"));
     }
+    if !wait {
+        return Outcome::ok(ctx, "");
+    }
+    // Phase 3: with -w, park until the agent reaches an `until` state.
     if !wait {
         return Outcome::ok(ctx, "");
     }
@@ -586,9 +594,158 @@ pub(super) fn cmd_agent_prompt(
     } else {
         until.iter().map(String::as_str).collect()
     };
+    await_prompt_state(
+        ctx,
+        pane,
+        &agent,
+        prior_state.as_deref(),
+        activity,
+        &until,
+        deadline,
+        started,
+        timeout_ms,
+    )
+}
+
+/// What `agent-prompt` reads about the pane under one tree lock before
+/// delivering (`resolve_prompt_pane`).
+struct PromptTarget {
+    pane: PaneId,
+    agent: String,
+    prior_state: Option<String>,
+    activity: u64,
+    project: Option<String>,
+    /// Only for the default PTY delivery; mesh delivery never touches the
+    /// PTY.
+    input: Option<PtyInputHandle>,
+    paste: bool,
+    focus: Vec<u8>,
+}
+
+/// Phase 1 of `agent-prompt`: the pane's prompt state under one tree
+/// lock — the agent claim, its prior state (a blocked or asking agent
+/// refuses the prompt), the baseline activity counter the wait gate
+/// compares against, the mesh project, and for PTY delivery the input
+/// handle plus the pane's paste mode and focus report.
+fn resolve_prompt_pane(
+    ctx: &Ctx<'_>,
+    pane: Target<PaneId>,
+    mesh: bool,
+) -> Result<PromptTarget, String> {
+    let guard = ctx.tree.lock();
+    let id = match guard.resolve_pane_target(pane) {
+        Ok(id) => id,
+        Err(err) => return Err(err.to_string()),
+    };
+    let Some(target) = guard.pane(id) else {
+        return Err(format!("agent-prompt: no such pane: {id}"));
+    };
+    if !target.is_running() || target.dead() {
+        return Err(format!("agent-prompt: pane {id} has exited"));
+    }
+    let metadata = target.metadata();
+    let Some(agent) = metadata.get("agent").cloned() else {
+        return Err(format!("agent-prompt: pane {id} has no agent"));
+    };
+    let state = metadata.get("agent_state").cloned();
+    match state.as_deref() {
+        Some("blocked") => {
+            return Err(format!(
+                "agent-prompt: {agent} on {id} is blocked and requires interactive input"
+            ));
+        }
+        Some("question") => {
+            return Err(format!(
+                "agent-prompt: {agent} on {id} is asking a question and requires interactive input"
+            ));
+        }
+        _ => {}
+    }
+    let project = target
+        .persistence_cwd()
+        .and_then(|cwd| cwd.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let input = if mesh {
+        None
+    } else {
+        Some(match target.input_handle() {
+            Ok(input) => input,
+            Err(err) => return Err(format!("agent-prompt: {err}")),
+        })
+    };
+    let (paste, focus) = if mesh {
+        (false, Vec::new())
+    } else {
+        let terminal = target.terminal();
+        let term = terminal.read();
+        // Copilot ignores a synthetic Enter after a focus loss until it
+        // sees focus gained (herdr's submit quirk).
+        let focus = if agent == "copilot" {
+            term.report_focus_in()
+        } else {
+            Vec::new()
+        };
+        (term.bracketed_paste(), focus)
+    };
+    Ok(PromptTarget {
+        pane: id,
+        agent,
+        prior_state: state,
+        activity: target.agent_activity,
+        project,
+        input,
+        paste,
+        focus,
+    })
+}
+
+/// Phase 2 of `agent-prompt`, PTY delivery: a bracketed paste (when the
+/// agent enabled it) with the end marker stripped from the text, then the
+/// Enter that submits it after [`PROMPT_SUBMIT_DELAY`].
+fn pty_deliver(
+    input: &PtyInputHandle,
+    paste: bool,
+    focus: &[u8],
+    text: &str,
+) -> Result<(), String> {
+    let mut body = focus.to_vec();
+    if paste {
+        // The paste end marker inside the text would end the paste early
+        // and let the rest arrive as typed keys.
+        body.extend_from_slice(b"\x1b[200~");
+        body.extend_from_slice(text.replace("\x1b[201~", "").as_bytes());
+        body.extend_from_slice(b"\x1b[201~");
+    } else {
+        body.extend_from_slice(text.as_bytes());
+    }
+    input
+        .write(&body)
+        .and_then(|()| {
+            std::thread::sleep(PROMPT_SUBMIT_DELAY);
+            input.write(b"\r")
+        })
+        .map_err(|err| err.to_string())
+}
+
+/// Phase 3 of `agent-prompt`: the `-w` wait. The gate first requires
+/// evidence the prompt landed — an entry into `working` or `blocked`
+/// after submission, or an agent already working — within
+/// [`PROMPT_EFFECT_TIMEOUT`]; a prompt nothing reacted to is reported
+/// stalled instead of being mistaken for a finished turn.
+#[allow(clippy::too_many_arguments)]
+fn await_prompt_state(
+    ctx: &Ctx<'_>,
+    pane: PaneId,
+    agent: &str,
+    prior_state: Option<&str>,
+    activity: u64,
+    until: &[&str],
+    deadline: Option<Instant>,
+    started: Instant,
+    timeout_ms: Option<u64>,
+) -> Outcome {
     // The gate: a working agent already proves the prompt has a turn to
     // join; otherwise wait for a fresh entry into working/blocked.
-    let mut gated = prior_state.as_deref() == Some("working");
+    let mut gated = prior_state == Some("working");
     let gate_deadline = started + PROMPT_EFFECT_TIMEOUT;
     loop {
         let (state, source, now_activity) = match observe(ctx.tree, pane) {
@@ -608,7 +765,7 @@ pub(super) fn cmd_agent_prompt(
                 activity: now,
                 ..
             } => {
-                if current.as_deref() != Some(agent.as_str()) {
+                if current.as_deref() != Some(agent) {
                     return Outcome::err(
                         ctx,
                         &format!("agent-prompt: {agent} is no longer running in pane {pane}"),
@@ -644,8 +801,8 @@ pub(super) fn cmd_agent_prompt(
                 ),
             );
         }
-        if let Some(outcome) = interrupted(ctx, "agent-prompt") {
-            return outcome;
+        if let Some(msg) = interrupted(ctx, "agent-prompt") {
+            return Outcome::err(ctx, &msg);
         }
         let park = deadline.map_or(AGENT_POLL, |d| {
             AGENT_POLL.min(d.saturating_duration_since(now))
