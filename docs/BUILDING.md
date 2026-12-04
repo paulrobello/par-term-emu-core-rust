@@ -316,7 +316,7 @@ make lint-python      # Lint and type-check Python code (ruff format + ruff chec
 make lint-check       # Non-mutating lint gate checkall runs (fmt --check, clippy, ruff --check, pyright)
 ```
 
-> **Note:** The `make checkall` target runs: the extension-asset, FFI header and surface, doc-hidden, api-surface, derive/core version-sync, mux-docs, mux-schema, completions, env-docs, pinned-tests, stub-docstring, and mux-package checks, the rustdoc check (par-mux, par-term-emu-core, and the root crate under `-D warnings`), the doc-links check, the Rust tests (`test-rust`, `test-rust-streaming`), the non-mutating lint gate (`lint-check`), the Python stub check, the Python tests (`test-python` - rebuilds the package with `make dev` first), the web frontend tests (`test-web`), and the caps-table check. It is non-mutating: `make lint lint-python` auto-fixes findings.
+> **Note:** The `make checkall` target runs, fail-fast ascending cost: the extension-asset, FFI header and surface, doc-hidden, api-surface, derive/core version-sync, mux-docs, mux-schema, completions, and env-docs checks, the non-mutating lint gate (`lint-check`), the otel feature-build checks, pinned-tests, stub-docstring, and mux-package checks, the rustdoc check (par-mux, par-term-emu-core, and the root crate under `-D warnings`), the doc-links check, the Rust tests (`test-rust`, `test-rust-streaming`), the Python stub check, the Python tests (`test-python` - rebuilds the package with `make dev` first), the web frontend tests (`test-web`), and the caps-table check. It is non-mutating: `make lint lint-python` auto-fixes findings.
 
 ### Pre-commit Hooks
 

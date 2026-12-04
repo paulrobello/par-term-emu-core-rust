@@ -818,7 +818,11 @@ audit-deps:
 	uvx --python-preference only-system pip-audit --strict -r $$reqs; \
 	status=$$?; rm -f $$reqs; exit $$status
 
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check terminal-event-check mux-docs-check caps-table-check mux-schema-check completions-check env-docs-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check lint-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+# Leg order is fail-fast ascending cost (audit ARC-006): cheap
+# version/header/API-surface gates first, then lint-check, then the feature
+# builds (otel) and the doc builds, then the test legs. Keep lint-check
+# ahead of every build leg; later edits to this list must preserve that.
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check terminal-event-check mux-docs-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"
@@ -849,7 +853,9 @@ checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface
 # the pinned feature-combination checks, and the Windows MSVC cross-target
 # checks).
 # Heavy; run before pushing, not per-iteration.
-checkall-ci: cross-target-check check-feature-combos checkall test-mux-ci test-python-streaming-ci
+# CI-parity legs run last: the fast gate's version/lint failures surface
+# before the Windows cross-target builds and the feature-combo matrix.
+checkall-ci: checkall test-mux-ci test-python-streaming-ci cross-target-check check-feature-combos
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All CI-parity checks passed!"
@@ -861,11 +867,18 @@ checkall-ci: cross-target-check check-feature-combos checkall test-mux-ci test-p
 # to host-load flake re-runs the whole suite once before the gate fails,
 # while a genuine failure still fails on the retry. The retry is printed
 # ("RETRY 1 for ...") so gate readers see it; assertions are untouched.
+# The D1 denylist is single-sourced in scripts/d1_denylist.txt (one crate
+# name per line; grep -f treats blank/comment lines as patterns, so keep
+# the file pure). The same file feeds ci.yml's D1 step and the sim
+# assert_absent block in scripts/check_features.sh.
+D1_DENYLIST_FILE := scripts/d1_denylist.txt
 test-mux-ci:
 	@echo "Running the mux CI suites (nextest ci profile, serial)..."
 	cargo build --locked --no-default-features --features sim
-	@if cargo tree --locked --no-default-features --features sim -e normal | grep -qE 'tokio|portable-pty|subtle|zeroize|prost|axum|swash'; then \
-		echo "D1 violation: sim pulled tokio, portable-pty, subtle, zeroize, prost, axum, or swash"; \
+	@out=$$(cargo tree --locked --no-default-features --features sim -e normal); \
+	if echo "$$out" | grep -qEf $(D1_DENYLIST_FILE); then \
+		echo "D1 violation: sim pulled a denylisted crate (list: $(D1_DENYLIST_FILE)):"; \
+		echo "$$out" | grep -Ef $(D1_DENYLIST_FILE); \
 		exit 1; \
 	fi
 	@set -e; \

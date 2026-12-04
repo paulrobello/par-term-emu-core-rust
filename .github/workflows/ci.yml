@@ -220,9 +220,14 @@ jobs:
     - name: Assert sim pulls no runtime/auth/proto deps (D1)
       shell: bash
       # cargo tree resolves without linking, so the git-bash PATH is harmless.
+      # The denylist is single-sourced in scripts/d1_denylist.txt (one crate
+      # name per line; grep -f treats blank/comment lines as patterns — keep
+      # the file pure), shared with the Makefile test-mux-ci guard and the
+      # sim assert_absent block in scripts/check_features.sh.
       run: |
-        if cargo tree --locked --no-default-features --features sim -e normal | grep -qE 'tokio|portable-pty|subtle|zeroize|prost|axum|swash'; then
-          echo "D1 violation: sim pulled tokio, portable-pty, subtle, zeroize, prost, axum, or swash"
+        if cargo tree --locked --no-default-features --features sim -e normal | grep -qEf scripts/d1_denylist.txt; then
+          cargo tree --locked --no-default-features --features sim -e normal | grep -Ef scripts/d1_denylist.txt
+          echo "D1 violation: sim pulled a denylisted crate (scripts/d1_denylist.txt)"
           exit 1
         fi
 

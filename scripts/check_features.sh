@@ -71,11 +71,15 @@ assert_absent rust-only swash
 
 # sim: headless profile — no PTY backend, no Python, no async runtime, and no
 # font-rendering stack (ENH-024: sim no longer implies screenshot).
-assert_absent sim portable-pty
+# The D1 denylist is single-sourced in scripts/d1_denylist.txt (the same
+# file the Makefile test-mux-ci guard and ci.yml's D1 step grep); pyo3 and
+# serde_yaml_ng stay script-local checks.
 assert_absent sim pyo3
-assert_absent sim tokio
-assert_absent sim swash
 assert_absent sim serde_yaml_ng
+while IFS= read -r crate; do
+    case "$crate" in ''|\#*) continue ;; esac
+    assert_absent sim "$crate"
+done < scripts/d1_denylist.txt
 
 # mux: a daemon, not a WebSocket client — no streaming client stack.
 assert_absent rust-only,mux tokio-tungstenite
