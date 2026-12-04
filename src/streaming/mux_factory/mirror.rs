@@ -22,17 +22,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The pane descriptor cells that change together on a retarget: the
+/// pane, its window, and the viewer-status, process-state and cwd
+/// snapshots a new session connects with. One guard covers all five so a
+/// workspace retarget swaps them as one value (ARC-002) — the invariant
+/// "these cells describe one pane" is enforced by the guard, not by the
+/// update order of five separate locks.
+pub(super) struct MirrorTarget {
+    pub(super) pane: u32,
+    pub(super) window: String,
+    pub(super) status: Option<(ServerMessage, Vec<String>)>,
+    /// The pane's process lifecycle (`pane_process_state`), seeded from
+    /// the pane-info row at attach and kept current by the drain loop, so
+    /// a session created after a transition still connects with the
+    /// pane's current state.
+    pub(super) process: Option<ServerMessage>,
+    /// The pane's cwd and its OSC 7 hostname (card 01a1ce6a), seeded from
+    /// the attach's pane-info row and kept current by the drain loop (OSC
+    /// 7 events and the pane-info poll). Serves the `Connected.cwd`
+    /// fallback for a session created before the mirror saw any OSC 7,
+    /// and the dedupe state for cwd-change broadcasts.
+    pub(super) cwd: Option<(String, Option<String>)>,
+}
+
 /// One streaming session's link to its pane.
 pub(super) struct MirrorLink {
-    /// The pane this mirror serves. `workspace-active` mirrors retarget it
-    /// when the daemon's active workspace moves; input and size
-    /// contributions read it at call time so they follow. Shared with the
-    /// session (`setup_session`, follows-active links only) so the
+    /// The session-shared pane handle: `setup_session` gives follows-active
+    /// links' sessions an `Arc` clone as their `connected_pane`, so the
     /// Connected handshake names the pane being mirrored right now.
+    /// [`MirrorLink::set_target`] mirrors the descriptor's pane into it
+    /// under the descriptor guard and is its only writer, so the handle
+    /// never disagrees with `target`.
     pub(super) pane: Arc<Mutex<u32>>,
-    /// The pane's window (`@W`), which its layout changes and close name.
-    /// Retargeted together with `pane` so the pair stays consistent.
-    pub(super) window: Mutex<String>,
+    /// The pane descriptor (pane, window, status, process, cwd) under one
+    /// guard (ARC-002): a workspace retarget swaps all five as one value,
+    /// so input, size contributions, viewer-status, process state and cwd
+    /// either all still describe the old pane or all describe the new one.
+    pub(super) target: Mutex<MirrorTarget>,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
     /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,
@@ -66,18 +92,6 @@ pub(super) struct MirrorLink {
     /// `build_connect_message` stamps `Connected.graphics`; a re-seed
     /// replaces the entries of the frames it replaces.
     pub(super) graphics_panes: Arc<Mutex<HashMap<u64, String>>>,
-    pub(super) status: Mutex<Option<(ServerMessage, Vec<String>)>>,
-    /// The pane's process lifecycle (`pane_process_state`), seeded from
-    /// the pane-info row at attach and kept current by the drain loop, so
-    /// a session created after a transition still connects with the
-    /// pane's current state.
-    pub(super) process: Mutex<Option<ServerMessage>>,
-    /// The pane's cwd and its OSC 7 hostname (card 01a1ce6a), seeded from
-    /// the attach's pane-info row and kept current by the drain loop (OSC
-    /// 7 events and the pane-info poll). Serves the `Connected.cwd`
-    /// fallback for a session created before the mirror saw any OSC 7,
-    /// and the dedupe state for cwd-change broadcasts.
-    pub(super) cwd: Mutex<Option<(String, Option<String>)>>,
     pub(super) session: RwLock<Option<std::sync::Weak<StreamSessionState>>>,
     /// The replay fence (card 01a20beb): the seed reply's export-time
     /// damage generation (`gen=<N>` on its closing flags). A `%output`
@@ -108,11 +122,18 @@ impl MirrorLink {
 
 impl MirrorLink {
     pub(super) fn pane(&self) -> u32 {
-        *self.pane.lock()
+        self.target.lock().pane
     }
 
     pub(super) fn window(&self) -> String {
-        self.window.lock().clone()
+        self.target.lock().window.clone()
+    }
+
+    /// The session-shared pane handle (`connected_pane` of a follows-active
+    /// session): kept in sync by [`MirrorLink::set_target`] under the
+    /// descriptor guard.
+    pub(super) fn shared_pane(&self) -> Arc<Mutex<u32>> {
+        Arc::clone(&self.pane)
     }
 
     /// Claim a graphics id for streaming; `false` when this mirror already
@@ -121,11 +142,14 @@ impl MirrorLink {
         self.sent_images.lock().insert(image_id)
     }
 
-    /// Move the mirror to a new pane, window pair. The drain thread is the
-    /// only writer, so the pair is never observed half-applied.
-    pub(super) fn set_target(&self, pane: u32, window: String) {
-        *self.pane.lock() = pane;
-        *self.window.lock() = window;
+    /// Swap the mirror to a new pane descriptor. The drain thread is the
+    /// only writer: it swaps the five descriptor cells under the one guard
+    /// and mirrors the pane into the session-shared handle, so a retarget
+    /// is never observed half-applied (ARC-002).
+    pub(super) fn set_target(&self, target: MirrorTarget) {
+        let mut guard = self.target.lock();
+        *self.pane.lock() = target.pane;
+        *guard = target;
     }
 
     /// The session-style id (`pane-N`) of the pane served right now.
@@ -173,17 +197,16 @@ pub(super) fn parse_viewer_status(line: &str) -> Option<(ServerMessage, Vec<Stri
 }
 
 pub(super) fn apply_viewer_status(link: &MirrorLink, line: &str) {
-    if let Some((size, viewers)) = parse_viewer_status(line) {
-        let mut status = link.status.lock();
-        *status = Some((size.clone(), viewers.clone()));
-        if let Some(session) = link
-            .session
-            .read()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-        {
-            session.update_mux_status(size, viewers);
-        }
+    let Some((size, viewers)) = parse_viewer_status(line) else {
+        return;
+    };
+    let session = {
+        let mut target = link.target.lock();
+        target.status = Some((size.clone(), viewers.clone()));
+        link.session.read().as_ref().and_then(std::sync::Weak::upgrade)
+    };
+    if let Some(session) = session {
+        session.update_mux_status(size, viewers);
     }
 }
 
@@ -212,13 +235,12 @@ pub(super) fn publish_process_state(
         state: if exited { "exited" } else { "running" }.to_string(),
         exit_code: exited.then_some(exit_code).flatten(),
     };
-    *link.process.lock() = Some(message.clone());
-    if let Some(session) = link
-        .session
-        .read()
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-    {
+    let session = {
+        let mut target = link.target.lock();
+        target.process = Some(message.clone());
+        link.session.read().as_ref().and_then(std::sync::Weak::upgrade)
+    };
+    if let Some(session) = session {
         session.update_pane_process(message);
     }
 }
@@ -242,24 +264,23 @@ pub(super) fn record_cwd(
     cwd: String,
     host: Option<String>,
 ) -> Option<CwdUpdate> {
-    let mut state = link.cwd.lock();
-    if state.as_ref() == Some(&(cwd.clone(), host.clone())) {
-        return None;
-    }
-    let old = state.as_ref().map(|(c, _)| c.clone());
-    *state = Some((cwd.clone(), host.clone()));
-    drop(state);
-    let update = CwdUpdate {
-        old,
-        new: cwd,
-        host,
+    let (session, update) = {
+        let mut target = link.target.lock();
+        if target.cwd.as_ref() == Some(&(cwd.clone(), host.clone())) {
+            return None;
+        }
+        let old = target.cwd.as_ref().map(|(c, _)| c.clone());
+        target.cwd = Some((cwd.clone(), host.clone()));
+        (
+            link.session.read().as_ref().and_then(std::sync::Weak::upgrade),
+            CwdUpdate {
+                old,
+                new: cwd.clone(),
+                host: host.clone(),
+            },
+        )
     };
-    if let Some(session) = link
-        .session
-        .read()
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-    {
+    if let Some(session) = session {
         session.update_mux_cwd(update.new.clone(), update.host.clone());
     }
     Some(update)
@@ -561,7 +582,6 @@ fn apply_workspace_target(
     if !target.session.is_empty() {
         debug_log_active_workspace(&target.session, target.pane);
     }
-    link.set_target(target.pane, target.window.clone());
     let mut batches = Vec::new();
     let mut resized = false;
     let ingested: Vec<u64>;
@@ -587,7 +607,7 @@ fn apply_workspace_target(
         // The re-seed replaced the store: pane attribution follows it, so
         // stale entries (old-pane seeds, pre-switch live frames) are
         // dropped and the new seed's ids tag the NEW pane.
-        let pane_label = link.pane_label();
+        let pane_label = format!("pane-{}", target.pane);
         let mut map = link.graphics_panes.lock();
         map.retain(|id, _| ingested.contains(id));
         for id in &ingested {
@@ -597,32 +617,89 @@ fn apply_workspace_target(
     for batch in batches {
         batch.deliver();
     }
-    if !target.status_line.is_empty() {
-        apply_viewer_status(link, &target.status_line);
-    }
+    // The descriptor swap (ARC-002): parse everything the new pane's
+    // pane-info row carries, then swap pane/window/status/process/cwd as
+    // ONE value under the descriptor guard — input, size contributions,
+    // viewer-status, process state and cwd either all still describe the
+    // old pane or all describe the new one. The seed is applied above, so
+    // the swap lands immediately before the restore push instead of
+    // before the seed (the old order left input targeting the new pane
+    // while viewers still painted the old one).
+    let status = (!target.status_line.is_empty())
+        .then(|| parse_viewer_status(&target.status_line))
+        .flatten();
     // The re-seed lands on whatever state the pane is in now — a retarget
     // follows the daemon's active pane, a respawn restarts it — and the
     // pane-info row is the evidence, so viewers of the OLD pane state
     // converge without a reconnect.
     let (exited, code) = parse_pane_exited_token(&target.status_line).unwrap_or((false, None));
-    publish_process_state(link, &format!("%{}", link.pane()), exited, code);
+    let process = ServerMessage::PaneProcessState {
+        pane_id: format!("%{}", target.pane),
+        state: if exited { "exited" } else { "running" }.to_string(),
+        exit_code: exited.then_some(code).flatten(),
+    };
     // The pane (possibly a different one) the mirror now serves: its cwd
     // replaces the old pane's, and connected viewers learn the switch as a
     // CwdChanged (card 01a1ce6a). A row without cwd tokens (older daemon)
     // clears the state so the next Connected does not name the previous
-    // pane's directory.
-    let new_cwd = parse_cwd_token(&target.status_line)
-        .map(|cwd| (cwd, parse_cwdhost_token(&target.status_line)));
-    match new_cwd {
-        Some((cwd, host)) => {
-            if let Some(update) = record_cwd(link, cwd, host) {
-                if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
-                    server.send_to_session(session_id, cwd_changed_message(&update));
-                }
+    // pane's directory. The dedupe reads the stored (old-pane) path BEFORE
+    // the swap, with record_cwd's rule: a real pane move broadcasts, a
+    // same-path retarget stays silent; the token-less arm clears without a
+    // broadcast, exactly the old arm's behavior.
+    let (new_cwd, cwd_update) = {
+        let stored = link.target.lock().cwd.clone();
+        match parse_cwd_token(&target.status_line) {
+            Some(cwd) => {
+                let host = parse_cwdhost_token(&target.status_line);
+                let changed = stored.as_ref() != Some(&(cwd.clone(), host.clone()));
+                let update = changed.then(|| CwdUpdate {
+                    old: stored.as_ref().map(|(c, _)| c.clone()),
+                    new: cwd.clone(),
+                    host: host.clone(),
+                });
+                (Some((cwd, host)), update)
             }
+            None => (None, None),
         }
-        None => {
-            *link.cwd.lock() = None;
+    };
+    link.set_target(MirrorTarget {
+        pane: target.pane,
+        window: target.window.clone(),
+        status: status.clone(),
+        process: Some(process.clone()),
+        cwd: new_cwd,
+    });
+    // Session pushes with the owned values, no descriptor re-locks — the
+    // same updates the per-cell helpers ran, in the same order.
+    if let Some((size, viewers)) = status {
+        if let Some(session) = link
+            .session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            session.update_mux_status(size, viewers);
+        }
+    }
+    if let Some(session) = link
+        .session
+        .read()
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+    {
+        session.update_pane_process(process);
+    }
+    if let Some(update) = cwd_update {
+        if let Some(session) = link
+            .session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            session.update_mux_cwd(update.new.clone(), update.host.clone());
+        }
+        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
+            server.send_to_session(session_id, cwd_changed_message(&update));
         }
     }
     let restore = link.terminal.read().export_screen_restore_sequence();

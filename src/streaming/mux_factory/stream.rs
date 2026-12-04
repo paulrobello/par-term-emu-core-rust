@@ -778,6 +778,7 @@ fn adjacent_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::streaming::mux_factory::mirror::MirrorTarget;
     use crate::terminal::Terminal;
     use parking_lot::RwLock;
     use std::collections::{HashMap, HashSet};
@@ -788,7 +789,13 @@ mod tests {
     fn buffering_link() -> Arc<MirrorLink> {
         Arc::new(MirrorLink {
             pane: Arc::new(Mutex::new(1)),
-            window: Mutex::new("@0".to_string()),
+            target: Mutex::new(MirrorTarget {
+                pane: 1,
+                window: "@0".to_string(),
+                status: None,
+                process: None,
+                cwd: None,
+            }),
             follows_active: false,
             daemon_stamp: "test".to_string(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
@@ -799,9 +806,6 @@ mod tests {
             sink: Mutex::new(Sink::Buffering(Vec::new())),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
-            status: Mutex::new(None),
-            process: Mutex::new(None),
-            cwd: Mutex::new(None),
             session: RwLock::new(None),
             output_fence: Mutex::new(None),
         })
@@ -877,7 +881,13 @@ mod tests {
     async fn forward_drops_nothing_when_the_output_channel_is_full() {
         let link = Arc::new(MirrorLink {
             pane: Arc::new(Mutex::new(3)),
-            window: Mutex::new("@0".to_string()),
+            target: Mutex::new(MirrorTarget {
+                pane: 3,
+                window: "@0".to_string(),
+                status: None,
+                process: None,
+                cwd: None,
+            }),
             follows_active: false,
             daemon_stamp: "test".to_string(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
@@ -888,9 +898,6 @@ mod tests {
             pending_utf8: Mutex::new(Vec::new()),
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
-            status: Mutex::new(None),
-            process: Mutex::new(None),
-            cwd: Mutex::new(None),
             output_fence: Mutex::new(None),
             session: RwLock::new(None),
         });
@@ -1282,7 +1289,13 @@ mod tests {
             h.chunks().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
             vec!["after", "after-error"]
         );
-        let status = h.link.status.lock().clone().expect("status row applied");
+        let status = h
+            .link
+            .target
+            .lock()
+            .status
+            .clone()
+            .expect("status row applied");
         assert_eq!(status.1, vec!["a".to_string(), "b".to_string()]);
         match status.0 {
             ServerMessage::PaneSizeStatus {
@@ -1327,11 +1340,11 @@ mod tests {
         ]);
         h.wait_for("the output", |h| !h.chunks().is_empty());
         assert!(h.link.alive.load(Ordering::Relaxed));
-        assert!(h.link.process.lock().is_none());
+        assert!(h.link.target.lock().process.is_none());
         // The link's own pane exit is published; its window close kills it.
         h.send(&["%pane-exited %1 3"]);
-        h.wait_for("the pane exit", |h| h.link.process.lock().is_some());
-        match h.link.process.lock().clone() {
+        h.wait_for("the pane exit", |h| h.link.target.lock().process.is_some());
+        match h.link.target.lock().process.clone() {
             Some(ServerMessage::PaneProcessState {
                 pane_id,
                 state,
