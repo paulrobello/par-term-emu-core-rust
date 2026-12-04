@@ -201,7 +201,7 @@ The detached start already survives the invoking ssh session closing (fork + `se
 
 **Launchd hand-off (macOS, card 01a1b21b).** Ahead of the app wrapper hand-off, a fresh non-foreground start of the default instance (default socket, unpinned state dir) checks whether the installed Par-mux.app launchd job (`com.paulrobello.par-mux`) is loaded (`launchctl print`); when it is, the start runs `launchctl kickstart -k gui/<uid>/com.paulrobello.par-mux` instead of forking. The launcher serves the daemon in-process under launchd (`--foreground --no-attach`), the job's PID is the daemon, and panes inherit the bundle's TCC grants from the launchd-rooted ancestry — the one shape that survives `make install` rebuilds of the adhoc PATH binary without a Local Network re-prompt. The caller waits for readiness and auto-attaches exactly like the fork parent. Never fires for `--foreground`, inside the wrapper, inside a pane, for a pinned state dir or non-default socket, or when `PAR_MUX_NO_LAUNCHD=1`; a kickstart failure degrades to the app wrapper hand-off / bare fork. Pinned by `launchd_handoff_decision`.
 
-**App wrapper hand-off (macOS).** A detached daemon start hands off to the installed `/Applications/Par-mux.app` when one exists: the binary execs the app's launcher with the original argv, and the launcher probes TCC (terminal-driven starts only — see the bundle section) and execs the resolved `par-mux` binary (`PAR_MUX_BIN`, else `~/.cargo/bin/par-mux`) in the app's context — so the daemon carries the app bundle's TCC local-network grants and LAN clients (the phone) can reach it. The hand-off never fires for `--foreground`, for `--stop`/`--cmd`, for a binary already inside the bundle, or when `PAR_MUX_NO_APP_WRAPPER=1`; an exec failure degrades to the bare fork. The launcher's binary resolution wins over the invoking binary, so a dev build handed off serves the app-resolved version unless `PAR_MUX_BIN` points at it. Pinned by `app_handoff_decision`.
+**App wrapper hand-off (macOS).** A detached daemon start hands off to the installed `/Applications/Par-mux.app` when one exists: the binary execs the app's launcher with the original argv, and the launcher probes TCC (terminal-driven starts only — see the bundle section) and execs the resolved `par-mux` binary (`PAR_MUX_BIN`, else `~/.cargo/bin/par-mux`, else `~/.local/bin/par-mux`, else `/usr/local/bin/par-mux`) in the app's context — so the daemon carries the app bundle's TCC local-network grants and LAN clients (the phone) can reach it. The hand-off never fires for `--foreground`, for `--stop`/`--cmd`, for a binary already inside the bundle, or when `PAR_MUX_NO_APP_WRAPPER=1`; an exec failure degrades to the bare fork. The launcher's binary resolution wins over the invoking binary, so a dev build handed off serves the app-resolved version unless `PAR_MUX_BIN` points at it. Pinned by `app_handoff_decision`.
 
 #### Attribution check: `par-mux --cmd doctor`
 
@@ -1679,11 +1679,13 @@ for notification in client.notifications().try_recv() { /* … */ }
 
 Panes under the par-mux daemon attribute their macOS permissions to the daemon's responsible process. A bare CLI daemon has no grantable identity, so TCC silently blocks screen capture, microphone, and local-network sockets — no prompt ever appears (the multiplexer-daemon variant of macOS Local Network privacy). The fix is an LSUIElement wrapper bundle whose launcher fires the TCC prompts and then execs the daemon in-process, so every pane child inherits the bundle's grants. Attribution was verified to survive par-mux's daemonize-to-background in the herdr wrapper this is ported from.
 
-**Build** (macOS only): `make app` compiles and signs `build/Par-mux.app` from `crates/par-mux/app/` (`launcher.c`, `permissions.m`, `Info.plist`, `Par-mux.entitlements`) and lints the plist. Signing uses the keychain's `Developer ID Application` identity when present (a stable identity-based designated requirement, so TCC grants survive rebuilds) and refuses to build the bundle when it is not — an ad-hoc signature voids grants on every rebuild and cannot hold a stored TCC deny. It deliberately does not install. Install once by hand:
+**Build** (macOS only): `make app` compiles and signs `build/Par-mux.app` from `crates/par-mux/app/` (`launcher.c`, `permissions.m`, `Info.plist`, `Par-mux.entitlements`) and lints the plist. Signing uses the keychain's `Developer ID Application` identity when present (a stable identity-based designated requirement, so TCC grants survive rebuilds) and refuses to build the bundle when it is not — an ad-hoc signature voids grants on every rebuild and cannot hold a stored TCC deny. It deliberately does not install. To install a locally built bundle:
 
 ```bash
 cp -R build/Par-mux.app /Applications/
 ```
+
+The release pipeline stages the same bundle into the macOS `par-mux` archives: `scripts/ci-macos-app-bundle.sh` (run by `deployment.yml` on the darwin targets) compiles the launcher for the archive's architecture, signs it and the bundle with the `APPLE_*` Developer ID credentials, notarizes the zipped bundle, and staples — the archive's `Par-mux.app` is ready to copy to `/Applications/` without a local `make app` run. With no `APPLE_*` credentials the step skips and archives ship binary-only; a bundle is never shipped ad-hoc-signed.
 
 **Re-signing and TCC grants.** A Developer ID-signed bundle's TCC grants bind to its identity-based designated requirement (`identifier "com.paulrobello.par-mux" and anchor apple generic … certificate leaf[subject.OU] = QMLVG482FY`), so rebuilds signed with the same identity keep their grants. The Developer-ID signing passes `Par-mux.entitlements` (`com.apple.security.device.audio-input`): under hardened runtime tccd refuses the microphone service outright without it, so the launcher's status-only mic probe could never leave `notDetermined`. A microphone grant made before the entitlement shipped stores an old code requirement — the status read reports `undetermined` until that service is re-granted on its next real request (`tccutil reset Microphone com.paulrobello.par-mux` forces the prompt). An ad-hoc-signed bundle binds grants to the exact build, so any rebuild voids them — and tccd cannot match an ad-hoc requirement to a stored decision, so a Deny never sticks and every relaunch re-asks (the 2026-10-31 prompt storm's amplifier). Migrating a grant made under the ad-hoc signature needs a one-time re-grant: `tccutil reset Accessibility com.paulrobello.par-mux` (or remove the row in System Settings), restart through the bundle, and grant again. Source edits are always safe: `make app` only writes `build/`, never `/Applications`.
 
@@ -1693,7 +1695,7 @@ cp -R build/Par-mux.app /Applications/
 
 - Screen Recording — `CGRequestScreenCaptureAccess` (no Info.plist usage key exists; the API call is the trigger)
 - Accessibility — `AXIsProcessTrustedWithOptions` with the prompt option
-- Microphone — `AVCaptureDevice requestAccessForMediaType:` (plist `NSMicrophoneUsageDescription`)
+- Microphone — status only. The launcher does not request access.
 - Local Network — one short TCP connect to the default gateway (no preflight API exists; a bare UDP datagram does not trip the check — only a connect does; plist `NSLocalNetworkUsageDescription`)
 
 No prompt API exists for Full Disk Access, Developer Tools, or per-target Automation — grant those by hand in System Settings → Privacy & Security when a pane needs them.
@@ -1704,7 +1706,7 @@ Bare launch runs `par-mux --foreground` (the launchd shape: the launcher process
 /Applications/Par-mux.app/Contents/MacOS/Par-mux status
 ```
 
-The launcher execs `$PAR_MUX_BIN` if set, else `~/.cargo/bin/par-mux` (the `make par-mux-install` location), else `/usr/local/bin/par-mux`. Its stdout/stderr append to `~/Library/Logs/par-mux/daemon.log`.
+The launcher execs `$PAR_MUX_BIN` if set, else `~/.cargo/bin/par-mux` (the `make par-mux-install` location), else `~/.local/bin/par-mux` (the release archive install location), else `/usr/local/bin/par-mux`. Its stdout/stderr append to `~/Library/Logs/par-mux/daemon.log`.
 
 **Autostart (launchd)**: `crates/par-mux/app/` ships two LaunchAgent templates (`__HOME__` placeholder to expand at install). Wiring the daemon through the bundle replaces any bare-daemon autostart:
 

@@ -427,6 +427,19 @@ jobs:
           "$BIN" --help > /dev/null
           echo "smoke OK: $BIN"
 
+      - name: Build, sign, and notarize Par-mux.app bundle
+        if: contains(matrix.target, 'apple-darwin')
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          bash scripts/ci-macos-app-bundle.sh \
+            "${{ needs.version-check.outputs.version }}" \
+            "${{ matrix.target }}"
+
       - name: Package release archive
         shell: bash
         run: |
@@ -437,11 +450,16 @@ jobs:
             BIN="target/${{ matrix.target }}/release/par-mux"
             PY=python3
           fi
+          APP_ARG=()
+          if [ -d build/Par-mux.app ]; then
+            APP_ARG+=(--app-bundle build/Par-mux.app)
+          fi
           "$PY" scripts/package_mux_release.py \
             --bin "$BIN" \
             --version "${{ needs.version-check.outputs.version }}" \
             --target "${{ matrix.target }}" \
-            --output-dir mux-release
+            --output-dir mux-release \
+            "${APP_ARG[@]}"
 
       - name: Upload mux archive artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

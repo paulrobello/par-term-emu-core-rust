@@ -114,6 +114,8 @@ static const char *par_mux_bin(void) {
     if (home) {
         snprintf(path, sizeof path, "%s/.cargo/bin/par-mux", home);
         if (access(path, X_OK) == 0) return path;
+        snprintf(path, sizeof path, "%s/.local/bin/par-mux", home);
+        if (access(path, X_OK) == 0) return path;
     }
     return "/usr/local/bin/par-mux";
 }

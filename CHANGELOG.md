@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The macOS `par-mux` release archives now stage the `Par-mux.app` TCC
+  shim: `deployment.yml` builds, Developer ID-signs, notarizes, and
+  staples the bundle from `crates/par-mux/app/` via the new
+  `scripts/ci-macos-app-bundle.sh`, and the packaging script stages it
+  into darwin archives (per-architecture launcher, version stamped into
+  the bundle's Info.plist). Without the `APPLE_*` credentials the bundle
+  step skips and archives stay binary-only — a bundle is never shipped
+  ad-hoc-signed, since TCC grants bind to the bundle's signature. The
+  launcher also checks `~/.local/bin/par-mux`, the archive's documented
+  install location.
+
 ## [0.95.0] - 2026-12-01
 
 ### Added

@@ -31,8 +31,15 @@ BIN_NAME = "par-mux"
 LICENSE_NAME = "LICENSE"
 INSTALL_NOTE_NAME = "INSTALL.md"
 COMPLETIONS_DIR_NAME = "completions"
+APP_BUNDLE_NAME = "Par-mux.app"
 
 WINDOWS_TARGET_SUFFIX = "-windows-msvc"
+
+
+def normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    info.mtime = info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
 
 
 def archive_name(version: str, target: str) -> str:
@@ -44,7 +51,9 @@ def checksum_name(version: str, target: str) -> str:
     return f"{BIN_NAME}-v{version}-{target}.sha256"
 
 
-def install_note(version: str, target: str, windows: bool) -> str:
+def install_note(
+    version: str, target: str, windows: bool, app_bundle: bool = False
+) -> str:
     name = f"{BIN_NAME}.exe" if windows else BIN_NAME
     if windows:
         lines = [
@@ -73,6 +82,21 @@ def install_note(version: str, target: str, windows: bool) -> str:
             "Verify the download against the release checksum file:",
             f"  sha256sum -c par-mux-v{version}-SHA256SUMS.txt",
         ]
+        if app_bundle:
+            lines += [
+                "",
+                "macOS TCC shim (Par-mux.app in this archive):",
+                "Optional but recommended on macOS: the app bundle is the only daemon-start",
+                "shape whose panes inherit TCC grants (Screen Recording, Accessibility,",
+                "Microphone, Local Network) from a stable, signed bundle identity. Install it",
+                "after the par-mux binary is on PATH:",
+                "",
+                f"  cp -R {BIN_NAME}-v{version}-{target}/{APP_BUNDLE_NAME} /Applications/",
+                "",
+                "The launcher checks $PAR_MUX_BIN, ~/.cargo/bin, ~/.local/bin, then",
+                "/usr/local/bin. If you have an older cargo install, set PAR_MUX_BIN",
+                "to the new executable's absolute path. Do not modify or re-sign the app.",
+            ]
     lines += [
         "",
         "Shell completions (also in the archive's completions/ directory, and printable",
@@ -95,12 +119,19 @@ def package(
     output_dir: Path,
     license_path: Path,
     completions_dir: Path | None = None,
+    app_bundle_path: Path | None = None,
 ) -> list[Path]:
     """Stage and archive one binary. Returns the created archive + checksum paths."""
     if not bin_path.is_file():
         raise SystemExit(f"ERROR: binary not found: {bin_path}")
     if not license_path.is_file():
         raise SystemExit(f"ERROR: LICENSE not found: {license_path}")
+
+    if app_bundle_path is not None:
+        if not target.endswith("-apple-darwin"):
+            raise SystemExit("ERROR: --app-bundle requires a macOS target")
+        if not (app_bundle_path / "Contents/MacOS/Par-mux").is_file():
+            raise SystemExit(f"ERROR: missing app launcher: {app_bundle_path}")
 
     windows = target.endswith(WINDOWS_TARGET_SUFFIX)
     top = f"{BIN_NAME}-v{version}-{target}"
@@ -113,7 +144,10 @@ def package(
         staged_bin.chmod(0o755)
         (stage / LICENSE_NAME).write_bytes(license_path.read_bytes())
         (stage / INSTALL_NOTE_NAME).write_text(
-            install_note(version, target, windows), encoding="utf-8"
+            install_note(
+                version, target, windows, app_bundle=app_bundle_path is not None
+            ),
+            encoding="utf-8",
         )
         staged_completions: list[tuple[Path, int]] = []
         if completions_dir is not None:
@@ -163,7 +197,12 @@ def package(
 
             with tarfile.open(archive, "w:gz") as tf:
                 for member, arcname, mode in entries:
-                    tf.addfile(tar_info(member, arcname, mode), member.open("rb"))
+                    with member.open("rb") as data:
+                        tf.addfile(tar_info(member, arcname, mode), data)
+                if app_bundle_path is not None:
+                    tf.add(
+                        app_bundle_path, f"{top}/{APP_BUNDLE_NAME}", filter=normalize
+                    )
 
     checksum = output_dir / checksum_name(version, target)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -260,6 +299,65 @@ def self_test() -> int:
         except SystemExit:
             pass
 
+        # A macOS archive staging the app bundle: members, modes, dir entry.
+        fake_bundle = root / "Par-mux.app"
+        (fake_bundle / "Contents" / "MacOS").mkdir(parents=True)
+        (fake_bundle / "Contents" / "Resources").mkdir()
+        launcher = fake_bundle / "Contents" / "MacOS" / "Par-mux"
+        launcher.write_bytes(b"launcher")
+        launcher.chmod(0o755)
+        (fake_bundle / "Contents" / "Info.plist").write_text("<plist/>")
+        darwin_target = "aarch64-apple-darwin"
+        package(
+            fake_bin,
+            version,
+            darwin_target,
+            out,
+            fake_license,
+            fake_completions,
+            fake_bundle,
+        )
+        bundle_archive = out / archive_name(version, darwin_target)
+        with tarfile.open(bundle_archive) as tf:
+            infos = {ti.name: ti for ti in tf.getmembers()}
+            bundle_top = f"{BIN_NAME}-v{version}-{darwin_target}"
+            launcher_member = f"{bundle_top}/{APP_BUNDLE_NAME}/Contents/MacOS/Par-mux"
+            check(launcher_member in infos, "bundle: launcher member missing")
+            if launcher_member in infos:
+                check(
+                    infos[launcher_member].mode == 0o755,
+                    "bundle: launcher mode not 0755",
+                )
+            plist_member = f"{bundle_top}/{APP_BUNDLE_NAME}/Contents/Info.plist"
+            check(plist_member in infos, "bundle: Info.plist member missing")
+            if plist_member in infos:
+                check(
+                    infos[plist_member].mode == 0o644,
+                    "bundle: Info.plist mode not 0644",
+                )
+            resources_member = f"{bundle_top}/{APP_BUNDLE_NAME}/Contents/Resources"
+            check(
+                resources_member in infos and infos[resources_member].isdir(),
+                "bundle: Resources dir entry missing",
+            )
+        note = install_note(version, darwin_target, False, app_bundle=True)
+        check(APP_BUNDLE_NAME in note, "bundle: INSTALL.md omits the shim section")
+
+        # Windows refuses --app-bundle.
+        try:
+            package(
+                fake_bin,
+                version,
+                "x86_64-pc-windows-msvc",
+                out,
+                fake_license,
+                fake_completions,
+                fake_bundle,
+            )
+            failures.append("windows --app-bundle: package() did not exit")
+        except SystemExit:
+            pass
+
     if failures:
         for f in failures:
             print(f"SELF-TEST FAIL: {f}", file=sys.stderr)
@@ -295,6 +393,12 @@ def main() -> int:
         help="completion scripts directory to ship inside the archive",
     )
     parser.add_argument(
+        "--app-bundle",
+        type=Path,
+        default=None,
+        help="macOS-only: .app bundle directory to stage inside the archive",
+    )
+    parser.add_argument(
         "--self-test", action="store_true", help="run the built-in checks"
     )
     args = parser.parse_args()
@@ -310,6 +414,7 @@ def main() -> int:
         args.output_dir,
         args.license,
         args.completions_dir,
+        args.app_bundle,
     )
     return 0
 
