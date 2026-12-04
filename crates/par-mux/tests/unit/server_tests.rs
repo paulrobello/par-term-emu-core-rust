@@ -1,3 +1,10 @@
+//! Unit tests for `crate::mux::server`.
+//!
+//! Physically outside the src tree (ARC-008: 3.7k lines of test code were
+//! inflating the src tree) but still a `#[cfg(test)]` unit module of the
+//! library, included via `#[path]` include from `src/mux/server/mod.rs` — not
+//! a cargo integration target, because `tests/unit/` is not auto-discovered.
+//! Run with `cargo test -p par-mux --lib mux::server::tests`.
 use super::*;
 use crate::mux::ids::WorkspaceId;
 

@@ -954,5 +954,10 @@ fn dispatch(
     dispatch_issued(line, command_number, tree, clients, persist, None)
 }
 
+// Unit tests live outside the src tree (ARC-008); `#[path]` keeps them in this
+// crate's `cfg(test)` build with the module path and test names unchanged. The
+// `tests/unit/` subdirectory is not auto-discovered by cargo, so the file is
+// not an integration target.
 #[cfg(test)]
+#[path = "../../../tests/unit/server_tests.rs"]
 mod tests;
