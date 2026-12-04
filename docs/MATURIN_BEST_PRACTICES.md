@@ -145,7 +145,7 @@ See [`Cargo.toml`](../Cargo.toml): `[package]`, `[lib]` (`crate-type = ["cdylib"
 - Builds for `x86_64` and `aarch64` (ARM64)
 - Uses `manylinux: auto` for maximum compatibility
 - Auto-selects appropriate manylinux version (manylinux2014+)
-- Rust 1.98+ requires glibc 2.17+ (manylinux2014 minimum)
+- Rust 1.100+ requires glibc 2.17+ (manylinux2014 minimum)
 - QEMU-based cross-compilation for ARM64
 - Python versions: 3.12, 3.13, 3.14
 
@@ -386,14 +386,14 @@ graph TB
 
 ### Current Approach
 - Using `manylinux: auto` which automatically selects the best compatibility level
-- With Rust 1.98+, minimum glibc is 2.17 (manylinux2014)
+- With Rust 1.100+, minimum glibc is 2.17 (manylinux2014)
 
 ### Compatibility Table
 
 | Manylinux | glibc | Python | Rust Support | Our Status |
 |-----------|-------|--------|--------------|------------|
 | 2010 | 2.12 | 3.5+ | Not supported (requires glibc 2.17+) | Not supported |
-| 2014 | 2.17 | 3.5+ | Minimum for Rust 1.98+ | **Auto-selected** |
+| 2014 | 2.17 | 3.5+ | Minimum for Rust 1.100+ | **Auto-selected** |
 | 2_28 | 2.28 | 3.7+ | Fully supported | Could upgrade |
 
 ### Recommendation
@@ -476,7 +476,7 @@ strip = "debuginfo"     # Strip debug info (smaller wheel)
 
 ## Compliance Scorecard
 
-**Last verified**: 2026-10-21 against 0.63.0
+**Last verified**: 2026-12-04 against 0.95.0
 
 | Category | Score | Notes |
 |----------|-------|-------|

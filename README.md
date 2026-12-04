@@ -266,7 +266,7 @@ Wheels ship with the streaming server compiled in (`StreamingServer` works out o
 
 ### From Source
 
-Requires Rust 1.100+ and Python 3.12+:
+Requires the Rust toolchain version set by `rust-version` in [Cargo.toml](Cargo.toml), and Python 3.12+:
 
 ```bash
 # Install maturin (build tool)

@@ -1,6 +1,6 @@
 # Quick Start Guide
 
-Get up and running with par-term-emu in minutes!
+Get up and running with par-term-emu-core-rust in minutes!
 
 ## Table of Contents
 - [Installation](#installation)
@@ -31,7 +31,7 @@ pip install par-term-emu-core-rust
 
 ### Install from source
 
-For hacking on the library itself. Requires Rust 1.100+ (the `rust-version` in `Cargo.toml`) and Python 3.12+.
+For hacking on the library itself. Requires the Rust toolchain version set by `rust-version` in [Cargo.toml](Cargo.toml), and Python 3.12+.
 
 ```bash
 # Install Rust if you haven't already
