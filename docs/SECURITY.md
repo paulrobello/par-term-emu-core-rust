@@ -1070,21 +1070,25 @@ Every HTTP-app response carries `X-Frame-Options: DENY` and a full
 ```text
 default-src 'self';
 script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval';
-style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
-font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net;
-img-src 'self' data: blob:;
-connect-src 'self' ws: wss:;
+style-src 'self' 'unsafe-inline';
+font-src 'self' data:;
+img-src 'self' data: blob: https://github.com;
+connect-src 'self' ws: wss: blob:;
 object-src 'none'; base-uri 'self'; form-action 'self';
 frame-ancestors 'none'
 ```
 
-The sources are exactly what the shipped `web_term/` export loads:
-Google Fonts CSS plus its font files and the jsDelivr Nerd Font, xterm's
-runtime `<style>` elements and React's SSR `style=` attributes
-(`'unsafe-inline'` styles), the image addon's WASM decoder
-(`'wasm-unsafe-eval'`) and blob-URL images, and any `ws:`/`wss:` endpoint
-(the UI accepts a user-typed server URL). The constant above is the
-baseline served for non-HTML responses. Each complete HTML document
+The sources are exactly what the shipped `web_term/` export loads: the
+frontend's self-hosted fonts (`font-src` allows only `'self'` and `data:` —
+no third-party font CDN), xterm's runtime `<style>` elements and React's
+SSR `style=` attributes (`'unsafe-inline'` styles), the image addon's WASM
+decoder (`'wasm-unsafe-eval'`) and blob-URL images, the GLTF loader's
+`blob:` texture fetches (`connect-src`), and any `ws:`/`wss:` endpoint
+(the UI accepts a user-typed server URL). The `https://github.com`
+`img-src` entry records the footer navigation links the export pins:
+anchors are navigations CSP does not govern, but the guard requires every
+origin the export references to appear in the constant. The constant above
+is the baseline served for non-HTML responses. Each complete HTML document
 response (SEC-004) instead gets a fresh 256-bit nonce: `script-src` swaps
 `'unsafe-inline'` for `'nonce-<value>'` and every `<script>` open tag in the
 body is rewritten to carry `nonce="<value>"` at serve time (script bodies are

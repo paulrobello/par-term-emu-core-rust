@@ -489,11 +489,12 @@ pub(super) async fn static_host_guard_middleware(
 
 /// Content-Security-Policy on every HTTP-app response (ENH-059, extends
 /// SEC-010). Sources are exactly what the shipped `web_term/` export
-/// loads: Google Fonts CSS + font files and the jsDelivr Nerd Font,
-/// xterm's runtime `<style>` elements and React's SSR `style=` attributes
-/// (`'unsafe-inline'` styles), the image addon's WASM decoder
-/// (`'wasm-unsafe-eval'`) and blob-URL images, and any `ws:`/`wss:`
-/// endpoint (the UI accepts a user-typed server URL). Scripts are
+/// loads: its self-hosted fonts (`font-src 'self' data:` — no third-party
+/// font CDN), xterm's runtime `<style>` elements and React's SSR `style=`
+/// attributes (`'unsafe-inline'` styles), the image addon's WASM decoder
+/// (`'wasm-unsafe-eval'`) and blob-URL images, the GLTF loader's `blob:`
+/// texture fetches (`connect-src`), and any `ws:`/`wss:` endpoint (the UI
+/// accepts a user-typed server URL). Scripts are
 /// same-origin plus `'unsafe-inline'` in this BASELINE constant: Next.js
 /// inlines a per-page, per-build RSC payload, so a hash list would break
 /// every `--download-frontend` version but the one it was computed for.
@@ -512,13 +513,12 @@ pub(super) async fn static_host_guard_middleware(
 /// (`allow_blob_connect_src`, card 01a19895bd) had no remaining threat
 /// model and was removed with this change.
 ///
-/// Audit 2026-11-27 (SEC-006 companion): the frontend self-hosts its fonts,
-/// so the fonts.googleapis.com / fonts.gstatic.com / cdn.jsdelivr.net
-/// entries are gone. The https://github.com img-src entry records the
-/// footer navigation links the ENH-059 guard pins: anchors are navigations
-/// CSP does not govern, but the guard requires every origin the export
-/// references to appear in this constant, and img-src is the narrowest
-/// directive that can carry it.
+/// Since the SEC-006 audit (2026-11-27) the frontend self-hosts its fonts,
+/// so `font-src` carries no third-party origins. The https://github.com
+/// img-src entry records the footer navigation links the ENH-059 guard
+/// pins: anchors are navigations CSP does not govern, but the guard
+/// requires every origin the export references to appear in this constant,
+/// and img-src is the narrowest directive that can carry it.
 pub(super) const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; \
     script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
     style-src 'self' 'unsafe-inline'; \
