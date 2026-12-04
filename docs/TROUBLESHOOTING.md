@@ -108,6 +108,7 @@ See [BUILDING.md Running Tests](BUILDING.md#running-tests).
 
 **Fix:** read the session's `dropped_messages` counter from `curl http://localhost:8099/sessions` (the HTTP endpoints, `/sessions` included, are served only when the server runs with `--enable-http`) before and after typing with a client connected.
 
+- **The server was started without `--read-write`:** since 0.92.0 every client connects read-only and the server drops all client keystrokes unless it runs with `--read-write` (fail-closed by design). On a shared host, combine `--read-write` with `--api-key` or HTTP Basic Auth so input stays authenticated.
 - **Counter does not move during macro playback:** expected. `--macro-file` serves every viewer read-only.
 - **Counter rises with no PTY writer:** a Rust embedder must call `StreamingServer::set_pty_writer` before clients can type, and closing a session detaches its writer. Reconnect to a live session.
 - **Counter rises while you type:** the rate limit or the input queue is dropping input. Raise `--input-rate-limit`, or check that the child process reads stdin.

@@ -127,6 +127,12 @@ if attrs:
 
 Stream terminal sessions to web browsers using the standalone streaming server with real-time WebSocket communication.
 
+**Read-only by default:** since 0.92.0 every client connects read-only — viewers
+can watch the terminal but cannot type into it. Pass `--read-write` to let
+clients send keystrokes to the PTY, and only on a host you trust: on a shared
+host, combine `--read-write` with `--api-key` or HTTP Basic Auth so input stays
+authenticated (see [SECURITY.md](docs/SECURITY.md)).
+
 ### Quick Start with Pre-built Binaries
 
 **Download the streaming server and web frontend from [GitHub Releases](https://github.com/paulrobello/par-term-emu-core-rust/releases):**
@@ -142,7 +148,7 @@ chmod +x par-term-streamer-linux-x86_64
 mkdir -p ./web_term
 tar -xzf par-term-web-frontend-v*.tar.gz -C ./web_term
 
-# Run the server
+# Run the server (read-only: clients can watch but not type; add --read-write to allow keystrokes)
 ./par-term-streamer-linux-x86_64 --web-root ./web_term
 
 # Open browser to http://localhost:8099
@@ -160,7 +166,7 @@ tar -xzf par-term-web-frontend-v*.tar.gz -C ./web_term
 # the default python feature links libpython and fails at link time)
 cargo install par-term-emu-core-rust --no-default-features --features streaming-bin --bin par-term-streamer
 
-# Run the server
+# Run the server (read-only: clients can watch but not type; add --read-write to allow keystrokes)
 par-term-streamer --port 8099 --theme dracula
 ```
 
@@ -171,7 +177,7 @@ par-term-streamer --port 8099 --theme dracula
 cargo build --bin par-term-streamer --no-default-features --features streaming-bin --release
 ./target/release/par-term-streamer --help
 
-# Or use the Makefile
+# Or use the Makefile (also read-only; add --read-write to allow keystrokes)
 make streamer-run
 ```
 
