@@ -852,10 +852,13 @@ checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface
 # the mux feature-set runs — plus the local-only python-test,streaming combo,
 # the pinned feature-combination checks, and the Windows MSVC cross-target
 # checks).
+# stub-drift (ARC-001) rides here, not in checkall, because it rebuilds the
+# extension: the regenerated _native.pyi must match the committed file or
+# every stub-reading gate measures a file the wheel does not ship.
 # Heavy; run before pushing, not per-iteration.
 # CI-parity legs run last: the fast gate's version/lint failures surface
 # before the Windows cross-target builds and the feature-combo matrix.
-checkall-ci: checkall test-mux-ci test-python-streaming-ci cross-target-check check-feature-combos
+checkall-ci: checkall test-mux-ci test-python-streaming-ci stub-drift cross-target-check check-feature-combos
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All CI-parity checks passed!"

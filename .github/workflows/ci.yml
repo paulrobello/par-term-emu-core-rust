@@ -140,6 +140,11 @@ jobs:
         uv run python -c "import par_term_emu_core_rust"
         uv run pyright python/par_term_emu_core_rust/_native.pyi
 
+    - name: Regenerate the stub and fail on drift (ARC-001)
+      run: |
+        uv run python scripts/generate_stubs.py
+        git diff --exit-code -- python/par_term_emu_core_rust/_native.pyi
+
     - name: Run Rust tests
       run: cargo test --locked --lib --no-default-features --features pyo3/auto-initialize,ffi
 
