@@ -4,6 +4,37 @@
 
 use super::*;
 
+/// The deadline-bounded replacement for a fixed shell-start settle: an
+/// executed `echo <tag>-READY` marker proves the target's active pane is
+/// taking commands, instead of hoping a fixed 300-500 ms was enough
+/// (QA-007; the poll-on-capture-pane pattern from mux_cli.rs).
+fn wait_shell_ready(
+    client: &mut par_mux::mux::MuxClient,
+    fixture: &MuxFixture,
+    target: &str,
+    tag: &str,
+) {
+    let marker = format!("{tag}-READY");
+    echo_marker(client, target, &marker);
+    // `capture-pane` takes a pane, not the session or window target the
+    // caller names: resolve the target's first pane and poll that.
+    let pane = client
+        .send(&format!("list-panes -t {target}"))
+        .expect("list-panes")
+        .join("")
+        .split_whitespace()
+        .next()
+        .expect("the target has a pane")
+        .to_string();
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {pane}"),
+        echoed(&marker),
+        Duration::from_secs(10),
+        "the fresh pane's shell takes commands",
+    );
+}
+
 /// The render-mode chords against a live daemon: prefix z rides the
 /// daemon's `resize-pane -Z` (the zoomed pane's child re-fits to the
 /// full grid; the Z cue and the unzoom flash paint), prefix , commits
@@ -2202,8 +2233,9 @@ fn render_mode_held_pane_shows_the_exit_cue_and_the_chord_respawns_it() {
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
     client.send("new-session -s att").expect("new-session");
     let pane = session_first_pane(&mut client, "$0");
-    // settle: the fresh pane's shell starts before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle → deadline-bounded poll: the fresh pane's shell takes
+    // commands before the client attaches (QA-007).
+    wait_shell_ready(&mut client, &fixture, &pane, "rendercue");
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane]);
     expect_output(
@@ -2253,8 +2285,9 @@ fn render_mode_held_pane_shows_the_exit_cue_and_the_chord_respawns_it() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    // settle: the respawned shell's prompt before typing
-    std::thread::sleep(Duration::from_millis(500));
+    // settle → deadline-bounded poll: the respawned shell takes commands
+    // before the test types into it (QA-007).
+    wait_shell_ready(&mut client, &fixture, &pane, "rendercue-respawn");
     host.to_child
         .write_all(b"echo CUE-LIVE | tr A-Z a-z\r")
         .expect("type");
