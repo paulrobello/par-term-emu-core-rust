@@ -14,7 +14,8 @@ use crate::mux::build_stamp;
 /// How a daemon's stamp relates to the linked client's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Skew {
-    /// Same stamp, or an unprovable `+unknown` pair: nothing to report.
+    /// The same build — equal stamps, one sha spelled at two lengths, or an
+    /// unprovable `+unknown` pair: nothing to report.
     InSync,
     /// The daemon runs a different build than this client.
     Differs {
@@ -27,16 +28,44 @@ pub enum Skew {
 }
 
 /// The version-stamp warn/quiet rule (docs/MUX.md `version` bullet): quiet
-/// when the stamps are equal, and quiet when the version prefixes match and
+/// when the stamps are equal; quiet when the version prefixes match and
 /// either side is `+unknown` — a same-version mismatch is then unprovable,
-/// so clients stay quiet rather than cry wolf. Any other difference warns.
+/// so clients stay quiet rather than cry wolf; quiet when the versions and
+/// dirty state match and one sha is a prefix of the other, one commit's
+/// git abbreviation spelled at two lengths. Any other difference warns.
 pub fn stamp_mismatch_is_quiet(mine: &str, served: &str) -> bool {
     if mine == served {
         return true;
     }
-    let my_version = mine.split('+').next().unwrap_or_default();
-    let served_version = served.split('+').next().unwrap_or_default();
-    my_version == served_version && (mine.ends_with("+unknown") || served.ends_with("+unknown"))
+    let (my_version, my_sha, my_dirty) = stamp_parts(mine);
+    let (served_version, served_sha, served_dirty) = stamp_parts(served);
+    if my_version != served_version {
+        return false;
+    }
+    if mine.ends_with("+unknown") || served.ends_with("+unknown") {
+        return true;
+    }
+    my_dirty == served_dirty && same_sha_at_two_lengths(my_sha, served_sha)
+}
+
+/// Whether two shas are one git abbreviation spelled at two lengths:
+/// `git rev-parse --short` sizes the abbreviation per repository, so a
+/// daemon and a client built from different checkouts of one commit stamp
+/// differently. Only a hex sha abbreviates — a `src-<digest>` stamp
+/// matches by itself alone.
+fn same_sha_at_two_lengths(a: &str, b: &str) -> bool {
+    let hex = |sha: &str| !sha.is_empty() && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
+    hex(a) && hex(b) && (a.starts_with(b) || b.starts_with(a))
+}
+
+/// `<version>+<sha>[-dirty]` split into its parts. A stamp with no `+` is
+/// all version and no sha.
+fn stamp_parts(stamp: &str) -> (&str, &str, bool) {
+    let (version, rest) = stamp.split_once('+').unwrap_or((stamp, ""));
+    match rest.strip_suffix("-dirty") {
+        Some(sha) => (version, sha, true),
+        None => (version, rest, false),
+    }
 }
 
 /// Classify the daemon's served stamp (`None` = the `version` verb was
@@ -163,5 +192,75 @@ mod tests {
             Some("0.80.0+abc")
         );
         assert_eq!(stamp_field(Some("0.80.0+abc")), "0.80.0+abc");
+    }
+
+    /// `git rev-parse --short` sizes the abbreviation per repository, so one
+    /// commit built from two checkouts stamps at two lengths (a daemon at
+    /// `b6c5964e`, a streamer at `b6c5964`): that is one build, not a skew,
+    /// whichever side spells it shorter.
+    #[test]
+    fn a_sha_spelled_at_two_lengths_is_one_build_and_says_nothing() {
+        for (mine, served) in [
+            ("0.96.0+b6c5964", "0.96.0+b6c5964e"),
+            ("0.96.0+b6c5964e", "0.96.0+b6c5964"),
+        ] {
+            let skew = assess(mine, Some(served));
+            assert_eq!(skew, Skew::InSync, "client {mine}, daemon {served}");
+            assert_eq!(
+                skew_note(mine, &skew),
+                None,
+                "client {mine}, daemon {served}"
+            );
+        }
+    }
+
+    /// The length tolerance hides no real skew: another version, another
+    /// commit, or a source digest that merely shares a prefix (a digest
+    /// never abbreviates) still reports.
+    #[test]
+    fn another_version_commit_or_digest_still_reports_at_any_sha_length() {
+        for (mine, served) in [
+            ("0.96.0+b6c5964e", "0.95.0+eb81856e"),
+            ("0.96.0+b6c5964", "0.96.0+b6c5963e"),
+            ("0.96.0+src-1234567890abcdef", "0.96.0+src-12345678"),
+        ] {
+            let note = skew_note(mine, &assess(mine, Some(served))).expect("a real skew reports");
+            assert!(note.contains(served) && note.contains(mine), "{note}");
+        }
+    }
+
+    /// `-dirty` describes the source, not the sha's spelling: a build with
+    /// uncommitted changes is never the clean commit's build, and two dirty
+    /// builds of one commit are the same build.
+    #[test]
+    fn a_dirty_build_differs_from_the_clean_commit_at_any_sha_length() {
+        assert_eq!(
+            assess("0.96.0+b6c5964", Some("0.96.0+b6c5964e-dirty")),
+            Skew::Differs {
+                daemon: "0.96.0+b6c5964e-dirty".to_owned()
+            }
+        );
+        assert_eq!(
+            assess("0.96.0+b6c5964-dirty", Some("0.96.0+b6c5964e-dirty")),
+            Skew::InSync
+        );
+    }
+
+    /// A stamp with no sha (`0.96.0+`) is evidence of no build: it differs
+    /// from a real one rather than prefix-matching it.
+    #[test]
+    fn a_stamp_with_no_sha_differs_from_a_real_one() {
+        assert_eq!(
+            assess("0.96.0+b6c5964e", Some("0.96.0+")),
+            Skew::Differs {
+                daemon: "0.96.0+".to_owned()
+            }
+        );
+        assert_eq!(
+            assess("0.96.0+", Some("0.96.0+b6c5964e")),
+            Skew::Differs {
+                daemon: "0.96.0+b6c5964e".to_owned()
+            }
+        );
     }
 }

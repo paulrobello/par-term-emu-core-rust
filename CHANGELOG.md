@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pointer three lines a notch, and a scrollbar thumb on the divider column
   — painted in the overlay scrollbars' accent only while the list
   overflows — drags it. The status rail is unchanged.
+- par-mux: a daemon and a client built from the same commit no longer warn
+  `daemon stamp … differs from client` when their stamps spell the sha at
+  two lengths (`0.96.0+b6c5964e` against `0.96.0+b6c5964` — git sizes a
+  short sha per repository). Stamps with the same version and dirty state
+  whose shas prefix-match are the same build; another version, another
+  commit, or a dirty build against a clean one still warns (card 01a246e1).
 
 ## [0.96.0] - 2026-12-04
 
