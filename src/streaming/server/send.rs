@@ -3,26 +3,77 @@
 use super::*;
 
 impl StreamingServer {
-    /// Send terminal output to all connected clients
+    /// Send terminal output to all connected clients.
+    ///
+    /// A full output queue is an error, not a silent drop (QA-004): the
+    /// chunk never reached any client, so the caller learns the loss and
+    /// can apply backpressure — slow the producing PTY reader, or retry.
+    /// The legacy drop-and-count behavior is [`Self::send_output_lossy`];
+    /// to wait for capacity instead, [`Self::send_output_blocking`].
     pub fn send_output(&self, data: String) -> Result<()> {
-        if let Some(session) = self.default_session() {
-            match session.output_tx.try_send(OutputChunk::plain(data)) {
-                Ok(()) => Ok(()),
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    session
-                        .metrics
-                        .dropped_messages
-                        .fetch_add(1, Ordering::Relaxed);
-                    Ok(()) // Drop silently under backpressure
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => Err(StreamingError::ServerError(
-                    "Output channel closed".to_string(),
-                )),
-            }
-        } else {
-            Err(StreamingError::ServerError(
+        let Some(session) = self.default_session() else {
+            return Err(StreamingError::ServerError(
                 "No default session".to_string(),
-            ))
+            ));
+        };
+        match session.output_tx.try_send(OutputChunk::plain(data)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                session
+                    .metrics
+                    .dropped_messages
+                    .fetch_add(1, Ordering::Relaxed);
+                Err(StreamingError::ServerError(
+                    "output queue full: terminal output chunk dropped before any client received it"
+                        .to_string(),
+                ))
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(StreamingError::ServerError(
+                "Output channel closed".to_string(),
+            )),
+        }
+    }
+
+    /// Send terminal output, waiting for queue capacity instead of
+    /// failing on a full queue — the backpressure path for embedders
+    /// whose producer thread can block. Panics when called from an async
+    /// context (tokio's `blocking_send`); call it from a dedicated
+    /// reader thread, the way the PTY producer runs.
+    pub fn send_output_blocking(&self, data: String) -> Result<()> {
+        let Some(session) = self.default_session() else {
+            return Err(StreamingError::ServerError(
+                "No default session".to_string(),
+            ));
+        };
+        session
+            .output_tx
+            .blocking_send(OutputChunk::plain(data))
+            .map_err(|_| StreamingError::ServerError("Output channel closed".to_string()))
+    }
+
+    /// Send terminal output with the legacy drop-and-count behavior: a
+    /// full queue drops the chunk, bumps the `dropped_messages` metric,
+    /// and the call still reports success. Opt-in for embedders that
+    /// accept output loss under backpressure; prefer [`Self::send_output`]
+    /// so a drop is at least observable.
+    pub fn send_output_lossy(&self, data: String) -> Result<()> {
+        let Some(session) = self.default_session() else {
+            return Err(StreamingError::ServerError(
+                "No default session".to_string(),
+            ));
+        };
+        match session.output_tx.try_send(OutputChunk::plain(data)) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                session
+                    .metrics
+                    .dropped_messages
+                    .fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(StreamingError::ServerError(
+                "Output channel closed".to_string(),
+            )),
         }
     }
 

@@ -1702,3 +1702,38 @@ fn test_ws_handshake_callback_401_logs_peer_and_path() {
     assert_eq!(line.0, log::Level::Warn);
     assert!(line.1.contains("peer=198.51.100.9:5555"), "{}", line.1);
 }
+
+/// QA-004: a full output queue is an error, not a silent success — the
+/// chunk never reached any client, so the embedder can apply
+/// backpressure. The opt-in `send_output_lossy` keeps the legacy
+/// drop-and-count contract.
+#[tokio::test]
+async fn send_output_reports_full_queue_instead_of_dropping_silently() {
+    let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+    let server = Arc::new(StreamingServer::new(terminal, "127.0.0.1:0".to_string()));
+
+    // Nothing drains the default session's queue in this test, so it
+    // fills at its 1000-chunk capacity and the next chunk is refused.
+    for _ in 0..1000 {
+        server
+            .send_output("x".to_string())
+            .expect("chunks under capacity queue");
+    }
+    assert!(
+        server.send_output("x".to_string()).is_err(),
+        "a full queue must not report success"
+    );
+
+    // The opt-in lossy variant keeps the legacy drop-and-count contract.
+    server
+        .send_output_lossy("x".to_string())
+        .expect("lossy send succeeds under backpressure");
+    let session = server
+        .get_session("default")
+        .expect("default session exists");
+    assert_eq!(
+        session.metrics.dropped_messages.load(Ordering::Relaxed),
+        2,
+        "both drops are counted: the strict error's and the lossy one's"
+    );
+}
