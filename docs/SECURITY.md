@@ -1184,7 +1184,7 @@ budgets' current values live in the
 [Resource Limits Reference](#resource-limits-reference) table. Every
 statement is verified against
 `crates/par-mux/src/mux/ipc.rs`, `crates/par-mux/src/mux/server/`, `crates/par-mux/src/mux/hooks/`,
-`crates/par-mux/src/mux/host_probe.rs`, `crates/par-mux/src/mux/persist.rs`, and `crates/par-mux/src/mux/win_resume.rs`.
+`crates/par-mux/src/mux/agent/host_probe.rs`, `crates/par-mux/src/mux/persist.rs`, and `crates/par-mux/src/mux/agent/win_resume.rs`.
 
 ### Threat Model
 
@@ -1422,7 +1422,7 @@ controls, so the probe:
 - serves a branch name only when it is at most `MAX_GIT_BRANCH_LEN` (128)
   bytes and free of control characters
 - bounds every step, so a wedged filesystem or a hanging repository cannot
-  stall the daemon (`crates/par-mux/src/mux/host_probe.rs`):
+  stall the daemon (`crates/par-mux/src/mux/agent/host_probe.rs`):
   - Each pane's probe runs on a detached worker that the sweep waits for
     at most 6 s. Its git runs must finish 500 ms before that wait ends,
     and each git run is also capped at 5 s. A git child still running at
@@ -1556,10 +1556,10 @@ sections; the numbers live here.
 | `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1039` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
 | `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:356` | Milliseconds of no output and no report before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
-| `MAX_FOREGROUND_NAME_LEN` | 128 | `crates/par-mux/src/mux/foreground.rs:42` | Bytes of a pane's foreground command name served by pane-info. |
+| `MAX_FOREGROUND_NAME_LEN` | 128 | `crates/par-mux/src/mux/agent/foreground.rs:42` | Bytes of a pane's foreground command name served by pane-info. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:148` | Bytes accepted for one hook or agent report value sent from a pane. |
-| `MAX_GIT_BRANCH_LEN` | 128 | `crates/par-mux/src/mux/host_probe.rs:176` | Bytes of git branch name the host probe serves for one pane cwd. |
-| `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/host_probe.rs:291` | Bytes of project name the host probe serves for one pane cwd. |
+| `MAX_GIT_BRANCH_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:176` | Bytes of git branch name the host probe serves for one pane cwd. |
+| `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:291` | Bytes of project name the host probe serves for one pane cwd. |
 | `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:29` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
 | `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:34` | Stdin bytes a control-pane client forwards per send-keys line. |
 | `MAX_PERSISTED_SCROLLBACK_CELLS` | 100,000 | `crates/par-mux/src/mux/persist/format.rs:50` | Scrollback cells restored per pane from an untrusted on-disk state file. |
