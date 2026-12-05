@@ -2,12 +2,11 @@
 
 use crate::cell::Cell;
 use crate::cell_borders::{
-    encode_paint, encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen,
-    BorderChange, BorderJoints, BorderOutside, BorderSegments, BorderSet, BorderStore,
+    encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen, pen_transition_is_lossy,
+    BorderSet, BorderStore,
 };
 use crate::color::{Color, NamedColor};
 use crate::grid::Grid;
-use crate::terminal::BorderState;
 
 /// Append the ANSI SGR escape sequence for `fg`/`bg`/`flags` to `result`.
 ///
@@ -272,17 +271,6 @@ fn spacer_set(borders: &BorderStore, row_cells: &[Cell], col: usize) -> BorderSe
         .map_or(BorderSet::EMPTY, |next| borders.get(next.border_id()))
 }
 
-/// The pen that prints a wide character onto exactly `base` and `spacer`:
-/// the two halves joined back, when the terminal's print masking splits it
-/// into those two again. `None` when no pen does, which is any pair a
-/// rectangle painted onto one half alone: the base's right edge and right
-/// corner joints and the spacer's left ones never survive a print.
-fn exact_wide_pen(base: BorderSet, spacer: BorderSet) -> Option<BorderSet> {
-    let pen = wide_pen(base, spacer);
-    let [_, printed_base, printed_spacer] = BorderState::wide_variant_batch(pen);
-    ((printed_base, printed_spacer) == (base, spacer)).then_some(pen)
-}
-
 /// After a wide character printed under the empty pen, paint each of its
 /// cells up to its stored border set with 1x1 rectangles. The print left the
 /// cursor past the spacer, or on it at the right edge (the wrap pending), so
@@ -291,63 +279,14 @@ fn exact_wide_pen(base: BorderSet, spacer: BorderSet) -> Option<BorderSet> {
 fn push_wide_repaint(result: &mut String, base: BorderSet, spacer: BorderSet, at_right_edge: bool) {
     if !base.is_empty() {
         result.push_str(if at_right_edge { "\x1b[D" } else { "\x1b[2D" });
-        push_border_paint(result, base);
+        result.push_str(&encode_set(base));
         result.push_str("\x1b[C");
     } else if !at_right_edge {
         result.push_str("\x1b[D");
     }
-    push_border_paint(result, spacer);
+    result.push_str(&encode_set(spacer));
     if !at_right_edge {
         result.push_str("\x1b[C");
-    }
-}
-
-/// The 1x1 rectangle commands that give an empty cell `set`: one `set` per
-/// group of identical strokes, then the joint operation. Segments are set
-/// in place and the cell starts empty, so nothing is cleared. An outside
-/// colour and a radius ride on the joint operation; a set with neither a
-/// rounded joint nor either of them sends nothing for its joints.
-fn push_border_paint(result: &mut String, set: BorderSet) {
-    let mut painted = BorderSegments::empty();
-    for (bit, &stroke) in set.strokes.iter().enumerate() {
-        let own = BorderSegments::from_bits_truncate(1 << bit);
-        if stroke.is_absent() || painted.contains(own) {
-            continue;
-        }
-        let mask = set.strokes.iter().enumerate().fold(
-            BorderSegments::empty(),
-            |mask, (other, &candidate)| {
-                if candidate == stroke {
-                    mask | BorderSegments::from_bits_truncate(1 << other)
-                } else {
-                    mask
-                }
-            },
-        );
-        result.push_str(&encode_paint(BorderChange::Segments { mask, stroke }, 1, 1));
-        painted |= mask;
-    }
-    let outside = (set.outside != BorderOutside::None).then_some(set.outside);
-    let radius = (set.radius != 0).then_some(set.radius);
-    if !set.joints.is_empty() || outside.is_some() || radius.is_some() {
-        // With no rounded joint the square of everything is the carrier for
-        // the outside colour and the radius, as it is for the pen.
-        let round = !set.joints.is_empty();
-        let mask = if round {
-            set.joints
-        } else {
-            BorderJoints::from_bits_truncate(u8::MAX)
-        };
-        result.push_str(&encode_paint(
-            BorderChange::Joints {
-                mask,
-                round,
-                outside,
-                radius,
-            },
-            1,
-            1,
-        ));
     }
 }
 

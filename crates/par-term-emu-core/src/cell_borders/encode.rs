@@ -156,6 +156,107 @@ pub fn encode_paint(change: BorderChange, rows: u16, cols: u16) -> String {
     out
 }
 
+/// The 1x1 rectangle commands that give an empty cell `set`: one `set` per
+/// group of identical strokes, then the joint operation. Segments are set
+/// in place and the cell starts empty, so nothing is cleared. An outside
+/// colour and a radius ride on the joint operation; a set with neither a
+/// rounded joint nor either of them sends nothing for its joints.
+///
+/// The one paint encoder both exporters run: the core's styled exporter
+/// (`grid/export.rs`) and the attach client's repaint path call this, so
+/// a wire-format change lands in one place (QA-001).
+pub fn encode_set(set: BorderSet) -> String {
+    let mut out = String::new();
+    let mut painted = BorderSegments::empty();
+    for (bit, &stroke) in set.strokes.iter().enumerate() {
+        let own = BorderSegments::from_bits_truncate(1 << bit);
+        if stroke.is_absent() || painted.contains(own) {
+            continue;
+        }
+        let mask = set.strokes.iter().enumerate().fold(
+            BorderSegments::empty(),
+            |mask, (other, &candidate)| {
+                if candidate == stroke {
+                    mask | BorderSegments::from_bits_truncate(1 << other)
+                } else {
+                    mask
+                }
+            },
+        );
+        out.push_str(&encode_paint(BorderChange::Segments { mask, stroke }, 1, 1));
+        painted |= mask;
+    }
+    let outside = (set.outside != BorderOutside::None).then_some(set.outside);
+    let radius = (set.radius != 0).then_some(set.radius);
+    if !set.joints.is_empty() || outside.is_some() || radius.is_some() {
+        // With no rounded joint the square of everything is the carrier for
+        // the outside colour and the radius, as it is for the pen.
+        let round = !set.joints.is_empty();
+        let mask = if round {
+            set.joints
+        } else {
+            BorderJoints::from_bits_truncate(u8::MAX)
+        };
+        out.push_str(&encode_paint(
+            BorderChange::Joints {
+                mask,
+                round,
+                outside,
+                radius,
+            },
+            1,
+            1,
+        ));
+    }
+    out
+}
+
+/// The right-edge segments a wide character's base cell drops on print.
+const WIDE_BASE_DROPS: BorderSegments = BorderSegments::RIGHT;
+/// The corner joints a wide character's base cell drops on print.
+const WIDE_BASE_SQUARES: BorderJoints =
+    BorderJoints::CORNER_TOP_RIGHT.union(BorderJoints::CORNER_BOTTOM_RIGHT);
+/// The left-edge segments a wide character's spacer drops on print.
+const WIDE_SPACER_DROPS: BorderSegments = BorderSegments::LEFT;
+/// The corner joints a wide character's spacer drops on print.
+const WIDE_SPACER_SQUARES: BorderJoints =
+    BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
+
+/// `set` with the strokes of `drop` cleared and the joints in `square`
+/// squared: one new value, so a caller interns the result once.
+fn masked(set: BorderSet, drop: BorderSegments, square: BorderJoints) -> BorderSet {
+    let mut set = set;
+    set.set_stroke(drop, BorderStroke::EMPTY);
+    set.joints = set.joints.difference(square);
+    set
+}
+
+/// The sets a pen holding `set` needs before it commits: the set itself
+/// and the two variants a wide character printed with it stores on its
+/// cells — the terminal's print masking, in one place (QA-001). The
+/// terminal's `BorderState::wide_variant_batch` and both exporters'
+/// exactness checks are this function's callers.
+pub fn wide_variants(set: BorderSet) -> [BorderSet; 3] {
+    [
+        set,
+        masked(set, WIDE_BASE_DROPS, WIDE_BASE_SQUARES),
+        masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES),
+    ]
+}
+
+/// The pen that prints a wide character onto exactly `base` and `spacer`:
+/// the two halves joined back, when the terminal's print masking
+/// ([`wide_variants`]) splits it into those two again. `None` when no pen
+/// does, which is any pair a rectangle painted onto one half alone: the
+/// base's right edge and right corner joints and the spacer's left ones
+/// never survive a print. The core exporter and the attach client both
+/// route their exactness decision through this one check (QA-001).
+pub fn exact_wide_pen(base: BorderSet, spacer: BorderSet) -> Option<BorderSet> {
+    let pen = wide_pen(base, spacer);
+    let [_, printed_base, printed_spacer] = wide_variants(pen);
+    ((printed_base, printed_spacer) == (base, spacer)).then_some(pen)
+}
+
 /// The pen a wide character was printed with, rebuilt from the masked
 /// variants its two cells carry: the base cell drops the right-edge segments
 /// and the right corner joints, the spacer drops the left ones, and each
@@ -868,6 +969,36 @@ mod tests {
             framed("round;15;3;2;outside=1a2b3c;radius=96")
         );
         assert_eq!(encode_paint(cases[4], 1, 1), framed("square;255;1;1"));
+    }
+
+    /// QA-001: the paint encoder the core exporter and the attach client
+    /// share — one `set` per stroke group, then the joint operation, in
+    /// the byte shapes both call sites emitted while each carried its own
+    /// copy of the function.
+    #[test]
+    fn encode_set_paints_one_cell_per_stroke_group_then_the_joints() {
+        assert_eq!(
+            encode_set(corner()),
+            framed("set;195;16;p2;1;1;1;1;style=double")
+                + &framed("round;1;1;1;outside=default;radius=96")
+        );
+        assert_eq!(encode_set(BorderSet::EMPTY), "");
+    }
+
+    /// QA-001: the exactness check both exporters run, against the print
+    /// masking it must agree with: an exact pair round-trips, a pair a
+    /// rectangle painted onto one half does not.
+    #[test]
+    fn exact_wide_pen_accepts_print_pairs_and_refuses_half_painted_ones() {
+        let top = outlined(BorderSegments::TOP, reference(BorderColor::DefaultFg));
+        // A print pair: the pen's variants, exact by construction.
+        let [pen, base, spacer] = wide_variants(top);
+        assert_eq!(exact_wide_pen(base, spacer), Some(pen));
+        // A rectangle painted the base's right edge alone: no pen prints
+        // that pair.
+        let mut right_handed = base;
+        right_handed.set_stroke(BorderSegments::RIGHT_TOP, reference(BorderColor::DefaultFg));
+        assert_eq!(exact_wide_pen(right_handed, spacer), None);
     }
 
     #[test]

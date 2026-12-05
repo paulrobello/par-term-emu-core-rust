@@ -37,7 +37,8 @@ mod store;
 mod geometry_tests;
 
 pub use encode::{
-    encode_paint, encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen,
+    encode_paint, encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen,
+    pen_transition_is_lossy, wide_pen, wide_variants,
 };
 pub use geometry::{
     border_geometry, BorderLayer, BorderNeighbors, BorderPaint, BorderRect, DEFAULT_RADIUS,

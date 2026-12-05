@@ -16,10 +16,7 @@ use super::{
     RecordingSession, RegexMatch, RenderingHint, Terminal, TerminalEvent,
 };
 use crate::cell::CellFlags;
-use crate::cell_borders::{
-    BorderJoints, BorderSegments, BorderSet, BorderStore, BorderStoreError, BorderStroke,
-    CellBorderFeatures,
-};
+use crate::cell_borders::{BorderSet, BorderStore, BorderStoreError, CellBorderFeatures};
 use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
 use crate::graphics::budget::{BudgetStore, OutputMemoryBudget, DEFAULT_OUTPUT_MEMORY_BUDGET};
@@ -825,17 +822,6 @@ pub(crate) struct BorderState {
     sweeps: u64,
 }
 
-/// The right-edge segments a wide character's base cell drops.
-const WIDE_BASE_DROPS: BorderSegments = BorderSegments::RIGHT;
-/// The corner joints a wide character's base cell drops.
-const WIDE_BASE_SQUARES: BorderJoints =
-    BorderJoints::CORNER_TOP_RIGHT.union(BorderJoints::CORNER_BOTTOM_RIGHT);
-/// The left-edge segments a wide character's spacer drops.
-const WIDE_SPACER_DROPS: BorderSegments = BorderSegments::LEFT;
-/// The corner joints a wide character's spacer drops.
-const WIDE_SPACER_SQUARES: BorderJoints =
-    BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
-
 impl BorderState {
     /// Install `store`, a table read back from a snapshot, in place of the
     /// current one and drop the cached variants: they are derived again from
@@ -873,11 +859,7 @@ impl BorderState {
     /// ([`BorderStore::intern_all`]) makes a full table refuse the pen
     /// command whole, with no pen set left behind.
     pub(crate) fn wide_variant_batch(set: BorderSet) -> [BorderSet; 3] {
-        [
-            set,
-            masked(set, WIDE_BASE_DROPS, WIDE_BASE_SQUARES),
-            masked(set, WIDE_SPACER_DROPS, WIDE_SPACER_SQUARES),
-        ]
+        crate::cell_borders::wide_variants(set)
     }
 
     /// Remember that pen `id` prints its wide characters with
@@ -959,15 +941,6 @@ impl BorderState {
     pub(crate) fn hold_sweep_clock(&mut self) {
         self.last_sweep = Instant::now().checked_add(std::time::Duration::from_secs(3600));
     }
-}
-
-/// `set` with the strokes of `drop` cleared and the joints in `square`
-/// squared: one new value, so the caller interns once.
-fn masked(set: BorderSet, drop: BorderSegments, square: BorderJoints) -> BorderSet {
-    let mut set = set;
-    set.set_stroke(drop, BorderStroke::EMPTY);
-    set.joints = set.joints.difference(square);
-    set
 }
 
 /// Feature 31 command/CWD execution history (ARC-001 sub-struct)

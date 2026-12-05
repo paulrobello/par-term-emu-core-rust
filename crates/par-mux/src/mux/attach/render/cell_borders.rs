@@ -18,9 +18,8 @@
 //! host output never picks one up.
 
 use par_term_emu_core::cell_borders::{
-    encode_paint, encode_pen_reset, encode_pen_transition, pen_transition_is_lossy, wide_pen,
-    BorderChange, BorderJoints, BorderOutside, BorderSegments, BorderSet, BorderStroke,
-    CellBorderFeatures,
+    encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen, pen_transition_is_lossy,
+    BorderOutside, BorderSet, CellBorderFeatures,
 };
 use ratatui::buffer::Cell as RtCell;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier};
@@ -57,46 +56,18 @@ impl CellBorder {
 
     /// The border of a wide glyph whose base and spacer carry `base` and
     /// `spacer`: the one pen that prints both, or the empty pen plus a
-    /// rectangle per half when no pen does.
+    /// rectangle per half when no pen does. The exactness check is the
+    /// core's own (`cell_borders::exact_wide_pen`), not a hand-derived
+    /// copy of its print masking (QA-001).
     pub(super) fn wide(base: BorderSet, spacer: BorderSet) -> Option<Self> {
-        let pen = wide_pen(base, spacer);
-        Some(if wide_pen_is_exact(pen, base, spacer) {
-            Self { pen, repaint: None }
-        } else {
-            Self {
+        Some(match exact_wide_pen(base, spacer) {
+            Some(pen) => Self { pen, repaint: None },
+            None => Self {
                 pen: BorderSet::EMPTY,
                 repaint: Some((base, spacer)),
-            }
+            },
         })
     }
-}
-
-/// The right-edge segments and corner joints a wide glyph's base cell
-/// drops on print.
-const BASE_DROPS: BorderSegments = BorderSegments::RIGHT;
-const BASE_SQUARES: BorderJoints =
-    BorderJoints::CORNER_TOP_RIGHT.union(BorderJoints::CORNER_BOTTOM_RIGHT);
-/// The left-edge segments and corner joints its spacer drops.
-const SPACER_DROPS: BorderSegments = BorderSegments::LEFT;
-const SPACER_SQUARES: BorderJoints =
-    BorderJoints::CORNER_TOP_LEFT.union(BorderJoints::CORNER_BOTTOM_LEFT);
-
-/// Whether a wide glyph printed under `pen` lands exactly on
-/// `(base, spacer)`: the print masks the pen into the two halves (the
-/// core's own print masking, which its exporter checks the same way).
-fn wide_pen_is_exact(pen: BorderSet, base: BorderSet, spacer: BorderSet) -> bool {
-    (
-        masked(pen, BASE_DROPS, BASE_SQUARES),
-        masked(pen, SPACER_DROPS, SPACER_SQUARES),
-    ) == (base, spacer)
-}
-
-/// `set` with the strokes of `drop` cleared and the joints in `square`
-/// squared.
-fn masked(mut set: BorderSet, drop: BorderSegments, square: BorderJoints) -> BorderSet {
-    set.set_stroke(drop, BorderStroke::EMPTY);
-    set.joints = set.joints.difference(square);
-    set
 }
 
 /// The session's cell border state: the config's spelling and the host's
@@ -290,9 +261,9 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
             // the pane's, so the core exporter's relative moves do not
             // carry over.
             let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
-            push_border_paint(&mut out, base);
+            out.push_str(&encode_set(base));
             let _ = write!(out, "\x1b[{};{}H", y + 1, x + 2);
-            push_border_paint(&mut out, spacer);
+            out.push_str(&encode_set(spacer));
             cursor = Some((x + 1, y));
         }
         if border.is_some() {
@@ -308,56 +279,6 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
     out
 }
 
-/// The 1x1 rectangle commands that give an empty cell `set`: one `set`
-/// per group of identical strokes, then the joint operation. Segments are
-/// set in place and the cell starts empty, so nothing is cleared. An
-/// outside colour and a radius ride on the joint operation; a set with
-/// neither a rounded joint nor either of them sends nothing for its
-/// joints.
-fn push_border_paint(out: &mut String, set: BorderSet) {
-    let mut painted = BorderSegments::empty();
-    for (bit, &stroke) in set.strokes.iter().enumerate() {
-        let own = BorderSegments::from_bits_truncate(1 << bit);
-        if stroke.is_absent() || painted.contains(own) {
-            continue;
-        }
-        let mask = set.strokes.iter().enumerate().fold(
-            BorderSegments::empty(),
-            |mask, (other, &candidate)| {
-                if candidate == stroke {
-                    mask | BorderSegments::from_bits_truncate(1 << other)
-                } else {
-                    mask
-                }
-            },
-        );
-        out.push_str(&encode_paint(BorderChange::Segments { mask, stroke }, 1, 1));
-        painted |= mask;
-    }
-    let outside = (set.outside != BorderOutside::None).then_some(set.outside);
-    let radius = (set.radius != 0).then_some(set.radius);
-    if !set.joints.is_empty() || outside.is_some() || radius.is_some() {
-        // With no rounded joint the square of everything is the carrier
-        // for the outside colour and the radius, as it is for the pen.
-        let round = !set.joints.is_empty();
-        let mask = if round {
-            set.joints
-        } else {
-            BorderJoints::from_bits_truncate(u8::MAX)
-        };
-        out.push_str(&encode_paint(
-            BorderChange::Joints {
-                mask,
-                round,
-                outside,
-                radius,
-            },
-            1,
-            1,
-        ));
-    }
-}
-
 /// The columns `symbol` advances the cursor after writing it. A wide
 /// glyph moves two, so the bookkeeping lands past the next cell's own
 /// position and that cell re-addresses explicitly.
@@ -371,6 +292,7 @@ pub(super) fn symbol_width(symbol: &str) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use par_term_emu_core::cell_borders::{wide_pen, BorderJoints, BorderSegments, BorderStroke};
     use ratatui::style::Color as RtColor;
 
     fn cell(symbol: &str, fg: RtColor) -> RtCell {
@@ -608,17 +530,12 @@ mod tests {
         assert_eq!(sets[at(1, 0)], top);
 
         // An exact pair with strokes on both halves: both derive from
-        // one pen, and the pen rebuilds them.
+        // one pen, and the pen rebuilds them. The halves come from the
+        // core's own print masking, the function the exactness check
+        // itself runs.
         let pen = strokes(BorderSegments::TOP | BorderSegments::LEFT | BorderSegments::RIGHT);
-        let (base, right_half) = (
-            masked(pen, BASE_DROPS, BASE_SQUARES),
-            masked(pen, SPACER_DROPS, SPACER_SQUARES),
-        );
-        assert!(wide_pen_is_exact(
-            wide_pen(base, right_half),
-            base,
-            right_half
-        ));
+        let [_, base, right_half] = par_term_emu_core::cell_borders::wide_variants(pen);
+        assert!(exact_wide_pen(base, right_half).is_some());
         let diff = vec![(0, 0, cell("漢", RtColor::Reset)), (1, 0, spacer.clone())];
         let out = encode_frame(&diff, &[(0, CellBorder::wide(base, right_half).unwrap())]);
         let (_, sets) = replay(&out);
@@ -725,6 +642,68 @@ mod tests {
             let new = screen(&encode_frame(&diff, &[]));
             assert_eq!(old, new, "case {case} diverged; first differing row above");
         }
+    }
+
+    /// QA-001 parity: the core exporter and this client paint one shared
+    /// fixture byte for byte. The fixture is a wide pair a rectangle made
+    /// inexact by painting the base's right edge — a pair both sides
+    /// repaint cell by cell, the core exporter through
+    /// `export_styled_buffer_with_borders`, this client through
+    /// `encode_frame`, both from the shared `cell_borders::encode_set`.
+    #[test]
+    fn core_exporter_and_attach_encoder_paint_the_shared_fixture_identically() {
+        let base_cell = cell("漢", RtColor::Reset);
+        let mut spacer_cell = RtCell::new(" ");
+        spacer_cell.set_symbol("");
+
+        // The shared fixture: a top-edge pen, a wide print, then a
+        // rectangle painting the base's right edge alone. Read both
+        // halves' sets back from the same terminal's store, so both
+        // sides encode literally one pair.
+        let mut term = par_term_emu_core::terminal::Terminal::new(8, 4);
+        term.set_cell_borders(true);
+        term.process(
+            concat!(
+                "\x1bP1+bcell-border;pen;3;16;p2;1;1\x1b\\", // a TOP pen
+                "漢",                                        // the wide print
+                "\x1b[1;1H",                                 // cursor onto the base
+                "\x1bP1+bcell-border;set;4;16;p2;1;1;1;1\x1b\\", // RIGHT_TOP on the base
+            )
+            .as_bytes(),
+        );
+        let base = term
+            .border_store()
+            .get(term.active_grid().get(0, 0).unwrap().border_id());
+        let spacer = term
+            .border_store()
+            .get(term.active_grid().get(1, 0).unwrap().border_id());
+        assert!(
+            par_term_emu_core::cell_borders::exact_wide_pen(base, spacer).is_none(),
+            "fixture must be inexact, or nothing is compared"
+        );
+
+        // The core exporter's rectangles for the pair.
+        let export = term
+            .active_grid()
+            .export_styled_buffer_with_borders(term.border_store());
+        let core_base = par_term_emu_core::cell_borders::encode_set(base);
+        let core_spacer = par_term_emu_core::cell_borders::encode_set(spacer);
+        assert!(
+            export.contains(&core_base) && export.contains(&core_spacer),
+            "the core export carries the fixture rectangles: {}",
+            export.escape_debug()
+        );
+
+        // The attach frame's rectangles for the same pair: identical
+        // command bytes, at absolute addresses.
+        let diff = vec![(0u16, 0u16, base_cell), (1u16, 0u16, spacer_cell)];
+        let out = encode_frame(&diff, &[(0, CellBorder::wide(base, spacer).unwrap())]);
+        assert!(
+            out.contains(&format!("\x1b[1;1H{core_base}"))
+                && out.contains(&format!("\x1b[1;2H{core_spacer}")),
+            "the attach frame carries the same rectangles: {}",
+            out.escape_debug()
+        );
     }
 
     /// The session state's two decisions across the three spellings and
