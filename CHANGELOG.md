@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/check_mux_lock_sites.py`) join `make checkall` (audit
   ARC-005); 23 sites in `dispatch/panes.rs` and the agents' `observe`
   snapshot convert to the handle with the lock extents preserved exactly.
+- The 2026-12-04 audit remediation (26 findings): `checkall` legs
+  reordered fail-fast with `lint-check` ahead of the build legs (ARC-006);
+  `stub-drift` is wired into `checkall-ci` and CI's Test job (ARC-001);
+  the D1 denylist is single-sourced in `scripts/d1_denylist.txt`;
+  `handler-surface-check` (ARC-007) and `doc-paths-check` (DOC-004) join
+  `make checkall`; `audit-deps` gates `make release-check` (SEC-002);
+  `publish-crates.yml` is the single reusable publish workflow called by
+  `deployment.yml` (ARC-004); the streaming mirror retargets under one
+  guard and bounds the daemon handshake with a 5 s deadline (ARC-002,
+  ARC-003); the attach client's cell-border encoder fork is deduped into
+  the core's `cell_borders::encode_set` with a parity test (QA-001).
 
 ### Added
 - The macOS `par-mux` release archives now stage the `Par-mux.app` TCC
@@ -32,6 +43,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ad-hoc-signed, since TCC grants bind to the bundle's signature. The
   launcher also checks `~/.local/bin/par-mux`, the archive's documented
   install location.
+
+### Fixed
+- streaming: `StreamingServer::send_output` now returns an error on a
+  full output queue instead of reporting success after dropping the
+  chunk; `send_output_blocking` and `send_output_lossy` are the explicit
+  wait and drop-and-count variants (QA-004). Python callers see
+  `RuntimeError` under backpressure instead of silent success.
+- mux attach: the render-suite readiness helpers poll the fresh pane's
+  first prompt before sending keys — keys written before the shell reads
+  are lost (QA-007).
+
+### Security
+- mux: client upload staging moved under the per-UID control-socket
+  directory with the shared fail-closed ownership/mode/symlink guard
+  (SEC-001) — review before release.
+- The disabled Claude workflows drop `id-token: write` and gain explicit
+  `author_association` OWNER/MEMBER/COLLABORATOR gates (SEC-003).
+- The dependency-advisory gate is green again (`pin-project-lite` off the
+  yanked release; `cross-spawn`/`minimatch` bumped in the frontend) and
+  now gates release cuts via `release-check` (SEC-002).
 
 ## [0.95.0] - 2026-12-01
 
