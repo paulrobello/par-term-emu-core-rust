@@ -203,7 +203,10 @@ pub(super) fn apply_viewer_status(link: &MirrorLink, line: &str) {
     let session = {
         let mut target = link.target.lock();
         target.status = Some((size.clone(), viewers.clone()));
-        link.session.read().as_ref().and_then(std::sync::Weak::upgrade)
+        link.session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
     };
     if let Some(session) = session {
         session.update_mux_status(size, viewers);
@@ -238,7 +241,10 @@ pub(super) fn publish_process_state(
     let session = {
         let mut target = link.target.lock();
         target.process = Some(message.clone());
-        link.session.read().as_ref().and_then(std::sync::Weak::upgrade)
+        link.session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
     };
     if let Some(session) = session {
         session.update_pane_process(message);
@@ -272,7 +278,10 @@ pub(super) fn record_cwd(
         let old = target.cwd.as_ref().map(|(c, _)| c.clone());
         target.cwd = Some((cwd.clone(), host.clone()));
         (
-            link.session.read().as_ref().and_then(std::sync::Weak::upgrade),
+            link.session
+                .read()
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade),
             CwdUpdate {
                 old,
                 new: cwd.clone(),

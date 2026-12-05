@@ -292,11 +292,7 @@ impl StreamingServer {
             let registered = this.sessions.get(&params.session_id);
             match registered {
                 Some(s) if Arc::ptr_eq(&s, &session) => {}
-                _ => {
-                    return Err(StreamingError::SessionNotFound(
-                        params.session_id.clone(),
-                    ))
-                }
+                _ => return Err(StreamingError::SessionNotFound(params.session_id.clone())),
             }
             if !session.try_add_client(this.config.max_clients_per_session) {
                 return Err(StreamingError::MaxClientsReached);

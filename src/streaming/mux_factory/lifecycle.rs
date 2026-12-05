@@ -240,7 +240,8 @@ impl SessionFactory for MuxSessionFactory {
         // is bounded once, not per round trip.
         let deadline = Instant::now() + MUX_CONNECT_DEADLINE;
         let timeout = || {
-            self.reply_timeout.min(deadline.saturating_duration_since(Instant::now()))
+            self.reply_timeout
+                .min(deadline.saturating_duration_since(Instant::now()))
         };
         let mut writer = stream
             .try_clone()
@@ -257,8 +258,7 @@ impl SessionFactory for MuxSessionFactory {
         // no cell-border reports. Any other error (timeout, closed
         // connection, a real failure of a verb the daemon does know) still
         // fails the connect (ARC-002).
-        let cell_border_reports =
-            match command(&mut writer, &reader, "list-commands", timeout()) {
+        let cell_border_reports = match command(&mut writer, &reader, "list-commands", timeout()) {
             Ok(lines) => lines.iter().any(|line| {
                 let mut words = line.split_whitespace();
                 words.next() == Some("set-client-cell-borders") && words.any(|w| w == "features")
