@@ -221,6 +221,15 @@ change fans out to every handler that does. A handler under
    `handle_iterm_image`) — or it is the root of a fan-out (the CSI and OSC
    dispatchers).
 
+The rule is gated, not review-enforced (ARC-007): `make
+handler-surface-check` (`scripts/check_handler_surface.py`) ratchets the
+counts under `terminal/sequences/` — `handle_*(&mut self)` methods at 6,
+and functions whose signature names `&mut Terminal` at zero outside the
+three sanctioned builders, which the script's allowlist carries by path
+and name (`csi/window.rs` `window_ctx`, `csi/report.rs` `report_ctx`,
+`osc/shell.rs` `shell_ctx`). Test code is excluded; a baseline only ever
+goes down, in the same commit as the extraction that lowers it.
+
 Example: the router for XTWINOPS, DECSTBM/DECSLRM and the `$` rectangle
 operations in `csi/window.rs` reaches twelve `Terminal` fields. It is
 
