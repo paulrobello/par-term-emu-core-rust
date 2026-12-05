@@ -40,7 +40,12 @@ pub use state_file::{
     acquire_state_lock, platform_state_dir, state_file_in, state_file_path, StateLock,
 };
 
+// Unit tests live outside the src tree (QA-003); `#[path]` keeps them in
+// this crate's `cfg(test)` build with the module path and test names
+// unchanged. The `tests/unit/` subdirectory is not auto-discovered by
+// cargo, so the file is not an integration target.
 #[cfg(test)]
+#[path = "../../tests/unit/persist_tests.rs"]
 mod tests;
 
 /// The envelope must survive serialize → deserialize whole — LayoutTree and

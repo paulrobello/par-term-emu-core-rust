@@ -540,5 +540,10 @@ fn notify_kill_cascade(
     }
 }
 
+// Unit tests live outside the src tree (QA-003); `#[path]` keeps them in
+// this crate's `cfg(test)` build with the module path and test names
+// unchanged. The `tests/unit/` subdirectory is not auto-discovered by
+// cargo, so the file is not an integration target.
 #[cfg(test)]
+#[path = "../../../tests/unit/dispatch_tests.rs"]
 pub(crate) mod tests;
