@@ -101,6 +101,7 @@ impl PaneRenderer {
             sidebar_split: crate::mux::attach::panels::SIDEBAR_SPLIT_DEFAULT,
             agents_sort: crate::mux::attach::panels::AgentSortMode::default(),
             sidebar_collapsed: false,
+            sidebar_scroll: crate::mux::attach::panels::SidebarScroll::default(),
             user_titles: HashMap::new(),
             glyphs: options.glyphs,
             bg: options.bg,

@@ -175,7 +175,14 @@ fn agents_header_sort_toggle_is_clickable_and_names_the_mode() {
         super::AgentSortMode::Grouped,
         super::AgentSortMode::Priority,
     ] {
-        let lines = super::compose_sidebar(&sections, 20, 20, super::SIDEBAR_SPLIT_DEFAULT, mode);
+        let lines = super::compose_sidebar(
+            &sections,
+            20,
+            20,
+            super::SIDEBAR_SPLIT_DEFAULT,
+            mode,
+            super::SidebarScroll::default(),
+        );
         let header_y = lines
             .iter()
             .find(|line| line.kind == super::SidebarLineKind::Header)
@@ -236,6 +243,7 @@ fn compose_sidebar_drops_spoofing_chars() {
         10,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     assert_eq!(lines[0].text, "   evil");
 }
@@ -255,6 +263,7 @@ fn compose_sidebar_splits_half_and_ends_the_workspace_area_with_the_chips() {
         20,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     let at = |y: u16| -> Vec<&super::SidebarLine> { lines.iter().filter(|l| l.y == y).collect() };
     assert_eq!(at(0)[0].text, " ▸ main");
@@ -296,6 +305,7 @@ fn compose_sidebar_splits_half_and_ends_the_workspace_area_with_the_chips() {
         20,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     assert_eq!(clipped[0].text, "   a very long work");
     // With no agents section the agents area still opens with its rule
@@ -320,17 +330,38 @@ fn compose_sidebar_split_ratio_moves_the_rule_and_clamps() {
             .map(|l| l.y)
     };
     // 0.3 of 20 rows: a 6-row workspace area, chips on row 5.
-    let low = super::compose_sidebar(&sections, 20, 20, 0.3, super::AgentSortMode::Grouped);
+    let low = super::compose_sidebar(
+        &sections,
+        20,
+        20,
+        0.3,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert_eq!(rule_y(&low), Some(6));
     assert_eq!(line_with(&low, &SidebarRowId::New).y, 5);
     // A 4-row area holds all three rows and the chips (no header to
     // spend a row on).
-    let tight = super::compose_sidebar(&sections, 20, 20, 0.2, super::AgentSortMode::Grouped);
+    let tight = super::compose_sidebar(
+        &sections,
+        20,
+        20,
+        0.2,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert_eq!(rule_y(&tight), Some(4));
     assert!(tight.iter().any(|l| l.text == "   ops"));
     // The clamp floor: a 3-row area holds two rows and the chips — ops
     // clips past the footer row.
-    let floor = super::compose_sidebar(&sections, 20, 20, 0.15, super::AgentSortMode::Grouped);
+    let floor = super::compose_sidebar(
+        &sections,
+        20,
+        20,
+        0.15,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert_eq!(rule_y(&floor), Some(3));
     assert!(floor.iter().any(|l| l.text == "   dev"));
     assert!(
@@ -344,7 +375,8 @@ fn compose_sidebar_split_ratio_moves_the_rule_and_clamps() {
             20,
             20,
             0.01,
-            super::AgentSortMode::Grouped
+            super::AgentSortMode::Grouped,
+            super::SidebarScroll::default()
         )),
         Some(3)
     );
@@ -354,7 +386,8 @@ fn compose_sidebar_split_ratio_moves_the_rule_and_clamps() {
             20,
             20,
             0.99,
-            super::AgentSortMode::Grouped
+            super::AgentSortMode::Grouped,
+            super::SidebarScroll::default()
         )),
         Some(17)
     );
@@ -365,7 +398,14 @@ fn compose_sidebar_split_ratio_moves_the_rule_and_clamps() {
         "a short panel halves"
     );
     // Agent rows past the chevron row clip.
-    let short = super::compose_sidebar(&sections, 20, 8, 0.5, super::AgentSortMode::Grouped);
+    let short = super::compose_sidebar(
+        &sections,
+        20,
+        8,
+        0.5,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert_eq!(rule_y(&short), Some(4));
     assert!(short
         .iter()
@@ -439,6 +479,7 @@ fn compose_sidebar_lays_out_multi_line_agent_entries() {
         20,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     let at = |y: u16| lines.iter().find(|l| l.y == y).cloned().expect("line");
     assert_eq!(at(12).text, " ▸ claude (working)");
@@ -460,7 +501,14 @@ fn compose_sidebar_lays_out_multi_line_agent_entries() {
     assert!(!at(15).active);
     // The 8-row panel's agents area holds one line before the chevron:
     // the first entry's first line only.
-    let short = super::compose_sidebar(&sections, 20, 8, 0.5, super::AgentSortMode::Grouped);
+    let short = super::compose_sidebar(
+        &sections,
+        20,
+        8,
+        0.5,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert_eq!(
         short
             .iter()
@@ -476,10 +524,24 @@ fn compose_sidebar_lays_out_multi_line_agent_entries() {
 fn compose_sidebar_narrow_strips_drop_what_does_not_fit() {
     use super::SidebarRowId;
     let sections = two_area_sections();
-    let narrow = super::compose_sidebar(&sections, 7, 10, 0.5, super::AgentSortMode::Grouped);
+    let narrow = super::compose_sidebar(
+        &sections,
+        7,
+        10,
+        0.5,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert!(narrow.iter().any(|l| l.id == Some(SidebarRowId::New)));
     assert!(!narrow.iter().any(|l| l.id == Some(SidebarRowId::Menu)));
-    let tiny = super::compose_sidebar(&sections, 4, 10, 0.5, super::AgentSortMode::Grouped);
+    let tiny = super::compose_sidebar(
+        &sections,
+        4,
+        10,
+        0.5,
+        super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
+    );
     assert!(
         !tiny
             .iter()
@@ -567,6 +629,7 @@ fn compose_sidebar_marks_the_git_badge_line() {
         20,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     let badge = lines
         .iter()
@@ -596,6 +659,7 @@ fn compose_sidebar_puts_the_workspace_status_next_to_the_name() {
         20,
         super::SIDEBAR_SPLIT_DEFAULT,
         super::AgentSortMode::Grouped,
+        super::SidebarScroll::default(),
     );
     assert_eq!(
         lines[0].text,
@@ -634,4 +698,208 @@ fn next_workspace_name_bumps_past_conflicts() {
         "3",
         "a claimed default bumps again"
     );
+}
+
+/// An area with more lines than rows shows its lines from its scroll
+/// offset: every visible line keeps its entry's click target, an offset
+/// past the end clamps to the last full page, and the overflow thumb
+/// occupies the divider column over the area's own rows alone — never
+/// the rule, the header, the chips, or the chevron's row. A list that
+/// fits shows no thumb whatever its offset.
+#[test]
+fn compose_sidebar_windows_each_area_from_its_scroll_offset() {
+    use super::{SidebarLineKind, SidebarRowId, SidebarScroll, SCROLL_THUMB};
+    let agent = |pane: u32, lines: &[&str]| super::SidebarRow {
+        id: SidebarRowId::Pane(pane),
+        label: lines[0].to_string(),
+        active: false,
+        status: super::AgentStatus::Idle,
+        continuation: lines[1..].iter().map(|line| line.to_string()).collect(),
+        badge: false,
+    };
+    let sections = vec![
+        super::SidebarSection {
+            title: "workspaces",
+            rows: (0..3)
+                .map(|n| srow(SidebarRowId::Workspace(format!("+{n}")), "ws", false))
+                .collect(),
+        },
+        super::SidebarSection {
+            title: "agents",
+            rows: vec![
+                agent(1, &["a1", "a1b"]),
+                agent(2, &["a2", "a2b"]),
+                agent(3, &["a3"]),
+                agent(4, &["a4"]),
+                agent(5, &["a5"]),
+                agent(6, &["a6"]),
+                agent(7, &["a7"]),
+                agent(8, &["a8"]),
+            ],
+        },
+    ];
+    // A 20-row panel at the default split: workspace rows 0..9 with the
+    // chips on row 9, the rule on 10, the header on 11, and agent rows
+    // 12..19 with the chevron on 19.
+    let compose = |sections: &[super::SidebarSection], scroll: SidebarScroll| {
+        super::compose_sidebar(
+            sections,
+            20,
+            20,
+            super::SIDEBAR_SPLIT_DEFAULT,
+            super::AgentSortMode::Grouped,
+            scroll,
+        )
+    };
+    let thumbs = |lines: &[super::SidebarLine]| -> Vec<u16> {
+        let mut rows: Vec<u16> = lines
+            .iter()
+            .filter(|line| line.kind == SidebarLineKind::Thumb)
+            .map(|line| {
+                assert_eq!(
+                    (line.x, line.x_end, line.text.as_str(), line.id.clone()),
+                    (19, 20, SCROLL_THUMB, None),
+                    "a thumb cell is the divider column's and no row's"
+                );
+                line.y
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let row = |lines: &[super::SidebarLine], y: u16| {
+        lines
+            .iter()
+            .find(|line| line.y == y)
+            .and_then(|line| line.id.clone().map(|id| (id, line.text.clone(), line.kind)))
+    };
+
+    let top = compose(
+        &sections,
+        SidebarScroll {
+            workspaces: 5,
+            agents: 0,
+        },
+    );
+    assert_eq!(
+        thumbs(&top),
+        vec![12, 13, 14, 15],
+        "the agents thumb: four rows at the top of its seven-row track"
+    );
+    assert_eq!(
+        row(&top, 0).map(|(id, _, _)| id),
+        Some(SidebarRowId::Workspace("+0".into())),
+        "a list that fits ignores its offset"
+    );
+    assert_eq!(
+        row(&top, 12),
+        Some((
+            SidebarRowId::Pane(1),
+            "   a1".to_string(),
+            SidebarLineKind::Row
+        ))
+    );
+    assert_eq!(
+        row(&top, 13),
+        Some((
+            SidebarRowId::Pane(1),
+            "   a1b".to_string(),
+            SidebarLineKind::Continuation
+        )),
+        "a continuation line keeps its entry's click target"
+    );
+
+    let end = compose(
+        &sections,
+        SidebarScroll {
+            workspaces: 0,
+            agents: 99,
+        },
+    );
+    assert_eq!(
+        thumbs(&end),
+        vec![15, 16, 17, 18],
+        "the thumb parks at the end of its track, short of the chevron's row"
+    );
+    assert_eq!(
+        row(&end, 12),
+        Some((
+            SidebarRowId::Pane(2),
+            "   a2b".to_string(),
+            SidebarLineKind::Continuation
+        )),
+        "an offset past the end clamps to the last full page"
+    );
+    assert_eq!(
+        row(&end, 18),
+        Some((
+            SidebarRowId::Pane(8),
+            "   a8".to_string(),
+            SidebarLineKind::Row
+        ))
+    );
+
+    let mut long = sections.clone();
+    long[0].rows = (0..12)
+        .map(|n| srow(SidebarRowId::Workspace(format!("+{n}")), "ws", false))
+        .collect();
+    let lines = compose(
+        &long,
+        SidebarScroll {
+            workspaces: 99,
+            agents: 0,
+        },
+    );
+    assert_eq!(
+        thumbs(&lines),
+        vec![3, 4, 5, 6, 7, 8, 12, 13, 14, 15],
+        "each overflowing area carries its own thumb"
+    );
+    assert_eq!(
+        row(&lines, 0).map(|(id, _, _)| id),
+        Some(SidebarRowId::Workspace("+3".into()))
+    );
+    assert_eq!(
+        row(&lines, 8).map(|(id, _, _)| id),
+        Some(SidebarRowId::Workspace("+11".into()))
+    );
+
+    // The chrome keeps its rows through every scroll state.
+    assert_eq!(
+        end.iter()
+            .find(|line| line.id == Some(SidebarRowId::New))
+            .map(|line| line.y),
+        Some(9)
+    );
+    assert_eq!(
+        end.iter()
+            .find(|line| line.kind == SidebarLineKind::Rule)
+            .map(|line| line.y),
+        Some(10)
+    );
+    assert_eq!(
+        end.iter()
+            .find(|line| line.kind == SidebarLineKind::Header)
+            .map(|line| line.y),
+        Some(11)
+    );
+    assert_eq!(
+        end.iter()
+            .find(|line| line.id == Some(SidebarRowId::Collapse))
+            .map(|line| line.y),
+        Some(19)
+    );
+}
+
+/// The thumb's length is the visible share (never under one row) and its
+/// position the scrolled share of the track it does not fill; a list
+/// that fits, or an empty track, has no thumb.
+#[test]
+fn scroll_thumb_spans_the_visible_share_and_parks_at_the_ends() {
+    assert_eq!(super::scroll_thumb(0, 8, 20, 8), Some((0, 3)));
+    assert_eq!(super::scroll_thumb(6, 8, 20, 8), Some((2, 3)));
+    assert_eq!(super::scroll_thumb(12, 8, 20, 8), Some((5, 3)));
+    assert_eq!(super::scroll_thumb(0, 3, 100, 3), Some((0, 1)));
+    assert_eq!(super::scroll_thumb(4, 10, 10, 10), None);
+    assert_eq!(super::scroll_thumb(0, 0, 10, 0), None);
 }

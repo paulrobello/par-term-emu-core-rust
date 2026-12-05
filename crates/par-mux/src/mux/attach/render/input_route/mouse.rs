@@ -8,6 +8,7 @@ use super::super::{
 };
 use crate::mux::attach::input::SgrMouse;
 use crate::mux::attach::layout::PaneRect;
+use crate::mux::attach::panels::SidebarArea;
 
 /// What one host mouse report hits — the pure result of
 /// [`WindowSession::mouse_hit`], which [`WindowSession::route_mouse`]
@@ -99,8 +100,13 @@ pub(in crate::mux::attach::render) enum Hit {
     SidebarResize,
     /// A press on the side panel's rule row: start a split drag.
     SidebarSplitDrag,
-    /// Motion or release while a sidebar drag (width or split) is in
-    /// flight — host coordinates, like the press stored them.
+    /// A wheel over the side panel: scroll the area's list by `delta`
+    /// lines (positive scrolls down).
+    SidebarWheel { area: SidebarArea, delta: isize },
+    /// A press on an area's scrollbar thumb: drag it to scroll.
+    SidebarThumbPress { area: SidebarArea },
+    /// Motion or release while a sidebar drag (width, split, or thumb)
+    /// is in flight — host coordinates, like the press stored them.
     SidebarDrag { x: u16, y: u16, release: bool },
     /// A press near a divider: start a (pending) drag.
     DragStart { divider: DividerHit, x: u16, y: u16 },
@@ -245,6 +251,8 @@ impl WindowSession {
             Hit::SidebarPane { pane } => self.focus_pane(conn, pane),
             Hit::SidebarResize => self.start_sidebar_width_drag(mouse.col - 1),
             Hit::SidebarSplitDrag => self.start_sidebar_split_drag(mouse.row - 1),
+            Hit::SidebarWheel { area, delta } => self.scroll_sidebar(area, delta),
+            Hit::SidebarThumbPress { area } => self.start_sidebar_thumb_drag(area, mouse.row - 1),
             Hit::SidebarDrag { x, y, release } => self.sidebar_drag_event(x, y, release),
             _ => return None,
         }
@@ -629,13 +637,23 @@ impl WindowSession {
         Hit::Consumed
     }
 
-    /// The side panel owns its strip below the tab-strip row: a press on
-    /// a workspace row lands on it (the select+resync every switch
-    /// follows), a right-press opens the workspace menu, the footer chips
-    /// open the new-workspace prompt / the command menu, and every other
-    /// event in the strip is consumed — no pane, divider, or drag lives
-    /// in the panel.
+    /// The side panel owns its strip below the tab-strip row: a wheel
+    /// scrolls the list under the pointer, a press on a scrollbar thumb
+    /// drags it, a press on a workspace row lands on it (the
+    /// select+resync every switch follows), a right-press opens the
+    /// workspace menu, the footer chips open the new-workspace prompt /
+    /// the command menu, and every other event in the strip is consumed —
+    /// no pane, divider, or drag lives in the panel.
     fn sidebar_hit(&self, mouse: &SgrMouse, x: u16, y: u16) -> Hit {
+        if mouse.is_wheel_up() || mouse.is_wheel_down() {
+            return match self.renderer.sidebar_area_at(x, y) {
+                Some(area) => Hit::SidebarWheel {
+                    area,
+                    delta: if mouse.is_wheel_up() { -3 } else { 3 },
+                },
+                None => Hit::Consumed,
+            };
+        }
         if mouse.release || mouse.is_motion() {
             return Hit::Consumed;
         }
@@ -650,9 +668,13 @@ impl WindowSession {
         // width-drag handle; the rule row is the split-drag handle.
         // Both before the row lookup: neither is a row. The rail has no
         // divider (its edge column is the status glyph's) and a fixed
-        // width.
+        // width. A thumb riding the divider column is the list's drag
+        // handle instead.
         if !self.sidebar.is_collapsed() && x + 1 == self.renderer.sidebar_width() {
-            return Hit::SidebarResize;
+            return match self.renderer.sidebar_thumb_at(x, y) {
+                Some(area) => Hit::SidebarThumbPress { area },
+                None => Hit::SidebarResize,
+            };
         }
         if self.renderer.sidebar_rule_at(x, y) {
             return Hit::SidebarSplitDrag;

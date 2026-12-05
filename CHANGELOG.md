@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- mux attach: the side panel's workspace and agents lists scroll when they
+  outgrow their area. Both lists used to clip their overflow with nothing
+  to show for it, and a wheel over a row acted as a click (switching the
+  workspace, focusing the pane). The wheel now moves the list under the
+  pointer three lines a notch, and a scrollbar thumb on the divider column
+  — painted in the overlay scrollbars' accent only while the list
+  overflows — drags it. The status rail is unchanged.
+
 ## [0.96.0] - 2026-12-04
 
 ### Changed

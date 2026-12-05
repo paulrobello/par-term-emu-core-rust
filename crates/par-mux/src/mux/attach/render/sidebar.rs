@@ -8,8 +8,8 @@ use crate::mux::attach::targets::parse_workspace_line;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 
 use crate::mux::attach::panels::{
-    agent_entry_lines, AgentFacts, AgentStatus, SidebarLine, SidebarLineKind, SidebarRow,
-    SidebarRowId, SidebarSection, STATE_ICON,
+    agent_entry_lines, AgentFacts, AgentStatus, SidebarArea, SidebarLine, SidebarLineKind,
+    SidebarRow, SidebarRowId, SidebarSection, STATE_ICON,
 };
 
 impl PaneRenderer {
@@ -87,8 +87,8 @@ impl PaneRenderer {
     }
 
     /// The panel's composed lines at its current width, height, split,
-    /// and collapse state — the one source painting and every hit-test
-    /// read.
+    /// collapse state, and scroll offsets — the one source painting and
+    /// every hit-test read.
     pub(super) fn sidebar_lines(&self) -> Vec<SidebarLine> {
         let w = self.geometry.sidebar_w;
         let Some(sections) = self.sidebar_sections.as_ref().filter(|_| w > 0) else {
@@ -103,6 +103,7 @@ impl PaneRenderer {
                 self.frames.height,
                 self.sidebar_split,
                 self.agents_sort,
+                self.sidebar_scroll,
             )
         }
     }
@@ -147,21 +148,124 @@ impl PaneRenderer {
             .and_then(|line| line.id)
     }
 
+    /// The area whose list scrolls under the HOST cell `(x, y)`: the
+    /// workspace area above the rule, the agents area below it. `None`
+    /// off the panel, on the rule (the split handle), and on the rail —
+    /// two columns have no room for a bar, so nothing there scrolls.
+    pub(crate) fn sidebar_area_at(&self, x: u16, y: u16) -> Option<SidebarArea> {
+        let w = self.geometry.sidebar_w;
+        if w == 0 || self.sidebar_collapsed || x >= w {
+            return None;
+        }
+        let (_, frame_y) = self.geometry.host_to_frame(x, y)?;
+        if frame_y >= self.frames.height {
+            return None;
+        }
+        let rule = crate::mux::attach::panels::sidebar_workspace_rows(
+            self.frames.height,
+            self.sidebar_split,
+        );
+        match frame_y.cmp(&rule) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(SidebarArea::Agents),
+            std::cmp::Ordering::Less => Some(SidebarArea::Workspaces),
+        }
+    }
+
+    /// An area's scroll extent: the rows it shows and the lines it holds.
+    fn sidebar_area_extent(&self, area: SidebarArea) -> (usize, usize) {
+        self.sidebar_sections
+            .as_ref()
+            .map(|sections| {
+                crate::mux::attach::panels::sidebar_area_extent(
+                    sections,
+                    self.frames.height,
+                    self.sidebar_split,
+                    area,
+                )
+            })
+            .unwrap_or((0, 0))
+    }
+
+    /// The offset of the area's currently visible page.
+    fn sidebar_scroll_of(&self, area: SidebarArea) -> usize {
+        let (visible, total) = self.sidebar_area_extent(area);
+        self.sidebar_scroll
+            .get(area)
+            .min(total.saturating_sub(visible))
+    }
+
+    /// Scroll the area's list by `delta` lines (positive scrolls down),
+    /// clamped to its extent. Repaints when the offset moved.
+    pub(crate) fn scroll_sidebar(&mut self, area: SidebarArea, delta: isize) {
+        let next = self.sidebar_scroll_of(area).saturating_add_signed(delta);
+        self.set_sidebar_scroll(area, next);
+    }
+
+    /// Drag the area's thumb: `dy` rows from the press, which found the
+    /// list at `start`. One thumb row is the lines it stands for, so the
+    /// thumb tracks the pointer through the whole list.
+    pub(crate) fn drag_sidebar_thumb(&mut self, area: SidebarArea, start: usize, dy: i32) {
+        let (visible, total) = self.sidebar_area_extent(area);
+        let Some((_, thumb_len)) =
+            crate::mux::attach::panels::scroll_thumb(start, visible, total, visible)
+        else {
+            return;
+        };
+        let max = (total - visible) as i64;
+        let travel = (visible - thumb_len) as i64;
+        if travel == 0 {
+            return;
+        }
+        let next = (start as i64 + i64::from(dy) * max / travel).clamp(0, max);
+        self.set_sidebar_scroll(area, next as usize);
+    }
+
+    /// Store the area's scroll offset, clamped to what it has to scroll.
+    /// Repaints when it moved.
+    fn set_sidebar_scroll(&mut self, area: SidebarArea, offset: usize) {
+        let (visible, total) = self.sidebar_area_extent(area);
+        let next = offset.min(total.saturating_sub(visible));
+        if self.sidebar_scroll.get(area) != next {
+            self.sidebar_scroll = self.sidebar_scroll.with(area, next);
+            self.frames.dirty = true;
+        }
+    }
+
+    /// The area whose scrollbar thumb is under the HOST cell `(x, y)` —
+    /// the divider column's cells the thumb occupies, nothing else.
+    pub(crate) fn sidebar_thumb_at(&self, x: u16, y: u16) -> Option<SidebarArea> {
+        if self.sidebar_collapsed || self.geometry.sidebar_w.checked_sub(1) != Some(x) {
+            return None;
+        }
+        let (_, frame_y) = self.geometry.host_to_frame(x, y)?;
+        let on_thumb = self
+            .sidebar_lines()
+            .iter()
+            .any(|line| line.kind == SidebarLineKind::Thumb && line.y == frame_y);
+        on_thumb.then(|| self.sidebar_area_at(x, y)).flatten()
+    }
+
     /// Paint the workspace side panel over the strip columns: theme-bg
     /// fill, a dim divider on the strip's right edge, then the composed
     /// lines — each area's header dim + bold (herdr's ` spaces` lead
     /// row), the rule and rows dim. The active workspace/agent entry is
     /// herdr's subtle band: every line of it on [`active_row_bg`], its
     /// first line in the full foreground + bold, later lines still dim,
-    /// status glyphs keeping their color. The collapsed rail has no
-    /// divider column (the pane area's own edge bounds it): its index
-    /// digits paint dim and each status glyph in its state's color.
+    /// status glyphs keeping their color. An overflowing area's scrollbar
+    /// thumb rides the divider column in the overlay scrollbars' accent.
+    /// The collapsed rail has no divider column (the pane area's own edge
+    /// bounds it): its index digits paint dim and each status glyph in its
+    /// state's color.
     pub(super) fn paint_sidebar(&mut self) {
         let w = self.geometry.sidebar_w;
         if w == 0 {
             return;
         }
         let dim = RtStyle::default().add_modifier(RtModifier::DIM);
+        let thumb_style = RtStyle::default()
+            .fg(self.accent())
+            .add_modifier(RtModifier::BOLD);
         let rail = self.sidebar_collapsed;
         // The expanded panel's text stops at its divider column.
         let content_w = if rail { w } else { w - 1 };
@@ -183,6 +287,18 @@ impl PaneRenderer {
             |p| crate::mux::theme::rt(p.active_row_bg),
         );
         for line in self.sidebar_lines() {
+            if line.kind == SidebarLineKind::Thumb {
+                // A style only adds modifiers, so the divider's dim
+                // comes off with a reset.
+                let cell = self.frames.chrome_cell(line.x, line.y);
+                cell.reset();
+                if let Some(bg) = self.bg {
+                    cell.set_bg(bg);
+                }
+                cell.set_symbol(&line.text);
+                cell.set_style(thumb_style);
+                continue;
+            }
             // herdr's active treatment: the active entry (the active
             // workspace, or the focused pane's agent) sits on a subtle
             // full-width band. The footer chips paint at their own
@@ -448,6 +564,14 @@ pub(super) enum SidebarDrag {
     /// by the pointer's row delta, re-expressed as the split ratio.
     /// Local repaint, no daemon round trip.
     Split { anchor_y: u16, start_rule: u16 },
+    /// An area's scrollbar thumb at the press: the offset it found and
+    /// the press's host row; dragging moves the list by the pointer's row
+    /// delta. Local repaint, no daemon round trip.
+    Thumb {
+        area: SidebarArea,
+        anchor_y: u16,
+        start: usize,
+    },
 }
 
 /// How often the roster re-queries while a panel agent's project is
@@ -607,6 +731,22 @@ impl WindowSession {
         });
     }
 
+    /// Press on an area's scrollbar thumb: start a thumb drag anchored to
+    /// the press's host row and the offset the list sits at.
+    pub(super) fn start_sidebar_thumb_drag(&mut self, area: SidebarArea, y: u16) {
+        self.sidebar_drag = Some(SidebarDrag::Thumb {
+            area,
+            anchor_y: y,
+            start: self.renderer.sidebar_scroll_of(area),
+        });
+    }
+
+    /// Scroll one of the panel's lists (a wheel over the panel): a local
+    /// recompose, no daemon round trip.
+    pub(super) fn scroll_sidebar(&mut self, area: SidebarArea, delta: isize) {
+        self.renderer.scroll_sidebar(area, delta);
+    }
+
     /// One motion or release while a sidebar drag is in flight (host
     /// coordinates). The split follows the pointer directly — a local
     /// recompose; the width re-reports the reduced grid, so it applies
@@ -633,6 +773,17 @@ impl WindowSession {
                 if release {
                     self.sidebar_drag = None;
                     self.persist_sidebar();
+                }
+            }
+            SidebarDrag::Thumb {
+                area,
+                anchor_y,
+                start,
+            } => {
+                self.renderer
+                    .drag_sidebar_thumb(area, start, i32::from(y) - i32::from(anchor_y));
+                if release {
+                    self.sidebar_drag = None;
                 }
             }
             SidebarDrag::Width {

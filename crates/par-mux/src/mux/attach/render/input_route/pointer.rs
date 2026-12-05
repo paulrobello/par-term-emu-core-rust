@@ -55,7 +55,13 @@ impl WindowSession {
                 && x + 1 == strip
                 && self.renderer.sidebar_row_at(x, y) != Some(SidebarRowId::Collapse)
             {
-                return Some(RESIZE_COL);
+                // A scrollbar thumb riding the column drags up/down; the
+                // rest of it is the width edge.
+                return Some(if self.renderer.sidebar_thumb_at(x, y).is_some() {
+                    RESIZE_ROW
+                } else {
+                    RESIZE_COL
+                });
             }
             if self.renderer.sidebar_rule_at(x, y) {
                 return Some(RESIZE_ROW);
@@ -96,11 +102,11 @@ fn drag_pointer(drag: &DragState) -> &'static str {
 }
 
 /// The pointer shape for a sidebar drag in flight: the width edge drags
-/// left/right, the rule row up/down.
+/// left/right, the rule row and a scrollbar thumb up/down.
 fn sidebar_drag_pointer(drag: &SidebarDrag) -> &'static str {
     match drag {
         SidebarDrag::Width { .. } => RESIZE_COL,
-        SidebarDrag::Split { .. } => RESIZE_ROW,
+        SidebarDrag::Split { .. } | SidebarDrag::Thumb { .. } => RESIZE_ROW,
     }
 }
 

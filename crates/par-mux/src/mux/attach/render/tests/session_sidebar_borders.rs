@@ -474,3 +474,273 @@ fn focused_cursor_maps_through_the_rect_and_the_border_inset() {
         "inset mapping: ring offset plus the tracked cell"
     );
 }
+
+type AttachConn = crate::mux::attach::conn::AttachConn;
+
+use crate::mux::attach::panels::SidebarSection;
+
+/// The frame row of the rule splitting the panel's two areas; the
+/// agents area's rows start two rows below it (the header sits between).
+const RULE: u16 = 11;
+const AGENTS_TOP: u16 = RULE + 2;
+/// The host column of the panel's divider column (frame x 19).
+const DIVIDER_COL: u16 = 20;
+
+/// A 24-row window with the side panel up and both of its lists
+/// overflowing: twenty single-line workspace rows and twenty agent rows.
+/// The 22-row frame halves 11/11 — workspace rows fill frame rows 0..10
+/// above the chips on row 10, the rule sits on row 11, the header on 12,
+/// and agent rows fill 13..21 under the chevron's row 21 — so a panel row
+/// `y` is host row `y + 1`.
+fn overflowing_sidebar(
+    tag: &str,
+) -> (
+    std::sync::mpsc::Receiver<(String, String)>,
+    AttachConn,
+    WindowSession,
+    Vec<SidebarSection>,
+) {
+    let (rx, conn) = recording_conn(tag);
+    let mut session = WindowSession::new(80, 24);
+    show_sidebar(&mut session);
+    let sections = vec![
+        SidebarSection {
+            title: "workspaces",
+            rows: (0..20)
+                .map(|n| srow(SidebarRowId::Workspace(format!("+{n}")), "ws", false))
+                .collect(),
+        },
+        SidebarSection {
+            title: "agents",
+            rows: (0..20)
+                .map(|n| srow(SidebarRowId::Pane(n), "agent", false))
+                .collect(),
+        },
+    ];
+    session
+        .renderer
+        .set_sidebar_sections(Some(sections.clone()));
+    session.renderer.paint_sidebar();
+    (rx, conn, session, sections)
+}
+
+/// The panel rows whose divider cell carries the scrollbar thumb.
+fn thumb_rows(session: &WindowSession) -> Vec<u16> {
+    (0..22)
+        .filter(|y| session.renderer.cell(19, *y).expect("cell").symbol() == "┃")
+        .collect()
+}
+
+/// One wheel notch over the panel at host `(col, row)`.
+fn wheel(session: &mut WindowSession, conn: &mut AttachConn, col: u16, row: u16, down: bool) {
+    let cb = if down { 65 } else { 64 };
+    session.route_mouse(conn, sgr(cb, col, row, false));
+}
+
+/// Each list scrolls on its own: a wheel over the agents list moves that
+/// list three lines a notch and leaves the workspaces where they were, a
+/// list stops at its last full page, and each thumb travels its own
+/// area's track with its list.
+#[test]
+fn sidebar_lists_scroll_independently_under_the_wheel() {
+    let (_, mut conn, mut session, _) = overflowing_sidebar("sidebar-wheel");
+    assert_eq!(
+        thumb_rows(&session),
+        vec![0, 1, 2, 3, 4, AGENTS_TOP, AGENTS_TOP + 1, AGENTS_TOP + 2],
+        "a five-row workspace thumb and a three-row agents thumb, each at the top of its track"
+    );
+    wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, true);
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, AGENTS_TOP + 1),
+        Some(SidebarRowId::Pane(3)),
+        "the agents list scrolled three lines"
+    );
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, 1),
+        Some(SidebarRowId::Workspace("+0".into())),
+        "the workspace list did not"
+    );
+    for _ in 0..20 {
+        wheel(&mut session, &mut conn, 3, 2, true);
+    }
+    session.renderer.paint_sidebar();
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, RULE - 1),
+        Some(SidebarRowId::Workspace("+19".into())),
+        "the list's last row shows at the bottom"
+    );
+    assert_eq!(
+        thumb_rows(&session),
+        vec![
+            5,
+            6,
+            7,
+            8,
+            9,
+            AGENTS_TOP + 1,
+            AGENTS_TOP + 2,
+            AGENTS_TOP + 3
+        ],
+        "each thumb sits where its own list is scrolled"
+    );
+    wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, false);
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, AGENTS_TOP + 1),
+        Some(SidebarRowId::Pane(0)),
+        "a wheel up scrolls back to the top"
+    );
+}
+
+/// A list that fits shows no thumb, and one that shrank under a scrolled
+/// offset returns to its top.
+#[test]
+fn sidebar_scrollbars_disappear_once_the_lists_fit() {
+    let (_, mut conn, mut session, mut sections) = overflowing_sidebar("sidebar-fit");
+    for _ in 0..20 {
+        wheel(&mut session, &mut conn, 3, 2, true);
+    }
+    for section in &mut sections {
+        section.rows.truncate(4);
+    }
+    session.renderer.set_sidebar_sections(Some(sections));
+    session.renderer.paint_sidebar();
+    assert!(
+        thumb_rows(&session).is_empty(),
+        "fitting lists have no thumbs"
+    );
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, 1),
+        Some(SidebarRowId::Workspace("+0".into())),
+        "the workspace list is back at its top"
+    );
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, AGENTS_TOP + 4),
+        Some(SidebarRowId::Pane(3)),
+        "the agents list shows its last row"
+    );
+}
+
+/// The thumb is its list's drag handle: a press on it, a drag, and the
+/// release scroll the list with the pointer and end the drag there — the
+/// panel keeps its width — while the divider beside the thumb stays the
+/// width handle.
+#[test]
+fn sidebar_thumb_drags_its_list_and_leaves_the_width_handle_alone() {
+    use super::super::sidebar::SidebarDrag;
+    let (rx, mut conn, mut session, _) = overflowing_sidebar("sidebar-thumb");
+    // The connect-time handshake; from here on nothing should be sent.
+    drained(&rx);
+    session.route_mouse(&mut conn, sgr(0, DIVIDER_COL, 2, false));
+    assert!(
+        matches!(session.sidebar_drag, Some(SidebarDrag::Thumb { .. })),
+        "a thumb press starts a thumb drag, not a width drag"
+    );
+    // Three rows down, then the release off the panel.
+    session.route_mouse(&mut conn, sgr(32, DIVIDER_COL, 5, false));
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, 1),
+        Some(SidebarRowId::Workspace("+6".into())),
+        "three thumb rows stand for six list lines"
+    );
+    session.route_mouse(&mut conn, sgr(0, 60, 5, true));
+    assert!(session.sidebar_drag.is_none(), "the release ends the drag");
+    session.route_mouse(&mut conn, sgr(32, 60, 9, false));
+    assert_eq!(
+        session.renderer.sidebar_row_at(2, 1),
+        Some(SidebarRowId::Workspace("+6".into())),
+        "a later hover does not keep scrolling"
+    );
+    assert_eq!(
+        session.renderer.sidebar_width(),
+        20,
+        "the panel was not resized"
+    );
+    let sent = drained(&rx);
+    assert!(
+        sent.is_empty(),
+        "a thumb drag is a local recompose: nothing goes to the daemon: {sent:?}"
+    );
+    // The thumb now holds panel rows 5..10: above it the divider resizes.
+    session.route_mouse(&mut conn, sgr(0, DIVIDER_COL, 3, false));
+    assert!(
+        matches!(session.sidebar_drag, Some(SidebarDrag::Width { .. })),
+        "the divider outside the thumb is still the width handle"
+    );
+}
+
+/// A wheel over the panel is a scroll, never a click: it switches no
+/// workspace and focuses no pane. On the status rail — no room for a
+/// bar — it does nothing at all.
+#[test]
+fn a_wheel_over_the_sidebar_never_activates_a_row() {
+    let (rx, mut conn, mut session, sections) = overflowing_sidebar("sidebar-wheel-rows");
+    wheel(&mut session, &mut conn, 3, 2, true);
+    wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, true);
+    for line in drained(&rx) {
+        assert!(
+            !line.contains("select"),
+            "a wheel sent a row action: {line}"
+        );
+    }
+    session.toggle_sidebar_collapse(&mut conn);
+    // The rail is a new width, so the panel dropped its sections; put
+    // them back the way the roster reply would.
+    session.renderer.set_sidebar_sections(Some(sections));
+    let before = session.renderer.sidebar_row_at(1, 2);
+    assert!(before.is_some(), "the rail shows the workspace rows");
+    wheel(&mut session, &mut conn, 1, 2, true);
+    assert_eq!(
+        session.renderer.sidebar_row_at(1, 2),
+        before,
+        "the rail does not scroll"
+    );
+    assert!(session.sidebar_drag.is_none());
+}
+
+/// To the pointer the thumb is an up/down handle: hovering it wants the
+/// row-resize shape, the divider below it the column-resize one.
+#[test]
+fn sidebar_thumb_hover_takes_the_row_resize_pointer() {
+    let (_, mut conn, mut session, _) = overflowing_sidebar("sidebar-thumb-pointer");
+    session.cursor.change_cursor_shape = true;
+    let shape = |session: &mut WindowSession, conn: &mut AttachConn, row: u16| {
+        session.route_mouse(conn, sgr(35, DIVIDER_COL, row, false));
+        let mut sink = RecordingSink::default();
+        session.frame(&mut sink);
+        String::from_utf8_lossy(&sink.raw).to_string()
+    };
+    assert!(
+        shape(&mut session, &mut conn, 3).contains("]22;ns-resize"),
+        "the thumb drags up/down"
+    );
+    assert!(
+        shape(&mut session, &mut conn, 9).contains("]22;ew-resize"),
+        "the divider below it drags left/right"
+    );
+}
+
+/// The thumb paints in the overlay scrollbars' accent — bold, never dim
+/// like the divider it covers — on the theme background.
+#[test]
+fn sidebar_thumb_paints_in_the_accent_over_the_dim_divider() {
+    let (_, _conn, mut session, _) = overflowing_sidebar("sidebar-thumb-paint");
+    session
+        .renderer
+        .set_background(Some(RtColor::Rgb(10, 10, 10)));
+    session.renderer.paint_sidebar();
+    let thumb = session.renderer.cell(19, 2).expect("cell");
+    let divider = session.renderer.cell(19, 7).expect("cell");
+    assert_eq!(
+        (thumb.symbol(), thumb.fg, thumb.bg),
+        ("┃", RtColor::Indexed(14), RtColor::Rgb(10, 10, 10))
+    );
+    assert!(
+        thumb.modifier.contains(RtModifier::BOLD) && !thumb.modifier.contains(RtModifier::DIM),
+        "the thumb is bold in the accent, not dim: {:?}",
+        thumb.modifier
+    );
+    assert!(
+        divider.modifier.contains(RtModifier::DIM),
+        "the divider outside the thumb stays dim"
+    );
+}

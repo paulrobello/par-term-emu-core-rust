@@ -232,6 +232,10 @@ pub struct PaneRenderer {
     /// The panel is collapsed to the status rail (its strip is
     /// [`super::SIDEBAR_RAIL_WIDTH`] columns).
     sidebar_collapsed: bool,
+    /// Each panel area's scroll offset ([`super::SidebarScroll`]): what
+    /// the wheel over the panel and a thumb drag move, clamped by the
+    /// compose.
+    sidebar_scroll: super::SidebarScroll,
     /// Per-pane effective titles (`pane-title`: the user `-T` label when
     /// set, else the pane's OSC title) — what border labels paint. The
     /// daemon is authoritative; the client re-queries on the throttled
