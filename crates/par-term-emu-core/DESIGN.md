@@ -371,9 +371,9 @@ wiring, the PyErr impls moved out), `crates/par-mux/src/mux/persist.rs`
 
 ## Phase 2 — the `par-mux` member (done)
 
-`src/mux` → `crates/par-mux/src/mux`, `src/bin/par_mux` →
+`src/mux` → `crates/par-mux/src/mux`, `src/bin/par_mux` → <!-- doc-path: example -->
 `crates/par-mux/src/bin/par_mux`, and the eleven `tests/mux_*.rs` suites plus
-`tests/common` and `tests/assets` → `crates/par-mux/tests/`, all by `git mv`.
+`tests/common` and `tests/assets` → `crates/par-mux/tests/`, all by `git mv`. <!-- doc-path: example -->
 `tests/mux_feature_isolation.rs` stays in the root: it guards the root's
 `mux` feature gate.
 
@@ -426,7 +426,7 @@ wiring, the PyErr impls moved out), `crates/par-mux/src/mux/persist.rs`
   `status`, `tabs`) are `pub(crate)`; none existed at the published
   `v0.58.0` tag, so narrowing them was not a semver break. The
   `#[doc(hidden)] attach::test_support` module re-exports the few items the
-  `tests/mux_attach.rs` integration suite drives directly (`AttachConn`,
+  `crates/par-mux/tests/mux_attach.rs` integration suite drives directly (`AttachConn`,
   `parse_layout_triple`, `PaneRenderer`, `Glyphs`) and is not part of the
   supported API. par-term imports none of these paths.
 - **Test-count preservation** (`rust-only,mux-bin,serde,attach`, all

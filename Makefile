@@ -1,7 +1,7 @@
 .PHONY: help build build-release build-streaming dev-streaming app test test-rust test-rust-streaming test-python test-pty coverage coverage-html coverage-python clean install install-force python-install python-uninstall par-mux-install par-mux-uninstall streamer-uninstall uninstall dev fmt lint check \
         examples examples-basic examples-pty examples-streaming examples-all setup-venv watch test-integrations \
         typecheck clippy fmt-python lint-python lint-check checkall checkall-ci test-mux-ci test-python-streaming-ci cross-target-check check-features check-feature-combos bench pre-commit-install pre-commit-uninstall \
-        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check release-check derive-version-check workflow-toolchain-check set-version version-train-check audit-deps \
+        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check set-version version-train-check audit-deps \
         mux-manual-seed mux-package-check rustdoc-check \
         pre-commit-run pre-commit-update deploy \
         proto-generate proto-rust proto-typescript proto-clean \
@@ -90,6 +90,7 @@ help:
 	@echo "  terminal-event-check - Fail when TerminalEvent's variant count leaves its ARC-012 baseline"
 	@echo "  stub-docs-check - Fail when a _native.pyi def lacks a docstring outside the accessor/__init__ allow-list (DOC-004)"
 	@echo "  doc-links-check - Fail on broken intra-repo links or heading anchors in docs/ and the top-level guides (lychee; needs: brew install lychee)"
+	@echo "  doc-paths-check - Fail on backticked repo-path citations in the doc set that do not resolve (DOC-004)"
 	@echo "  release-check   - Fail when the top CHANGELOG section misses a feat/fix commit since the previous release tag; also lints that section's structure (duplicate subsections, detached bullets, <this>, stale paths, [Unreleased] link base); then runs the script's --self-test (release-time only, not part of checkall)"
 	@echo "  audit-deps      - cargo deny + bun audit + pip-audit across Rust, web frontend and Python (needs network; not part of checkall)"
 	@echo "  caps-table      - Regenerate the resource-caps table in docs/SECURITY.md from /// cap: annotations"
@@ -781,16 +782,24 @@ mux-manual-seed:
 # shipped docs. External URLs are skipped (--offline). The non-recursive
 # docs/*.md glob keeps out docs/opus/, docs/fable/ and docs/research/
 # (planning and archive material); AUDIT*.md quote broken links as audit
-# evidence and stay out. Backticked placeholder paths are parsight's job,
-# not this gate's. No --cache: an offline run is sub-second and --cache
+# evidence and stay out. No --cache: an offline run is sub-second and --cache
 # would drop .lycheecache into the working tree.
-DOC_LINK_FILES := docs/*.md README.md CONTRIBUTING.md QUICKSTART.md CHANGELOG.md CLAUDE.md .github/workflows/README.md crates/*/DESIGN.md crates/par-mux/skills/par-mux/SKILL.md
+DOC_LINK_FILES := docs/*.md README.md CONTRIBUTING.md QUICKSTART.md CHANGELOG.md CLAUDE.md AGENTS.md .github/workflows/README.md crates/*/DESIGN.md crates/par-mux/skills/par-mux/SKILL.md
 doc-links-check:
 	@command -v lychee >/dev/null 2>&1 || { \
 		echo "ERROR: lychee not found — brew install lychee (or cargo install lychee --locked)"; \
 		exit 1; \
 	}
 	lychee --offline --include-fragments --no-progress $(DOC_LINK_FILES)
+
+# DOC-004: root-relative backticked path citations over the same file set
+# (CHANGELOG.md excluded — its citations are as-of-release history that must
+# not be rewritten). The script parses DOC_LINK_FILES above, so AGENTS.md is
+# covered without a second list; <!-- doc-path: example --> lines are waived
+# (the style guide's marker for intentionally nonexistent paths).
+doc-paths-check:
+	python3 scripts/check_doc_paths.py
+	python3 scripts/check_doc_paths.py --self-test
 
 # ENH-036: release-time gate, deliberately NOT part of checkall — mid-cycle
 # the top CHANGELOG section is legitimately incomplete. Run before tagging.
@@ -832,7 +841,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"
@@ -854,6 +863,7 @@ checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface
 	@echo "  ✓ Web frontend tests (vitest)"
 	@echo "  ✓ Caps table in sync"
 	@echo "  ✓ Doc links + anchors (lychee, offline)"
+	@echo "  ✓ Doc path citations (backticked repo paths)"
 	@echo ""
 
 # CI-parity gate (two-tier convention: checkall stays fast, checkall-ci adds
