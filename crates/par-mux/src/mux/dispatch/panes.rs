@@ -107,93 +107,98 @@ pub(super) fn cmd_list_panes(
     // (`#{session_id}`, `#{session_name}`, `#{window_id}`,
     // `#{window_name}`, `#{pane_id}`, `#{pane_active}`, `#{pane_leaf}`,
     // `#{pane_title}`).
-    let guard = ctx.tree.lock();
-    let Some(target) = target else {
-        let mut lines: Vec<String> = Vec::new();
-        for s in guard.sessions().iter().filter_map(|s| guard.session(*s)) {
-            let (session_id, session_name) = (s.id.to_string(), s.name.clone());
-            for w in s
-                .windows
-                .clone()
-                .into_iter()
-                .filter_map(|w| guard.window(w))
-            {
-                let active = w.active;
-                for (leaf, pane) in w.panes().into_iter().enumerate() {
-                    let (pane_title, pane_dead, pane_exit_code) = pane_lifecycle_vars(&guard, pane);
-                    match &format {
-                        Some(format) => lines.push(super::format_expansion(
-                            format,
-                            &[
-                                ("session_id", session_id.as_str()),
-                                ("session_name", session_name.as_str()),
-                                ("window_id", w.id.to_string().as_str()),
-                                ("window_name", w.name.as_str()),
-                                ("pane_id", pane.to_string().as_str()),
-                                ("pane_active", if pane == active { "1" } else { "0" }),
-                                ("pane_leaf", leaf.to_string().as_str()),
-                                ("pane_dead", pane_dead.as_str()),
-                                ("pane_exit_code", pane_exit_code.as_str()),
-                                ("pane_title", pane_title.as_str()),
-                            ],
-                        )),
-                        None => lines.push(format!("{pane}")),
+    // ARC-005: the whole listing runs under one scoped lock; the closure
+    // extent is the old guard's scope.
+    crate::mux::tree::with_tree(ctx.tree, |guard| {
+        let Some(target) = target else {
+            let mut lines: Vec<String> = Vec::new();
+            for s in guard.sessions().iter().filter_map(|s| guard.session(*s)) {
+                let (session_id, session_name) = (s.id.to_string(), s.name.clone());
+                for w in s
+                    .windows
+                    .clone()
+                    .into_iter()
+                    .filter_map(|w| guard.window(w))
+                {
+                    let active = w.active;
+                    for (leaf, pane) in w.panes().into_iter().enumerate() {
+                        let (pane_title, pane_dead, pane_exit_code) =
+                            pane_lifecycle_vars(guard, pane);
+                        match &format {
+                            Some(format) => lines.push(super::format_expansion(
+                                format,
+                                &[
+                                    ("session_id", session_id.as_str()),
+                                    ("session_name", session_name.as_str()),
+                                    ("window_id", w.id.to_string().as_str()),
+                                    ("window_name", w.name.as_str()),
+                                    ("pane_id", pane.to_string().as_str()),
+                                    ("pane_active", if pane == active { "1" } else { "0" }),
+                                    ("pane_leaf", leaf.to_string().as_str()),
+                                    ("pane_dead", pane_dead.as_str()),
+                                    ("pane_exit_code", pane_exit_code.as_str()),
+                                    ("pane_title", pane_title.as_str()),
+                                ],
+                            )),
+                            None => lines.push(format!("{pane}")),
+                        }
                     }
                 }
             }
-        }
-        let body = lines.join("\n");
-        return Outcome::ok(ctx, &body);
-    };
-    // R7: any target kind narrows to a window — a window directly, a
-    // session through its active window, a pane through its owner, a
-    // name through the window-then-session rule.
-    let window_id = match guard.resolve_pane_listing_target(target) {
-        Ok(id) => id,
-        Err(err) => return Outcome::err(ctx, &err.to_string()),
-    };
-    let Some(window) = guard.window(window_id) else {
-        return Outcome::err(ctx, &MuxError::NoSuchWindow(window_id).to_string());
-    };
-    let session_vars = guard
-        .session_of_window(window_id)
-        .and_then(|s| guard.session(s))
-        .map(|s| (s.id.to_string(), s.name.clone()));
-    let body = window
-        .panes()
-        .into_iter()
-        .enumerate()
-        .map(|(leaf, pane)| {
-            let marker = if pane == window.active { '*' } else { '-' };
-            match &format {
-                Some(format) => {
-                    // Owned id spellings: the vars vec borrows them past
-                    // the push statements.
-                    let window_id = window.id.to_string();
-                    let pane_id = pane.to_string();
-                    let pane_leaf = leaf.to_string();
-                    let (pane_title, pane_dead, pane_exit_code) = pane_lifecycle_vars(&guard, pane);
-                    let mut vars: Vec<(&str, &str)> = Vec::new();
-                    if let Some((sid, sname)) = &session_vars {
-                        vars.push(("session_id", sid.as_str()));
-                        vars.push(("session_name", sname.as_str()));
+            let body = lines.join("\n");
+            return Outcome::ok(ctx, &body);
+        };
+        // R7: any target kind narrows to a window — a window directly, a
+        // session through its active window, a pane through its owner, a
+        // name through the window-then-session rule.
+        let window_id = match guard.resolve_pane_listing_target(target) {
+            Ok(id) => id,
+            Err(err) => return Outcome::err(ctx, &err.to_string()),
+        };
+        let Some(window) = guard.window(window_id) else {
+            return Outcome::err(ctx, &MuxError::NoSuchWindow(window_id).to_string());
+        };
+        let session_vars = guard
+            .session_of_window(window_id)
+            .and_then(|s| guard.session(s))
+            .map(|s| (s.id.to_string(), s.name.clone()));
+        let body = window
+            .panes()
+            .into_iter()
+            .enumerate()
+            .map(|(leaf, pane)| {
+                let marker = if pane == window.active { '*' } else { '-' };
+                match &format {
+                    Some(format) => {
+                        // Owned id spellings: the vars vec borrows them past
+                        // the push statements.
+                        let window_id = window.id.to_string();
+                        let pane_id = pane.to_string();
+                        let pane_leaf = leaf.to_string();
+                        let (pane_title, pane_dead, pane_exit_code) =
+                            pane_lifecycle_vars(guard, pane);
+                        let mut vars: Vec<(&str, &str)> = Vec::new();
+                        if let Some((sid, sname)) = &session_vars {
+                            vars.push(("session_id", sid.as_str()));
+                            vars.push(("session_name", sname.as_str()));
+                        }
+                        vars.push(("window_id", window_id.as_str()));
+                        vars.push(("window_name", window.name.as_str()));
+                        vars.push(("pane_id", pane_id.as_str()));
+                        vars.push(("pane_active", if pane == window.active { "1" } else { "0" }));
+                        vars.push(("pane_leaf", pane_leaf.as_str()));
+                        vars.push(("pane_dead", pane_dead.as_str()));
+                        vars.push(("pane_exit_code", pane_exit_code.as_str()));
+                        vars.push(("pane_title", pane_title.as_str()));
+                        super::format_expansion(format, &vars)
                     }
-                    vars.push(("window_id", window_id.as_str()));
-                    vars.push(("window_name", window.name.as_str()));
-                    vars.push(("pane_id", pane_id.as_str()));
-                    vars.push(("pane_active", if pane == window.active { "1" } else { "0" }));
-                    vars.push(("pane_leaf", pane_leaf.as_str()));
-                    vars.push(("pane_dead", pane_dead.as_str()));
-                    vars.push(("pane_exit_code", pane_exit_code.as_str()));
-                    vars.push(("pane_title", pane_title.as_str()));
-                    super::format_expansion(format, &vars)
+                    None => format!("{pane} {leaf} {marker}"),
                 }
-                None => format!("{pane} {leaf} {marker}"),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Outcome::ok(ctx, &body)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Outcome::ok(ctx, &body)
+    })
 }
 
 pub(super) fn cmd_send_keys(
@@ -205,19 +210,22 @@ pub(super) fn cmd_send_keys(
     // kernel buffer, so it must not run under the tree mutex. Snapshot
     // the terminal (key encoding reads live modes) and the input handle
     // under the lock, then encode and write with the lock released.
-    let (terminal, input, pane_id) = {
-        let guard = ctx.tree.lock();
+    let (terminal, input, pane_id) = match crate::mux::tree::with_tree(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
-            Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
-        };
-        let Some(target) = guard.pane(pane) else {
-            return Outcome::err(ctx, &format!("no such pane: {pane}"));
+            Ok(id) => Ok(id),
+            Err(err) => Err(err.to_string()),
+        }?;
+        let target = match guard.pane(pane) {
+            Some(target) => target,
+            None => return Err(format!("no such pane: {pane}")),
         };
         match target.input_handle() {
-            Ok(handle) => (target.terminal(), handle, pane),
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Ok(handle) => Ok((target.terminal(), handle, pane)),
+            Err(err) => Err(err.to_string()),
         }
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
     // Navigation/function keys encode against the pane's live modes
     // (DECCKM, kitty flags); the read guard drops before the write.
@@ -229,9 +237,11 @@ pub(super) fn cmd_send_keys(
             // on this verb, so this is the human-presence stamp (D35).
             // The pane may have closed on its own output since the write;
             // nothing to stamp then. Off the tree lock, per QA-225.
-            if let Some(target) = ctx.tree.lock().pane_mut(pane_id) {
-                target.note_client_input_now();
-            }
+            crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                if let Some(target) = tree.pane_mut(pane_id) {
+                    target.note_client_input_now();
+                }
+            });
             Outcome::ok(ctx, "")
         }
         Err(err) => Outcome::err(ctx, &err.to_string()),
@@ -244,21 +254,20 @@ pub(super) fn cmd_kill_pane(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome {
     // roster consumers as `%agent-released` — the reaper's own-death path
     // answers through `%pane-exited`, but this explicit kill has no other
     // notice, so its row ghosts in every later roster snapshot otherwise.
-    let (pane, claimed) = {
-        let guard = ctx.tree.lock();
-        let id = match guard.resolve_pane_target(pane) {
-            Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
-        };
+    let (pane, claimed) = match crate::mux::tree::with_tree(ctx.tree, |guard| {
+        let id = guard.resolve_pane_target(pane).map_err(|e| e.to_string())?;
         let claim = guard.pane(id).and_then(|p| p.agent_claim());
-        (id, claim)
+        Ok::<_, String>((id, claim))
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
     // kill_pane resolves and returns the owning window: afterwards the
     // pane (and its window membership) is gone and cannot be looked up.
     // The lock guard is let-bound so it is gone before the successor
     // lookup below takes the tree again (parking_lot is not reentrant).
     let workspace_fingerprint = workspace_roster_fingerprint(ctx.tree);
-    let outcome = ctx.tree.lock().kill_pane(pane);
+    let outcome = crate::mux::tree::with_tree_mut(ctx.tree, |tree| tree.kill_pane(pane));
     match outcome {
         Ok((window_id, removed_session)) => {
             // The claim's removal notice queues first — the reaper's
@@ -278,7 +287,9 @@ pub(super) fn cmd_kill_pane(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome {
             // gone before the else branch's workspace re-lock — the
             // scrutinee temporary would otherwise live through the whole
             // if/else (parking_lot is not reentrant).
-            let active = ctx.tree.lock().window(window_id).map(|w| w.active);
+            let active = crate::mux::tree::with_tree(ctx.tree, |tree| {
+                tree.window(window_id).map(|w| w.active)
+            });
             if let Some(active) = active {
                 outcome
                     .with_layout(window_id)
@@ -346,13 +357,12 @@ pub(super) fn cmd_split_window(
     // Two-phase spawn (ARC-022): resolve + reserve under the lock, fork/exec
     // off it, re-lock to insert, wire, and shape the layout. A target killed
     // while the pane spawned fails the insert (the pane is killed tree-side).
-    let (plan, factory) = {
-        let mut guard = ctx.tree.lock();
+    let (plan, factory) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         // %N splits that pane, @N its window's active pane, $N the
         // session's active window's active pane, a name the pane-title match.
         let pane = match guard.resolve_split_target(target) {
             Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
         };
         // No `-c`: the daemon's split-start-dir setting picks the start
         // directory (an explicit `-c` always wins; `home-dir` and an
@@ -378,9 +388,12 @@ pub(super) fn cmd_split_window(
             cwd.as_deref(),
             before,
         ) {
-            Ok(plan) => (plan, guard.factory()),
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Ok(plan) => Ok((plan, guard.factory())),
+            Err(err) => Err(Outcome::err(ctx, &err.to_string())),
         }
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
     };
     match spawn_and_wire(ctx, &*factory, plan, command, note.as_deref()) {
         Ok((new_pane, window_id)) => {
@@ -401,58 +414,63 @@ pub(super) fn cmd_select_pane(
     pane: Target<PaneId>,
     title: Option<String>,
 ) -> Outcome {
-    let mut guard = ctx.tree.lock();
-    let pane = match guard.resolve_pane_target(pane) {
-        Ok(id) => id,
-        Err(err) => return Outcome::err(ctx, &err.to_string()),
-    };
-    // The title lands first under the same lock: a failed select reports
-    // the pane error and nothing else changed.
-    let mut title_notification = None;
-    if let Some(title) = title {
-        let pane_mut = match guard.pane_mut(pane) {
-            Some(p) => p,
-            None => return Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
+    // ARC-005: resolve, title, and select run under one scoped lock; the
+    // closure extent is the old guard's scope.
+    crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+        let pane = match guard.resolve_pane_target(pane) {
+            Ok(id) => id,
+            Err(err) => return Outcome::err(ctx, &err.to_string()),
         };
-        if pane_mut.set_user_title(&title) {
-            // The notification carries the new USER title (empty = cleared);
-            // the display title remains user-or-OSC per the precedence rule.
-            title_notification = Some(TmuxNotification::PaneTitleChanged {
-                pane_id: pane.to_string(),
-                title,
-            });
-        }
-    }
-    match guard.select_pane(pane) {
-        Ok(window_id) => {
-            let mut outcome = Outcome::ok(ctx, "").with_layout(window_id).notifying(
-                TmuxNotification::WindowPaneChanged {
-                    window_id: window_id.to_string(),
+        // The title lands first under the same lock: a failed select reports
+        // the pane error and nothing else changed.
+        let mut title_notification = None;
+        if let Some(title) = title {
+            let pane_mut = match guard.pane_mut(pane) {
+                Some(p) => p,
+                None => return Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
+            };
+            if pane_mut.set_user_title(&title) {
+                // The notification carries the new USER title (empty = cleared);
+                // the display title remains user-or-OSC per the precedence rule.
+                title_notification = Some(TmuxNotification::PaneTitleChanged {
                     pane_id: pane.to_string(),
-                },
-            );
-            if let Some(notification) = title_notification {
-                outcome = outcome.notifying(notification);
+                    title,
+                });
             }
-            outcome
         }
-        Err(err) => Outcome::err(ctx, &err.to_string()),
-    }
+        match guard.select_pane(pane) {
+            Ok(window_id) => {
+                let mut outcome = Outcome::ok(ctx, "").with_layout(window_id).notifying(
+                    TmuxNotification::WindowPaneChanged {
+                        window_id: window_id.to_string(),
+                        pane_id: pane.to_string(),
+                    },
+                );
+                if let Some(notification) = title_notification {
+                    outcome = outcome.notifying(notification);
+                }
+                outcome
+            }
+            Err(err) => Outcome::err(ctx, &err.to_string()),
+        }
+    })
 }
 
 pub(super) fn cmd_pane_title(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome {
     // Wire contract: the reply body is exactly one line — the effective
     // title (user `-T` title when set, else the pane terminal's current
     // OSC 0/2 title). An empty body means neither is set.
-    let guard = ctx.tree.lock();
-    let pane = match guard.resolve_pane_target(pane) {
-        Ok(id) => id,
-        Err(err) => return Outcome::err(ctx, &err.to_string()),
-    };
-    match guard.pane(pane) {
-        Some(pane) => Outcome::ok(ctx, &pane.effective_title()),
-        None => Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
-    }
+    // ARC-005: scoped lock; the closure extent is the old guard's scope.
+    crate::mux::tree::with_tree(ctx.tree, |guard| {
+        let pane = match guard.resolve_pane_target(pane) {
+            Ok(id) => id,
+            Err(err) => return Outcome::err(ctx, &err.to_string()),
+        };
+        match guard.pane(pane) {
+            Some(pane) => Outcome::ok(ctx, &pane.effective_title()),
+            None => Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
+        }
+    })
 }
 
 pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -> Outcome {
@@ -485,11 +503,10 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         last_input,
         reflow,
         parts,
-    ) = {
-        let mut guard = ctx.tree.lock();
+    ) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
         };
         if mirror {
             if let Some(id) = ctx.client_id {
@@ -497,7 +514,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             }
         }
         let (Some(target), Some(window)) = (guard.pane(pane), guard.window_of_pane(pane)) else {
-            return Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string());
+            return Err(Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()));
         };
         let (cols, rows) = target.terminal().read().size();
         let viewer_count = guard.viewer_counts().get(&pane).copied().unwrap_or(0);
@@ -509,7 +526,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         } else {
             target.last_viewed_at()
         };
-        (
+        Ok((
             pane,
             window,
             cols,
@@ -524,7 +541,10 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             target.last_client_input_at(),
             target.terminal().read().xterm_resize(),
             target.snapshot_capture_parts(),
-        )
+        ))
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
     };
     // The process table snapshots read the whole OS process list; taking
     // them outside the tree lock keeps a slow read from stalling clients.
@@ -587,7 +607,7 @@ pub(super) fn cmd_pane_exited_replay(
     ctx: &Ctx<'_>,
     issuer: Option<&SyncSender<String>>,
 ) -> Outcome {
-    let lines = replay_pane_exited_lines(&ctx.tree.lock());
+    let lines = crate::mux::tree::with_tree(ctx.tree, replay_pane_exited_lines);
     if let Some(tx) = issuer {
         for line in lines {
             if tx.send(line).is_err() {
@@ -608,12 +628,14 @@ pub(super) fn cmd_window_add_replay(
     session: Target<SessionId>,
     issuer: Option<&SyncSender<String>>,
 ) -> Outcome {
-    let lines = {
-        let guard = ctx.tree.lock();
+    let lines = match crate::mux::tree::with_tree(ctx.tree, |guard| {
         match guard.resolve_session_target(session) {
-            Ok(id) => replay_window_add_lines(&guard, id),
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Ok(id) => Ok(replay_window_add_lines(guard, id)),
+            Err(err) => Err(err.to_string()),
         }
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
     if let Some(tx) = issuer {
         for line in lines {
@@ -626,21 +648,23 @@ pub(super) fn cmd_window_add_replay(
 }
 
 pub(super) fn cmd_clear_history(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome {
-    let guard = ctx.tree.lock();
-    let pane = match guard.resolve_pane_target(pane) {
-        Ok(id) => id,
-        Err(err) => return Outcome::err(ctx, &err.to_string()),
-    };
-    match guard.pane(pane) {
-        Some(target) => {
-            // The clear rides the emulator's own ED 3 path, so graphics
-            // teardown and the ScreenCleared event stay in sync with the
-            // core instead of a parallel grid-only reimplementation.
-            target.with_terminal_mut(|term| term.process(b"\x1b[3J"));
-            Outcome::ok(ctx, "")
+    // ARC-005: scoped lock; the closure extent is the old guard's scope.
+    crate::mux::tree::with_tree(ctx.tree, |guard| {
+        let pane = match guard.resolve_pane_target(pane) {
+            Ok(id) => id,
+            Err(err) => return Outcome::err(ctx, &err.to_string()),
+        };
+        match guard.pane(pane) {
+            Some(target) => {
+                // The clear rides the emulator's own ED 3 path, so graphics
+                // teardown and the ScreenCleared event stay in sync with the
+                // core instead of a parallel grid-only reimplementation.
+                target.with_terminal_mut(|term| term.process(b"\x1b[3J"));
+                Outcome::ok(ctx, "")
+            }
+            None => Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
         }
-        None => Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()),
-    }
+    })
 }
 
 pub(super) fn cmd_resize_pane(
@@ -648,13 +672,12 @@ pub(super) fn cmd_resize_pane(
     pane: Target<PaneId>,
     adjustment: ResizeAdjustment,
 ) -> Outcome {
-    let outcome = {
-        let mut guard = ctx.tree.lock();
+    let outcome = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
         };
-        match adjustment {
+        Ok(match adjustment {
             ResizeAdjustment::Relative { direction, cells } => {
                 guard.resize_pane(pane, direction, cells)
             }
@@ -662,7 +685,10 @@ pub(super) fn cmd_resize_pane(
                 guard.resize_pane_absolute(pane, cols, rows)
             }
             ResizeAdjustment::Zoom => guard.zoom_pane(pane),
-        }
+        })
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
     };
     match outcome {
         Ok(window_id) => Outcome::ok(ctx, "").with_layout(window_id),
@@ -675,28 +701,32 @@ pub(super) fn cmd_swap_panes(
     target: Target<PaneId>,
     source: Target<PaneId>,
 ) -> Outcome {
-    let (target, source) = {
-        let guard = ctx.tree.lock();
+    let (target, source) = match crate::mux::tree::with_tree(ctx.tree, |guard| {
         match (
             guard.resolve_pane_target(target),
             guard.resolve_pane_target(source),
         ) {
-            (Ok(target), Ok(source)) => (target, source),
-            (Err(err), _) | (_, Err(err)) => return Outcome::err(ctx, &err.to_string()),
+            (Ok(target), Ok(source)) => Ok((target, source)),
+            (Err(err), _) | (_, Err(err)) => Err(err.to_string()),
         }
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
-    match ctx.tree.lock().swap_panes(target, source) {
+    match crate::mux::tree::with_tree_mut(ctx.tree, |tree| tree.swap_panes(target, source)) {
         Ok(window_id) => Outcome::ok(ctx, "").with_layout(window_id),
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }
 }
 
 pub(super) fn cmd_select_layout(ctx: &Ctx<'_>, target: AnyTarget, preset: LayoutPreset) -> Outcome {
-    let mut guard = ctx.tree.lock();
-    let outcome = guard
-        .resolve_pane_listing_target(target)
-        .and_then(|window| guard.apply_layout_preset(window, preset));
-    drop(guard);
+    // ARC-005: scoped lock; the closure extent is the old guard's scope
+    // (its explicit drop before the match is the closure's end).
+    let outcome = crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
+        guard
+            .resolve_pane_listing_target(target)
+            .and_then(|window| guard.apply_layout_preset(window, preset))
+    });
     match outcome {
         Ok(window_id) => Outcome::ok(ctx, "").with_layout(window_id),
         Err(err) => Outcome::err(ctx, &err.to_string()),
@@ -708,17 +738,14 @@ pub(super) fn cmd_break_pane(
     source: Target<PaneId>,
     name: Option<String>,
 ) -> Outcome {
-    let source = {
-        let guard = ctx.tree.lock();
-        match guard.resolve_pane_target(source) {
-            Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
-        }
+    let source = match crate::mux::tree::with_tree(ctx.tree, |guard| {
+        guard.resolve_pane_target(source).map_err(|e| e.to_string())
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
     let name = name.unwrap_or_else(|| "0".to_string());
-    // Bound to a local so the scrutinee's tree-lock temporary drops here:
-    // the match arm below re-locks to read the new window's layout triple.
-    let broken = ctx.tree.lock().break_pane(source, &name);
+    let broken = crate::mux::tree::with_tree_mut(ctx.tree, |tree| tree.break_pane(source, &name));
     match broken {
         Ok((window_id, source_window, source_closed)) => {
             // The new window is announced like new-window's; the source's
@@ -745,24 +772,22 @@ pub(super) fn cmd_join_pane(
     direction: SplitDirection,
     percent: u32,
 ) -> Outcome {
-    let (source, target) = {
-        let guard = ctx.tree.lock();
+    let (source, target) = match crate::mux::tree::with_tree(ctx.tree, |guard| {
         match (
             guard.resolve_pane_target(source),
             guard.resolve_pane_target(target),
         ) {
-            (Ok(source), Ok(target)) => (source, target),
-            (Err(err), _) | (_, Err(err)) => return Outcome::err(ctx, &err.to_string()),
+            (Ok(source), Ok(target)) => Ok((source, target)),
+            (Err(err), _) | (_, Err(err)) => Err(err.to_string()),
         }
+    }) {
+        Ok(v) => v,
+        Err(msg) => return Outcome::err(ctx, &msg),
     };
     let workspace_fingerprint = workspace_roster_fingerprint(ctx.tree);
-    // Let-bound so the lock guard drops before the arm's re-lock (the
-    // scrutinee temporary would otherwise live through the match —
-    // parking_lot is not reentrant).
-    let joined = ctx
-        .tree
-        .lock()
-        .join_pane(source, target, direction, percent as f32 / 100.0);
+    let joined = crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+        tree.join_pane(source, target, direction, percent as f32 / 100.0)
+    });
     match joined {
         Ok((target_window, source_window, source_closed, removed_session)) => {
             // Both windows' layouts changed — the destination grew a pane
@@ -802,11 +827,10 @@ pub(super) fn cmd_respawn_pane(
 ) -> Outcome {
     let (cwd, note) = resolve_start_dir(start_dir);
     // Phase 1: resolve, refuse a live pane, snapshot the restart plan.
-    let (plan, factory) = {
-        let mut guard = ctx.tree.lock();
+    let (plan, factory) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => return Err(Outcome::err(ctx, &err.to_string())),
         };
         match guard.begin_respawn(pane, kill, command, cwd.as_deref()) {
             Ok(plan) => {
@@ -817,10 +841,13 @@ pub(super) fn cmd_respawn_pane(
                 if let Some(old) = guard.pane_mut(plan.pane_id) {
                     old.detach_output();
                 }
-                (plan, guard.factory())
+                Ok((plan, guard.factory()))
             }
-            Err(err) => return Outcome::err(ctx, &err.to_string()),
+            Err(err) => Err(Outcome::err(ctx, &err.to_string())),
         }
+    }) {
+        Ok(v) => v,
+        Err(outcome) => return outcome,
     };
     let pane_id = plan.pane_id;
     let command = plan.command.clone();
@@ -831,13 +858,15 @@ pub(super) fn cmd_respawn_pane(
         // The spawn or the swap failed: the old pane (if it still exists)
         // is the live pane again, so it resumes forwarding as before the
         // command.
-        if let Some(pane) = ctx.tree.lock().pane_mut(pane_id) {
-            pane.on_output_sink(OutputSink(Arc::new(pane_output_sink(
-                ctx.clients,
-                pane_id,
-                ctx.output_epoch,
-            ))));
-        }
+        crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+            if let Some(pane) = tree.pane_mut(pane_id) {
+                pane.on_output_sink(OutputSink(Arc::new(pane_output_sink(
+                    ctx.clients,
+                    pane_id,
+                    ctx.output_epoch,
+                ))));
+            }
+        });
     }
     match outcome {
         Ok(pane_id) => Outcome::ok(ctx, "").notifying(TmuxNotification::PaneRespawned {

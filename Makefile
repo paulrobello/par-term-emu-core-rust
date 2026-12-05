@@ -573,6 +573,13 @@ mux-docs-check:
 	python3 scripts/check_mux_docs.py
 	python3 scripts/check_mux_docs.py --self-test
 
+# ARC-005: ratchet the daemon tree's raw tree.lock()/state.lock() sites
+# against the baseline in the script; conversion target is the scoped
+# handle (crates/par-mux/src/mux/tree/lock.rs). Pure python3, no build.
+mux-lock-sites-check:
+	python3 scripts/check_mux_lock_sites.py
+	python3 scripts/check_mux_lock_sites.py --self-test
+
 # H-API: the versioned JSON command schema (list-commands -J,
 # par-mux --print-schema) is generated from the COMMANDS table and the
 # MUX.md Command Reference; the check fails when the committed file drifts.
@@ -841,7 +848,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"

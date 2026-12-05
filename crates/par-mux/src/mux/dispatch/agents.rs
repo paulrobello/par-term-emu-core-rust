@@ -196,21 +196,24 @@ enum Observed {
 }
 
 fn observe(tree: &Arc<Mutex<MuxTree>>, pane: PaneId) -> Observed {
-    let guard = tree.lock();
-    let Some(target) = guard.pane(pane) else {
-        return Observed::Closed;
-    };
-    if !target.is_running() || target.dead() {
-        return Observed::Exited;
-    }
-    let get = |key: &str| target.metadata().get(key).cloned();
-    Observed::Live {
-        agent: get("agent"),
-        state: get("agent_state"),
-        source: get("agent_state_source"),
-        rule: get("agent_state_rule"),
-        activity: target.agent_activity,
-    }
+    // ARC-005: scoped lock; the closure extent is the old guard's scope —
+    // the owned snapshot still leaves the lock before the caller sleeps.
+    crate::mux::tree::with_tree(tree, |guard| {
+        let Some(target) = guard.pane(pane) else {
+            return Observed::Closed;
+        };
+        if !target.is_running() || target.dead() {
+            return Observed::Exited;
+        }
+        let get = |key: &str| target.metadata().get(key).cloned();
+        Observed::Live {
+            agent: get("agent"),
+            state: get("agent_state"),
+            source: get("agent_state_source"),
+            rule: get("agent_state_rule"),
+            activity: target.agent_activity,
+        }
+    })
 }
 
 /// `agent-start`: type the agent's command into a pane sitting at its

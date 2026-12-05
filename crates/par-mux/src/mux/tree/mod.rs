@@ -2,9 +2,12 @@
 
 mod layout_ops;
 mod lifecycle;
+mod lock;
 #[cfg(test)]
 mod tests;
 mod worktrees;
+
+pub(crate) use lock::{with_tree, with_tree_mut};
 
 use crate::mux::ids::{AnyTarget, IdAllocator, PaneId, SessionId, Target, WindowId, WorkspaceId};
 use crate::mux::layout::{LayoutTree, PaneChrome, SplitDirection};
