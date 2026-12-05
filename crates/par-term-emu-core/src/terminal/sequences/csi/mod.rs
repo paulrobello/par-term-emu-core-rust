@@ -84,6 +84,9 @@ impl Terminal {
                 self.handle_csi_cursor(action, params, intermediates);
             }
             'J' | 'K' | 'X' => {
+                // Inlined grid selection: `active_grid_mut()` would borrow
+                // all of `self`, and this arm splits borrows with
+                // `&mut self.graphics.graphics_store` below.
                 let grid = if self.alt_screen_active {
                     &mut self.alt_grid
                 } else {
@@ -127,6 +130,9 @@ impl Terminal {
             'y' => {
                 if intermediates.contains(&b'*') {
                     // DECRQCRA - Request Checksum of Rectangular Area
+                    // Same split-borrow constraint as the 'J' arm: the
+                    // grid field selection must not borrow all of `self`,
+                    // because `&mut self.response_buffer` rides along.
                     let grid = if self.alt_screen_active {
                         &self.alt_grid
                     } else {

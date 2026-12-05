@@ -108,6 +108,10 @@ impl InputWriterQueue {
             }
             Some(Ok(())) => {}
         }
+        // The documented write-side twin of the reader's `log_pty_read`
+        // (QA-005): the drain thread logs nothing, so enqueue time is the
+        // write's only synchronous observation point.
+        debug::log_pty_write(data);
         Ok(())
     }
 }
