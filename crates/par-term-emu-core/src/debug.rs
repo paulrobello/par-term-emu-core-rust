@@ -452,8 +452,68 @@ pub fn log_pty_write(bytes: &[u8]) {
     }
 }
 
+/// Test-only capture for the `log` facade: a crate-internal helper so
+/// tests can assert on what the debug hooks emitted without adding a
+/// logging-test dependency. Installing a facade logger is a once-per-
+/// process operation, so the capture buffers every [`LOG_TARGET`] record
+/// globally and each test filters by its own marker; the process-wide
+/// max level rises to Trace, which is safe in test binaries because the
+/// timing-pinned suites run ignored in separate binaries.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::LOG_TARGET;
+    use parking_lot::Mutex;
+    use std::sync::OnceLock;
+
+    /// `(formatted message, category)` pairs. `log()` emits
+    /// `[{category}] {msg}`, so the category rides the formatted args and
+    /// the split is by the known prefix.
+    type Record = (String, String);
+    static CAPTURE: OnceLock<Mutex<Vec<Record>>> = OnceLock::new();
+
+    struct CaptureLogger;
+
+    impl log::Log for CaptureLogger {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.target() == LOG_TARGET
+        }
+
+        fn log(&self, record: &log::Record) {
+            if record.target() == LOG_TARGET {
+                let formatted = record.args().to_string();
+                let category = formatted
+                    .strip_prefix("[")
+                    .and_then(|rest| rest.split_once(']'))
+                    .map(|(cat, _)| cat.to_string())
+                    .unwrap_or_default();
+                CAPTURE
+                    .get_or_init(|| Mutex::new(Vec::new()))
+                    .lock()
+                    .push((formatted, category));
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// Install the capture logger (idempotent) and raise the process max
+    /// level so `is_enabled` sees the facade as on. Returns the shared
+    /// buffer; tests clear it before acting and filter by category.
+    pub(crate) fn install_facade_capture() -> &'static Mutex<Vec<Record>> {
+        let buffer = CAPTURE.get_or_init(|| Mutex::new(Vec::new()));
+        // set_boxed_logger needs the facade's `std` feature; a leaked
+        // static works everywhere `log` does.
+        static CAPTURE_LOGGER: CaptureLogger = CaptureLogger;
+        if log::set_logger(&CAPTURE_LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+        buffer
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_support::install_facade_capture;
     use super::*;
 
     #[test]
@@ -464,5 +524,41 @@ mod tests {
         assert_eq!(DebugLevel::from_value(None), DebugLevel::Off);
         assert_eq!(DebugLevel::from_value(Some("junk")), DebugLevel::Off);
         assert_eq!(DebugLevel::from_value(Some("9")), DebugLevel::Off);
+    }
+
+    /// `log_pty_write` at Debug level reaches the `log` facade with the
+    /// PTY_WRITE category and the hex payload when any facade logger is
+    /// installed (QA-005: the previously dead hook now emits).
+    #[test]
+    fn log_pty_write_emits_a_pty_write_record_at_debug_level() {
+        let capture = install_facade_capture();
+        capture.lock().clear();
+        log_pty_write(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let buffer = capture.lock();
+        let hit = buffer
+            .iter()
+            .find(|(_, category)| category == "PTY_WRITE")
+            .expect("a PTY_WRITE record reaches the facade");
+        assert!(
+            hit.0.contains("wrote 4 bytes") && hit.0.contains("de ad be ef"),
+            "unexpected PTY_WRITE record: {}",
+            hit.0
+        );
+    }
+
+    /// Level gating still holds: the same hook at Debug level is silent
+    /// when the facade only accepts Error.
+    #[test]
+    fn log_pty_write_stays_silent_when_the_facade_max_level_excludes_it() {
+        let capture = install_facade_capture();
+        capture.lock().clear();
+        let previous = log::max_level();
+        log::set_max_level(log::LevelFilter::Error);
+        log_pty_write(&[0x01]);
+        log::set_max_level(previous);
+        assert!(
+            !capture.lock().iter().any(|(_, c)| c == "PTY_WRITE"),
+            "no PTY_WRITE record may pass an Error-only max level"
+        );
     }
 }

@@ -600,3 +600,34 @@ impl PtySession {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug::test_support::install_facade_capture;
+
+    /// The enqueue path logs the write synchronously (QA-005): an
+    /// in-memory writer stands in for the tty, and the PTY_WRITE record
+    /// with the payload's hex must be in the capture as soon as `write`
+    /// returns Ok.
+    #[test]
+    fn the_input_writer_logs_a_pty_write_record_on_the_enqueue_path() {
+        let capture = install_facade_capture();
+        capture.lock().clear();
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(Box::new(std::io::Cursor::new(Vec::new()))));
+        let terminal = Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100)));
+        let queue = InputWriterQueue::start(writer, terminal, Arc::new(AtomicBool::new(false)));
+        queue.write(b"echo hi").expect("the enqueue succeeds");
+        let buffer = capture.lock();
+        let hit = buffer
+            .iter()
+            .find(|(_, category)| category == "PTY_WRITE")
+            .expect("the enqueue path emits a PTY_WRITE record");
+        assert!(
+            hit.0.contains("wrote 7 bytes") && hit.0.contains("65 63 68 6f 20 68 69"),
+            "unexpected PTY_WRITE record: {}",
+            hit.0
+        );
+    }
+}

@@ -818,6 +818,86 @@ mod tests {
         }
     }
 
+    /// A retarget swaps the five descriptor cells as ONE value under one
+    /// guard (ARC-002): a reader holding the descriptor guard — the same
+    /// guard input routing takes via [`MirrorLink::pane`] — must always
+    /// see a coherent snapshot (pane, window, status, process and cwd all
+    /// from one side), never a half-applied swap where input types into
+    /// the new pane while viewers still paint the old one. Regression
+    /// against the 17-cell layout whose separate locks allowed that tear.
+    #[test]
+    fn a_retarget_is_never_observed_half_applied() {
+        let link = buffering_link();
+        // The constructor's placeholder descriptor (window "@0", the rest
+        // None) matches neither swap side; land the link on a coherent A
+        // before the writer starts so every observation is classified.
+        link.set_target(MirrorTarget {
+            pane: 1,
+            window: "@1".to_string(),
+            status: Some((ServerMessage::Bell, Vec::new())),
+            process: Some(ServerMessage::Bell),
+            cwd: Some(("cwd-1".to_string(), None)),
+        });
+        let writer = Arc::clone(&link);
+        let handle = std::thread::spawn(move || {
+            for i in 0..4_000u32 {
+                let (pane, window, status, process, cwd) = if i % 2 == 0 {
+                    (
+                        1u32,
+                        "@1".to_string(),
+                        Some((ServerMessage::Bell, Vec::new())),
+                        Some(ServerMessage::Bell),
+                        Some(("cwd-1".to_string(), None)),
+                    )
+                } else {
+                    (
+                        2u32,
+                        "@2".to_string(),
+                        Some((ServerMessage::Pong, Vec::new())),
+                        Some(ServerMessage::Pong),
+                        Some(("cwd-2".to_string(), None)),
+                    )
+                };
+                writer.set_target(MirrorTarget {
+                    pane,
+                    window,
+                    status,
+                    process,
+                    cwd,
+                });
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut checks = 0u64;
+        while checks < 20_000 && std::time::Instant::now() < deadline {
+            let guard = link.target.lock();
+            let coherent = match guard.pane {
+                1 => {
+                    guard.window == "@1"
+                        && matches!(guard.status, Some((ServerMessage::Bell, _)))
+                        && matches!(guard.process, Some(ServerMessage::Bell))
+                        && guard.cwd.as_ref().map(|(d, _)| d.as_str()) == Some("cwd-1")
+                }
+                2 => {
+                    guard.window == "@2"
+                        && matches!(guard.status, Some((ServerMessage::Pong, _)))
+                        && matches!(guard.process, Some(ServerMessage::Pong))
+                        && guard.cwd.as_ref().map(|(d, _)| d.as_str()) == Some("cwd-2")
+                }
+                _ => false,
+            };
+            drop(guard);
+            assert!(
+                coherent,
+                "torn retarget observed: pane/window/status/process/cwd from different swaps"
+            );
+            checks += 1;
+        }
+        handle.join().expect("the writer thread finishes");
+        assert!(link.pane() == 1 || link.pane() == 2);
+        assert!(checks >= 1_000, "the reader made real progress: {checks}");
+    }
+
     /// A glyph severed at a relay chunk seam must survive: the first chunk
     /// ends mid-sequence, the second opens with its continuation bytes.
     /// Pre-fix, `from_utf8_lossy` ran per chunk and stamped U+FFFD on both
