@@ -970,11 +970,17 @@ This is the accepted posture, not an oversight:
   platforms x three Python versions) for a server the Python API never starts
   — the streamer is a separate binary; linking `streaming` into a wheel only
   compiles the code and deps, it does not open sockets.
-- The linked surface is reviewed on schedule: `deps-audit.yml` runs
-  `cargo-deny` (advisories, sources, bans) every Monday, and `make audit-deps`
-  adds the frontend and Python dependency audits on demand. A CVE in any
-  linked crate surfaces there and is remediated on the normal
-  dependency-bump train.
+- The linked surface is reviewed on demand and at cut time: `make audit-deps`
+  runs `cargo-deny` (advisories, sources, bans) plus the frontend (`bun
+  audit`) and Python (`pip-audit`) audits, and is a prerequisite of `make
+  release-check`, so a release cannot be cut with the advisory gate red.
+  The weekly `deps-audit.yml` cron has not fired since 2026-11-09 — both
+  weekly cron workflows on this repo report `active` with valid cron
+  expressions while the daily fuzz schedule kept firing, so the cause sits
+  outside this repository (investigated 2026-12-04); until scheduling is
+  fixed GitHub-side, the gate runs at every release cut and on demand. A
+  CVE in any linked crate surfaces in `make audit-deps` and is remediated
+  on the normal dependency-bump train.
 
 ### Authentication
 

@@ -794,7 +794,9 @@ doc-links-check:
 
 # ENH-036: release-time gate, deliberately NOT part of checkall — mid-cycle
 # the top CHANGELOG section is legitimately incomplete. Run before tagging.
-release-check: derive-version-check core-version-check package-exclude-check
+# audit-deps joins it (SEC-002): a cut cannot leave with the advisory gate
+# red (needs network, like the rest of this target's inputs).
+release-check: derive-version-check core-version-check package-exclude-check audit-deps
 	python3 scripts/check_release_notes.py && python3 scripts/check_release_notes.py --self-test
 
 # SEC-001: verify a cut's built assets all carry minisign signatures that
