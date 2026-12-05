@@ -8,20 +8,30 @@
 //! parses. That parser is the format reference and the conformance oracle for
 //! everything here; see `par-mux.md`.
 
+// ARC-008: the agent-integration cluster's files live grouped under
+// `agent/`; the `#[path]` declarations keep every published module path
+// (`crate::mux::plugins`, …) and every nextest full test name identical —
+// the nextest profile filters exact names.
+#[path = "agent/agent_resume.rs"]
 pub mod agent_resume;
 #[cfg(feature = "attach")]
 pub mod attach;
 pub mod client;
 pub mod command;
 pub mod config;
+#[path = "agent/discovery.rs"]
 pub mod discovery;
+#[path = "agent/doctor.rs"]
 pub mod doctor;
 pub mod emit;
 pub mod events;
+#[path = "agent/foreground.rs"]
 pub(crate) mod foreground;
+#[path = "agent/git_status.rs"]
 pub(crate) mod git_status;
 pub mod handshake;
 pub mod hooks;
+#[path = "agent/host_probe.rs"]
 pub(crate) mod host_probe;
 pub mod ids;
 // The installers back the binary's one-shot flags only (ARC-143, the
@@ -31,6 +41,7 @@ pub mod integrations;
 pub mod ipc;
 pub mod layout;
 #[cfg(feature = "mux-bin")]
+#[path = "agent/machine_config.rs"]
 pub mod machine_config;
 pub mod metrics;
 pub mod pane;
@@ -38,6 +49,7 @@ pub mod pane_stream;
 pub mod persist;
 /// Saved-machine profiles and the ssh relay command (mux-bin: the CLI's
 /// machine subcommands and --machine relay read it; toml_edit rides mux-bin).
+#[path = "agent/plugins.rs"]
 pub mod plugins;
 pub mod popup;
 pub(crate) mod process_cpu;
@@ -55,7 +67,9 @@ pub mod tree;
 #[cfg(feature = "mux-bin")]
 pub mod update;
 pub mod uploads;
+#[path = "agent/win_resume.rs"]
 pub mod win_resume;
+#[path = "agent/worktree.rs"]
 pub(crate) mod worktree;
 
 /// Per-command dispatch — private, reached only through `server` (the
