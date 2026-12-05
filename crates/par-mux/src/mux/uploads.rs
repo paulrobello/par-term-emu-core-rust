@@ -61,10 +61,22 @@ pub const UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// be this old, which is what keeps the startup sweep off live uploads.
 pub const UPLOAD_STALE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The directory committed and in-flight upload files live under. Files
-/// are 0600 in a 0700 directory (same-uid only, like the control socket).
+/// The directory committed and in-flight upload files live under. On Unix
+/// it sits inside the per-UID directory the control socket uses
+/// (`<tmp>/par-mux-<uid>/`), so the world-writable temp dir is never
+/// traversed by unprivileged users; files are 0600 in a 0700 directory
+/// (same-uid only, like the control socket). Windows resolves
+/// `temp_dir()` per user already.
 pub fn staging_dir() -> PathBuf {
-    std::env::temp_dir().join("par-mux-uploads")
+    #[cfg(unix)]
+    {
+        crate::mux::ipc::uid_socket_dir().join("par-mux-uploads")
+    }
+
+    #[cfg(windows)]
+    {
+        std::env::temp_dir().join("par-mux-uploads")
+    }
 }
 
 /// One in-flight upload: a spool file chunks append to, the declared
@@ -114,12 +126,19 @@ pub fn begin(filename: &str, total_bytes: u64) -> Result<u64, String> {
             MAX_CONCURRENT_UPLOADS
         ));
     }
-    std::fs::create_dir_all(staging_dir())
-        .map_err(|err| format!("cannot create the upload staging directory: {err}"))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(staging_dir(), std::fs::Permissions::from_mode(0o700));
+        // Fail closed BEFORE any upload file is created: refuse a symlink
+        // or non-directory, a foreign owner, or any group/other access —
+        // the same contract the control socket's per-UID directory
+        // enforces. The chmod error propagates; it is never discarded.
+        crate::mux::ipc::ensure_owned_socket_dir(&staging_dir())
+            .map_err(|err| format!("the upload staging directory is not safe to use: {err}"))?;
+    }
+    #[cfg(windows)]
+    {
+        std::fs::create_dir_all(staging_dir())
+            .map_err(|err| format!("cannot create the upload staging directory: {err}"))?;
     }
     registry.next_id += 1;
     let id = registry.next_id;
@@ -539,6 +558,33 @@ mod tests {
         let id = begin("e.bin", 1).expect("begin");
         let err = chunk(id, b"").unwrap_err();
         assert!(err.contains("empty"), "unexpected: {err}");
+
+        // SEC-001: a pre-existing world-writable staging directory is
+        // refused fail-closed BEFORE any spool file is created — a local
+        // attacker must not be able to host the spool in a directory they
+        // control (or force the daemon's chmod to follow a planted link).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            init();
+            let dir = staging_dir();
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("stage the hostile staging dir");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777))
+                .expect("open the staging dir to group and other");
+            let err = begin("evil.bin", 1).unwrap_err();
+            assert!(
+                err.contains("group or other"),
+                "a 0777 staging directory must be refused: {err}"
+            );
+            assert!(
+                !dir.join("upload-000001-evil.bin").exists(),
+                "no spool file exists when the guard refuses"
+            );
+            // Restore a clean 0700 parent state for reruns.
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     // The startup sweep is registry-free, so it cannot collide with the

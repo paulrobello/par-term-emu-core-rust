@@ -1252,8 +1252,11 @@ names: a path prefix is stripped, control characters and `<>:"|?*\\` are
 refused, and a name that survives a daemon restart collides into a `-N`
 suffix rather than failing.
 
-Files materialize under `$TMPDIR/par-mux-uploads/` (mode 0700, files
-0600 — same-uid only, like the control socket). A **committed** file is
+Files materialize under `$TMPDIR/par-mux-<uid>/par-mux-uploads/` on Unix
+(the per-UID directory the control socket uses; mode 0700, files
+0600 — same-uid only, verified fail-closed by the same ownership guard)
+and under `$TMPDIR/par-mux-uploads/` on Windows, whose temp dir is
+already per-user. A **committed** file is
 left in place for the pane app to read: its lifetime is the pane app's
 (or the user's) to end, and the daemon never deletes it on its own.
 **Aborted, expired, and refused-incomplete** uploads are deleted at once.

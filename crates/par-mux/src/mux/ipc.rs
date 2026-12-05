@@ -987,7 +987,7 @@ pub fn resolve_socket_path(
 /// `/tmp/tmux-<uid>` defense; macOS `$TMPDIR` is already per-user, but the
 /// extra directory costs nothing and keeps one code path.
 #[cfg(unix)]
-fn uid_socket_dir() -> PathBuf {
+pub(crate) fn uid_socket_dir() -> PathBuf {
     std::env::temp_dir().join(format!("par-mux-{}", current_uid()))
 }
 
@@ -1044,12 +1044,14 @@ fn socket_dir_guard(path: &Path, base: &Path) -> io::Result<()> {
     }
 }
 
-/// Create `dir`, or verify the existing one is exclusively ours: owned by
-/// the current UID and granting nothing to group or other. Anything else
-/// fails closed — a directory another user controls could host their socket
-/// at our path, and one with group/other access lets them reach ours.
+/// Create `dir`, or verify the existing one is exclusively ours: a real
+/// directory (never a symlink), owned by the current UID and granting
+/// nothing to group or other. Anything else fails closed — a directory
+/// another user controls could host their socket at our path, and one with
+/// group/other access lets them reach ours. Shared by the control-socket
+/// and upload-staging paths, which must enforce the same contract.
 #[cfg(unix)]
-fn ensure_owned_socket_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_owned_socket_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     match std::fs::create_dir(dir) {
@@ -1063,7 +1065,10 @@ fn ensure_owned_socket_dir(dir: &Path) -> io::Result<()> {
         Err(err) => return Err(err),
     }
 
-    let meta = std::fs::metadata(dir)?;
+    // symlink_metadata never follows a planted link: a symlink at the path
+    // (an attacker redirecting the directory) reports itself as a symlink,
+    // not as its target's file type, and is refused below.
+    let meta = std::fs::symlink_metadata(dir)?;
     if !meta.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1074,7 +1079,7 @@ fn ensure_owned_socket_dir(dir: &Path) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "socket directory {} is owned by uid {}, not the current uid {} — refusing to use it",
+                "directory {} is owned by uid {}, not the current uid {} — refusing to use it",
                 dir.display(),
                 meta.uid(),
                 current_uid()
@@ -1086,7 +1091,7 @@ fn ensure_owned_socket_dir(dir: &Path) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "socket directory {} is accessible by group or other (mode {:o}) — refusing to use it",
+                "directory {} is accessible by group or other (mode {:o}) — refusing to use it",
                 dir.display(),
                 mode & 0o777
             ),
@@ -1590,6 +1595,16 @@ mod tests {
             let (_base, dir) = guard_dir("file");
             std::fs::write(&dir, b"not a directory").expect("stage a file");
             let err = ensure_owned_socket_dir(&dir).expect_err("a file is refused");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn refuses_a_symlink_at_the_guard_path() {
+            let (_base, dir) = guard_dir("link");
+            let target = _base.path().join("link-target");
+            std::fs::create_dir(&target).expect("stage the link target");
+            std::os::unix::fs::symlink(&target, &dir).expect("stage the symlink");
+            let err = ensure_owned_socket_dir(&dir).expect_err("a symlink is refused");
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         }
 
