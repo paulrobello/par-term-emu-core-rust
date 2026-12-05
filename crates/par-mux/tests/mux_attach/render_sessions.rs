@@ -3,6 +3,37 @@
 
 use super::*;
 
+/// The deadline-bounded replacement for a fixed shell-start settle: an
+/// executed `echo <tag>-READY` marker proves the target's active pane is
+/// taking commands, instead of hoping a fixed 300-500 ms was enough
+/// (QA-007; the poll-on-capture-pane pattern from mux_cli.rs).
+fn wait_shell_ready(
+    client: &mut par_mux::mux::MuxClient,
+    fixture: &MuxFixture,
+    target: &str,
+    tag: &str,
+) {
+    let marker = format!("{tag}-READY");
+    echo_marker(client, target, &marker);
+    // `capture-pane` takes a pane, not the session or window target the
+    // caller names: resolve the target's first pane and poll that.
+    let pane = client
+        .send(&format!("list-panes -t {target}"))
+        .expect("list-panes")
+        .join("")
+        .split_whitespace()
+        .next()
+        .expect("the target has a pane")
+        .to_string();
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {pane}"),
+        echoed(&marker),
+        Duration::from_secs(10),
+        "the fresh pane's shell takes commands",
+    );
+}
+
 /// Regression (render-mode target-less resolution): `par-mux attach
 /// --mode render` with no `-t` attaches to the newest session's newest
 /// pane — the documented default — and renders it. `list-sessions`
@@ -95,8 +126,10 @@ fn render_mode_without_target_refuses_when_several_sessions_exist() {
     client
         .send("new-session -s second")
         .expect("second session");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "renderoldest-main");
+    wait_shell_ready(&mut client, &fixture, "second", "renderoldest-second");
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &[]);
     // The PTY harness wires the client's stderr into the slave, so the
@@ -186,8 +219,10 @@ fn render_mode_tab_click_switches_the_active_window() {
     client.send("rename-window -t @0 one").expect("rename @0");
     client.send("rename-window -t @1 two").expect("rename @1");
     client.send("select-window -t @0").expect("back to @0");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(400));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "@0", "tabstrip-one");
+    wait_shell_ready(&mut client, &fixture, "@1", "tabstrip-two");
 
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", "@0"]);
     expect_output(
@@ -252,8 +287,10 @@ fn render_mode_workspace_chord_selects_and_lands() {
     client
         .send("select-workspace -t main")
         .expect("select main");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(300));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "wschord-main");
+    wait_shell_ready(&mut client, &fixture, "work", "wschord-work");
 
     // The rosters: `list-panes -t` takes a window or pane target, not a
     // session, so each pane is reached through its window. `lab` holds
@@ -475,8 +512,10 @@ fn render_mode_explicit_target_lands_on_its_sessions_window() {
     client
         .send("select-workspace -t main")
         .expect("back to main");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "dispseed-main");
+    wait_shell_ready(&mut client, &fixture, "$1", "dispseed-other");
 
     // A pinned target: the target-less rule refuses when several sessions
     // exist, and this test's subject is the landing, not the pick.
@@ -729,8 +768,9 @@ fn render_mode_ctrl_d_in_a_pane_keeps_both_clients_on_the_survivors() {
         .next()
         .expect("a window")
         .to_string();
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "multiseed-main");
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &[]);
     let mut a_all = Vec::new();
@@ -817,8 +857,10 @@ fn render_mode_ctrl_d_on_a_sessions_last_pane_lands_on_the_sibling_session() {
     let pane = session_first_pane(&mut client, "$0");
     client.send("new-session -s other").expect("second session");
     let sibling = session_first_pane(&mut client, "$1");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "cascade-main");
+    wait_shell_ready(&mut client, &fixture, "$1", "cascade-other");
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &["-t", &pane]);
     expect_output(
@@ -903,8 +945,9 @@ fn render_mode_ctrl_d_on_the_workspaces_last_pane_cascades_and_ends() {
     wait_listening(fixture.socket());
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
     client.send("new-session -s att").expect("new-session");
-    // settle: the fresh pane's shell starts before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh pane's shell takes commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "ctrldkeep-att");
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &[]);
     expect_output(
@@ -1060,8 +1103,9 @@ fn render_mode_kill_workspace_of_the_only_workspace_ends_the_client() {
     wait_listening(fixture.socket());
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
     client.send("new-session -s att").expect("new-session");
-    // settle: the fresh pane's shell starts before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh pane's shell takes commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, "$0", "killallws-att");
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &[]);
     expect_output(
@@ -1122,8 +1166,9 @@ fn render_mode_ctrl_d_closing_a_tab_keeps_both_clients_in_the_session() {
     client
         .send(&format!("select-window -t {doomed_window}"))
         .expect("select-window");
-    // settle: the fresh panes' shells start before the client attaches
-    std::thread::sleep(Duration::from_millis(500));
+    // settle: the fresh panes' shells take commands before the client
+    // attaches (QA-007: deadline-bounded, not a fixed sleep).
+    wait_shell_ready(&mut client, &fixture, &doomed_window, "killwin-doomed");
 
     let (mut a, a_err) = spawn_attach_render(&fixture, &[]);
     expect_output(
