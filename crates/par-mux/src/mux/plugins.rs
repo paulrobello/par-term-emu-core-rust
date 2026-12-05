@@ -11,8 +11,9 @@
 //! detached with a per-hook timeout and a daemon-wide concurrency cap; a
 //! slow or stuck plugin drops its events, it never stalls the daemon.
 
+use parking_lot::{Mutex, RwLock};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -210,10 +211,7 @@ impl PluginEngine {
 
     fn spawn(&self, plugin: &LoadedPlugin, hook: &Hook, line: &str) -> bool {
         {
-            let mut running = self
-                .running
-                .lock()
-                .expect("the plugin running-list lock is only held briefly");
+            let mut running = self.running.lock();
             // Reap finished children first so the budget counts live ones.
             running.retain_mut(|(child, _)| child.try_wait().ok().flatten().is_none());
             if running.len() >= MAX_RUNNING_HOOKS {
@@ -252,10 +250,7 @@ impl PluginEngine {
     /// Kill every hook past its deadline. Cheap; called from the accept
     /// loop's idle tick.
     pub fn reap_expired(&self) {
-        let mut running = self
-            .running
-            .lock()
-            .expect("the plugin running-list lock is only held briefly");
+        let mut running = self.running.lock();
         running.retain_mut(|(child, deadline)| {
             if std::time::Instant::now() >= *deadline {
                 let _ = child.kill();
@@ -316,42 +311,35 @@ fn loaded_dir_slot() -> &'static Mutex<Option<PathBuf>> {
 /// Load the engine from `dir` and install it (daemon startup).
 pub fn set_engine_from(dir: PathBuf) {
     let engine = PluginEngine::load(&plugins_dir(&dir));
-    *loaded_dir_slot().lock().expect("plugin dir lock") = Some(dir);
-    *engine_slot().write().expect("plugin engine write lock") = Some(engine);
+    *loaded_dir_slot().lock() = Some(dir);
+    *engine_slot().write() = Some(engine);
 }
 
 /// Re-load from the same directory (`reload-config`): an installed or
 /// removed plugin takes effect without a daemon restart.
 pub fn reload_engine() {
-    let dir = loaded_dir_slot().lock().expect("plugin dir lock").clone();
+    let dir = loaded_dir_slot().lock().clone();
     if let Some(dir) = dir {
         let engine = PluginEngine::load(&plugins_dir(&dir));
-        *engine_slot().write().expect("plugin engine write lock") = Some(engine);
+        *engine_slot().write() = Some(engine);
     }
 }
 
 /// Install `engine` directly (tests).
 pub fn set_engine(engine: Arc<PluginEngine>) {
-    *engine_slot().write().expect("plugin engine write lock") = Some(engine);
+    *engine_slot().write() = Some(engine);
 }
 
 /// Swap in an engine and return the previous one (tests).
 #[cfg(all(test, unix))]
 pub(crate) fn swap_engine(engine: Option<Arc<PluginEngine>>) -> Option<Arc<PluginEngine>> {
-    std::mem::replace(
-        &mut *engine_slot().write().expect("plugin engine write lock"),
-        engine,
-    )
+    std::mem::replace(&mut *engine_slot().write(), engine)
 }
 
 /// The broadcaster's dispatch: no engine or no matching hook is a no-op so
 /// the un-plugged daemon pays one RwLock read per notification.
 pub fn dispatch_notification(notification: &par_term_emu_core::tmux_control::TmuxNotification) {
-    let Some(engine) = engine_slot()
-        .read()
-        .expect("plugin engine read lock")
-        .clone()
-    else {
+    let Some(engine) = engine_slot().read().clone() else {
         return;
     };
     let emitted = crate::mux::emit::emit(notification);
@@ -369,11 +357,7 @@ pub fn dispatch_notification(notification: &par_term_emu_core::tmux_control::Tmu
 /// Kill expired hooks across the loaded engine (the accept loop's idle
 /// tick calls this; cheap when nothing runs).
 pub fn reap_expired_hooks() {
-    if let Some(engine) = engine_slot()
-        .read()
-        .expect("plugin engine read lock")
-        .clone()
-    {
+    if let Some(engine) = engine_slot().read().clone() {
         engine.reap_expired();
     }
 }
