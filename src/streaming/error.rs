@@ -44,6 +44,11 @@ pub enum StreamingError {
     /// Session not found
     SessionNotFound(String),
 
+    /// A session with this id already exists (ARC-003: the losing side of
+    /// a concurrent same-session admission; the caller joins the live
+    /// session instead of building a second mirror)
+    SessionExists(String),
+
     /// Invalid preset name
     InvalidPreset(String),
 
@@ -74,6 +79,7 @@ impl fmt::Display for StreamingError {
                 write!(f, "Maximum number of sessions reached")
             }
             StreamingError::SessionNotFound(id) => write!(f, "Session not found: {}", id),
+            StreamingError::SessionExists(id) => write!(f, "Session already exists: {}", id),
             StreamingError::InvalidPreset(name) => write!(f, "Invalid preset: {}", name),
             StreamingError::AuthenticationFailed(msg) => {
                 write!(f, "Authentication failed: {}", msg)

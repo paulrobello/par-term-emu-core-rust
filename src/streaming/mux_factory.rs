@@ -44,7 +44,7 @@ pub use upload::MuxUploadPipe;
 
 use crate::streaming::server::StreamingServer;
 use mirror::MirrorLink;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +53,12 @@ use std::time::Duration;
 /// How long `create_session` waits for each handshake reply block. Same
 /// value as [`crate::mux::MuxClient`]'s reply timeout.
 const MUX_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One overall deadline (ARC-003) shared by `create_session`'s daemon
+/// round trips: each waits at most the remainder of this, so the whole
+/// handshake (version, capability, pane selection, pane-info, seed) is
+/// bounded once instead of 5-6 round trips at [`MUX_REPLY_TIMEOUT`] each.
+const MUX_CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The session id that makes a [`MuxPaneSelector::FromSessionId`] mirror
 /// follow the daemon's active workspace: each `%workspaces-changed` the
@@ -79,6 +85,12 @@ pub struct MuxSessionFactory {
     scrollback: usize,
     reply_timeout: Duration,
     sessions: RwLock<HashMap<String, Arc<MirrorLink>>>,
+    /// Serializes `create_session` handshakes (ARC-003): two simultaneous
+    /// connects to one new session id must not build two mirror links for
+    /// it. Held only across the daemon handshake — never the server's
+    /// admission lock — so a slow handshake queues other mux creates but
+    /// not the fast-path admissions.
+    handshake_lock: Mutex<()>,
     /// One client-upload pipe per session (the upload verbs' own daemon
     /// connection); registered at session creation, removed at teardown.
     pipes: RwLock<HashMap<String, Arc<MuxUploadPipe>>>,

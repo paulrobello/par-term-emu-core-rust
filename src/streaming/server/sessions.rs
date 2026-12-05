@@ -191,7 +191,19 @@ impl StreamingServer {
 
             let (cols, rows) = validate_terminal_size(cols, rows)?;
 
-            let result = factory.create_session(session_id, cols, rows, shell_command)?;
+            let result = match factory.create_session(session_id, cols, rows, shell_command) {
+                Err(StreamingError::SessionExists(_)) => {
+                    // A concurrent admission created this session while
+                    // this handshake waited on the factory's handshake
+                    // lock (ARC-003): join the registered session.
+                    let _lifecycle = self.session_lifecycle.lock();
+                    return self
+                        .sessions
+                        .get(session_id)
+                        .ok_or_else(|| StreamingError::SessionNotFound(session_id.clone()));
+                }
+                other => other?,
+            };
 
             // Apply the configured Kitty file-media gate to every session
             // terminal the server creates (SEC-101): PTY output is untrusted
@@ -211,6 +223,11 @@ impl StreamingServer {
             if let Some(writer) = result.pty_writer {
                 session.set_pty_writer(writer);
             }
+
+            // Narrow admission section (ARC-003): the lifecycle lock covers
+            // the registry insert and the factory bookkeeping below — the
+            // daemon handshake above ran without it.
+            let _lifecycle = self.session_lifecycle.lock();
 
             // Insert into registry
             self.sessions
@@ -251,8 +268,36 @@ impl StreamingServer {
         let this = Arc::clone(self);
         let params = params.clone();
         tokio::task::spawn_blocking(move || {
-            let _lifecycle = this.session_lifecycle.lock();
+            // Fast path under the narrow lock (ARC-003): an existing
+            // session admits with just the viewer-slot claim — no daemon
+            // contact, so a stalled daemon's handshake can no longer
+            // queue these behind it.
+            {
+                let _lifecycle = this.session_lifecycle.lock();
+                if let Some(session) = this.sessions.get(&params.session_id) {
+                    if !session.try_add_client(this.config.max_clients_per_session) {
+                        return Err(StreamingError::MaxClientsReached);
+                    }
+                    return Ok(session);
+                }
+            }
+            // The daemon handshake runs WITHOUT the admission lock
+            // (ARC-003): resolve_session's own narrow section takes the
+            // lock only for the registry insert and the factory
+            // bookkeeping.
             let session = this.resolve_session(&params)?;
+            // Narrow section: the viewer-slot claim, plus a re-check — the
+            // session may have been closed while the handshake ran.
+            let _lifecycle = this.session_lifecycle.lock();
+            let registered = this.sessions.get(&params.session_id);
+            match registered {
+                Some(s) if Arc::ptr_eq(&s, &session) => {}
+                _ => {
+                    return Err(StreamingError::SessionNotFound(
+                        params.session_id.clone(),
+                    ))
+                }
+            }
             if !session.try_add_client(this.config.max_clients_per_session) {
                 return Err(StreamingError::MaxClientsReached);
             }

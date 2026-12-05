@@ -12,7 +12,10 @@ use super::mirror::{
 };
 use super::stream::{spawn_drain, SendKeysWriter};
 use super::upload::{quote_upload_word, MuxUploadPipe};
-use super::{MuxPaneSelector, MuxSessionFactory, ACTIVE_WORKSPACE_SESSION_ID, MUX_REPLY_TIMEOUT};
+use super::{
+    MuxPaneSelector, MuxSessionFactory, ACTIVE_WORKSPACE_SESSION_ID, MUX_CONNECT_DEADLINE,
+    MUX_REPLY_TIMEOUT,
+};
 use crate::mux::{connect_local_stream, LocalStream};
 use crate::streaming::error::StreamingError;
 use crate::streaming::protocol::ServerMessage;
@@ -28,7 +31,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 impl MuxSessionFactory {
     /// A factory mirroring panes of the daemon on `socket`.
@@ -39,6 +42,7 @@ impl MuxSessionFactory {
             scrollback: 10_000,
             reply_timeout: MUX_REPLY_TIMEOUT,
             sessions: RwLock::new(HashMap::new()),
+            handshake_lock: Mutex::new(()),
             pipes: RwLock::new(HashMap::new()),
             streaming_server: RwLock::new(None),
         }
@@ -80,6 +84,7 @@ impl MuxSessionFactory {
         session_id: &str,
         writer: &mut LocalStream,
         reader: &MuxLines,
+        timeout: Duration,
     ) -> io::Result<u32> {
         match self.selector {
             MuxPaneSelector::Pane(n) => Ok(n),
@@ -91,12 +96,11 @@ impl MuxSessionFactory {
                     return Ok(n);
                 }
                 if session_id == ACTIVE_WORKSPACE_SESSION_ID {
-                    let (session, pane) =
-                        query_active_workspace_pane(writer, reader, self.reply_timeout)?;
+                    let (session, pane) = query_active_workspace_pane(writer, reader, timeout)?;
                     debug_log_active_workspace(&session, pane);
                     return Ok(pane);
                 }
-                let body = command(writer, reader, "list-panes", self.reply_timeout)?;
+                let body = command(writer, reader, "list-panes", timeout)?;
                 body.iter()
                     .find_map(|l| l.trim().strip_prefix('%').and_then(|n| n.parse().ok()))
                     .ok_or_else(|| io::Error::other("the daemon has no panes"))
@@ -223,23 +227,38 @@ impl SessionFactory for MuxSessionFactory {
             ))
         };
         let stream = connect_local_stream(&self.socket).map_err(|e| fail("cannot connect", e))?;
+        // Serialize handshakes (ARC-003): a simultaneous connect to the
+        // same new id re-checks below and joins via the fast path instead
+        // of building a second mirror. This lock is factory-local — the
+        // server's admission lock is NOT held here.
+        let _handshake = self.handshake_lock.lock();
+        if self.sessions.read().contains_key(session_id) {
+            return Err(StreamingError::SessionExists(session_id.to_string()));
+        }
+        // One overall deadline (ARC-003) shared by every daemon round trip
+        // below: each waits at most the remaining time, so the handshake
+        // is bounded once, not per round trip.
+        let deadline = Instant::now() + MUX_CONNECT_DEADLINE;
+        let timeout = || {
+            self.reply_timeout.min(deadline.saturating_duration_since(Instant::now()))
+        };
         let mut writer = stream
             .try_clone()
             .map_err(|e| fail("cannot clone stream", e))?;
         let reader = MuxLines::spawn(stream).map_err(|e| fail("cannot start reader", e))?;
-        let timeout = self.reply_timeout;
 
         // Version exchange first: skew with an older daemon is a supported
         // state, so it degrades to a logged note, never a refusal.
         let daemon_stamp =
-            negotiate_version(&mut writer, &reader, timeout).map_err(|e| fail("version", e))?;
+            negotiate_version(&mut writer, &reader, timeout()).map_err(|e| fail("version", e))?;
         log_daemon_skew(session_id, daemon_stamp.as_deref());
         // Capability discovery: an unknown-command `%error` is a pre-feature
         // daemon (the reply body names the verb), not a failure — degrade to
         // no cell-border reports. Any other error (timeout, closed
         // connection, a real failure of a verb the daemon does know) still
         // fails the connect (ARC-002).
-        let cell_border_reports = match command(&mut writer, &reader, "list-commands", timeout) {
+        let cell_border_reports =
+            match command(&mut writer, &reader, "list-commands", timeout()) {
             Ok(lines) => lines.iter().any(|line| {
                 let mut words = line.split_whitespace();
                 words.next() == Some("set-client-cell-borders") && words.any(|w| w == "features")
@@ -250,13 +269,13 @@ impl SessionFactory for MuxSessionFactory {
 
         // Any %output these queries race is superseded by the seed below.
         let pane = self
-            .pane_for(session_id, &mut writer, &reader)
+            .pane_for(session_id, &mut writer, &reader, timeout())
             .map_err(|e| fail("cannot select a pane", e))?;
         let info = command(
             &mut writer,
             &reader,
             &format!("pane-info -t %{pane} -M"),
-            timeout,
+            timeout(),
         )
         .map_err(|e| fail("pane-info", e))?;
         let (window, cols, rows) = info
@@ -274,7 +293,7 @@ impl SessionFactory for MuxSessionFactory {
         if info.first().is_some_and(|l| parse_reflow_token(l)) {
             terminal.set_xterm_resize(true);
         }
-        let seed = seed_reply(&mut writer, &reader, pane, timeout)
+        let seed = seed_reply(&mut writer, &reader, pane, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
         let (screen, seed_graphics) = split_graphics_seed(&seed.0);
         terminal.process(screen.as_bytes());
