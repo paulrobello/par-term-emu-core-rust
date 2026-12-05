@@ -53,7 +53,9 @@ TERMINAL_FN_BASELINE = 0
 
 VIS = r"(?:pub(?:\([a-z ]+\))?\s+)?"
 HANDLE_SELF_RE = re.compile(rf"^[\t ]*{VIS}fn (handle_\w+)\(&mut self\b", re.MULTILINE)
-TERMINAL_FN_RE = re.compile(rf"^[\t ]*{VIS}fn (\w+)\(([^)]*)&mut Terminal\b(?![_A-Za-z])", re.MULTILINE)
+TERMINAL_FN_RE = re.compile(
+    rf"^[\t ]*{VIS}fn (\w+)\(([^)]*)&mut Terminal\b(?![_A-Za-z])", re.MULTILINE
+)
 CFG_TEST_RE = re.compile(r"^[\t ]*#\[cfg\(test\)\][\t ]*$")
 TEST_FILE_NAMES = {"tests.rs"}
 
@@ -66,8 +68,7 @@ def strip_test_code(text: str) -> str:
     for line in text.splitlines(keepends=True):
         if skip_depth > 0:
             skip_depth += line.count("{") - line.count("}")
-            if skip_depth <= 0:
-                skip_depth = 0
+            skip_depth = max(0, skip_depth)
             continue
         if pending_attr:
             pending_attr = False
@@ -84,7 +85,9 @@ def strip_test_code(text: str) -> str:
     return "".join(kept)
 
 
-def scan_file(path: Path, rel: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def scan_file(
+    path: Path, rel: str
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Findings in one file as `(relpath, name)` pairs, tests excluded."""
     if path.name in TEST_FILE_NAMES:
         return [], []
@@ -128,11 +131,15 @@ def check(root: Path, self_baseline: int, terminal_baseline: int) -> None:
         found_self, found_terminal = scan_file(path, rel)
         self_handlers.extend(found_self)
         unsanctioned.extend(found_terminal)
-    print(f"handle_*(&mut self) methods: {len(self_handlers)} (baseline {self_baseline})")
+    print(
+        f"handle_*(&mut self) methods: {len(self_handlers)} (baseline {self_baseline})"
+    )
     for rel, name in self_handlers:
         print(f"  {rel}: {name}")
-    print(f"unsanctioned fns naming &mut Terminal: {len(unsanctioned)} "
-          f"(baseline {terminal_baseline})")
+    print(
+        f"unsanctioned fns naming &mut Terminal: {len(unsanctioned)} "
+        f"(baseline {terminal_baseline})"
+    )
     for rel, name in unsanctioned:
         print(f"  {rel}: {name}")
     sanctioned_paths = {rel for rel, _ in ALLOWED_TERMINAL_FNS}
@@ -153,10 +160,13 @@ def self_test() -> None:
     handler = "    pub(crate) fn handle_csi_new(&mut self, p: &u16) {\n    }\n"
     handler_bare = "    fn handle_csi_other(&mut self, p: &u16) {\n    }\n"
     builder = "pub(super) fn window_ctx(term: &mut Terminal) -> WindowCtx<'_> {\n}\n"
-    shell_builder = "pub(super) fn shell_ctx(term: &mut Terminal) -> ShellCtx<'_> {\n}\n"
-    report_builder = "pub(super) fn report_ctx(term: &mut Terminal) -> ReportCtx<'_> {\n}\n"
+    shell_builder = (
+        "pub(super) fn shell_ctx(term: &mut Terminal) -> ShellCtx<'_> {\n}\n"
+    )
+    report_builder = (
+        "pub(super) fn report_ctx(term: &mut Terminal) -> ReportCtx<'_> {\n}\n"
+    )
     rogue = "pub(crate) fn grab(term: &mut Terminal) {\n}\n"
-    modes_fn = "pub(crate) fn handle_decsca(modes: &mut TerminalModes, params: &Params) {\n}\n"
     tests_mod = "#[cfg(test)]\nmod tests {\n    fn handle_hidden(&mut self) {}\n    fn sneaky(t: &mut Terminal) {}\n}\n"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -171,13 +181,19 @@ def self_test() -> None:
         # Baseline: 1 self handler, 0 unsanctioned terminal fns — passes.
         check(root, 1, 0)
         # Growth in either class fails.
-        (csi / "mod.rs").write_text(handler + handler_bare + tests_mod, encoding="utf-8")
+        (csi / "mod.rs").write_text(
+            handler + handler_bare + tests_mod, encoding="utf-8"
+        )
         expect_failure(lambda: check(root, 1, 0), "grew to 2")
         (csi / "mod.rs").write_text(handler + rogue + tests_mod, encoding="utf-8")
-        expect_failure(lambda: check(root, 1, 0), "unsanctioned &mut Terminal fns grew to 1")
+        expect_failure(
+            lambda: check(root, 1, 0), "unsanctioned &mut Terminal fns grew to 1"
+        )
         # A missing sanctioned builder file fails.
         (osc / "shell.rs").unlink()
-        expect_failure(lambda: check(root, 2, 0), "sanctioned context builder file missing")
+        expect_failure(
+            lambda: check(root, 2, 0), "sanctioned context builder file missing"
+        )
         # Shrink without a lowered baseline fails.
         (osc / "shell.rs").write_text(shell_builder, encoding="utf-8")
         expect_failure(lambda: check(root, 2, 0), "shrank to 1")
@@ -186,8 +202,12 @@ def self_test() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT, help="repo root (default: this checkout)")
-    parser.add_argument("--self-test", action="store_true", help="run the self-test instead of the gate")
+    parser.add_argument(
+        "--root", type=Path, default=ROOT, help="repo root (default: this checkout)"
+    )
+    parser.add_argument(
+        "--self-test", action="store_true", help="run the self-test instead of the gate"
+    )
     args = parser.parse_args()
     if args.self_test:
         self_test()
