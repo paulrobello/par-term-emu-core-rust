@@ -63,140 +63,17 @@ jobs:
           echo "✅ All versions match: $CARGO_VERSION"
           echo "version=$CARGO_VERSION" >> "$GITHUB_OUTPUT"
 
-  # Publish to crates.io (after GitHub release)
+  # Publish to crates.io (after GitHub release) - the reusable workflow is
+  # the single copy of the ordered publish sequence (ARC-004: the deployment
+  # copy had drifted from publish-crates.yml, swallowing real derive-publish
+  # failures with continue-on-error and an || echo fallback).
   publish-crates:
     name: Publish to crates.io
-    runs-on: ubuntu-latest
-    # Two member index waits (up to 10 min each) ride ahead of the root publish.
-    timeout-minutes: 45
     needs: [github-release]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-
-      - name: Verify version consistency
-        run: |
-          CARGO_VERSION=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')
-          PYTHON_VERSION=$(grep '^version = ' pyproject.toml | sed 's/version = "\(.*\)"/\1/')
-
-          echo "Cargo.toml version: $CARGO_VERSION"
-          echo "pyproject.toml version: $PYTHON_VERSION"
-
-          if [ "$CARGO_VERSION" != "$PYTHON_VERSION" ]; then
-            echo "ERROR: Version mismatch between Cargo.toml ($CARGO_VERSION) and pyproject.toml ($PYTHON_VERSION)"
-            exit 1
-          fi
-
-          echo "version=$CARGO_VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Run Rust tests
-        # Root `cargo test` runs only the root package; the members' unit tests
-        # run explicitly. par-mux's library code sits behind `mux` (with no
-        # features `--lib` compiles zero tests), so it runs with `mux`.
-        run: |
-          cargo test --locked --lib --no-default-features
-          cargo test --locked -p par-term-emu-core --lib --no-default-features
-          cargo test --locked -p par-mux --lib --no-default-features --features mux
-
-      - name: Publish derive sub-crate (par-term-emu-derive)
-        # Must be published before the main crate: crates.io strips `path`
-        # and resolves the dependency from the registry, so the main crate's
-        # `par-term-emu-derive = { path = "derive", version = "0.43.0" }` can
-        # only resolve once this sub-crate exists on crates.io. Workspace
-        # publish order (crates/par-term-emu-core/DESIGN.md): derive →
-        # par-term-emu-core → par-mux → root (member steps below). Idempotent —
-        # a re-run after the first publish no-ops (version already exists).
-        run: cargo publish --manifest-path derive/Cargo.toml --token ${{ secrets.CARGO_REGISTRY_TOKEN }} || echo "par-term-emu-derive already published, continuing..."
-        continue-on-error: true
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Publish workspace member par-term-emu-core
-        # Workspace publish order (crates/par-term-emu-core/DESIGN.md "Version
-        # train"): derive -> par-term-emu-core -> par-mux -> root. The root pins
-        # this member with `=X.Y.Z` and crates.io strips `path`, so the member
-        # must be resolvable from the sparse index before par-mux or the root
-        # publishes. A failure here fails the job (no continue-on-error): a
-        # missing core would otherwise surface later as a confusing resolution
-        # error in the root publish.
-        run: |
-          CRATE=par-term-emu-core
-          VERSION=$(cargo metadata --format-version 1 --no-deps | jq -r --arg n "$CRATE" '.packages[] | select(.name == $n) | .version')
-          echo "$CRATE version: $VERSION"
-          if curl -fsS -o /dev/null -A "par-term-emu-core-rust-ci (github.com/paulrobello/par-term-emu-core-rust)" "https://crates.io/api/v1/crates/$CRATE/$VERSION"; then
-            echo "::notice::$CRATE $VERSION already on crates.io"
-          else
-            cargo publish -p "$CRATE" --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          fi
-
-          # Wait for the sparse index (what cargo resolves against) to list the
-          # version: up to 10 minutes.
-          for i in $(seq 1 60); do
-            INDEX=$(curl -fsS -A "par-term-emu-core-rust-ci (github.com/paulrobello/par-term-emu-core-rust)" "https://index.crates.io/pa/r-/$CRATE" || true)
-            if [[ "$INDEX" == *"\"vers\":\"$VERSION\""* ]]; then
-              echo "Index propagation confirmed for $CRATE $VERSION"
-              exit 0
-            fi
-            echo "Waiting for $CRATE $VERSION in the index ($i/60)..."
-            sleep 10
-          done
-          echo "::error::$CRATE $VERSION not in the crates.io index after 10 minutes"
-          exit 1
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Publish workspace member par-mux
-        # Depends on par-term-emu-core `=X.Y.Z` (resolvable after the step
-        # above); the root pins par-mux `=X.Y.Z`, so it publishes before the root.
-        run: |
-          CRATE=par-mux
-          VERSION=$(cargo metadata --format-version 1 --no-deps | jq -r --arg n "$CRATE" '.packages[] | select(.name == $n) | .version')
-          echo "$CRATE version: $VERSION"
-          if curl -fsS -o /dev/null -A "par-term-emu-core-rust-ci (github.com/paulrobello/par-term-emu-core-rust)" "https://crates.io/api/v1/crates/$CRATE/$VERSION"; then
-            echo "::notice::$CRATE $VERSION already on crates.io"
-          else
-            cargo publish -p "$CRATE" --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          fi
-
-          for i in $(seq 1 60); do
-            INDEX=$(curl -fsS -A "par-term-emu-core-rust-ci (github.com/paulrobello/par-term-emu-core-rust)" "https://index.crates.io/pa/r-/$CRATE" || true)
-            if [[ "$INDEX" == *"\"vers\":\"$VERSION\""* ]]; then
-              echo "Index propagation confirmed for $CRATE $VERSION"
-              exit 0
-            fi
-            echo "Waiting for $CRATE $VERSION in the index ($i/60)..."
-            sleep 10
-          done
-          echo "::error::$CRATE $VERSION not in the crates.io index after 10 minutes"
-          exit 1
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Dry run publish
-        # --no-verify: this crate is a PyO3 cdylib (Python extension) whose
-        # default-feature build can't resolve libpython symbols standalone, so
-        # the publish-time verification link fails. The crate is already
-        # verified via `make dev` (maturin) + the full test suite.
-        run: cargo publish --dry-run --no-verify
-
-      - name: Publish to crates.io
-        run: cargo publish --no-verify --token ${{ secrets.CARGO_REGISTRY_TOKEN }} || echo "Version may already exist on crates.io, continuing..."
-        continue-on-error: true
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Discord notification
-        if: success()
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        uses: Ilshidur/action-discord@d2594079a10f1d6739ee50a2471f0ca57418b554 # 0.4.0
-        with:
-          args: 'Published {{ EVENT_PAYLOAD.repository.name }} to crates.io successfully!'
-        continue-on-error: true
+    uses: ./.github/workflows/publish-crates.yml
+    with:
+      skip_tests: false
+    secrets: inherit
 
   # Build streaming server binaries for multiple platforms
   build-streaming-binaries:

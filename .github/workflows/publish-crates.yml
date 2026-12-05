@@ -1,10 +1,19 @@
 name: Publish to crates.io
 
-# Standalone workflow for publishing to crates.io
-# This can be triggered independently of the full release process
-# Useful for republishing or fixing crates.io releases without rebuilding everything
-
+# The single copy of the ordered crates.io publish sequence (ARC-004):
+# registry checks, the derive -> par-term-emu-core -> par-mux -> root
+# order, and the index-propagation waits. Callable from the release
+# workflow (deployment.yml) so a fix to the ordering or the polling lands
+# once, and still dispatchable standalone for republishes or fixing a
+# crates.io release without rebuilding everything.
 on:
+  workflow_call:
+    inputs:
+      skip_tests:
+        description: 'Skip running tests (use with caution)'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       skip_tests:
