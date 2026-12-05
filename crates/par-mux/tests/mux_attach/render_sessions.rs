@@ -7,6 +7,7 @@ use super::*;
 /// executed `echo <tag>-READY` marker proves the target's active pane is
 /// taking commands, instead of hoping a fixed 300-500 ms was enough
 /// (QA-007; the poll-on-capture-pane pattern from mux_cli.rs).
+#[cfg(unix)]
 fn wait_shell_ready(
     client: &mut par_mux::mux::MuxClient,
     fixture: &MuxFixture,
