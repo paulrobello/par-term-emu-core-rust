@@ -13,8 +13,6 @@ fn wait_shell_ready(
     target: &str,
     tag: &str,
 ) {
-    let marker = format!("{tag}-READY");
-    echo_marker(client, target, &marker);
     // `capture-pane` takes a pane, not the session or window target the
     // caller names: resolve the target's first pane and poll that.
     let pane = client
@@ -25,6 +23,18 @@ fn wait_shell_ready(
         .next()
         .expect("the target has a pane")
         .to_string();
+    // A pane created lines earlier may still be spawning: keys written
+    // before the shell reads are lost, so first wait for the shell's own
+    // first output (a prompt) before sending anything into it.
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {pane}"),
+        |screen: &str| !screen.trim().is_empty(),
+        Duration::from_secs(10),
+        "the fresh pane's shell prints its first prompt",
+    );
+    let marker = format!("{tag}-READY");
+    echo_marker(client, &pane, &marker);
     common::wait_daemon(
         fixture.socket(),
         &format!("capture-pane -t {pane}"),
