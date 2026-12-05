@@ -51,6 +51,7 @@ INLINE_SPAN = re.compile(r"`([^`\n]+)`")
 PATHISH = re.compile(r"^[.\w][\w./+-]*$")
 WAIVER_MARKER = "doc-path: example"
 HISTORY_EXCLUDES = {"CHANGELOG.md"}
+BUILD_OUTPUT_DIRS = {"target", "node_modules", "dist", ".venv"}
 
 
 def doc_files(root: Path) -> list[Path]:
@@ -91,6 +92,8 @@ def extract_violations(root: Path, files: list[Path]) -> list[str]:
                 first = span.split("/", 1)[0]
                 if first in (".", ".."):
                     continue  # outside-the-tree references; unresolvable from a worktree
+                if first in BUILD_OUTPUT_DIRS:
+                    continue  # cargo/node build dirs exist only where a build has run
                 if not os.path.lexists(root / first):
                     continue
                 candidate = span.rstrip("/")
