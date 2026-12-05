@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-04
+
 ### Changed
 - mux: the agent-integration modules (`agent_resume`, `discovery`,
   `plugins`, `git_status`, `worktree`, `win_resume`, `machine_config`,
@@ -31,6 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guard and bounds the daemon handshake with a 5 s deadline (ARC-002,
   ARC-003); the attach client's cell-border encoder fork is deduped into
   the core's `cell_borders::encode_set` with a parity test (QA-001).
+  The audit's docs-and-quality train lands alongside it: DOC-001 realigns
+  the release runbook with the workflows (`26eb0b8`), DOC-002 documents
+  the read-only streaming default in the quick start and troubleshooting
+  (`698b60f`), DOC-003 re-verifies the ARCHITECTURE.md banner and gates
+  it to the tree version (`624fadb`), DOC-005 drops the stale What's New
+  version-range note (`e4a9329`), DOC-006 refreshes dated Maturin-doc
+  versions and points Rust-version mentions at Cargo.toml (`1dd5808`),
+  DOC-007 syncs the published CSP with the constant the server sends
+  (`f8a3789`); the repair cites in MUX.md/MUX_DECISIONS.md/SECURITY.md
+  (`ecbef83`), the doc-path gate's build-output skip (`9bb7116`), and
+  the unix-only gating of `wait_shell_ready` (`dfb347f`); QA-002 splits
+  the agent start/prompt commands into phase functions (`d2ff7b2`),
+  QA-003 moves persist/dispatch/command test modules out of the src
+  tree (`49dd936`), QA-005 wires `log_pty_write` into the PTY input
+  path and QA-008 documents the csi grid split-borrow constraint
+  (`f2b103f`), and QA-006 moves plugin global state to parking_lot
+  locks (`f230b35`).
 
 ### Added
 - The macOS `par-mux` release archives now stage the `Par-mux.app` TCC
@@ -42,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   step skips and archives stay binary-only — a bundle is never shipped
   ad-hoc-signed, since TCC grants bind to the bundle's signature. The
   launcher also checks `~/.local/bin/par-mux`, the archive's documented
-  install location.
+  install location (`5d1bbf5`).
 
 ### Fixed
 - streaming: `StreamingServer::send_output` now returns an error on a
@@ -3045,7 +3064,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...HEAD
+[0.96.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...v0.94.0
 [0.93.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.92.0...v0.93.0
