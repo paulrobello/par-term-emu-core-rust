@@ -2186,7 +2186,7 @@ Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Automatica
 
 Methods for sending events to all connected clients:
 
-- `send_output(data: str)`: Send terminal output data
+- `send_output(data: str)`: Send terminal output data. Raises `RuntimeError` if the session's output queue is full (backpressure: the chunk was dropped, not delivered; poll `dropped_messages` and slow the producer). `send_output_blocking`/`send_output_lossy` variants exist on the Rust side only.
 - `send_resize(cols: int, rows: int)`: Send terminal resize event
 - `send_title(title: str)`: Send title change
 - `send_bell()`: Send bell event
