@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- mux: the agent-integration modules (`agent_resume`, `discovery`,
+  `plugins`, `git_status`, `worktree`, `win_resume`, `machine_config`,
+  `doctor`, `host_probe`, `foreground`) move grouped under
+  `crates/par-mux/src/mux/agent/` (audit ARC-008); `#[path]` declarations
+  keep every published module path (`crate::mux::plugins`, …) and every
+  nextest full test name identical — no import site changed.
+- mux: a scoped tree-lock handle (`crate::mux::tree::with_tree` /
+  `with_tree_mut`, `crates/par-mux/src/mux/tree/lock.rs`) and a raw-site
+  ratchet gate (`mux-lock-sites-check`, baseline 109 recorded in
+  `scripts/check_mux_lock_sites.py`) join `make checkall` (audit
+  ARC-005); 23 sites in `dispatch/panes.rs` and the agents' `observe`
+  snapshot convert to the handle with the lock extents preserved exactly.
+
 ### Added
 - The macOS `par-mux` release archives now stage the `Par-mux.app` TCC
   shim: `deployment.yml` builds, Developer ID-signs, notarizes, and
