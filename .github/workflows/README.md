@@ -12,9 +12,9 @@ This directory contains the GitHub Actions workflows that build, test, and publi
 | **Fuzz** | `fuzz.yml` | Manual (`workflow_dispatch`) + nightly schedule (`17 6 * * *`) | 10-min bounded libFuzzer run per target over every target in the matrix; crash artifacts uploaded on failure |
 | **Dependency Audit** | `deps-audit.yml` | Weekly schedule (Mondays `23 7 * * 1`) + manual (`workflow_dispatch`) | cargo-deny advisories/sources/bans over the workspace + frontend and Python dependency audits |
 | **Publish 🐍 📦 to TestPyPI** | `publish-testpypi.yml` | Manual (`workflow_dispatch`) | Build + publish to TestPyPI + verify install |
-| **Publish to crates.io** | `publish-crates.yml` | Manual (`workflow_dispatch`) | Standalone crates.io publish (idempotent; for republishing without a full release) |
-| **Claude Code** | `claude.yml` | `@claude` mention in an issue/PR comment or issue body | Run a Claude Code session on GitHub that answers the mention |
-| **Claude Code Review** | `claude-code-review.yml` | Pull request opened/synchronized | AI review comment on the PR (quality, bugs, performance, security, test coverage) |
+| **Publish to crates.io** | `publish-crates.yml` | Reusable (`workflow_call`, invoked by `deployment.yml`) + manual (`workflow_dispatch`) | The single copy of the ordered crates.io publish sequence; also dispatchable standalone to republish without a full release |
+| **Claude Code** | `claude.yml` | Disabled (`disabled_manually`); author-gated — see below | Run a Claude Code session on GitHub that answers a `@claude` mention |
+| **Claude Code Review** | `claude-code-review.yml` | Disabled (`disabled_manually`); author-gated — see below | AI review comment on the PR (quality, bugs, performance, security, test coverage) |
 
 All release/publish workflows are **manual-dispatch only** — none of them run on push or PR. The exception is `ci.yml`, which additionally runs its cheap gates (version check, lint, FFI drift) and single-OS test/mux legs on every pull request; the full OS matrix, Windows mux, wheels, feature matrix, and xcframework stay manual. The everyday quality gate is the local pre-commit setup (`make pre-commit-run`, also enforced on commit); the release workflows are run on demand.
 
@@ -29,6 +29,7 @@ version-check ──┬─► build-streaming-binaries  (5 targets)
                 ├─► macos    (x86_64 + universal2 × py 3.12/3.13/3.14)
                 ├─► windows  (x86_64 × py 3.12/3.13/3.14)
                 ├─► sdist
+                ├─► ios-xcframework          (TerminalCore.xcframework artifact)
                 └─► package-web-frontend
                               │
                               ▼
@@ -38,7 +39,7 @@ version-check ──┬─► build-streaming-binaries  (5 targets)
                   GitHub Release v$VERSION
 ```
 
-**Jobs (9):**
+**Jobs (10):**
 
 1. **Verify Version Consistency** — asserts `Cargo.toml`, `pyproject.toml`, and `__init__.py` agree on the version; exports it for downstream jobs.
 2. **Build streaming binary** (matrix, 5 targets) — builds the standalone `par-term-streamer` server binary for Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64 (`--no-default-features --features streaming-bin`). Linux ARM64 cross-compiles with `gcc-aarch64-linux-gnu`; Unix binaries are stripped.
@@ -46,9 +47,10 @@ version-check ──┬─► build-streaming-binaries  (5 targets)
 4. **linux / macos / windows** (matrix × Python 3.12/3.13/3.14) — builds wheels via `PyO3/maturin-action`. Linux ARM64 uses QEMU. x86_64 runners also install the wheel and run `pytest` (PTY/ioctl tests are ignored; Windows uses `-k "not pty"`). macOS builds both x86_64 and universal2 wheels.
 5. **Build source distribution** — `maturin sdist`.
 6. **Package web terminal frontend** — archives the committed `web_term/` directory into `par-term-web-frontend-v$VERSION.tar.gz` and `.zip`.
-7. **Create GitHub Release** — Sigstore-signs the wheels + sdist, creates release `v$VERSION` (`--generate-notes --latest`), and uploads the wheels, streaming binaries, par-mux archives + merged `SHA256SUMS`, and web-frontend archives.
-8. **Publish to PyPI** — trusted publishing (OIDC), `skip-existing`, environment `pypi`.
-9. **Publish to crates.io** — publishes the `par-term-emu-derive` sub-crate **first** (crates.io strips `path` deps, so the sub-crate must exist on the registry before the main crate can resolve it), then the main crate with `--no-verify` (the PyO3 cdylib can't link libpython standalone at publish time; it is verified via `make dev` + the test suite). Uses `CARGO_REGISTRY_TOKEN`.
+7. **Build iOS xcframework** — `make xcframework` on macOS (targets `aarch64-apple-ios` + `aarch64-apple-ios-sim`), asserts `Cargo.lock` is current first, zips `TerminalCore.xcframework`, and uploads it as the `ios-xcframework` artifact (1-day retention). The release job downloads it and attaches it to the release.
+8. **Create GitHub Release** — carries `environment: release`, so the run **waits for owner approval** at this job before it starts; the pause is the expected approval stop, not a hang. Downloads the xcframework artifact. **minisign-signs** the streaming binaries, par-mux archives, and web-frontend archives with `MINISIGN_SECRET_KEY` (the verifier pins public key `7D5A457F1AB85B55`); the wheels + sdist ride **Sigstore** signing instead. Creates release `v$VERSION` (`--generate-notes --latest`) and uploads everything.
+9. **Publish to PyPI** — trusted publishing (OIDC), `skip-existing`, environment `pypi`.
+10. **Publish to crates.io** — the ordered four-step publish: the `par-term-emu-derive` sub-crate **first** (crates.io strips `path` deps, so the sub-crate must exist on the registry before dependents can resolve it), then the `par-term-emu-core` member, then the `par-mux` member (each followed by an index-propagation wait), then the root crate with `--no-verify` (the PyO3 cdylib can't link libpython standalone at publish time; it is verified via `make dev` + the test suite). Publish failures fail the job — no `continue-on-error` fallback. This job **is the reusable workflow** `.github/workflows/publish-crates.yml` (`workflow_call`), invoked by `deployment.yml`; ARC-004 made it the single copy of the ordering after the deployment copy drifted from it. Uses `CARGO_REGISTRY_TOKEN`.
 
 **Workflow permissions:** `contents: write` (create release + upload assets), `id-token: write` (PyPI trusted publishing + Sigstore signing).
 
@@ -87,8 +89,8 @@ gh release view v$VERSION --repo paulrobello/par-term-emu-core-rust
 
 ## Other workflows
 
-### `ci.yml` — CI (manual gate)
-Manual-only. Runs the same version-consistency check, then a **test** matrix (ubuntu/macos/windows × Python 3.12/3.13/3.14), a **lint** job (`cargo fmt --check`, `cargo clippy --all-targets --features python,streaming`, `ruff format --check`, `ruff check`, `pyright`), and a **build** job (maturin wheel on each OS). It also runs the `make checkall` FFI drift gates (**ffi-drift**: `make ffi-header-check ffi-surface-check` with cbindgen pinned to the version that generated `include/terminal_core.h`) and an **xcframework** job (`make xcframework` on macOS, no upload; release artifacts still come from `deployment.yml`). No publishing. Use it for an on-demand full multi-OS gate independent of local pre-commit.
+### `ci.yml` — CI
+Runs on every pull request and on demand (`workflow_dispatch`, with an `os-scope` input that narrows the test/mux matrices; wheels, the feature matrix, and the xcframework run only on a full `all` dispatch). Pull requests run the cheap gates — the version check, a **lint** job (`cargo fmt --check`, `cargo clippy --all-targets --features python,streaming`, `ruff format --check`, `ruff check`, `pyright`), the `make checkall` FFI drift gates (**ffi-drift**: `make ffi-header-check ffi-surface-check` with cbindgen pinned to the version that generated `include/terminal_core.h`), **web-term-drift**, and single-OS **test**/**mux-test**/**integrations-test** legs; the full test matrix (ubuntu/macos/windows × Python 3.12/3.13/3.14), the **build** job (maturin wheel on each OS), the **features** matrix, and the **xcframework** job (`make xcframework` on macOS, no upload; release artifacts still come from `deployment.yml`) run on a full dispatch. The version-check job asserts `Cargo.toml`, `pyproject.toml`, and `__init__.py` agree and then runs the derive spec check (`scripts/check_derive_version.py`) and the core lockstep check (`scripts/check_core_version.py`) **inside the same job**. No publishing. Use it for an on-demand full multi-OS gate independent of local pre-commit.
 
 ### `publish-testpypi.yml` — TestPyPI
 Manual-only. Builds wheels for 5 platforms (Linux x86_64/aarch64, macOS x86_64/universal2, Windows) on **Python 3.14 only**, plus an sdist, publishes to TestPyPI via trusted publishing (environment `testpypi`), then verifies installation by importing `Terminal`/`PtyTerminal` and checking `__version__`.
@@ -96,18 +98,19 @@ Manual-only. Builds wheels for 5 platforms (Linux x86_64/aarch64, macOS x86_64/u
 ### `publish-crates.yml` — standalone crates.io publish
 Manual-only, with a `skip_tests` input. Checks whether the version already exists on crates.io (`cargo search`); if not, runs tests, dry-runs, then publishes with `CARGO_REGISTRY_TOKEN`. Idempotent — use it to republish or repair a crates.io release without rebuilding the Python wheels or cutting a new GitHub release.
 
-### `claude.yml` — Claude Code on mentions
-The only event-triggered workflow besides code review: runs when an issue comment, PR review comment, PR review, or new issue contains `@claude`. Starts a Claude Code session (via `anthropics/claude-code-action`) authenticated with `CLAUDE_CODE_OAUTH_TOKEN`, which reads the mention and responds. It can also read CI results on PRs (`actions: read`).
+### `claude.yml` — Claude Code on mentions (disabled)
+Both Claude workflows are **disabled** (`disabled_manually` per the GitHub API); nothing below runs today. When re-enabled, `claude.yml` fires when an issue comment, PR review comment, PR review, or new issue contains `@claude` and starts a Claude Code session (via `anthropics/claude-code-action`) authenticated with `CLAUDE_CODE_OAUTH_TOKEN`, which reads the mention and responds; it can also read CI results on PRs (`actions: read`). The job is **author-gated** (SEC-003): the `if:` requires the commenter's `author_association` to be `OWNER`, `MEMBER`, or `COLLABORATOR`, the action runs with `allowed_non_write_users: 'none'`, and the job grants no `id-token: write`. Keep those gates in place when re-enabling.
 
-### `claude-code-review.yml` — AI review on PRs
-Runs on every PR open/update. Claude reviews the diff for code quality, bugs, performance, security, and test coverage — using the repository's CLAUDE.md for conventions — and posts the review as a PR comment via `gh pr comment` (tool access restricted to read-only `gh` commands). Authenticated with `CLAUDE_CODE_OAUTH_TOKEN`.
+### `claude-code-review.yml` — AI review on PRs (disabled)
+Disabled like `claude.yml`. When enabled it runs on every PR open/update **by a trusted author** — the same SEC-003 gate: the job's `if:` requires `author_association` `OWNER`/`MEMBER`/`COLLABORATOR`, the action runs with `allowed_non_write_users: 'none'`, and no `id-token: write`. Claude reviews the diff for code quality, bugs, performance, security, and test coverage — using the repository's CLAUDE.md for conventions — and posts the review as a PR comment via `gh pr comment` (tool access restricted to read-only `gh` commands). Authenticated with `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ## Required secrets
 
 | Secret | Used by | Purpose |
 |--------|---------|---------|
 | `DISCORD_WEBHOOK` | all publishing jobs | Success notifications (`continue-on-error: true`, so a bad webhook never fails a release) |
-| `CARGO_REGISTRY_TOKEN` | `publish-crates` job in `deployment.yml`, and `publish-crates.yml` | crates.io publish |
+| `CARGO_REGISTRY_TOKEN` | `publish-crates.yml` (invoked by `deployment.yml`) and standalone `publish-crates.yml` dispatches | crates.io publish |
+| `MINISIGN_SECRET_KEY` | `github-release` job in `deployment.yml`, held by the `release` environment | minisign-signs the streaming binaries, par-mux archives, and web-frontend archives (verifier pins public key `7D5A457F1AB85B55`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude.yml`, `claude-code-review.yml` | Claude Code OAuth token for `anthropics/claude-code-action` |
 
 PyPI and TestPyPI use **trusted publishing (OIDC)** — no API-token secret is required, but the trusted publisher must be registered on each registry (see below).
@@ -135,15 +138,17 @@ crates.io uses a token (`CARGO_REGISTRY_TOKEN`) rather than OIDC.
 | `ci.yml` | `contents: read` | Checkout only |
 | `publish-testpypi.yml` | `contents: read` (publish job adds `id-token: write`) | Checkout; TestPyPI trusted publish |
 | `publish-crates.yml` | `contents: read` | Checkout only |
-| `claude.yml` | `contents`, `pull-requests`, `issues`, `actions`: read; `id-token: write` | Read the repo/PR/issue + CI results; action authentication |
-| `claude-code-review.yml` | `contents`, `pull-requests`, `issues`: read; `id-token: write` | Read the PR; action authentication |
+| `claude.yml` | `contents`, `pull-requests`, `issues`, `actions`: read — no `id-token` (SEC-003) | Read the repo/PR/issue + CI results; author-gated at the job `if:` |
+| `claude-code-review.yml` | `contents`, `pull-requests`, `issues`: read — no `id-token` (SEC-003) | Read the PR; author-gated at the job `if:` |
 
 ## Troubleshooting
 
 - **Discord notification not sent** — verify the `DISCORD_WEBHOOK` secret. Notifications use `continue-on-error: true`, so they never fail the workflow.
+- **The run waits at Create GitHub Release** — that job carries `environment: release`, which requires owner approval; approve (or reject) the deployment in the GitHub UI. The pause is the approval stop, not a hang.
+- **minisign signatures missing or verify fails** — the `MINISIGN_SECRET_KEY` secret lives in the `release` environment (not repo-level); verifiers pin public key `7D5A457F1AB85B55`.
 - **PyPI publish fails** — confirm the trusted publisher is configured (workflow filename and environment name must match exactly), the version doesn't already exist on PyPI, and the `publish` job has `id-token: write`.
-- **crates.io publish fails** — confirm `CARGO_REGISTRY_TOKEN` is set and valid. The `par-term-emu-derive` sub-crate must publish first; both publish steps use `continue-on-error`, so check the job logs to confirm each actually published.
-- **Version check fails** — `Cargo.toml`, `pyproject.toml`, and `__init__.py` must agree. (The two `derive/Cargo.toml` entries are not checked by the job — keep them in sync manually.)
+- **crates.io publish fails** — confirm `CARGO_REGISTRY_TOKEN` is set and valid. The `par-term-emu-derive` sub-crate publishes first, and a publish failure fails the job (no `continue-on-error` fallback), so check the job logs for the failing step.
+- **Version check fails** — `Cargo.toml`, `pyproject.toml`, and `__init__.py` must agree. CI's version-check job additionally runs the derive spec check (`scripts/check_derive_version.py`) and the core lockstep check (`scripts/check_core_version.py`) inside the same job; the release workflow's version-check job does not run those two scripts, so keep the derive entries in sync with `make set-version`.
 - **`macos-latest` deprecation annotation** — informational only (the label migrates to macOS 26); it does not fail the run.
 
 ## Resources
