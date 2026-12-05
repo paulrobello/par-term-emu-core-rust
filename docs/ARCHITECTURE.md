@@ -2,7 +2,7 @@
 
 Comprehensive internal architecture documentation for par-term-emu-core-rust, a high-performance terminal emulator library written in Rust with Python bindings.
 
-> **Last verified against v0.91.0 (2026-11-27).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release. Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
+> **Last verified against v0.95.0 (2026-12-04).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
 
 ## Table of Contents
 
@@ -159,6 +159,7 @@ Manages the 2D terminal buffer with modular organization:
 - `erase.rs` - Erase operations (line, display, scrollback)
 - `export.rs` - Text and content export
 - `rect.rs` - Rectangle operations (copy, fill)
+- `reflow.rs` + `reflow/` - The visible-screen reflow algorithm, ported from xterm.js 6.1's buffer resize; this is the implementation behind the resize behavior described below
 - `scroll.rs` - Scrolling operations
 - `snapshot.rs` - `GridSnapshot`, the capture/restore type for Instant Replay and par-mux persistence (re-exported by `terminal::replay_snapshot`, so the grid never depends on the terminal layer)
 - `zone.rs` - Semantic zone tracking
@@ -270,6 +271,8 @@ The main terminal emulator that ties everything together, organized into submodu
   - `kitty/` - Kitty graphics protocol: `mod.rs` (`KittyParser`), `parse.rs` (chunk accumulation, key/value parsing, payload assembly), `dispatch.rs` (delete/placement/transmit/frame/animation commands), `decode.rs` (transmission media with filesystem safety gates, pixel formats)
   - `iterm.rs` - iTerm2 inline images implementation
   - `placeholder.rs` - Placeholder character management
+  - `frames.rs` - Kitty animation frames as the protocol defines them (frame 1 is the image; `a=f` with `r=N` composes on top)
+  - `snapshot.rs` - Lock-light graphics capture (ARC-004 remainder): reads a terminal's graphics for a screenshot or export under one short capture instead of holding the lock for the whole render
   - `serialization.rs` - Graphics state serialization (snapshots/replay)
 - **Features**: Image reuse, scrolling, animation, composition modes
 
@@ -305,23 +308,19 @@ The main terminal emulator that ties everything together, organized into submodu
 - Control plane:
   - `server/` - the socket server: `mod.rs` (accept loop, one writer thread per client), `protocol.rs` (bounded line reads, eviction-aware writes, reply classification), `client.rs` (per-client registration and the read-dispatch-reply loop), `broadcast.rs` (client fan-out, pane output wiring, layout/exit replays), `reap.rs` (dead-pane reaping), `endpoint.rs` (hook-only per-pane endpoints, ENH-039)
   - `command/` - control-command parsing (`parse_command` → `MuxCommand`), one file per verb group: `sessions.rs`, `windows.rs`, `panes.rs`, `keys.rs`, `buffers.rs`, `agents.rs`, `streams.rs`, `worktrees.rs`, `layouts.rs` (named layouts), `uploads.rs` (client file uploads); the `mutates()` persistence rule lives in `mod.rs`
-  - `dispatch/` - private per-command handlers, one file per group (`sessions.rs`, `windows.rs`, `panes.rs`, `buffers.rs`, `agents.rs`, `worktrees.rs`, `layouts.rs`, `uploads.rs`, `client.rs`) plus the shared post-dispatch tail in `mod.rs`; reached only through `server`
-  - `emit.rs` (wire lines and `%`-notifications), `ids.rs` (`$N`/`@N`/`%N` ids and allocation), `ipc.rs` (Unix socket / Windows named pipe transport) plus `ipc/rows.rs` (typed reply rows for the fixed-shape listings, shared by the daemon's emitters and the clients that parse them, ARC-130), `client.rs` (`MuxClient`), `discovery.rs` (registry of running daemons plus a stale-entry probe), `config/` (daemon/client settings, TOML parsing, reload reporting, chords; `<config dir>/par-mux/config.toml`)
+  - `dispatch/` - private per-command handlers, one file per group (`sessions.rs`, `windows.rs`, `panes.rs`, `buffers.rs`, `agents.rs`, `worktrees.rs`, `layouts.rs`, `uploads.rs`, `client.rs`) plus the shared post-dispatch tail in `mod.rs`; the groups' unit tests sit beside them (`agents_tests.rs`, `worktrees/`); reached only through `server`
+  - `emit.rs` (wire lines and `%`-notifications), `ids.rs` (`$N`/`@N`/`%N` ids and allocation), `ipc.rs` (Unix socket / Windows named pipe transport) plus `ipc/rows.rs` (typed reply rows for the fixed-shape listings, shared by the daemon's emitters and the clients that parse them, ARC-130), `handshake.rs` (the connect-time daemon version/feature exchange shared by every control client, including the attach client and the streamer's `MuxSessionFactory`), `client.rs` (`MuxClient`), `discovery.rs` (in `agent/`, registry of running daemons plus a stale-entry probe), `config/` (daemon/client settings, TOML parsing, reload reporting, chords; `<config dir>/par-mux/config.toml`)
 - State:
-  - `tree/` - the session/window/pane tree, the server's single source of truth: `mod.rs` (types and lookups), `lifecycle.rs` (creation, respawn, renames, session environment, kill cascades), `layout_ops.rs` (splits, selection, zoom, moves, resizes, and the `mutate_layout` choke point, ARC-090), `worktrees.rs` (git-worktree workspace grouping, derived from each link's repo key)
+  - `tree/` - the session/window/pane tree, the server's single source of truth: `mod.rs` (types and lookups), `lock.rs` (ARC-005: the scoped tree-lock handle over the daemon's one global mutex; the `mux-lock-sites-check` gate bounds new raw lock sites), `lifecycle.rs` (creation, respawn, renames, session environment, kill cascades), `layout_ops.rs` (splits, selection, zoom, moves, resizes, and the `mutate_layout` choke point, ARC-090), `worktrees.rs` (git-worktree workspace grouping, derived from each link's repo key)
   - `layout.rs` (a window's binary split tree and its geometry), `pane/` (PTY panes + env contract: `mod.rs`, `state.rs`, `lifecycle.rs`, `output.rs`, `snapshot.rs`, `error.rs`), `persist.rs` (save format, quarantine, restore, and the named-layout store), `uploads.rs` (bounded staging for client file uploads: `upload-commit` materializes the bytes under one staging directory and bracket-pastes the file's path into the target pane)
-- Agent layer: `hooks/` (hook-report grammar: `mod.rs` dispatch, `report.rs`, `telemetry.rs`, `seen.rs` (derived `done` state), `release.rs`), `scrape/` (fallback state tier, patterns in `patterns/*.toml`: `source.rs`, `matcher.rs`, `tick.rs`), `agent_resume.rs`, `foreground.rs` (process-table snapshot for `pane-info cmd=` and hook-claim liveness), `host_probe.rs` (30 s disk and git host-telemetry sweep, hardened git), `win_resume.rs` (Windows resume transport), `integrations/` (the agent-state integrations: claude/codex/grok/muse session hooks merged into config-entry agents' settings files without disturbing user bytes, config-entry hooks for droid/copilot/cursor/qwen/qodercli/devin/kimi/mastracode/agy, plus the pi/omp extension files — installed by the `--install-agent-*`/`--heal-agent-hooks` one-shot flags; compiled only with `mux-bin`), `skill_installer.rs` (`--install-skill` writes the SKILL.md embedded from `crates/par-mux/skills/par-mux/`; compiled only with `mux-bin`)
+- Agent layer: `hooks/` (hook-report grammar: `mod.rs` dispatch, `report.rs`, `telemetry.rs`, `seen.rs` (derived `done` state), `release.rs`), `scrape/` (fallback state tier, patterns in `patterns/*.toml`: `source.rs`, `matcher.rs`, `tick.rs`), `integrations/` (the agent-state integrations: claude/codex/grok/muse session hooks merged into config-entry agents' settings files without disturbing user bytes, config-entry hooks for droid/copilot/cursor/qwen/qodercli/devin/kimi/mastracode/agy, plus the pi/omp extension files — installed by the `--install-agent-*`/`--heal-agent-hooks` one-shot flags; compiled only with `mux-bin`), `skill_installer.rs` (`--install-skill` writes the SKILL.md embedded from `crates/par-mux/skills/par-mux/`; compiled only with `mux-bin`), and the `agent/` directory (ARC-008): ten files that stay at their published module paths through `#[path]` declarations in `mux/mod.rs` — `agent_resume.rs` (session resume for hook-reported agents), `discovery.rs` (registry of running daemons plus a stale-entry probe), `doctor.rs` (the macOS responsible-process attribution check behind the `doctor` control verb), `foreground.rs` (process-table snapshot for `pane-info cmd=` and hook-claim liveness), `git_status.rs` (the sidebar git badge's daemon-side resolver: one background `git status -sb` read per displayed chain, served from cache so the reply path never spawns git), `host_probe.rs` (30 s disk and git host-telemetry sweep, hardened git), `machine_config.rs` (saved machines: SSH profiles under `[machines.<label>]` and the ssh invocation a `--machine` relay runs; credentials never enter the file), `plugins.rs` (the plugin tier: manifests under `<state-dir>/par-mux/plugins/<name>/` whose hooks run shell commands when the daemon emits matching control notifications), `win_resume.rs` (Windows resume transport), `worktree.rs` (git plumbing for the `worktree-*` control commands: argv-only git runs, no shell)
 - Daemon services and client configuration:
   - `events.rs` - the durable pane lifecycle event ring (pushed notifications are lossy by design; the ring is not)
-  - `git_status.rs` - the sidebar git badge's daemon-side resolver: one background `git status -sb` read per displayed chain, served from cache so the reply path never spawns git
   - `process_cpu.rs` - cumulative process-group CPU for a pane's child tree, behind pane-info's `cpu_ms=` token
   - `pane_stream.rs` - raw pane streams for local clients: the client half of `observe-pane` (read-only) and `control-pane` (writable)
-  - `plugins.rs` - the plugin tier: manifests under `<state-dir>/par-mux/plugins/<name>/` whose hooks run shell commands when the daemon emits matching control notifications
   - `metrics.rs` + `metrics/` - OpenTelemetry metrics behind two gates: the `otel` cargo feature (`metrics/stub.rs` compiles an identical-API no-op without it) and the runtime switch `--otel-enabled` / `PAR_MUX_OTEL_ENABLED`; thin per-binary config over the shared OTLP layer (ARC-001)
   - `update.rs` - update channel selection for the CLI; fetching, verification, and replacement live in `self_update`
   - `shutdown_inhibit.rs` - logind shutdown inhibitor (Linux, `shutdown-inhibit` feature): holds a delay lock and requests an immediate state save when logind announces `PrepareForShutdown`
-  - `machine_config.rs` - saved machines: SSH profiles under `[machines.<label>]` and the ssh invocation a `--machine` relay runs (credentials never enter the file)
-  - `worktree.rs` - git plumbing for the `worktree-*` control commands: argv-only git runs (no shell), one-line errors fit for a `%error` body
   - `theme.rs` - render-mode color themes (`[client] theme` / `theme-dark` / `theme-light`): built-in presets resolved to the colors the attach chrome paints with
   - `popup.rs` - the `[[client.popup]]` config shape, its validation, and the floating box geometry (the attach renderer's overlay lives in `attach/render/popup.rs`)
   - `test_wait.rs` - load-independent test waits shared by the lib's unit tests and the `tests/` integration suites (test-only, never part of the published API)
@@ -336,6 +335,8 @@ The main terminal emulator that ties everything together, organized into submodu
   - `render/navigate.rs` - management chords and window/session/workspace switches through the select-then-resync contract
   - `render/session.rs` - seeding a window, feeding pane bytes, host resize, status row and tab strip
   - `render/sidebar.rs` - the workspace side panel
+
+  Both `attach/` and `attach/render/` have grown many per-concern files beyond these highlights (`chrome.rs`, `frame.rs`, `emulator.rs`, `copy_mode.rs`, `drag.rs`, `glyphs.rs`, `kitty.rs`, `overlay.rs`, `paint.rs`, `toast.rs`, `trace.rs`, and more), so the directories are authoritative: `ls crates/par-mux/src/mux/attach/ crates/par-mux/src/mux/attach/render/` for the current set.
 - Full operational reference: [MUX.md](MUX.md); the D-numbered design decisions cited in its code comments are summarized in [MUX_DECISIONS.md](MUX_DECISIONS.md) (full plan: [par-mux.md](par-mux.md))
 
 **Coprocess Management** (`crates/par-term-emu-core/src/coprocess.rs`)
@@ -362,10 +363,11 @@ The main terminal emulator that ties everything together, organized into submodu
   - `roster.rs` / `roster_watcher.rs` - par-mux agent roster: the `list-agents` parser, and a long-lived watcher that mirrors the roster to clients as `AgentRoster` snapshots plus `AgentStateChanged` deltas
   - `tree_watcher.rs` / `watcher_common.rs` - the same watcher shape for the full workspace/session/window/pane tree (full-replacement snapshots), and the reconnect policy both watchers share
   - `client.rs` - Client connection management
-  - `protocol/` - Streaming protocol definitions, split by direction: `server_messages.rs` (`ServerMessage`, `ConnectedBuilder`), `client_messages.rs` (`ClientMessage`), `events.rs` (`EventType` and the `TerminalEvent` mapping), `common.rs` (shared leaf types), `mux_types.rs` (roster and tree payloads); count the variants in the enums rather than trusting a number here
+  - `protocol/` - Streaming protocol definitions, split by direction: `server_messages.rs` (`ServerMessage`, `ConnectedBuilder`), `client_messages.rs` (`ClientMessage`), `events.rs` (`EventType` and the `TerminalEvent` mapping), `common.rs` (shared leaf types), `mux_types.rs` (roster and tree payloads), `cell_borders.rs` (border-state payloads); count the variants in the enums rather than trusting a number here
   - `proto.rs` - Protocol Buffers wire format with optional zlib compression, plus the `ToWire`/`FromWire` field rules the `ProtoConvert` derive calls (see below)
   - `proto_golden_tests.rs` - Golden wire test: pins every message variant's encoded bytes and decoded value against `testdata/proto_golden.txt`
   - `terminal.pb.rs` - Generated protobuf types (from `proto/terminal.proto` via `build.rs`; do not edit by hand)
+  - `cell_borders.rs` - The cell-border side channel: a session terminal's border state serialized as the wire update a border-capable client draws from (see [7. Cell Borders](#7-cell-borders))
   - `py_convert.rs` - Python dict conversion helpers shared by the streaming bindings
   - `auth_hash.rs` - htpasswd-format hash verification (bcrypt, apr1/MD5-crypt, `{SHA}`) for HTTP Basic Auth (SEC-003)
   - `inline_image.rs` - Bridges a terminal's `GraphicsAdded` events to size-bounded `InlineImage` frames (the announce carries an id, the pixels are fetched once), and `apply_inline_image` ingests a received frame into a mirroring `Terminal`'s graphics store
@@ -415,6 +417,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - Monospace font stack: Monaco, Menlo, Ubuntu Mono, Consolas, monospace
 - `debug.rs` - Debug utilities and logging helpers with formatted output macros
 - `self_update.rs` - Checksum-required GitHub release updater shared by the standalone binaries (`par-term-streamer`, `par-mux`); feature `self-update`, enabled by the root's `streaming-bin` and the member's `mux-bin`
+- `zone.rs` - Semantic zone types (`ZoneType`/`Zone`: Prompt, Command, Output), consumed by `grid/zone.rs` which tracks them in the buffer
 - `conformance_level.rs` - VT terminal conformance level support
   - VT100/VT220/VT320/VT420/VT520 level definitions
   - Feature compatibility management
@@ -424,7 +427,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - Pane output management
 
 **PTY Support**
-- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `coprocess.rs` (forwarding to `CoprocessManager`)
+- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `coprocess.rs` (forwarding to `CoprocessManager`), `tests.rs` (PTY unit tests)
 - `pty_error.rs` - PTY-specific error types
 - `badge.rs` - iTerm2 OSC 1337 SetBadgeFormat parsing and badge format evaluation
 
@@ -672,6 +675,7 @@ The split is a relocation out of a single monolithic `#[pymethods]` block; all m
 
 Other submodules:
 - `pty.rs` - `PyPtyTerminal` (`inner: PtySession`), the PTY-backed class. It reaches the `Terminal` through `PtySession`'s `Arc<RwLock<Terminal>>` rather than owning it directly.
+- `cell_borders.rs` - The module-level cell-border switches: because the classes are frozen (ARC-001), the two host-configuration switches (`Terminal::set_cell_borders`, `Terminal::set_cell_border_features`) ship as free functions, the way the width and color helpers do.
 - `common.rs` - Shared Terminal-access macros (ARC-003/QA-001): a family of `impl_terminal_*!` macros (getters, setters, color setters, Sixel/Kitty graphics, recording, search/selection, exports, screenshots, and more) generate identical methods for both `PyTerminal` and `PyPtyTerminal` from one body, via the `TerminalAccess` trait that abstracts over "owns a `Terminal` directly" vs. "reaches it through an `Arc<RwLock<Terminal>>`". This is why most methods appear on both classes without duplicated code. List the families with `grep -n 'macro_rules! impl_terminal_' src/python_bindings/common.rs`.
 - `screenshot_config.rs` - `PyScreenshotConfig` (`ScreenshotConfig`), a reusable options object for `screenshot_config()`/`screenshot_to_file_config()` so callers don't repeat 16+ keyword args per call (QA-005, added 0.43.0)
 - `types/` - Data types directory (formerly a single ~4,000-line `types.rs`, now split by domain: `clipboard.rs`, `color.rs`, `graphics.rs`, `metrics.rs`, `mouse.rs`, `notification.rs`, `recording.rs`, `screen.rs`, `selection.rs`, `shell.rs`, `trigger.rs`, with `mod.rs` re-exporting every `Py*` type so `python_bindings::types::PyX` and the crate-level re-exports are unchanged). Holds PyAttributes, PyScreenSnapshot, PyShellIntegration, PyGraphic, PyTmuxNotification, PySearchMatch, PyDetectedItem, PySelection, PyScrollbackStats, PyBookmark, PyPerformanceMetrics, and many more.
@@ -923,6 +927,9 @@ The API is a set of free functions in `screenshot/mod.rs`; the `Terminal::screen
    - **Raster formats**: PNG, JPEG, BMP (via `image` crate)
    - **Vector format**: SVG (custom implementation for scalable text)
 
+8. **Lock-light rendering** (`snapshot.rs`)
+   - **Purpose**: the capture path under `render_terminal` — reads the grid view, cursor, theme values, and graphics in one short pass so callers hold the terminal's lock for the capture, not for the encode
+
 ### Font Rendering Pipeline
 
 ```mermaid
@@ -1079,6 +1086,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `bitflags` - Bit flag management
 - `regex` - Regular expression support
 - `serde` + `serde_json` + `serde_yaml_ng` - Serialization support
+- `lru`, `memchr`, `percent-encoding`, `smallvec`, `unicode-normalization`, `unicode-segmentation`, `url` - General-purpose helpers: LRU caches, fast substring search, URL parsing and percent-encoding, small-vector spill, and the Unicode segmentation/normalization behind the grapheme, width, and normalization config modules
 
 **Screenshot/rendering support:**
 - `image` - Image encoding/decoding (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TGA, TIFF, WebP)
@@ -1095,13 +1103,12 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `anyhow` - Error handling (binary-only, via `streaming-bin`)
 - `tracing` + `tracing-subscriber` - Logging (binary-only, via `streaming-bin`)
 - `reqwest` - HTTP client with rustls-tls, for frontend downloads (binary-only, via `streaming-bin`)
-- `flate2` + `tar` - Archive extraction (tar is binary-only, via `streaming-bin`)
+- `flate2` + `tar` - zlib/gzip decompression for archive extraction (`tar` is binary-only, via `streaming-bin`) and Kitty graphics `o=z` payload decompression (core member)
 - `prost` + `prost-build` - Protocol Buffers (`prost-build` only via `regenerate-proto`)
 - `rustls` + `tokio-rustls` - TLS support
 - `axum-server` - TLS server support
 - `bcrypt` + `md-5` + `sha1` - HTTP Basic Auth hash verification (SEC-003; replaced the unmaintained `rustls-pemfile` per RUSTSEC-2025-0134)
-- `headers` - HTTP header types for auth
-- `sysinfo` - System resource statistics for `SystemStats` events
+- `sysinfo` - System resource statistics for `SystemStats` events (streamer) and pane child-process CPU samples (`par-mux`)
 - `subtle` + `zeroize` - Constant-time credential comparison and secret wiping
 - `sha2` - Release-asset checksum verification (binary-only, via `streaming-bin`)
 - `opentelemetry` + `opentelemetry_sdk` + `opentelemetry-otlp` - OTLP metrics export (feature `otel`, default off; the three release in lockstep, versions declared once in the workspace dependency table and compiled by the par-term-emu-core member's shared otel module)
@@ -1110,12 +1117,16 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `sha2` + `semver` + `tempfile` + `minisign-verify` - Checksum-required release download, version comparison, atomic binary replacement, and detached-minisign release-signature verification for `self_update.rs`
 
 **Multiplexer dependencies (`par-mux` member, optional, feature-gated):**
-- `interprocess` - Unix socket / Windows named pipe transport (`mux`)
+- `interprocess` - Unix socket / Windows named pipe transport (`mux`; the root also uses it for the streaming `MuxSessionFactory`)
 - `toml` + `dirs` - Config file and per-user directories (`mux`)
+- `toml_edit` - Comment-preserving in-place `config.toml` edits (`mux-bin`, `attach`)
+- `crossbeam-channel` - The daemon tick's click wake instead of riding out the poll remainder (`mux`)
 - `jsonc-parser` - Lenient JSONC parsing for the agent-settings files the `integrations/` installers merge into (`mux-bin`)
+- `clap` + `clap_complete` - Daemon CLI and shell-completion generation (`mux-bin`)
 - `nix` (Unix) and `widestring` + `windows-sys` (Windows) - Platform process and terminal calls (`mux`)
-- `clap` - Daemon CLI (`mux-bin`)
 - `crossterm` + `ratatui` - The attach client's input and render-mode painting (`attach`)
+- `zbus` + `futures-lite` - The logind shutdown inhibitor (Linux, `shutdown-inhibit`)
+- `image` - Workspace dependency the pane unit tests reuse for a Kitty-retention PNG round-trip
 
 **Development dependencies:**
 - `pyo3` (features: auto-initialize) - Python test support
@@ -1224,7 +1235,7 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
 
 #### Test Job
 - **Steps:**
-  1. Build the extension (`maturin develop --release --locked`) and check the `_native.pyi` stub ships and type-checks
+  1. Build the extension (`maturin develop --release --locked`), check the `_native.pyi` stub ships and type-checks, then regenerate it and fail on drift (ARC-001)
   2. Root Rust tests with `ffi`, root streaming tests, and the `python-test` binding tests
   3. `par-term-emu-core` member tests (`cargo test -p par-term-emu-core ...`)
   4. Python tests: `pytest tests/ -v --timeout=5 --timeout-method=thread`, with the PTY family excluded (`test_pty.py`, `test_ioctl_size.py`, `test_pty_resize_sigwinch.py`, `test_nested_shell_resize.py`, `test_pty_screenshot.py`) because hosted runners hang on PTY I/O
@@ -1255,7 +1266,10 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
 
 ```bash
 # The fast local gate: non-mutating (fmt --check, clippy, ruff, pyright via lint-check),
-# plus the doc, FFI header, mux-docs, version, and stub gates and the full test suites
+# plus the doc gates (links, path citations, mux docs, caps table, env docs), the FFI
+# header/surface, version/lockstep, surface-ratchet (api-surface, terminal-fields,
+# handler-surface, mux-lock-sites), mux-schema/completions, and stub gates, and the
+# full test suites
 make checkall
 
 # Auto-fixers
@@ -1280,8 +1294,8 @@ make pre-commit-install  # or: uv run pre-commit install
 - Trailing whitespace removal, end-of-file fixing, mixed line endings
 - YAML/TOML syntax checking, large file and merge conflict detection
 - Rust formatting (`cargo fmt --all`)
-- Rust linting (`cargo clippy`) on the root, the `par-term-emu-core` member, and the `par-mux` member
-- Rust tests on the root (`cargo test --lib --no-default-features --features pyo3/auto-initialize,ffi`) and the core member (`cargo test -p par-term-emu-core --lib --features ffi`)
+- Rust linting (`cargo clippy`) on the root, the `par-term-emu-core` member, the `par-mux` member, and the `attach` feature set
+- Rust tests on the root (`cargo test --lib --no-default-features --features pyo3/auto-initialize,ffi`), the core member (`cargo test -p par-term-emu-core --lib --features ffi`), and the streaming+mux feature combo (`cargo-test-streaming-mux`)
 - Python formatting (`ruff format`)
 - Python linting (`ruff check --fix`)
 - Python type checking (`pyright`)

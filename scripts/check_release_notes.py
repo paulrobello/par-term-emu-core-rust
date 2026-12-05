@@ -15,10 +15,15 @@ ENH-048 also lints the checked section's structure: each Keep-a-Changelog
 subsection at most once, no bullet detached from its ``###`` by a blank line,
 no ``Commit `<this>``` placeholders, backticked repo paths that exist at the
 head ref, and an ``[Unreleased]:`` link based on the newest version heading.
-``--no-structure`` skips that lint (historical audits only).
+``--no-structure`` skips that lint (historical audits only). DOC-003 adds a
+lint over ``docs/ARCHITECTURE.md``'s verification banner: it must not trail
+``Cargo.toml``'s version by more than one release (one release is the
+banner's documented between-cuts tolerance, measured as the CHANGELOG
+versioned headings between the banner's version and the tree's).
 
 Exit codes: 0 clean, 1 missing entries or structure problems, 2
-infrastructure error (missing base tag, no derivable base, git failure).
+infrastructure error (missing base tag, no derivable base, git failure,
+unreadable version sources).
 """
 
 from __future__ import annotations
@@ -47,6 +52,13 @@ UNRELEASED_LINK_RE = re.compile(
     r"^\[Unreleased\]: \S+/compare/(v[^.\s]+\.[^.\s]+\.[^.\s]+)\.\.\.HEAD\s*$",
     re.MULTILINE,
 )
+# DOC-003: the ARCHITECTURE.md verification banner must not trail the tree
+# version by more than one release.
+BANNER_FILE = "docs/ARCHITECTURE.md"
+BANNER_RE = re.compile(r"Last verified against v(\d+\.\d+\.\d+)")
+CARGO_VERSION_RE = re.compile(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', re.MULTILINE)
+VERSION_HEADING_RE = re.compile(r"^\d+\.\d+\.\d+$")
+BANNER_TOLERANCE = 1  # releases a banner may trail the tree version
 
 
 def run_git(root: Path, *args: str) -> str:
@@ -346,6 +358,63 @@ def link_problem(text: str) -> str | None:
     return None
 
 
+def banner_problem(root: Path, changelog_text: str) -> str | None:
+    """DOC-003: the ARCHITECTURE.md banner must not trail the tree by >1 release.
+
+    The banner names the version its verification pass covered and the tree
+    version is ``Cargo.toml``'s. The documented between-cuts tolerance is one
+    release, so the check fails when the banner's version is more than one
+    versioned CHANGELOG heading below the tree's. A banner naming a version
+    with no CHANGELOG section, or a version newer than the tree's, is also a
+    problem.
+    """
+    m = CARGO_VERSION_RE.search((root / "Cargo.toml").read_text(encoding="utf-8"))
+    if m is None:
+        raise RuntimeError('Cargo.toml has no `version = "X.Y.Z"` key')
+    tree = m.group(1)
+
+    versions = [
+        name
+        for name, _ in parse_sections(changelog_text)
+        if VERSION_HEADING_RE.match(name)
+    ]
+    if tree not in versions:
+        raise RuntimeError(
+            f"Cargo.toml version {tree} has no CHANGELOG section; the banner "
+            "trail cannot be computed"
+        )
+
+    banner_text = (root / BANNER_FILE).read_text(encoding="utf-8")
+    m = BANNER_RE.search(banner_text)
+    if m is None:
+        return (
+            f"{BANNER_FILE}: no `Last verified against vX.Y.Z` banner; add one "
+            "naming the version the verification pass covered"
+        )
+    banner = m.group(1)
+    line = banner_text[: m.start()].count("\n") + 1
+    if banner not in versions:
+        return (
+            f"{BANNER_FILE}:{line}: banner names v{banner}, which has no "
+            f"CHANGELOG section (tree is v{tree}); point it at a released "
+            "version"
+        )
+    trail = versions.index(banner) - versions.index(tree)
+    if trail < 0:
+        return (
+            f"{BANNER_FILE}:{line}: banner names v{banner}, which is newer "
+            f"than the tree's v{tree}"
+        )
+    if trail > BANNER_TOLERANCE:
+        return (
+            f"{BANNER_FILE}:{line}: banner names v{banner}, which trails the "
+            f"tree's v{tree} by {trail} releases (tolerance is "
+            f"{BANNER_TOLERANCE}); re-verify the banner's named sections and "
+            "refresh it"
+        )
+    return None
+
+
 def check(
     root: Path, base: str | None, head: str | None, structure: bool = True
 ) -> int:
@@ -371,6 +440,9 @@ def check(
         link = link_problem(text)
         if link is not None:
             problems.append(link)
+        banner = banner_problem(root, text)
+        if banner is not None:
+            problems.append(banner)
 
     print(
         f"release-check: {base}..{head} — checking [{checked}] against "
@@ -450,6 +522,18 @@ def self_test() -> int:
         script_copy = root / "scripts" / "check_release_notes.py"
         script_copy.parent.mkdir(exist_ok=True)
         script_copy.write_text(script.read_text(encoding="utf-8"))
+        # DOC-003: the banner check reads Cargo.toml and the ARCHITECTURE.md
+        # banner, so both must exist from the first scenario on. The banner
+        # starts current with the tree version (0.2.0).
+        (root / "Cargo.toml").write_text(
+            '[package]\nname = "t"\nversion = "0.2.0"\n', encoding="utf-8"
+        )
+        arch = root / "docs" / "ARCHITECTURE.md"
+        arch.parent.mkdir(exist_ok=True)
+        arch.write_text(
+            "# Architecture\n\n> **Last verified against v0.2.0 (2026-01-01).**\n",
+            encoding="utf-8",
+        )
         changelog.write_text(
             "# Changelog\n\n## [0.2.0]\n\n### Added\n"
             f"- sha cited (`{sha_cited[:7]}`)\n"
@@ -615,6 +699,80 @@ def self_test() -> int:
         expect(
             any("outside any ### subsection" in ln for ln in structure_lines(r.stdout)),
             "outside-subsection: STRUCTURE line reported",
+            r.stdout,
+        )
+
+        def banner_structures(out: str) -> list[str]:
+            return [
+                ln
+                for ln in out.splitlines()
+                if ln.startswith("STRUCTURE docs/ARCHITECTURE.md")
+            ]
+
+        one_behind = clean.replace(
+            f"{link_line}\n",
+            "## [0.1.0]\n\n### Added\n- first\n\n" + f"{link_line}\n",
+            1,
+        )
+        trail_two = one_behind.replace(
+            f"{link_line}\n",
+            "## [0.0.9]\n\n### Added\n- older\n\n" + f"{link_line}\n",
+            1,
+        )
+
+        print("scenario: banner one release behind passes (documented tolerance)")
+        changelog.write_text(one_behind, encoding="utf-8")
+        arch.write_text(
+            "# Architecture\n\n> **Last verified against v0.1.0 (2026-01-01).**\n",
+            encoding="utf-8",
+        )
+        r = run_in_root()
+        expect(r.returncode == 0, "banner-one-behind: exit 0", r.stdout + r.stderr)
+
+        print("scenario: banner two releases behind fails (DOC-003)")
+        changelog.write_text(trail_two, encoding="utf-8")
+        arch.write_text(
+            "# Architecture\n\n> **Last verified against v0.0.9 (2026-01-01).**\n",
+            encoding="utf-8",
+        )
+        r = run_in_root()
+        expect(r.returncode == 1, "banner-trail-two: exit 1", r.stdout + r.stderr)
+        expect(
+            any(
+                "trails the tree's v0.2.0 by 2 releases" in ln
+                for ln in banner_structures(r.stdout)
+            ),
+            "banner-trail-two: STRUCTURE line reports the trail",
+            r.stdout,
+        )
+
+        print("scenario: banner naming a version with no CHANGELOG section fails")
+        arch.write_text(
+            "# Architecture\n\n> **Last verified against v9.9.9 (2026-01-01).**\n",
+            encoding="utf-8",
+        )
+        r = run_in_root()
+        expect(r.returncode == 1, "banner-unknown-version: exit 1", r.stdout + r.stderr)
+        expect(
+            any(
+                "which has no CHANGELOG section" in ln
+                for ln in banner_structures(r.stdout)
+            ),
+            "banner-unknown-version: STRUCTURE line names the unknown version",
+            r.stdout,
+        )
+
+        print("scenario: missing banner fails")
+        arch.write_text(
+            "# Architecture\n\nNo verification banner here.\n", encoding="utf-8"
+        )
+        r = run_in_root()
+        expect(r.returncode == 1, "banner-missing: exit 1", r.stdout + r.stderr)
+        expect(
+            any(
+                "no `Last verified against" in ln for ln in banner_structures(r.stdout)
+            ),
+            "banner-missing: STRUCTURE line asks for the banner",
             r.stdout,
         )
 
