@@ -614,6 +614,132 @@ fn compose_sidebar_rail_shows_indices_statuses_and_the_expand_chevron() {
     assert_eq!(AgentStatus::from_state("unknown"), AgentStatus::None);
 }
 
+/// Twenty workspaces and twenty agents — more than a short rail has rows
+/// for — with `ws` and `agent` the active rows.
+fn long_rail_sections(ws: Option<u32>, agent: Option<u32>) -> Vec<super::SidebarSection> {
+    vec![
+        super::SidebarSection {
+            title: "workspaces",
+            rows: (0..20)
+                .map(|i| {
+                    srow(
+                        super::SidebarRowId::Workspace(format!("+{i}")),
+                        "w",
+                        Some(i) == ws,
+                    )
+                })
+                .collect(),
+        },
+        super::SidebarSection {
+            title: "agents",
+            rows: (0..20)
+                .map(|i| srow(super::SidebarRowId::Pane(i), "a", Some(i) == agent))
+                .collect(),
+        },
+    ]
+}
+
+/// The rail keeps each list's active row in view: a list longer than its
+/// rows shows a window that ends at the active entry — from the top of
+/// the list while the top window already holds it, or with no active
+/// entry — and every shown row keeps its own click target.
+#[test]
+fn compose_sidebar_rail_windows_each_list_on_its_active_row() {
+    use super::{SidebarLineKind, SidebarRowId, SIDEBAR_SPLIT_DEFAULT};
+    let compose = |sections: &[super::SidebarSection]| {
+        let lines = super::compose_sidebar_rail(sections, 12, SIDEBAR_SPLIT_DEFAULT);
+        move |y: u16| lines.iter().find(|l| l.y == y).cloned()
+    };
+    // A 12-row rail at the default split: six workspace rows (0..6), the
+    // rule on 6, four agent rows (7..11), the chevron on 11.
+    let at = compose(&long_rail_sections(Some(7), Some(5)));
+    assert_eq!(
+        at(0).unwrap().id,
+        Some(SidebarRowId::Workspace("+2".into())),
+        "the window ends at the eighth workspace"
+    );
+    assert_eq!(
+        at(5).unwrap().id,
+        Some(SidebarRowId::Workspace("+7".into()))
+    );
+    assert!(
+        at(5).unwrap().active,
+        "the active workspace shows on the list's last row"
+    );
+    assert_eq!(at(6).unwrap().kind, SidebarLineKind::Rule);
+    assert_eq!(at(7).unwrap().id, Some(SidebarRowId::Pane(2)));
+    assert_eq!(at(10).unwrap().id, Some(SidebarRowId::Pane(5)));
+    assert!(
+        at(10).unwrap().active,
+        "the active agent shows on the list's last row"
+    );
+    assert_eq!(
+        at(11).unwrap().id,
+        Some(SidebarRowId::Collapse),
+        "the chevron keeps its row"
+    );
+    for (ws, agent) in [(Some(5), Some(3)), (None, None)] {
+        let at = compose(&long_rail_sections(ws, agent));
+        assert_eq!(
+            at(0).unwrap().id,
+            Some(SidebarRowId::Workspace("+0".into())),
+            "the window opens at the top: active {ws:?} {agent:?}"
+        );
+        assert_eq!(
+            at(5).unwrap().id,
+            Some(SidebarRowId::Workspace("+5".into()))
+        );
+        assert_eq!(at(7).unwrap().id, Some(SidebarRowId::Pane(0)));
+        assert_eq!(at(10).unwrap().id, Some(SidebarRowId::Pane(3)));
+    }
+}
+
+/// A clipped edge says so: where rows are hidden above or below the shown
+/// window, that edge row's index reads `⋮` instead of its digit and the
+/// rows between keep theirs; a window at the top clips only its lower
+/// edge.
+#[test]
+fn compose_sidebar_rail_marks_each_clipped_edge_with_an_ellipsis() {
+    use super::SIDEBAR_SPLIT_DEFAULT;
+    let texts = |sections: &[super::SidebarSection]| -> Vec<String> {
+        let lines = super::compose_sidebar_rail(sections, 12, SIDEBAR_SPLIT_DEFAULT);
+        (0..12)
+            .map(|y| {
+                lines
+                    .iter()
+                    .find(|l| l.y == y)
+                    .map_or(String::new(), |l| l.text.clone())
+            })
+            .collect()
+    };
+    assert_eq!(
+        texts(&long_rail_sections(Some(7), Some(5))),
+        vec![
+            "⋮·", "4·", "5·", "6·", "7·", "⋮·", "──", "⋮·", "4·", "5·", "⋮·", " »"
+        ],
+        "two rows hide above each window and more below it"
+    );
+    assert_eq!(
+        texts(&long_rail_sections(None, None)),
+        vec![
+            "1·", "2·", "3·", "4·", "5·", "⋮·", "──", "1·", "2·", "3·", "⋮·", " »"
+        ],
+        "a window at the top clips only its lower edge"
+    );
+}
+
+/// An entry taller than the page it must show on starts at its first
+/// line: the page cannot hold it whole, so its label leads.
+#[test]
+fn scroll_to_entry_starts_a_taller_entry_at_its_first_line() {
+    use super::scroll_to_entry;
+    assert_eq!(
+        scroll_to_entry(5, 9, 3, 0),
+        5,
+        "four lines on a three-row page: the first line at the top"
+    );
+}
+
 /// The git badge's continuation line carries the Badge kind (blue in
 /// paint_sidebar) while a plain continuation stays dim.
 #[test]

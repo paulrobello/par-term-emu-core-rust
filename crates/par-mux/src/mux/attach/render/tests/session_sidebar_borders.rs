@@ -744,3 +744,200 @@ fn sidebar_thumb_paints_in_the_accent_over_the_dim_divider() {
         "the divider outside the thumb stays dim"
     );
 }
+
+/// The click targets an area shows, top to bottom: `count` panel rows
+/// from host row `first`.
+fn area_rows(session: &WindowSession, first: u16, count: u16) -> Vec<Option<SidebarRowId>> {
+    (0..count)
+        .map(|n| session.renderer.sidebar_row_at(2, first + n))
+        .collect()
+}
+
+/// `count` agent rows from pane `first`.
+fn pane_rows(first: u32, count: u32) -> Vec<Option<SidebarRowId>> {
+    (first..first + count)
+        .map(|pane| Some(SidebarRowId::Pane(pane)))
+        .collect()
+}
+
+/// `count` workspace rows from `+first`.
+fn workspace_rows(first: u32, count: u32) -> Vec<Option<SidebarRowId>> {
+    (first..first + count)
+        .map(|n| Some(SidebarRowId::Workspace(format!("+{n}"))))
+        .collect()
+}
+
+/// Make `id` the sections' one active row — what the rebuilt sections
+/// carry after a focus change or a workspace switch.
+fn set_active(sections: &mut [SidebarSection], id: &SidebarRowId) {
+    for row in sections
+        .iter_mut()
+        .flat_map(|section| section.rows.iter_mut())
+    {
+        row.active = &row.id == id;
+    }
+}
+
+/// The panel keeps its active row in view: focusing a pane whose agent
+/// row is scrolled out of view scrolls the agents list the least that
+/// shows the row — it lands on the list's last row — and moves nothing
+/// else.
+#[test]
+fn focusing_an_agent_row_scrolled_out_of_view_scrolls_the_list_to_it() {
+    let (_, _conn, mut session, mut sections) = overflowing_sidebar("sidebar-follow-agent");
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(0, 8),
+        "the list opens at its top"
+    );
+    set_active(&mut sections, &SidebarRowId::Pane(19));
+    session.renderer.set_sidebar_sections(Some(sections));
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(12, 8),
+        "the list scrolled until the focused agent's row shows, on its last row"
+    );
+    assert_eq!(
+        area_rows(&session, 1, 10),
+        workspace_rows(0, 10),
+        "the other list did not move"
+    );
+}
+
+/// A workspace switch on a scrolled workspace list does the same: the
+/// new workspace's row — here above the page the reader had scrolled to
+/// — comes back into view on the list's first row.
+#[test]
+fn a_workspace_switch_on_a_scrolled_list_scrolls_the_new_workspace_into_view() {
+    let (_, mut conn, mut session, mut sections) = overflowing_sidebar("sidebar-follow-workspace");
+    for _ in 0..20 {
+        wheel(&mut session, &mut conn, 3, 2, true);
+    }
+    assert_eq!(
+        area_rows(&session, 1, 10),
+        workspace_rows(10, 10),
+        "the reader scrolled the list to its last page"
+    );
+    set_active(&mut sections, &SidebarRowId::Workspace("+0".into()));
+    session.renderer.set_sidebar_sections(Some(sections));
+    assert_eq!(
+        area_rows(&session, 1, 10),
+        workspace_rows(0, 10),
+        "the switch scrolled the list back to the new workspace's row"
+    );
+}
+
+/// An active row that already shows moves nothing: the list is not
+/// re-centered on it, nor is the row walked to an edge.
+#[test]
+fn an_active_row_already_in_view_leaves_the_list_alone() {
+    let (_, mut conn, mut session, mut sections) = overflowing_sidebar("sidebar-follow-inview");
+    wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, true);
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(3, 8),
+        "the reader scrolled the list one notch"
+    );
+    // The fifth agent sits on the page's second row — in view, off-center.
+    set_active(&mut sections, &SidebarRowId::Pane(4));
+    session.renderer.set_sidebar_sections(Some(sections));
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(3, 8),
+        "the row was already showing: the list did not move"
+    );
+}
+
+/// A multi-line entry comes into view whole, on the panel's first
+/// install too: both of its lines show, the entry's last line on the
+/// list's last row.
+#[test]
+fn a_multi_line_active_entry_scrolls_fully_into_view() {
+    let (_rx, _conn) = recording_conn("sidebar-follow-multiline");
+    let mut session = WindowSession::new(80, 24);
+    show_sidebar(&mut session);
+    let mut sections = vec![SidebarSection {
+        title: "agents",
+        rows: (0..20)
+            .map(|n| arow(n, None, "agent", "working", false))
+            .collect(),
+    }];
+    set_active(&mut sections, &SidebarRowId::Pane(9));
+    session.renderer.set_sidebar_sections(Some(sections));
+    let expected: Vec<Option<SidebarRowId>> = pane_rows(6, 4)
+        .into_iter()
+        .flat_map(|id| [id.clone(), id])
+        .collect();
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        expected,
+        "twenty two-line entries, the tenth active: its two lines fill the list's last two rows"
+    );
+}
+
+/// Following rides the active row's identity, not the rebuild: a roster
+/// refresh that keeps the same focused agent — even one that moves its
+/// row — leaves the list exactly where the reader scrolled it.
+#[test]
+fn a_rebuild_that_keeps_the_active_row_leaves_a_scrolled_list_where_it_is() {
+    let (_, mut conn, mut session, mut sections) = overflowing_sidebar("sidebar-follow-keep");
+    set_active(&mut sections, &SidebarRowId::Pane(19));
+    session
+        .renderer
+        .set_sidebar_sections(Some(sections.clone()));
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(12, 8),
+        "the focused agent's row was followed into view"
+    );
+    // The reader scrolls back to the top to read another agent.
+    for _ in 0..10 {
+        wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, false);
+    }
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(0, 8),
+        "the reader's position: the top of the list"
+    );
+    // The roster refresh: the first agent left (every row moves up one)
+    // and another was renamed — the focused agent is still the active row.
+    sections[1].rows.remove(0);
+    sections[1].rows[3].label = "renamed".into();
+    session.renderer.set_sidebar_sections(Some(sections));
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(1, 8),
+        "the offset stayed where the reader left it: the row that took the first slot shows first"
+    );
+}
+
+/// Collapsing to the rail drops the sections (the strip's width changed)
+/// and the roster reply reinstalls them: that is no change of active row,
+/// so a list the reader scrolled stays where it was, there and back.
+#[test]
+fn collapsing_to_the_rail_and_back_keeps_a_scrolled_list_where_it_was() {
+    let (_, mut conn, mut session, mut sections) = overflowing_sidebar("sidebar-follow-rail");
+    set_active(&mut sections, &SidebarRowId::Pane(19));
+    session
+        .renderer
+        .set_sidebar_sections(Some(sections.clone()));
+    for _ in 0..10 {
+        wheel(&mut session, &mut conn, 3, AGENTS_TOP + 4, false);
+    }
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(0, 8),
+        "the reader's position: the top of the list"
+    );
+    for _ in 0..2 {
+        session.toggle_sidebar_collapse(&mut conn);
+        session
+            .renderer
+            .set_sidebar_sections(Some(sections.clone()));
+    }
+    assert_eq!(
+        area_rows(&session, AGENTS_TOP + 1, 8),
+        pane_rows(0, 8),
+        "the list is where the reader left it after the round trip"
+    );
+}

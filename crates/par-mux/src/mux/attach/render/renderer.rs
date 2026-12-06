@@ -102,6 +102,7 @@ impl PaneRenderer {
             agents_sort: crate::mux::attach::panels::AgentSortMode::default(),
             sidebar_collapsed: false,
             sidebar_scroll: crate::mux::attach::panels::SidebarScroll::default(),
+            sidebar_active: crate::mux::attach::panels::SidebarActiveRow::default(),
             user_titles: HashMap::new(),
             glyphs: options.glyphs,
             bg: options.bg,

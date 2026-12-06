@@ -236,6 +236,10 @@ pub struct PaneRenderer {
     /// the wheel over the panel and a thumb drag move, clamped by the
     /// compose.
     sidebar_scroll: super::SidebarScroll,
+    /// Each panel area's active entry ([`super::SidebarActiveRow`]): the
+    /// one the offsets last brought into view. A different active entry
+    /// scrolls its area's list to it; the same one leaves the offset.
+    sidebar_active: super::SidebarActiveRow,
     /// Per-pane effective titles (`pane-title`: the user `-T` label when
     /// set, else the pane's OSC title) — what border labels paint. The
     /// daemon is authoritative; the client re-queries on the throttled

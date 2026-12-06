@@ -8,8 +8,8 @@ use crate::mux::attach::targets::parse_workspace_line;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 
 use crate::mux::attach::panels::{
-    agent_entry_lines, AgentFacts, AgentStatus, SidebarArea, SidebarLine, SidebarLineKind,
-    SidebarRow, SidebarRowId, SidebarSection, STATE_ICON,
+    active_entry, agent_entry_lines, scroll_to_entry, AgentFacts, AgentStatus, SidebarArea,
+    SidebarLine, SidebarLineKind, SidebarRow, SidebarRowId, SidebarSection, STATE_ICON,
 };
 
 impl PaneRenderer {
@@ -41,12 +41,39 @@ impl PaneRenderer {
     }
 
     /// Replace the panel's sections (the workspace roster query's result)
-    /// and mark dirty.
+    /// and mark dirty. An area whose active entry is a new one — the
+    /// focus moved to another agent's pane, the view switched workspace —
+    /// scrolls its list to that entry ([`Self::follow_active_row`]).
     pub(crate) fn set_sidebar_sections(&mut self, sections: Option<Vec<SidebarSection>>) {
         if self.sidebar_sections != sections {
             self.sidebar_sections = sections;
             self.frames.dirty = true;
         }
+        for area in [SidebarArea::Workspaces, SidebarArea::Agents] {
+            self.follow_active_row(area);
+        }
+    }
+
+    /// Bring `area`'s active entry into view when it is not the one the
+    /// panel last brought there: the list scrolls the least that shows
+    /// the entry, every line of it. The roster refresh rebuilds the
+    /// sections every few seconds, so the same active entry — moved or
+    /// not — leaves a reader's scroll offset where it is.
+    fn follow_active_row(&mut self, area: SidebarArea) {
+        let Some(sections) = self.sidebar_sections.as_deref() else {
+            return;
+        };
+        let Some((id, first, end)) = active_entry(sections, area) else {
+            self.sidebar_active.set(area, None);
+            return;
+        };
+        if self.sidebar_active.get(area) == Some(&id) {
+            return;
+        }
+        self.sidebar_active.set(area, Some(id));
+        let (visible, _) = self.sidebar_area_extent(area);
+        let next = scroll_to_entry(first, end, visible, self.sidebar_scroll_of(area));
+        self.set_sidebar_scroll(area, next);
     }
 
     /// Set the area split (the workspace area's share of the panel's

@@ -14,7 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace, focusing the pane). The wheel now moves the list under the
   pointer three lines a notch, and a scrollbar thumb on the divider column
   — painted in the overlay scrollbars' accent only while the list
-  overflows — drags it. The status rail is unchanged.
+  overflows — drags it.
+- mux attach: the side panel keeps its active rows in view. Focusing a
+  pane whose agent row was scrolled out of the agents area moved the
+  highlight to a row the user could not see, a workspace switch did the
+  same on a scrolled workspace list, and the collapsed status rail
+  clipped long lists with nothing to show for it. A newly active row now
+  scrolls its list the least that shows the entry, and the follow rides
+  the entry's identity, so the roster refresh leaves a reader's scroll
+  position where it is. The rail shows a window holding the active entry
+  and reads `⋮` in place of the index digit on a row with entries clipped
+  past it (card 01a2472b).
 - par-mux: a daemon and a client built from the same commit no longer warn
   `daemon stamp … differs from client` when their stamps spell the sha at
   two lengths (`0.96.0+b6c5964e` against `0.96.0+b6c5964` — git sizes a
