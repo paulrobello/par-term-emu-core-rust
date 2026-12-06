@@ -1364,7 +1364,7 @@ impl WindowSession {
         match cascade_landing(conn, session.as_deref(), workspace.as_deref()) {
             // The reseed refreshes the status itself.
             Ok(Some(window)) if window != self.window => {
-                self.reseed_window(conn, &window, true);
+                self.reseed_window_armed(conn, &window);
             }
             // A failed landing retries on the next poll tick or
             // event, not immediately (the same storm rule).

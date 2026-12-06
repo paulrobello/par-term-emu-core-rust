@@ -1024,7 +1024,19 @@ impl WindowSession {
         window: &str,
         landing: bool,
     ) -> bool {
-        Self::reseed_window_inner(self, conn, window, None, landing)
+        Self::reseed_window_inner(self, conn, window, None, !landing, landing)
+    }
+
+    /// The gone-view ladder's re-seed: the ladder resolved a
+    /// possibly-different-session window through its own queries, so the
+    /// seed arms the strip (the priming queries ride a path that already
+    /// queries — only the cached landing is query-free). Card 01a24cd9.
+    pub(super) fn reseed_window_armed(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        window: &str,
+    ) -> bool {
+        Self::reseed_window_inner(self, conn, window, None, true, true)
     }
 
     /// `reseed_window` landing from a roster click: `focus` is the clicked
@@ -1038,7 +1050,7 @@ impl WindowSession {
         window: &str,
         focus: Option<u32>,
     ) -> bool {
-        Self::reseed_window_inner(self, conn, window, focus, false)
+        Self::reseed_window_inner(self, conn, window, focus, true, false)
     }
 
     fn reseed_window_inner(
@@ -1046,6 +1058,7 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         window: &str,
         focus: Option<u32>,
+        armed: bool,
         landing: bool,
     ) -> bool {
         super::trace_input(format_args!("reseed_window {window}"));
@@ -1072,10 +1085,13 @@ impl WindowSession {
         // geometry the way the fresh-attach seed's does (see
         // `arm_strip_for_seed`); without it the report names the pre-strip
         // grid and the parked refit re-reports one row shorter on
-        // landing — the double resize the harness pins. A CACHE LANDING
-        // skips the arm: its contract forbids landing queries entirely
-        // (the without-queries test), so it keeps the two-report behavior.
-        if !landing {
+        // landing — the double resize the harness pins. The arm flag
+        // carries which callers arm: interactive switches and the
+        // gone-view ladder (a path that already queries); the zero-query
+        // cache landing skips it, keeping its contract (the
+        // without-queries test) — and it cannot flip the strip anyway,
+        // landing on a sibling window of the same session.
+        if armed {
             self.arm_strip_for_seed(conn, window);
         }
         let report = self.size_report(conn, &pane);

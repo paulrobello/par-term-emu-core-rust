@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- mux attach: a gone-view landing that crosses workspaces (the SessionGone
+  ladder) arms the session strip before its re-seed's size report, the
+  way the switch seed's does since the previous fix. The ladder resolves
+  a possibly-different-session window through its own queries, so a
+  ladder landing onto a strip-visible workspace used to report the
+  pre-strip grid and re-report one row shorter — the same double resize
+  the switch fix removed (card 01a24cd9). The zero-query cache landing
+  keeps its contract unchanged: it lands on a sibling window of the
+  same session, so the strip cannot flip there. The harness
+  (tests/mux_attach/render_switch_hole.rs) grows a ladder variant that
+  kills the shown session and gates on the client's own size-report
+  trace: the first report after the landing re-seed must already carry
+  the settled geometry (a sampled probe can miss the intermediate — the
+  daemon coalesces same-tick contributions).
 - mux attach: switching to a session whose workspace shows the session
   strip no longer resizes the target pane twice. The seed's size report
   used to name the pre-strip grid (the strip's visibility rides the

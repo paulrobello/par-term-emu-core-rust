@@ -307,6 +307,194 @@ fn cross_workspace_strip_switch_resizes_the_target_pane_once_and_paints_hole_fre
     host.killer.kill().ok();
 }
 
+/// Card 01a24cd9: the gone-view LADDER landing can cross workspaces
+/// (the cached landing cannot — it lands on a sibling window of the
+/// same session), so its re-seed arms the strip before its size report
+/// the way the switch seed's does. The repro kills the shown session
+/// while the client sits on a one-session workspace; the ladder lands
+/// on a two-session workspace (strip delta) through
+/// `reseed_window_armed`, and the landed repainter pane must show one
+/// resize and a paint equal to `capture-pane`.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn gone_view_ladder_landing_arms_the_strip_before_its_reseed_report() {
+    let fixture = MuxFixture::new("ladderlanding");
+    let _daemon = common::spawn_daemon_with_daemon_keys(
+        &fixture,
+        &["xterm-resize-reflow = true".to_string()],
+    );
+    wait_listening(fixture.socket());
+    let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
+
+    // Workspace main: gamma then beta, both repainters with distinct
+    // labels (strip on: two sessions). Workspace src: alpha alone,
+    // plain shell (strip off) — the attach lands there.
+    let script = fixture.dir().join("winch-repainter.sh");
+    std::fs::write(&script, WINCH_REPAINTER).expect("write the repainter script");
+    let gamma_cmd = format!("new-session -s gamma -- sh {} G", script.display());
+    common::send(&mut client, &gamma_cmd).expect("gamma");
+    let beta_cmd = format!("new-session -s beta -- sh {} L", script.display());
+    common::send(&mut client, &beta_cmd).expect("beta");
+    let beta_pane = session_first_pane(&mut client, "$1");
+    let gamma_pane = session_first_pane(&mut client, "$0");
+    common::send(&mut client, "new-workspace -n src").expect("src workspace");
+    let alpha_pane = session_first_pane(&mut client, "$2");
+
+    let stderr_path = fixture.dir().join("attach-trace.log");
+    let (mut host, stderr) = spawn_attach_host(
+        &fixture,
+        &["-t", &alpha_pane],
+        "render",
+        DEFAULT_CLIENT_CONFIG,
+        &[("PAR_MUX_INPUT_TRACE", "1")],
+        false,
+        Some(&stderr_path),
+    );
+
+    // The src seed frame: a bounded quiet window, bytes discarded (the
+    // ladder assertions read only post-kill bytes).
+    let _seed = wait_for_output(&host, b"\x00-never", Duration::from_millis(1200));
+
+    // Start the size trace, then kill the shown session: the client's
+    // SessionGone walks the cached landing (no survivor — alpha's whole
+    // session died) to the interactive ladder, whose re-seed is armed.
+    let trace = trace_pane_sizes(
+        fixture.socket().to_path_buf(),
+        vec![beta_pane.clone(), gamma_pane.clone()],
+    );
+    common::send(&mut client, "kill-session -t $2").expect("kill alpha");
+
+    // The ladder landing's full repaint, then quiet.
+    expect_output(
+        &host,
+        b"\x1b[2J",
+        Duration::from_secs(10),
+        "the ladder landing's full repaint",
+    );
+    let mut all = Vec::new();
+    all.extend_from_slice(&wait_for_output(
+        &host,
+        b"\x00-never",
+        Duration::from_millis(600),
+    ));
+
+    assert!(
+        child_exit(&mut host, Duration::from_millis(200)).is_none(),
+        "the render client exited early; stderr: {}",
+        stderr.lock().unwrap()
+    );
+
+    // Whichever labelled pane the ladder landed on is the subject.
+    let painted = reconstructed_screen(&all, 24, 80).0;
+    let (label, shown_pane) = if painted.iter().any(|row| row.contains("L01")) {
+        ("L", &beta_pane)
+    } else {
+        ("G", &gamma_pane)
+    };
+
+    // Ground truth at settle: the daemon's own grid of the shown pane.
+    let (_, rows) = pane_size_of(&mut client, shown_pane);
+    let capture: Vec<String> = client
+        .send(&format!("capture-pane -t {shown_pane}"))
+        .expect("capture-pane");
+    let trace_log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    println!("ladder-landing client trace: {trace_log}");
+    assert_eq!(
+        capture.len(),
+        rows,
+        "capture-pane returns the pane's rows; client trace: {trace_log}"
+    );
+
+    // The armed path ran: the reseed trace line is on the client's
+    // record (the pump's view-change reseed and the ladder's share it).
+    assert!(
+        trace_log.contains("reseed_window"),
+        "the landing reseeded through the reseed path; client trace: {trace_log}"
+    );
+
+    // The authoritative gate (Patterns/probe-sampling-misses-intermediates):
+    // the daemon coalesces same-tick contributions, so a sampled probe can
+    // miss the intermediate. The FIRST size report the landing re-seed
+    // sends must already carry the settled geometry — no pre-strip
+    // intermediate on the wire.
+    let reseed_at = trace_log.rfind("reseed_window").expect("a reseed marker");
+    let after_reseed = &trace_log[reseed_at..];
+    let first_report_rows = report_rows_after(after_reseed)
+        .expect("a size report follows the landing reseed on the client trace");
+    let last_report_rows = report_rows_last(&trace_log).expect("a size report on the client trace");
+    assert_eq!(
+        first_report_rows, last_report_rows,
+        "the landing's first report already carries the settled geometry \
+         (first {first_report_rows} rows, settled {last_report_rows} rows); \
+         client trace: {trace_log}"
+    );
+
+    // One resize per pane: the ladder's re-seed carried the final
+    // geometry, so the landed pane takes at most one transition after
+    // its pre-kill baseline (criterion 2's landing variant).
+    let traces = trace.join().expect("trace thread");
+    for (pane, events) in traces.iter() {
+        let transitions = events.len().saturating_sub(1);
+        assert!(
+            transitions <= 1,
+            "the landing resized {pane} more than once: {events:?}; \
+             client trace: {trace_log}"
+        );
+    }
+
+    // The painted pane equals the daemon grid at settle (interior
+    // columns, the render_reflow pattern).
+    let needle = format!("{label}01");
+    let top = painted
+        .iter()
+        .position(|row| row.contains(&needle))
+        .unwrap_or_else(|| panic!("the painted pane's first row ({needle}) is on the host screen; screen: {painted:?}"));
+    let left = painted[top]
+        .find(&needle)
+        .expect("the content's left column");
+    let content_cols = capture[0].chars().count();
+    for (offset, daemon_row) in capture.iter().enumerate() {
+        let painted_row = painted
+            .get(top + offset)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let interior = painted_row
+            .get(left..left + content_cols)
+            .unwrap_or_default();
+        assert_eq!(
+            interior.trim_end(),
+            daemon_row.trim_end(),
+            "pane row {offset} paints as the daemon holds it (top {top}, left {left}); \
+             screen: {painted:?}; client trace: {trace_log}; stderr: {}",
+            stderr.lock().unwrap()
+        );
+    }
+    host.killer.kill().ok();
+}
+
+/// The row count of the first `size report WxH (pane %N)` trace line in
+/// `log`, for the authoritative first-report gate.
+fn report_rows_after(log: &str) -> Option<u16> {
+    let marker = "size report ";
+    let start = log.find(marker)? + marker.len();
+    let rest = &log[start..];
+    let rows = rest.split("x").nth(1)?;
+    let token: String = rows.chars().take_while(|c| c.is_ascii_digit()).collect();
+    token.parse().ok()
+}
+
+/// The row count of the LAST `size report` trace line in `log` — the
+/// settled geometry.
+fn report_rows_last(log: &str) -> Option<u16> {
+    let marker = "size report ";
+    let start = log.rfind(marker)? + marker.len();
+    let rest = &log[start..];
+    let rows = rest.split("x").nth(1)?;
+    let token: String = rows.chars().take_while(|c| c.is_ascii_digit()).collect();
+    token.parse().ok()
+}
+
 /// `pane-info`'s `COLSxROWS` via the main control client.
 fn pane_size_of(client: &mut par_mux::mux::MuxClient, pane: &str) -> (usize, usize) {
     let info = client
