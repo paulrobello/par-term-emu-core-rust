@@ -668,6 +668,7 @@ fn run_cadence_loop(handles: &CadenceHandles) {
     } = handles;
     let mut last_scrape = std::time::Instant::now();
     let mut last_reap = std::time::Instant::now();
+    let mut last_progress = std::time::Instant::now();
     // When the daemon (persisting only) first observed an empty tree —
     // zero sessions (clients do not hold it), or only dead panes with no
     // client connected — reset to None the moment a session (or live pane)
@@ -707,6 +708,14 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                 output_epoch,
             );
             last_reap = std::time::Instant::now();
+        }
+        // Agent progress (transcript growth, process CPU): the liveness
+        // signal for headless workers, on its own slower cadence — it
+        // reads the process table and sysinfo, and nothing it finds is
+        // urgent.
+        if last_progress.elapsed() >= crate::mux::progress::PROGRESS_INTERVAL {
+            crate::mux::progress::progress_tick(tree);
+            last_progress = std::time::Instant::now();
         }
         // Exit-when-empty, the persisting daemon only: an embedded `run()`
         // server serves until stopped, whatever it holds. Clients do NOT

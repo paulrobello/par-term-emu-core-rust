@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short sha per repository). Stamps with the same version and dirty state
   whose shas prefix-match are the same build; another version, another
   commit, or a dirty build against a clean one still warns (card 01a246e1).
+- mux: a headless `claude -p` worker no longer reads `stalled=1` while it works. Such a pane writes nothing until it finishes, so with output and hook reports as the only activity a healthy worker was flagged stalled five minutes in. The daemon now samples each claimed pane every five seconds for two signals a headless worker still gives off — its session transcript growing, and its process tree burning CPU past an idle agent's tick-over — and counts either as activity. `list-agents` rows carry `print=1` for a print-mode agent, `last_progress_at=<epoch-ms>` with `progress=transcript|process` for the last such signal, and `stalled=1` only once output, reports, and progress have all been silent for five minutes. On Windows only transcript progress applies (card 01a2490f).
 
 ## [0.96.0] - 2026-12-04
 

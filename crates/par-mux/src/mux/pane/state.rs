@@ -177,12 +177,32 @@ impl MuxPane {
         self.last_viewed_at = now_epoch_ms();
     }
 
-    /// The pane's last activity, epoch ms (0 = none observed): the later of
-    /// the last processed PTY output read and the last accepted hook report.
-    /// The roster's `last_activity_at` token and the `stalled` derivation
-    /// both read this.
+    /// The pane's last activity, epoch ms (0 = none observed): the latest
+    /// of the last processed PTY output read, the last accepted hook
+    /// report, and the last progress the agent showed without either (its
+    /// transcript growing, its process tree burning CPU). The roster's
+    /// `last_activity_at` token and the `stalled` derivation both read this.
     pub(crate) fn last_activity_at(&self) -> u64 {
-        self.last_report_at.max(self.session.last_output_epoch_ms())
+        self.last_report_at
+            .max(self.session.last_output_epoch_ms())
+            .max(self.progress.last_progress_at)
+    }
+
+    /// Fold one progress tick's sample for this pane in
+    /// ([`crate::mux::progress`]).
+    pub(crate) fn apply_progress(
+        &mut self,
+        sample: crate::mux::progress::ProgressSample,
+        now_ms: u64,
+    ) {
+        self.progress.observe(sample, now_ms);
+    }
+
+    /// Overwrite the progress stamp — the tests' way to fake old progress
+    /// without waiting five minutes.
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_last_progress_at_for_test(&mut self, at_ms: u64) {
+        self.progress.last_progress_at = at_ms;
     }
 
     /// Mutate the pane's existing agent claim in place. No-op on an

@@ -932,6 +932,358 @@ fn the_roster_carries_activity_timestamps_and_derives_stalled() {
     );
 }
 
+/// The token `key`'s value on a roster row, or `None` when absent.
+fn row_token(row: &str, key: &str) -> Option<String> {
+    row.split_whitespace()
+        .find_map(|t| t.strip_prefix(&format!("{key}=")))
+        .map(str::to_string)
+}
+
+/// The pane's roster row on a one-pane fixture.
+fn working_row(f: &Fixture) -> String {
+    let roster = f.run("list-agents");
+    roster
+        .lines()
+        .find(|l| l.starts_with("%0 claude working hook"))
+        .unwrap_or_else(|| panic!("the pane is on the roster: {roster}"))
+        .to_string()
+}
+
+/// A hook claim whose agent is `claude` with a transcript on disk, six
+/// minutes past its last report: with output the only signal, that reads
+/// stalled. Returns the transcript and the fixed table in which the
+/// pane's child runs `claude -p` (the CPU walk reads the same tree).
+fn stale_print_worker(
+    f: &Fixture,
+    transcript: &tempfile::NamedTempFile,
+) -> (crate::mux::foreground::ProcessTable, i32, i32) {
+    f.report("claude", "working", 1);
+    std::fs::write(transcript.path(), b"{\"type\":\"user\"}\n").expect("seed the transcript");
+    let (reply, _) = crate::mux::hooks::handle_report(
+        &format!(
+            r#"{{"id":1,"method":"pane.report_agent_session","params":{{"pane_id":"{PANE}","agent":"claude","seq":2,"source":"test:hook","agent_session_id":"sess-print","agent_session_path":"{}"}}}}"#,
+            transcript.path().display()
+        ),
+        &f.tree,
+    );
+    assert!(
+        reply.contains("\"ok\""),
+        "the session report lands: {reply}"
+    );
+    let child = f.tree.lock().pane(PANE).unwrap().child_pid().unwrap();
+    let agent_pid = child as i32 + 8000;
+    let table = crate::mux::foreground::ProcessTable::with_fixed_argv(&[
+        (
+            child as i32,
+            1,
+            Some(vec!["sleep".to_string(), "300".to_string()]),
+        ),
+        (
+            agent_pid,
+            child as i32,
+            Some(vec![
+                "claude".to_string(),
+                "-p".to_string(),
+                "do the work".to_string(),
+            ]),
+        ),
+        (
+            agent_pid + 1,
+            agent_pid,
+            Some(vec!["cargo".to_string(), "test".to_string()]),
+        ),
+    ]);
+    let stale = crate::mux::pane::now_epoch_ms().saturating_sub(6 * 60 * 1000);
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_report_at_for_test(stale);
+    (table, agent_pid, agent_pid + 1)
+}
+
+/// Print-mode liveness (par-vibe-con's card): a headless `claude -p`
+/// worker writes nothing to its PTY until it finishes, so with output the
+/// only signal every worker past five minutes read `stalled=1`. The daemon
+/// now also counts the signals such a pane still gives off — its session
+/// transcript growing, and its process tree burning CPU — as activity, and
+/// marks the pane `print=1` from the agent's own argv. The first
+/// observation of each signal is only a baseline.
+#[test]
+fn a_print_mode_worker_whose_transcript_advances_is_not_stalled() {
+    let f = Fixture::quiet();
+    let transcript = tempfile::NamedTempFile::new().expect("transcript");
+    let (table, agent_pid, tool_pid) = stale_print_worker(&f, &transcript);
+    let cpu = |pid: u32| match pid as i32 {
+        p if p == agent_pid => Some(1_000u64),
+        p if p == tool_pid => Some(500u64),
+        _ => None,
+    };
+    assert!(
+        working_row(&f).contains("stalled=1"),
+        "six silent minutes read stalled before any progress signal"
+    );
+
+    // First tick: baselines only — nothing has advanced yet.
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        row.split_whitespace().any(|t| t == "stalled=1"),
+        "a first observation is a baseline, not progress: {row}"
+    );
+    assert!(
+        row.split_whitespace().any(|t| t == "print=1"),
+        "the agent's own -p argv marks the pane print-mode: {row}"
+    );
+    assert!(
+        row_token(&row, "progress").is_none(),
+        "no progress signal has advanced yet: {row}"
+    );
+
+    // The transcript grows: the worker is alive although its PTY is silent.
+    let mut transcript_file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(transcript.path())
+        .expect("open the transcript");
+    std::io::Write::write_all(&mut transcript_file, b"{\"type\":\"assistant\"}\n").expect("append");
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        !row.split_whitespace().any(|t| t == "stalled=1"),
+        "a growing transcript is activity: {row}"
+    );
+    assert_eq!(
+        row_token(&row, "progress").as_deref(),
+        Some("transcript"),
+        "the row names the signal that advanced: {row}"
+    );
+    let progress_at: u64 = row_token(&row, "last_progress_at")
+        .expect("the progress stamp surfaces")
+        .parse()
+        .expect("epoch ms");
+    let activity_at: u64 = row_token(&row, "last_activity_at")
+        .expect("the activity stamp surfaces")
+        .parse()
+        .expect("epoch ms");
+    let now = crate::mux::pane::now_epoch_ms();
+    assert!(
+        now.saturating_sub(progress_at) < 60_000,
+        "the progress stamp is current: {progress_at} vs {now}"
+    );
+    assert!(
+        activity_at >= progress_at,
+        "progress feeds last_activity_at: {activity_at} < {progress_at}"
+    );
+
+    // It stops producing: a tick sees the same transcript, and six minutes
+    // past the last progress the pane reads stalled again — the hung
+    // print-mode worker is still distinguishable.
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_progress_at_for_test(now.saturating_sub(6 * 60 * 1000));
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        row.split_whitespace().any(|t| t == "stalled=1"),
+        "a print-mode worker that stopped producing reads stalled: {row}"
+    );
+    assert_eq!(
+        row_token(&row, "progress").as_deref(),
+        Some("transcript"),
+        "the row keeps naming the last signal: {row}"
+    );
+}
+
+/// The other signal: a transcript-quiet worker whose tool subprocess burns
+/// CPU is working, not stalled. An agent's own idle tick-over (measured at
+/// 10-30 ms/s on a live host) stays under the bar, so an idle process
+/// tree alone never reads as progress.
+#[test]
+fn a_print_mode_worker_whose_tools_burn_cpu_is_not_stalled() {
+    let f = Fixture::quiet();
+    let transcript = tempfile::NamedTempFile::new().expect("transcript");
+    let (table, agent_pid, tool_pid) = stale_print_worker(&f, &transcript);
+    let mut cpu: std::collections::HashMap<i32, u64> = [(agent_pid, 1_000u64), (tool_pid, 500u64)]
+        .into_iter()
+        .collect();
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &|pid: u32| {
+        cpu.get(&(pid as i32)).copied()
+    });
+
+    // The agent's own idle tick-over since the baseline: under the bar.
+    cpu.insert(agent_pid, 1_120);
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &|pid: u32| {
+        cpu.get(&(pid as i32)).copied()
+    });
+    assert!(
+        working_row(&f).split_whitespace().any(|t| t == "stalled=1"),
+        "an idle agent's tick-over is not progress"
+    );
+
+    // The tool runs: the tree's CPU jumps, and the row clears.
+    cpu.insert(tool_pid, 1_500);
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &|pid: u32| {
+        cpu.get(&(pid as i32)).copied()
+    });
+    let row = working_row(&f);
+    assert!(
+        !row.split_whitespace().any(|t| t == "stalled=1"),
+        "a burning tool tree is activity: {row}"
+    );
+    assert_eq!(
+        row_token(&row, "progress").as_deref(),
+        Some("process"),
+        "the row names the signal that advanced: {row}"
+    );
+}
+
+/// A worker whose tree keeps burning stays clear across ticks (each tick's
+/// increase counts anew), and one that goes quiet again reads stalled once
+/// the last progress ages past the threshold.
+#[test]
+fn a_print_mode_worker_stays_clear_while_its_tools_burn_and_stalls_when_they_stop() {
+    let f = Fixture::quiet();
+    let transcript = tempfile::NamedTempFile::new().expect("transcript");
+    let (table, agent_pid, tool_pid) = stale_print_worker(&f, &transcript);
+    let mut tool_cpu = 500u64;
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &|pid: u32| match pid as i32 {
+        p if p == agent_pid => Some(1_000u64),
+        p if p == tool_pid => Some(tool_cpu),
+        _ => None,
+    });
+    for _ in 0..3 {
+        tool_cpu += 1_000;
+        crate::mux::progress::progress_tick_with(
+            &f.tree,
+            Some(&table),
+            &|pid: u32| match pid as i32 {
+                p if p == agent_pid => Some(1_000u64),
+                p if p == tool_pid => Some(tool_cpu),
+                _ => None,
+            },
+        );
+        let row = working_row(&f);
+        assert!(
+            !row.split_whitespace().any(|t| t == "stalled=1"),
+            "a tree that keeps burning keeps the row clear: {row}"
+        );
+    }
+    // Quiet again: the tool exits, and six minutes later the pane reads
+    // stalled — the transcript never moved.
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_progress_at_for_test(
+            crate::mux::pane::now_epoch_ms().saturating_sub(6 * 60 * 1000),
+        );
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &|pid: u32| match pid as i32 {
+        p if p == agent_pid => Some(1_000u64),
+        p if p == tool_pid => Some(tool_cpu),
+        _ => None,
+    });
+    assert!(
+        working_row(&f).split_whitespace().any(|t| t == "stalled=1"),
+        "a tree that stopped burning ages into stalled"
+    );
+}
+
+/// The print-mode marker follows the agent's own argv, not the prompt it
+/// was given: the flag is read from the agent process in the pane's tree,
+/// and an interactive claude carries no marker.
+#[test]
+fn the_print_marker_follows_the_agent_argv() {
+    let f = Fixture::quiet();
+    f.report("claude", "working", 1);
+    let child = f.tree.lock().pane(PANE).unwrap().child_pid().unwrap();
+    let agent_pid = child as i32 + 8000;
+    let with_argv = |argv: &[&str]| {
+        crate::mux::foreground::ProcessTable::with_fixed_argv(&[
+            (
+                child as i32,
+                1,
+                Some(vec!["sleep".to_string(), "300".to_string()]),
+            ),
+            (
+                agent_pid,
+                child as i32,
+                Some(argv.iter().map(|a| a.to_string()).collect::<Vec<_>>()),
+            ),
+        ])
+    };
+    let no_cpu = |_: u32| None;
+
+    let interactive = with_argv(&["claude", "--resume", "sess-1"]);
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&interactive), &no_cpu);
+    assert!(
+        row_token(&working_row(&f), "print").is_none(),
+        "an interactive claude carries no print marker"
+    );
+
+    // The prompt text is one argv element that mentions -p: not a flag.
+    let print = with_argv(&["node", "/x/claude/cli.js", "--print", "fix -p now"]);
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&print), &no_cpu);
+    assert_eq!(
+        row_token(&working_row(&f), "print").as_deref(),
+        Some("1"),
+        "the --print flag marks the pane"
+    );
+
+    // The prompt is exactly `-p` behind a `--` separator: interactive.
+    let dashed = with_argv(&["claude", "--", "-p"]);
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&dashed), &no_cpu);
+    assert!(
+        row_token(&working_row(&f), "print").is_none(),
+        "a prompt behind -- is a prompt"
+    );
+}
+
+/// End to end over the real process table and sysinfo (unix): a pane whose
+/// child tree really burns CPU clears its stall through the production
+/// tick, with no hook report and no output.
+#[test]
+#[cfg(unix)]
+fn the_real_tick_clears_a_stall_for_a_burning_process_tree() {
+    let f = Fixture::bare(crate::mux::config::EffectiveConfig::default());
+    let reply = f.run("new-session -s agents -- sh -c 'while :; do :; done'");
+    assert!(reply.contains("%end"), "{reply}");
+    f.report("claude", "working", 1);
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_report_at_for_test(
+            crate::mux::pane::now_epoch_ms().saturating_sub(6 * 60 * 1000),
+        );
+    assert!(
+        working_row(&f).split_whitespace().any(|t| t == "stalled=1"),
+        "silent and six minutes past the report: stalled"
+    );
+    // Baseline, then a burning interval: the shell burns a full core, so
+    // the bar is crossed in a fraction of a second.
+    crate::mux::progress::progress_tick(&f.tree);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        crate::mux::progress::progress_tick(&f.tree);
+        let row = working_row(&f);
+        if !row.split_whitespace().any(|t| t == "stalled=1") {
+            assert_eq!(
+                row_token(&row, "progress").as_deref(),
+                Some("process"),
+                "the real tick names its signal: {row}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a burning tree never cleared the stall: {row}"
+        );
+    }
+}
+
 /// The control verb's set form: the parked state, its message, and the
 /// `self` provenance show in list-agents — the same claim a hook report
 /// writes, the same activity stamp.

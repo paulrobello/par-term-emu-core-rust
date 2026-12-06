@@ -349,11 +349,12 @@ fn size_report_outcome(ctx: &Ctx<'_>, window_id: WindowId, resized: Vec<WindowId
         )
 }
 
-/// How long a `working` agent's silence — no pane output AND no accepted
-/// hook report — before the roster derives `stalled=1` for it. The card
-/// bound: a hung tool call is distinguishable from active work within five
-/// minutes.
-/// cap: Milliseconds of no output and no report before a working agent reads stalled.
+/// How long a `working` agent's silence — no pane output, no accepted hook
+/// report, and no progress of its transcript or process tree
+/// ([`crate::mux::progress`]) — before the roster derives `stalled=1` for
+/// it. The card bound: a hung tool call is distinguishable from active
+/// work within five minutes.
+/// cap: Milliseconds of no output, report, or agent progress before a working agent reads stalled.
 const STALLED_AFTER_MS: u64 = 5 * 60 * 1000;
 
 /// Build one roster row: pane, agent, state, source, then zero or more
@@ -361,12 +362,14 @@ const STALLED_AFTER_MS: u64 = 5 * 60 * 1000;
 /// reason), `telemetry=<base64>`, `host_telemetry=<base64>`, and
 /// `ws=<id>` (the owning workspace, `+N` — the side panel's grouping
 /// key), then the activity tokens: `last_activity_at=<epoch-ms>` (the
-/// later of the last processed pane output and the last accepted hook
-/// report; absent when the pane never showed either),
-/// `last_report_at=<epoch-ms>` (absent until a hook report),
+/// latest of the last processed pane output, the last accepted hook
+/// report, and the last agent progress; absent when the pane never showed
+/// any), `last_report_at=<epoch-ms>` (absent until a hook report),
 /// `last_input_at=<epoch-ms>` (absent until a client sends a keystroke
 /// or paste — the send-keys/paste-buffer stamp, separate from the hook
-/// clock), and
+/// clock), `last_progress_at=<epoch-ms>` with `progress=<source>`
+/// (`transcript` or `process` — absent until the agent showed one),
+/// `print=1` when the agent runs headless (`claude -p`), and
 /// `stalled=1` when the state is `working` with no activity for five
 /// minutes. Every token
 /// after `source` is key=value, so a consumer parses positions 1-4 then
@@ -382,6 +385,13 @@ pub(super) struct RosterTokens<'a> {
     pub report_at: u64,
     /// The pane's `last_input_at` epoch ms (0 = no client-sent input yet).
     pub input_at: u64,
+    /// The pane's `last_progress_at` epoch ms (0 = no progress observed).
+    pub progress_at: u64,
+    /// Which signal last advanced: `transcript` or `process` (absent
+    /// until one did).
+    pub progress: Option<&'static str>,
+    /// The pane's agent runs headless, as the daemon has observed.
+    pub print: bool,
 }
 
 pub(super) fn roster_row(
@@ -417,6 +427,18 @@ pub(super) fn roster_row(
     }
     if tokens.input_at > 0 {
         extras.push(("last_input_at".to_string(), tokens.input_at.to_string()));
+    }
+    if tokens.print {
+        extras.push(("print".to_string(), "1".to_string()));
+    }
+    if tokens.progress_at > 0 {
+        extras.push((
+            "last_progress_at".to_string(),
+            tokens.progress_at.to_string(),
+        ));
+    }
+    if let Some(source) = tokens.progress {
+        extras.push(("progress".to_string(), source.to_string()));
     }
     if state == "working" && tokens.activity_at > 0 {
         let now = crate::mux::pane::now_epoch_ms();
@@ -529,6 +551,9 @@ pub(super) fn roster_rows(guard: &MuxTree) -> Vec<String> {
                             activity_at: pane.last_activity_at(),
                             report_at: pane.last_report_at(),
                             input_at: pane.last_client_input_at(),
+                            progress_at: pane.progress.last_progress_at,
+                            progress: pane.progress.source,
+                            print: pane.progress.print_mode(),
                         },
                         ws.clone(),
                     );

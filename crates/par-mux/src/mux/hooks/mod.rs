@@ -390,6 +390,9 @@ pub(crate) fn clear_agent_claim(pane: &mut MuxPane) {
     pane.clear_metadata(AGENT_CLAIM_KEYS);
     pane.telemetry = None;
     pane.seq_by_source.clear();
+    // The progress baselines belong to the claim's session and process
+    // tree; a fresh claim starts from fresh ones.
+    pane.progress = Default::default();
 }
 
 /// Whether `seq` is at or below the last accepted report from the same

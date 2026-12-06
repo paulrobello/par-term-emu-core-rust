@@ -53,6 +53,7 @@ pub mod persist;
 pub mod plugins;
 pub mod popup;
 pub(crate) mod process_cpu;
+pub(crate) mod progress;
 pub mod scrape;
 pub mod server;
 #[cfg(all(target_os = "linux", feature = "shutdown-inhibit"))]

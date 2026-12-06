@@ -639,6 +639,9 @@ fn roster_row_entry_encodes_the_reason_as_one_unambiguous_token() {
             activity_at: 0,
             report_at: 0,
             input_at: 0,
+            progress_at: 0,
+            progress: None,
+            print: false,
         },
         String::new(),
     );
@@ -695,6 +698,9 @@ fn roster_row_entry_encodes_the_reason_as_one_unambiguous_token() {
                 activity_at: 0,
                 report_at: 0,
                 input_at: 0,
+                progress_at: 0,
+                progress: None,
+                print: false,
             },
             String::new()
         )

@@ -106,6 +106,12 @@ pub struct MuxPane {
     /// so it freezes when the last viewer leaves, never before. Ephemeral,
     /// never persisted.
     last_viewed_at: u64,
+    /// What the agent showed of itself beyond output and reports — its
+    /// transcript growing, its process tree burning CPU, its print-mode
+    /// argv (`crate::mux::progress`). The third input of the roster's
+    /// `last_activity_at`, and the one a headless worker has. Ephemeral,
+    /// never persisted; cleared with the claim.
+    pub(crate) progress: crate::mux::progress::AgentProgress,
     /// Last persistence snapshot, valid while the terminal has not changed
     /// since it was taken — see [`MuxPane::persisted_snapshot`]. Shared
     /// handle so a capture started under the tree lock can finish OFF it

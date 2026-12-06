@@ -183,6 +183,52 @@ impl ProcessTable {
         Some(false)
     }
 
+    /// Every pid in `root`'s descendant tree, root included. `None` when
+    /// the root is absent from the table (a race with process exit).
+    pub(crate) fn descendants(&self, root: u32) -> Option<Vec<i32>> {
+        let root = root as i32;
+        if !self.metas.iter().any(|meta| meta.pid == root) {
+            return None;
+        }
+        let mut children: std::collections::HashMap<i32, Vec<i32>> =
+            std::collections::HashMap::new();
+        for meta in &self.metas {
+            children.entry(meta.ppid).or_default().push(meta.pid);
+        }
+        let mut tree = Vec::new();
+        let mut stack = vec![root];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(pid) = stack.pop() {
+            if !visited.insert(pid) {
+                continue;
+            }
+            tree.push(pid);
+            if let Some(kids) = children.get(&pid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        Some(tree)
+    }
+
+    /// The argv of the claimed agent running in `root`'s tree: `prefer`'s
+    /// when the claim stamped a pid that still sits in the tree (a nested
+    /// `claude -p` a sub-agent shells out to must not answer for its
+    /// interactive parent), else the first process matching `label`. `None`
+    /// when the tree holds no readable match.
+    pub(crate) fn agent_argv(
+        &self,
+        root: u32,
+        label: &str,
+        prefer: Option<i32>,
+    ) -> Option<Vec<String>> {
+        if let Some(pid) = prefer.filter(|pid| self.pid_in_tree(root, *pid) == Some(true)) {
+            return self.argv_of(pid);
+        }
+        self.find_agent(root, label)
+            .0
+            .and_then(|pid| self.argv_of(pid))
+    }
+
     /// The pid of the first process in `root`'s descendant tree (root
     /// included) whose argv matches the claimed agent `label`. Per-process
     /// introspection targets THIS process: the pane's direct child is

@@ -121,6 +121,7 @@ FOREIGN_FLAGS: dict[str, str] = {
     "session-name": "new-workspace --session-name (wire command flag: the first session's exact name)",
     "model": "claude --model (agent CLI argv, restore start-command example)",
     "plugin-dir": "claude --plugin-dir (agent CLI argv, restore start-command example)",
+    "print": "claude --print (headless print mode: the roster's print=1 marker)",
     "format": "devin list --format json (devin CLI, session-id fallback)",
     "continue": "claude --continue (agent resume argv, [daemon.agent-append] example)",
     "name": "claude --name <basename> (agent identity argv, [daemon.agent-append] example)",

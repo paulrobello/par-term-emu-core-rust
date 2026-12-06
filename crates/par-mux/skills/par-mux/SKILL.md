@@ -92,6 +92,8 @@ par-mux --cmd list-agents       # agent roster: "%N <agent> <state> <source> [ke
                                 #   host_telemetry=<base64> ws=+N
                                 #   last_activity_at=<epoch-ms> last_report_at=<epoch-ms>
                                 #   last_input_at=<epoch-ms> (client keystroke/paste)
+                                #   print=1 (headless claude -p)
+                                #   last_progress_at=<epoch-ms> progress=transcript|process
                                 #   stalled=1 (working, no activity for 5 min) — parse fields
                                 #   1-4 by position, split the rest on the first
                                 #   "=", ignore unknown keys
