@@ -36,6 +36,9 @@ mod render_reflow;
 #[cfg(unix)]
 #[path = "mux_attach/render_sessions.rs"]
 mod render_sessions;
+#[cfg(unix)]
+#[path = "mux_attach/render_switch_hole.rs"]
+mod render_switch_hole;
 
 use common::{wait_listening, MuxFixture};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};

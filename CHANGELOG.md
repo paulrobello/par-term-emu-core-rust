@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- mux attach: switching to a session whose workspace shows the session
+  strip no longer resizes the target pane twice. The seed's size report
+  used to name the pre-strip grid (the strip's visibility rides the
+  target workspace's session count, facts the status only committed at
+  its refresh later in the seed), so the daemon pane took two SIGWINCHes
+  ~50 ms apart and a pane repainting on each one raced the client's
+  strip refit — a pane could hole on a cross-workspace switch (the
+  2026-12-06 sighting, card 01a24c8b). The seed now primes the target
+  workspace's membership before its first report and reports the final
+  geometry once (the strip-armed seed); a daemon-side pane whose app
+  repaints on SIGWINCH then repaints into a stable grid. The harness
+  (tests/mux_attach/render_switch_hole.rs) pins one resize, painted
+  equal to `capture-pane`, and no holed repaint. The zero-query
+  cache-landing path keeps its contract; on it the two-report behavior
+  remains (follow-up scope).
 - mux attach: the side panel's workspace and agents lists scroll when they
   outgrow their area. Both lists used to clip their overflow with nothing
   to show for it, and a wheel over a row acted as a click (switching the

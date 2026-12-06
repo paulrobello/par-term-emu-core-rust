@@ -1067,6 +1067,17 @@ impl WindowSession {
         if self.sidebar.is_on() {
             self.refresh_sidebar(conn);
         }
+        // Card 01a24c8b: a switch onto an unwatched window re-seeds, and
+        // the re-seed's size report must carry the strip-included
+        // geometry the way the fresh-attach seed's does (see
+        // `arm_strip_for_seed`); without it the report names the pre-strip
+        // grid and the parked refit re-reports one row shorter on
+        // landing — the double resize the harness pins. A CACHE LANDING
+        // skips the arm: its contract forbids landing queries entirely
+        // (the without-queries test), so it keeps the two-report behavior.
+        if !landing {
+            self.arm_strip_for_seed(conn, window);
+        }
         let report = self.size_report(conn, &pane);
         if conn.send_checked(&report).is_err() {
             return false;

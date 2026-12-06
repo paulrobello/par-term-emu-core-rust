@@ -486,11 +486,50 @@ impl WindowSession {
         self.renderer
             .set_reserved_chrome(conn.has_command_feature("refresh-client", "chrome"));
         let (cols, rows) = self.renderer.window_size();
+        super::trace_input(format_args!("size report {cols}x{rows} (pane {pane})"));
         format!(
             "refresh-client -t {pane} -C {cols}x{rows}{}{}",
             conn.chrome_declaration(self.renderer.chrome()),
             conn.tui_declaration()
         )
+    }
+
+    /// Card 01a24c8b: the session strip's row belongs in a seed's size
+    /// report. The strip's visibility is decided from the TARGET
+    /// workspace's membership — facts the status commits only at its own
+    /// refresh later in the seed — so prime exactly those facts
+    /// (best-effort: a failed query keeps the two-report behavior rather
+    /// than failing the seed), flip the strip chrome and frame to the
+    /// target geometry BEFORE the report, and let the report carry the
+    /// final grid. The seed's tail `draw_strips` then sees no flip, so
+    /// the parked grid_refit never fires and the daemon pane takes one
+    /// resize per seed instead of two.
+    pub(super) fn arm_strip_for_seed(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        window: &str,
+    ) {
+        // The flip needs the target's workspace KNOWN: legacy rows carry
+        // no workspace, and deciding from that bucket would flip the
+        // strip from ambiguous facts (the follow-session mock's shape).
+        let primed_known = self
+            .status
+            .prime_workspace_facts(conn, window)
+            .unwrap_or(false);
+        let strip_visible = primed_known && self.session_strip_visible();
+        super::trace_input(format_args!(
+            "pre-report strip flip: primed_known={primed_known} visible={strip_visible} was={} sessions={:?}",
+            self.chrome.session_strip_on,
+            self.status.workspace_sessions(),
+        ));
+        if primed_known && strip_visible != self.chrome.session_strip_on {
+            self.chrome.session_strip_on = strip_visible;
+            self.chrome.session_strip.invalidate();
+            self.chrome.tab_strip.invalidate();
+            self.set_geometry_host(self.geometry.host_cols, self.geometry.host_rows);
+            let content = self.geometry.frame_size();
+            self.refit_renderer(content.0, content.1);
+        }
     }
 
     /// The session's border colors (config `border-active-color` /
@@ -608,6 +647,11 @@ impl WindowSession {
     ) -> Result<bool, String> {
         self.window = window;
         self.report_host_borders(conn, pane);
+
+        // Card 01a24c8b: the session strip's row belongs in the seed's
+        // size report (see `arm_strip_for_seed`).
+        let window = self.window.clone();
+        self.arm_strip_for_seed(conn, &window);
 
         // Size report against the window: the daemon resizes the window
         // to the renderer's grid (the T4.C window-size policy) and the

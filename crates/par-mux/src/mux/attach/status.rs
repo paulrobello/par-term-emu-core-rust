@@ -687,6 +687,32 @@ impl StatusState {
         &self.windows
     }
 
+    /// The seed's size report needs the TARGET view's session-strip
+    /// decision, and the strip's visibility is decided from the target
+    /// workspace's membership — facts the status commits only at its own
+    /// refresh later in the same seed (card 01a24c8b). Prime exactly
+    /// those facts: `list-sessions` (workspaces attached) plus the owner
+    /// scan for the target window, committed whole so the pre-report
+    /// state holds the target's membership. The seed's full refresh
+    /// re-commits everything (title, agents) right after.
+    pub(crate) fn prime_workspace_facts(
+        &mut self,
+        conn: &mut AttachConn,
+        window: &str,
+    ) -> Result<bool, StatusError> {
+        let Some(session_rows) = status_query(conn, "list-sessions")? else {
+            return Err(StatusError::Query);
+        };
+        let parsed: Vec<(String, String)> = session_rows
+            .iter()
+            .filter_map(|line| super::parse_session_line(line))
+            .collect();
+        let (owner, window_rows) = self.find_owner(conn, window, &parsed)?;
+        let facts = StatusFacts::legacy_from(&session_rows, None, (owner, window_rows), None, None);
+        self.commit(facts);
+        Ok(self.session_workspace.is_some())
+    }
+
     /// The shown session's workspace's sessions as `(id, name)`, in
     /// `list-sessions` order — the session strip's entries. A session
     /// whose row carried no workspace matches a view with an unknown
