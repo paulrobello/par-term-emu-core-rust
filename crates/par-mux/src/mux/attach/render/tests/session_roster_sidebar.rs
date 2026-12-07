@@ -215,7 +215,66 @@ fn roster_entry(pane: u32, agent: &str, state: &str, workspace: Option<&str>) ->
         window: None,
         project: None,
         message: None,
+        report_at: None,
     }
+}
+
+/// Typing into a pane whose roster row reads `question` flips the
+/// panel's badge to the answered downgrade at once — no report, no
+/// round trip — and the agent's own state push ends the guess (a
+/// re-ask shows the question again).
+#[test]
+fn typing_into_a_question_pane_shows_the_answered_badge_at_once() {
+    use crate::mux::attach::panels::AgentStatus;
+    let (rx, mut conn, mut session) = two_pane_session("answered-badge", FakeScript::default());
+    drained(&rx);
+    let lines = |body: &[&str]| body.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    session.sidebar.set(true);
+    session.status.apply_snapshot_for_test(&lines(&[
+        "snapshot 1",
+        "workspace +0 * app",
+        "session $0 * +0 main",
+        "window @0 * 1",
+        "agent %1 claude question hook session=$0 win=@0 last_report_at=100",
+    ]));
+    session.rebuild_agent_section();
+    let badge = |session: &WindowSession, pane: u32| {
+        session
+            .renderer
+            .sidebar_sections
+            .clone()
+            .expect("sections")
+            .iter()
+            .find(|s| s.title == "agents")
+            .expect("agents section")
+            .rows
+            .iter()
+            .find_map(|row| match &row.id {
+                SidebarRowId::Pane(p) if *p == pane => Some(row.status),
+                _ => None,
+            })
+            .expect("the pane's row")
+    };
+    assert_eq!(badge(&session, 1), AgentStatus::Question);
+    // The operator answers by typing into the pane.
+    assert!(!session.route_plain(b"x", &mut conn), "no detach");
+    assert_eq!(
+        badge(&session, 1),
+        AgentStatus::Answered,
+        "the badge drops before any report lands"
+    );
+    assert_eq!(session.status.answered(), &[(1, Some(100))]);
+    // The agent's own report supersedes the guess.
+    session.handle_event(TmuxNotification::AgentStateChanged {
+        pane_id: "%1".to_string(),
+        agent: "claude".to_string(),
+        state: "working".to_string(),
+        source: "hook".to_string(),
+        ws: "+0".to_string(),
+        msg: String::new(),
+    });
+    assert_eq!(badge(&session, 1), AgentStatus::Working);
+    assert!(session.status.answered().is_empty());
 }
 
 /// The workspace rows' `(id, label)` pairs, in panel order.
@@ -397,6 +456,7 @@ fn sidebar_agents_section_groups_by_workspace() {
         Some(2),
         &crate::mux::config::default_agent_rows(),
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     );
     session.renderer.set_sidebar_sections(sections);
     let sections = session.renderer.sidebar_sections.clone().expect("sections");
@@ -426,6 +486,7 @@ fn sidebar_shows_done_agents_and_ranks_them_over_working() {
         None,
         &crate::mux::config::default_agent_rows(),
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     )
     .expect("sections");
     // Grouped sub-sorts by status priority: the done pi leads.
@@ -443,6 +504,7 @@ fn sidebar_shows_done_agents_and_ranks_them_over_working() {
         None,
         &custom,
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     )
     .expect("sections");
     assert_eq!(sections[1].rows[0].label, "pi \u{b7} done");
@@ -469,6 +531,7 @@ fn sidebar_agent_entries_follow_agent_rows() {
         None,
         &crate::mux::config::default_agent_rows(),
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     )
     .expect("sections");
     // Grouped sub-sorts by status priority: the blocked kimi leads.
@@ -493,6 +556,7 @@ fn sidebar_agent_entries_follow_agent_rows() {
         None,
         &custom,
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     )
     .expect("sections");
     assert_eq!(sections[1].rows[0].label, "kimi \u{b7} blocked");
@@ -530,6 +594,7 @@ fn sidebar_agents_group_by_workspace_id_not_name() {
         None,
         &crate::mux::config::default_agent_rows(),
         crate::mux::attach::panels::AgentSortMode::Grouped,
+        &[],
     );
     session.renderer.set_sidebar_sections(sections);
     let sections = session.renderer.sidebar_sections.clone().expect("sections");

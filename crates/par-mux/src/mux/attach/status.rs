@@ -152,6 +152,7 @@ impl StatusFacts {
             window: extra("win"),
             project,
             message,
+            report_at: extra("last_report_at").and_then(|v| v.parse().ok()),
         })
     }
 
@@ -247,6 +248,12 @@ pub(crate) struct StatusState {
     /// The agent roster, pane-id order (the order `list-agents` sorts
     /// by), so a payload patch keeps it.
     agents: Vec<RosterEntry>,
+    /// Questions this client answered by typing into the pane, as
+    /// `(pane, report identity)` pairs: the display-only answered badge
+    /// shows while the cached row still carries this report identity,
+    /// and any newer view of the pane (a state patch, a fresh roster
+    /// row, a release) ends the guess. The daemon's data is untouched.
+    answered: Vec<(u32, Option<u64>)>,
     /// The worktree-backed workspaces (`list-worktrees`' rows, from the
     /// last `client-snapshot`; empty on the legacy query path) — the side
     /// panel groups linked worktree workspaces under their repo's.
@@ -281,6 +288,11 @@ pub(crate) struct RosterEntry {
     /// `reason=` extra or a push's `msg=` token. `None` when the daemon
     /// holds none — the roster renders no line, never a placeholder.
     pub message: Option<String>,
+    /// The report identity the state came on: the row's `last_report_at=`
+    /// extra (the daemon's hook clock, epoch ms). `None` when the daemon
+    /// holds none — a patch carries no clock, so a patched entry keeps
+    /// the refreshed one.
+    pub(crate) report_at: Option<u64>,
 }
 
 /// A window row's display name: an unnamed window shows its id, and a
@@ -443,6 +455,9 @@ impl StatusState {
             self.pane_title = pane_title;
         }
         if let Some(agents) = agents {
+            // The answered badge is a display guess keyed on the report
+            // identity it answered; a fresh roster view supersedes it.
+            self.prune_answered(&agents);
             self.agents = agents;
         }
         if let Some(worktrees) = worktrees {
@@ -734,7 +749,7 @@ impl StatusState {
         self.agents
             .iter()
             .filter(|entry| entry.session.as_deref() == Some(session))
-            .map(|entry| AgentStatus::from_state(&entry.state))
+            .map(|entry| self.display_status(entry))
             .max()
             .unwrap_or(AgentStatus::None)
     }
@@ -745,7 +760,7 @@ impl StatusState {
         self.agents
             .iter()
             .filter(|entry| entry.window.as_deref() == Some(window))
-            .map(|entry| AgentStatus::from_state(&entry.state))
+            .map(|entry| self.display_status(entry))
             .max()
             .unwrap_or(AgentStatus::None)
     }
@@ -754,6 +769,71 @@ impl StatusState {
     /// section's source of truth.
     pub(crate) fn agents(&self) -> &[RosterEntry] {
         &self.agents
+    }
+
+    /// The cached roster entry for `pane`, if any.
+    pub(crate) fn roster_entry(&self, pane: u32) -> Option<&RosterEntry> {
+        self.agents.iter().find(|e| e.pane == pane)
+    }
+
+    /// Typed input landed in `pane`: if its cached roster state reads
+    /// `question`, record the answer as `(pane, report identity)` so the
+    /// panel shows the display-only answered badge until the agent's own
+    /// next report supersedes the guess. Returns whether a badge changed,
+    /// so callers redraw only then. The daemon's data is untouched.
+    pub(crate) fn mark_answered(&mut self, pane: u32) -> bool {
+        let Some(entry) = self.roster_entry(pane) else {
+            return false;
+        };
+        if AgentStatus::from_state(&entry.state) != AgentStatus::Question {
+            return false;
+        }
+        let at = entry.report_at;
+        if self
+            .answered
+            .iter()
+            .any(|(p, seen)| *p == pane && *seen == at)
+        {
+            return false;
+        }
+        self.answered.push((pane, at));
+        true
+    }
+
+    /// An entry's display status: a question this client answered by
+    /// typing shows as [`AgentStatus::Answered`] while the cached row
+    /// still carries the report identity the answer landed on.
+    pub(crate) fn display_status(&self, entry: &RosterEntry) -> AgentStatus {
+        let base = AgentStatus::from_state(&entry.state);
+        if base == AgentStatus::Question
+            && self
+                .answered
+                .iter()
+                .any(|(p, at)| *p == entry.pane && *at == entry.report_at)
+        {
+            AgentStatus::Answered
+        } else {
+            base
+        }
+    }
+
+    /// The answered guesses, `(pane, report identity)` — the side
+    /// panel's derivation reads them to calm answered question badges.
+    pub(crate) fn answered(&self) -> &[(u32, Option<u64>)] {
+        &self.answered
+    }
+
+    /// A fresh roster view landed: keep a guess only for a pane whose
+    /// fresh row still reads `question` on the SAME report identity.
+    /// A newer identity is the agent asking again; any other state, or a
+    /// guess made without a report clock, ends the guess.
+    fn prune_answered(&mut self, fresh: &[RosterEntry]) {
+        self.answered.retain(|(pane, at)| {
+            fresh.iter().find(|e| e.pane == *pane).is_some_and(|e| {
+                AgentStatus::from_state(&e.state) == AgentStatus::Question
+                    && at.is_some_and(|seen| e.report_at == Some(seen))
+            })
+        });
     }
 
     /// The workspace roster as `(id, name)`, id order — the side
@@ -836,6 +916,9 @@ impl StatusState {
                     // push token only rides when set), so the patch
                     // mirrors the roster refresh: absent replaces.
                     entry.message = (!message.is_empty()).then(|| message.to_string());
+                    // The push is the agent's own report arriving — the
+                    // display guess's job is done, answered or not.
+                    self.answered.retain(|(p, _)| *p != pane);
                     false
                 }
                 Err(index) => {
@@ -850,6 +933,7 @@ impl StatusState {
                             window: None,
                             project: None,
                             message: (!message.is_empty()).then(|| message.to_string()),
+                            report_at: None,
                         },
                     );
                     ws.is_empty()
@@ -857,6 +941,7 @@ impl StatusState {
             },
             None => {
                 self.agents.retain(|e| e.pane != pane);
+                self.answered.retain(|(p, _)| *p != pane);
                 false
             }
         }
@@ -1240,6 +1325,7 @@ mod tests {
             }],
             worktrees: Vec::new(),
             git_rows: Vec::new(),
+            answered: Vec::new(),
         }
     }
 
@@ -1254,7 +1340,78 @@ mod tests {
             window: None,
             project: None,
             message: None,
+            report_at: None,
         }
+    }
+
+    /// A question entry carrying the report clock, `report_at`.
+    fn question_entry(pane: u32, report_at: u64) -> RosterEntry {
+        let mut e = entry(pane, "claude", "question");
+        e.report_at = Some(report_at);
+        e
+    }
+
+    /// Typed input into a question pane records the display-only
+    /// answered badge, calms the strip dots with it, and typing into a
+    /// pane that is not asking changes nothing.
+    #[test]
+    fn a_typed_answer_calms_the_question_badge() {
+        let mut st = state();
+        st.agents = vec![{
+            let mut e = question_entry(1, 100);
+            e.session = Some("$0".to_string());
+            e.window = Some("@0".to_string());
+            e
+        }];
+        assert_eq!(st.display_status(&st.agents[0]), AgentStatus::Question);
+        assert!(st.mark_answered(1));
+        assert_eq!(st.display_status(&st.agents[0]), AgentStatus::Answered);
+        assert_eq!(st.session_agent_status("$0"), AgentStatus::Answered);
+        assert_eq!(st.window_agent_status("@0"), AgentStatus::Answered);
+        // A pane that is not asking is never marked, and the existing
+        // guess stands untouched.
+        st.agents = vec![entry(2, "kimi", "working")];
+        assert!(!st.mark_answered(2));
+        assert_eq!(st.answered(), &[(1, Some(100))]);
+    }
+
+    /// The answered badge survives a fresh roster view of the SAME
+    /// question report (a re-read of the stale row); a NEWER report
+    /// identity on the question — the agent asking again — ends it.
+    #[test]
+    fn the_answered_badge_survives_only_the_same_report_identity() {
+        let mut st = state();
+        st.agents = vec![question_entry(1, 100)];
+        assert!(st.mark_answered(1));
+        st.prune_answered(&[question_entry(1, 100)]);
+        assert_eq!(st.display_status(&st.agents[0]), AgentStatus::Answered);
+        st.prune_answered(&[question_entry(1, 200)]);
+        assert_eq!(st.display_status(&st.agents[0]), AgentStatus::Question);
+        assert!(st.answered().is_empty());
+    }
+
+    /// A push-channel patch supersedes the answered guess — including
+    /// the agent re-asking over the push, which must show the question
+    /// badge again, not leave the stale answered downgrade up.
+    #[test]
+    fn an_agent_patch_supersedes_the_answered_guess() {
+        let mut st = state();
+        st.agents = vec![question_entry(1, 100)];
+        assert!(st.mark_answered(1));
+        st.patch_agent("%1", "claude", Some("question"), "", "");
+        assert_eq!(
+            st.display_status(&st.agents[0]),
+            AgentStatus::Question,
+            "a re-ask over the push shows the question again"
+        );
+        assert!(st.mark_answered(1));
+        st.patch_agent("%1", "claude", Some("working"), "", "");
+        assert_eq!(st.display_status(&st.agents[0]), AgentStatus::Working);
+        assert!(st.answered().is_empty());
+        st.agents = vec![question_entry(2, 100)];
+        st.mark_answered(2);
+        st.patch_agent("%2", "claude", None, "", "");
+        assert!(st.answered().is_empty(), "a release drops the guess too");
     }
 
     /// The cached-first SessionGone landing: the cached active window
@@ -1571,6 +1728,7 @@ mod tests {
                     window: None,
                     project: None,
                     message: None,
+                    report_at: None,
                 },
                 entry(1, "claude", "working"),
                 entry(2, "kimi", "working"),

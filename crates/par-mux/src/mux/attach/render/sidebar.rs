@@ -442,7 +442,9 @@ fn status_style(status: AgentStatus, palette: Option<crate::mux::theme::Palette>
             AgentStatus::Working => base.fg(rt(p.yellow)),
             AgentStatus::Done => base.fg(rt(p.teal)),
             AgentStatus::Blocked => base.fg(rt(p.red)),
-            AgentStatus::Idle => base.fg(rt(p.green)),
+            // An answered question reads as calm as idle: the "you are
+            // wanted" signal is off, nothing else is being said.
+            AgentStatus::Idle | AgentStatus::Answered => base.fg(rt(p.green)),
             // No preset carries a magenta token, so question reads the
             // host's indexed magenta under themed palettes too.
             AgentStatus::Question => base.fg(RtColor::Indexed(5)),
@@ -453,7 +455,7 @@ fn status_style(status: AgentStatus, palette: Option<crate::mux::theme::Palette>
         AgentStatus::Working => base.fg(RtColor::Indexed(3)),
         AgentStatus::Done => base.fg(RtColor::Indexed(6)),
         AgentStatus::Blocked => base.fg(RtColor::Indexed(1)),
-        AgentStatus::Idle => base.fg(RtColor::Indexed(2)),
+        AgentStatus::Idle | AgentStatus::Answered => base.fg(RtColor::Indexed(2)),
         AgentStatus::Question => base.fg(RtColor::Indexed(5)),
         AgentStatus::None => base.add_modifier(RtModifier::DIM),
     }
@@ -909,6 +911,7 @@ impl WindowSession {
             focused,
             &self.agent_rows,
             self.renderer.agents_sort(),
+            self.status.answered(),
         );
         if let Some(sections) = sections.as_mut() {
             group_worktree_rows(sections, self.status.worktrees());
@@ -958,6 +961,7 @@ impl WindowSession {
         focused: Option<u32>,
         agent_rows: &[Vec<String>],
         mode: AgentSortMode,
+        answered: &[(u32, Option<u64>)],
     ) -> Option<Vec<SidebarSection>> {
         let mut sections: Vec<SidebarSection> = Vec::new();
         if !roster.is_empty() {
@@ -966,7 +970,18 @@ impl WindowSession {
                 agents
                     .iter()
                     .filter(|entry| entry.workspace.as_deref() == Some(ws))
-                    .map(|entry| AgentStatus::from_state(&entry.state))
+                    .map(|entry| {
+                        let base = AgentStatus::from_state(&entry.state);
+                        if base == AgentStatus::Question
+                            && answered
+                                .iter()
+                                .any(|(p, at)| *p == entry.pane && *at == entry.report_at)
+                        {
+                            AgentStatus::Answered
+                        } else {
+                            base
+                        }
+                    })
                     .max()
                     .unwrap_or_default()
             };
@@ -1005,7 +1020,18 @@ impl WindowSession {
                         .iter()
                         .find(|(id, _)| Some(id.as_str()) == ws)
                         .map(|(_, name)| name.as_str());
-                    let status = AgentStatus::from_state(&entry.state);
+                    let status = {
+                        let base = AgentStatus::from_state(&entry.state);
+                        if base == AgentStatus::Question
+                            && answered
+                                .iter()
+                                .any(|(p, at)| *p == entry.pane && *at == entry.report_at)
+                        {
+                            AgentStatus::Answered
+                        } else {
+                            base
+                        }
+                    };
                     let mut lines = agent_entry_lines(
                         agent_rows,
                         &AgentFacts {
@@ -1085,6 +1111,7 @@ mod tests {
                 window: None,
                 project: None,
                 message: None,
+                report_at: None,
             },
             crate::mux::attach::status::RosterEntry {
                 pane: 2,
@@ -1095,6 +1122,7 @@ mod tests {
                 window: None,
                 project: None,
                 message: None,
+                report_at: None,
             },
         ];
         let sections = crate::mux::attach::render::WindowSession::sidebar_sections(
@@ -1104,6 +1132,7 @@ mod tests {
             None,
             &[vec!["agent".to_string()]],
             AgentSortMode::Grouped,
+            &[],
         )
         .expect("sections");
         assert_eq!(sections[0].rows[0].status, AgentStatus::Question);
@@ -1119,6 +1148,7 @@ mod tests {
             window: None,
             project: None,
             message: None,
+            report_at: None,
         }
     }
 
@@ -1153,6 +1183,7 @@ mod tests {
             None,
             &[vec!["agent".to_string()]],
             AgentSortMode::Grouped,
+            &[],
         )
         .expect("sections");
         assert_eq!(agent_panes(&sections), vec![2, 1, 3]);
@@ -1183,6 +1214,7 @@ mod tests {
             None,
             &[vec!["agent".to_string()]],
             AgentSortMode::Priority,
+            &[],
         )
         .expect("sections");
         assert_eq!(agent_panes(&sections), vec![6, 4, 5]);

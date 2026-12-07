@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approved O1, the in-flight request rule, 2026-12-07).
 
 ### Added
+- mux attach: answering an agent's question calms the roster badge at
+  once. Typing into a pane whose roster row reads `question` drops that
+  entry's badge (and the workspace, tab, and session dots) to a calm
+  answered state before any report lands — a client-side display guess
+  keyed on the row's report identity that survives re-reads of the same
+  stale report and ends on the agent's own next report (a state patch,
+  a newer question, a release). The daemon's roster is untouched.
+  Card 01a251f7 (Paul approved the card, 2026-12-07).
 - mux attach: drop-target reporting (DEC private mode 2032). The render
   client enables `CSI ? 2032 h` on the host for the session's lifetime
   (disabled on exit); a tracking host (par-term) reports each file

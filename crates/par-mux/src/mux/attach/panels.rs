@@ -915,13 +915,19 @@ pub(crate) fn agent_entry_lines(rows: &[Vec<String>], facts: &AgentFacts<'_>) ->
 /// workspace row carries its agents' most urgent state. Priority is
 /// declaration order: `question` (a dialog asking the user to choose)
 /// outranks everything, then `blocked`, `done` (finished while out of
-/// view), `working`, `idle`, none.
+/// view), `working`, then the display-only answered badge (never from
+/// the wire; below working, above idle), `idle`, none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) enum AgentStatus {
     /// No agent, or a state the panel does not know.
     #[default]
     None,
     Idle,
+    /// A question this client answered by typing into the pane (the
+    /// agent's next report has not landed yet). Display-only: never
+    /// parsed from a wire state, and the roster's data is untouched —
+    /// the agent's own report ends it.
+    Answered,
     Working,
     /// Finished while out of view (herdr's priority: above working, below
     /// blocked).
@@ -946,11 +952,12 @@ impl AgentStatus {
     }
 
     /// The rail glyph: herdr's dots with the working half-circle
-    /// (`●` busy or unseen, `◐` working, `○` idle, `·` nothing).
+    /// (`●` busy or unseen, `◐` working, `○` idle or answered, `·`
+    /// nothing).
     pub(crate) fn glyph(self) -> &'static str {
         match self {
             Self::None => "·",
-            Self::Idle => "○",
+            Self::Idle | Self::Answered => "○",
             Self::Working => "◐",
             Self::Done | Self::Blocked | Self::Question => "●",
         }

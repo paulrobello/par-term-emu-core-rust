@@ -125,7 +125,7 @@ impl PaneRenderer {
             AgentStatus::Blocked | AgentStatus::Question => p.red,
             AgentStatus::Working => p.yellow,
             AgentStatus::Done => p.teal,
-            AgentStatus::Idle => p.green,
+            AgentStatus::Idle | AgentStatus::Answered => p.green,
             AgentStatus::None => p.accent,
         });
         let dot = themed
@@ -134,7 +134,7 @@ impl PaneRenderer {
                 AgentStatus::Blocked | AgentStatus::Question => RtColor::Indexed(1),
                 AgentStatus::Working => RtColor::Indexed(3),
                 AgentStatus::Done => RtColor::Indexed(6),
-                AgentStatus::Idle => RtColor::Indexed(4),
+                AgentStatus::Idle | AgentStatus::Answered => RtColor::Indexed(4),
                 AgentStatus::None => RtColor::Indexed(14),
             });
         put(x0 + 2, y0 + 1, "\u{25CF}", RtStyle::default().fg(dot));

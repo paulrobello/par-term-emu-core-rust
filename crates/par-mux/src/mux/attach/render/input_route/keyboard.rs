@@ -202,6 +202,22 @@ impl WindowSession {
                 self.renderer.snap_to_live(id);
             }
             self.forward_keys(conn, self.focused_pane(), to_send);
+            self.note_typed_input();
+        }
+    }
+
+    /// Typed input reached the focused pane: if its cached roster state
+    /// reads `question`, this is the operator answering it in the pane —
+    /// record the display-only answered badge (the agent's next report
+    /// ends it) and repaint the panel and the strip dots so the "you are
+    /// wanted" signal drops at once.
+    fn note_typed_input(&mut self) {
+        let Some(pane) = self.renderer.focused() else {
+            return;
+        };
+        if self.status.mark_answered(pane) {
+            self.rebuild_agent_section();
+            self.draw_status_row();
         }
     }
 
@@ -288,6 +304,7 @@ impl WindowSession {
         }
         self.renderer.snap_to_live(id);
         self.forward_keys(conn, self.focused_pane(), &bytes);
+        self.note_typed_input();
     }
 
     /// Hand a plain run to the modal that owns the keyboard, if one is
@@ -383,6 +400,7 @@ impl WindowSession {
             .unwrap_or_default();
         if !bytes.is_empty() && !focused.is_empty() {
             self.forward_keys(conn, focused, &bytes);
+            self.note_typed_input();
         }
     }
 
