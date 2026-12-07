@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-06
+
 ### Fixed
 - debug tests: the two `debug.rs` facade tests race each other — the
   silent-variant's process-global `log::set_max_level(Error)` window can
@@ -18,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the two `debug.rs` ones plus `pty_session/io.rs`'s enqueue-path
   capture test, which shares the same buffer and level) for their whole
   bodies. Red once inside checkall-ci's streaming leg (2239 passed, 1
-  failed) 2026-12-06, green on reruns (card 01a24ce6).
+  failed) 2026-12-06, green on reruns (card 01a24ce6, `43cd8ce`).
 - mux attach: a gone-view landing that crosses workspaces (the SessionGone
   ladder) arms the session strip before its re-seed's size report, the
   way the switch seed's does since the previous fix. The ladder resolves
@@ -32,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kills the shown session and gates on the client's own size-report
   trace: the first report after the landing re-seed must already carry
   the settled geometry (a sampled probe can miss the intermediate — the
-  daemon coalesces same-tick contributions).
+  daemon coalesces same-tick contributions) (`1e17860`).
 - mux attach: switching to a session whose workspace shows the session
   strip no longer resizes the target pane twice. The seed's size report
   used to name the pre-strip grid (the strip's visibility rides the
@@ -47,14 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (tests/mux_attach/render_switch_hole.rs) pins one resize, painted
   equal to `capture-pane`, and no holed repaint. The zero-query
   cache-landing path keeps its contract; on it the two-report behavior
-  remains (follow-up scope).
+  remains (follow-up scope) (`7d9358a`).
 - mux attach: the side panel's workspace and agents lists scroll when they
   outgrow their area. Both lists used to clip their overflow with nothing
   to show for it, and a wheel over a row acted as a click (switching the
   workspace, focusing the pane). The wheel now moves the list under the
   pointer three lines a notch, and a scrollbar thumb on the divider column
   — painted in the overlay scrollbars' accent only while the list
-  overflows — drags it.
+  overflows — drags it (`640d59c`).
 - mux attach: the side panel keeps its active rows in view. Focusing a
   pane whose agent row was scrolled out of the agents area moved the
   highlight to a row the user could not see, a workspace switch did the
@@ -64,14 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the entry's identity, so the roster refresh leaves a reader's scroll
   position where it is. The rail shows a window holding the active entry
   and reads `⋮` in place of the index digit on a row with entries clipped
-  past it (card 01a2472b).
+  past it (card 01a2472b, `b10cb6b`).
 - par-mux: a daemon and a client built from the same commit no longer warn
   `daemon stamp … differs from client` when their stamps spell the sha at
   two lengths (`0.96.0+b6c5964e` against `0.96.0+b6c5964` — git sizes a
   short sha per repository). Stamps with the same version and dirty state
   whose shas prefix-match are the same build; another version, another
-  commit, or a dirty build against a clean one still warns (card 01a246e1).
-- mux: a headless `claude -p` worker no longer reads `stalled=1` while it works. Such a pane writes nothing until it finishes, so with output and hook reports as the only activity a healthy worker was flagged stalled five minutes in. The daemon now samples each claimed pane every five seconds for two signals a headless worker still gives off — its session transcript growing, and its process tree burning CPU past an idle agent's tick-over — and counts either as activity. `list-agents` rows carry `print=1` for a print-mode agent, `last_progress_at=<epoch-ms>` with `progress=transcript|process` for the last such signal, and `stalled=1` only once output, reports, and progress have all been silent for five minutes. On Windows only transcript progress applies (card 01a2490f).
+  commit, or a dirty build against a clean one still warns (card 01a246e1,
+  `fa6cb43`).
+- mux: a headless `claude -p` worker no longer reads `stalled=1` while it works. Such a pane writes nothing until it finishes, so with output and hook reports as the only activity a healthy worker was flagged stalled five minutes in. The daemon now samples each claimed pane every five seconds for two signals a headless worker still gives off — its session transcript growing, and its process tree burning CPU past an idle agent's tick-over — and counts either as activity. `list-agents` rows carry `print=1` for a print-mode agent, `last_progress_at=<epoch-ms>` with `progress=transcript|process` for the last such signal, and `stalled=1` only once output, reports, and progress have all been silent for five minutes. On Windows only transcript progress applies (card 01a2490f, `a391a76`).
 
 ## [0.96.0] - 2026-12-04
 
@@ -3130,7 +3133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...HEAD
+[0.97.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...v0.97.0
 [0.96.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...v0.95.0
 [0.94.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.93.0...v0.94.0
