@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-07
+
 ### Fixed
 - deps: serde_json 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 —
   RawValue validation and a Value-parse stack-overflow DoS bypassing the 128
@@ -16,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `handle_report_for`, capped at 1 MiB by `MAX_CONTROL_LINE_BYTES`) and the
   self-update GitHub releases response (2 MiB `fetch` cap); both error cleanly
   on 1.0.157. No `RawValue` use anywhere in the repo (RUSTSEC-2026-0649
-  pattern absent). Card 01a25257 (par-director, 2026-12-07).
+  pattern absent) (card 01a25257, par-director 2026-12-07, `cbac8041`).
 - mux roster: a print-mode worker's long model turn no longer reads
   `stalled=1`. The liveness tick gains a third signal (`progress=request`):
   when the transcript tail's last request-or-reply entry is an open
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unreadable, truncated, or marker-less tail (any unknown entry type)
   never counts as open, so a genuinely stuck worker still stalls and the
   hold never applies without a live tree (Windows). Card 01a2496d (Paul
-  approved O1, the in-flight request rule, 2026-12-07).
+  approved O1, the in-flight request rule, 2026-12-07) (`1a881a1a`).
 
 ### Added
 - mux attach: answering an agent's question calms the roster badge at
@@ -35,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyed on the row's report identity that survives re-reads of the same
   stale report and ends on the agent's own next report (a state patch,
   a newer question, a release). The daemon's roster is untouched.
-  Card 01a251f7 (Paul approved the card, 2026-12-07).
+  Card 01a251f7 (Paul approved the card, 2026-12-07) (`303c230b`).
 - mux attach: drop-target reporting (DEC private mode 2032). The render
   client enables `CSI ? 2032 h` on the host for the session's lifetime
   (disabled on exit); a tracking host (par-term) reports each file
@@ -47,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core tracks the mode (DECSET/DECRST/DECRQM symmetric via the mode
   table; `Terminal::drop_target_reporting()` getter for embedders), so
   par-term can send the report only when the focused pane's program
-  opted in. Card 01a25159.
+  opted in. Card 01a25159 (`f74c9d7f`).
 
 ## [0.97.0] - 2026-12-06
 
@@ -3175,7 +3177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...HEAD
+[0.98.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...v0.98.0
 [0.97.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...v0.97.0
 [0.96.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...v0.96.0
 [0.95.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.94.0...v0.95.0
