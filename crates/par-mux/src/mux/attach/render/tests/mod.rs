@@ -2314,10 +2314,18 @@ fn screen_guard_sequences_enable_and_disable_bracketed_paste() {
         enter.windows(8).any(|w| w == b"\x1b[?2031h"),
         "the existing theme-report cue stays: {enter:?}"
     );
+    assert!(
+        enter.windows(8).any(|w| w == b"\x1b[?2032h"),
+        "enter must enable drop-target reporting (DECSET 2032): {enter:?}"
+    );
     let exit = super::RenderScreenGuard::exit_sequence().as_bytes();
     assert!(
         exit.windows(8).any(|w| w == b"\x1b[?2004l"),
         "exit must disable DECSET 2004: {exit:?}"
+    );
+    assert!(
+        exit.windows(8).any(|w| w == b"\x1b[?2032l"),
+        "exit must disable drop-target reporting: {exit:?}"
     );
     assert!(
         exit.windows(11).any(|w| w == b"\x1b]22;text\x1b\\"),

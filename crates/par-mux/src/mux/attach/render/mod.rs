@@ -1610,6 +1610,9 @@ impl WindowSession {
                     Token::Key(ev) => self.popup_route_key(conn, &ev),
                     Token::Paste(body) => self.popup_route_paste(conn, &body),
                     Token::Mouse(_) => {}
+                    // An overlay owns the pointer: a drop moves nothing
+                    // (the route_mouse-style consumers get nothing).
+                    Token::Drop { .. } => {}
                 }
                 continue;
             }
@@ -1627,6 +1630,7 @@ impl WindowSession {
                     }
                 }
                 Token::Paste(body) => self.route_paste(conn, &body),
+                Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
             }
         }
         false

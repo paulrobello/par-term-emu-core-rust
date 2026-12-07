@@ -352,6 +352,7 @@ CSI 49 m    - Default background
 |------|------|---------|-------------|
 | 2004 | Bracketed Paste | Off | Wrap pasted text in escape sequences |
 | 2026 | Synchronized Update | Off | Batch updates for flicker-free rendering |
+| 2032 | Drop-Target Reporting | Off | A tracking host reports each file dropped onto the program's pane as `CSI ? 2032 ; col ; row n` (1-based pane-grid cell) ahead of its normal drop handling |
 | 80 | Sixel Display (DECSDM) | Off | Sixel paints at the home position without scrolling; off = scrolling placement at the cursor |
 
 ### Attribute Change Extent (VT420)
@@ -484,7 +485,7 @@ See also: [ESC Sequences](#esc-sequences) for ESC V/W details
 **Implementation:** `csi_dispatch_impl()` in `crates/par-term-emu-core/src/terminal/sequences/csi/mod.rs`
 
 **Supported Modes:**
-- DEC private (`CSI ? mode $ p`): 1, 6, 7, 9, 25, 47, 69, 80, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1047, 1048, 1049, 2004, 2026
+- DEC private (`CSI ? mode $ p`): 1, 6, 7, 9, 25, 47, 69, 80, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1047, 1048, 1049, 2004, 2026, 2032
 - ANSI (`CSI mode $ p`): 4, 20
 
 All other mode numbers return state `0` (not recognized).

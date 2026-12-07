@@ -349,3 +349,25 @@ fn dec_private_modes_set_reset_and_report_symmetrically() {
         );
     }
 }
+
+/// Drop-target reporting (DECSET 2032, card 01a25159 — the par-mux attach
+/// TUI's drop focus): off by default, DECSET arms it, DECRST clears it, and
+/// the getter mirrors the mode. DECRQM set/reset/reply symmetry rides the
+/// DEC_PRIVATE_MODES table test above.
+#[test]
+fn drop_target_reporting_set_reset_and_getter() {
+    let mut term = Terminal::new(80, 24);
+    assert!(!term.drop_target_reporting(), "off by default");
+    term.process(b"\x1b[?2032h");
+    assert!(term.drop_target_reporting());
+    assert_eq!(
+        term.dec_mode_label(2032).as_deref(),
+        Some("drop_target:true")
+    );
+    term.process(b"\x1b[?2032l");
+    assert!(!term.drop_target_reporting());
+    assert_eq!(
+        term.dec_mode_label(2032).as_deref(),
+        Some("drop_target:false")
+    );
+}

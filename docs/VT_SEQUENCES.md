@@ -285,6 +285,7 @@ Modern terminal features and VT520 extensions.
 - `CSI ? 1004 h/l` - Focus tracking (send CSI I/O on focus in/out)
 - `CSI ? 2004 h/l` - Bracketed paste mode (wrap pasted text)
 - `CSI ? 2026 h/l` - Synchronized updates (flicker-free rendering)
+- `CSI ? 2032 h/l` - Drop-target reporting: while set, a tracking host reports each file dropped onto the program's pane as `CSI ? 2032 ; col ; row n` (1-based pane-grid cell) ahead of its normal drop handling
 - `CSI ? 80 h/l` - Sixel display mode, DECSDM (set: paint at home position, no scrolling; reset: paint at the cursor)
 - `DCS 1 + b cell-border;...  ST` - Cell borders, draft protocol (off by default; see [DCS Sequences](#dcs-sequences))
 

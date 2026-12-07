@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mux attach: drop-target reporting (DEC private mode 2032). The render
+  client enables `CSI ? 2032 h` on the host for the session's lifetime
+  (disabled on exit); a tracking host (par-term) reports each file
+  dropped onto the window as `CSI ? 2032 ; col ; row n` — the 1-based
+  pane-grid cell — right before typing the dropped path, and the client
+  focuses the mux pane under that cell the way a press does, for focus
+  only: no text selection, no mouse forwarding to a mouse-owning pane,
+  and strips, side panel, toast, and overlay cells change nothing. The
+  core tracks the mode (DECSET/DECRST/DECRQM symmetric via the mode
+  table; `Terminal::drop_target_reporting()` getter for embedders), so
+  par-term can send the report only when the focused pane's program
+  opted in. Card 01a25159.
+
 ## [0.97.0] - 2026-12-06
 
 ### Fixed

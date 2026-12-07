@@ -173,6 +173,14 @@ impl Terminal {
         self.modes.bracketed_paste
     }
 
+    /// Check if drop-target reporting is enabled (DECSET 2032): the host
+    /// terminal reports each file dropped onto this program's pane as
+    /// `CSI ? 2032 ; col ; row n` (1-based pane-grid coordinates) ahead of
+    /// its normal drop handling.
+    pub fn drop_target_reporting(&self) -> bool {
+        self.modes.drop_target_reporting
+    }
+
     /// Set bracketed paste mode
     pub fn set_bracketed_paste(&mut self, enabled: bool) {
         self.modes.bracketed_paste = enabled;

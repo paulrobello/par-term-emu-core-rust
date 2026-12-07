@@ -2050,6 +2050,83 @@ fn mouse_press_focuses_and_zero_coordinates_drop() {
     assert_eq!(session.renderer.focused(), Some(2));
 }
 
+/// A drop-target report (DECSET 2032) focuses the pane under its cell,
+/// and the typed path the host sends right after it forwards to the NEW
+/// focus in the same stdin burst — the file drop lands in the
+/// dropped-on mux pane, not the previously active one (card 01a25159).
+#[test]
+fn drop_report_focuses_and_the_path_lands_in_that_pane() {
+    let (rx, mut conn, mut session) = two_pane_session("drop-target", FakeScript::default());
+    // Host col 61 row 6 is pane 2's content (the press test's cell).
+    assert!(
+        !session.route_stdin_bytes(&mut conn, b"\x1b[?2032;61;6nls\r"),
+        "the burst does not detach"
+    );
+    settle(&mut session, &mut conn);
+    assert_eq!(
+        session.renderer.focused(),
+        Some(2),
+        "the drop focuses pane 2"
+    );
+    assert_eq!(
+        drained(&rx),
+        vec![
+            "select-pane -t %2".to_string(),
+            "send-keys -t %2 -H 6c 73 0d".to_string(),
+        ],
+        "focus first, then the path into the new focus"
+    );
+    // A re-drop on the already-focused pane moves nothing.
+    session.route_stdin_bytes(&mut conn, b"\x1b[?2032;61;6n");
+    settle(&mut session, &mut conn);
+    assert!(drained(&rx).is_empty(), "no re-select on the focused pane");
+}
+
+/// A drop report on a pane that owns the mouse focuses it but forwards
+/// no mouse event: unlike a synthetic click (the rejected design), the
+/// pane's emulator sees no `ESC[<…` report — only the typed path that
+/// follows as keystrokes.
+#[test]
+fn drop_report_on_a_mouse_owning_pane_forwards_no_mouse_event() {
+    let (rx, mut conn, mut session) = two_pane_session("drop-target-mouse", FakeScript::default());
+    session.renderer.feed_output(2, b"\x1b[?1000h\x1b[?1006h");
+    session.route_stdin_bytes(&mut conn, b"\x1b[?2032;61;6n");
+    settle(&mut session, &mut conn);
+    assert_eq!(session.renderer.focused(), Some(2));
+    assert_eq!(
+        drained(&rx),
+        vec!["select-pane -t %2".to_string()],
+        "focus only — no mouse report reaches the pane"
+    );
+}
+
+/// A drop report on the tab/session strips, past the layout, or while
+/// an overlay owns the pointer changes nothing: no select-pane, no
+/// forwarding, focus stays where it was.
+#[test]
+fn drop_report_outside_the_pane_area_changes_nothing() {
+    let (rx, mut conn, mut session) = two_pane_session("drop-target-chrome", FakeScript::default());
+    let before = session.renderer.focused();
+    // Host rows 1 and 2 are the session and tab strips; host row 26 is
+    // past the renderer's last row.
+    for (col, row) in [(10u16, 1u16), (10, 2), (10, 26)] {
+        let burst = format!("\x1b[?2032;{col};{row}n");
+        session.route_stdin_bytes(&mut conn, burst.as_bytes());
+        settle(&mut session, &mut conn);
+        assert!(
+            drained(&rx).is_empty(),
+            "cell ({col}, {row}) must change nothing"
+        );
+    }
+    // An overlay owns the pointer: a drop on a pane cell under the
+    // commands menu changes nothing.
+    session.open_menu(crate::mux::attach::render::MenuTarget::Commands);
+    session.route_stdin_bytes(&mut conn, b"\x1b[?2032;61;6n");
+    settle(&mut session, &mut conn);
+    assert!(drained(&rx).is_empty(), "the menu eats the drop");
+    assert_eq!(session.renderer.focused(), before, "focus stays");
+}
+
 /// A pane that tracks the mouse gets its events re-encoded as
 /// pane-relative SGR over `send-keys -H`: the press (after the focus
 /// select), the release, and the wheel — which then does NOT scroll

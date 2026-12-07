@@ -437,6 +437,77 @@ impl WindowSession {
         false
     }
 
+    /// A drop-target report (DECSET 2032): focus the mux pane under the
+    /// reported cell, the way [`Self::pane_press`] does for focus only —
+    /// no text selection is armed, and a pane that owns the mouse
+    /// receives no mouse event. The path the host types right after the
+    /// report is the payload: it follows as ordinary keystrokes and
+    /// lands in the new focus with no daemon round trip
+    /// (`forward_keys` does not wait).
+    pub(in crate::mux::attach::render) fn pane_drop_report(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        col: u16,
+        row: u16,
+    ) {
+        let Some(pane) = self.drop_target_pane(col, row) else {
+            trace_input(format_args!(
+                "DropReport col={col} row={row} ignored (no pane under the cell)"
+            ));
+            return;
+        };
+        // Focus follows the drop on change alone, exactly like a press:
+        // `select-pane` always broadcasts `%layout-change`, and the
+        // re-seed repaints the whole window.
+        let changed = self.renderer.focused() != Some(pane);
+        trace_input(format_args!(
+            "DropReport col={col} row={row} pane=%{pane} changed={changed}"
+        ));
+        self.renderer.focus(pane);
+        if changed {
+            let _ = conn.send_forget(&format!("select-pane -t %{}", pane));
+        }
+    }
+
+    /// The pane whose rect contains a drop-target report's 1-based cell,
+    /// or `None` when the cell is not over a pane: outside the host, the
+    /// session/tab strips, the status bar, the side panel's strip, an
+    /// overlay that owns the pointer (the prompt, context menu, help
+    /// panel, picker, settings or layouts dialog, or the session popup),
+    /// or the toast card. A divider cell belongs to the pane that
+    /// contains it — a drop never starts a divider drag.
+    fn drop_target_pane(&self, col: u16, row: u16) -> Option<u32> {
+        let x = col.checked_sub(1)?; // 1-based wire → 0-based host
+        let y = row.checked_sub(1)?;
+        // An overlay owning the pointer (or the popup) eats the drop:
+        // focus stays where it was.
+        if !matches!(
+            self.modals.current,
+            Modal::None | Modal::Copy(_) | Modal::Resize
+        ) || self.modals.popup_active()
+        {
+            return None;
+        }
+        // The content rect excludes the strip, the status bar, and the
+        // side panel (its width is the rect's x origin) — a cell on any
+        // of them is not over a pane.
+        let rect = self.geometry.content_rect();
+        let inside =
+            x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+        if !inside {
+            return None;
+        }
+        // The toast card floats over the panes: a drop on it is on
+        // chrome, not on the pane underneath.
+        if let Some((fx, fy)) = self.geometry.host_to_frame(x, y) {
+            if self.renderer.toast_pane_at(fx, fy).is_some() {
+                return None;
+            }
+        }
+        let (cx, cy) = self.geometry.host_to_content_clamped(x, y);
+        self.renderer.pane_at(cx, cy).map(|r| r.pane)
+    }
+
     /// What one host mouse report hits, in the router's precedence order:
     /// an in-flight text drag's release, the context menu, the side
     /// panel's strip, a drag in flight, the prompt, the picker, the help

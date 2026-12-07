@@ -131,6 +131,7 @@ impl Terminal {
             2004 => mode_status(self.modes.bracketed_paste),
             2026 => mode_status(self.sync_state.synchronized_updates),
             80 => mode_status(self.modes.sixel_display_mode),
+            2032 => mode_status(self.modes.drop_target_reporting),
             _ => 0, // Not recognized
         };
         (status, "?")

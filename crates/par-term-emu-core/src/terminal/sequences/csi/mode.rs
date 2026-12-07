@@ -38,7 +38,7 @@ fn set_ansi_mode(modes: &mut TerminalModes, events: &mut EventBroker, param: u16
 #[cfg(test)]
 pub(crate) const DEC_PRIVATE_MODES: &[u16] = &[
     1, 6, 7, 9, 25, 47, 69, 80, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1047, 1048, 1049, 2004,
-    2026,
+    2026, 2032,
 ];
 
 impl Terminal {
@@ -131,6 +131,7 @@ impl Terminal {
                 self.sync_state.synchronized_updates
             )),
             80 => Some(format!("sixel_display:{}", self.modes.sixel_display_mode)),
+            2032 => Some(format!("drop_target:{}", self.modes.drop_target_reporting)),
             _ => None,
         }
     }
@@ -211,6 +212,7 @@ impl Terminal {
                 }
             }
             80 => self.modes.sixel_display_mode = enabled,
+            2032 => self.modes.drop_target_reporting = enabled,
             _ => {
                 crate::debug_log!(
                     "CSI",
@@ -257,6 +259,7 @@ fn emit_mode_changed(
         2004 => "bracketed_paste",
         2026 => "synchronized_updates",
         80 => "sixel_display_mode",
+        2032 => "drop_target_reporting",
         _ => "unknown",
     };
     events.push(TerminalEvent::ModeChanged(mode_name.to_string(), enabled));

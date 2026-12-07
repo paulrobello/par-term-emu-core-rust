@@ -654,6 +654,11 @@ pub(crate) struct TerminalModes {
     /// at the home position without scrolling; when reset (the default),
     /// they paint at the cursor with the scrolling-mode cursor advance.
     pub(crate) sixel_display_mode: bool,
+    /// Drop-target reporting (DECSET 2032): while set, the host terminal
+    /// reports each file dropped onto this program's pane as
+    /// `CSI ? 2032 ; col ; row n` (1-based, pane grid) ahead of its normal
+    /// drop handling. A host without the mode ignores it.
+    pub(crate) drop_target_reporting: bool,
 }
 
 impl Default for TerminalModes {
@@ -673,6 +678,7 @@ impl Default for TerminalModes {
             focus_tracking: false,
             attribute_change_extent: AttributeChangeExtent::Rectangle,
             sixel_display_mode: false,
+            drop_target_reporting: false,
         }
     }
 }

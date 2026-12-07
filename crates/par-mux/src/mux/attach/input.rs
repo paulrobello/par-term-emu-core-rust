@@ -56,6 +56,13 @@ pub enum Token {
     /// scanned for chords. The `ESC[200~`/`ESC[201~` markers are not part
     /// of it.
     Paste(Vec<u8>),
+    /// A drop-target report from the host (`CSI ? 2032 ; col ; row n`,
+    /// the DECSET 2032 the render client enables on entry): a file
+    /// dropped onto the window at the 1-based pane-grid cell. A state
+    /// change like [`Token::Mouse`], not detached host telemetry: it
+    /// stays in token order, so the path the host types right after it
+    /// forwards to the focus THIS report set.
+    Drop { col: u16, row: u16 },
 }
 
 /// An SGR mouse report as the host terminal sent it (1-based coordinates).
@@ -460,7 +467,9 @@ impl InputParser {
         // A private-mode host report (`CSI ? params final`): no key uses
         // the `?` marker, so the whole sequence is consumed. The mode-2031
         // color-scheme report `CSI ? 997 ; 1|2 n` is queued for the
-        // theme; any other is dropped (it must never reach a pane).
+        // theme, the mode-2032 drop-target report
+        // `CSI ? 2032 ; col ; row n` for the input router; any other is
+        // dropped (it must never reach a pane).
         if data.len() > 2 && data[2] == b'?' {
             let mut i = 3;
             while i < data.len()
@@ -486,6 +495,15 @@ impl InputParser {
                 b"997;2n" => self
                     .host_reports
                     .push(HostReport::Appearance(crate::mux::theme::Appearance::Light)),
+                _ if data[i] == b'n' => {
+                    // `i` is the final byte's index: the params are
+                    // everything before it. A well-formed report is a
+                    // TOKEN (a state change that stays in stream order);
+                    // a malformed one is consumed and dropped.
+                    if let Some((col, row)) = parse_drop_target(&data[3..i]) {
+                        return EscapeScan::Token(Token::Drop { col, row }, i + 1);
+                    }
+                }
                 _ => {}
             }
             return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1);
@@ -561,6 +579,40 @@ fn split_params(params: &[u8]) -> (u32, u32) {
         .and_then(|p| p.parse().ok())
         .unwrap_or(1);
     (first, modifier)
+}
+
+/// A drop-target report's params (`2032;col;row`, the bytes between the
+/// `?` and the final `n`): `Some((col, row))` when the mode is 2032 and
+/// both coordinates are decimal fields, `None` for every other
+/// private-mode report — those are dropped silently, like the branch's
+/// unrecognized sequences. Coordinates saturate at `u16::MAX` like the
+/// SGR mouse parser's; a cell beyond the grid resolves to no pane.
+fn parse_drop_target(params: &[u8]) -> Option<(u16, u16)> {
+    let mut fields = params.split(|b| *b == b';');
+    if fields.next() != Some(&b"2032"[..]) {
+        return None;
+    }
+    let col = parse_grid_coord(fields.next()?)?;
+    let row = parse_grid_coord(fields.next()?)?;
+    if fields.next().is_some() {
+        return None;
+    }
+    Some((col, row))
+}
+
+/// One decimal grid-coordinate field; empty or non-digit fields are
+/// malformed (`None`).
+fn parse_grid_coord(field: &[u8]) -> Option<u16> {
+    if field.is_empty() || !field.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut value: u32 = 0;
+    for digit in field {
+        value = value
+            .saturating_mul(10)
+            .saturating_add(u32::from(digit - b'0'));
+    }
+    Some(value.min(u32::from(u16::MAX)) as u16)
 }
 
 /// First entry in `table` whose key equals `key` — the lookup shared by
@@ -1234,6 +1286,64 @@ mod tests {
             "{tokens:?}"
         );
         assert!(parser.take_host_reports().is_empty());
+    }
+
+    /// The drop-target report (`CSI ? 2032 ; col ; row n`, card 01a25159)
+    /// is its own TOKEN: forwarded to no pane, never mistaken for keys,
+    /// kept in stream order between byte runs (so the path the host types
+    /// right after it routes to the focus it set), held across a split
+    /// feed, and silently dropped in its malformed shapes (missing row,
+    /// extra field, non-digit coordinate, another mode's number).
+    #[test]
+    fn drop_target_reports_reach_the_router_not_the_pane() {
+        let mut parser = InputParser::default();
+        let tokens = parser.feed(b"a\x1b[?2032;61;6nb");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Bytes(b"a".to_vec()),
+                Token::Drop { col: 61, row: 6 },
+                Token::Bytes(b"b".to_vec()),
+            ],
+            "the report is a token in stream order, forwarded to no pane"
+        );
+        // A report split across two stdin reads is held until complete.
+        assert!(parser.feed(b"\x1b[?2032;7").is_empty(), "split report held");
+        let tokens = parser.feed(b";9n");
+        assert_eq!(
+            tokens,
+            vec![Token::Drop { col: 7, row: 9 }],
+            "the split report completes as one token"
+        );
+        // Two reports in one read stay in order (par-term writes one CSI
+        // per dropped file).
+        let tokens = parser.feed(b"\x1b[?2032;3;4n\x1b[?2032;5;6n");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::Drop { col: 3, row: 4 },
+                Token::Drop { col: 5, row: 6 },
+            ]
+        );
+        // Malformed shapes drop silently: missing row, extra field,
+        // non-digit coordinate (an intermediate byte the scan skips),
+        // another mode's number with the same final byte. A stray final
+        // byte like `x` ends the sequence at itself (a valid CSI final),
+        // so it cannot reach this parser.
+        for stream in [
+            &b"\x1b[?2032;6n"[..],
+            b"\x1b[?2032;1;2;3n",
+            b"\x1b[?2032;$;9n",
+            b"\x1b[?2031;1;2n",
+        ] {
+            let tokens = parser.feed(stream);
+            assert!(
+                tokens
+                    .iter()
+                    .all(|t| matches!(t, Token::Bytes(b) if b.is_empty())),
+                "{stream:?}"
+            );
+        }
     }
 
     /// Hostile-input helpers shared by the adversarial suite below.
