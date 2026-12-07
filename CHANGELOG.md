@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- debug tests: the two `debug.rs` facade tests race each other — the
+  silent-variant's process-global `log::set_max_level(Error)` window can
+  overlap the emit-variant's `log_pty_write` call (the record is then
+  dropped before the capture logger, so the emit test fails its
+  "reaches the facade" assert), and the shared capture buffer lets one
+  test's record land between the other's emit and its assertion.
+  `test_support::lock_facade()` now serializes the three facade tests
+  (the two `debug.rs` ones plus `pty_session/io.rs`'s enqueue-path
+  capture test, which shares the same buffer and level) for their whole
+  bodies. Red once inside checkall-ci's streaming leg (2239 passed, 1
+  failed) 2026-12-06, green on reruns (card 01a24ce6).
 - mux attach: a gone-view landing that crosses workspaces (the SessionGone
   ladder) arms the session strip before its re-seed's size report, the
   way the switch seed's does since the previous fix. The ladder resolves

@@ -499,6 +499,9 @@ pub(crate) mod test_support {
     /// Install the capture logger (idempotent) and raise the process max
     /// level so `is_enabled` sees the facade as on. Returns the shared
     /// buffer; tests clear it before acting and filter by category.
+    /// Pair with [`lock_facade()`]: the capture buffer and the max level
+    /// are process-wide, so two facade tests that overlap would each see
+    /// the other's level window and records.
     pub(crate) fn install_facade_capture() -> &'static Mutex<Vec<Record>> {
         let buffer = CAPTURE.get_or_init(|| Mutex::new(Vec::new()));
         // set_boxed_logger needs the facade's `std` feature; a leaked
@@ -509,11 +512,20 @@ pub(crate) mod test_support {
         }
         buffer
     }
+
+    /// Process-wide serialization for facade tests: the capture buffer and
+    /// `log`'s max level are process-global, so two tests whose level
+    /// windows overlap would each observe the other's window and records.
+    /// Hold the returned guard for the test's whole body.
+    pub(crate) fn lock_facade() -> parking_lot::MutexGuard<'static, ()> {
+        static FACADE_WINDOW: OnceLock<Mutex<()>> = OnceLock::new();
+        FACADE_WINDOW.get_or_init(|| Mutex::new(())).lock()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::install_facade_capture;
+    use super::test_support::{install_facade_capture, lock_facade};
     use super::*;
 
     #[test]
@@ -531,6 +543,7 @@ mod tests {
     /// installed (QA-005: the previously dead hook now emits).
     #[test]
     fn log_pty_write_emits_a_pty_write_record_at_debug_level() {
+        let _facade = lock_facade();
         let capture = install_facade_capture();
         capture.lock().clear();
         log_pty_write(&[0xDE, 0xAD, 0xBE, 0xEF]);
@@ -550,6 +563,7 @@ mod tests {
     /// when the facade only accepts Error.
     #[test]
     fn log_pty_write_stays_silent_when_the_facade_max_level_excludes_it() {
+        let _facade = lock_facade();
         let capture = install_facade_capture();
         capture.lock().clear();
         let previous = log::max_level();

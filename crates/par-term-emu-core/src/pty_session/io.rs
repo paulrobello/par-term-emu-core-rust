@@ -604,7 +604,7 @@ impl PtySession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::debug::test_support::install_facade_capture;
+    use crate::debug::test_support::{install_facade_capture, lock_facade};
 
     /// The enqueue path logs the write synchronously (QA-005): an
     /// in-memory writer stands in for the tty, and the PTY_WRITE record
@@ -612,6 +612,7 @@ mod tests {
     /// returns Ok.
     #[test]
     fn the_input_writer_logs_a_pty_write_record_on_the_enqueue_path() {
+        let _facade = lock_facade();
         let capture = install_facade_capture();
         capture.lock().clear();
         let writer: Arc<Mutex<Box<dyn Write + Send>>> =
