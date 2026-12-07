@@ -28,6 +28,13 @@ pub(crate) const TRANSCRIPT: &str = "transcript";
 /// The process-CPU source: the other `progress=` value on the roster.
 pub(crate) const PROCESS: &str = "process";
 
+/// The in-flight-model-request source: the third `progress=` value. A
+/// request entry open at the transcript's tail, with the agent's process
+/// tree alive, means the turn is waiting on the model — the one long
+/// silence the transcript and CPU signals cannot see (card 01a2496d, the
+/// measured 355-second turn).
+pub(crate) const REQUEST: &str = "request";
+
 /// How often the cadence loop samples progress.
 pub(crate) const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -63,6 +70,10 @@ pub(crate) struct AgentProgress {
     /// The agent was started with a print flag. `None` until its argv was
     /// read: never on Windows, where there is no process table.
     pub(crate) print_mode: Option<bool>,
+    /// The transcript's tail last showed an open `api-request` entry (the
+    /// agent waiting on its model). Fail-closed: an unreadable or
+    /// marker-less tail is `false`.
+    in_flight: bool,
 }
 
 impl AgentProgress {
@@ -90,6 +101,17 @@ impl AgentProgress {
             }
             self.cpu_ms = Some(total);
         }
+        // An open request at the transcript's tail, with the agent's
+        // process tree readable this tick, holds the stall off: the turn
+        // is waiting on the model. A state, not a delta — the first tick
+        // that sees it stamps, no baseline first. Fail-closed: without a
+        // readable tree (Windows) the hold never applies.
+        if let Some(open) = sample.in_flight {
+            self.in_flight = open;
+            if open && sample.cpu_ms.is_some() {
+                self.advance(now_ms, REQUEST);
+            }
+        }
     }
 
     /// Stamp `now_ms` as progress from `source`.
@@ -108,6 +130,9 @@ pub(crate) struct ProgressSample {
     pub(crate) print_mode: Option<bool>,
     pub(crate) transcript: Option<TranscriptStamp>,
     pub(crate) cpu_ms: Option<u64>,
+    /// The transcript tail's in-flight-request state (`None` when the
+    /// pane has no transcript path at all).
+    pub(crate) in_flight: Option<bool>,
 }
 
 /// One claimed, running pane as the tick probes it.
@@ -151,6 +176,56 @@ fn transcript_stamp(path: &Path) -> Option<TranscriptStamp> {
     })
 }
 
+/// How many tail bytes of a transcript the in-flight reader examines: the
+/// last request/reply pair lives in the last few lines; 64 KiB covers a
+/// generously-line-wrapped one.
+const IN_FLIGHT_TAIL_BYTES: u64 = 64 * 1024;
+
+/// Whether the transcript's last request-or-reply entry is an open
+/// request — the agent waiting on its model. Claude Code writes an
+/// `api-request` entry when a turn's request starts and `assistant`
+/// entries when a response lands, and metadata between the two (measured
+/// 2026-12-07: `last-prompt`, `session-owner`, `atis-latch`,
+/// `api-request-route`), so the LAST entry of either kind decides.
+/// Fail-closed, per the card's constraint: an unreadable file, a
+/// truncated or garbled line, a marker-less tail — all read as NOT in
+/// flight, and an unknown entry type is never evidence of anything.
+fn transcript_request_in_flight(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0
+        || file
+            .seek(SeekFrom::Start(len.saturating_sub(IN_FLIGHT_TAIL_BYTES)))
+            .is_err()
+    {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    // None = no marker seen yet; Some(false) = open request;
+    // Some(true) = a reply landed.
+    let mut last_marker: Option<bool> = None;
+    for line in buf.split(|byte| *byte == b'\n') {
+        let Ok(text) = std::str::from_utf8(line) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        match value.get("type").and_then(|kind| kind.as_str()) {
+            Some("api-request") => last_marker = Some(false),
+            Some("assistant") => last_marker = Some(true),
+            _ => {}
+        }
+    }
+    last_marker == Some(false)
+}
+
 /// Measure one pane against `table` and the CPU clock `cpu` (cumulative
 /// CPU ms per pid). No locks: everything here reads the OS or the file
 /// system.
@@ -176,6 +251,10 @@ fn measure(
         print_mode,
         transcript: probe.transcript.as_deref().and_then(transcript_stamp),
         cpu_ms,
+        in_flight: probe
+            .transcript
+            .as_deref()
+            .map(transcript_request_in_flight),
     }
 }
 
@@ -296,6 +375,14 @@ mod tests {
         }
     }
 
+    fn in_flight(open: bool) -> ProgressSample {
+        ProgressSample {
+            in_flight: Some(open),
+            cpu_ms: Some(1_000),
+            ..ProgressSample::default()
+        }
+    }
+
     /// Claude's print flags mark the pane wherever they sit among the
     /// options, behind an interpreter, or with an attached value.
     #[test]
@@ -412,6 +499,89 @@ mod tests {
             !progress.print_mode(),
             "a readable interactive argv clears it"
         );
+    }
+
+    /// The O1 hold (card 01a2496d): an open request with a readable
+    /// process tree stamps progress every tick — no baseline first, it is
+    /// a state — and a reply, a garbled tail, or a dead tree ends it.
+    #[test]
+    fn an_open_model_request_holds_the_stall_off() {
+        let mut progress = AgentProgress::default();
+        // An open request on the very first tick stamps at once: a state,
+        // not a delta.
+        progress.observe(in_flight(true), 10_000);
+        assert_eq!(
+            (progress.last_progress_at, progress.source),
+            (10_000, Some(REQUEST)),
+            "an open request is activity on first sight"
+        );
+        // Every tick while it stays open re-stamps: the clock never
+        // stales mid-turn.
+        progress.observe(in_flight(true), 20_000);
+        assert_eq!(progress.last_progress_at, 20_000);
+        // The reply lands: the hold ends and the clock stales again.
+        progress.observe(in_flight(false), 30_000);
+        assert_eq!(progress.last_progress_at, 20_000);
+        // A new request opens: the hold applies again.
+        progress.observe(in_flight(true), 40_000);
+        assert_eq!(
+            (progress.last_progress_at, progress.source),
+            (40_000, Some(REQUEST))
+        );
+    }
+
+    /// The hold needs a live process tree: without a readable CPU sample
+    /// (Windows, or the tree died) an open request is no activity.
+    #[test]
+    fn the_request_hold_needs_a_live_process_tree() {
+        let mut progress = AgentProgress::default();
+        let sample = ProgressSample {
+            in_flight: Some(true),
+            cpu_ms: None,
+            ..ProgressSample::default()
+        };
+        progress.observe(sample, 10_000);
+        assert_eq!(
+            progress.last_progress_at, 0,
+            "an open request without a readable tree is no activity"
+        );
+    }
+
+    /// The tail reader's shapes, against tempfiles: an open request (even
+    /// with metadata entries after it — the live shape), a reply, no
+    /// markers, garbage, and an absent file.
+    #[test]
+    fn the_tail_reader_discriminates_request_from_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.jsonl");
+        assert!(
+            !transcript_request_in_flight(&path),
+            "an absent file is not in flight"
+        );
+        for (body, open) in [
+            (
+                "{\"type\":\"user\"}\n{\"type\":\"api-request\"}\n",
+                true,
+            ),
+            (
+                // The live shape: metadata lands after the request.
+                "{\"type\":\"api-request\"}\n{\"type\":\"last-prompt\"}\n{\"type\":\"atis-latch\"}\n",
+                true,
+            ),
+            (
+                "{\"type\":\"api-request\"}\n{\"type\":\"assistant\"}\n",
+                false,
+            ),
+            ("not json at all\n", false),
+            ("", false),
+        ] {
+            std::fs::write(&path, body).expect("seed");
+            assert_eq!(
+                transcript_request_in_flight(&path),
+                open,
+                "tail {body:?}"
+            );
+        }
     }
 
     /// The transcript stamp carries the modification time and the length,

@@ -1096,6 +1096,83 @@ fn a_print_mode_worker_whose_transcript_advances_is_not_stalled() {
     );
 }
 
+/// O1 (card 01a2496d): a print-mode worker whose transcript's last
+/// request/reply entry is an open `api-request` is waiting on its model —
+/// activity on the very first tick (a state, not a delta), held across
+/// every silent tick of a long turn, and ended by the reply entry, after
+/// which the genuinely-stuck shape stalls again.
+#[test]
+fn a_print_mode_worker_with_a_model_request_in_flight_is_not_stalled() {
+    let f = Fixture::quiet();
+    let transcript = tempfile::NamedTempFile::new().expect("transcript");
+    let (table, agent_pid, _tool_pid) = stale_print_worker(&f, &transcript);
+    let cpu = |pid: u32| match pid as i32 {
+        p if p == agent_pid => Some(1_000u64),
+        _ => None,
+    };
+    // The tail shows an open request with the live metadata after it.
+    std::fs::write(
+        transcript.path(),
+        b"{\"type\":\"api-request\"}\n{\"type\":\"last-prompt\"}\n",
+    )
+    .expect("seed");
+    assert!(
+        working_row(&f).split_whitespace().any(|t| t == "stalled=1"),
+        "six silent minutes read stalled before any tick"
+    );
+
+    // The first tick sees the open request: active at once, named.
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        !row.split_whitespace().any(|t| t == "stalled=1"),
+        "an open model request is activity: {row}"
+    );
+    assert_eq!(
+        row_token(&row, "progress").as_deref(),
+        Some("request"),
+        "the row names the hold: {row}"
+    );
+
+    // The turn runs long: the transcript unchanged, the request still
+    // open, a silent six minutes re-stamps every tick — the clock never
+    // stales mid-turn.
+    let now = crate::mux::pane::now_epoch_ms();
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_progress_at_for_test(now.saturating_sub(6 * 60 * 1000));
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        !row.split_whitespace().any(|t| t == "stalled=1"),
+        "the hold persists across a silent six minutes: {row}"
+    );
+
+    // The reply lands: the hold ends, and six silent minutes later the
+    // genuinely-stuck worker stalls again (the parent card's contract).
+    std::fs::write(transcript.path(), b"{\"type\":\"assistant\"}\n").expect("record the reply");
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let now = crate::mux::pane::now_epoch_ms();
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_last_progress_at_for_test(now.saturating_sub(6 * 60 * 1000));
+    crate::mux::progress::progress_tick_with(&f.tree, Some(&table), &cpu);
+    let row = working_row(&f);
+    assert!(
+        row.split_whitespace().any(|t| t == "stalled=1"),
+        "no open request, no growth, a still transcript stalls: {row}"
+    );
+    assert_ne!(
+        row_token(&row, "progress").as_deref(),
+        Some("request"),
+        "the hold ended with the reply: {row}"
+    );
+}
+
 /// The other signal: a transcript-quiet worker whose tool subprocess burns
 /// CPU is working, not stalled. An agent's own idle tick-over (measured at
 /// 10-30 ms/s on a live host) stays under the bar, so an idle process

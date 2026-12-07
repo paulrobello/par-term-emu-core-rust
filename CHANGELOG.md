@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- mux roster: a print-mode worker's long model turn no longer reads
+  `stalled=1`. The liveness tick gains a third signal (`progress=request`):
+  when the transcript tail's last request-or-reply entry is an open
+  `api-request` and the process tree is readable, the turn is waiting on
+  the model and the stall clock keeps re-stamping. Fail-closed — an
+  unreadable, truncated, or marker-less tail (any unknown entry type)
+  never counts as open, so a genuinely stuck worker still stalls and the
+  hold never applies without a live tree (Windows). Card 01a2496d (Paul
+  approved O1, the in-flight request rule, 2026-12-07).
+
 ### Added
 - mux attach: drop-target reporting (DEC private mode 2032). The render
   client enables `CSI ? 2032 h` on the host for the session's lifetime
