@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- deps: serde_json 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 —
+  RawValue validation and a Value-parse stack-overflow DoS bypassing the 128
+  nesting limit). Lockfile-only: a targeted cargo update of serde_json in the
+  root workspace; the fuzz lockfile already carried 1.0.157. The reachable
+  untrusted-parse site is the mux hook-report line (`handle_report` /
+  `handle_report_for`, capped at 1 MiB by `MAX_CONTROL_LINE_BYTES`) and the
+  self-update GitHub releases response (2 MiB `fetch` cap); both error cleanly
+  on 1.0.157. No `RawValue` use anywhere in the repo (RUSTSEC-2026-0649
+  pattern absent). Card 01a25257 (par-director, 2026-12-07).
 - mux roster: a print-mode worker's long model turn no longer reads
   `stalled=1`. The liveness tick gains a third signal (`progress=request`):
   when the transcript tail's last request-or-reply entry is an open
