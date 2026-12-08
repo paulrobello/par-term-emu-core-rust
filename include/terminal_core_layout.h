@@ -187,7 +187,8 @@ _Static_assert(sizeof(TermCursorState) == 12, "TermCursorState must match Rust r
 #endif
 
 #ifdef __LP64__
-_Static_assert(sizeof(TermModeState) == 20, "TermModeState must match Rust repr(C) layout (LP64)");
+_Static_assert(sizeof(TermModeState) == 24, "TermModeState must match Rust repr(C) layout (LP64)");
+_Static_assert(offsetof(TermModeState, drop_target) == 20, "TermModeState.drop_target offset must match Rust (LP64)");
 #endif
 
 _Static_assert(sizeof(TermKeyEvent) == 8, "TermKeyEvent must match Rust repr(C) layout");

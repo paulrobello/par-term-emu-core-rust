@@ -239,6 +239,12 @@ typedef struct {
    * Grid height in rows.
    */
   uint32_t rows;
+  /**
+   * Drop-target reporting (DECSET 2032): while set, the host reports each
+   * file dropped onto this program's pane as `CSI ? 2032 ; col ; row n`
+   * (1-based, pane grid) ahead of its normal drop handling.
+   */
+  bool drop_target;
 } TermModeState;
 
 /**

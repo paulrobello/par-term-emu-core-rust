@@ -581,6 +581,10 @@ pub struct TermModeState {
     pub cols: u32,
     /// Grid height in rows.
     pub rows: u32,
+    /// Drop-target reporting (DECSET 2032): while set, the host reports each
+    /// file dropped onto this program's pane as `CSI ? 2032 ; col ; row n`
+    /// (1-based, pane grid) ahead of its normal drop handling.
+    pub drop_target: bool,
 }
 
 impl SharedCell {
@@ -1457,6 +1461,7 @@ pub unsafe extern "C" fn ptec_terminal_get_modes(term: *const Terminal, out: *mu
                 kitty_flags: term_ref.keyboard_flags(),
                 cols: cols as u32,
                 rows: rows as u32,
+                drop_target: term_ref.drop_target_reporting(),
             };
         }
     });
@@ -1660,7 +1665,8 @@ mod tests {
         assert_eq!(offset_of!(TermScrollDelta, bottom), 8);
         assert_eq!(offset_of!(TermScrollDelta, flags), 12);
         assert_eq!(size_of::<TermCursorState>(), 12);
-        assert_eq!(size_of::<TermModeState>(), 20);
+        assert_eq!(size_of::<TermModeState>(), 24);
+        assert_eq!(offset_of!(TermModeState, drop_target), 20);
         assert_eq!(size_of::<crate::keyboard::TermKeyEvent>(), 8);
         assert_eq!(offset_of!(crate::keyboard::TermKeyEvent, codepoint), 4);
         assert_eq!(size_of::<crate::keyboard::KeyEncodeOptions>(), 2);
@@ -2023,6 +2029,41 @@ mod tests {
                 crate::keyboard::encode_key(&ev, unsafe { &*term }).as_slice()
             );
         }
+
+        unsafe { ptec_terminal_free(term) };
+    }
+
+    /// DECSET 2032 (drop-target reporting) roundtrips through
+    /// `ptec_terminal_get_modes`: the FFI field reads the same as the core's
+    /// `Terminal::drop_target_reporting()` on both the set and the reset.
+    #[test]
+    fn ffi_get_modes_reports_drop_target() {
+        let term = unsafe { ptec_terminal_create(RT_COLS as u32, RT_ROWS as u32, 200) };
+        assert!(!term.is_null());
+
+        let set = b"\x1b[?2032h";
+        unsafe { ptec_terminal_feed(term, set.as_ptr(), set.len() as u32) };
+        let mut modes = TermModeState::default();
+        unsafe { ptec_terminal_get_modes(term, &mut modes) };
+        assert!(modes.drop_target, "DECSET 2032h arms drop-target reporting");
+        assert_eq!(
+            modes.drop_target,
+            unsafe { &*term }.drop_target_reporting(),
+            "FFI field == the core getter while armed"
+        );
+
+        let rst = b"\x1b[?2032l";
+        unsafe { ptec_terminal_feed(term, rst.as_ptr(), rst.len() as u32) };
+        unsafe { ptec_terminal_get_modes(term, &mut modes) };
+        assert!(
+            !modes.drop_target,
+            "DECRST 2032l disarms drop-target reporting"
+        );
+        assert_eq!(
+            modes.drop_target,
+            unsafe { &*term }.drop_target_reporting(),
+            "FFI field == the core getter while disarmed"
+        );
 
         unsafe { ptec_terminal_free(term) };
     }

@@ -300,7 +300,7 @@ void print_frame_state(Terminal *term) {
 
     TermModeState modes; /* alt_screen, bracketed_paste, application_cursor,
                             origin_mode, insert_mode, auto_wrap, mouse_mode,
-                            kitty_flags, cols, rows */
+                            kitty_flags, cols, rows, drop_target */
     ptec_terminal_get_modes(term, &modes);
 }
 ```
