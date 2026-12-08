@@ -37,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   break closes the tab. The daemon and the wire are unchanged: window
   names are still not unique there, so the CLI can still create
   same-named tabs. Card 01a2568bd522.
+- fleet: `make fleet-par-mux-update` tells the director before it restarts
+  anything (`scripts/fleet_update_par_mux.sh`). The update sends the
+  director one message naming every host the run restarts and the minute
+  of each restart, five minutes ahead of the first one and each next host
+  a minute later, then restarts each host at its announced minute and
+  never earlier. Without a delivered announcement nothing restarts, and
+  the script says so in one line. The director's address is
+  `FLEET_DIRECTOR` (default `director@macdaddy:par-director`); the
+  controlling machine needs the par-mesh CLI. A run that cannot wait five
+  minutes is done by hand, as the script's header describes. Card
+  01a257347293.
 
 ### Fixed
 - fleet: `make fleet-par-mux-update` shipped the wrong release asset to
