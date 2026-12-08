@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes is done by hand, as the script's header describes. Card
   01a257347293.
 
+### Changed
+- ci: the `Mux tests` macOS leg runs on GitHub's hosted `macos-latest`
+  runner while minimac is being replaced, instead of the repo's minimac
+  self-hosted runner. It goes back when par-director closes board card
+  01a25749e960; the clause to restore is in the workflow's comment. Card
+  01a25749e9607680913c7d11dcff6877.
+
 ### Fixed
 - fleet: `make fleet-par-mux-update` shipped the wrong release asset to
   the lennys (`scripts/fleet_update_par_mux.sh`). The script always
