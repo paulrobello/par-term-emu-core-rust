@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scrollbar-thumb-color` (`#rrggbb`) recolors every scrollbar the
   render-mode TUI paints: the side panel's area thumbs, the modal
   panels' overflow thumbs, and the pane gutter's scroll indicator. The
-  default (empty) keeps today's look, the accent in force. The key has a
+  default (empty) is the accent at reduced intensity (dim), a shade
+  apart from the border, which is that accent bold. The key has a
   `scrollbar thumb` row in the settings dialog's borders tab (a hex
   prompt; an empty commit clears it) and applies live on reload. Card
   01a2534d57ed.

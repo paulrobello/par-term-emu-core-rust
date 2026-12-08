@@ -557,7 +557,7 @@ impl WindowSession {
     }
 
     /// The session's scrollbar thumb color (config `scrollbar-thumb-color`,
-    /// `#rrggbb` hex; `None` keeps the accent).
+    /// `#rrggbb` hex; `None` keeps the default shade).
     pub(super) fn set_scrollbar_thumb_color(&mut self, color: Option<RtColor>) {
         self.render_opts.scrollbar_thumb = color;
         self.renderer.set_scrollbar_thumb_color(color);

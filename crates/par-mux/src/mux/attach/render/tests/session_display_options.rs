@@ -296,8 +296,8 @@ fn scrollbar_gutter_option_reserves_a_column_and_indicates() {
 /// the renderer paints takes the configured color — the pane gutter's
 /// scroll indicator and the modal panel's overflow thumb here (the side
 /// panel's area thumbs have their own suite) — each keeping its own
-/// weight. Unset, each keeps the accent in force: bright cyan, or the
-/// theme's.
+/// weight. Unset, each is the accent in force at reduced intensity (the
+/// suite below).
 #[test]
 fn scrollbar_thumb_color_recolors_the_gutter_indicator_and_the_overlay_thumb() {
     use crate::mux::attach::panels::{compose_help_panel, help_rows};
@@ -381,6 +381,73 @@ fn scrollbar_thumb_color_recolors_the_gutter_indicator_and_the_overlay_thumb() {
     // The ring beside it keeps the accent: the color is the thumb's alone.
     let ring = overlay.cell(ring_x, y0 as u16).expect("ring corner cell");
     assert_eq!(ring.fg, RtColor::Indexed(14));
+}
+
+/// With no `scrollbar-thumb-color` the thumbs are a shade apart from the
+/// border by default: the accent in force at reduced intensity (DIM, not
+/// bold), where the border is the same accent bold. The pane gutter's
+/// indicator and the modal panel's thumb here; the side panel's thumb has
+/// its own suite.
+#[test]
+fn default_thumbs_are_a_dimmer_shade_than_the_border() {
+    use crate::mux::attach::panels::{compose_help_panel, help_rows};
+    let dim_shade = |modifier: RtModifier, what: &str| {
+        assert!(
+            modifier.contains(RtModifier::DIM),
+            "{what}: the default thumb is dim: {modifier:?}"
+        );
+        assert!(
+            !modifier.contains(RtModifier::BOLD),
+            "{what}: the default thumb is not the border's bold: {modifier:?}"
+        );
+    };
+
+    // The pane gutter's indicator.
+    let mut renderer = PaneRenderer::new(80, 24, Glyphs::Unicode);
+    renderer.apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    let mut flood = Vec::new();
+    for i in 0..40 {
+        flood.extend(format!("line{i:02}\r\n").as_bytes());
+    }
+    renderer.feed_output(1, &flood);
+    renderer.set_scrollbar_gutter(true);
+    renderer.render_frame();
+    renderer.scroll_viewport(1, 10);
+    renderer.render_frame();
+    let cell = renderer.cell(39, 7).expect("indicator cell");
+    assert_eq!(cell.symbol(), "\u{2590}");
+    assert_eq!(cell.fg, RtColor::Indexed(14), "the accent in force");
+    dim_shade(cell.modifier, "the gutter indicator");
+
+    // The modal panel's overflow thumb, and the ring beside it.
+    let rows = help_rows(0x02, 0x12, Default::default(), 1);
+    let total = crate::mux::attach::panels::help_content(&rows, "").len();
+    let mut overlay = PaneRenderer::new(80, 40, Glyphs::Unicode);
+    overlay.apply_layout(parse_layout("0000,80x40,0,0,1").expect("parses"));
+    overlay.set_overlay(Some((
+        crate::mux::attach::HELP_OVERLAY_TITLE,
+        compose_help_panel(&rows, "", false, 6, 0),
+        Some((0, 6, total)),
+    )));
+    overlay.render_frame();
+    let (x0, y0, inner, height) = overlay.overlay_geometry().expect("geometry");
+    let ring_x = (x0 + inner + 1) as u16;
+    let thumbs: Vec<u16> = (y0 as u16 + 1..y0 as u16 + 1 + height as u16)
+        .filter(|y| overlay.cell(ring_x, *y).is_some_and(|c| c.symbol() == "┃"))
+        .collect();
+    assert!(!thumbs.is_empty(), "the thumb paints on the ring");
+    for y in &thumbs {
+        let thumb = overlay.cell(ring_x, *y).expect("thumb cell");
+        assert_eq!(thumb.fg, RtColor::Indexed(14), "thumb row {y}: the accent");
+        dim_shade(thumb.modifier, "the overlay thumb");
+    }
+    let ring = overlay.cell(ring_x, y0 as u16).expect("ring corner cell");
+    assert_eq!(ring.fg, RtColor::Indexed(14));
+    assert!(
+        ring.modifier.contains(RtModifier::BOLD) && !ring.modifier.contains(RtModifier::DIM),
+        "the ring stays the bold accent, the shade is the thumb's alone: {:?}",
+        ring.modifier
+    );
 }
 
 /// The `change-cursor-shape` option: while a divider drag is live the

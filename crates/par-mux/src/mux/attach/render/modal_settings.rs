@@ -669,7 +669,7 @@ pub(super) struct SettingsValues {
     pub border_active_color: String,
     pub border_color: String,
     /// The scrollbar thumb color in force (config `scrollbar-thumb-color`),
-    /// `#rrggbb`; empty = the built-in accent.
+    /// `#rrggbb`; empty = the accent at reduced intensity (dim).
     pub scrollbar_thumb_color: String,
     pub theme: crate::mux::theme::ThemeSelection,
     pub scrollbar_gutter: bool,

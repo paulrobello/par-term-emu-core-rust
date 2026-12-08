@@ -514,7 +514,8 @@ pub struct ClientSection {
     /// The scrollbar thumb color, `#rrggbb` hex: every scrollbar the
     /// render-mode TUI paints — the side panel's area thumbs, the modal
     /// panels' overflow thumbs, and the pane gutter's scroll indicator.
-    /// Empty = the built-in accent (the theme's, else bright cyan).
+    /// Empty = the accent at reduced intensity (dim), a shade apart
+    /// from the border, which is the accent bold.
     /// Config-file only.
     #[serde(
         default,

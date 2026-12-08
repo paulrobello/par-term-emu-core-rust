@@ -197,13 +197,14 @@ impl PaneRenderer {
         // The reserved gutter column (config `scrollbar-gutter`): theme-bg
         // fill, with a minimal position indicator while the pane's client
         // scroll offset is > 0 — one `▐` at the view top's proportional
-        // depth into the history, in the scrollbar thumb color. Without a
-        // reserved gutter nothing paints: view_w is not narrowed, so the
-        // column right of the content sits outside the rect — a
-        // neighbor's first content column, blanked full-height — and the
-        // cue must not occlude content the pane does not own.
+        // depth into the history, in the scrollbar thumb style: a
+        // configured `scrollbar-thumb-color` plain, else the accent dim.
+        // Without a reserved gutter nothing paints: view_w is not
+        // narrowed, so the column right of the content sits outside the
+        // rect — a neighbor's first content column, blanked full-height —
+        // and the cue must not occlude content the pane does not own.
         if self.scrollbar_gutter && view_h > 0 {
-            let thumb = self.scrollbar_thumb_color();
+            let thumb = self.scrollbar_thumb_style(false);
             let gx = rect.x + self.geometry.sidebar_w + inset_x + view_w;
             if gx < self.frames.width {
                 let indicator_row = (scroll.min(u16::MAX as usize) as u32 * u32::from(view_h))
@@ -220,7 +221,7 @@ impl PaneRenderer {
                     }
                     if scroll > 0 && u32::from(gy) == indicator_row {
                         cell.set_symbol("\u{2590}");
-                        cell.set_fg(thumb);
+                        cell.set_style(thumb);
                     }
                 }
             }

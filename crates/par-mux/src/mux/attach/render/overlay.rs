@@ -281,17 +281,16 @@ impl PaneRenderer {
         // The overflow scrollbar: a thumb on the ring's right column,
         // sized and positioned from the panel's scroll state — nothing
         // painted while the content fits. The thumb takes the scrollbar
-        // thumb color (config `scrollbar-thumb-color`), the accent alone
-        // by default.
+        // thumb style (config `scrollbar-thumb-color`): a configured
+        // color bold, else the accent at reduced intensity, a shade apart
+        // from the ring.
         if let Some((start, visible, total)) = scroll {
             if total > visible && visible > 0 {
                 let track = height;
                 let thumb_len = (track * visible / total).max(1);
                 let max_start = total.saturating_sub(visible).max(1);
                 let thumb_pos = y0 + 1 + start.min(max_start) * (track - thumb_len) / max_start;
-                let thumb_style = RtStyle::default()
-                    .fg(self.scrollbar_thumb_color())
-                    .add_modifier(RtModifier::BOLD);
+                let thumb_style = self.scrollbar_thumb_style(true);
                 for y in thumb_pos..thumb_pos + thumb_len {
                     let cell = self.frames.chrome_cell((x0 + inner + 1) as u16, y as u16);
                     cell.set_symbol("┃");

@@ -29,7 +29,7 @@ fn automatic_updates_are_opt_in_with_daily_default() {
 
 /// `[client] scrollbar-thumb-color` is file-only, like the border colors:
 /// the file's hex wins and an absent key keeps the empty default — the
-/// built-in accent every scrollbar thumb paints in.
+/// dimmed accent every scrollbar thumb paints in.
 #[test]
 fn scrollbar_thumb_color_resolves_from_the_file_alone() {
     let file: ConfigFile =

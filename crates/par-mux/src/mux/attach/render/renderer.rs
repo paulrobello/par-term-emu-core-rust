@@ -46,7 +46,7 @@ pub(crate) struct RenderOptions {
     /// dim built-in).
     pub border_plain: Option<RtColor>,
     /// The scrollbar thumb color (config `scrollbar-thumb-color`; `None`
-    /// = the accent in force).
+    /// = the accent in force, dim).
     pub scrollbar_thumb: Option<RtColor>,
 }
 
@@ -163,7 +163,7 @@ impl PaneRenderer {
     }
 
     /// Set the scrollbar thumb color from the resolved config (`#rrggbb`
-    /// hex; `None` keeps the accent). A change dirties the frame.
+    /// hex; `None` keeps the default shade). A change dirties the frame.
     pub(crate) fn set_scrollbar_thumb_color(&mut self, color: Option<RtColor>) {
         if self.scrollbar_thumb != color {
             self.scrollbar_thumb = color;
@@ -171,10 +171,25 @@ impl PaneRenderer {
         }
     }
 
-    /// The color every scrollbar thumb paints in: the configured one,
-    /// else the overlay/indicator accent.
-    pub(super) fn scrollbar_thumb_color(&self) -> RtColor {
-        self.scrollbar_thumb.unwrap_or_else(|| self.accent())
+    /// The style every scrollbar thumb paints in. With no configured
+    /// color it is the accent in force at reduced intensity (DIM): a shade
+    /// apart from the border, which is the same accent bold. A configured
+    /// color paints as it always did, bold where `bold` (the panel
+    /// thumbs) and plain in the pane gutter. The default also removes
+    /// BOLD: a thumb painted over an overlay's ring inherits that cell's
+    /// bold, since `set_style` merges modifiers.
+    pub(super) fn scrollbar_thumb_style(&self, bold: bool) -> ratatui::style::Style {
+        let color = self.scrollbar_thumb.unwrap_or_else(|| self.accent());
+        match self.scrollbar_thumb {
+            Some(_) if bold => ratatui::style::Style::default()
+                .fg(color)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+            Some(_) => ratatui::style::Style::default().fg(color),
+            None => ratatui::style::Style::default()
+                .fg(color)
+                .add_modifier(ratatui::style::Modifier::DIM)
+                .remove_modifier(ratatui::style::Modifier::BOLD),
+        }
     }
 
     /// Set the color theme's palette (`None` = the built-in look). A

@@ -266,8 +266,9 @@ pub struct PaneRenderer {
     border_active: Option<RtColor>,
     border_plain: Option<RtColor>,
     /// The scrollbar thumb color (config `scrollbar-thumb-color`,
-    /// `#rrggbb` hex; `None` = the accent in force — the theme's, else
-    /// bright cyan): every scrollbar thumb the renderer paints takes it.
+    /// `#rrggbb` hex; `None` = the accent in force at reduced intensity
+    /// (dim) — the theme's, else bright cyan — a shade apart from the
+    /// bold border): every scrollbar thumb the renderer paints takes it.
     scrollbar_thumb: Option<RtColor>,
     /// The color theme's palette (config `theme`); `None` = the built-in
     /// look. Explicit border colors win over it.

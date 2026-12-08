@@ -59,7 +59,8 @@ pub struct EffectiveConfig {
     /// attach flag sets it.
     pub border_color: String,
     /// The scrollbar thumb color (`[client] scrollbar-thumb-color`,
-    /// `#rrggbb` hex); empty = the built-in accent. File-only: no attach
+    /// `#rrggbb` hex); empty = the accent at reduced intensity (dim), a
+    /// shade apart from the border. File-only: no attach
     /// flag sets it.
     pub scrollbar_thumb_color: String,
     /// The sidebar git badge (`[client] git-status`); file-only, no

@@ -280,8 +280,9 @@ impl PaneRenderer {
     /// herdr's subtle band: every line of it on [`active_row_bg`], its
     /// first line in the full foreground + bold, later lines still dim,
     /// status glyphs keeping their color. An overflowing area's scrollbar
-    /// thumb rides the divider column in the scrollbar thumb color (config
-    /// `scrollbar-thumb-color`; the overlay scrollbars' accent by default).
+    /// thumb rides the divider column in the scrollbar thumb style (config
+    /// `scrollbar-thumb-color`; by default the accent dim, a shade apart
+    /// from the border).
     /// The collapsed rail has no divider column (the pane area's own edge
     /// bounds it): its index digits paint dim and each status glyph in its
     /// state's color.
@@ -291,9 +292,7 @@ impl PaneRenderer {
             return;
         }
         let dim = RtStyle::default().add_modifier(RtModifier::DIM);
-        let thumb_style = RtStyle::default()
-            .fg(self.scrollbar_thumb_color())
-            .add_modifier(RtModifier::BOLD);
+        let thumb_style = self.scrollbar_thumb_style(true);
         let rail = self.sidebar_collapsed;
         // The expanded panel's text stops at its divider column.
         let content_w = if rail { w } else { w - 1 };
