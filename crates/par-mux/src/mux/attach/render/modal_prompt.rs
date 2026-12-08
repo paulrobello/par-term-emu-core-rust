@@ -6,8 +6,8 @@ use super::{Modal, PromptState, PromptTarget, WindowSession};
 use crate::mux::attach::panels::{
     compose_prompt_panel, next_window_name, next_workspace_name, wire_quote, NEW_PROMPT_FOOTER,
     PROMPT_FOOTER, PROMPT_NEW_WINDOW_OVERLAY_TITLE, PROMPT_NEW_WORKSPACE_OVERLAY_TITLE,
-    PROMPT_PANE_OVERLAY_TITLE, PROMPT_SETTING_OVERLAY_TITLE, PROMPT_WINDOW_OVERLAY_TITLE,
-    PROMPT_WORKSPACE_OVERLAY_TITLE,
+    PROMPT_PANE_OVERLAY_TITLE, PROMPT_PROMOTE_PANE_OVERLAY_TITLE, PROMPT_SETTING_OVERLAY_TITLE,
+    PROMPT_WINDOW_OVERLAY_TITLE, PROMPT_WORKSPACE_OVERLAY_TITLE,
 };
 use crate::mux::attach::text_input::prompt_text_char;
 use par_term_emu_core::keyboard::TermKeyEvent;
@@ -16,7 +16,8 @@ impl WindowSession {
     /// Open the prompt modal for `target`: the rename flows seed the
     /// target's current name — the window's or workspace's own name (a
     /// context menu may target a window/workspace the view is not
-    /// showing) — and the create flows seed the next free index.
+    /// showing) — and the create flows (a promoted pane's tab among
+    /// them) seed the next free index.
     pub(super) fn enter_prompt(&mut self, target: PromptTarget) {
         let seed = match &target {
             PromptTarget::Pane => self.status.pane_title().to_string(),
@@ -27,7 +28,9 @@ impl WindowSession {
                 .find(|(wid, _)| wid == id)
                 .map(|(_, name)| name.clone())
                 .unwrap_or_default(),
-            PromptTarget::NewWindow => next_window_name(self.status.windows()),
+            PromptTarget::NewWindow | PromptTarget::PromotePane(_) => {
+                next_window_name(self.status.windows())
+            }
             PromptTarget::Workspace(id) => self
                 .status
                 .workspaces()
@@ -69,13 +72,16 @@ impl WindowSession {
             PromptTarget::Pane => PROMPT_PANE_OVERLAY_TITLE,
             PromptTarget::Window(_) => PROMPT_WINDOW_OVERLAY_TITLE,
             PromptTarget::NewWindow => PROMPT_NEW_WINDOW_OVERLAY_TITLE,
+            PromptTarget::PromotePane(_) => PROMPT_PROMOTE_PANE_OVERLAY_TITLE,
             PromptTarget::Workspace(_) => PROMPT_WORKSPACE_OVERLAY_TITLE,
             PromptTarget::NewWorkspace => PROMPT_NEW_WORKSPACE_OVERLAY_TITLE,
             PromptTarget::Setting(_) => PROMPT_SETTING_OVERLAY_TITLE,
         };
         let footer = match prompt.target {
-            PromptTarget::NewWindow | PromptTarget::NewWorkspace => NEW_PROMPT_FOOTER,
-            PromptTarget::Setting(_) => NEW_PROMPT_FOOTER,
+            PromptTarget::NewWindow
+            | PromptTarget::NewWorkspace
+            | PromptTarget::PromotePane(_)
+            | PromptTarget::Setting(_) => NEW_PROMPT_FOOTER,
             _ => PROMPT_FOOTER,
         };
         self.renderer.set_overlay(Some((
@@ -156,9 +162,10 @@ impl WindowSession {
     /// Commit the prompt: the pane spelling sets the sticky user title
     /// (`select-pane -T`), the window and workspace spellings rename
     /// their target (`rename-window`/`rename-workspace`, quoted), the
-    /// create flows make the window/workspace and land the view on it;
-    /// an empty input cancels (an empty name is not expressible on the
-    /// wire — the parses require one).
+    /// create flows make the window/workspace and land the view on it,
+    /// and the promote flow breaks the pane into a named tab the same
+    /// way; an empty input cancels (an empty name is not expressible on
+    /// the wire — the parses require one).
     pub(super) fn commit_prompt(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let Modal::Prompt(prompt) = &self.modals.current else {
             return;
@@ -236,6 +243,10 @@ impl WindowSession {
                         }
                     },
                 );
+                self.leave_prompt();
+            }
+            PromptTarget::PromotePane(pane) => {
+                self.break_pane_named(conn, pane, &text);
                 self.leave_prompt();
             }
             PromptTarget::NewWorkspace => {

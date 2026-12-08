@@ -85,6 +85,16 @@ fn pane_lifecycle_vars(guard: &MuxTree, pane: PaneId) -> (String, String, String
     )
 }
 
+/// The `list-panes -F` `#{pane_user_title}` value: the pane's sticky user
+/// title (`select-pane -T`) alone, empty when none is set — unlike
+/// `#{pane_title}`, a program's OSC title never shows through.
+fn pane_user_title(guard: &MuxTree, pane: PaneId) -> &str {
+    guard
+        .pane(pane)
+        .and_then(|target| target.user_title())
+        .unwrap_or("")
+}
+
 pub(super) fn cmd_list_panes(
     ctx: &Ctx<'_>,
     target: Option<AnyTarget>,
@@ -106,7 +116,7 @@ pub(super) fn cmd_list_panes(
     // `-F <format>` replaces the row shape: one expansion per pane
     // (`#{session_id}`, `#{session_name}`, `#{window_id}`,
     // `#{window_name}`, `#{pane_id}`, `#{pane_active}`, `#{pane_leaf}`,
-    // `#{pane_title}`).
+    // `#{pane_title}`, and `#{pane_user_title}`, the user title alone).
     // ARC-005: the whole listing runs under one scoped lock; the closure
     // extent is the old guard's scope.
     crate::mux::tree::with_tree(ctx.tree, |guard| {
@@ -124,6 +134,7 @@ pub(super) fn cmd_list_panes(
                     for (leaf, pane) in w.panes().into_iter().enumerate() {
                         let (pane_title, pane_dead, pane_exit_code) =
                             pane_lifecycle_vars(guard, pane);
+                        let user_title = pane_user_title(guard, pane);
                         match &format {
                             Some(format) => lines.push(super::format_expansion(
                                 format,
@@ -138,6 +149,7 @@ pub(super) fn cmd_list_panes(
                                     ("pane_dead", pane_dead.as_str()),
                                     ("pane_exit_code", pane_exit_code.as_str()),
                                     ("pane_title", pane_title.as_str()),
+                                    ("pane_user_title", user_title),
                                 ],
                             )),
                             None => lines.push(format!("{pane}")),
@@ -190,6 +202,7 @@ pub(super) fn cmd_list_panes(
                         vars.push(("pane_dead", pane_dead.as_str()));
                         vars.push(("pane_exit_code", pane_exit_code.as_str()));
                         vars.push(("pane_title", pane_title.as_str()));
+                        vars.push(("pane_user_title", pane_user_title(guard, pane)));
                         super::format_expansion(format, &vars)
                     }
                     None => format!("{pane} {leaf} {marker}"),

@@ -957,7 +957,7 @@ pub(crate) enum ManagementKey {
     SplitDown,
     /// Kill the focused pane (`kill-pane`).
     KillPane,
-    /// Break the focused pane out into its session's new window
+    /// Promote the focused pane into a new tab of its session
     /// (`break-pane`), landing on it.
     BreakPane,
     /// Open the window picker in join mode: the picked window receives

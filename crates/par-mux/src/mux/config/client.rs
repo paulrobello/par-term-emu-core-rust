@@ -75,8 +75,8 @@ pub struct ClientSection {
     #[serde(default, rename = "kill-pane", skip_serializing_if = "Option::is_none")]
     pub kill_pane: Option<String>,
     /// The break-pane chord (`!`): the key matched after the prefix that
-    /// breaks the focused pane out into a new window of its session and
-    /// lands on it.
+    /// promotes the focused pane to a new tab of its session and lands on
+    /// it (render mode names the tab after the pane, or asks for a name).
     #[serde(
         default,
         rename = "break-pane",

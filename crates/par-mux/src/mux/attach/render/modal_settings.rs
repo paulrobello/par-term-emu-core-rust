@@ -473,7 +473,7 @@ const KEYS_ROWS: &[SettingSpec] = &[
     }),
     SettingSpec::new(
         "break-pane",
-        "break pane out",
+        "promote pane to tab",
         SettingKind::Chord,
         |v, _| chord(v.management.break_pane),
     ),

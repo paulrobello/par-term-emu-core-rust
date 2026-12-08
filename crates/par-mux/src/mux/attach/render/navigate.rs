@@ -2,9 +2,10 @@
 //! workspace switches, each landing through the select+resync contract.
 
 use super::{Glyphs, Modal, PromptTarget, WindowSession};
+use crate::mux::attach::panels::wire_quote;
 use crate::mux::attach::targets::{
     active_window_row, displayed_session_of, marked_pane, next_in_cycle, next_workspace,
-    parse_session_line, session_active_window,
+    pane_user_title, parse_session_line, session_active_window,
 };
 use crate::mux::attach::{layout, status, ManagementKey};
 use crate::mux::layout::LayoutPreset;
@@ -218,19 +219,57 @@ impl WindowSession {
         );
     }
 
-    /// prefix !: `break-pane -s <focused>` — the focused pane becomes its
-    /// session's new window and the view lands on it (the reply body IS
-    /// the new window id, like new-window's).
+    /// prefix !: promote the focused pane to a new tab. The tab takes the
+    /// pane's own name when it has one — its sticky user title, asked of
+    /// the daemon first — and the view lands on the fresh window at once
+    /// (the reply body IS the new window id, like new-window's). A pane
+    /// with no name, or a reply that carries none (a daemon older than
+    /// `#{pane_user_title}` expands it to nothing), opens the new-tab
+    /// prompt instead; its commit breaks the pane under the typed name.
     fn chord_break_pane(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
-        let focused = self.focused_pane();
-        self.send_then(conn, &format!("break-pane -s {focused}"), |s, c, reply| {
-            if !reply.ok {
-                return;
-            }
-            if let Some(window) = reply.body.first().map(|w| w.trim().to_string()) {
-                s.land_window(c, &window);
-            }
-        });
+        let Some(pane) = self.renderer.focused() else {
+            return;
+        };
+        self.send_then(
+            conn,
+            &format!("list-panes -t %{pane} -F '#{{pane_id}} #{{pane_user_title}}'"),
+            move |s, c, reply| {
+                // Only an ok reply names the pane; a refusal's error text
+                // is not a listing.
+                let title = reply
+                    .ok
+                    .then(|| pane_user_title(&reply.body, pane))
+                    .flatten();
+                match title {
+                    Some(title) => s.break_pane_named(c, pane, &title),
+                    None => s.enter_prompt(PromptTarget::PromotePane(pane)),
+                }
+            },
+        );
+    }
+
+    /// `break-pane -s <pane> -n <name>`: move `pane` into a new tab named
+    /// `name` (quoted, so spaces survive) and land the view on it. The
+    /// source window's frame follows through the `%layout-change` /
+    /// `%window-close` broadcasts; a refused break changes nothing.
+    pub(super) fn break_pane_named(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        pane: u32,
+        name: &str,
+    ) {
+        self.send_then(
+            conn,
+            &format!("break-pane -s %{pane} -n {}", wire_quote(name)),
+            |s, c, reply| {
+                if !reply.ok {
+                    return;
+                }
+                if let Some(window) = reply.body.first().map(|w| w.trim().to_string()) {
+                    s.land_window(c, &window);
+                }
+            },
+        );
     }
 
     /// prefix J: the window picker in join mode — the picked window

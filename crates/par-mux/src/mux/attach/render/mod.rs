@@ -515,6 +515,9 @@ enum PromptTarget {
     Window(String),
     /// A new window's name (the daemon creates the window on commit).
     NewWindow,
+    /// The new tab's name for a promoted pane with no name of its own,
+    /// by pane id (the daemon breaks the pane out on commit).
+    PromotePane(u32),
     /// A workspace's name, by id (`+N`).
     Workspace(String),
     /// A new workspace's name (the daemon creates it on commit).

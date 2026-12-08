@@ -1288,3 +1288,166 @@ fn a_live_pane_osc52_write_reaches_the_host_stdout() {
         String::from_utf8_lossy(&got)
     );
 }
+
+/// Every byte the client wrote so far, draining the reader channel.
+#[cfg(unix)]
+fn drain_host(host: &AttachHost) -> Vec<u8> {
+    let mut all = Vec::new();
+    while let Ok(bytes) = host.output_rx.try_recv() {
+        all.extend_from_slice(&bytes);
+    }
+    all
+}
+
+/// Poll the daemon until `query`'s reply satisfies `met`, or the deadline
+/// passes (then the last reply is returned for the assertion message).
+#[cfg(unix)]
+fn poll_reply(
+    client: &mut par_mux::mux::MuxClient,
+    query: &str,
+    met: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let reply = client.send(query).unwrap_or_default();
+        if met(&reply) || Instant::now() > end {
+            return reply;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Promote (prefix `!`) in render mode, through the real daemon: a pane
+/// carrying a user title becomes a new tab named after it with no prompt
+/// (the view lands on the tab), and a pane with no title opens the
+/// `promote to tab` prompt — nothing breaks before the commit — whose
+/// commit names the tab. The `#{pane_user_title}` lookup and
+/// `break-pane -n` ride the real wire grammar here, where the scripted
+/// render suites pin the client's own sequencing. The first pane is the
+/// named one because a fresh attach focuses the window's first pane (the
+/// pane target only names the size report).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_promote_names_the_tab_after_the_pane_or_asks() {
+    let (fixture, _daemon, mut client) = fixture_with_session("promote");
+    wait_shell_ready(&mut client, &fixture, "$0", "promote");
+    common::send(&mut client, "split-window -t %0").expect("split");
+    common::send(&mut client, "select-pane -t %0 -T 'build tool'").expect("name the pane");
+    let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", "%0"]);
+    expect_output(
+        &host,
+        b"\x1b[?1002h",
+        Duration::from_secs(10),
+        "render client up (mouse reporting enabled)",
+    );
+    // The pane's own border label proves the window is seeded; the
+    // settle collects the seed's trailing repaint burst.
+    let mut got = wait_for_output(&host, b"build tool", Duration::from_secs(10));
+    screen_stable(
+        &host,
+        &mut got,
+        Duration::from_millis(500),
+        Duration::from_secs(10),
+    );
+    let _ = drain_host(&host);
+
+    // A named pane: no prompt — the tab takes the pane's title, and the
+    // landing selects it daemon-side.
+    host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
+    host.to_child.flush().ok();
+    let windows = poll_reply(&mut client, "list-windows -t $0", |rows| {
+        rows.iter().any(|row| row.contains("* build tool"))
+    });
+    let promoted = windows
+        .iter()
+        .find(|row| row.contains("* build tool"))
+        .and_then(|row| row.split_whitespace().next())
+        .map(str::to_string);
+    if promoted.is_none() {
+        let shown = drain_host(&host);
+        let (grid, _) = reconstructed_screen(&shown, 24, 80);
+        panic!(
+            "a named pane promotes to a tab named after it, landed on. windows: {windows:?}\n{}\nstderr: {}",
+            grid.join("\n"),
+            stderr.lock().unwrap()
+        );
+    }
+    let promoted = promoted.expect("checked above");
+    let panes = common::send(&mut client, &format!("list-panes -t {promoted}"))
+        .expect("list-panes")
+        .join("\n");
+    assert!(
+        panes.starts_with("%0 ") && panes.lines().count() == 1,
+        "the promoted tab holds the named pane alone: {panes:?}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let shown = drain_host(&host);
+    assert!(
+        !shown.windows(15).any(|w| w == b" promote to tab "),
+        "a named pane promotes without the prompt: {:?}",
+        String::from_utf8_lossy(&shown)
+    );
+    let (grid, _) = reconstructed_screen(&shown, 24, 80);
+    assert!(
+        grid.iter().take(2).any(|row| row.contains("build tool")),
+        "the tab strip names the promoted tab:\n{}\nstderr: {}",
+        grid.join("\n"),
+        stderr.lock().unwrap()
+    );
+
+    // An unnamed pane: a split of the promoted tab (its fresh pane has no
+    // title) opens the prompt, and only the commit breaks the pane out.
+    host.to_child.write_all(&[0x02, b'"']).expect("split down");
+    host.to_child.flush().ok();
+    let split = poll_reply(&mut client, &format!("list-panes -t {promoted}"), |rows| {
+        rows.iter().filter(|row| row.starts_with('%')).count() == 2
+    });
+    assert_eq!(
+        split.iter().filter(|row| row.starts_with('%')).count(),
+        2,
+        "the split lands in the promoted tab: {split:?}"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = drain_host(&host);
+    host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
+    host.to_child.flush().ok();
+    wait_for_output(&host, b" promote to tab ", Duration::from_secs(10));
+    let before = common::send(&mut client, "list-windows -t $0")
+        .expect("list-windows")
+        .join("\n");
+    assert_eq!(
+        before.lines().count(),
+        2,
+        "nothing breaks before the commit: {before:?}"
+    );
+    // ^C clears the seed, the name replaces it, Enter commits.
+    host.to_child
+        .write_all(b"\x03solo\r")
+        .expect("type the tab name");
+    host.to_child.flush().ok();
+    let windows = poll_reply(&mut client, "list-windows -t $0", |rows| {
+        rows.iter().any(|row| row.contains("* solo"))
+    });
+    let solo = windows
+        .iter()
+        .find(|row| row.contains("* solo"))
+        .and_then(|row| row.split_whitespace().next())
+        .map(str::to_string);
+    assert!(
+        solo.is_some(),
+        "the commit promotes the pane under the typed name, landed on. windows: {windows:?} stderr: {}",
+        stderr.lock().unwrap()
+    );
+    let panes = common::send(
+        &mut client,
+        &format!("list-panes -t {}", solo.expect("checked")),
+    )
+    .expect("list-panes")
+    .join("\n");
+    assert!(
+        panes.starts_with("%2 ") && panes.lines().count() == 1,
+        "the typed tab holds the unnamed pane alone: {panes:?}"
+    );
+    host.killer.kill().ok();
+}

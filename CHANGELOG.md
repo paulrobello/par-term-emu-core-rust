@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scrollbar thumb` row in the settings dialog's borders tab (a hex
   prompt; an empty commit clears it) and applies live on reload. Card
   01a2534d57ed.
+- par-mux attach: promoting a pane to a new tab names the tab. The
+  break-pane chord (default `prefix !`) now reads `promote pane to tab`
+  in the palette, the keybinds panel, and the settings dialog. The new
+  tab takes the pane's own name when it has one (its sticky user title:
+  `break-pane -s <pane> -n <title>`, no prompt); an unnamed pane opens
+  the new-tab prompt instead (titled `promote to tab`, seeded with the
+  same next free number as the tab strip's `+`) and its commit sends the
+  break under the typed name. `list-panes -F` gains `#{pane_user_title}`
+  for the lookup; against a daemon without it the prompt path is used.
+  The config key `break-pane`, the wire command, the new tab's placement,
+  and passthrough mode's unnamed tab are unchanged. Card 01a2534d5e0b.
 
 ### Fixed
 - release pipeline: a cut that would cross PyPI's project storage cap

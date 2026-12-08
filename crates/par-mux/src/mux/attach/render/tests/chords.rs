@@ -235,13 +235,61 @@ fn new_window_chord_opens_the_seeded_new_tab_prompt() {
     assert!(drained(&rx).is_empty(), "no session: the commit cancels");
 }
 
-/// Break pane (prefix !): `break-pane -s <focused>`, then the view
-/// lands on the fresh window the reply names (the R3 audit rec).
+/// The user-title query the promote chord sends for the focused pane.
+const PROMOTE_QUERY: &str = "list-panes -t %1 -F '#{pane_id} #{pane_user_title}'";
+
+/// "Promote" is the word every surface uses for the break-pane chord:
+/// the palette row (so typing `promote` finds it), the keybinds panel,
+/// and the settings dialog's keys tab — none says "break" any more.
+#[test]
+fn promote_is_the_word_for_the_break_pane_chord() {
+    use crate::mux::attach::panels::{help_rows, palette_action_chord, PALETTE_ACTIONS};
+    let management = crate::mux::config::Management::default();
+    let (index, (_, label)) = PALETTE_ACTIONS
+        .iter()
+        .enumerate()
+        .find(|(_, (key, _))| *key == Some(ManagementKey::BreakPane))
+        .expect("the palette carries the break-pane action");
+    assert_eq!(*label, "promote pane to tab");
+    assert_eq!(
+        palette_action_chord(index, crate::mux::attach::C_B, b'r', &management).as_deref(),
+        Some("C-b !"),
+        "the row spells its chord"
+    );
+
+    let rows = help_rows(crate::mux::attach::C_B, b'r', management, 1);
+    let row = rows
+        .iter()
+        .find(|row| row.text.contains("promote"))
+        .expect("the keybinds panel names the promote chord");
+    assert!(row.text.contains("C-b !"), "{}", row.text);
+    assert!(
+        rows.iter().all(|row| !row.text.contains("break")),
+        "no break wording: {:?}",
+        rows.iter().map(|row| &row.text).collect::<Vec<_>>()
+    );
+
+    let (_rx, mut conn, mut session) = command_menu_session("promote-label");
+    session.enter_settings();
+    session.route_stdin_bytes(&mut conn, b"\t\t\t\t\t");
+    let text = overlay_text(&session).join("\n");
+    assert!(text.contains("promote pane to tab"), "{text}");
+    assert!(!text.contains("break"), "{text}");
+}
+
+/// Promote (prefix !) on a NAMED pane: the chord asks the daemon for the
+/// focused pane's user title, then `break-pane -s <focused> -n <title>`
+/// with no prompt, and the view lands on the fresh window (the R3 audit
+/// rec; the tab takes the pane's name).
 #[test]
 fn break_pane_chord_breaks_out_and_lands() {
     let mut replies = std::collections::HashMap::new();
-    replies.insert("break-pane -s %1".to_string(), "@7".to_string());
-    reseed_replies(&mut replies, "@0 - main\n@7 * solo", "@7", "%9");
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 build tool\n%2 ".to_string());
+    replies.insert(
+        "break-pane -s %1 -n 'build tool'".to_string(),
+        "@7".to_string(),
+    );
+    reseed_replies(&mut replies, "@0 - main\n@7 * build tool", "@7", "%9");
     let (rx, mut conn, mut session) = two_pane_session(
         "brk",
         FakeScript {
@@ -251,9 +299,144 @@ fn break_pane_chord_breaks_out_and_lands() {
     );
     chord(&mut session, &mut conn, b'!');
     let lines = drained(&rx);
-    assert_eq!(lines[0], "break-pane -s %1", "{lines:?}");
-    assert_eq!(lines[1], "switch-client -t @7", "{lines:?}");
+    assert_eq!(lines[0], PROMOTE_QUERY, "{lines:?}");
+    assert_eq!(lines[1], "break-pane -s %1 -n 'build tool'", "{lines:?}");
+    assert_eq!(lines[2], "switch-client -t @7", "{lines:?}");
     assert_eq!(session.window, "@7");
+    assert!(
+        !session.is_prompt(),
+        "a named pane promotes without a prompt"
+    );
+}
+
+/// Promote on an UNNAMED pane: the chord opens the prompt with the
+/// new-tab prompt's seed (the next free number), titled for promote, and
+/// sends nothing more until the commit — `break-pane -s <focused> -n
+/// <typed>`, then the view lands on the fresh window.
+#[test]
+fn break_pane_chord_prompts_for_an_unnamed_pane() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 \n%2 ".to_string());
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert("list-windows -t $0".to_string(), "@0 * main".to_string());
+    replies.insert("break-pane -s %1 -n 'solo'".to_string(), "@7".to_string());
+    reseed_replies(&mut replies, "@0 - main\n@7 * solo", "@7", "%9");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-unnamed",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        session.is_prompt(),
+        "an unnamed pane prompts for the tab name"
+    );
+    assert_eq!(session.prompt().target, PromptTarget::PromotePane(1));
+    assert_eq!(
+        session.renderer.overlay.as_ref().map(|o| o.0),
+        Some(crate::mux::attach::PROMPT_PROMOTE_PANE_OVERLAY_TITLE)
+    );
+    let seed = session.prompt().text.clone();
+    assert_eq!(seed, "8", "one past the highest window ordinal (@7)");
+    // The seed IS the new-tab prompt's: the `+` button's prompt on the
+    // same roster opens with the same default.
+    session.prompt_byte(&mut conn, 0x1b);
+    chord(&mut session, &mut conn, b'c');
+    assert_eq!(session.prompt().target, PromptTarget::NewWindow);
+    assert_eq!(session.prompt().text, seed, "the new-tab prompt's seed");
+    session.prompt_byte(&mut conn, 0x1b);
+    assert_eq!(
+        drained(&rx),
+        vec![PROMOTE_QUERY.to_string()],
+        "nothing breaks before the commit"
+    );
+
+    chord(&mut session, &mut conn, b'!');
+    assert!(session.is_prompt());
+    type_and_commit(&mut session, &mut conn, "solo");
+    assert!(!session.is_prompt(), "the commit closes the prompt");
+    let lines = drained(&rx);
+    assert_eq!(lines[0], PROMOTE_QUERY, "{lines:?}");
+    assert_eq!(lines[1], "break-pane -s %1 -n 'solo'", "{lines:?}");
+    assert_eq!(lines[2], "switch-client -t @7", "{lines:?}");
+    assert_eq!(session.window, "@7");
+}
+
+/// The promote prompt cancels cleanly: Escape, or an empty commit, sends
+/// no `break-pane` and leaves the view put.
+#[test]
+fn break_pane_prompt_cancels_without_breaking() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 \n%2 ".to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-esc",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    chord(&mut session, &mut conn, b'!');
+    assert!(session.is_prompt());
+    assert!(
+        !session.prompt_byte(&mut conn, 0x1b),
+        "Escape closes the prompt"
+    );
+    assert_eq!(session.window, "@0");
+    assert_eq!(
+        drained(&rx),
+        vec![PROMOTE_QUERY.to_string()],
+        "Escape breaks nothing"
+    );
+
+    chord(&mut session, &mut conn, b'!');
+    assert!(session.is_prompt());
+    session.prompt_mut().text.clear();
+    session.commit_prompt(&mut conn);
+    settle(&mut session, &mut conn);
+    assert!(!session.is_prompt(), "an empty commit closes the prompt");
+    assert_eq!(session.window, "@0");
+    assert_eq!(
+        drained(&rx),
+        vec![PROMOTE_QUERY.to_string()],
+        "an empty commit breaks nothing"
+    );
+}
+
+/// A naming query that cannot be answered — the daemon refuses it, or the
+/// reply carries no row for the pane — still promotes: the prompt opens
+/// instead of a silent no-op or a misnamed tab.
+#[test]
+fn break_pane_chord_prompts_when_the_daemon_cannot_name_the_pane() {
+    let mut failing = std::collections::HashSet::new();
+    failing.insert(PROMOTE_QUERY.to_string());
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-refused",
+        FakeScript {
+            failing,
+            ..FakeScript::default()
+        },
+    );
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        session.is_prompt(),
+        "a refused title query falls back to the prompt"
+    );
+    assert_eq!(session.prompt().target, PromptTarget::PromotePane(1));
+    assert_eq!(drained(&rx), vec![PROMOTE_QUERY.to_string()]);
+    session.leave_prompt();
+
+    // An ok reply without the pane's row reads the same way.
+    let (rx, mut conn, mut session) = two_pane_session("brk-no-row", FakeScript::default());
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        session.is_prompt(),
+        "a rowless reply falls back to the prompt"
+    );
+    assert_eq!(drained(&rx), vec![PROMOTE_QUERY.to_string()]);
 }
 
 /// Join pane (prefix J): the chord opens the window picker with the

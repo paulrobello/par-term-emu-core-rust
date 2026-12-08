@@ -170,7 +170,7 @@ pub(crate) fn help_rows(
             ),
             (
                 format!("{p} {}", spell_chord(&m.break_pane)),
-                "break the pane out to a new tab".to_string(),
+                "promote the pane to a new tab".to_string(),
             ),
             (
                 format!("{p} {}", spell_chord(&m.join_pane)),
@@ -376,6 +376,10 @@ pub(crate) const NEW_PROMPT_FOOTER: &str = " enter save · ^c clear · esc cance
 /// `+` button).
 pub(crate) const PROMPT_NEW_WINDOW_OVERLAY_TITLE: &str = " new tab ";
 
+/// The modal overlay's title for the promote-pane prompt (a pane with no
+/// name of its own: the new tab's name is asked, like the `+` button's).
+pub(crate) const PROMPT_PROMOTE_PANE_OVERLAY_TITLE: &str = " promote to tab ";
+
 /// The modal overlay's title for the rename-workspace prompt.
 pub(crate) const PROMPT_WORKSPACE_OVERLAY_TITLE: &str = " rename workspace ";
 
@@ -576,7 +580,7 @@ pub(crate) const PALETTE_ACTIONS: &[(Option<ManagementKey>, &str)] = &[
     (None, "reload config"),
     (None, "detach"),
     (Some(ManagementKey::NewWindow), "new window"),
-    (Some(ManagementKey::BreakPane), "break pane out"),
+    (Some(ManagementKey::BreakPane), "promote pane to tab"),
     (Some(ManagementKey::JoinPane), "join pane into tab"),
     (Some(ManagementKey::SplitRight), "split right"),
     (Some(ManagementKey::SplitDown), "split down"),

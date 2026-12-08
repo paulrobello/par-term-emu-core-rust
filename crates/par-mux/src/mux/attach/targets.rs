@@ -585,6 +585,21 @@ pub(crate) fn marked_pane(body: &[String], target: &str) -> Result<String, Strin
         .ok_or_else(|| format!("no panes under target {target}"))
 }
 
+/// The pane's user title from a `list-panes -t <pane> -F '#{pane_id}
+/// #{pane_user_title}'` reply: the text after its id on the pane's own
+/// row, or `None` when the row is absent or its title is empty — an
+/// unnamed pane, or a daemon older than the variable (which expands it to
+/// nothing). The render client's promote flow prompts in every `None`
+/// case.
+pub(crate) fn pane_user_title(body: &[String], pane: u32) -> Option<String> {
+    let id = format!("%{pane}");
+    body.iter()
+        .find(|line| line.split_whitespace().next() == Some(id.as_str()))
+        .and_then(|line| line.split_once(' '))
+        .map(|(_, title)| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::multi_session_error;

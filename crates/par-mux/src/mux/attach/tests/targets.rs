@@ -127,6 +127,37 @@ fn parse_workspace_line_splits_the_id_name_and_active_marker() {
     assert_eq!(parse_workspace_line(""), None);
 }
 
+/// The promote flow's naming read: a `list-panes -F '#{pane_id}
+/// #{pane_user_title}'` reply yields the pane's own row's title — spaces
+/// intact — and `None` for an unnamed pane, a pane the reply does not
+/// list, or the bare id a daemon older than the variable expands to.
+#[test]
+fn pane_user_title_reads_the_panes_own_row() {
+    use crate::mux::attach::targets::pane_user_title;
+    let body = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        pane_user_title(&body(&["%2 ", "%1 build tool"]), 1),
+        Some("build tool".to_string()),
+        "the pane's own row, not the first"
+    );
+    assert_eq!(
+        pane_user_title(&body(&["%1 ", "%2 "]), 1),
+        None,
+        "an unnamed pane"
+    );
+    assert_eq!(
+        pane_user_title(&body(&["%1"]), 1),
+        None,
+        "a bare id carries no title token"
+    );
+    assert_eq!(
+        pane_user_title(&body(&["%2 named"]), 1),
+        None,
+        "the pane is not listed"
+    );
+    assert_eq!(pane_user_title(&body(&[]), 1), None, "an empty reply");
+}
+
 /// `-t` with a pane id passes through; a window target resolves to the
 /// window's marked pane via the targeted list-panes query.
 #[test]

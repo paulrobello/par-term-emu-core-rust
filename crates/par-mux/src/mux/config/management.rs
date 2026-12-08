@@ -15,8 +15,8 @@ pub struct Management {
     pub split_down: ChordKey,
     /// Kill the focused pane — `kill-pane -t <pane>`.
     pub kill_pane: ChordKey,
-    /// Break the focused pane out into a new window of its session —
-    /// `break-pane -s <pane>` — and land on the fresh window.
+    /// Promote the focused pane to a new tab of its session —
+    /// `break-pane -s <pane> [-n name]` — and land on the fresh tab.
     pub break_pane: ChordKey,
     /// Open the window picker in join mode: the picked window receives
     /// the focused pane (`join-pane -s <pane> -t <pane>`).

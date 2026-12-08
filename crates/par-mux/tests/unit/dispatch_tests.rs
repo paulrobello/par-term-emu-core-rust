@@ -2672,6 +2672,50 @@ fn list_panes_format_carries_the_effective_pane_title() {
     );
 }
 
+/// `#{pane_user_title}` is the sticky user title alone, on both the bare
+/// global form and the targeted form: empty for a pane whose displayed
+/// title is only its program's OSC title, and empty again once the title
+/// is cleared. The attach TUI's promote flow reads it to decide whether a
+/// promoted tab takes its pane's name.
+#[test]
+fn list_panes_format_carries_the_user_title_alone() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s work"));
+    assert_ok(&h.run("split-window -t %0"));
+    assert_ok(&h.run("select-pane -t %1 -T 'build tool'"));
+    // %0 has an OSC title only — what an unnamed pane running a program
+    // that sets titles looks like.
+    let unnamed = PaneId(0);
+    {
+        let terminal = h.tree.lock().pane(unnamed).unwrap().terminal();
+        terminal.write().process(b"\x1b]0;osc title\x07");
+    }
+    let titles = assert_ok(&h.run("list-panes -F '#{pane_id} #{pane_title}|#{pane_user_title}'"));
+    assert_eq!(
+        titles,
+        vec![
+            "%0 osc title|".to_string(),
+            "%1 build tool|build tool".to_string()
+        ],
+        "{titles:?}"
+    );
+    let targeted = assert_ok(&h.run("list-panes -t %1 -F '#{pane_user_title}'"));
+    assert_eq!(
+        targeted,
+        vec![String::new(), "build tool".to_string()],
+        "{targeted:?}"
+    );
+    assert_ok(&h.run("select-pane -t %1 -T ''"));
+    // Two empty expansions would collapse to one reply line, so the
+    // pane id keeps the rows apart.
+    let cleared = assert_ok(&h.run("list-panes -t %1 -F '#{pane_id}=#{pane_user_title}'"));
+    assert_eq!(
+        cleared,
+        vec!["%0=".to_string(), "%1=".to_string()],
+        "{cleared:?}"
+    );
+}
+
 fn report_state(
     h: &Harness,
     pane: PaneId,
