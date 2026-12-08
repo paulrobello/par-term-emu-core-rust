@@ -1526,9 +1526,13 @@ mod tests {
             for (platform, asset) in [("sh", arm.asset_posix), ("ps1", arm.asset_windows)] {
                 let name = format!("{} {platform}", arm.agent);
                 assert!(asset.contains(&arm.marker()), "{name}: marker");
+                // agy is at 2: its turn events refresh the pane's identity
+                // (the conversation-switch fix), so an installed 1 reads as
+                // outdated.
+                let version = if arm.agent == "agy" { "2" } else { "1" };
                 assert_eq!(
                     super::super::parse_integration_version(asset),
-                    Some("1".to_string()),
+                    Some(version.to_string()),
                     "{name}: version"
                 );
                 assert!(asset.contains("pane.report_agent_session"), "{name}");
@@ -1560,14 +1564,14 @@ mod tests {
     }
 
     /// One run of `arm`'s POSIX asset against a local listener with the pane
-    /// env set: the reported (method, params), or `None` when the script
-    /// refused.
+    /// env set: every (method, params) the script reported on its
+    /// connection, in order, or `None` when the script refused.
     #[cfg(unix)]
-    fn run_hook_request(
+    fn run_hook_reports(
         arm: &ConfigHookArm,
         action: &str,
         payload: &str,
-    ) -> Option<(String, JsonValue)> {
+    ) -> Option<Vec<(String, JsonValue)>> {
         use std::io::{BufRead as _, Write as _};
         use std::os::unix::net::UnixListener;
         use std::process::{Command, Stdio};
@@ -1621,12 +1625,33 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("read timeout");
         let mut reader = std::io::BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("reads the report line");
+        let mut reports = Vec::new();
+        loop {
+            let mut line = String::new();
+            // The hook closes its connection once it has sent everything.
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let request: JsonValue = serde_json::from_str(line.trim()).expect("parses the report");
+            let method = request["method"].as_str().unwrap_or_default().to_string();
+            reports.push((method, request["params"].clone()));
+        }
         let _ = child.wait();
-        let request: JsonValue = serde_json::from_str(line.trim()).expect("parses the report");
-        let method = request["method"].as_str().unwrap_or_default().to_string();
-        Some((method, request["params"].clone()))
+        Some(reports)
+    }
+
+    /// [`run_hook_reports`] as the first report alone.
+    #[cfg(unix)]
+    fn run_hook_request(
+        arm: &ConfigHookArm,
+        action: &str,
+        payload: &str,
+    ) -> Option<(String, JsonValue)> {
+        run_hook_reports(arm, action, payload)?.into_iter().next()
     }
 
     /// [`run_hook_request`] for the session-reporting assets.
@@ -1892,8 +1917,9 @@ mod tests {
     fn agy_asset_reports_identity_resume_argv_and_states() {
         let payload =
             r#"{"conversationId":"c-1","transcriptPath":"/t/c-1.jsonl","fullyIdle":true}"#;
-        let (method, params) =
-            run_hook_request(&AGY, "session", payload).expect("a session start reports");
+        let reports = run_hook_reports(&AGY, "session", payload).expect("a session start reports");
+        assert_eq!(reports.len(), 2, "the identity, then the fresh pane's idle");
+        let (method, params) = reports[0].clone();
         assert_eq!(method, "pane.report_agent_session");
         assert_eq!(params["agent"], "agy");
         assert_eq!(params["agent_session_id"], "c-1");
@@ -1902,29 +1928,113 @@ mod tests {
             params["session_resume_argv"],
             json!(["agy", "--conversation", "c-1"])
         );
+        assert_eq!(params["session_start_source"], "startup");
         assert_eq!(params["source"], "par-mux:agy");
+        assert_eq!(reports[1].0, "pane.report_agent");
+        assert_eq!(reports[1].1["state"], "idle");
 
-        let (method, params) = run_hook_request(&AGY, "working", payload).expect("working");
-        assert_eq!(method, "pane.report_agent");
-        assert_eq!(params["state"], "working");
-        let (_, params) = run_hook_request(&AGY, "idle", payload).expect("idle");
-        assert_eq!(params["state"], "idle");
+        // A turn's events carry the conversation's identity ahead of the
+        // state: agy starts another conversation inside one process, and
+        // nothing else the hook sees is usable to re-key the pane.
+        for action in ["working", "idle"] {
+            let reports = run_hook_reports(&AGY, action, payload).expect(action);
+            assert_eq!(
+                reports.len(),
+                2,
+                "{action}: the conversation's identity, then the state"
+            );
+            let (method, identity) = &reports[0];
+            assert_eq!(
+                method, "pane.report_agent_session",
+                "{action} refreshes the identity"
+            );
+            assert_eq!(identity["agent_session_id"], "c-1");
+            assert_eq!(identity["agent_session_path"], "/t/c-1.jsonl");
+            assert_eq!(
+                identity["session_resume_argv"],
+                json!(["agy", "--conversation", "c-1"])
+            );
+            assert!(
+                identity.get("session_start_source").is_none(),
+                "{action}: no start source, so the daemon's nested-agent guard does not drop it"
+            );
+            let (method, state) = &reports[1];
+            assert_eq!(method, "pane.report_agent");
+            assert_eq!(state["state"], action);
+            assert_eq!(state["agent_session_id"], "c-1");
+        }
 
         // Background work still running: the Stop is not an idle.
-        assert!(run_hook_request(
+        assert!(run_hook_reports(
             &AGY,
             "idle",
             r#"{"conversationId":"c-1","fullyIdle":false}"#
         )
         .is_none());
         assert!(
-            run_hook_request(&AGY, "session", r#"{}"#).is_none(),
+            run_hook_reports(&AGY, "session", r#"{}"#).is_none(),
             "no id"
         );
         assert!(
-            run_hook_request(&AGY, "done", payload).is_none(),
+            run_hook_reports(&AGY, "done", payload).is_none(),
             "unknown action"
         );
+    }
+
+    /// agy starts another conversation inside the same process. The
+    /// SessionStart it fires for that carries "startup", and the daemon
+    /// drops a fresh-start identity change under the same agent label (its
+    /// nested `claude -p` guard), so the pane used to keep the FIRST
+    /// conversation's id and resume argv: every daemon restart resumed that
+    /// one (Paul, 2026-12-08). The first turn's working event now re-keys
+    /// both to the conversation the pane is actually on.
+    #[test]
+    #[cfg(unix)]
+    fn agy_asset_follows_the_pane_to_its_next_conversation() {
+        run_hook_reports(
+            &AGY,
+            "session",
+            r#"{"conversationId":"c-1","fullyIdle":true}"#,
+        )
+        .expect("the first conversation starts");
+
+        let reports = run_hook_reports(
+            &AGY,
+            "working",
+            r#"{"conversationId":"c-2","transcriptPath":"/t/c-2.jsonl"}"#,
+        )
+        .expect("a turn in the second conversation");
+        assert_eq!(reports.len(), 2);
+        let (method, identity) = &reports[0];
+        assert_eq!(method, "pane.report_agent_session");
+        assert_eq!(identity["agent_session_id"], "c-2");
+        assert_eq!(identity["agent_session_path"], "/t/c-2.jsonl");
+        assert_eq!(
+            identity["session_resume_argv"],
+            json!(["agy", "--conversation", "c-2"])
+        );
+        assert!(identity.get("session_start_source").is_none());
+        let (_, state) = &reports[1];
+        assert_eq!(state["state"], "working");
+        assert_eq!(state["agent_session_id"], "c-2");
+    }
+
+    /// The Windows port cannot run in this suite; its shape is pinned as
+    /// text: the turn's identity report ahead of its state.
+    #[test]
+    fn agy_windows_asset_refreshes_identity_ahead_of_the_state() {
+        let asset = AGY.asset_windows;
+        assert!(
+            asset.contains(
+                r#"method = "pane.report_agent_session"; params = (New-IdentityParams 0) }"#
+            ),
+            "the turn's identity report: {asset}"
+        );
+        assert!(
+            asset.contains(r#"params = (New-StateParams $Action 1) }"#),
+            "the turn's state follows it: {asset}"
+        );
+        assert_eq!(asset.matches("New-IdentityParams 0").count(), 2);
     }
 
     /// agy reads the hook's stdout as JSON, so the reporter prints `{}`

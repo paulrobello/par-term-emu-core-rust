@@ -58,6 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two windows hold refuses the attach naming both
   (`ambiguous window target: <name> (matching: ...)`) instead of the bare
   `no such target`. Card 01a2564329cc.
+- par-mux agy hook: an agy pane came back on the first conversation agy
+  started in it after every daemon restart, not the conversation it was on.
+  The hook reported the resume command once, at session start, and a
+  conversation switch inside one agy process fires a session start the
+  daemon drops as a nested agent's. The hook's working and idle events now
+  report the payload's conversation as the pane's identity ahead of the
+  state, so the resume follows the pane. The daemon is unchanged: reinstall
+  the hooks to pick it up (`par-mux --install-agent-hooks`), with no daemon
+  restart. The agy hook asset is version 2, so `par-mux
+  --integration-status` reports an installed v1 as outdated. Card
+  01a25721789c.
 - release pipeline: a cut that would cross PyPI's project storage cap
   now fails before anything is published. `deployment.yml`'s version
   check estimates the release from the newest releases already on PyPI

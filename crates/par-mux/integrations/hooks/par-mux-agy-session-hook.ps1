@@ -6,7 +6,7 @@
 # per report over the control socket. Inert outside a par-mux pane and
 # silent on every failure.
 # PAR_MUX_INTEGRATION_ID=agy
-# PAR_MUX_INTEGRATION_VERSION=1
+# PAR_MUX_INTEGRATION_VERSION=2
 
 param([string]$Action = "")
 
@@ -59,6 +59,19 @@ if ($Action -eq "idle" -and $payload.fullyIdle -is [bool] -and -not $payload.ful
 $seq = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000000
 $source = "par-mux:agy"
 
+function New-IdentityParams([int]$Offset) {
+    $params = [ordered]@{
+        pane_id = "$($env:PAR_MUX_PANE_ID)"
+        source = $source
+        agent = "agy"
+        seq = $seq + $Offset
+        agent_session_id = $sessionId
+        session_resume_argv = @("agy", "--conversation", $sessionId)
+    }
+    if ($null -ne $transcript) { $params["agent_session_path"] = $transcript }
+    return $params
+}
+
 function New-StateParams([string]$State, [int]$Offset) {
     $params = [ordered]@{
         pane_id = "$($env:PAR_MUX_PANE_ID)"
@@ -74,20 +87,15 @@ function New-StateParams([string]$State, [int]$Offset) {
 
 $requests = @()
 if ($Action -eq "session") {
-    $identity = [ordered]@{
-        pane_id = "$($env:PAR_MUX_PANE_ID)"
-        source = $source
-        agent = "agy"
-        seq = $seq
-        session_start_source = "startup"
-        agent_session_id = $sessionId
-        session_resume_argv = @("agy", "--conversation", $sessionId)
-    }
-    if ($null -ne $transcript) { $identity["agent_session_path"] = $transcript }
+    $identity = New-IdentityParams 0
+    $identity["session_start_source"] = "startup"
     $requests += [ordered]@{ id = "${source}:session:$seq"; method = "pane.report_agent_session"; params = $identity }
     $requests += [ordered]@{ id = "${source}:session-idle:$seq"; method = "pane.report_agent"; params = (New-StateParams "idle" 1) }
 } else {
-    $requests += [ordered]@{ id = "${source}:${Action}:$seq"; method = "pane.report_agent"; params = (New-StateParams $Action 0) }
+    # No start source on the refresh: it is not a session start, and without
+    # one the daemon does not mistake it for a nested agent's.
+    $requests += [ordered]@{ id = "${source}:${Action}-session:$seq"; method = "pane.report_agent_session"; params = (New-IdentityParams 0) }
+    $requests += [ordered]@{ id = "${source}:${Action}:$seq"; method = "pane.report_agent"; params = (New-StateParams $Action 1) }
 }
 
 try {

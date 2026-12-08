@@ -7,11 +7,15 @@
 # from stdout, so the reporter prints `{}` (no injectSteps, no decision) on
 # every path. Actions: session (SessionStart: identity plus the fresh-pane
 # idle), working (PreInvocation), idle (Stop, skipped while the payload says
-# fullyIdle is false). Same one-JSON-line-over-the-control-socket reporter
-# shape as the codex arm. Inert outside a par-mux pane and silent on every
-# failure.
+# fullyIdle is false). Every action reports the payload's conversation as the
+# pane's identity ahead of its state: agy starts another conversation inside
+# one process, and the SessionStart it fires for that reads to the daemon as
+# a nested agent's fresh start and is dropped, so a turn's events are what
+# keep the pane's resume on the conversation it is actually on. Same
+# one-JSON-line-over-the-control-socket reporter shape as the codex arm.
+# Inert outside a par-mux pane and silent on every failure.
 # PAR_MUX_INTEGRATION_ID=agy
-# PAR_MUX_INTEGRATION_VERSION=1
+# PAR_MUX_INTEGRATION_VERSION=2
 
 action="${1:-}"
 hook_input_file="$(mktemp "${TMPDIR:-/tmp}/par-mux-agy-hook.XXXXXX")" || { echo '{}'; exit 0; }
@@ -67,6 +71,20 @@ if action == "idle" and hook_input.get("fullyIdle") is False:
     raise SystemExit(0)
 
 
+def identity_params(offset):
+    params = {
+        "pane_id": pane_id,
+        "source": source,
+        "agent": "agy",
+        "seq": seq + offset,
+        "agent_session_id": session_id,
+        "session_resume_argv": ["agy", "--conversation", session_id],
+    }
+    if isinstance(transcript, str) and transcript:
+        params["agent_session_path"] = transcript
+    return params
+
+
 def state_params(state, offset):
     params = {
         "pane_id": pane_id,
@@ -82,24 +100,18 @@ def state_params(state, offset):
 
 
 if action == "session":
-    identity = {
-        "pane_id": pane_id,
-        "source": source,
-        "agent": "agy",
-        "seq": seq,
-        "session_start_source": "startup",
-        "agent_session_id": session_id,
-        "session_resume_argv": ["agy", "--conversation", session_id],
-    }
-    if isinstance(transcript, str) and transcript:
-        identity["agent_session_path"] = transcript
+    identity = identity_params(0)
+    identity["session_start_source"] = "startup"
     requests = [
         {"id": f"{source}:session:{seq}", "method": "pane.report_agent_session", "params": identity},
         {"id": f"{source}:session-idle:{seq}", "method": "pane.report_agent", "params": state_params("idle", 1)},
     ]
 else:
+    # No start source on the refresh: it is not a session start, and without
+    # one the daemon does not mistake it for a nested agent's.
     requests = [
-        {"id": f"{source}:{action}:{seq}", "method": "pane.report_agent", "params": state_params(action, 0)},
+        {"id": f"{source}:{action}-session:{seq}", "method": "pane.report_agent_session", "params": identity_params(0)},
+        {"id": f"{source}:{action}:{seq}", "method": "pane.report_agent", "params": state_params(action, 1)},
     ]
 
 try:

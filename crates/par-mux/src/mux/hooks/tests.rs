@@ -248,6 +248,110 @@ fn a_resume_session_report_may_replace_a_live_identity() {
     );
 }
 
+/// An identity report that carries no start source is no fresh start, so
+/// the nested-agent guard lets it re-key a live claim — the shape the agy
+/// hook sends ahead of its working and idle states. agy starts another
+/// conversation inside one process, and the SessionStart it fires for that
+/// reads as a nested fresh start, so the refresh is what keeps the pane's
+/// resume on the conversation it is actually on: a state report alone
+/// re-keys the id but leaves the stored argv naming the first conversation,
+/// and the stored argv is what the resume path runs (Paul, 2026-12-08:
+/// agy came back on its first conversation after every daemon restart).
+#[test]
+fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
+    use crate::mux::agent_resume::resume_invocation;
+    use crate::mux::persist::PersistAgentSession;
+
+    let (tree, pane_id) = tree_with_pane();
+    let argv = |parts: &[&str]| Some(parts.iter().map(|part| part.to_string()).collect());
+    let resume_of = |tree: &Arc<Mutex<MuxTree>>| {
+        let guard = tree.lock();
+        let claim = guard
+            .pane(pane_id)
+            .expect("pane exists")
+            .agent_claim()
+            .expect("claimed");
+        resume_invocation(&PersistAgentSession {
+            agent: claim.agent.clone(),
+            session_id: claim.session_id.clone(),
+            session_path: claim.session_path.clone(),
+            source: claim.source.clone(),
+            resume_argv: claim
+                .resume_argv
+                .clone()
+                .map(|argv| serde_json::to_string(&argv).expect("the argv is JSON")),
+            agent_pid: None,
+            agent_cwd: None,
+            state: None,
+            state_source: None,
+            message: None,
+            env: None,
+        })
+    };
+    let session_report = |seq: u64, id: &str, start: Option<&str>| {
+        let start = start
+            .map(|value| format!(r#""session_start_source":"{value}","#))
+            .unwrap_or_default();
+        format!(
+            r#"{{"id":"t-{seq}","method":"pane.report_agent_session","params":{{"pane_id":"{pane_id}","agent":"agy","seq":{seq},{}"agent_session_id":"{id}","session_resume_argv":["agy","--conversation","{id}"],"source":"par-mux:agy"}}}}"#,
+            start
+        )
+    };
+
+    let (reply, _) = handle_report(&session_report(1_000, "c-1", Some("startup")), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    assert_eq!(
+        resume_of(&tree),
+        argv(&["agy", "--conversation", "c-1"]),
+        "precondition: the first conversation is the pane's identity"
+    );
+
+    // The SessionStart agy fires for its next conversation arrives first,
+    // while the pane still holds the first one: a fresh start that would
+    // replace a live identity, so the daemon drops it as a nested agent's.
+    let (reply, _) = handle_report(&session_report(2_000, "c-2", Some("startup")), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "silent no-op: {reply}");
+    assert_eq!(
+        resume_of(&tree),
+        argv(&["agy", "--conversation", "c-1"]),
+        "the fresh start under a live identity is dropped"
+    );
+
+    // What the hook used to send for a turn in that conversation: the state
+    // alone.
+    let state_only = format!(
+        r#"{{"id":"t-3","method":"pane.report_agent","params":{{"pane_id":"{pane_id}","agent":"agy","seq":3000,"agent_session_id":"c-2","state":"working","source":"par-mux:agy"}}}}"#
+    );
+    handle_report(&state_only, &tree);
+    {
+        let guard = tree.lock();
+        let claim = guard
+            .pane(pane_id)
+            .expect("pane exists")
+            .agent_claim()
+            .expect("claimed");
+        assert_eq!(
+            claim.session_id.as_deref(),
+            Some("c-2"),
+            "the state report re-keys the id"
+        );
+    }
+    assert_eq!(
+        resume_of(&tree),
+        argv(&["agy", "--conversation", "c-1"]),
+        "but not the stored argv: the resume still names the first conversation"
+    );
+
+    // The refresh the hook now sends ahead of the state.
+    let (reply, _) = handle_report(&session_report(4_000, "c-2", None), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    assert_eq!(
+        resume_of(&tree),
+        argv(&["agy", "--conversation", "c-2"]),
+        "the resume follows the conversation the pane is on"
+    );
+}
+
 /// The release proof: a `pane.release_agent` carrying a session id that is
 /// not the claim's is a nested agent's exit — it must NOT clear the
 /// parent's claim, so the parent stays on the roster and its session id
