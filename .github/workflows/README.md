@@ -41,7 +41,7 @@ version-check ──┬─► build-streaming-binaries  (5 targets)
 
 **Jobs (10):**
 
-1. **Verify Version Consistency** — asserts `Cargo.toml`, `pyproject.toml`, and `__init__.py` agree on the version; exports it for downstream jobs.
+1. **Verify Version Consistency** — asserts `Cargo.toml`, `pyproject.toml`, and `__init__.py` agree on the version; exports it for downstream jobs. Then checks **PyPI project storage**: PyPI caps a project at 10 GiB across every file and enforces the cap per uploaded file, so an over-cap release publishes partially (0.98.0 stored 4 of its 16 files). `scripts/check_pypi_quota.py` estimates the release from the newest releases already on PyPI and fails this job, which every build needs, before the release gate asks for an approval or any registry publishes. The cap is the `PYPI_PROJECT_LIMIT_GB` repository variable (default `10`, read as GiB).
 2. **Build streaming binary** (matrix, 5 targets) — builds the standalone `par-term-streamer` server binary for Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64 (`--no-default-features --features streaming-bin`). Linux ARM64 cross-compiles with `gcc-aarch64-linux-gnu`; Unix binaries are stripped.
 3. **Build par-mux binary** (matrix, 5 targets) — builds the standalone `par-mux` daemon (`--no-default-features --features rust-only,mux-bin,attach`, no Python) and packages `par-mux-v$VERSION-<target>.tar.gz`/`.zip` archives plus per-target sha256 files via `scripts/package_mux_release.py`. Linux x86_64/ARM64 build **natively** (ARM64 on `ubuntu-24.04-arm`, no cross linker); macOS ARM64 is native, macOS x86_64 cross-compiles from the ARM runner; Windows x86_64 is native. Native targets are smoke-tested (`--version`/`--help`); the macOS x86_64 cross build is never executed (Rosetta is not assumed). The release job merges the per-target checksum files into `par-mux-v$VERSION-SHA256SUMS.txt`.
 4. **linux / macos / windows** (matrix × Python 3.12/3.13/3.14) — builds wheels via `PyO3/maturin-action`. Linux ARM64 uses QEMU. x86_64 runners also install the wheel and run `pytest` (PTY/ioctl tests are ignored; Windows uses `-k "not pty"`). macOS builds both x86_64 and universal2 wheels.
@@ -49,7 +49,7 @@ version-check ──┬─► build-streaming-binaries  (5 targets)
 6. **Package web terminal frontend** — archives the committed `web_term/` directory into `par-term-web-frontend-v$VERSION.tar.gz` and `.zip`.
 7. **Build iOS xcframework** — `make xcframework` on macOS (targets `aarch64-apple-ios` + `aarch64-apple-ios-sim`), asserts `Cargo.lock` is current first, zips `TerminalCore.xcframework`, and uploads it as the `ios-xcframework` artifact (1-day retention). The release job downloads it and attaches it to the release.
 8. **Create GitHub Release** — carries `environment: release`, so the run **waits for owner approval** at this job before it starts; the pause is the expected approval stop, not a hang. Downloads the xcframework artifact. **minisign-signs** the streaming binaries, par-mux archives, and web-frontend archives with `MINISIGN_SECRET_KEY` (the verifier pins public key `7D5A457F1AB85B55`); the wheels + sdist ride **Sigstore** signing instead. Creates release `v$VERSION` (`--generate-notes --latest`) and uploads everything.
-9. **Publish to PyPI** — trusted publishing (OIDC), `skip-existing`, environment `pypi`.
+9. **Publish to PyPI** — re-checks project storage with the exact sizes of the downloaded artifacts, so an over-cap release stops before the first upload; then trusted publishing (OIDC), `skip-existing`, environment `pypi`.
 10. **Publish to crates.io** — the ordered four-step publish: the `par-term-emu-derive` sub-crate **first** (crates.io strips `path` deps, so the sub-crate must exist on the registry before dependents can resolve it), then the `par-term-emu-core` member, then the `par-mux` member (each followed by an index-propagation wait), then the root crate with `--no-verify` (the PyO3 cdylib can't link libpython standalone at publish time; it is verified via `make dev` + the test suite). Publish failures fail the job — no `continue-on-error` fallback. This job **is the reusable workflow** `.github/workflows/publish-crates.yml` (`workflow_call`), invoked by `deployment.yml`; ARC-004 made it the single copy of the ordering after the deployment copy drifted from it. Uses `CARGO_REGISTRY_TOKEN`.
 
 **Workflow permissions:** `contents: write` (create release + upload assets), `id-token: write` (PyPI trusted publishing + Sigstore signing).
@@ -114,6 +114,8 @@ Disabled like `claude.yml`. When enabled it runs on every PR open/update **by a 
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude.yml`, `claude-code-review.yml` | Claude Code OAuth token for `anthropics/claude-code-action` |
 
 PyPI and TestPyPI use **trusted publishing (OIDC)** — no API-token secret is required, but the trusted publisher must be registered on each registry (see below).
+
+**Repository variables (optional):** `PYPI_PROJECT_LIMIT_GB` is the PyPI project storage cap the release preflight assumes, in GiB (default `10`, PyPI's own default for a project without an organization). Set it only when PyPI raises the project's limit.
 
 ## Trusted-publishing setup
 

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- release pipeline: a cut that would cross PyPI's project storage cap
+  now fails before anything is published. `deployment.yml`'s version
+  check estimates the release from the newest releases already on PyPI
+  and stops the run ahead of the release gate; the PyPI job re-checks
+  with the exact artifact sizes before the first upload
+  (`scripts/check_pypi_quota.py`; the cap is the `PYPI_PROJECT_LIMIT_GB`
+  repository variable, 10 GiB by default; `make pypi-quota-check`
+  self-tests it). Found cutting 0.98.0: the project sat at 9.998 GiB,
+  PyPI stored 4 of 16 files and refused the fifth, after the GitHub
+  Release and crates.io had published; the 84 releases older than 0.60.0
+  were deleted from PyPI to finish that publish. Card 01a25301be.
+
 ## [0.98.0] - 2026-12-07
 
 ### Fixed

@@ -63,6 +63,18 @@ jobs:
           echo "✅ All versions match: $CARGO_VERSION"
           echo "version=$CARGO_VERSION" >> "$GITHUB_OUTPUT"
 
+      # PyPI enforces its project storage cap per uploaded file, so a
+      # release that crosses it publishes partially (0.98.0: 4 of 16 files,
+      # after the GitHub Release and crates.io had published). Every build
+      # job needs this one, so an over-cap cut stops here, ahead of the
+      # release gate and of every registry.
+      - name: Check PyPI project storage
+        run: |
+          python3 scripts/check_pypi_quota.py \
+            --project par-term-emu-core-rust \
+            --version "${{ steps.check.outputs.version }}" \
+            --limit-gb "${{ vars.PYPI_PROJECT_LIMIT_GB || '10' }}"
+
   # Publish to crates.io (after GitHub release) - the reusable workflow is
   # the single copy of the ordered publish sequence (ARC-004: the deployment
   # copy had drifted from publish-crates.yml, swallowing real derive-publish
@@ -837,6 +849,17 @@ jobs:
           pattern: wheels-*
           path: dist
           merge-multiple: true
+
+      # The exact sizes of the artifacts about to be uploaded, checked
+      # before the first one: the cap is enforced per file, so nothing may
+      # reach PyPI until the whole release is known to fit.
+      - name: Check PyPI project storage
+        run: |
+          python3 scripts/check_pypi_quota.py \
+            --project par-term-emu-core-rust \
+            --version "${{ steps.get_version.outputs.version }}" \
+            --limit-gb "${{ vars.PYPI_PROJECT_LIMIT_GB || '10' }}" \
+            --dist dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

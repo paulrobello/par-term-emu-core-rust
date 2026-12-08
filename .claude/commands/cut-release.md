@@ -18,6 +18,7 @@
   gh run view $RUN --json jobs --jq '.jobs[]|select(.name=="Create GitHub Release")|.status'   # queued
   ```
   A second dispatch does not skip the gate: it re-runs every build and waits again.
-- After deploy completes run `git pull; make install clean`, then verify both registries serve the new version before any dependent (par-term's core pin) moves: `curl -s https://pypi.org/pypi/par-term-emu-core-rust/json | jq -r .info.version` and the crates.io sparse index for `par-term-emu-core`, `par-mux` and the root crate.
+- **PyPI storage cap**: PyPI caps the project at 10 GiB across every file and enforces the cap per uploaded file, so an over-cap release publishes partially. `version-check` fails the run ahead of the gate when the estimate does not fit, and the PyPI job re-checks before the first upload. If the PyPI job still fails with `400 Project size too large`, delete old releases at https://pypi.org/manage/project/par-term-emu-core-rust/releases/ (yanking frees nothing), then `gh run rerun <run id> --failed`: the job sets `skip-existing`, so files PyPI already stores are skipped.
+- After deploy completes run `git pull; make install clean`, then verify both registries serve the new version before any dependent (par-term's core pin) moves: the per-version endpoint `https://pypi.org/pypi/par-term-emu-core-rust/<version>/json` must list the full file set (the project-level `info.version` flips as soon as the first file lands), and the crates.io sparse index for `par-term-emu-core`, `par-mux` and the root crate.
 
 $ARGUMENTS
