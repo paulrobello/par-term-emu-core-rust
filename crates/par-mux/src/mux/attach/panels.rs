@@ -415,6 +415,25 @@ pub(crate) fn next_window_name(windows: &[(String, String)]) -> String {
     candidate.to_string()
 }
 
+/// Whether `name` is already the label of a tab other than `own` among
+/// `windows` (the tab strip's roster, `(id, label)`; `own` is the window
+/// being renamed, `None` for a new tab). The prompts that name a tab
+/// refuse such a name: two tabs with one label cannot be told apart in
+/// the strip, and a name two windows hold stops naming either on the
+/// control wire. Labels compare as the strip shows them, so a name that
+/// differs only in whitespace still counts. Pure over the roster — the
+/// unit-test surface.
+pub(crate) fn window_name_taken(
+    windows: &[(String, String)],
+    name: &str,
+    own: Option<&str>,
+) -> bool {
+    let shown = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    windows
+        .iter()
+        .any(|(id, label)| Some(id.as_str()) != own && label == &shown)
+}
+
 /// The new-workspace prompt's editable default: the roster's next free
 /// index — one past the highest workspace ordinal, bumped past any
 /// workspace NAME that already claims the number (the same

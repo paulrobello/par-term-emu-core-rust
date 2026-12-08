@@ -1451,3 +1451,134 @@ fn render_mode_promote_names_the_tab_after_the_pane_or_asks() {
     );
     host.killer.kill().ok();
 }
+
+/// The taken-name rule through the real daemon: a tab of the shown
+/// session already shows the focused pane's name, so promote opens the
+/// `promote to tab` prompt prefilled with it instead of a second tab with
+/// one label. Enter on the prefilled name is refused — the flash names
+/// the collision and the tree is unchanged — and a different name
+/// commits. The first pane is the promoted one because a fresh attach
+/// focuses the window's first pane.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
+    let (fixture, _daemon, mut client) = fixture_with_session("promotetaken");
+    wait_shell_ready(&mut client, &fixture, "$0", "promotetaken");
+    common::send(&mut client, "rename-window -t @0 -n main").expect("name the first tab");
+    common::send(&mut client, "select-pane -t %0 -T build").expect("title its pane");
+    common::send(&mut client, "new-window -t @0 -n build").expect("a tab named build");
+    let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", "%0"]);
+    expect_output(
+        &host,
+        b"\x1b[?1002h",
+        Duration::from_secs(10),
+        "render client up (mouse reporting enabled)",
+    );
+    // The strip shows both tabs once the seed and its trailing repaint
+    // burst have settled.
+    let mut got = wait_for_output(&host, b"main", Duration::from_secs(10));
+    screen_stable(
+        &host,
+        &mut got,
+        Duration::from_millis(500),
+        Duration::from_secs(10),
+    );
+    let (grid, _) = reconstructed_screen(&got, 24, 80);
+    assert!(
+        grid.iter()
+            .take(3)
+            .any(|row| row.contains("main") && row.contains("build")),
+        "the strip shows both tabs:\n{}\nstderr: {}",
+        grid.join("\n"),
+        stderr.lock().unwrap()
+    );
+    let _ = drain_host(&host);
+
+    // The chord asks instead of making a twin: the prompt opens with the
+    // pane's name, and nothing breaks.
+    host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
+    host.to_child.flush().ok();
+    let shown = wait_for_output(&host, b" promote to tab ", Duration::from_secs(10));
+    let (grid, _) = reconstructed_screen(&shown, 24, 80);
+    assert!(
+        grid.iter().any(|row| row.contains("> build")),
+        "the prompt opens prefilled with the pane's name:\n{}\nstderr: {}",
+        grid.join("\n"),
+        stderr.lock().unwrap()
+    );
+    let before = common::send(&mut client, "list-windows -t $0")
+        .expect("list-windows")
+        .join("\n");
+    assert_eq!(
+        before.lines().count(),
+        2,
+        "nothing breaks before a name is committed: {before:?}"
+    );
+
+    // Enter on the prefilled name: refused. The flash lasts a second, so
+    // it is read from the status row's snapshots.
+    host.to_child
+        .write_all(b"\r")
+        .expect("Enter on the prefilled name");
+    host.to_child.flush().ok();
+    let refused = wait_for_output(
+        &host,
+        b"tab name already in use: build",
+        Duration::from_secs(10),
+    );
+    let (_, ever) = reconstructed_screen(&refused, 24, 80);
+    assert!(
+        ever.iter().any(|snaps| snaps
+            .iter()
+            .any(|row| row.contains("tab name already in use: build"))),
+        "the refusal flashes the collision:\n{}\nstderr: {}",
+        String::from_utf8_lossy(&refused),
+        stderr.lock().unwrap()
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let after = common::send(&mut client, "list-windows -t $0")
+        .expect("list-windows")
+        .join("\n");
+    assert_eq!(after, before, "a refused commit changes nothing: {after:?}");
+
+    // ^C clears the refused name, a different one replaces it, Enter
+    // commits — the prompt was still up.
+    host.to_child
+        .write_all(b"\x03build 2\r")
+        .expect("type a free name");
+    host.to_child.flush().ok();
+    let windows = poll_reply(&mut client, "list-windows -t $0", |rows| {
+        rows.iter().any(|row| row.contains("* build 2"))
+    });
+    let promoted = windows
+        .iter()
+        .find(|row| row.contains("* build 2"))
+        .and_then(|row| row.split_whitespace().next())
+        .map(str::to_string);
+    assert!(
+        promoted.is_some(),
+        "the commit promotes the pane under the free name, landed on. windows: {windows:?} stderr: {}",
+        stderr.lock().unwrap()
+    );
+    let panes = common::send(
+        &mut client,
+        &format!("list-panes -t {}", promoted.expect("checked")),
+    )
+    .expect("list-panes")
+    .join("\n");
+    assert!(
+        panes.starts_with("%0 ") && panes.lines().count() == 1,
+        "the committed tab holds the pane alone: {panes:?}"
+    );
+    assert_eq!(
+        windows
+            .iter()
+            // The row is `@N <marker> <name>`: the name is the remainder.
+            .filter(|row| row.splitn(3, ' ').nth(2) == Some("build"))
+            .count(),
+        1,
+        "exactly one tab is named build: {windows:?}"
+    );
+    host.killer.kill().ok();
+}

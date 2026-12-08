@@ -315,19 +315,17 @@ fn break_pane_chord_breaks_out_and_lands() {
 /// <typed>`, then the view lands on the fresh window.
 #[test]
 fn break_pane_chord_prompts_for_an_unnamed_pane() {
-    let mut replies = std::collections::HashMap::new();
-    replies.insert(PROMOTE_QUERY.to_string(), "%1 \n%2 ".to_string());
-    replies.insert("list-sessions".to_string(), "$0: work".to_string());
-    replies.insert("list-windows -t $0".to_string(), "@0 * main".to_string());
-    replies.insert("break-pane -s %1 -n 'solo'".to_string(), "@7".to_string());
-    reseed_replies(&mut replies, "@0 - main\n@7 * solo", "@7", "%9");
-    let (rx, mut conn, mut session) = two_pane_session(
-        "brk-unnamed",
+    let script = || {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert(PROMOTE_QUERY.to_string(), "%1 \n%2 ".to_string());
+        replies.insert("break-pane -s %1 -n 'solo'".to_string(), "@7".to_string());
+        reseed_replies(&mut replies, "@0 - main\n@7 * solo", "@7", "%9");
         FakeScript {
             replies,
             ..FakeScript::default()
-        },
-    );
+        }
+    };
+    let (rx, mut conn, mut session) = two_pane_session("brk-unnamed", script());
     session.status.refresh(&mut conn, "@0", 1).expect("refresh");
     drained(&rx);
     chord(&mut session, &mut conn, b'!');
@@ -355,6 +353,11 @@ fn break_pane_chord_prompts_for_an_unnamed_pane() {
         "nothing breaks before the commit"
     );
 
+    // The commit runs on a view whose roster does not already show the
+    // tab it creates (one canned listing serves every `list-windows`; a
+    // shown name is refused).
+    let (rx, mut conn, mut session) = two_pane_session("brk-unnamed-commit", script());
+    drained(&rx);
     chord(&mut session, &mut conn, b'!');
     assert!(session.is_prompt());
     type_and_commit(&mut session, &mut conn, "solo");
@@ -437,6 +440,193 @@ fn break_pane_chord_prompts_when_the_daemon_cannot_name_the_pane() {
         "a rowless reply falls back to the prompt"
     );
     assert_eq!(drained(&rx), vec![PROMOTE_QUERY.to_string()]);
+}
+
+/// A tab of the shown session already shows the focused pane's name: the
+/// chord makes no second tab with one label. It opens the promote prompt
+/// with the pane's name prefilled, and nothing breaks until a DIFFERENT
+/// name is committed — Enter on the prefilled name is refused like any
+/// other taken one (the prompt stays, the flash names the collision).
+#[test]
+fn break_pane_chord_asks_when_a_tab_already_shows_the_panes_name() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 build tool\n%2 ".to_string());
+    replies.insert(
+        "break-pane -s %1 -n 'build tool 2'".to_string(),
+        "@7".to_string(),
+    );
+    reseed_replies(&mut replies, "@0 * build tool\n@7 - spare", "@7", "%9");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-taken",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        session.is_prompt(),
+        "a pane name a tab already shows opens the prompt"
+    );
+    assert_eq!(session.prompt().target, PromptTarget::PromotePane(1));
+    assert_eq!(
+        session.prompt().text,
+        "build tool",
+        "prefilled with the pane's own name"
+    );
+    assert_eq!(
+        session.renderer.overlay.as_ref().map(|o| o.0),
+        Some(crate::mux::attach::PROMPT_PROMOTE_PANE_OVERLAY_TITLE)
+    );
+    assert_eq!(
+        drained(&rx),
+        vec![PROMOTE_QUERY.to_string()],
+        "nothing breaks before a name is committed"
+    );
+
+    session.commit_prompt(&mut conn);
+    settle(&mut session, &mut conn);
+    assert!(session.is_prompt(), "the taken name is refused");
+    assert_eq!(
+        session.prompt().text,
+        "build tool",
+        "the refused text stays to be edited"
+    );
+    assert_eq!(
+        session.chrome.flash_text(),
+        Some("tab name already in use: build tool")
+    );
+    assert_eq!(session.window, "@0");
+    assert!(drained(&rx).is_empty(), "a refused commit breaks nothing");
+
+    type_and_commit(&mut session, &mut conn, "build tool 2");
+    assert!(!session.is_prompt(), "a free name commits");
+    let lines = drained(&rx);
+    assert_eq!(
+        lines[..2].to_vec(),
+        vec![
+            "break-pane -s %1 -n 'build tool 2'".to_string(),
+            "switch-client -t @7".to_string(),
+        ],
+        "{lines:?}"
+    );
+    assert_eq!(session.window, "@7");
+}
+
+/// The one tab name a promote frees: when the pane is its tab's only
+/// pane, the break closes that tab, so the pane's name does not collide
+/// with it — the chord breaks out with no prompt, exactly as for a free
+/// name. (A zoom hides siblings but the cached tree still lists them.)
+#[test]
+fn break_pane_chord_breaks_out_when_the_pane_is_its_tabs_only_one() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 build tool\n".to_string());
+    replies.insert(
+        "break-pane -s %1 -n 'build tool'".to_string(),
+        "@7".to_string(),
+    );
+    reseed_replies(&mut replies, "@0 * build tool\n@7 - spare", "@7", "%9");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-only-pane",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session
+        .renderer
+        .apply_layout(parse_layout("0000,80x23,0,0,1").expect("parses"));
+    assert_eq!(
+        session.renderer.focused(),
+        Some(1),
+        "the lone pane is focused"
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        !session.is_prompt(),
+        "the pane's own tab closes on the break: its name is free"
+    );
+    let lines = drained(&rx);
+    assert_eq!(
+        lines[..3].to_vec(),
+        vec![
+            PROMOTE_QUERY.to_string(),
+            "break-pane -s %1 -n 'build tool'".to_string(),
+            "switch-client -t @7".to_string(),
+        ],
+        "the break rides at once: {lines:?}"
+    );
+    assert_eq!(session.window, "@7");
+
+    // Two panes again: the tab outlives the break, so its name collides.
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-shared-tab",
+        FakeScript {
+            replies: std::collections::HashMap::from([
+                (PROMOTE_QUERY.to_string(), "%1 build tool\n%2 ".to_string()),
+                ("list-sessions".to_string(), "$0: work".to_string()),
+                (
+                    "list-windows -t $0".to_string(),
+                    "@0 * build tool".to_string(),
+                ),
+            ]),
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    chord(&mut session, &mut conn, b'!');
+    assert!(
+        session.is_prompt(),
+        "a tab that keeps a pane keeps its name"
+    );
+    assert_eq!(session.prompt().text, "build tool");
+    assert_eq!(drained(&rx), vec![PROMOTE_QUERY.to_string()]);
+}
+
+/// The same rule at the commit: a promote prompt for a pane that is its
+/// tab's only pane accepts that tab's own name — the break closes the
+/// tab — where a tab that outlives the break keeps its name taken.
+#[test]
+fn promote_prompt_accepts_the_name_of_the_tab_it_closes() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert(PROMOTE_QUERY.to_string(), "%1 \n".to_string());
+    replies.insert("break-pane -s %1 -n 'main'".to_string(), "@7".to_string());
+    reseed_replies(&mut replies, "@0 * main\n@7 - spare", "@7", "%9");
+    let (rx, mut conn, mut session) = two_pane_session(
+        "brk-frees",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session
+        .renderer
+        .apply_layout(parse_layout("0000,80x23,0,0,1").expect("parses"));
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    chord(&mut session, &mut conn, b'!');
+    assert!(session.is_prompt(), "an unnamed pane still asks");
+    type_and_commit(&mut session, &mut conn, "main");
+    assert!(
+        !session.is_prompt(),
+        "the closing tab's own name is not a refusal: {:?}",
+        session.chrome.flash_text()
+    );
+    let lines = drained(&rx);
+    assert_eq!(
+        lines[..3].to_vec(),
+        vec![
+            PROMOTE_QUERY.to_string(),
+            "break-pane -s %1 -n 'main'".to_string(),
+            "switch-client -t @7".to_string(),
+        ],
+        "the break rides under the tab's name: {lines:?}"
+    );
 }
 
 /// Join pane (prefix J): the chord opens the window picker with the
@@ -1082,6 +1272,54 @@ fn whitespace_only_prompt_cancels_without_sending() {
     assert!(drained(&rx).is_empty());
 }
 
+/// The rename prompt refuses a name another tab of the shown session
+/// shows — the prompt stays with the typed text and flashes the
+/// collision — but not the tab's own current name (an unchanged commit
+/// is a plain rename), and a free name commits.
+#[test]
+fn rename_prompt_refuses_a_taken_name_but_not_its_own() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 * main\n@3 - logs".to_string(),
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "prompt-ren-taken",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+
+    session.enter_prompt(PromptTarget::Window("@0".to_string()));
+    assert_eq!(session.prompt().text, "main", "seeded with its own name");
+    session.commit_prompt(&mut conn);
+    settle(&mut session, &mut conn);
+    assert!(
+        !session.is_prompt(),
+        "the tab's own name is not a refusal: {:?}",
+        session.chrome.flash_text()
+    );
+    assert_eq!(drained(&rx), vec!["rename-window -t @0 main".to_string()]);
+
+    session.enter_prompt(PromptTarget::Window("@0".to_string()));
+    type_and_commit(&mut session, &mut conn, "logs");
+    assert!(session.is_prompt(), "another tab's name is refused");
+    assert_eq!(session.prompt().text, "logs", "the typed text stays");
+    assert_eq!(
+        session.chrome.flash_text(),
+        Some("tab name already in use: logs")
+    );
+    assert!(drained(&rx).is_empty(), "nothing renames onto a taken name");
+
+    type_and_commit(&mut session, &mut conn, "traces");
+    assert!(!session.is_prompt(), "a free name commits");
+    assert_eq!(drained(&rx), vec!["rename-window -t @0 traces".to_string()]);
+}
+
 /// The prompt's byte editing: printable bytes append, Backspace pops,
 /// ^C clears, non-printable bytes are ignored, and Escape cancels
 /// without sending; the overlay mirrors the buffer as it edits.
@@ -1153,16 +1391,16 @@ fn csi_u_shifted_chars_land_in_the_rename_prompt_buffer() {
 /// With no session known it cancels without sending.
 #[test]
 fn new_window_prompt_creates_and_lands_on_the_window() {
-    let mut replies = std::collections::HashMap::new();
-    replies.insert("new-window -t $0 -n 'logs'".to_string(), "@3".to_string());
-    reseed_replies(&mut replies, "@0 - 0\n@3 * logs", "@3", "%5");
-    let (rx, mut conn, mut session) = two_pane_session(
-        "prompt-neww",
+    let script = || {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert("new-window -t $0 -n 'logs'".to_string(), "@3".to_string());
+        reseed_replies(&mut replies, "@0 - 0\n@3 * logs", "@3", "%5");
         FakeScript {
             replies,
             ..FakeScript::default()
-        },
-    );
+        }
+    };
+    let (rx, mut conn, mut session) = two_pane_session("prompt-neww", script());
     session.status.refresh(&mut conn, "@0", 1).expect("refresh");
     drained(&rx);
     session.enter_prompt(PromptTarget::NewWindow);
@@ -1175,6 +1413,14 @@ fn new_window_prompt_creates_and_lands_on_the_window() {
         session.renderer.overlay.as_ref().map(|o| o.0),
         Some(crate::mux::attach::PROMPT_NEW_WINDOW_OVERLAY_TITLE)
     );
+    // One canned listing serves every `list-windows`, so this roster
+    // already shows the tab the commit would create; the commit itself
+    // runs on a view whose roster does not (a shown name is refused —
+    // `new_window_prompt_refuses_a_name_a_tab_holds`).
+    session.prompt_byte(&mut conn, 0x1b);
+    let (rx, mut conn, mut session) = two_pane_session("prompt-neww-commit", script());
+    drained(&rx);
+    session.enter_prompt(PromptTarget::NewWindow);
     type_and_commit(&mut session, &mut conn, "logs");
     let lines = drained(&rx);
     assert_eq!(lines[0], "new-window -t $0 -n 'logs'");
@@ -1188,6 +1434,47 @@ fn new_window_prompt_creates_and_lands_on_the_window() {
     type_and_commit(&mut orphan, &mut conn, "x");
     assert!(!orphan.is_prompt());
     assert!(drained(&rx).is_empty());
+}
+
+/// The new-tab prompt refuses a name a tab of the shown session already
+/// shows: Enter keeps the prompt with the typed text and flashes the
+/// collision, nothing rides the wire, and a free name then commits.
+#[test]
+fn new_window_prompt_refuses_a_name_a_tab_holds() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    replies.insert(
+        "list-windows -t $0".to_string(),
+        "@0 * main\n@3 - logs".to_string(),
+    );
+    let (rx, mut conn, mut session) = two_pane_session(
+        "prompt-neww-taken",
+        FakeScript {
+            replies,
+            ..FakeScript::default()
+        },
+    );
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    drained(&rx);
+    session.enter_prompt(PromptTarget::NewWindow);
+    type_and_commit(&mut session, &mut conn, "logs");
+    assert!(session.is_prompt(), "a shown name keeps the prompt up");
+    assert_eq!(session.prompt().text, "logs", "the typed text stays");
+    assert_eq!(
+        session.chrome.flash_text(),
+        Some("tab name already in use: logs")
+    );
+    assert!(
+        drained(&rx).is_empty(),
+        "nothing is created under a taken name"
+    );
+
+    type_and_commit(&mut session, &mut conn, "traces");
+    assert!(!session.is_prompt(), "a free name commits");
+    assert_eq!(
+        drained(&rx),
+        vec!["new-window -t $0 -n 'traces'".to_string()]
+    );
 }
 
 /// The new-workspace prompt's commit creates the workspace and lands

@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the lookup; against a daemon without it the prompt path is used.
   The config key `break-pane`, the wire command, the new tab's placement,
   and passthrough mode's unnamed tab are unchanged. Card 01a2534d5e0b.
+- par-mux attach: the TUI no longer gives two tabs of one session the
+  same name. Promoting a pane whose name a tab of the shown session
+  already shows opens the `promote to tab` prompt prefilled with that
+  name instead of a second tab with one label, and the new-tab, promote
+  and rename prompts refuse a taken name (the prompt stays with the
+  typed text and the status row flashes `tab name already in use`). A
+  pane that is its tab's only pane frees that tab's name, because the
+  break closes the tab. The daemon and the wire are unchanged: window
+  names are still not unique there, so the CLI can still create
+  same-named tabs. Card 01a2568bd522.
 
 ### Fixed
 - fleet: `make fleet-par-mux-update` shipped the wrong release asset to

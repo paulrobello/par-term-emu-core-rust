@@ -2,7 +2,7 @@
 //! workspace switches, each landing through the select+resync contract.
 
 use super::{Glyphs, Modal, PromptTarget, WindowSession};
-use crate::mux::attach::panels::wire_quote;
+use crate::mux::attach::panels::{window_name_taken, wire_quote};
 use crate::mux::attach::targets::{
     active_window_row, displayed_session_of, marked_pane, next_in_cycle, next_workspace,
     pane_user_title, parse_session_line, session_active_window,
@@ -226,6 +226,9 @@ impl WindowSession {
     /// with no name, or a reply that carries none (a daemon older than
     /// `#{pane_user_title}` expands it to nothing), opens the new-tab
     /// prompt instead; its commit breaks the pane under the typed name.
+    /// A name another tab of the shown session wears opens that prompt
+    /// too, prefilled with the pane's name: the TUI makes no second tab
+    /// with one label.
     fn chord_break_pane(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
         let Some(pane) = self.renderer.focused() else {
             return;
@@ -241,11 +244,40 @@ impl WindowSession {
                     .then(|| pane_user_title(&reply.body, pane))
                     .flatten();
                 match title {
+                    Some(title)
+                        if window_name_taken(
+                            s.status.windows(),
+                            &title,
+                            s.tab_freed_by_promote(pane).as_deref(),
+                        ) =>
+                    {
+                        s.enter_promote_prompt_for(pane, &title);
+                    }
                     Some(title) => s.break_pane_named(c, pane, &title),
                     None => s.enter_prompt(PromptTarget::PromotePane(pane)),
                 }
             },
         );
+    }
+
+    /// The tab a promoted `pane` frees: the shown window's, when the pane
+    /// is that window's only pane (the break closes the window). Its name
+    /// is no collision for the new tab.
+    pub(super) fn tab_freed_by_promote(&self, pane: u32) -> Option<String> {
+        let panes: Vec<u32> = self.tree_layout().iter().map(|row| row.pane).collect();
+        (panes.as_slice() == [pane]).then(|| self.window.clone())
+    }
+
+    /// The promote prompt for a pane whose own name a tab of the shown
+    /// session wears: opened with that name, so the collision is what the
+    /// user sees and edits (a commit of the taken name is refused like
+    /// any other — `commit_prompt`).
+    fn enter_promote_prompt_for(&mut self, pane: u32, name: &str) {
+        self.enter_prompt(PromptTarget::PromotePane(pane));
+        if let Modal::Prompt(prompt) = &mut self.modals.current {
+            prompt.text = name.to_string();
+        }
+        self.refresh_prompt();
     }
 
     /// `break-pane -s <pane> -n <name>`: move `pane` into a new tab named
