@@ -550,8 +550,15 @@ pub(super) fn resolve_target(
                     return Err(format!("the session {target} has no windows"));
                 }
             }
-            // A window: its marked pane via the targeted list-panes.
-            if let Ok(reply) = conn.send_checked(&format!("list-panes -t {target}")) {
+            // A window: its marked pane via the targeted list-panes. A
+            // NAME resolves to its window id first, so a name two windows
+            // hold is refused naming both instead of reading as unknown.
+            let window = if target.starts_with('@') {
+                target.to_string()
+            } else {
+                window_named(conn, target)?.unwrap_or_else(|| target.to_string())
+            };
+            if let Ok(reply) = conn.send_checked(&format!("list-panes -t {window}")) {
                 if reply.ok {
                     return marked_pane(&reply.body, target);
                 }
@@ -598,6 +605,52 @@ pub(crate) fn pane_user_title(body: &[String], pane: u32) -> Option<String> {
         .and_then(|line| line.split_once(' '))
         .map(|(_, title)| title.trim().to_string())
         .filter(|title| !title.is_empty())
+}
+
+/// The lookup of every window by name: one `@N <name>` row per window
+/// the daemon lists, across sessions — the daemon's own name rule.
+pub(crate) const WINDOW_NAMES_QUERY: &str = "list-windows -F '#{window_id} #{window_name}'";
+
+/// The window id a NAME selects among [`WINDOW_NAMES_QUERY`] rows: `None`
+/// when no window holds it. A name two windows hold is an error naming
+/// every holder in id order — never a silent pick.
+pub(crate) fn window_named_in(body: &[String], name: &str) -> Result<Option<String>, String> {
+    let mut holders: Vec<&str> = body
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, window)| *window == name)
+        .map(|(id, _)| id)
+        .collect();
+    holders.sort_by_key(|id| {
+        id.trim_start_matches('@')
+            .parse::<u64>()
+            .unwrap_or(u64::MAX)
+    });
+    match holders.as_slice() {
+        [] => Ok(None),
+        [id] => Ok(Some((*id).to_string())),
+        many => Err(format!(
+            "ambiguous window target: {name} (matching: {})",
+            many.join(", ")
+        )),
+    }
+}
+
+/// [`window_named_in`] over the daemon. A refusal to answer (a daemon
+/// without the query) is `Ok(None)`: the caller's own listing then reports
+/// the target the way it always did. A transport failure is an error —
+/// the one outcome a probe chain must stop on.
+pub(crate) fn window_named(
+    conn: &mut conn::AttachConn,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let reply = conn
+        .send_checked(WINDOW_NAMES_QUERY)
+        .map_err(|err| format!("list-windows failed: {err}"))?;
+    if !reply.ok {
+        return Ok(None);
+    }
+    window_named_in(&reply.body, name)
 }
 
 #[cfg(test)]

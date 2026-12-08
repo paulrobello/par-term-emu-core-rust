@@ -234,3 +234,112 @@ fn explicit_targets_resolve_through_the_daemon() {
         "an unresolvable target errors"
     );
 }
+
+/// The window-name lookup's body reader: a `list-windows -F '#{window_id}
+/// #{window_name}'` reply yields the one id holding the name — a spaced
+/// name intact — `None` for a name no window holds, and an error naming
+/// every holder in id order for a name two windows hold (never a pick).
+#[test]
+fn window_named_in_reads_the_id_rows() {
+    use crate::mux::attach::targets::window_named_in;
+    let body = |lines: &[&str]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        window_named_in(&body(&["@0 main", "@5 solo"]), "solo"),
+        Ok(Some("@5".to_string()))
+    );
+    assert_eq!(
+        window_named_in(&body(&["@0 main", "@5 my notes"]), "my notes"),
+        Ok(Some("@5".to_string())),
+        "a spaced name"
+    );
+    assert_eq!(
+        window_named_in(&body(&["@0 main", "@5 solo"]), "solo "),
+        Ok(None),
+        "names match exactly"
+    );
+    assert_eq!(
+        window_named_in(&body(&["@0 main", "@3 "]), "main"),
+        Ok(Some("@0".to_string())),
+        "an unnamed window's bare id row is no name"
+    );
+    assert_eq!(
+        window_named_in(&body(&["@0 main"]), "solo"),
+        Ok(None),
+        "no window holds the name"
+    );
+    assert_eq!(
+        window_named_in(&body(&["@3 build", "@0 build"]), "build"),
+        Err("ambiguous window target: build (matching: @0, @3)".to_string()),
+        "two holders are named in id order"
+    );
+}
+
+/// `-t` with a window NAME in passthrough mode: the name resolves to its
+/// window id first and then the window's marked pane, and a name two
+/// windows hold is refused naming both — the daemon's bare "no such
+/// target" never hid a silent pick, but it never said why either.
+#[test]
+fn a_window_name_target_resolves_and_a_twin_name_is_refused() {
+    let path = test_socket("targets-name");
+    let _ = std::fs::remove_file(&path);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    std::thread::spawn(move || {
+        use interprocess::TryClone as _;
+        let Ok(stream) = listener.accept() else {
+            return;
+        };
+        let mut writer = stream.try_clone().expect("clone");
+        let mut reader = BufReader::new(stream);
+        let mut number = 0u32;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            number += 1;
+            // A window NAME is not a session either: the real daemon
+            // errors `list-windows -t <window name>`.
+            let (reply, ok) = match trimmed {
+                "version" => ("9.9.9+deadbeef".to_string(), true),
+                "list-commands" => (String::new(), true),
+                "list-windows -t solo" | "list-windows -t build" => (
+                    format!(
+                        "no such session: {}",
+                        trimmed.trim_start_matches("list-windows -t ")
+                    ),
+                    false,
+                ),
+                "list-windows -F '#{window_id} #{window_name}'" => {
+                    ("@0 build\n@3 build\n@5 solo".to_string(), true)
+                }
+                // What the daemon answers a UNIQUE name on its own: the
+                // resolver's own listing finds the pane either way, so the
+                // refusal below is the behavior under test.
+                "list-panes -t solo" => ("%7 0 *".to_string(), true),
+                "list-panes -t @5" => ("%7 0 *".to_string(), true),
+                _ => (String::new(), true),
+            };
+            writer
+                .write_all(crate::mux::emit_block(number, &reply, ok).as_bytes())
+                .ok();
+            writer.flush().ok();
+        }
+    });
+    let mut conn = conn::AttachConn::connect(&path).expect("connect");
+    assert_eq!(
+        resolve_target(&mut conn, Some("solo")).expect("a window name resolves"),
+        "%7",
+        "the resolved window's marked pane"
+    );
+    let err = resolve_target(&mut conn, Some("build")).expect_err("two windows hold the name");
+    assert_eq!(
+        err, "ambiguous window target: build (matching: @0, @3)",
+        "the refusal names both holders"
+    );
+}

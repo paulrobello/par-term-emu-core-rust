@@ -8,7 +8,9 @@ use super::{
 };
 use crate::mux::attach::status::{Segment, StatusRow};
 use crate::mux::attach::tabs::TabStrip;
-use crate::mux::attach::targets::{active_window_row, cascade_landing, initial_attach_session};
+use crate::mux::attach::targets::{
+    active_window_row, cascade_landing, initial_attach_session, window_named,
+};
 use crate::mux::attach::{layout, status};
 use par_term_emu_core::cursor::CursorStyle;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -17,7 +19,8 @@ use ratatui::style::Color as RtColor;
 
 /// Resolve a render target to `(window, one-of-its-panes)`. Pane targets
 /// go through pane-info (its second field is the window); window/session
-/// targets through the targeted list queries; none = the target-less
+/// targets through the targeted list queries, a window NAME through the
+/// name lookup to its id; none = the target-less
 /// attach rule ([`initial_attach_session`]: create-or-single-session,
 /// refuse-on-many) resolved to its active window's marked pane.
 pub(super) fn resolve_window_and_pane(
@@ -63,11 +66,20 @@ pub(super) fn resolve_window_and_pane(
                     return Ok((window, pane));
                 }
             }
-            // A window: its marked pane.
-            if let Ok(reply) = conn.send_checked(&format!("list-panes -t {target}")) {
+            // A window: its marked pane. A NAME resolves to its window id
+            // first — the seed matches `%layout-change` lines against
+            // ids, so a name kept as the window token can never match one
+            // — and a name two windows hold is refused naming both. An
+            // id is its own token.
+            let window = if target.starts_with('@') {
+                target.to_string()
+            } else {
+                window_named(conn, target)?.unwrap_or_else(|| target.to_string())
+            };
+            if let Ok(reply) = conn.send_checked(&format!("list-panes -t {window}")) {
                 if reply.ok {
-                    let pane = marked_pane_of(conn, target)?;
-                    return Ok((target.to_string(), pane));
+                    let pane = marked_pane_of(conn, &window)?;
+                    return Ok((window, pane));
                 }
             }
             Err(format!("no such target: {target}"))

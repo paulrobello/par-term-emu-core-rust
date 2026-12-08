@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FLEET_DRY_RUN=1` stages and checks every host without replacing or
   restarting anything, and a `self-test` mode covers the arch and
   version helpers.
+- par-mux attach: `-t <window name>` failed in render mode with
+  `no %layout-change for <name> — the daemon predates layout broadcast`,
+  against a current daemon and a unique name. The client kept the name as
+  its window token, and the seed matches `%layout-change` against ids. A
+  window name now resolves to its id first, in both attach modes. A name
+  two windows hold refuses the attach naming both
+  (`ambiguous window target: <name> (matching: ...)`) instead of the bare
+  `no such target`. Card 01a2564329cc.
 - release pipeline: a cut that would cross PyPI's project storage cap
   now fails before anything is published. `deployment.yml`'s version
   check estimates the release from the newest releases already on PyPI

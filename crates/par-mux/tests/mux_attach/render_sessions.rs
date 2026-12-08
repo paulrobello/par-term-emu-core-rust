@@ -1582,3 +1582,94 @@ fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
     );
     host.killer.kill().ok();
 }
+
+/// `attach -t <window name>` in render mode, through the real daemon: the
+/// client resolves the name to its window id — the token the seed matches
+/// `%layout-change` against — and shows that tab alone. The name used to
+/// ride through as the window token, so every attach by window name
+/// exited 1 with "no %layout-change for <name> — the daemon predates
+/// layout broadcast".
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_attach_by_window_name_shows_that_tab() {
+    let (fixture, _daemon, mut client) = fixture_with_session("windownamed");
+    wait_shell_ready(&mut client, &fixture, "$0", "windownamed-base");
+    common::send(&mut client, "new-window -t $0 -n solo").expect("the tab to attach to by name");
+    wait_shell_ready(&mut client, &fixture, "solo", "windownamed-solo");
+
+    let (mut host, _stderr) = spawn_attach_render(&fixture, &["-t", "solo"]);
+    expect_output(
+        &host,
+        b"\x1b[?1002h",
+        Duration::from_secs(10),
+        "render client up (mouse reporting enabled)",
+    );
+    let mut got = wait_for_output(&host, b"windownamed-solo-READY", Duration::from_secs(10));
+    let (grid, _) = reconstructed_screen(&got, 24, 80);
+    assert!(
+        grid.iter()
+            .any(|row| row.contains("windownamed-solo-READY")),
+        "the named tab's pane is shown:\n{}\noutput: {}",
+        grid.join("\n"),
+        String::from_utf8_lossy(&got)
+    );
+    screen_stable(
+        &host,
+        &mut got,
+        Duration::from_millis(500),
+        Duration::from_secs(10),
+    );
+    let (grid, _) = reconstructed_screen(&got, 24, 80);
+    assert!(
+        grid.iter()
+            .all(|row| !row.contains("windownamed-base-READY")),
+        "only the named tab is shown:\n{}",
+        grid.join("\n")
+    );
+    host.killer.kill().ok();
+}
+
+/// A window name two tabs hold refuses the render attach and names both
+/// tabs — never a silent pick. The refusal rides the output stream (the
+/// harness wires the client's stderr into the PTY).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_attach_by_a_name_two_tabs_hold_refuses_with_both() {
+    let (fixture, _daemon, mut client) = fixture_with_session("windowtwin");
+    wait_shell_ready(&mut client, &fixture, "$0", "windowtwin");
+    common::send(&mut client, "new-window -t $0 -n twin").expect("the first twin");
+    common::send(&mut client, "new-window -t $0 -n twin").expect("the second twin");
+    // The row is `@N <marker> <name>`: the name is the remainder.
+    let twins: Vec<String> = common::send(&mut client, "list-windows -t $0")
+        .expect("list-windows")
+        .iter()
+        .filter(|row| row.splitn(3, ' ').nth(2) == Some("twin"))
+        .filter_map(|row| row.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(twins.len(), 2, "two tabs hold the name: {twins:?}");
+
+    let (mut host, _stderr) = spawn_attach_render(&fixture, &["-t", "twin"]);
+    let got = wait_for_output(
+        &host,
+        b"ambiguous window target: twin",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        child_exit(&mut host, Duration::from_secs(10)),
+        Some(1),
+        "a name two tabs hold refuses the attach; output: {}",
+        String::from_utf8_lossy(&got)
+    );
+    let text = String::from_utf8_lossy(&got);
+    let expected = format!(
+        "ambiguous window target: twin (matching: {}, {})",
+        twins[0], twins[1]
+    );
+    assert!(
+        text.contains(&expected),
+        "the refusal names both tabs: {text}"
+    );
+}
