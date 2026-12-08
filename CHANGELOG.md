@@ -29,6 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and passthrough mode's unnamed tab are unchanged. Card 01a2534d5e0b.
 
 ### Fixed
+- fleet: `make fleet-par-mux-update` shipped the wrong release asset to
+  the lennys (`scripts/fleet_update_par_mux.sh`). The script always
+  deployed the `aarch64-unknown-linux-gnu` binary and lenny1/2/6 are
+  x86_64, and it stopped the daemon before copying, so a run would have
+  left each host with a binary that cannot run. Each Linux host's asset
+  now follows its own `uname -m`; the staged binary must run on the host
+  before anything is replaced; and a daemon still reporting another
+  version after the restart fails the run instead of printing it.
+  `FLEET_DRY_RUN=1` stages and checks every host without replacing or
+  restarting anything, and a `self-test` mode covers the arch and
+  version helpers.
 - release pipeline: a cut that would cross PyPI's project storage cap
   now fails before anything is published. `deployment.yml`'s version
   check estimates the release from the newest releases already on PyPI
