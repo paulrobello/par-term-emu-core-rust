@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- par-mux attach: a scrollbar thumb color setting. `[client]
+  scrollbar-thumb-color` (`#rrggbb`) recolors every scrollbar the
+  render-mode TUI paints: the side panel's area thumbs, the modal
+  panels' overflow thumbs, and the pane gutter's scroll indicator. The
+  default (empty) keeps today's look, the accent in force. The key has a
+  `scrollbar thumb` row in the settings dialog's borders tab (a hex
+  prompt; an empty commit clears it) and applies live on reload. Card
+  01a2534d57ed.
+
 ### Fixed
 - release pipeline: a cut that would cross PyPI's project storage cap
   now fails before anything is published. `deployment.yml`'s version

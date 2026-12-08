@@ -745,6 +745,74 @@ fn sidebar_thumb_paints_in_the_accent_over_the_dim_divider() {
     );
 }
 
+/// `[client] scrollbar-thumb-color`: the side panel's area thumbs take
+/// the configured color through the launch/reload path (`apply_chords`)
+/// — still bold, still on the theme background, the divider outside the
+/// thumb still dim — and a reload that drops the key returns them to the
+/// accent.
+#[test]
+fn sidebar_thumb_color_follows_the_config_file() {
+    let (_, _conn, mut session, _) = overflowing_sidebar("sidebar-thumb-color");
+    let orange = RtColor::Rgb(255, 127, 0);
+    session
+        .renderer
+        .set_background(Some(RtColor::Rgb(10, 10, 10)));
+    let apply = |session: &mut WindowSession, text: &str| {
+        let file: crate::mux::config::ConfigFile = toml::from_str(text).expect("parses");
+        let chords = crate::mux::config::reload_client_chords(
+            &file,
+            &crate::mux::config::Chords::with_defaults(),
+        )
+        .expect("resolves");
+        session.apply_chords(&chords, &file);
+    };
+    let thumb = |session: &WindowSession| {
+        let cell = session.renderer.cell(19, 2).expect("thumb cell");
+        (cell.symbol().to_string(), cell.fg, cell.bg)
+    };
+    session.renderer.paint_sidebar();
+    assert_eq!(
+        thumb(&session).1,
+        RtColor::Indexed(14),
+        "no key: the built-in accent"
+    );
+
+    apply(
+        &mut session,
+        "[client]\nscrollbar-thumb-color = \"#ff7f00\"\n",
+    );
+    session.renderer.paint_sidebar();
+    let (symbol, fg, bg) = thumb(&session);
+    assert_eq!(
+        (symbol.as_str(), fg, bg),
+        ("┃", orange, RtColor::Rgb(10, 10, 10)),
+        "the configured color on the theme background"
+    );
+    assert!(session
+        .renderer
+        .cell(19, 2)
+        .expect("cell")
+        .modifier
+        .contains(RtModifier::BOLD));
+    assert!(
+        session
+            .renderer
+            .cell(19, 7)
+            .expect("cell")
+            .modifier
+            .contains(RtModifier::DIM),
+        "the divider outside the thumb stays dim"
+    );
+
+    apply(&mut session, "[client]\n");
+    session.renderer.paint_sidebar();
+    assert_eq!(
+        thumb(&session).1,
+        RtColor::Indexed(14),
+        "a reload without the key returns to the built-in"
+    );
+}
+
 /// The click targets an area shows, top to bottom: `count` panel rows
 /// from host row `first`.
 fn area_rows(session: &WindowSession, first: u16, count: u16) -> Vec<Option<SidebarRowId>> {

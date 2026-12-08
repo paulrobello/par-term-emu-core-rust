@@ -274,6 +274,7 @@ fn render_options_round_trip_through_the_renderer() {
         sidebar_width: 17,
         border_active: Some(RtColor::Rgb(1, 2, 3)),
         border_plain: Some(RtColor::Rgb(4, 5, 6)),
+        scrollbar_thumb: Some(RtColor::Rgb(7, 8, 9)),
     };
     assert_eq!(PaneRenderer::with_options(80, 24, &opts).options(), opts);
     assert_eq!(

@@ -27,6 +27,24 @@ fn automatic_updates_are_opt_in_with_daily_default() {
     assert!(toml::from_str::<ConfigFile>("[daemon]\nupdate-interval = 'bad'").is_err());
 }
 
+/// `[client] scrollbar-thumb-color` is file-only, like the border colors:
+/// the file's hex wins and an absent key keeps the empty default — the
+/// built-in accent every scrollbar thumb paints in.
+#[test]
+fn scrollbar_thumb_color_resolves_from_the_file_alone() {
+    let file: ConfigFile =
+        toml::from_str("[client]\nscrollbar-thumb-color = \"#ff7f00\"\n").unwrap();
+    assert_eq!(
+        resolve(&file, &Overrides::default()).scrollbar_thumb_color,
+        "#ff7f00"
+    );
+    assert_eq!(
+        resolve(&ConfigFile::default(), &Overrides::default()).scrollbar_thumb_color,
+        "",
+        "absent: the built-in"
+    );
+}
+
 /// The precedence chain: file over built-in defaults, env over file,
 /// flags over env — per setting, with the other tiers silent.
 #[test]

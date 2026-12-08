@@ -511,6 +511,17 @@ pub struct ClientSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub border_color: Option<String>,
+    /// The scrollbar thumb color, `#rrggbb` hex: every scrollbar the
+    /// render-mode TUI paints — the side panel's area thumbs, the modal
+    /// panels' overflow thumbs, and the pane gutter's scroll indicator.
+    /// Empty = the built-in accent (the theme's, else bright cyan).
+    /// Config-file only.
+    #[serde(
+        default,
+        rename = "scrollbar-thumb-color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scrollbar_thumb_color: Option<String>,
     /// The render-mode color theme (herdr's presets): `default` (the
     /// built-in look), `auto` (follow the host's light/dark appearance
     /// through `theme-dark` / `theme-light`), or a preset name — see

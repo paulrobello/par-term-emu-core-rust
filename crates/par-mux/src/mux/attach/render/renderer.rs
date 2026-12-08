@@ -45,6 +45,9 @@ pub(crate) struct RenderOptions {
     /// The unfocused border color (config `border-color`; `None` = the
     /// dim built-in).
     pub border_plain: Option<RtColor>,
+    /// The scrollbar thumb color (config `scrollbar-thumb-color`; `None`
+    /// = the accent in force).
+    pub scrollbar_thumb: Option<RtColor>,
 }
 
 impl Default for RenderOptions {
@@ -64,6 +67,7 @@ impl Default for RenderOptions {
             sidebar_width: 20,
             border_active: None,
             border_plain: None,
+            scrollbar_thumb: None,
         }
     }
 }
@@ -122,6 +126,7 @@ impl PaneRenderer {
             frames: super::frame::FrameBuffers::new(width, height),
             border_active: options.border_active,
             border_plain: options.border_plain,
+            scrollbar_thumb: options.scrollbar_thumb,
             palette: None,
             cell_px: (10, 20),
             emit_borders: false,
@@ -143,6 +148,7 @@ impl PaneRenderer {
             sidebar_width: self.geometry.sidebar_w,
             border_active: self.border_active,
             border_plain: self.border_plain,
+            scrollbar_thumb: self.scrollbar_thumb,
         }
     }
 
@@ -154,6 +160,21 @@ impl PaneRenderer {
             self.border_plain = plain;
             self.frames.dirty = true;
         }
+    }
+
+    /// Set the scrollbar thumb color from the resolved config (`#rrggbb`
+    /// hex; `None` keeps the accent). A change dirties the frame.
+    pub(crate) fn set_scrollbar_thumb_color(&mut self, color: Option<RtColor>) {
+        if self.scrollbar_thumb != color {
+            self.scrollbar_thumb = color;
+            self.frames.dirty = true;
+        }
+    }
+
+    /// The color every scrollbar thumb paints in: the configured one,
+    /// else the overlay/indicator accent.
+    pub(super) fn scrollbar_thumb_color(&self) -> RtColor {
+        self.scrollbar_thumb.unwrap_or_else(|| self.accent())
     }
 
     /// Set the color theme's palette (`None` = the built-in look). A

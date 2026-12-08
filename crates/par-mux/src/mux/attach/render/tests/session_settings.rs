@@ -183,14 +183,14 @@ fn settings_theme_rows_write_and_apply_live() {
     std::fs::write(&path, "[client]\n").unwrap();
     session.settings_path = Some(path.clone());
     session.enter_settings();
-    // The borders tab, `theme` (row 6).
-    session.route_stdin_bytes(&mut conn, b"\tjjjjjj\r");
+    // The borders tab, `theme` (row 7, under the scrollbar thumb row).
+    session.route_stdin_bytes(&mut conn, b"\tjjjjjjj\r");
     settle(&mut session, &mut conn);
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(written.contains("theme = \"auto\""), "{written}");
     assert_eq!(session.theme.theme, "auto", "applied live");
     assert!(session.renderer.palette().is_none(), "dark default");
-    // `auto: dark host` (row 7): → steps default → catppuccin.
+    // `auto: dark host` (row 8): → steps default → catppuccin.
     session.route_stdin_bytes(&mut conn, b"j\x1b[C");
     settle(&mut session, &mut conn);
     let written = std::fs::read_to_string(&path).unwrap();
@@ -447,6 +447,71 @@ fn settings_prompt_rows_edit_numbers_hex_and_chords() {
     // Escape from a prompt returns to the dialog, not out of it.
     session.route_stdin_bytes(&mut conn, b"\r\x1b");
     assert!(matches!(session.modals.current, Modal::Settings(_)));
+}
+
+/// The `scrollbar thumb` row (borders tab): Enter opens the prompt seeded
+/// with the value in force, a hex commits — written, reloaded, and applied
+/// live to every scrollbar thumb — and an empty commit clears the override
+/// back to the accent.
+#[test]
+fn settings_scrollbar_thumb_row_edits_the_hex_color() {
+    let (rx, mut conn, mut session) = command_menu_session("cmdmenu-thumb");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\n").unwrap();
+    session.settings_path = Some(path.clone());
+    session.enter_settings();
+    // Borders tab (one Tab); the row sits two under `focus color`
+    // (row 4), after `border color`.
+    session.route_stdin_bytes(&mut conn, b"\tjjjjjj\r");
+    let Modal::Prompt(prompt) = &session.modals.current else {
+        panic!("hex prompt opened: {:?}", session.modals.current)
+    };
+    assert_eq!(prompt.text, "", "an unset color seeds empty");
+    // A malformed hex flashes and keeps the prompt (nothing written).
+    session.route_stdin_bytes(&mut conn, b"orange\r");
+    assert!(
+        matches!(session.modals.current, Modal::Prompt(_)),
+        "refused: {:?}",
+        session.modals.current
+    );
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("scrollbar-thumb-color"));
+    session.route_stdin_bytes(&mut conn, b"\x03#ff7f00\r");
+    settle(&mut session, &mut conn);
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("scrollbar-thumb-color = \"#ff7f00\""),
+        "{written}"
+    );
+    assert_eq!(wait_recorded(&rx, "reload-config"), "reload-config");
+    assert_eq!(
+        session.render_opts.scrollbar_thumb,
+        Some(ratatui::style::Color::Rgb(255, 127, 0)),
+        "applied live"
+    );
+    assert!(
+        matches!(session.modals.current, Modal::Settings(_)),
+        "the dialog is back"
+    );
+    // The row reads the value in force; an empty commit clears it.
+    session.route_stdin_bytes(&mut conn, b"\r");
+    let Modal::Prompt(prompt) = &session.modals.current else {
+        panic!("prompt reopened: {:?}", session.modals.current)
+    };
+    assert_eq!(prompt.text, "#ff7f00", "seeded with the color in force");
+    session.route_stdin_bytes(&mut conn, b"\x03\r");
+    settle(&mut session, &mut conn);
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("scrollbar-thumb-color = \"\""),
+        "{written}"
+    );
+    assert_eq!(
+        session.render_opts.scrollbar_thumb, None,
+        "cleared to the built-in"
+    );
 }
 
 /// The keys section scrolls: every chord row is reachable and the

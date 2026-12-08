@@ -152,6 +152,7 @@ pub fn render(eff: &EffectiveConfig) -> String {
             git_status: Some(defaults.git_status),
             border_active_color: Some(eff.border_active_color.clone()),
             border_color: Some(eff.border_color.clone()),
+            scrollbar_thumb_color: Some(eff.scrollbar_thumb_color.clone()),
             theme: Some(defaults.theme.clone()),
             theme_dark: Some(defaults.theme_dark.clone()),
             theme_light: Some(defaults.theme_light.clone()),

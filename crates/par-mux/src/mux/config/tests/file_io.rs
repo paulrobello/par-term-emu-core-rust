@@ -66,6 +66,7 @@ fn render_round_trips_through_the_parser() {
         exit_empty: true,
         border_active_color: "#00ff00".into(),
         border_color: "#202020".into(),
+        scrollbar_thumb_color: "#ff7f00".into(),
         git_status: true,
         git_poll_secs: 30,
         split_start_dir: "previous-pane-dir".into(),
@@ -95,9 +96,16 @@ fn default_render_spells_every_setting() {
         "exit-action",
         "exit-empty",
         "agent-append",
+        "border-active-color",
+        "border-color",
+        "scrollbar-thumb-color",
     ] {
         assert!(text.contains(key), "default render names {key}: {text}");
     }
+    assert!(
+        text.contains("scrollbar-thumb-color = \"\""),
+        "the default is the built-in (empty override): {text}"
+    );
 }
 
 #[cfg(unix)]

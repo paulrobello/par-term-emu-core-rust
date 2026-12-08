@@ -300,6 +300,12 @@ const BORDERS_ROWS: &[SettingSpec] = &[
         FieldVal::Text(v.border_color.clone())
     }),
     SettingSpec::new(
+        "scrollbar-thumb-color",
+        "scrollbar thumb",
+        SettingKind::Hex,
+        |v, _| FieldVal::Text(v.scrollbar_thumb_color.clone()),
+    ),
+    SettingSpec::new(
         "theme",
         "theme",
         SettingKind::Choice(crate::mux::theme::THEME_NAMES),
@@ -662,6 +668,9 @@ pub(super) struct SettingsValues {
     pub pane_gaps: u16,
     pub border_active_color: String,
     pub border_color: String,
+    /// The scrollbar thumb color in force (config `scrollbar-thumb-color`),
+    /// `#rrggbb`; empty = the built-in accent.
+    pub scrollbar_thumb_color: String,
     pub theme: crate::mux::theme::ThemeSelection,
     pub scrollbar_gutter: bool,
     pub copy_mode_auto_exit: bool,
@@ -996,6 +1005,7 @@ impl WindowSession {
             pane_gaps: self.render_opts.pane_gaps,
             border_active_color: hex(self.render_opts.border_active),
             border_color: hex(self.render_opts.border_plain),
+            scrollbar_thumb_color: hex(self.render_opts.scrollbar_thumb),
             theme: self.theme.clone(),
             scrollbar_gutter: self.render_opts.scrollbar_gutter,
             copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
@@ -1480,6 +1490,7 @@ mod tests {
             pane_gaps: 0,
             border_active_color: String::new(),
             border_color: "#00ffff".to_string(),
+            scrollbar_thumb_color: String::new(),
             theme: crate::mux::theme::ThemeSelection {
                 theme: "Tokyo_Night".to_string(),
                 ..crate::mux::theme::ThemeSelection::default()

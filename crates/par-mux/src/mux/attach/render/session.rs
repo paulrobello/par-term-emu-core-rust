@@ -352,6 +352,10 @@ impl WindowSession {
             crate::mux::config::parse_hex_color(&eff.border_color)
                 .map(|(r, g, b)| RtColor::Rgb(r, g, b)),
         );
+        self.set_scrollbar_thumb_color(
+            crate::mux::config::parse_hex_color(&eff.scrollbar_thumb_color)
+                .map(|(r, g, b)| RtColor::Rgb(r, g, b)),
+        );
         self.theme.theme = chords.theme.clone();
         self.theme.dark = chords.theme_dark.clone();
         self.theme.light = chords.theme_light.clone();
@@ -538,6 +542,13 @@ impl WindowSession {
         self.render_opts.border_active = active;
         self.render_opts.border_plain = plain;
         self.renderer.set_border_colors(active, plain);
+    }
+
+    /// The session's scrollbar thumb color (config `scrollbar-thumb-color`,
+    /// `#rrggbb` hex; `None` keeps the accent).
+    pub(super) fn set_scrollbar_thumb_color(&mut self, color: Option<RtColor>) {
+        self.render_opts.scrollbar_thumb = color;
+        self.renderer.set_scrollbar_thumb_color(color);
     }
 
     /// The session's label-in-border mode (config `show-label-in-border`):
