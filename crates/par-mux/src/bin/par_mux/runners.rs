@@ -59,6 +59,17 @@ fn parse_size(raw: &str) -> Result<(u16, u16), String> {
 /// Returns the process exit code: 0 on `%end`, 1 on `%error` or when no
 /// daemon owns the socket, 2 on an empty command or a transport failure.
 pub(super) fn run_command(path: &std::path::Path, command: &str) -> std::process::ExitCode {
+    run_command_budgeted(path, command, None)
+}
+
+/// [`run_command`] with the default reply budget — the one a command
+/// without a budget of its own waits for — replaced by `default_budget`
+/// when given, so a late reply can be driven in milliseconds.
+fn run_command_budgeted(
+    path: &std::path::Path,
+    command: &str,
+    default_budget: Option<std::time::Duration>,
+) -> std::process::ExitCode {
     use std::io::Write;
     use std::process::ExitCode;
     if command.trim().is_empty() {
@@ -87,18 +98,20 @@ pub(super) fn run_command(path: &std::path::Path, command: &str) -> std::process
         }
     };
     client.discard_notifications();
-    let sent = match par_mux::mux::command::reply_timeout(command) {
-        Some(budget) => client.send_checked_timeout(command, budget),
-        None => client.send_checked(command),
-    };
+    let budget = par_mux::mux::command::reply_timeout(command)
+        .or(default_budget)
+        .unwrap_or(par_mux::mux::client::REPLY_TIMEOUT);
+    let sent = client.send_checked_timeout(command, budget);
     let reply = match sent {
         Ok(reply) => reply,
         Err(err) => {
             // A pane endpoint (ENH-039) answers a control command with one
             // {"error":"hook-only endpoint"} JSON line and closes — no
             // %begin/%end block, so the client sees a closed connection.
-            // Re-probe raw to map that to the actionable message.
-            if pane_endpoint_refusal(path, command) {
+            // Only that failure is probed, and the probe never carries
+            // `command` (see `pane_endpoint_refusal`): the command has
+            // already reached the daemon.
+            if err.kind() == std::io::ErrorKind::ConnectionAborted && pane_endpoint_refusal(path) {
                 eprintln!(
                     "par-mux: this pane has hook-only access; start the daemon with \
                      --expose-control-socket or pass --socket"
@@ -108,7 +121,14 @@ pub(super) fn run_command(path: &std::path::Path, command: &str) -> std::process
             // Only the command name: arguments may carry set-environment
             // values, which can be secrets.
             let name = command.split_whitespace().next().unwrap_or_default();
-            eprintln!("par-mux: {name} failed: {err}");
+            // A timed-out command was written to the daemon; only its
+            // reply is late, so it may have run.
+            let late = if err.kind() == std::io::ErrorKind::TimedOut {
+                "; the daemon may have run it, so check before retrying"
+            } else {
+                ""
+            };
+            eprintln!("par-mux: {name} failed: {err}{late}");
             return ExitCode::from(2);
         }
     };
@@ -166,36 +186,44 @@ fn discovery_base(cli: &Cli) -> std::path::PathBuf {
     }
 }
 
-/// Whether `path` is a pane endpoint that just refused `command` (ENH-039):
-/// reconnect raw, resend, and look for the endpoint's hook-only error —
-/// the one-JSON-line reply a `MuxClient` cannot parse into a reply block.
-fn pane_endpoint_refusal(path: &std::path::Path, command: &str) -> bool {
+/// Whether `path` is a pane endpoint that refuses control commands
+/// (ENH-039): reconnect, send the read-only `version` query and look for
+/// the endpoint's hook-only error — the one-JSON-line reply a `MuxClient`
+/// cannot parse into a reply block.
+///
+/// The probe never carries the failed command. That line already reached
+/// the daemon, so re-sending it ran it a second time: one `new-window`
+/// opened two worker windows when a loaded daemon's reply outlasted the
+/// client's budget (card 01a257fc96e2). One line is read and one reply
+/// budget waited — a control daemon answers `version` and then keeps the
+/// connection open.
+fn pane_endpoint_refusal(path: &std::path::Path) -> bool {
     use interprocess::TryClone as _;
     use std::io::{BufRead, BufReader, Write as _};
+    use std::sync::mpsc;
+
     let Ok(stream) = par_mux::mux::connect_local_stream(path) else {
         return false;
     };
     let Ok(mut writer) = stream.try_clone() else {
         return false;
     };
-    if writeln!(writer, "{command}")
+    if writeln!(writer, "version")
         .and_then(|()| writer.flush())
         .is_err()
     {
         return false;
     }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => return false,
-            Ok(_) => {}
-        }
-        if line.contains("hook-only endpoint") {
-            return true;
-        }
-    }
+    // The read takes its own thread: a control daemon that answered holds
+    // the socket open, and the stream's read timeout is not portable.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(stream).read_line(&mut line);
+        let _ = tx.send(read.is_ok_and(|n| n > 0) && line.contains("hook-only endpoint"));
+    });
+    rx.recv_timeout(par_mux::mux::client::REPLY_TIMEOUT)
+        .unwrap_or(false)
 }
 
 /// The reserved daemon name "server" (`par-mux server stop` reads as
@@ -505,5 +533,184 @@ mod attach_explicit_target_tests {
         assert_eq!(absolute, expected);
         let named = par_mux::mux::resolve_socket_path(None, Some("feed"), None);
         assert!(named.ends_with("par-mux-feed.sock"));
+    }
+}
+
+// The stand-ins below accept Unix-domain sockets, the transport the pane
+// endpoints this probe tells apart are bound on.
+#[cfg(all(test, unix))]
+mod run_command_tests {
+    use super::*;
+    use interprocess::local_socket::traits::Listener as _;
+    use par_mux::mux::ipc::{bind_local_listener, LocalStream};
+    use std::io::{BufRead, BufReader, Write as _};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// The reply budget the late-reply test drives: milliseconds, where
+    /// production waits the ten-second default.
+    const TEST_BUDGET: Duration = Duration::from_millis(400);
+
+    /// How long the late-reply test keeps counting: past its stand-in's
+    /// late answer, so a re-send arriving with that answer is still read.
+    const NO_RESEND_GRACE: Duration = Duration::from_millis(1200);
+
+    /// How long a test waits for `run_command` to return.
+    const RETURN_BOUND: Duration = Duration::from_secs(10);
+
+    /// A daemon stand-in on a fresh socket. Each connection is read for
+    /// one command line on its own thread and the line is recorded before
+    /// `answer` runs with the connection's index (0 is the command's
+    /// own), the line and the stream. Returning drops the connection.
+    struct FakeDaemon {
+        _dir: tempfile::TempDir,
+        path: PathBuf,
+        lines: mpsc::Receiver<String>,
+    }
+
+    impl FakeDaemon {
+        fn start(
+            tag: &str,
+            answer: impl Fn(usize, &str, LocalStream) + Send + Sync + 'static,
+        ) -> Self {
+            let dir = tempfile::Builder::new()
+                .prefix("par-mux-cmd-")
+                .tempdir()
+                .expect("create the stand-in's temp dir");
+            let path = dir.path().join(tag);
+            let listener = bind_local_listener(&path).expect("bind the stand-in's socket");
+            let (tx, lines) = mpsc::channel();
+            let answer = Arc::new(answer);
+            std::thread::spawn(move || {
+                for (index, stream) in std::iter::from_fn(|| listener.accept().ok()).enumerate() {
+                    let tx = tx.clone();
+                    let answer = Arc::clone(&answer);
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(stream);
+                        let mut line = String::new();
+                        // One command per connection: that is all the CLI
+                        // sends before it waits.
+                        if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                            return;
+                        }
+                        let line = line.trim_end().to_string();
+                        let _ = tx.send(line.clone());
+                        answer(index, &line, reader.into_inner());
+                    });
+                }
+            });
+            Self {
+                _dir: dir,
+                path,
+                lines,
+            }
+        }
+
+        /// Every command line received so far.
+        fn lines(&self) -> Vec<String> {
+            self.lines.try_iter().collect()
+        }
+    }
+
+    /// Answer like a control daemon: one `%begin`/`%end` reply block.
+    fn reply_block(stream: &mut LocalStream, body: &str) {
+        let _ = write!(stream, "%begin 1 1 1\n{body}\n%end 1 1 1\n");
+        let _ = stream.flush();
+    }
+
+    /// Card 01a257fc96e2: one `par-mux -c new-window …` opened two worker
+    /// windows. The daemon ran the command on the first send; on a loaded
+    /// host its reply outlasted the client's budget, the hook-only
+    /// re-probe re-sent the command, and the daemon ran it again.
+    #[test]
+    fn a_command_whose_reply_outlasts_its_budget_is_sent_once() {
+        let daemon = FakeDaemon::start("lateanswer", move |_, _, mut stream| {
+            // A loaded daemon: the command has run and its reply is late.
+            std::thread::sleep(TEST_BUDGET * 2);
+            reply_block(&mut stream, "@9");
+        });
+        let command = "new-window -t $0 -- echo once";
+
+        let code = run_command_budgeted(&daemon.path, command, Some(TEST_BUDGET));
+
+        assert_eq!(
+            code,
+            std::process::ExitCode::from(2),
+            "a reply past the budget fails the command"
+        );
+        std::thread::sleep(NO_RESEND_GRACE);
+        assert_eq!(
+            daemon.lines(),
+            vec![command.to_string()],
+            "the command reaches the daemon exactly once"
+        );
+    }
+
+    /// A pane endpoint answers with one JSON line and closes; the message
+    /// that names the condition is looked for by a probe, and the probe
+    /// must not carry the command again.
+    #[test]
+    fn a_hook_only_endpoint_is_named_without_resending_the_command() {
+        let daemon = FakeDaemon::start("hookonly", |_, _, mut stream| {
+            let _ = writeln!(stream, "{{\"error\":\"hook-only endpoint\"}}");
+            let _ = stream.flush();
+        });
+
+        let code = run_command(&daemon.path, "list-panes");
+
+        assert_eq!(
+            code,
+            std::process::ExitCode::from(1),
+            "the hook-only refusal takes the exit-1 path"
+        );
+        let lines = daemon.lines();
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("list-panes"),
+            "the command is sent: {lines:?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.as_str() == "list-panes")
+                .count(),
+            1,
+            "and is never re-sent: {lines:?}"
+        );
+    }
+
+    /// The probe used to read until the peer closed. A control daemon
+    /// answers and then keeps the connection open, so after any failed
+    /// send the CLI stayed blocked on it.
+    #[test]
+    fn a_probe_against_a_control_daemon_returns() {
+        let daemon = FakeDaemon::start("controlprobe", |index, _, mut stream| {
+            if index == 0 {
+                // The command's own connection: the daemon goes away
+                // before it answers.
+                return;
+            }
+            reply_block(&mut stream, "par-mux 0.0.0");
+            // A control daemon keeps serving the connection it answered.
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let path = daemon.path.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(run_command(&path, "new-window -t $0"));
+        });
+
+        let code = finished
+            .recv_timeout(RETURN_BOUND)
+            .expect("run_command returns without waiting for the peer to close");
+
+        assert_eq!(code, std::process::ExitCode::from(2));
+        assert_eq!(
+            daemon.lines(),
+            ["new-window -t $0", "version"],
+            "the failed command once, then the read-only probe"
+        );
     }
 }

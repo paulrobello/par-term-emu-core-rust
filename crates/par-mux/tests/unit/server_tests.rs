@@ -3482,6 +3482,159 @@ fn an_over_long_pane_endpoint_path_fails_the_bind() {
     );
 }
 
+/// Card 01a257fc96e2 criteria 2 and 3, daemon side: a client that goes
+/// away before the reply — provably here, since the spawn is still
+/// running when it disconnects — leaves one live window whose pane
+/// answers, and the request started one pane process.
+#[cfg(unix)]
+#[test]
+fn a_client_gone_before_the_reply_leaves_one_live_window() {
+    use crate::mux::ipc::connect_local_stream;
+    use crate::mux::pane::{MuxError, MuxPane, PaneFactory, SpawnContext};
+    use crate::mux::test_wait::until;
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicUsize;
+
+    /// How long the requested window's spawn takes: the client is long
+    /// gone by the time its reply exists.
+    const SLOW_SPAWN: Duration = Duration::from_millis(750);
+
+    /// Real panes; the requested window's own spawn is slow and counted.
+    struct SlowWindowFactory {
+        spawns: Arc<AtomicUsize>,
+    }
+
+    impl PaneFactory for SlowWindowFactory {
+        fn create_pane(
+            &self,
+            id: crate::mux::ids::PaneId,
+            cols: u16,
+            rows: u16,
+            command: Option<&str>,
+            context: &SpawnContext<'_>,
+        ) -> Result<MuxPane, MuxError> {
+            if command.is_some_and(|command| command.contains("GONE-ALIVE")) {
+                self.spawns.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(SLOW_SPAWN);
+            }
+            ShellPaneFactory::default().create_pane(id, cols, rows, command, context)
+        }
+
+        fn create_dead_pane(
+            &self,
+            id: crate::mux::ids::PaneId,
+            cols: u16,
+            rows: u16,
+            command: Option<&str>,
+            exit_code: Option<i32>,
+        ) -> Result<MuxPane, MuxError> {
+            ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+        }
+    }
+
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let dir = temp_dir();
+    let path = dir.path().join("gone.sock");
+    let server = MuxServer::bind_with_tree(
+        &path,
+        MuxTree::new(Box::new(SlowWindowFactory {
+            spawns: Arc::clone(&spawns),
+        })),
+    )
+    .expect("bind");
+    let tree = Arc::clone(&server.tree);
+    let clients = Arc::clone(&server.clients);
+    let shutdown = server.shutdown_handle();
+    std::thread::spawn(move || server.run());
+
+    let created = dispatch("new-session -s gone", 1, &tree, &clients, None);
+    assert!(!reply_is_error(&created), "new-session failed: {created}");
+
+    // The request, then the client is gone without reading a byte of reply.
+    {
+        let stream = connect_local_stream(&path).expect("connect");
+        let mut writer = stream.try_clone().expect("clone");
+        writeln!(
+            writer,
+            "new-window -t $0 -n once -- sh -c 'echo GONE-ALIVE; exec sleep 30'"
+        )
+        .expect("write");
+        writer.flush().expect("flush");
+    }
+
+    fn windows_of(tree: &Arc<Mutex<MuxTree>>, clients: &Clients) -> String {
+        dispatch(
+            "list-windows -t $0 -F '#{window_name} #{window_id}'",
+            2,
+            tree,
+            clients,
+            None,
+        )
+    }
+    let listed = until(
+        "the requested window",
+        crate::mux::test_wait::CEILING,
+        || {
+            let listed = windows_of(&tree, &clients);
+            listed
+                .lines()
+                .any(|line| line.starts_with("once @"))
+                .then_some(listed)
+        },
+        || windows_of(&tree, &clients),
+    );
+    let mut named = listed.lines().filter(|line| line.starts_with("once @"));
+    let window = named
+        .next()
+        .and_then(|line| line.trim_end().strip_prefix("once "))
+        .expect("the requested window's id");
+    assert!(
+        named.next().is_none(),
+        "one window for the one request: {listed}"
+    );
+    assert_eq!(
+        spawns.load(Ordering::SeqCst),
+        1,
+        "one pane process for the request"
+    );
+
+    // That window's pane answers.
+    let pane = dispatch(
+        &format!("list-panes -t {window} -F '#{{pane_id}}'"),
+        3,
+        &tree,
+        &clients,
+        None,
+    )
+    .lines()
+    .map(str::trim)
+    // The reply's framing lines start with `%` too: a pane id is
+    // `%` and a digit.
+    .find(|line| {
+        line.strip_prefix('%')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+    .expect("the window's pane")
+    .to_string();
+    fn screen_of(tree: &Arc<Mutex<MuxTree>>, clients: &Clients, pane: &str) -> String {
+        dispatch(&format!("capture-pane -t {pane}"), 4, tree, clients, None)
+    }
+    until(
+        "the pane's answer",
+        crate::mux::test_wait::CEILING,
+        || {
+            screen_of(&tree, &clients, &pane)
+                .contains("GONE-ALIVE")
+                .then_some(())
+        },
+        || screen_of(&tree, &clients, &pane),
+    );
+
+    let closed = dispatch("kill-session -t $0", 5, &tree, &clients, None);
+    assert!(!reply_is_error(&closed), "kill-session failed: {closed}");
+    shutdown.store(true, Ordering::Relaxed);
+}
+
 // --- Workspaces (dispatch level) ---
 
 #[test]

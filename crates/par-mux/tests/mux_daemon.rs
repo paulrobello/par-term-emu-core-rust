@@ -104,6 +104,132 @@ fn panes_survive_every_client_disconnecting() {
     let _ = handle;
 }
 
+/// Card 01a257fc96e2 criterion 3: a client that goes away before the
+/// reply leaves one live window whose pane answers, and the daemon log
+/// names that request exactly once. The naming line is what the incident
+/// lacked: two spawns were on record with nothing saying whether one
+/// request had run twice or two requests had arrived (it was two — the
+/// command-line client had re-sent its command; see `run_command`).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_client_gone_before_the_reply_leaves_one_window_the_log_names_once() {
+    use common::{send, wait_daemon, DaemonGuard, CEILING};
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let fixture = MuxFixture::new("gonelog");
+    let path = fixture.socket().to_path_buf();
+    std::fs::write(fixture.config_path(), "[daemon]\nremain-on-exit = false\n")
+        .expect("write the fixture config");
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"))
+        .arg("--socket")
+        .arg(&path)
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .arg("--foreground")
+        // The daemon log is this process's stderr.
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .env("PAR_MUX_CONFIG", fixture.config_path())
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("daemon binary spawns");
+    let mut daemon = DaemonGuard::wrap(child);
+    let mut log = daemon.stderr.take().expect("piped stderr");
+    wait_listening(&path);
+
+    let mut client = MuxClient::connect(&path).expect("connect");
+    let created = send(&mut client, "new-session -s gonelog").expect("new-session");
+    let session = created
+        .first()
+        .map(String::as_str)
+        .filter(|line| line.starts_with('$'))
+        .expect("new-session answers with the session id")
+        .to_string();
+
+    // The request, then the client is gone without reading a byte of reply.
+    {
+        let stream = connect_local_stream(&path).expect("connect");
+        let mut writer = stream.try_clone().expect("clone");
+        writeln!(
+            writer,
+            "new-window -t {session} -n once -- sh -c 'echo GONE-LOG-ALIVE; exec sleep 30'"
+        )
+        .expect("write");
+        writer.flush().expect("flush");
+    }
+
+    let windows = wait_daemon(
+        &path,
+        &format!("list-windows -t {session} -F '#{{window_name}} #{{window_id}}'"),
+        |reply| reply.contains("once @"),
+        CEILING,
+        "the requested window",
+    );
+    let mut named = windows.lines().filter(|line| line.starts_with("once @"));
+    let window = named
+        .next()
+        .and_then(|line| line.trim_end().strip_prefix("once "))
+        .expect("the window id after its name");
+    assert!(
+        named.next().is_none(),
+        "one window for the one request: {windows}"
+    );
+    let panes = wait_daemon(
+        &path,
+        &format!("list-panes -t {window} -F '#{{pane_id}}'"),
+        |reply| reply.lines().any(|line| line.starts_with('%')),
+        CEILING,
+        "the window's pane",
+    );
+    // The reply's framing lines start with `%` too: a pane id is `%`
+    // and a digit.
+    let pane = panes
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            line.strip_prefix('%')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .expect("the pane id")
+        .to_string();
+    let screen = wait_daemon(
+        &path,
+        &format!("capture-pane -t {pane}"),
+        |reply| reply.contains("GONE-LOG-ALIVE"),
+        CEILING,
+        "the pane's answer",
+    );
+    assert!(
+        screen.contains("GONE-LOG-ALIVE"),
+        "the pane answers: {screen}"
+    );
+    drop(client);
+
+    // The log can be read to its end once the daemon has exited.
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let mut text = String::new();
+    log.read_to_string(&mut text).expect("read the daemon log");
+    let naming: Vec<&str> = text
+        .lines()
+        .filter(|line| line.ends_with(&format!("spawning pane {pane}")))
+        .collect();
+    assert_eq!(
+        naming.len(),
+        1,
+        "the daemon log names the request exactly once; log:\n{text}"
+    );
+    assert!(
+        naming[0].contains("command #1 from client "),
+        "the line names the request's command number and client: {}",
+        naming[0]
+    );
+}
+
 /// Pane titles: `select-pane -T` sets a user title, every connected client
 /// is told via `%pane-title-changed`, a client that attaches AFTER the set
 /// reads it back through the `pane-title` query, and `-T ''` clears with

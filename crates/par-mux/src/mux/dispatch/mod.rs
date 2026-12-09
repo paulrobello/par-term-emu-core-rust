@@ -413,6 +413,18 @@ fn spawn_and_wire<P: SpawnPlan>(
 ) -> Result<P::Done, MuxError> {
     let pane_id = plan.pane_id();
     let (cols, rows) = plan.size();
+    // The request names itself once. The spawn's own `[PTY_SPAWN]` line
+    // carries no client, so two of them for one command line cannot say
+    // whether one request ran twice or two requests arrived (card
+    // 01a257fc96e2: it was two).
+    par_term_emu_core::debug_info!(
+        "MUX",
+        "command #{} from client {} spawning pane {}",
+        ctx.command_number,
+        ctx.client_id
+            .map_or_else(|| "-".to_string(), |id| id.to_string()),
+        pane_id
+    );
     let sink = OutputSink(Arc::new(pane_output_sink(
         ctx.clients,
         pane_id,

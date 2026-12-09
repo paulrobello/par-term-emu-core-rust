@@ -4079,3 +4079,85 @@ fn duplicate_target_takes_the_first() {
         other => panic!("select-layout parses: {other:?}"),
     }
 }
+
+/// Card 01a257fc96e2 criterion 2, daemon side: one request that starts a
+/// pane process starts exactly one, however slow the spawn. (The two
+/// worker windows of the incident came from the client re-sending its
+/// command after the reply budget ran out; the daemon ran each arrival
+/// once.)
+#[cfg(unix)]
+#[test]
+fn one_request_spawns_one_pane_process_over_a_slow_spawn() {
+    /// Real panes behind a delay, so every spawn is measurably slow.
+    struct SlowFactory {
+        delay: std::time::Duration,
+        spawns: Arc<AtomicUsize>,
+    }
+
+    impl PaneFactory for SlowFactory {
+        fn create_pane(
+            &self,
+            id: PaneId,
+            cols: u16,
+            rows: u16,
+            command: Option<&str>,
+            context: &SpawnContext<'_>,
+        ) -> Result<MuxPane, MuxError> {
+            self.spawns.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            ShellPaneFactory::default().create_pane(id, cols, rows, command, context)
+        }
+
+        fn create_dead_pane(
+            &self,
+            id: PaneId,
+            cols: u16,
+            rows: u16,
+            command: Option<&str>,
+            exit_code: Option<i32>,
+        ) -> Result<MuxPane, MuxError> {
+            ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+        }
+    }
+
+    let delay = std::time::Duration::from_millis(500);
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let h = Harness::with_factory(Box::new(SlowFactory {
+        delay,
+        spawns: Arc::clone(&spawns),
+    }));
+
+    let started = std::time::Instant::now();
+    assert_ok(&h.run("new-session -s slow"));
+    assert_eq!(
+        spawns.load(Ordering::SeqCst),
+        1,
+        "one process for new-session"
+    );
+    assert!(
+        started.elapsed() >= delay,
+        "the spawn was slow: {:?}",
+        started.elapsed()
+    );
+
+    assert_ok(&h.run("new-window -t $0 -- sleep 30"));
+    assert!(
+        started.elapsed() >= delay * 2,
+        "the second spawn was slow too: {:?}",
+        started.elapsed()
+    );
+    let session = h.session_named("slow");
+    assert_eq!(
+        h.windows_of(session).len(),
+        2,
+        "one window added for the one request: {}",
+        h.snapshot()
+    );
+    assert_eq!(
+        spawns.load(Ordering::SeqCst),
+        2,
+        "one process per request and none extra"
+    );
+
+    assert_ok(&h.run("kill-session -t $0"));
+}

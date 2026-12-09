@@ -58,6 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux: one `par-mux --cmd new-window …` could run its command
+  twice. When the daemon's reply outlasted the client's 10 s budget on a
+  loaded host, the client's hook-only check re-sent the whole command
+  line to look for the endpoint's error, and the daemon ran it again
+  (two worker windows for one task, 2026-12-08). The check now runs only
+  after the daemon closed the connection and sends the read-only
+  `version` query instead of the command, and it returns after one line
+  instead of waiting for the peer to close. A timed-out command still
+  exits 2 and now says the daemon may have run it. The daemon log names
+  each request that starts a pane once (`command #N from client C
+  spawning pane %P`). Card 01a257fc96e271b3bba44cdcbd8824d4.
 - fleet: `make fleet-par-mux-update` shipped the wrong release asset to
   the lennys (`scripts/fleet_update_par_mux.sh`). The script always
   deployed the `aarch64-unknown-linux-gnu` binary and lenny1/2/6 are

@@ -19,7 +19,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long `send` waits for a reply block before giving up.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+///
+/// A command that outlives it was still written to the daemon: the daemon
+/// may be running it, or may have finished, when the client gives up.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often the client reader wakes to notice a dropped handle. Mirrors the
 /// daemon-side eviction poll: after [`MuxClient::drop`], the connection
