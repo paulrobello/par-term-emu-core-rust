@@ -113,6 +113,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `par-mux attach`) and names `par-mux start <name>` as the way to a daemon
   that really has that name. `par-mux start list` and an explicit
   `--socket` still start one. Card 01a25bb0ba09742681100b6271025336.
+- par-mux: defects from the 2026-12-09 adversarial test of 0.98.0 (card
+  01a25bb7c95774758602b064c53c58b1), each with a regression test. The
+  security-natured findings (PM-004, PM-005, PM-007, PM-011, PM-012) are
+  held for review and are not in this entry.
+  - PM-001: a daemon start removed whatever sat at the `--socket` path.
+    Only a socket file is reclaimed now. Anything else is refused by name
+    before anything is forked, and the bare autostart logs it and exits 0
+    so a KeepAlive job stays down.
+  - PM-002: `new-session -x 65535 -y 65535` aborted the daemon and took
+    every session with it. The `-x` and `-y` of `new-session` and
+    `resize-pane` now take the 1000x500 cap every grid report already had.
+  - PM-003: already fixed by the client never re-sending a command
+    (`eb3dce9f`); its repro script now prints the expected behavior.
+  - PM-006: a state file that existed but could not be read was treated
+    as absent and then overwritten. It is quarantined like a corrupt file
+    and the start restores through `.lastgood`.
+  - PM-009: the render client aborted on a terminal narrower than its
+    chrome (a status flash beside the help chip, or the side panel). Both
+    painters clip to the frame.
+  - PM-010: `par-mux control` lost the tail of a large piped input and
+    exited 0. It now waits for the daemon to answer every forwarded line;
+    a refused line exits 1 and an unanswered one exits 2.
+  - PM-008 (about 94 MB of live scrollback per flooding pane) is not
+    fixed here; it has its own card, 01a25c17bd97745cb21937680c87caeb.
+- par-mux: the daemon ignores SIGUSR1, SIGUSR2 and SIGALRM, which used to
+  end it without a final save. `PAR_MUX_OTEL_ENABLED` and `--otel-enabled`
+  take true/false, yes/no, on/off and 1/0 (`1` and `yes` made every
+  invocation fail with a usage error). A relative `--socket` is made
+  absolute, so a pane that changes directory still reaches its daemon.
+  Upload verbs work on a daemon whose per-user socket directory did not
+  exist yet, and an `upload-commit` that arrives early is refused with the
+  upload left open for the remaining chunks instead of deleting it.
 - par-mux: one `par-mux --cmd new-window …` could run its command
   twice. When the daemon's reply outlasted the client's 10 s budget on a
   loaded host, the client's hook-only check re-sent the whole command
