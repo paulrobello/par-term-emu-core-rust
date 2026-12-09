@@ -20,7 +20,7 @@ use interprocess::TryClone as _;
 use par_term_emu_core::tmux_control::{TmuxControlParser, TmuxNotification};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -227,6 +227,7 @@ pub fn open(
     let writer = control.then(|| StreamWriter {
         writer,
         pane: String::new(),
+        written: Arc::default(),
     });
     Ok((reader, writer))
 }
@@ -235,6 +236,10 @@ pub fn open(
 pub struct StreamWriter {
     writer: LocalStream,
     pane: String,
+    /// Command lines written and sent, each of which the daemon answers
+    /// with one reply block. The runner compares it with the replies it
+    /// has read, so a controller's exit waits for every forwarded line.
+    written: Arc<AtomicUsize>,
 }
 
 impl StreamWriter {
@@ -251,7 +256,7 @@ impl StreamWriter {
             for byte in chunk {
                 line.push_str(&format!(" {byte:02x}"));
             }
-            writeln!(self.writer, "{line}")?;
+            self.send(&line)?;
         }
         self.writer.flush()
     }
@@ -260,12 +265,15 @@ impl StreamWriter {
     /// over every client viewing it, and this contribution is withdrawn
     /// when the connection closes.
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
-        writeln!(
-            self.writer,
-            "refresh-client -t {} -C {cols}x{rows}",
-            self.pane
-        )?;
-        self.writer.flush()
+        self.send(&format!("refresh-client -t {} -C {cols}x{rows}", self.pane))
+    }
+
+    /// Write one command line, flush it, and count it as awaiting a reply.
+    fn send(&mut self, line: &str) -> io::Result<()> {
+        writeln!(self.writer, "{line}")?;
+        self.writer.flush()?;
+        self.written.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -290,10 +298,12 @@ enum Wake {
 
 /// Run a pane stream to stdout until it ends, returning the process exit
 /// code: 0 when the daemon ended it with `%exit` (the pane closed, or a
-/// shutdown) or a controller's stdin reached EOF; 1 when it was refused
-/// (no daemon, no such pane, a hook-only socket); 2 when the connection
-/// dropped mid-stream without `%exit` (eviction, a killed daemon) or
-/// failed. The caller exits with
+/// shutdown) or a controller's stdin reached EOF and the daemon has
+/// answered every line forwarded from it; 1 when it was refused (no
+/// daemon, no such pane, a hook-only socket) or a forwarded line was
+/// refused; 2 when the connection dropped mid-stream without `%exit`
+/// (eviction, a killed daemon), the daemon stopped answering a
+/// controller's forwarded lines, or a read failed. The caller exits with
 /// it; returning drops the connection, which withdraws a controller's
 /// size contribution daemon-side.
 pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
@@ -314,11 +324,31 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
         }
     });
     let mut seeded = false;
+    // The control side counts the command lines it sends, this loop the
+    // replies it reads back. A controller's stdin EOF ends the stream only
+    // once the two agree: returning earlier dropped the connection with
+    // `send-keys` lines still queued, and a Unix close discards what the
+    // daemon has not read yet.
+    let mut written: Option<Arc<AtomicUsize>> = None;
+    let mut answered = 0usize;
+    let mut refused = false;
+    let mut draining = false;
     let mut stdout = io::stdout().lock();
     loop {
-        let event = match wake.recv() {
+        let received = if draining {
+            wake.recv_timeout(DRAIN_TIMEOUT).map_err(|_| ())
+        } else {
+            wake.recv().map_err(|_| ())
+        };
+        let event = match received {
             Ok(Wake::Event(Ok(Some(event)))) => event,
-            Ok(Wake::InputDone) => return 0,
+            Ok(Wake::InputDone) => {
+                if outstanding(&written, answered) == 0 {
+                    return i32::from(refused);
+                }
+                draining = true;
+                continue;
+            }
             // The daemon ends every stream it ends on purpose with %exit
             // (handled below), so a bare EOF is a refusal (a hook-only
             // pane endpoint answers a command with one JSON line and
@@ -331,7 +361,20 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 );
                 return 1;
             }
-            Ok(Wake::Event(Ok(None))) | Err(_) => {
+            Ok(Wake::Event(Ok(None))) => {
+                eprintln!("par-mux: the stream's connection closed without %exit");
+                return 2;
+            }
+            Err(_) if draining => {
+                eprintln!(
+                    "par-mux: the daemon did not answer the last {} forwarded line(s) within \
+                     {:?}; the pane may be missing input",
+                    outstanding(&written, answered),
+                    DRAIN_TIMEOUT
+                );
+                return 2;
+            }
+            Err(_) => {
                 eprintln!("par-mux: the stream's connection closed without %exit");
                 return 2;
             }
@@ -344,7 +387,7 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
             StreamEvent::Seed { pane, seed, .. } => {
                 seeded = true;
                 if let Some(writer) = writer.take() {
-                    start_control(writer, &pane, options.size, wake_tx.clone());
+                    written = Some(start_control(writer, &pane, options.size, wake_tx.clone()));
                 }
                 if options.no_seed {
                     Ok(())
@@ -358,28 +401,51 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 if !seeded {
                     return 1;
                 }
+                answered += 1;
+                refused = true;
                 Ok(())
             }
-            StreamEvent::Closed => return 0,
-            StreamEvent::Exited(_) | StreamEvent::Respawned | StreamEvent::Reply { .. } => Ok(()),
+            StreamEvent::Closed => return i32::from(refused),
+            StreamEvent::Reply { .. } => {
+                answered += 1;
+                Ok(())
+            }
+            StreamEvent::Exited(_) | StreamEvent::Respawned => Ok(()),
         };
         // A closed stdout (`| head`) ends the stream quietly.
         if wrote.and_then(|()| stdout.flush()).is_err() {
             return 0;
         }
+        if draining && outstanding(&written, answered) == 0 {
+            return i32::from(refused);
+        }
     }
 }
+
+/// Command lines a controller has written that the runner has not read a
+/// reply for yet.
+fn outstanding(written: &Option<Arc<AtomicUsize>>, answered: usize) -> usize {
+    written
+        .as_ref()
+        .map_or(0, |count| count.load(Ordering::Relaxed))
+        .saturating_sub(answered)
+}
+
+/// How long a finished controller waits for the daemon to answer the
+/// lines it forwarded.
+const DRAIN_TIMEOUT: Duration = crate::mux::client::REPLY_TIMEOUT;
 
 /// The control stream's input side: stdin bytes forwarded until EOF, and
 /// size reports — the fixed `--size`, or the controlling terminal's size
 /// re-read every [`SIZE_POLL`] and reported when it changes. Stdin EOF
-/// wakes the runner, which returns and so closes the connection.
+/// wakes the runner, which returns once the daemon has answered every
+/// line written here. Returns the count of lines written.
 fn start_control(
     mut writer: StreamWriter,
     pane: &str,
     fixed: Option<(u16, u16)>,
     wake: std::sync::mpsc::Sender<Wake>,
-) {
+) -> Arc<AtomicUsize> {
     writer.set_pane(pane);
     let initial = fixed.or_else(terminal_size);
     if let Some((cols, rows)) = initial {
@@ -391,6 +457,7 @@ fn start_control(
             let mut resizer = StreamWriter {
                 writer: stream,
                 pane: pane.to_string(),
+                written: Arc::clone(&writer.written),
             };
             let done = Arc::clone(&done);
             std::thread::spawn(move || {
@@ -408,6 +475,7 @@ fn start_control(
             });
         }
     }
+    let written = Arc::clone(&writer.written);
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
         let mut buf = [0u8; CONTROL_CHUNK];
@@ -424,6 +492,7 @@ fn start_control(
         done.store(true, Ordering::Relaxed);
         let _ = wake.send(Wake::InputDone);
     });
+    written
 }
 
 /// The controlling terminal's grid, read from stdout (then stdin) —
