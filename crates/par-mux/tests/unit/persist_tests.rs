@@ -2262,8 +2262,11 @@ fn snapshot_history_writes_throttles_and_prunes() {
     .unwrap();
     assert_eq!(kept_snapshots(&target).len(), 1);
 
-    // A short interval writes again, and the cap prunes the oldest.
+    // A short interval writes again, and the cap prunes the oldest. A
+    // snapshot's name is its wall-clock millisecond, so two copies inside
+    // one millisecond are one file and the cap never has three to prune.
     for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
         maintain_snapshot_history_in(&target, std::time::Duration::ZERO, 2).unwrap();
     }
     let kept = kept_snapshots(&target);
