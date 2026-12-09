@@ -1251,9 +1251,9 @@ impl StatusRow {
     /// chip's left column, so the chip can never be pushed off the row.
     pub(crate) fn paint(&mut self, segments: &[Segment], chip: Option<&Segment>) {
         // The chip's columns: [cols - chip_width, cols). Content stops
-        // before them.
+        // before them — all of them, when the chip alone fills the row.
         let chip_cols = chip.map(|chip| chip.text.chars().count() as u16);
-        let content_limit = chip_cols.map_or(self.cols, |w| self.cols - w);
+        let content_limit = chip_cols.map_or(self.cols, |w| self.cols.saturating_sub(w));
         for x in 0..self.cols {
             let cell = &mut self.buffer[(x, 0)];
             cell.reset();

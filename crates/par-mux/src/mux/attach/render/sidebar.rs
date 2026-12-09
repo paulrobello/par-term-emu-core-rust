@@ -113,11 +113,19 @@ impl PaneRenderer {
         }
     }
 
+    /// The panel's painted width: its own, or the whole frame when that
+    /// is narrower. Nothing the panel composes or paints reaches past the
+    /// frame, so a host narrower than the panel shows the panel's left
+    /// edge instead of aborting the client.
+    fn panel_width(&self) -> u16 {
+        self.geometry.sidebar_w.min(self.frames.width)
+    }
+
     /// The panel's composed lines at its current width, height, split,
     /// collapse state, and scroll offsets — the one source painting and
     /// every hit-test read.
     pub(super) fn sidebar_lines(&self) -> Vec<SidebarLine> {
-        let w = self.geometry.sidebar_w;
+        let w = self.panel_width();
         let Some(sections) = self.sidebar_sections.as_ref().filter(|_| w > 0) else {
             return Vec::new();
         };
@@ -287,7 +295,7 @@ impl PaneRenderer {
     /// bounds it): its index digits paint dim and each status glyph in its
     /// state's color.
     pub(super) fn paint_sidebar(&mut self) {
-        let w = self.geometry.sidebar_w;
+        let w = self.panel_width();
         if w == 0 {
             return;
         }

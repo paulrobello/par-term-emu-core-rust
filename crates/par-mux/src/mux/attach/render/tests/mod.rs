@@ -45,6 +45,7 @@ mod session_seed_push;
 mod session_seed_teardown;
 mod session_settings;
 mod session_sidebar_borders;
+mod session_small_sizes;
 mod session_status_snapshot;
 mod session_strip;
 
