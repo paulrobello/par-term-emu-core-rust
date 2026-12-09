@@ -733,6 +733,21 @@ fn two_panes_claiming_one_conversation_resume_it_only_once() {
         "the winner keeps its claim"
     );
     assert_eq!(claim_of(loser), None, "the loser carries no claim");
+    let screen = restored.pane(loser).unwrap().terminal().read().content();
+    assert!(
+        screen.contains("already resumed in %") && screen.contains(&format!("%{}", resumed[0].0)),
+        "the loser says where its session went: {screen:?}"
+    );
+    let winner_screen = restored
+        .pane(resumed[0])
+        .unwrap()
+        .terminal()
+        .read()
+        .content();
+    assert!(
+        !winner_screen.contains("already resumed"),
+        "the winner prints no note: {winner_screen:?}"
+    );
 }
 
 /// The same duplicate when both panes restore through their start command:
