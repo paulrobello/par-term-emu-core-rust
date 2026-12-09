@@ -100,19 +100,123 @@ impl Control {
     /// The reply block's body lines, with protocol framing and interleaved
     /// `%output` pushes stripped.
     fn body_lines(&mut self, line: &str) -> Vec<String> {
-        self.command(line)
-            .join("")
-            .lines()
-            .filter(|l| {
-                !l.starts_with("%output")
-                    && !l.starts_with("%begin")
-                    && !l.starts_with("%end")
-                    && !l.starts_with("%error")
-            })
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
+        body_lines_of(&self.command(line).join(""))
+    }
+}
+
+/// The body lines of one reply block: protocol framing and interleaved
+/// pushes stripped. The daemon writes pushes into the open stream as they
+/// happen, so one can land between a reply's `%begin` and `%end` — a
+/// pane's first `%pane-damage` ahead of its `list-agents` row once failed
+/// a full gate (card 01a258b4a7bf7425ab0387a005e8a185). Only whole known
+/// names are dropped: a body row that starts with `%` is an id (`%0 kimi
+/// …`), and pane text may print any percent word.
+fn body_lines_of(reply: &str) -> Vec<String> {
+    reply
+        .lines()
+        .filter(|line| !is_framing_or_push(line))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `line` is a reply's framing or a pushed notification: `%` and
+/// one of the wire's names, ending there or at a space.
+fn is_framing_or_push(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix('%') else {
+        return false;
+    };
+    let name = rest.split_whitespace().next().unwrap_or("");
+    FRAMING_AND_PUSHES.contains(&name)
+}
+
+/// The wire's framing words and every notification name the daemon pushes
+/// (`TmuxNotification::notification_type`'s spellings).
+const FRAMING_AND_PUSHES: &[&str] = &[
+    "begin",
+    "end",
+    "error",
+    "output",
+    "pane-damage",
+    "pane-mode-changed",
+    "window-pane-changed",
+    "window-close",
+    "window-add",
+    "window-renamed",
+    "unlinked-window-close",
+    "unlinked-window-add",
+    "unlinked-window-renamed",
+    "session-changed",
+    "client-session-changed",
+    "session-renamed",
+    "sessions-changed",
+    "workspaces-changed",
+    "config-changed",
+    "session-window-changed",
+    "client-detached",
+    "client-attached",
+    "client-left",
+    "exit",
+    "pause",
+    "extended-output",
+    "continue",
+    "subscription-changed",
+    "layout-change",
+    "paste-buffer-changed",
+    "paste-buffer-deleted",
+    "agent-state-changed",
+    "agent-released",
+    "agent-telemetry-changed",
+    "pane-title-changed",
+    "pane-border-color",
+    "pane-exited",
+    "pane-respawned",
+    "notification",
+];
+
+#[cfg(test)]
+mod body_lines_tests {
+    use super::body_lines_of;
+
+    /// The shape that failed a full gate: a push inside the reply block
+    /// ahead of the roster row. Only the row comes back.
+    #[test]
+    fn a_push_inside_the_reply_block_is_not_a_body_line() {
+        let reply = "%begin 7 1 1\n%pane-damage %0 0\n%0 kimi working hook\n%end 7 1 1\n";
+        assert_eq!(
+            body_lines_of(reply),
+            vec!["%0 kimi working hook".to_string()]
+        );
+    }
+
+    /// Framing, the usual `%output` pushes and the other pushes go; id rows
+    /// and text that starts with a percent word that is no push name stay.
+    #[test]
+    fn framing_and_pushes_go_and_rows_stay() {
+        let reply = concat!(
+            "%begin 1 1 1\n",
+            "%output %1 hello\n",
+            "%layout-change @0 0000,80x24,0,0\n",
+            "%agent-telemetry-changed %0 kimi\n",
+            "%1 kimi working hook\n",
+            "%done: printed by the pane itself\n",
+            "  spaced row  \n",
+            "\n",
+            "%end 1 1 1\n",
+        );
+        assert_eq!(
+            body_lines_of(reply),
+            vec![
+                "%1 kimi working hook".to_string(),
+                "%done: printed by the pane itself".to_string(),
+                "spaced row".to_string(),
+            ]
+        );
+        assert_eq!(
+            body_lines_of("%begin 2 1 1\n%end 2 1 1\n"),
+            Vec::<String>::new()
+        );
     }
 }
 
