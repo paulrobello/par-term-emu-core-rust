@@ -388,10 +388,12 @@ fn sweep_stale_files(dir: &Path, max_age: Duration) -> usize {
     removed
 }
 
-/// A `upload-begin` filename must be a bare file name: path components
-/// are stripped (a client cannot point the paste outside the staging
-/// directory), control characters and Windows-reserved punctuation are
-/// refused, and the name is length-capped.
+/// An `upload-begin` filename is kept as a bare file name and made
+/// inert: path components are stripped (a client cannot point the paste
+/// outside the staging directory), and every character that is not a
+/// letter, a digit, a dot, a dash, or an underscore becomes `_`. The name
+/// is part of a path pasted into a pane, so nothing in it may read as
+/// shell syntax: `$(id).png` once ran its command when Enter followed.
 fn sanitize_name(raw: &str) -> Result<String, String> {
     let name = Path::new(raw)
         .file_name()
@@ -406,15 +408,16 @@ fn sanitize_name(raw: &str) -> Result<String, String> {
             MAX_UPLOAD_NAME_BYTES
         ));
     }
-    if name
+    Ok(name
         .chars()
-        .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\\'))
-    {
-        return Err(
-            "upload filename must not contain control characters or <>:\"|?*\\".to_string(),
-        );
-    }
-    Ok(name.to_string())
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -573,13 +576,34 @@ mod tests {
         assert!(!path.exists(), "the sweep deleted the spool file");
 
         // Filename sanitization: path components are stripped (never a
-        // traversal), hostile names are refused, long names are refused.
+        // traversal), and every character that is not a letter, digit,
+        // dot, dash, or underscore becomes an underscore, so the pasted
+        // path carries no shell syntax.
         init();
         let id = begin("/etc/passwd", 0).expect("begin");
         let path = commit(id).expect("commit");
         assert_eq!(path.parent(), Some(staging_dir().as_path()));
         assert!(path.to_string_lossy().ends_with("upload-000001-passwd"));
-        for bad in ["..", ".", "", "a<b", "a|b", "a\nb"] {
+        for (raw, inert) in [
+            ("photo 1.png", "photo_1.png"),
+            ("$(id).png", "__id_.png"),
+            ("`id`.txt", "_id_.txt"),
+            ("a'b\"c;d&e|f.png", "a_b_c_d_e_f.png"),
+            ("a\nb", "a_b"),
+            ("caf\u{e9}.pdf", "caf\u{e9}.pdf"),
+            ("a\u{200b}b", "a_b"),
+        ] {
+            assert_eq!(sanitize_name(raw).unwrap(), inert, "{raw:?}");
+        }
+        init();
+        let id = begin("$(id)`x` (1).png", 0).expect("begin");
+        let hostile = commit(id).expect("commit");
+        let pasted = hostile.to_string_lossy().into_owned();
+        for syntax in ['$', '(', ')', '`', ' ', ';', '&', '|', '\'', '"'] {
+            assert!(!pasted.contains(syntax), "{pasted:?} carries {syntax:?}");
+        }
+        let _ = std::fs::remove_file(&hostile);
+        for bad in ["..", ".", ""] {
             assert!(sanitize_name(bad).is_err(), "{bad:?} must be refused");
         }
         let long = "x".repeat(MAX_UPLOAD_NAME_BYTES + 1);

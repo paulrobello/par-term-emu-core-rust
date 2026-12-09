@@ -1266,9 +1266,13 @@ concurrently, and two timeouts — an upload that receives no chunk for 30
 seconds, or that is still open 10 minutes after `upload-begin`, is
 abandoned and its spool file deleted (the sweep runs inside every upload
 verb and on the daemon's reap tick). Filenames are sanitized to bare
-names: a path prefix is stripped, control characters and `<>:"|?*\\` are
-refused, and a name that survives a daemon restart collides into a `-N`
-suffix rather than failing.
+names and made inert: a path prefix is stripped, and every character that
+is not a letter, digit, dot, dash, or underscore becomes `_` (a name with
+no file name at all is refused). The name is part of the path
+`upload-commit` pastes into the pane, so nothing in it may read as shell
+syntax: until 2026-12-09 `$(id).png` kept its dollars and parentheses and
+ran its command when Enter followed. A name that survives a daemon
+restart collides into a `-N` suffix rather than failing.
 
 Files materialize under `$TMPDIR/par-mux-<uid>/par-mux-uploads/` on Unix
 (the per-UID directory the control socket uses; mode 0700, files
