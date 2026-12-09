@@ -2463,6 +2463,41 @@ fn a_corrupt_state_recovers_through_lastgood_then_the_history_tier() {
     );
 }
 
+/// An unreadable state file is evidence of a tree, not an absent one: it
+/// is quarantined like a corrupt file and the last-good snapshot answers.
+/// A directory at the path is the read error that reproduces under any
+/// user, root included.
+#[test]
+fn an_unreadable_state_file_is_quarantined_and_recovers_through_lastgood() {
+    let (dir, target) = temp_target("unreadable");
+    let populated = populated_tree().to_persist_state();
+    write_job(SaveOrigin::Command, &populated, &target).unwrap();
+    std::fs::remove_file(&target).unwrap();
+    std::fs::create_dir(&target).unwrap();
+
+    match load_or_quarantine(&target) {
+        Loaded::State(state) => assert!(state_has_panes(&state)),
+        other => panic!("expected the last-good snapshot, got {other:?}"),
+    }
+    let quarantine = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".quarantine-"))
+        })
+        .expect("the unreadable file was quarantined for inspection");
+    assert!(
+        quarantine.is_dir(),
+        "the evidence survives with its type intact"
+    );
+    assert!(!target.exists(), "the state path is free for the next save");
+}
+
 /// A shutdown save whose state dir was deleted mid-run respects the
 /// deletion (D3: no resurrection) — the Windows VM measured the
 /// user-visible half of this card: saves failing 183 left no dir, and

@@ -754,10 +754,10 @@ fn with_env_sidecars(mut state: PersistState, target: &Path) -> PersistState {
     state
 }
 
-/// Read the state file at `target`, quarantining a corrupt or
-/// unknown-version file aside so the next save cannot overwrite the
-/// evidence (D3.2). Every failure degrades to a fresh start; nothing here
-/// can block daemon startup.
+/// Read the state file at `target`, quarantining a corrupt,
+/// unknown-version, or unreadable file aside so the next save cannot
+/// overwrite the evidence (D3.2). Every failure degrades to a fresh start;
+/// nothing here can block daemon startup.
 ///
 /// A readable but pane-less state falls back to the last-good snapshot
 /// when one holds panes: a reboot/logout race kills the panes before the
@@ -766,7 +766,10 @@ fn with_env_sidecars(mut state: PersistState, target: &Path) -> PersistState {
 pub fn load_or_quarantine(target: &Path) -> Loaded {
     let bytes = match fs::read(target) {
         Ok(bytes) => bytes,
-        Err(_) => return Loaded::Fresh,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+        // Unreadable is not absent: the file is evidence of a tree this
+        // start must not overwrite, so it takes the corrupt file's path.
+        Err(err) => return quarantine(target, PersistError::Io(err)),
     };
 
     let reason = match serde_json::from_slice::<PersistState>(&bytes) {
@@ -791,7 +794,12 @@ pub fn load_or_quarantine(target: &Path) -> Loaded {
         },
         Err(err) => PersistError::Serialize(err),
     };
+    quarantine(target, reason)
+}
 
+/// Move the unusable state file at `target` aside under a
+/// `.quarantine-<ms>` name and answer from the recovery tiers below it.
+fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
     let mut name = target.as_os_str().to_os_string();
     name.push(format!(".quarantine-{}", unix_ms()));
     let to = PathBuf::from(name);
