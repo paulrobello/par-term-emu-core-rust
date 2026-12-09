@@ -667,6 +667,123 @@ fn restore_composes_the_typed_launch_argv_with_the_session_resume() {
     );
 }
 
+/// Two panes of one state file claim the same live conversation (card
+/// 01a256cf: a resumed session in a worktree pane while the original pane
+/// kept its older claim). Restoring both would run two agents against one
+/// transcript for as long as both lived, so the conversation resumes in the
+/// first pane only. The other comes back as a plain live shell in its own
+/// cwd, with no resume wrapper, no resume variable and no agent claim, and
+/// keeps its saved screen.
+#[test]
+fn two_panes_claiming_one_conversation_resume_it_only_once() {
+    let mut tree = tree();
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let session = tree.new_session(name, 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let pane = tree.window(window).unwrap().panes()[0];
+        let pane_mut = tree.pane_mut(pane).unwrap();
+        pane_mut.set_metadata("agent", "claude");
+        pane_mut.set_metadata("agent_session_id", "dup-1");
+        ids.push(pane);
+    }
+    let state = tree.collect_persist_capture().capture_with_table(None);
+    for session in &state.sessions {
+        assert!(
+            session.windows[0].panes[0].agent_session.is_some(),
+            "control: both panes saved the claim"
+        );
+    }
+    let factory = RecordingFactory::default();
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).expect("restores");
+    let resumed: Vec<PaneId> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            factory
+                .command_for(*id)
+                .is_some_and(|cmd| cmd.contains("'--resume' 'dup-1'"))
+        })
+        .collect();
+    assert_eq!(
+        resumed.len(),
+        1,
+        "exactly one pane resumes the conversation"
+    );
+    let loser = ids
+        .iter()
+        .copied()
+        .find(|id| !resumed.contains(id))
+        .expect("one pane lost the claim");
+    assert_eq!(
+        factory.command_for(loser),
+        None,
+        "the other pane asks for the default shell, not a wrapper or its saved command"
+    );
+    assert_eq!(factory.resume_session_id_for(loser), None);
+    let claim_of = |id: PaneId| {
+        restored
+            .pane(id)
+            .and_then(|pane| pane.metadata().get("agent_session_id").cloned())
+    };
+    assert_eq!(
+        claim_of(resumed[0]).as_deref(),
+        Some("dup-1"),
+        "the winner keeps its claim"
+    );
+    assert_eq!(claim_of(loser), None, "the loser carries no claim");
+}
+
+/// The same duplicate when both panes restore through their start command:
+/// the first re-runs its wrapper with the session id exported, the second
+/// must not, since the wrapper (or the id it receives) would resume the
+/// same conversation again.
+#[test]
+fn a_duplicate_claim_never_reaches_a_second_start_command_wrapper() {
+    let mut tree = tree();
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let session = tree.new_session(name, 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let pane = tree.window(window).unwrap().panes()[0];
+        let pane_mut = tree.pane_mut(pane).unwrap();
+        pane_mut.set_metadata("agent", "claude");
+        pane_mut.set_metadata("agent_session_id", "dup-2");
+        pane_mut.set_restore_start_command(true);
+        ids.push(pane);
+    }
+    let mut state = tree.collect_persist_capture().capture_with_table(None);
+    for session in &mut state.sessions {
+        session.windows[0].panes[0].spawn_command = Some("claude-wrapper --model sonnet".into());
+    }
+    let factory = RecordingFactory::default();
+    let _restored =
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).expect("restores");
+    let wrapped: Vec<PaneId> = ids
+        .iter()
+        .copied()
+        .filter(|id| factory.command_for(*id).as_deref() == Some("claude-wrapper --model sonnet"))
+        .collect();
+    assert_eq!(wrapped.len(), 1, "exactly one wrapper runs");
+    assert_eq!(
+        factory.resume_session_id_for(wrapped[0]).as_deref(),
+        Some("dup-2"),
+        "the winner's wrapper receives the id"
+    );
+    let loser = ids
+        .iter()
+        .copied()
+        .find(|id| !wrapped.contains(id))
+        .expect("one pane lost the claim");
+    assert_eq!(
+        factory.command_for(loser),
+        None,
+        "the loser asks for the default shell"
+    );
+    assert_eq!(factory.resume_session_id_for(loser), None, "and gets no id");
+}
+
 /// A direct-spawn agent pane (the daemon holds only the shell string)
 /// composes from a quote-aware parse of the persisted spawn command.
 #[test]

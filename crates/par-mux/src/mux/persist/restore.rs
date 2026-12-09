@@ -77,6 +77,9 @@ impl MuxTree {
         // home and get a visible note after their content is restored.
         let mut cwd_fallbacks: HashMap<u32, String> = HashMap::new();
         let mut note_batches = Vec::new();
+        // The live conversations already resumed by an earlier pane of this
+        // restore, keyed by agent and conversation, with the pane that won.
+        let mut resumed_in: HashMap<(String, String), u32> = HashMap::new();
 
         // Each session's workspace restore policy, read before the pane
         // loop: panes spawn before `restore_workspaces` re-links the
@@ -115,17 +118,33 @@ impl MuxTree {
                 // request is held to.
                 let (cols, rows) = clamp_restored_window_size(window.cols, window.rows);
                 for pane in &window.panes {
+                    // One conversation resumes in one pane (card
+                    // 01a256cf): a later pane claiming the same live
+                    // conversation restores as a plain shell instead.
+                    let demoted = match resumed_conversation(pane) {
+                        Some(key) => match resumed_in.get(&key) {
+                            Some(winner) => Some(demote_duplicate_claim(pane, *winner)),
+                            None => {
+                                resumed_in.insert(key, pane.id);
+                                None
+                            }
+                        },
+                        None => None,
+                    };
                     let created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
                         window.id,
-                        pane,
+                        demoted.as_ref().map_or(pane, |(demoted, _)| demoted),
                         (cols, rows),
                         policy_of_session.get(&session.id).copied(),
                         agent_append,
                         agent_resume_prompt,
                         &mut cwd_fallbacks,
                     )?;
+                    if let Some((_, note)) = demoted {
+                        cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
+                    }
                     panes.insert(PaneId(pane.id), created);
                 }
                 for pane in &window.panes {
@@ -261,6 +280,41 @@ impl MuxTree {
             }
         }
     }
+}
+
+/// The conversation a live pane would resume: its agent and the explicit
+/// session id or transcript path. A pane without an identity (a scrape-tier
+/// claim, or a `--last`-style resume) names no conversation, so two of them
+/// never collide.
+fn resumed_conversation(pane: &PersistPane) -> Option<(String, String)> {
+    if pane.dead {
+        return None;
+    }
+    let claim = pane.agent_session.as_ref()?;
+    let id = claim
+        .session_id
+        .as_deref()
+        .or(claim.session_path.as_deref())
+        .filter(|id| !id.is_empty())?;
+    Some((claim.agent.clone(), id.to_string()))
+}
+
+/// `pane` restored as a plain live shell because pane `%winner` already
+/// resumes its conversation: no claim, no resume wrapper, no saved start
+/// command (it can itself carry a literal `--resume`). Layout, title,
+/// colors, cwd and the saved screen stay. The second value is the note the
+/// pane prints after its screen returns, saying where the session went.
+fn demote_duplicate_claim(pane: &PersistPane, winner: u32) -> (PersistPane, String) {
+    let mut demoted = pane.clone();
+    demoted.agent_session = None;
+    demoted.agent_launch_argv = None;
+    demoted.spawn_command = None;
+    demoted.restore_start_command = false;
+    let note = format!(
+        "\r\npar-mux: this pane's agent conversation was already resumed in %{winner}; \
+         restored as a shell\r\n"
+    );
+    (demoted, note)
 }
 
 /// Spawn one persisted pane's replacement: a processless held-dead pane

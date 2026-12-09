@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux restore: one agent conversation resumes in one pane. A state file
+  that carried the same live session on two panes (a conversation resumed
+  into a worktree pane while the original pane kept its older claim)
+  resumed it twice, and the two agents wrote one transcript without seeing
+  each other's turns. The first pane in state-file order resumes it; later
+  ones restore as a plain shell in their own cwd with their saved screen and
+  a note naming the pane that kept the session.
 - par-mux attach: a fresh render attach focuses the pane it resolved. The
   seed reported the targeted pane's size but never gave it to the renderer,
   which fell back to the window's first pane, so `attach -t %N` started with
