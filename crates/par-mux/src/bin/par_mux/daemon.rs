@@ -312,8 +312,9 @@ impl DaemonLaunch {
     }
 
     /// The unix detach: nested refusal, the macOS app hand-off, then the
-    /// fork. `None` means this process is the serving child; `Some` is the
-    /// parent's exit after its wait-and-attach.
+    /// fork. `None` means this process is the serving child — or the launchd
+    /// job's own instance, which serves in place; `Some` is the parent's
+    /// exit after its wait-and-attach.
     #[cfg(unix)]
     fn detach_phase(&self) -> std::io::Result<Option<std::process::ExitCode>> {
         // The nested-daemon refusal first, on the terminal rather than
@@ -343,32 +344,57 @@ impl DaemonLaunch {
             // ancestry. The caller becomes the fork parent's
             // wait-and-attach without a fork. A failure degrades to the
             // app hand-off below, never blocking the start.
+            // A start that is itself the job's running instance (launchd
+            // started the binary bare: the job's program can be par-mux
+            // directly, not only the launcher) serves in place here —
+            // card 01a2592cd8c2, the self-kickstart loop.
             if let Some(job) = launchd_handoff_job(
                 &self.path,
                 self.state_dir_pinned,
                 self.cli.par_mux_in_app_wrapper,
                 std::env::var_os("PAR_MUX_NO_LAUNCHD").is_some_and(|v| v == "1"),
             ) {
-                if launchd_job_loaded(&job) {
-                    log::info!("par-mux: handing the fresh daemon to launchd job {job}");
-                    match std::process::Command::new("launchctl")
-                        .args(["kickstart", "-k", job.as_str()])
-                        .status()
-                    {
-                        Ok(status) if status.success() => {
-                            return run_detached_parent(
-                                &self.cli,
-                                &self.path,
-                                &self.state_path,
-                                self.state_dir_pinned,
-                            )
-                            .map(Some);
-                        }
-                        other => log::warn!(
-                            "par-mux: launchd kickstart for {job} failed ({other:?}); \
-                             starting the bare daemon"
-                        ),
+                let handoff = match launchd_job(&job) {
+                    LaunchdJob::NotLoaded => None,
+                    LaunchdJob::Loaded { instance } => {
+                        Some(job_handoff(instance, std::process::id()))
                     }
+                };
+                match handoff {
+                    Some(JobHandoff::ServeInPlace) => {
+                        // No setsid here: launchd already made this process
+                        // a process group leader, which setsid refuses.
+                        let log_path = daemon_log_path(&self.state_path, self.state_dir_pinned);
+                        log::info!(
+                            "par-mux: launchd runs this process as job {job}; serving in \
+                             place, logging to {}",
+                            log_path.display()
+                        );
+                        service_stdio(Some(&log_path))?;
+                        return Ok(None);
+                    }
+                    Some(JobHandoff::Kickstart) => {
+                        log::info!("par-mux: handing the fresh daemon to launchd job {job}");
+                        match std::process::Command::new("launchctl")
+                            .args(["kickstart", "-k", job.as_str()])
+                            .status()
+                        {
+                            Ok(status) if status.success() => {
+                                return run_detached_parent(
+                                    &self.cli,
+                                    &self.path,
+                                    &self.state_path,
+                                    self.state_dir_pinned,
+                                )
+                                .map(Some);
+                            }
+                            other => log::warn!(
+                                "par-mux: launchd kickstart for {job} failed ({other:?}); \
+                                 starting the bare daemon"
+                            ),
+                        }
+                    }
+                    None => {}
                 }
             }
             if let Ok(exe) = std::env::current_exe() {
@@ -418,7 +444,9 @@ impl DaemonLaunch {
     /// legacy stop+fork restart runs — whenever the target is not the
     /// default instance, the job is not loaded, or the restart serves
     /// in-process (`--foreground` restarts in the caller's process; the job
-    /// itself serves via --foreground under launchd). A kickstart failure
+    /// itself serves via --foreground under launchd), or when THIS process
+    /// is the job's own instance (a kickstart would kill it mid-route; the
+    /// legacy path below serves in place). A kickstart failure
     /// falls back to the legacy path, whose stop half is then a no-op.
     ///
     /// After the kickstart the route verifies the daemon actually changed:
@@ -436,7 +464,11 @@ impl DaemonLaunch {
         let Some(job) = launchd_restart_job(&self.path) else {
             return Ok(None);
         };
-        if !launchd_job_loaded(&job) {
+        // The job's own instance takes the legacy restart below: a kickstart
+        // would kill this process mid-route. The legacy path stops whatever
+        // serves the socket, then serves in place (the detach phase knows
+        // this process is the job's instance).
+        if !restart_routes_through_job(&launchd_job(&job)) {
             return Ok(None);
         }
         let pre_stamp = query_daemon_stamp(&self.path);
@@ -741,7 +773,6 @@ enum ForkOutcome {
 fn fork_daemon(stderr_log: Option<&std::path::Path>) -> std::io::Result<ForkOutcome> {
     use nix::unistd::{fork, setsid, ForkResult};
     use std::io::Write as _;
-    use std::os::fd::AsRawFd as _;
 
     // Flush the stop-phase report lines before the fork duplicates buffers.
     let _ = std::io::stderr().flush();
@@ -752,58 +783,62 @@ fn fork_daemon(stderr_log: Option<&std::path::Path>) -> std::io::Result<ForkOutc
         ForkResult::Parent { .. } => Ok(ForkOutcome::Parent),
         ForkResult::Child => {
             // The daemon now leads its own session, no controlling tty.
-            // stdin/stdout land on /dev/null; stderr goes to the daemon log
-            // (see the doc comment).
             setsid().map_err(std::io::Error::from)?;
-            let null = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/null")?;
-            let fd = null.as_raw_fd();
-            for target in [0, 1] {
-                // libc rather than nix::unistd: nix 0.31 no longer ships dup2.
-                // SAFETY: `fd` is the open /dev/null handle `null` owns for
-                // this whole loop, and 0-1 are the standard descriptors.
-                if unsafe { libc::dup2(fd, target) } == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            // stderr: the daemon log when it can be opened (append, so a
-            // restart appends to the previous daemon's record), else
-            // /dev/null as before. The log's parent (the state dir) may not
-            // exist yet — create it rather than silently losing the log.
-            if let Some(parent) = stderr_log.and_then(std::path::Path::parent) {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let log = stderr_log.and_then(|log_path| {
-                let mut options = std::fs::OpenOptions::new();
-                options.append(true).create(true);
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                options.open(log_path).ok()
-            });
-            match log {
-                Some(file) => {
-                    let log_fd = file.as_raw_fd();
-                    // SAFETY: `log_fd` is the open log file `file` owns for
-                    // this whole statement, and 2 is stderr.
-                    if unsafe { libc::dup2(log_fd, 2) } == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                None => {
-                    // SAFETY: `fd` is the open /dev/null handle `null`
-                    // still owns, and 2 is stderr.
-                    if unsafe { libc::dup2(fd, 2) } == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-            }
+            service_stdio(stderr_log)?;
             Ok(ForkOutcome::Child)
         }
     }
+}
+
+/// Point a serving daemon's standard descriptors where no terminal owns
+/// them: stdin and stdout on `/dev/null`, stderr on `stderr_log` (append,
+/// so a restart appends to the previous daemon's record; `/dev/null` when
+/// it cannot be opened — the reason is in [`fork_daemon`]'s doc comment).
+/// The forked child runs it after `setsid`; a launchd job's in-place
+/// instance runs it instead of the fork.
+#[cfg(unix)]
+fn service_stdio(stderr_log: Option<&std::path::Path>) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    let fd = null.as_raw_fd();
+    for target in [0, 1] {
+        // libc rather than nix::unistd: nix 0.31 no longer ships dup2.
+        // SAFETY: `fd` is the open /dev/null handle `null` owns for this
+        // whole function, and 0-1 are the standard descriptors.
+        if unsafe { libc::dup2(fd, target) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    // The log's parent (the state dir) may not exist yet — create it rather
+    // than silently losing the log.
+    if let Some(parent) = stderr_log.and_then(std::path::Path::parent) {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let log = stderr_log.and_then(|log_path| {
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create(true);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(log_path).ok()
+    });
+    // Borrowed: the owner must outlive the dup2, or the descriptor is
+    // closed before it is duplicated.
+    let target = match &log {
+        Some(file) => file.as_raw_fd(),
+        None => fd,
+    };
+    // SAFETY: `target` is an open descriptor (`file` or `null`) its owner
+    // keeps alive for this whole function, and 2 is stderr.
+    if unsafe { libc::dup2(target, 2) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The parent half of a detached start: wait (bounded) for the child's
@@ -851,12 +886,119 @@ pub(super) fn app_handoff_launcher(
 #[cfg(target_os = "macos")]
 const LAUNCHD_JOB_LABEL: &str = "com.paulrobello.par-mux";
 
+/// The label of the launchd job a start consults. launchd names the service
+/// it started a process as in `XPC_SERVICE_NAME`: when that is the installed
+/// job's label, or one namespaced under it (`<label>.<name>`), the process
+/// belongs to THAT job and consults it — never the installed one. Any other
+/// value (unset, another app's service, the sibling log-cap job, whatever a
+/// pane inherits) leaves the installed job as the target.
+#[cfg(target_os = "macos")]
+pub(super) fn launchd_job_label(service: Option<&str>) -> String {
+    match service {
+        Some(service)
+            if service == LAUNCHD_JOB_LABEL
+                || service.starts_with(&format!("{LAUNCHD_JOB_LABEL}.")) =>
+        {
+            service.to_string()
+        }
+        _ => LAUNCHD_JOB_LABEL.to_string(),
+    }
+}
+
+/// The job a start consults, as `launchctl` spells it (`gui/<uid>/<label>`).
+#[cfg(target_os = "macos")]
+fn launchd_job_spec() -> String {
+    let service = std::env::var("XPC_SERVICE_NAME").ok();
+    // SAFETY: getuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    format!("gui/{uid}/{}", launchd_job_label(service.as_deref()))
+}
+
+/// What `launchctl print <job>` says about a job.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(super) enum LaunchdJob {
+    /// Not loaded in the caller's gui domain, or launchd could not say (a
+    /// missing launchctl, a failed probe): the start degrades to the app
+    /// hand-off / bare fork.
+    NotLoaded,
+    /// Loaded; `instance` is the process launchd runs as the job, `None`
+    /// while it runs nobody.
+    Loaded { instance: Option<u32> },
+}
+
+#[cfg(target_os = "macos")]
+impl LaunchdJob {
+    /// launchd runs THIS process as the job.
+    fn runs_this_process(&self) -> bool {
+        matches!(self, Self::Loaded { instance: Some(pid) } if *pid == std::process::id())
+    }
+}
+
+/// Whether the launchd restart route may run from this process: the job is
+/// loaded, and launchd does not run THIS process as it — its own instance
+/// would be killed by its own kickstart, mid-route.
+#[cfg(target_os = "macos")]
+pub(super) fn restart_routes_through_job(job: &LaunchdJob) -> bool {
+    matches!(job, LaunchdJob::Loaded { .. }) && !job.runs_this_process()
+}
+
+/// Ask launchd about `job`. Best-effort, like the loaded probe it replaces:
+/// any failure reads as not loaded.
+#[cfg(target_os = "macos")]
+fn launchd_job(job: &str) -> LaunchdJob {
+    let probe = std::process::Command::new("launchctl")
+        .arg("print")
+        .arg(job)
+        .stderr(std::process::Stdio::null())
+        .output();
+    match probe {
+        Ok(output) if output.status.success() => LaunchdJob::Loaded {
+            instance: launchd_instance_pid(&String::from_utf8_lossy(&output.stdout)),
+        },
+        _ => LaunchdJob::NotLoaded,
+    }
+}
+
+/// The process launchd runs as the job, from `launchctl print <job>`'s
+/// `pid = N` line. An idle job prints no such line.
+#[cfg(target_os = "macos")]
+pub(super) fn launchd_instance_pid(print: &str) -> Option<u32> {
+    print.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("pid = ")
+            .and_then(|pid| pid.trim().parse().ok())
+    })
+}
+
+/// What a fresh default start does about its loaded launchd job.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+pub(super) enum JobHandoff {
+    /// launchd runs another process as the job, or none: `launchctl
+    /// kickstart -k` hands the start to the job.
+    Kickstart,
+    /// launchd runs THIS process as the job, so it serves in place. A
+    /// kickstart would kill it, KeepAlive would relaunch it into the same
+    /// decision, and the job would spin once per throttle interval.
+    ServeInPlace,
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn job_handoff(instance: Option<u32>, self_pid: u32) -> JobHandoff {
+    if instance == Some(self_pid) {
+        JobHandoff::ServeInPlace
+    } else {
+        JobHandoff::Kickstart
+    }
+}
+
 /// Decide whether a fresh non-foreground daemon start may hand off to the
 /// installed Par-mux.app launchd job (card 01a1b21b) instead of forking a
 /// detached orphan: only the default instance (default socket, unpinned
 /// state dir) is the job's supervised target; the wrapper marker, a pinned
 /// state dir, or the PAR_MUX_NO_LAUNCHD=1 opt-out keeps the bare fork.
-/// Returns the kickstart job spec (`gui/<uid>/<label>`).
+/// Returns the job spec (`gui/<uid>/<label>`).
 #[cfg(target_os = "macos")]
 pub(super) fn launchd_handoff_job(
     target_socket: &std::path::Path,
@@ -870,27 +1012,7 @@ pub(super) fn launchd_handoff_job(
     if target_socket != par_mux::mux::ipc::default_socket_path("default") {
         return None;
     }
-    // SAFETY: getuid takes no arguments and cannot fail.
-    Some(format!("gui/{}/{LAUNCHD_JOB_LABEL}", unsafe {
-        libc::getuid()
-    }))
-}
-
-/// Whether `job` is currently loaded in the caller's gui domain
-/// (`launchctl print` exits 0). Best-effort: a missing launchctl or a
-/// probe failure reads as unloaded, and the start degrades to the app
-/// hand-off / bare fork below.
-#[cfg(target_os = "macos")]
-fn launchd_job_loaded(job: &str) -> bool {
-    matches!(
-        std::process::Command::new("launchctl")
-            .arg("print")
-            .arg(job)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status(),
-        Ok(status) if status.success()
-    )
+    Some(launchd_job_spec())
 }
 
 /// The launchd restart route's target gate: only the default instance can
@@ -902,10 +1024,7 @@ pub(super) fn launchd_restart_job(target_socket: &std::path::Path) -> Option<Str
     if target_socket != par_mux::mux::ipc::default_socket_path("default") {
         return None;
     }
-    // SAFETY: getuid takes no arguments and cannot fail.
-    Some(format!("gui/{}/{LAUNCHD_JOB_LABEL}", unsafe {
-        libc::getuid()
-    }))
+    Some(launchd_job_spec())
 }
 
 /// The daemon's build stamp (`version` reply body), or `None` when the

@@ -75,6 +75,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux: a launchd job whose program is the par-mux binary itself looped
+  while no daemon was running (macOS). `scripts/fleet_update_par_mux.sh`
+  deploys the binary into the Par-mux.app bundle, and launchd then starts
+  it bare; every such start handed the daemon to its own job with
+  `launchctl kickstart -k`, which killed it, and KeepAlive relaunched it
+  (544 runs in 90 minutes on a Mac restored with Migration Assistant,
+  2026-12-08). A fresh default start now asks launchd which process it
+  runs as the job and, when that is this very process, serves in place:
+  the job's PID is the daemon, its log is `daemon.log`, and launchd's own
+  log says so. The job's instance takes the plain restart path too instead
+  of kickstarting itself. When launchd started the process as a job whose
+  label is namespaced under `com.paulrobello.par-mux`, that job is the one
+  consulted, which lets the new `mux_launchd_job` suite load a throwaway
+  job without touching the installed one. Card 01a2592cd8c2779fa616dc30d8202f66.
 - par-mux: one `par-mux --cmd new-window …` could run its command
   twice. When the daemon's reply outlasted the client's 10 s budget on a
   loaded host, the client's hook-only check re-sent the whole command

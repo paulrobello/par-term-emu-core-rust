@@ -1132,7 +1132,10 @@ mod mode_group_tests {
     use super::*;
     use crate::daemon::stop_inside_pane_guard;
     #[cfg(target_os = "macos")]
-    use crate::daemon::{app_handoff_launcher, launchd_handoff_job, launchd_restart_job};
+    use crate::daemon::{
+        app_handoff_launcher, job_handoff, launchd_handoff_job, launchd_instance_pid,
+        launchd_job_label, launchd_restart_job, restart_routes_through_job, JobHandoff, LaunchdJob,
+    };
 
     /// The app hand-off decision (card 01a17f9f15): a bare binary outside
     /// the bundle hands off to the installed wrapper's launcher; the
@@ -1249,6 +1252,105 @@ mod mode_group_tests {
             None,
             "the PAR_MUX_NO_LAUNCHD opt-out keeps the bare fork"
         );
+    }
+
+    /// The job a start consults is the one launchd says it started this
+    /// process as (card 01a2592cd8c2): the installed job's label, or a label
+    /// namespaced under it. Any other `XPC_SERVICE_NAME` — unset, another
+    /// app's service, the sibling log-cap job, whatever a pane carries —
+    /// leaves the installed job as the target.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_job_label_follows_the_service_launchd_named() {
+        assert_eq!(launchd_job_label(None), "com.paulrobello.par-mux");
+        assert_eq!(
+            launchd_job_label(Some("com.paulrobello.par-mux")),
+            "com.paulrobello.par-mux"
+        );
+        assert_eq!(
+            launchd_job_label(Some("com.paulrobello.par-mux.test-4242")),
+            "com.paulrobello.par-mux.test-4242",
+            "a job namespaced under the label is consulted itself"
+        );
+        assert_eq!(
+            launchd_job_label(Some("com.paulrobello.par-mux-logcap")),
+            "com.paulrobello.par-mux",
+            "the sibling log-cap job is not under the label"
+        );
+        assert_eq!(
+            launchd_job_label(Some("application.com.apple.Terminal.1234")),
+            "com.paulrobello.par-mux",
+            "another app's service is not a par-mux job"
+        );
+        assert_eq!(
+            launchd_job_label(Some("0")),
+            "com.paulrobello.par-mux",
+            "a pane may carry any value"
+        );
+    }
+
+    /// `launchctl print <job>` names the process launchd runs as the job on
+    /// one `pid = N` line and prints no such line while the job sits idle.
+    /// Both fixtures are launchd's own output (macOS 27.2, 2026-12-08).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_print_names_the_running_instance_only() {
+        let running = "\
+gui/501/com.paulrobello.par-mux.probe-14558 = {
+\tpath = /private/tmp/probe.plist
+\ttype = LaunchAgent
+\tstate = running
+\tstdout path = /private/tmp/launchd.out.log
+\tdomain = gui/501 [100021]
+\tminimum runtime = 10
+\texit timeout = 5
+\truns = 1
+\tpid = 14571
+\timmediate reason = speculative
+\tlast exit code = (never exited)
+";
+        assert_eq!(launchd_instance_pid(running), Some(14571));
+        let idle = "\
+gui/501/com.paulrobello.par-mux.probe-nr-9 = {
+\ttype = LaunchAgent
+\tstate = not running
+\tminimum runtime = 10
+\texit timeout = 5
+\truns = 1
+\tlast exit code = 0
+";
+        assert_eq!(launchd_instance_pid(idle), None, "an idle job runs nobody");
+    }
+
+    /// A fresh start kickstarts its launchd job only when launchd runs
+    /// ANOTHER process (or none) as that job. The job's own instance serves
+    /// in place: a kickstart would kill it, KeepAlive would relaunch it into
+    /// the same decision, and the job would spin once per throttle interval.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_another_process_kickstarts_the_job() {
+        assert_eq!(job_handoff(None, 7), JobHandoff::Kickstart);
+        assert_eq!(job_handoff(Some(8), 7), JobHandoff::Kickstart);
+        assert_eq!(job_handoff(Some(7), 7), JobHandoff::ServeInPlace);
+    }
+
+    /// The restart route has the same limit: it kickstarts a loaded job
+    /// unless launchd runs THIS process as it, and never an unloaded job.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_job_own_instance_never_routes_its_restart_through_the_job() {
+        let me = std::process::id();
+        let other = me.wrapping_add(1);
+        assert!(restart_routes_through_job(&LaunchdJob::Loaded {
+            instance: None
+        }));
+        assert!(restart_routes_through_job(&LaunchdJob::Loaded {
+            instance: Some(other)
+        }));
+        assert!(!restart_routes_through_job(&LaunchdJob::Loaded {
+            instance: Some(me)
+        }));
+        assert!(!restart_routes_through_job(&LaunchdJob::NotLoaded));
     }
 
     /// The launchd restart route targets only the default instance — the
