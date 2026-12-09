@@ -35,16 +35,28 @@ struct Run {
 
 /// Run the par-mux binary with `args`, bounded by [`CLI_DEADLINE`].
 fn par_mux(args: &[&str]) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_par-mux"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
         .args(args)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Hermetic against the operator's ambient mux env: the attach
         // ladder treats $PAR_MUX_SOCKET as an explicit target, so a caller
         // shell pointing at some daemon would flip every no-flag attach
         // case in this file.
-        .env_remove("PAR_MUX_SOCKET")
+        .env_remove("PAR_MUX_SOCKET");
+    run_par_mux(command)
+}
+
+/// Spawn a configured par-mux `Command` and collect its exit code and
+/// both streams, bounded by [`CLI_DEADLINE`].
+fn run_par_mux(mut command: Command) -> Run {
+    let args = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let mut child = command
+        .stdin(Stdio::null())
         .spawn()
         .expect("par-mux spawns");
     let mut out_pipe = child.stdout.take().expect("stdout piped");
@@ -1508,44 +1520,14 @@ fn gen_config_writes_effective_config_and_refuses_overwrite() {
 /// [`par_mux`] with extra environment entries for the child.
 fn par_mux_with(args: &[&str], env: &[(&str, &str)]) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
-    command.args(args).stdin(Stdio::null());
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (key, value) in env {
         command.env(key, value);
     }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("par-mux spawns");
-    let mut out_pipe = child.stdout.take().expect("stdout piped");
-    let mut err_pipe = child.stderr.take().expect("stderr piped");
-    let out = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out_pipe.read_to_string(&mut s);
-        s
-    });
-    let err = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = err_pipe.read_to_string(&mut s);
-        s
-    });
-    let deadline = Instant::now() + CLI_DEADLINE;
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("poll par-mux") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("par-mux {args:?} did not exit within {CLI_DEADLINE:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    Run {
-        code: status.code(),
-        stdout: out.join().expect("stdout reader"),
-        stderr: err.join().expect("stderr reader"),
-    }
+    run_par_mux(command)
 }
 
 /// `--install-skill` writes the embedded agent skill under `--skills-dir`
@@ -2172,25 +2154,114 @@ fn status_without_a_daemon_hints_and_exits_one() {
     );
 }
 
-/// The collision guard: a bare NAME that spells a command word is
-/// refused instead of silently starting a stray daemon.
+/// [`par_mux`] with everything a NAME-form start would touch pinned inside
+/// `fixture`: the default socket directory, the temp directory and the home
+/// directory. A bare word that slips past the collision guard then starts
+/// its daemon there, never beside the developer's own.
+fn par_mux_in(args: &[&str], fixture: &MuxFixture) -> Run {
+    let home = fixture.dir().join("home");
+    std::fs::create_dir_all(&home).expect("scratch home");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_remove("PAR_MUX_SOCKET")
+        .env_remove("PAR_MUX_CONTROL_SOCKET")
+        // The pane env contract marks a nested daemon: a gate run from
+        // inside a par-mux pane must behave like CI.
+        .env_remove("PAR_MUX_ENV")
+        .env_remove("PAR_MUX_CONFIG")
+        .env("XDG_RUNTIME_DIR", fixture.dir())
+        .env("TMPDIR", fixture.dir())
+        .env("HOME", home)
+        .env("PAR_MUX_NO_APP_WRAPPER", "1")
+        .env("PAR_MUX_NO_LAUNCHD", "1");
+    run_par_mux(command)
+}
+
+/// Where the daemon named `name` binds under [`par_mux_in`]:
+/// `par-mux-<name>.sock` in the fixture.
+fn named_socket(fixture: &MuxFixture, name: &str) -> std::path::PathBuf {
+    fixture.dir().join(format!("par-mux-{name}.sock"))
+}
+
+/// The collision guard: a bare NAME that spells a command word — a control
+/// command, or the tmux spelling of one — is refused with the par-mux
+/// spelling that does what the caller meant, instead of silently starting
+/// a stray daemon. The refusal names the explicit `start` form as the way
+/// to a daemon of that name.
 #[test]
 fn bare_name_matching_a_command_word_is_refused() {
-    // No --socket: the guard's escape hatch is an explicit socket, so the
-    // refusal path is the bare NAME form alone. The guard fires before
-    // anything binds.
-    let run = par_mux(&["list-sessions"]);
+    let fixture = MuxFixture::new("cliwords");
+    for (word, meant) in [
+        ("list", "par-mux ls"),
+        ("ls-sessions", "par-mux ls"),
+        ("list-sessions", "par-mux --cmd list-sessions …"),
+        ("list-panes", "par-mux --cmd list-panes …"),
+        ("list-windows", "par-mux --cmd list-windows …"),
+        ("kill-server", "par-mux --cmd kill-server …"),
+        ("attach-session", "par-mux attach"),
+    ] {
+        let run = par_mux_in(&[word], &fixture);
+        assert_eq!(
+            run.code,
+            Some(2),
+            "par-mux {word} must be refused; stderr: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(&format!("did you mean `{meant}`")),
+            "par-mux {word} must name the form meant: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains(&format!("`par-mux start {word}`")),
+            "par-mux {word} must name the explicit form: {}",
+            run.stderr
+        );
+        assert!(
+            !named_socket(&fixture, word).exists(),
+            "par-mux {word} must start no daemon"
+        );
+    }
+}
+
+/// `par-mux start list`: the verb-first form is deliberate, so it starts
+/// the daemon named `list` that the bare form refuses.
+#[ignore = "load-sensitive: starts a daemon and waits on it; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn start_before_a_command_word_starts_a_daemon_by_that_name() {
+    let fixture = MuxFixture::new("clistartlist");
+    let socket = named_socket(&fixture, "list");
+    let socket_arg = socket.to_str().expect("utf-8 socket path");
+    let state_dir = fixture.state_dir();
+    let start = par_mux_in(
+        &[
+            "start",
+            "list",
+            "--keep-alive",
+            "--state-dir",
+            state_dir.to_str().expect("utf-8 state dir"),
+        ],
+        &fixture,
+    );
+    // Both before any assertion, so a failed check leaves no daemon behind.
+    let served = par_mux(&["--socket", socket_arg, "--cmd", "version"]);
+    let stop = par_mux(&["--socket", socket_arg, "--stop"]);
     assert_eq!(
-        run.code,
-        Some(2),
-        "the guard refuses; stderr: {}",
-        run.stderr
+        start.code,
+        Some(0),
+        "the explicit form starts the daemon: {}",
+        start.stderr
     );
-    assert!(
-        run.stderr.contains("command word"),
-        "the refusal explains itself: {}",
-        run.stderr
+    assert_eq!(
+        served.code,
+        Some(0),
+        "the daemon named list answers on its socket: {}",
+        served.stderr
     );
+    assert_eq!(stop.code, Some(0), "stop: {}", stop.stderr);
 }
 
 /// The reserved name "server" is refused in every name position — bare,

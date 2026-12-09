@@ -3,7 +3,7 @@ name: par-mux
 description: Use when managing par-mux (the terminal multiplexer bundled with par-term) from a script or agent — starting/stopping/restarting the par-mux daemon, creating workspaces, sessions, windows, and panes, spawning panes for dev servers or long-running commands, sending keys or text to a pane, capturing pane output, reading the agent roster (list-agents), reporting agent state via hook reports, resizing/renaming/titling panes, or debugging "no daemon running" and stale-daemon errors. Covers the `par-mux` CLI (client mode) and the pane env contract.
 ---
 
-<!-- PAR_MUX_INTEGRATION_VERSION=8 -->
+<!-- PAR_MUX_INTEGRATION_VERSION=9 -->
 
 # par-mux
 
@@ -46,6 +46,10 @@ par-mux <name> --cmd version    # build stamp — compare against the client bui
 # Verb forms exist alongside the flags (same handlers):
 #   par-mux start|stop|restart [name|--socket P], par-mux status,
 #   par-mux ls (list-sessions), par-mux config [--force]
+# A bare word is a daemon NAME, not a tmux command: par-mux list,
+#   par-mux ls-sessions and par-mux attach-session are refused with the
+#   par-mux spelling (exit 2). A daemon really named that way takes
+#   par-mux start <name>
 ```
 
 `--restart` works when nothing is running (prints a notice, still exits 0).

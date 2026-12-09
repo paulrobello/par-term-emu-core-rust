@@ -200,20 +200,17 @@ pub(super) fn resolve(cli: &mut Cli) -> Result<Mode, ExitCode> {
     // The bare-NAME collision guard (R1): starting a daemon whose NAME
     // spells a command word or a subcommand verb is almost certainly a
     // typo'd invocation that would otherwise silently start a stray
-    // daemon (`par-mux ls` used to boot one named "ls"). An explicit
-    // --socket alongside the name reads as deliberate and is allowed.
+    // daemon (`par-mux ls` used to boot one named "ls"; so did `par-mux
+    // list`, the tmux spelling). An explicit --socket alongside the name
+    // and the verb-first `par-mux start NAME` read as deliberate and are
+    // allowed.
     if !cli.stop && !cli.restart && !verb_drove && cli.socket.is_none() {
         if let Some(name) = cli.name.as_deref() {
-            if par_mux::mux::command::is_command_name(name)
-                || matches!(
-                    name,
-                    "start" | "stop" | "restart" | "status" | "ls" | "attach" | "config"
-                )
-            {
+            if let Some(meant) = command_word_form(name) {
                 eprintln!(
                     "par-mux: {name:?} is a command word, not a daemon name — did you mean \
-                     `par-mux --cmd {name} …` or a subcommand? To start a daemon literally \
-                     named {name:?}, pass --socket"
+                     `{meant}`? To start a daemon literally named {name:?}, run \
+                     `par-mux start {name}`"
                 );
                 return Err(std::process::ExitCode::from(2));
             }
@@ -221,6 +218,33 @@ pub(super) fn resolve(cli: &mut Cli) -> Result<Mode, ExitCode> {
     }
 
     Ok(Mode::Daemon(path))
+}
+
+/// tmux spellings for commands par-mux names differently, each with the
+/// invocation that does what the caller meant. Every other command word
+/// keeps its own spelling behind `--cmd`.
+pub(crate) const TMUX_SPELLINGS: &[(&str, &str)] = &[
+    #[cfg(feature = "attach")]
+    ("attach-session", "par-mux attach"),
+    ("list", "par-mux ls"),
+    ("ls-sessions", "par-mux ls"),
+];
+
+/// The form the caller meant when a bare NAME spells a command word: a
+/// tmux spelling, a control command, or a subcommand verb. `None` for a
+/// plain daemon name.
+pub(crate) fn command_word_form(name: &str) -> Option<String> {
+    if let Some((_, form)) = TMUX_SPELLINGS.iter().find(|(word, _)| *word == name) {
+        return Some((*form).to_string());
+    }
+    if par_mux::mux::command::is_command_name(name) {
+        return Some(format!("par-mux --cmd {name} …"));
+    }
+    matches!(
+        name,
+        "start" | "stop" | "restart" | "status" | "ls" | "attach" | "config"
+    )
+    .then(|| format!("par-mux {name}"))
 }
 
 /// The verb surface (R1): merge a subcommand's args into the flag fields

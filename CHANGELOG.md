@@ -89,6 +89,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   label is namespaced under `com.paulrobello.par-mux`, that job is the one
   consulted, which lets the new `mux_launchd_job` suite load a throwaway
   job without touching the installed one. Card 01a2592cd8c2779fa616dc30d8202f66.
+- par-mux: `par-mux list` silently started a daemon named `list`. A bare
+  word is a daemon name, and the bare-NAME collision guard refused only
+  words that spell a control command or a subcommand, so the tmux
+  spellings par-mux names differently slipped through: `par-mux list`,
+  `par-mux ls-sessions` and `par-mux attach-session` each started a daemon
+  by that name and exited 0 (a second daemon and socket beside the
+  default one after a reboot, 2026-12-09). The guard now refuses them with
+  the par-mux spelling that does what the caller meant (`par-mux ls`,
+  `par-mux attach`) and names `par-mux start <name>` as the way to a daemon
+  that really has that name. `par-mux start list` and an explicit
+  `--socket` still start one. Card 01a25bb0ba09742681100b6271025336.
 - par-mux: one `par-mux --cmd new-window …` could run its command
   twice. When the daemon's reply outlasted the client's 10 s budget on a
   loaded host, the client's hook-only check re-sent the whole command

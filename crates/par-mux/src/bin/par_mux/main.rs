@@ -1136,6 +1136,7 @@ mod mode_group_tests {
         app_handoff_launcher, job_handoff, launchd_handoff_job, launchd_instance_pid,
         launchd_job_label, launchd_restart_job, restart_routes_through_job, JobHandoff, LaunchdJob,
     };
+    use crate::dispatch::{command_word_form, TMUX_SPELLINGS};
 
     /// The app hand-off decision (card 01a17f9f15): a bare binary outside
     /// the bundle hands off to the installed wrapper's launcher; the
@@ -1636,6 +1637,64 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
             None,
             "no close verb, no hint"
         );
+    }
+
+    /// The collision guard's advice: a tmux spelling names the par-mux form
+    /// that does the same thing, a control command its own `--cmd` form, a
+    /// verb word the subcommand, and a plain daemon name advises nothing.
+    #[test]
+    fn command_word_form_names_the_form_the_caller_meant() {
+        assert_eq!(command_word_form("list").as_deref(), Some("par-mux ls"));
+        assert_eq!(
+            command_word_form("ls-sessions").as_deref(),
+            Some("par-mux ls")
+        );
+        assert_eq!(
+            command_word_form("list-panes").as_deref(),
+            Some("par-mux --cmd list-panes …")
+        );
+        assert_eq!(
+            command_word_form("status").as_deref(),
+            Some("par-mux status")
+        );
+        assert_eq!(command_word_form("work"), None);
+        assert_eq!(command_word_form("lss"), None);
+    }
+
+    /// The tmux table stays honest: no entry repeats a word the guard
+    /// already refuses by registry name or subcommand, and every form it
+    /// names exists in this build.
+    #[test]
+    fn tmux_spellings_name_forms_that_exist() {
+        use clap::CommandFactory;
+        let subcommands: Vec<String> = Cli::command()
+            .get_subcommands()
+            .flat_map(|sub| {
+                std::iter::once(sub.get_name().to_string())
+                    .chain(sub.get_all_aliases().map(str::to_string))
+            })
+            .collect();
+        for (word, form) in TMUX_SPELLINGS {
+            assert!(
+                !par_mux::mux::command::is_command_name(word),
+                "{word} repeats a control command's name"
+            );
+            assert!(
+                !subcommands.iter().any(|name| name == word),
+                "{word} repeats a subcommand"
+            );
+            let (_, tail) = form.split_once(' ').expect("`par-mux <rest>`");
+            match tail.strip_prefix("--cmd ") {
+                Some(command) => assert!(
+                    par_mux::mux::command::is_command_name(command),
+                    "{command} is a control command"
+                ),
+                None => assert!(
+                    subcommands.iter().any(|name| name == tail),
+                    "{tail} is a subcommand"
+                ),
+            }
+        }
     }
 
     /// The similarity rule behind the decision: proper prefix, or
