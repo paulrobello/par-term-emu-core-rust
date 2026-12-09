@@ -1324,8 +1324,7 @@ fn poll_reply(
 /// commit names the tab. The `#{pane_user_title}` lookup and
 /// `break-pane -n` ride the real wire grammar here, where the scripted
 /// render suites pin the client's own sequencing. The first pane is the
-/// named one because a fresh attach focuses the window's first pane (the
-/// pane target only names the size report).
+/// named one and is also the daemon-active pane the `-t %0` target names.
 #[cfg(unix)]
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
@@ -1448,6 +1447,64 @@ fn render_mode_promote_names_the_tab_after_the_pane_or_asks() {
     assert!(
         panes.starts_with("%2 ") && panes.lines().count() == 1,
         "the typed tab holds the unnamed pane alone: {panes:?}"
+    );
+    host.killer.kill().ok();
+}
+
+/// A fresh render attach with `-t %N` shows THAT pane focused, through the
+/// real daemon: the second pane is the named one while the daemon's active
+/// pane is the first, so promote names the tab after `%1` without a prompt
+/// only when the renderer's focus is the targeted pane (an unnamed `%0`
+/// would open the `promote to tab` prompt instead).
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn render_mode_fresh_attach_focuses_the_targeted_pane() {
+    let (fixture, _daemon, mut client) = fixture_with_session("freshfocus");
+    wait_shell_ready(&mut client, &fixture, "$0", "freshfocus");
+    common::send(&mut client, "split-window -t %0").expect("split");
+    common::send(&mut client, "select-pane -t %1 -T 'second tool'").expect("name the pane");
+    common::send(&mut client, "select-pane -t %0").expect("daemon-active pane is the first");
+    let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", "%1"]);
+    expect_output(
+        &host,
+        b"\x1b[?1002h",
+        Duration::from_secs(10),
+        "render client up (mouse reporting enabled)",
+    );
+    let mut got = wait_for_output(&host, b"second tool", Duration::from_secs(10));
+    screen_stable(
+        &host,
+        &mut got,
+        Duration::from_millis(500),
+        Duration::from_secs(10),
+    );
+    let _ = drain_host(&host);
+
+    host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
+    host.to_child.flush().ok();
+    let windows = poll_reply(&mut client, "list-windows -t $0", |rows| {
+        rows.iter().any(|row| row.contains("* second tool"))
+    });
+    let promoted = windows
+        .iter()
+        .find(|row| row.contains("* second tool"))
+        .and_then(|row| row.split_whitespace().next())
+        .map(str::to_string);
+    assert!(
+        promoted.is_some(),
+        "promote acted on the targeted pane %1. windows: {windows:?} stderr: {}",
+        stderr.lock().unwrap()
+    );
+    let panes = common::send(
+        &mut client,
+        &format!("list-panes -t {}", promoted.expect("checked")),
+    )
+    .expect("list-panes")
+    .join("\n");
+    assert!(
+        panes.starts_with("%1 ") && panes.lines().count() == 1,
+        "the promoted tab holds the targeted pane alone: {panes:?}"
     );
     host.killer.kill().ok();
 }

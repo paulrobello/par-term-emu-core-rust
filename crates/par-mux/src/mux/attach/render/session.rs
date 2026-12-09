@@ -722,6 +722,12 @@ impl WindowSession {
             .map_err(|err| err.to_string())?;
         self.zoomed = layout_event.2.contains('Z');
         self.renderer.apply_layout(layout);
+        // `pane` is the resolver's choice: the targeted pane, or the
+        // daemon's `*`-marked one for a window or session target. Without
+        // this the renderer falls back to the first pane in layout order.
+        if let Some(id) = pane.strip_prefix('%').and_then(|n| n.parse::<u32>().ok()) {
+            self.renderer.focus(id);
+        }
         // A panel up at launch (`sidebar-on-launch`) needs its sections
         // for the first frame.
         if self.sidebar.is_on() {

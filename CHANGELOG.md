@@ -75,6 +75,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux attach: a fresh render attach focuses the pane it resolved. The
+  seed reported the targeted pane's size but never gave it to the renderer,
+  which fell back to the window's first pane, so `attach -t %N` started with
+  the wrong pane focused and promote, split, kill and rename acted on it. A
+  window or session target now focuses the daemon's `*`-marked active pane,
+  the rule a re-seed already followed.
 - par-mux: a launchd job whose program is the par-mux binary itself looped
   while no daemon was running (macOS). `scripts/fleet_update_par_mux.sh`
   deploys the binary into the Par-mux.app bundle, and launchd then starts
