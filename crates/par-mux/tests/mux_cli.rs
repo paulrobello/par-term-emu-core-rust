@@ -2341,6 +2341,50 @@ fn send_keys_enter_flag_runs_the_line() {
     }
 }
 
+/// A grid request over the caps is refused and the daemon keeps serving:
+/// one oversized `new-session` used to abort it on allocation and take
+/// every session with it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_oversized_grid_request_is_refused_and_the_daemon_keeps_serving() {
+    let fixture = MuxFixture::new("clihuge");
+    let _daemon = spawn_daemon(&fixture);
+    wait_listening(fixture.socket());
+    let socket = fixture.socket();
+    cmd_ok(socket, "new-session -s victim -- sleep 30");
+    let pane = pane_ids(&cmd_ok(socket, "list-panes -t $0"))
+        .first()
+        .expect("the victim session has a pane")
+        .clone();
+    for command in [
+        "new-session -s huge -x 65535 -y 65535".to_string(),
+        "new-session -s wide -x 1001".to_string(),
+        format!("resize-pane -t {pane} -x 65535 -y 65535"),
+    ] {
+        let run = cmd(socket, &command);
+        assert_eq!(run.code, Some(1), "{command}; stderr: {}", run.stderr);
+        assert!(
+            run.stderr.contains("exceeds"),
+            "{command} must name the cap: {}",
+            run.stderr
+        );
+    }
+    let sessions = cmd_ok(socket, "list-sessions");
+    assert!(
+        sessions.contains("victim"),
+        "the daemon still serves the earlier session: {sessions}"
+    );
+    assert!(
+        !sessions.contains("huge") && !sessions.contains("wide"),
+        "no oversized session exists: {sessions}"
+    );
+    assert_eq!(
+        cmd(socket, "new-session -s edge -x 1000 -y 500").code,
+        Some(0),
+        "the cap itself is accepted"
+    );
+}
+
 /// The trailing start command runs in the created session's first pane
 /// (R4): no shell prompt, the command's output is the pane's content.
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]

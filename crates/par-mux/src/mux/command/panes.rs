@@ -306,8 +306,8 @@ pub(super) fn parse_resize_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
         });
     }
     // The absolute form: -x COLS and/or -y ROWS, at least one.
-    let cols = a.size("-x")?;
-    let rows = a.size("-y")?;
+    let cols = a.size("-x", MAX_CLIENT_COLS)?;
+    let rows = a.size("-y", MAX_CLIENT_ROWS)?;
     // tmux takes one direction flag; the first of the four wins.
     let direction_flag = [
         ("-L", ResizeDirection::Left),

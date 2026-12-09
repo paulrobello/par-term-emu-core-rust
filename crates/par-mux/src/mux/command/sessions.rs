@@ -69,8 +69,8 @@ pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
     // initial grid extents — parity with `new-window`'s flag set.
     let window_name = a.quoted_flag("-n")?;
     let start_dir = a.quoted_flag("-c")?;
-    let cols = a.size("-x")?;
-    let rows = a.size("-y")?;
+    let cols = a.size("-x", MAX_CLIENT_COLS)?;
+    let rows = a.size("-y", MAX_CLIENT_ROWS)?;
     let restore_start_command = parse_restore_start_command(&a, command.as_deref())?;
     Ok(MuxCommand::NewSession {
         name,

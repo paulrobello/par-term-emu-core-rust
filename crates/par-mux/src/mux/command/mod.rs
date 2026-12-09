@@ -1038,9 +1038,9 @@ pub fn parse_line(line: &str) -> Result<Line, String> {
     }
 }
 
-/// cap: Columns a par-mux client may report for a window grid (`refresh-client -C`).
+/// cap: Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`).
 pub(crate) const MAX_CLIENT_COLS: u16 = 1000;
-/// cap: Rows a par-mux client may report for a window grid (`refresh-client -C`).
+/// cap: Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`).
 pub(crate) const MAX_CLIENT_ROWS: u16 = 500;
 /// cap: Pixels per cell axis a par-mux client may report (`refresh-client -p`).
 pub(crate) const MAX_CELL_PIXELS: u16 = 512;
@@ -1374,10 +1374,12 @@ impl<'a> Args<'a> {
         }
     }
 
-    /// A positive single-dimension size flag (`-x 120`, `-y 40`) —
-    /// [`parse_size_flag`] over [`Self::flag`].
-    fn size(&self, flag_name: &str) -> Result<Option<u16>, String> {
-        parse_size_flag(&self.flag(flag_name), flag_name, self.name)
+    /// A positive single-dimension size flag (`-x 120`, `-y 40`) in
+    /// `1..=max` — the same ceiling as [`Self::size_pair`], so neither
+    /// path can ask for a grid big enough to abort the daemon on
+    /// allocation.
+    fn size(&self, flag_name: &str, max: u16) -> Result<Option<u16>, String> {
+        parse_size_flag(&self.flag(flag_name), flag_name, self.name, max)
     }
 
     /// A `WxH` size-pair flag (`-C 120x40`) — the renderer-report form —
@@ -1629,11 +1631,12 @@ pub(crate) fn shell_split(raw: &str) -> Vec<String> {
 ///
 /// `None` flag means `None` value (the flag is absent); a present flag with
 /// a missing or malformed value is an error, as is zero — tmux panes are
-/// always at least one cell.
+/// always at least one cell — and so is a value over `max`.
 fn parse_size_flag(
     raw: &Option<String>,
     flag_name: &str,
     command: &str,
+    max: u16,
 ) -> Result<Option<u16>, String> {
     let Some(raw) = raw else { return Ok(None) };
     let parsed: u16 = raw
@@ -1643,6 +1646,9 @@ fn parse_size_flag(
         return Err(format!(
             "{command}: {flag_name} size must be positive: {raw}"
         ));
+    }
+    if parsed > max {
+        return Err(format!("{command}: {flag_name} size exceeds {max}: {raw}"));
     }
     Ok(Some(parsed))
 }

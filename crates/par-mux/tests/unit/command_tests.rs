@@ -1429,6 +1429,40 @@ fn resize_pane_absolute_rejects_zero_and_mixed_forms() {
     );
 }
 
+/// `-x`/`-y` take the same ceiling as the size pair: a client cannot ask
+/// `new-session` or `resize-pane` for a grid big enough to abort the
+/// daemon on allocation.
+#[test]
+fn single_dimension_sizes_reject_values_over_the_caps() {
+    for line in [
+        "new-session -s huge -x 65535 -y 65535",
+        "new-session -x 1001",
+        "new-session -y 501",
+        "resize-pane -t %0 -x 65535 -y 65535",
+        "resize-pane -t %0 -x 1001",
+        "resize-pane -t %0 -y 501",
+    ] {
+        let err = parse_command(line).expect_err(line);
+        assert!(err.contains("exceeds"), "{line}: {err}");
+    }
+    assert_eq!(
+        parse_command("resize-pane -t %0 -x 1000 -y 500").unwrap(),
+        MuxCommand::ResizePane {
+            pane: Target::Id(PaneId(0)),
+            adjustment: ResizeAdjustment::Absolute {
+                cols: Some(MAX_CLIENT_COLS),
+                rows: Some(MAX_CLIENT_ROWS)
+            }
+        }
+    );
+    let MuxCommand::NewSession { cols, rows, .. } =
+        parse_command("new-session -x 1000 -y 500").unwrap()
+    else {
+        panic!("not new-session");
+    };
+    assert_eq!((cols, rows), (Some(1000), Some(500)));
+}
+
 #[test]
 fn parses_resize_pane_zoom_toggle() {
     assert_eq!(
