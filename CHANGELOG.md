@@ -114,9 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that really has that name. `par-mux start list` and an explicit
   `--socket` still start one. Card 01a25bb0ba09742681100b6271025336.
 - par-mux: defects from the 2026-12-09 adversarial test of 0.98.0 (card
-  01a25bb7c95774758602b064c53c58b1), each with a regression test. The
-  security-natured findings (PM-004, PM-005, PM-007, PM-011, PM-012) are
-  held for review and are not in this entry.
+  01a25bb7c95774758602b064c53c58b1), each with a regression test.
   - PM-001: a daemon start removed whatever sat at the `--socket` path.
     Only a socket file is reclaimed now. Anything else is refused by name
     before anything is forked, and the bare autostart logs it and exits 0
@@ -126,15 +124,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `resize-pane` now take the 1000x500 cap every grid report already had.
   - PM-003: already fixed by the client never re-sending a command
     (`eb3dce9f`); its repro script now prints the expected behavior.
+  - PM-004: a newline inside a `--cmd` argument ran a second command,
+    `kill-server` included. The client refuses CR or LF with exit 2, and
+    `MuxClient` refuses it with `InvalidInput`.
+  - PM-005: the lines after a split or hostile hook frame ran as control
+    commands. A connection carries JSON only once it has sent a hook
+    frame, a frame that is not JSON closes it, and the skill's example is
+    one line.
   - PM-006: a state file that existed but could not be read was treated
     as absent and then overwritten. It is quarantined like a corrupt file
     and the start restores through `.lastgood`.
+  - PM-007: a plugin named `..` installed its files over the state
+    directory, and removing it deleted that directory. Plugin names are
+    one plain directory name; install, update and remove refuse anything
+    else.
   - PM-009: the render client aborted on a terminal narrower than its
     chrome (a status flash beside the help chip, or the side panel). Both
     painters clip to the frame.
   - PM-010: `par-mux control` lost the tail of a large piped input and
     exited 0. It now waits for the daemon to answer every forwarded line;
     a refused line exits 1 and an unanswered one exits 2.
+  - PM-011: an uploaded file name kept shell metacharacters, so the pasted
+    path ran code when Enter followed. Every other character becomes `_`.
+  - PM-012: `--install-agent-hooks` replaced a symlinked config file with
+    a world-writable regular file. It writes through the link, keeps the
+    target's mode without the group and other write bits, and creates new
+    files 0600.
   - PM-008 (about 94 MB of live scrollback per flooding pane) is not
     fixed here; it has its own card, 01a25c17bd97745cb21937680c87caeb.
 - par-mux: the daemon ignores SIGUSR1, SIGUSR2 and SIGALRM, which used to
