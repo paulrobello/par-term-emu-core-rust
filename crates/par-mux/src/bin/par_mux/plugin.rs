@@ -185,6 +185,8 @@ fn list(dir: &std::path::Path) -> Result<String, String> {
 }
 
 fn remove(dir: &std::path::Path, name: &str) -> Result<String, String> {
+    // The name comes off the command line and names a directory to delete.
+    par_mux::mux::plugins::validate_plugin_name(name)?;
     let mut records = read_installations(dir)?;
     let before = records.len();
     records.retain(|record| record.name != name);
@@ -202,6 +204,7 @@ fn remove(dir: &std::path::Path, name: &str) -> Result<String, String> {
 }
 
 fn update(dir: &std::path::Path, name: &str, trust: bool) -> Result<String, String> {
+    par_mux::mux::plugins::validate_plugin_name(name)?;
     let records = read_installations(dir)?;
     let record = records
         .iter()

@@ -87,22 +87,35 @@ impl Hook {
     }
 }
 
+/// Whether `name` is one plain directory name: letters, digits, dashes,
+/// dots, and underscores, starting with a letter or digit, and never a
+/// dot-run or a parent-directory spelling. A plugin's directory is always
+/// `plugins/<name>`, so any other shape could reach outside it.
+pub fn validate_plugin_name(name: &str) -> Result<(), String> {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        && !name.contains("..");
+    if plain {
+        Ok(())
+    } else {
+        Err(format!(
+            "plugin names are letters, digits, dashes, dots, and underscores, start with a \
+             letter or digit, and never contain \"..\": {name:?}"
+        ))
+    }
+}
+
 /// Parse and validate a manifest: the name is a safe directory name, every
 /// hook names a known event, no command is empty, timeouts are in range.
 pub fn parse_manifest(text: &str) -> Result<PluginManifest, String> {
     let manifest: PluginManifest =
         toml::from_str(text).map_err(|err| format!("manifest: {err}"))?;
-    if manifest.name.is_empty()
-        || !manifest
-            .name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
-    {
-        return Err(format!(
-            "plugin names are letters, digits, dashes, dots, and underscores: {:?}",
-            manifest.name
-        ));
-    }
+    validate_plugin_name(&manifest.name)?;
     if manifest.version.is_empty() {
         return Err("plugin version is required".to_string());
     }
@@ -434,6 +447,23 @@ mod tests {
                 .effective_timeout_ms(),
             3_000
         );
+    }
+
+    /// A plugin name is one directory name under `plugins/`: dot-runs,
+    /// hidden names, and parent-directory spellings are refused.
+    #[test]
+    fn plugin_names_are_one_plain_directory_name() {
+        for name in ["bell", "a", "my-plugin_2", "v1.0"] {
+            validate_plugin_name(name).unwrap_or_else(|err| panic!("{name:?}: {err}"));
+        }
+        for name in [
+            "", ".", "..", "...", ".hidden", "a..b", "a/b", "a\\b", "bell ",
+        ] {
+            assert!(
+                validate_plugin_name(name).is_err(),
+                "{name:?} must be refused"
+            );
+        }
     }
 
     #[test]

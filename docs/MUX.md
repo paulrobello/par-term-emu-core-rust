@@ -1539,7 +1539,7 @@ The installer paths: `curl -fsSL https://raw.githubusercontent.com/paulrobello/p
 
 ## Plugin System
 
-A plugin is a directory with a `par-mux-plugin.toml` manifest whose hooks run shell commands when the daemon emits matching control notifications. Plugins live under `<state-dir>/par-mux/plugins/<name>/`; the daemon loads them at startup and `reload-config` re-reads the directory (an install or removal takes effect without a restart).
+A plugin is a directory with a `par-mux-plugin.toml` manifest whose hooks run shell commands when the daemon emits matching control notifications. Plugins live under `<state-dir>/par-mux/plugins/<name>/`; the daemon loads them at startup and `reload-config` re-reads the directory (an install or removal takes effect without a restart). The manifest's `name` is one plain directory name — letters, digits, dashes, dots, and underscores, starting with a letter or digit and never containing `..` — and `plugin install`, `update` and `remove` refuse any other shape before touching anything. Until 2026-12-09 a name of `..` installed a plugin's files over `<state-dir>/par-mux` itself, and `plugin remove ..` deleted that directory (pinned by `a_plugin_name_must_stay_inside_the_plugins_directory`).
 
 ```toml
 name = "bell"

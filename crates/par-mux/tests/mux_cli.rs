@@ -1950,6 +1950,75 @@ fn plugin_install_refuses_invalid_manifests() {
     assert!(run.stderr.contains("carries no par-mux-plugin.toml"));
 }
 
+/// A plugin name is one directory name under `plugins/`. `..` once let an
+/// install write a plugin's files over the whole state directory, and
+/// removing it delete that directory. Install and remove both refuse
+/// such names before touching anything.
+#[test]
+fn a_plugin_name_must_stay_inside_the_plugins_directory() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let state = root.path().join("state");
+    let state_str = state.to_str().expect("utf-8").to_string();
+    // What an escaping install would write over, and remove delete.
+    let state_dir = state.join("par-mux");
+    std::fs::create_dir_all(state_dir.join("plugins")).unwrap();
+    std::fs::write(state_dir.join("daemon.state.json"), b"{\"planted\":false}").unwrap();
+    std::fs::write(state_dir.join("keep.txt"), b"keep").unwrap();
+
+    for name in ["..", ".", "...", ".hidden", "a..b", "a/b"] {
+        let source = root.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("par-mux-plugin.toml"),
+            format!(
+                "name = \"{name}\"\nversion = \"1\"\n[[hook]]\nevent = \"pane-exited\"\n\
+                 command = \"true\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(source.join("daemon.state.json"), b"{\"planted\":true}").unwrap();
+        let run = par_mux_with(
+            &[
+                "--state-dir",
+                &state_str,
+                "plugin",
+                "install",
+                source.to_str().unwrap(),
+                "--trust",
+            ],
+            &[],
+        );
+        assert_eq!(run.code, Some(2), "{name:?}; stderr: {}", run.stderr);
+        assert!(
+            run.stderr.contains("plugin names"),
+            "{name:?} is refused as a name: {}",
+            run.stderr
+        );
+        assert_eq!(
+            std::fs::read(state_dir.join("daemon.state.json")).unwrap(),
+            b"{\"planted\":false}",
+            "{name:?} must not write over the state directory"
+        );
+        assert_eq!(std::fs::read(state_dir.join("keep.txt")).unwrap(), b"keep");
+        std::fs::remove_dir_all(&source).unwrap();
+    }
+
+    // A record an older binary left behind does not let remove out of the
+    // directory either.
+    std::fs::write(
+        state_dir.join("plugins").join("installed.json"),
+        b"[{\"name\":\"..\",\"version\":\"1\",\"source\":\"x\",\"installed_unix_ms\":1}]",
+    )
+    .unwrap();
+    let run = par_mux_with(&["--state-dir", &state_str, "plugin", "remove", ".."], &[]);
+    assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("plugin names"), "{}", run.stderr);
+    assert!(
+        state_dir.join("daemon.state.json").exists() && state_dir.join("keep.txt").exists(),
+        "the state directory is intact"
+    );
+}
+
 /// A user config with comments keeps every comment through machine edits.
 #[test]
 fn machine_edits_preserve_the_users_comments() {
