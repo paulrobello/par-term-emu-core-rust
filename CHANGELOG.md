@@ -75,6 +75,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- fleet: `make fleet-par-mux-update` no longer takes a lenny's named
+  par-mux daemons down (`scripts/fleet_update_par_mux.sh`). The Linux step
+  ran `pkill -f /usr/local/bin/par-mux`, which matched every daemon run
+  from that binary, the feed-it units' named ones included, and only the
+  default daemon was restarted afterward. It now replaces the binary by
+  rename and restarts the default daemon alone. A default daemon that still
+  reports the old version after the restart fails the run naming the host.
+  The self-test runs the swap against a fake named daemon. Card
+  01a2575144ec74768478df42b6192910.
 - par-mux restore: one agent conversation resumes in one pane. A state file
   that carried the same live session on two panes (a conversation resumed
   into a worktree pane while the original pane kept its older claim)

@@ -1,7 +1,7 @@
 .PHONY: help build build-release build-streaming dev-streaming app test test-rust test-rust-streaming test-python test-pty coverage coverage-html coverage-python clean install install-force python-install python-uninstall par-mux-install par-mux-uninstall streamer-uninstall uninstall dev fmt lint check \
         examples examples-basic examples-pty examples-streaming examples-all setup-venv watch test-integrations \
         typecheck clippy fmt-python lint-python lint-check checkall checkall-ci test-mux-ci test-python-streaming-ci cross-target-check check-features check-feature-combos bench pre-commit-install pre-commit-uninstall \
-        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check pypi-quota-check set-version version-train-check audit-deps \
+        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check pypi-quota-check fleet-update-check set-version version-train-check audit-deps \
         mux-manual-seed mux-package-check rustdoc-check \
         pre-commit-run pre-commit-update deploy \
         proto-generate proto-rust proto-typescript proto-clean \
@@ -80,6 +80,7 @@ help:
 	@echo "  core-version-check - Fail when crates/par-term-emu-core's version or the root's exact pin on it drifts from the root version (ARC-007)"
 	@echo "  package-exclude-check - Fail when the root [package] exclude list drifts from the ARC-011 baseline or cargo package --list ships a forbidden path (ARC-011)"
 	@echo "  workflow-toolchain-check - Fail when a workflow rust-toolchain/toolchain pin is older than Cargo.toml's rust-version floor (card 01a1f77c)"
+	@echo "  fleet-update-check - Self-test the fleet par-mux update script (arch map, version check, restart announcement, Linux swap leaves named daemons running)"
 	@echo "  pypi-quota-check - Self-test the PyPI project-storage preflight deployment.yml runs before the release gate and before the first upload (card 01a25301be)"
 	@echo "  set-version VERSION=X.Y.Z - Rewrite the whole version train (5 versions, 3 exact pins, Cargo.lock) in one step; derive excluded (ARC-009)"
 	@echo "  version-train-check - Self-test the set-version writer against a temp copy of the train (ARC-009)"
@@ -688,6 +689,11 @@ workflow-toolchain-check:
 pypi-quota-check:
 	python3 scripts/check_pypi_quota.py --self-test
 
+# The fleet update script's offline self-test: the Linux swap must leave
+# named daemons running (card 01a2575144ec). No network, no host.
+fleet-update-check:
+	bash scripts/fleet_update_par_mux.sh --self-test
+
 # ARC-009: the writer for the lockstep train the two checks above verify.
 # Refuses (writes nothing) unless every site matches the current version once.
 set-version:
@@ -856,7 +862,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check pypi-quota-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"

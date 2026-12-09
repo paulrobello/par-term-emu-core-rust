@@ -12,8 +12,13 @@
 #     the job is spawn-throttled.
 #   - lenny1/2/6 (Linux, root): /usr/local/bin/par-mux, self-daemonized
 #     (no service manager). Deploy the release asset for the host's own
-#     `uname -m` and restart with `par-mux --restart --no-attach` (a
-#     wedged daemon needs pkill first).
+#     `uname -m`, replace the binary by rename, and restart the default
+#     daemon with `par-mux --restart --no-attach`. Nothing is killed by
+#     binary path: the lennys also run named daemons (feed-it units) from
+#     the same binary, and `pkill -f /usr/local/bin/par-mux` took them
+#     down too. A default daemon that still reports the old version after
+#     the restart fails the run naming the host, and is stopped by its pid
+#     by hand before the update is run again.
 #
 # A binary of the wrong architecture fails only when it is exec'd, and on
 # this path that is after the daemon has been stopped — so each Linux
@@ -99,6 +104,20 @@ verify_version() { # $1 = host, $2 = the version line
             return 1
             ;;
     esac
+}
+
+# The remote step of a Linux update. The binary is replaced by rename so a
+# running daemon keeps its old inode, and only the default daemon restarts
+# (`--restart` acts on the default socket): named daemons run from the same
+# binary path, and a pkill by that path took them down too.
+linux_swap_script() { # $1 = installed binary, $2 = staged binary, $3 = settle seconds
+    printf '%s' "set -e
+        cp '$2' '$1.new'
+        chmod +x '$1.new'
+        mv -f '$1.new' '$1'
+        rm -f '$2'
+        '$1' --restart --no-attach 2>&1 | tail -1
+        sleep $3"
 }
 
 # --- The restart announcement ------------------------------------------------
@@ -396,8 +415,43 @@ self_test() {
         fi
     done
     announce_self_test
-    echo "self-test ok: arch mapping, unsupported arch refused, version check accepts only the tag's version, restart announcement"
+    linux_swap_self_test
+    echo "self-test ok: arch mapping, unsupported arch refused, version check accepts only the tag's version, restart announcement, Linux swap leaves named daemons alone"
 }
+
+# The Linux swap, run for real against fakes: the installed binary is
+# replaced by rename, the new one is asked to restart the default daemon
+# only, and a process whose argv names the same binary keeps running.
+linux_swap_self_test() (
+    local TMP installed staged script named_pid
+    TMP="$(mktemp -d)"
+    fail() { echo "self-test: $*" >&2; kill "${named_pid:-0}" 2>/dev/null || true; rm -rf "$TMP"; exit 1; }
+    installed="$TMP/par-mux"
+    staged="$TMP/par-mux-deploy"
+    printf '#!/bin/sh\necho old\n' >"$installed"
+    printf '#!/bin/sh\necho "new $*" >>"%s/calls"\n' "$TMP" >"$staged"
+    chmod +x "$installed" "$staged"
+    # A named daemon: a process whose argv names the installed binary, the
+    # shape the old pkill -f pattern matched.
+    (exec -a "$installed list" sleep 30) &
+    named_pid=$!
+    script="$(linux_swap_script "$installed" "$staged" 0)"
+    case "$script" in *pkill*) fail "the swap must not kill by binary path" ;; esac
+    sh -c "$script" >/dev/null || fail "the swap script failed"
+    kill -0 "$named_pid" 2>/dev/null || fail "the named daemon did not survive the swap"
+    [ ! -e "$staged" ] || fail "the staged binary must be removed"
+    [ -x "$installed" ] || fail "the installed binary must be in place"
+    [ "$(cat "$TMP/calls")" = "new --restart --no-attach" ] \
+        || fail "the new binary must restart the default daemon only: $(cat "$TMP/calls" 2>&1)"
+    # Control: a swap whose staged binary is missing stops before restarting.
+    rm -f "$TMP/calls"
+    if sh -c "$(linux_swap_script "$installed" "$TMP/absent" 0)" >/dev/null 2>&1; then
+        fail "a missing staged binary must fail the swap"
+    fi
+    [ ! -e "$TMP/calls" ] || fail "nothing may restart after a failed copy"
+    kill "$named_pid" 2>/dev/null || true
+    rm -rf "$TMP"
+)
 
 if [ "${1:-}" = "--self-test" ]; then
     self_test
@@ -501,15 +555,11 @@ update_linux_host() { # $1 = host, $2 = asset arch
         finish_dry_run "$host"
         return 0
     fi
-    ssh -o BatchMode=yes "$host" '
-        pkill -f "/usr/local/bin/par-mux" 2>/dev/null || true
-        sleep 2
-        cp /tmp/par-mux-deploy /usr/local/bin/par-mux
-        chmod +x /usr/local/bin/par-mux
-        rm -f /tmp/par-mux-deploy
-        par-mux --restart --no-attach 2>&1 | tail -1
-        sleep 4'
-    verify_version "$host" "$(daemon_version "$host")"
+    ssh -o BatchMode=yes "$host" "$(linux_swap_script /usr/local/bin/par-mux /tmp/par-mux-deploy 4)"
+    if ! verify_version "$host" "$(daemon_version "$host")"; then
+        echo "fleet_update: ${host}: the default daemon did not take the new binary; named daemons were left running; stop the default one by its pid and run the update again" >&2
+        return 1
+    fi
     echo "--- ${host}: done"
 }
 
