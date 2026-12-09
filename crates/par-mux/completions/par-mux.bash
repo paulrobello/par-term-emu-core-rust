@@ -227,6 +227,10 @@ _par__mux() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --otel-enabled)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --otel-endpoint)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0

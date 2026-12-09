@@ -1189,7 +1189,9 @@ extern "C" fn on_sigterm(_signum: i32) {
 /// terminal must survive that terminal's hangup and stray Ctrl-C/Ctrl-Z —
 /// tmux installs the same ignore set on its server. SIGHUP: closing
 /// terminal; SIGINT/SIGQUIT: Ctrl-C / Ctrl-\; SIGTSTP: Ctrl-Z; SIGPIPE: a
-/// client socket closing mid-write.
+/// client socket closing mid-write. SIGUSR1, SIGUSR2 and SIGALRM are
+/// ignored as well: nothing in the daemon uses them, and with the default
+/// disposition a stray one terminated the process without the final save.
 #[cfg(unix)]
 fn install_signal_handlers() -> std::io::Result<()> {
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler};
@@ -1206,16 +1208,19 @@ fn install_signal_handlers() -> std::io::Result<()> {
         SaFlags::empty(),
         signal::SigSet::empty(),
     );
-    for terminal_signal in [
+    for discarded in [
         signal::SIGHUP,
         signal::SIGINT,
         signal::SIGQUIT,
         signal::SIGPIPE,
         signal::SIGTSTP,
+        signal::SIGUSR1,
+        signal::SIGUSR2,
+        signal::SIGALRM,
     ] {
         // SAFETY: SIG_IGN runs no handler code, so no signal-safety
         // requirement applies.
-        unsafe { signal::sigaction(terminal_signal, &ignore) }.map_err(std::io::Error::other)?;
+        unsafe { signal::sigaction(discarded, &ignore) }.map_err(std::io::Error::other)?;
     }
     Ok(())
 }
@@ -1231,6 +1236,8 @@ mod signal_tests {
     /// with the shutdown handle unset in tests, stores nothing and
     /// returns). This is the SIGHUP half of the detached-start contract:
     /// closing the ssh session that started the daemon must not kill it.
+    /// The user and alarm signals are discarded too: each used to
+    /// terminate the daemon outright, with no final save.
     #[test]
     fn terminal_generated_signals_are_ignored_and_sigterm_shuts_down() {
         use nix::sys::signal;
@@ -1241,6 +1248,9 @@ mod signal_tests {
             signal::SIGQUIT,
             signal::SIGPIPE,
             signal::SIGTSTP,
+            signal::SIGUSR1,
+            signal::SIGUSR2,
+            signal::SIGALRM,
         ] {
             // SAFETY: raise takes only the signal number and cannot fail
             // for a delivered, ignored signal.

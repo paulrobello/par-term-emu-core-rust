@@ -196,8 +196,17 @@ struct Cli {
 
     /// Export OpenTelemetry metrics over OTLP (default off; zero OTLP calls
     /// when off — kanban 01a18d2606). Daemon-only: a --cmd client or attach
-    /// invocation ignores these flags.
-    #[arg(long, default_value = "false", env = "PAR_MUX_OTEL_ENABLED")]
+    /// invocation ignores these flags. `--otel-enabled[=BOOL]` and the env
+    /// tier take true/false, yes/no, on/off, 1/0.
+    #[arg(
+        long,
+        default_value = "false",
+        default_missing_value = "true",
+        num_args = 0..=1,
+        require_equals = true,
+        env = "PAR_MUX_OTEL_ENABLED",
+        value_parser = parse_otel_enabled
+    )]
     otel_enabled: bool,
 
     /// OTLP collector endpoint for the metrics exporter
@@ -957,6 +966,14 @@ fn run_agent_extension_action(install: bool) -> std::process::ExitCode {
     }
 }
 
+fn parse_otel_enabled(value: &str) -> Result<bool, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Ok(true),
+        "false" | "no" | "off" | "0" | "" => Ok(false),
+        _ => Err("expected true/false, yes/no, on/off, or 1/0".to_string()),
+    }
+}
+
 mod daemon;
 mod dispatch;
 mod machine;
@@ -1442,6 +1459,26 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
         assert_eq!(cli.otel_service_name, "par-mux");
         let cli = Cli::try_parse_from(["par-mux", "--otel-enabled"]).unwrap();
         assert!(cli.otel_enabled);
+        // The flag and the env tier share one lenient bool grammar: the
+        // env var with `1`, `yes` or `on` used to fail every invocation.
+        for (value, expected) in [
+            ("true", true),
+            ("yes", true),
+            ("on", true),
+            ("1", true),
+            ("false", false),
+            ("no", false),
+            ("off", false),
+            ("0", false),
+        ] {
+            let cli = Cli::try_parse_from(["par-mux", &format!("--otel-enabled={value}")])
+                .unwrap_or_else(|err| panic!("--otel-enabled={value}: {err}"));
+            assert_eq!(cli.otel_enabled, expected, "--otel-enabled={value}");
+        }
+        assert!(
+            Cli::try_parse_from(["par-mux", "--otel-enabled=maybe"]).is_err(),
+            "an unknown spelling is still a usage error"
+        );
     }
 
     #[test]

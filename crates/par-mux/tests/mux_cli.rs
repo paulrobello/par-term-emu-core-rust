@@ -449,6 +449,47 @@ fn a_pane_reaches_its_daemon_through_par_mux_bin() {
     }
 }
 
+/// A relative `--socket` is resolved against the working directory before
+/// the daemon seeds its panes, so `PAR_MUX_SOCKET` is always absolute and
+/// a pane started in another directory still reaches its own daemon. The
+/// variable used to carry the relative spelling verbatim.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[cfg(unix)]
+#[test]
+fn a_relative_socket_path_reaches_panes_as_an_absolute_path() {
+    let fixture = MuxFixture::new("clirelsock");
+    let elsewhere = fixture.dir().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("the pane's directory");
+    let child = Command::new(env!("CARGO_BIN_EXE_par-mux"))
+        .args(["--socket", "rel.sock", "--state-dir"])
+        .arg(fixture.state_dir())
+        .arg("--foreground")
+        .current_dir(fixture.dir())
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("daemon spawns");
+    let mut daemon = DaemonGuard::wrap(child);
+    let socket = fixture.dir().join("rel.sock");
+    wait_listening(&socket);
+
+    cmd_ok(
+        &socket,
+        &format!(
+            r#"new-session -s env -c '{}' -- sh -c 'case "$PAR_MUX_SOCKET" in /*) "$PAR_MUX_BIN" --socket "$PAR_MUX_SOCKET" --cmd version >/dev/null && echo SOCKET_OK ;; esac; sleep 30'"#,
+            elsewhere.display().to_string().replace('\'', r"'\''")
+        ),
+    );
+    let pane = pane_ids(&cmd_ok(&socket, "list-panes -t $0"))
+        .first()
+        .expect("the session has a pane")
+        .clone();
+    wait_line(&socket, &pane, "SOCKET_OK");
+    common::sigterm_clean(&mut daemon);
+}
+
 /// Wait until `pane`'s screen has a line equal to `want`.
 fn wait_line(socket: &Path, pane: &str, want: &str) {
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -2358,6 +2399,38 @@ fn cmd_without_a_daemon_hints_the_start_command() {
     );
 }
 
+/// `PAR_MUX_OTEL_ENABLED` is read by every invocation, although only the
+/// daemon acts on it. The spellings a person writes for "on" and "off"
+/// — `1`, `yes`, `on`, an empty value — used to fail the parse with
+/// exit 2, so a single exported variable broke every `par-mux --cmd`.
+#[test]
+fn the_otel_env_variable_takes_every_usual_spelling_of_on_and_off() {
+    let fixture = MuxFixture::new("cliotel");
+    let socket = fixture.socket().to_str().expect("utf-8 socket path");
+    for value in ["1", "yes", "on", "true", "0", "no", "off", "false", ""] {
+        let run = par_mux_with(
+            &["--socket", socket, "--cmd", "list-sessions"],
+            &[("PAR_MUX_OTEL_ENABLED", value)],
+        );
+        assert_eq!(
+            run.code,
+            Some(1),
+            "PAR_MUX_OTEL_ENABLED={value:?}: a missing daemon exits 1; stderr: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains("no daemon running"),
+            "PAR_MUX_OTEL_ENABLED={value:?}: {}",
+            run.stderr
+        );
+    }
+    let run = par_mux_with(
+        &["--socket", socket, "--cmd", "list-sessions"],
+        &[("PAR_MUX_OTEL_ENABLED", "maybe")],
+    );
+    assert_eq!(run.code, Some(2), "an unknown spelling is a usage error");
+}
+
 /// `send-keys … --enter`: the one-shot type-and-run form.
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
@@ -2429,6 +2502,31 @@ fn an_oversized_grid_request_is_refused_and_the_daemon_keeps_serving() {
         Some(0),
         "the cap itself is accepted"
     );
+}
+
+/// SIGUSR1, SIGUSR2 and SIGALRM kept their default disposition, so a
+/// stray one terminated the daemon outright: no final save, every pane
+/// killed, a stale socket left behind.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[cfg(unix)]
+#[test]
+fn the_daemon_survives_the_user_and_alarm_signals() {
+    use nix::sys::signal::{self, Signal};
+    use nix::unistd::Pid;
+    let fixture = MuxFixture::new("clisignals");
+    let mut daemon = spawn_daemon(&fixture);
+    wait_listening(fixture.socket());
+    let socket = fixture.socket();
+    cmd_ok(socket, "new-session -s keeper -- sleep 30");
+    for sent in [Signal::SIGUSR1, Signal::SIGUSR2, Signal::SIGALRM] {
+        signal::kill(Pid::from_raw(daemon.id() as i32), sent).expect("signal sends");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            cmd_ok(socket, "list-sessions").contains("keeper"),
+            "the daemon and its session survive {sent:?}"
+        );
+    }
+    common::sigterm_clean(&mut daemon);
 }
 
 /// The trailing start command runs in the created session's first pane

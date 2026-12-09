@@ -251,15 +251,21 @@ pub(super) fn refuse_reserved_server_name(
 /// The socket-path resolution every client-side verb and the daemon
 /// start share (the block main() used to inline): `--socket`, then NAME,
 /// then `$PAR_MUX_CONTROL_SOCKET`/`$PAR_MUX_SOCKET`, then the unnamed
-/// default.
+/// default. A relative path becomes absolute against the working
+/// directory: the daemon seeds every pane's `PAR_MUX_SOCKET` from this
+/// path, and a pane that changes directory cannot reach its daemon
+/// through a relative one.
 pub(super) fn resolve_cli_socket(cli: &Cli) -> std::path::PathBuf {
-    if cli.socket.is_some() || cli.name.is_some() {
+    let path = if cli.socket.is_some() || cli.name.is_some() {
         par_mux::mux::resolve_socket_path(cli.socket.as_deref(), cli.name.as_deref(), None)
     } else {
         let socket_env = std::env::var_os("PAR_MUX_SOCKET").filter(|v| !v.is_empty());
         let control_env = std::env::var_os("PAR_MUX_CONTROL_SOCKET").filter(|v| !v.is_empty());
         par_mux::mux::resolve_socket_path(None, None, control_env.or(socket_env).as_deref())
-    }
+    };
+    #[cfg(unix)]
+    let path = std::path::absolute(&path).unwrap_or(path);
+    path
 }
 
 /// `par-mux status` (R2): the one-shot orientation — build stamp,
