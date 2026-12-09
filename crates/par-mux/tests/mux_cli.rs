@@ -2101,6 +2101,52 @@ fn the_default_start_daemonizes_and_exits_leaving_a_live_daemon() {
     assert_eq!(stop.code, Some(0), "stop: {:?}", stop.stderr);
 }
 
+/// A regular file at the `--socket` path is never removed: the start
+/// refuses, names the path, and leaves the file exactly as it was. The
+/// check runs before anything is forked, so no daemon appears either.
+#[test]
+fn a_regular_file_at_the_socket_path_is_refused_not_removed() {
+    let fixture = MuxFixture::new("clifilesock");
+    let file = fixture.dir().join("precious");
+    std::fs::write(&file, b"precious user data\n").expect("write the file");
+    let path = file.to_str().expect("utf-8 path");
+    let state_dir = fixture.state_dir();
+    // Pinned like a NAME-form start: with the pane marker still set, an
+    // unfixed binary would stop at the nested-daemon guard instead of
+    // showing what it does to the file.
+    let run = par_mux_in(
+        &[
+            "--socket",
+            path,
+            "--state-dir",
+            state_dir.to_str().expect("utf-8 state dir"),
+            "--no-attach",
+        ],
+        &fixture,
+    );
+    // Before any assertion: a start that removed the file left a daemon.
+    let _ = par_mux(&["--socket", path, "--stop"]);
+    assert_ne!(
+        run.code,
+        Some(0),
+        "the start must fail; stderr: {}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains(path) && run.stderr.contains("refusing to remove it"),
+        "the refusal names the path and the reason: {}",
+        run.stderr
+    );
+    assert_eq!(
+        std::fs::read(&file).expect("the file survives"),
+        b"precious user data\n"
+    );
+    assert!(
+        par_mux::mux::connect_local_stream(&file).is_err(),
+        "no daemon owns the path"
+    );
+}
+
 /// `par-mux status`: the one-shot orientation block — stamp,
 /// workspaces, sessions, displayed session, pane count.
 #[test]

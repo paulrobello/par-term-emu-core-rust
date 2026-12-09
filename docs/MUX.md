@@ -172,7 +172,7 @@ The `[daemon]` section of `<config dir>/par-mux/config.toml` carries
 defaults for the socket, state dir, and the two endpoint switches — see
 [Configuration file](#configuration-file).
 
-`--socket <path>` is what `MuxClient::connect_or_spawn_at` passes when it starts a daemon. A second daemon on a path a live server already owns is refused with "another server owns <path>"; a stale socket remnant (dead socket file, Windows marker file, or a stray regular file at the path) is reclaimed.
+`--socket <path>` is what `MuxClient::connect_or_spawn_at` passes when it starts a daemon. A second daemon on a path a live server already owns is refused with "another server owns <path>"; a stale socket remnant (dead socket file, Windows marker file) is reclaimed. Anything else at the path — a regular file, a directory — is never removed: the start fails with `<path> exists and is not a socket; refusing to remove it — move it aside, or pass another --socket`, and the file is left as it was (until 2026-12-09 a stray regular file was reclaimed, which cost whatever the path pointed at). The bare autostart (no name, `--foreground`, no terminal) logs that line and exits 0, so a KeepAlive job stays down instead of relaunching (pinned by `prepare_refuses_a_path_that_is_not_a_socket` and `a_regular_file_at_the_socket_path_is_refused_not_removed`).
 
 `--stop` and `--restart` are flags rather than subcommands — the positional `NAME` would otherwise be ambiguous with a session literally named `stop`.
 `--stop` sends `kill-server` to the daemon on that socket and waits (30 s bound) for the socket to stop accepting connections; "no daemon running" is reported but is not an error.

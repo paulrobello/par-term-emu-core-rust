@@ -718,12 +718,10 @@ pub fn prepare_socket_path(path: &Path) -> io::Result<()> {
         return Ok(());
     }
 
-    // Unix: a non-socket file cannot be a live server's endpoint, so reclaim
-    // it outright. Without this, a stray regular file at the path surfaces as
-    // an uncategorized ENOTSOCK connect error and bricks the path forever —
-    // macOS observed 2026-09-21, and the error-kind lists cannot express it.
-    // (Windows joins this check below — for a bare name the marker lives in
-    // the temp dir, so its reclaim happens at the tail's marker path.)
+    // Unix: only a socket file can be a server's own leftover. Anything
+    // else at the path — a regular file, a directory — belongs to someone
+    // else and is refused by name, never removed: a swapped --socket
+    // argument once cost the file it pointed at.
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
@@ -731,7 +729,7 @@ pub fn prepare_socket_path(path: &Path) -> io::Result<()> {
             .map(|meta| meta.file_type().is_socket())
             .unwrap_or(false);
         if !is_socket {
-            return remove_remnant(path);
+            return refuse_non_socket_path(path);
         }
     }
 
@@ -916,6 +914,36 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
             Err(err) => return Err(err),
         }
     }
+}
+
+/// Refuse a socket path that something other than a socket occupies.
+///
+/// Only a socket file can be a server's own leftover, so a regular file or
+/// a directory at the path is never removed — not by
+/// [`prepare_socket_path`], which reports this error, and a daemon start
+/// checks before it forks. `Ok` when nothing is there or a socket is.
+pub fn refuse_non_socket_path(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(_) => return Ok(()),
+        };
+        if !meta.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} exists and is not a socket; refusing to remove it — move it aside, or \
+                     pass another --socket",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Remove the remnant at `path`, tolerating a concurrent removal.
@@ -1432,13 +1460,45 @@ mod tests {
     }
 
     #[test]
-    fn prepare_reclaims_a_path_that_is_not_a_socket() {
-        // A leftover regular file (a crashed write, a stale marker) must be
-        // reclaimable too, or one junk file bricks the default path forever.
+    fn prepare_refuses_a_path_that_is_not_a_socket() {
+        // Only a socket can be this daemon's leftover. A regular file at
+        // the path belongs to someone else — a swapped --socket argument
+        // once cost the file it pointed at — so it is refused by name and
+        // left exactly as it was.
         let socket = temp_socket("junk");
         std::fs::write(socket.path(), b"not a socket").expect("write junk file");
-        prepare_socket_path(socket.path()).expect("a non-socket file is reclaimable");
-        let _listener = bind_local_listener(socket.path()).expect("rebind after reclaim");
+        let err = prepare_socket_path(socket.path()).expect_err("a non-socket file is refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            err.to_string().contains(socket.path().to_str().unwrap())
+                && err.to_string().contains("refusing to remove it"),
+            "the refusal names the path and the reason: {err}"
+        );
+        assert_eq!(
+            std::fs::read(socket.path()).expect("the file survives"),
+            b"not a socket"
+        );
+
+        // A directory at the path is refused the same way.
+        let socket = temp_socket("junk-dir");
+        std::fs::create_dir(socket.path()).expect("create directory");
+        let err = prepare_socket_path(socket.path()).expect_err("a directory is refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(socket.path().is_dir(), "the directory survives");
+    }
+
+    #[test]
+    fn a_socket_path_blocker_is_only_a_non_socket() {
+        let socket = temp_socket("blocker-absent");
+        refuse_non_socket_path(socket.path()).expect("an absent path blocks nothing");
+
+        let socket = temp_socket("blocker-regular");
+        std::fs::write(socket.path(), b"data").expect("write regular file");
+        assert!(refuse_non_socket_path(socket.path()).is_err());
+
+        let socket = temp_socket("blocker-socket");
+        let _listener = bind_local_listener(socket.path()).expect("bind succeeds");
+        refuse_non_socket_path(socket.path()).expect("a socket is no blocker");
     }
 
     #[test]

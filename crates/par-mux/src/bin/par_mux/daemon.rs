@@ -145,6 +145,22 @@ pub(super) fn run_daemon(
         }
     }
 
+    // Before anything is forked or bound: only a socket can be this
+    // daemon's own leftover, so a regular file at the socket path is
+    // refused by name instead of removed.
+    if let Err(err) = par_mux::mux::ipc::refuse_non_socket_path(&launch.path) {
+        // A launchd job relaunches on every non-zero exit and repeats the
+        // launcher's TCC probe each time, so with nothing it may serve the
+        // bare autostart stays down — the same shape as "already serving".
+        let autostart =
+            launch.cli.name.is_none() && launch.cli.foreground && !std::io::stdin().is_terminal();
+        if autostart {
+            eprintln!("par-mux: {err}");
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        return Err(err);
+    }
+
     // Detach policy (unix): fork-to-background is the DEFAULT for both a
     // fresh start and --restart — herdr's launch shape. The forked child
     // serves with no controlling tty and stderr on the daemon log beside

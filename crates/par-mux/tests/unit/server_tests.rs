@@ -1135,12 +1135,15 @@ fn a_shutdown_removes_the_socket_file() {
     assert!(!path.exists(), "the socket file is removed after shutdown");
 }
 
+/// A socket file its listener abandoned — what a daemon killed with
+/// SIGKILL leaves — is reclaimed and rebound owner-only. The standard
+/// library's listener does not unlink on drop, so it plants exactly that.
 #[cfg(unix)]
 #[test]
 fn bind_replaces_a_stale_socket_file_and_sets_mode_0600() {
     let dir = temp_dir();
     let path = dir.path().join("stale.sock");
-    std::fs::write(&path, b"stale junk").expect("write stale file");
+    drop(std::os::unix::net::UnixListener::bind(&path).expect("plant a stale socket file"));
 
     let server = MuxServer::bind(&path).expect("bind replaces a stale socket file");
     assert_eq!(server.path(), path.as_path());
@@ -1153,6 +1156,27 @@ fn bind_replaces_a_stale_socket_file_and_sets_mode_0600() {
     assert_eq!(mode & 0o777, 0o600, "socket must be owner-only");
 
     drop(server);
+}
+
+/// Only a socket is this daemon's own leftover. A regular file at the
+/// socket path belongs to someone else — a swapped `--socket` argument
+/// once cost the file it named — so bind refuses and leaves it as it was.
+#[cfg(unix)]
+#[test]
+fn bind_refuses_to_remove_a_regular_file_at_the_socket_path() {
+    let dir = temp_dir();
+    let path = dir.path().join("occupied.sock");
+    std::fs::write(&path, b"user data").expect("write the file");
+
+    let err = match MuxServer::bind(&path) {
+        Err(err) => err,
+        Ok(_) => panic!("bind must refuse a regular file at the socket path"),
+    };
+    assert!(
+        err.to_string().contains("refusing to remove it"),
+        "the refusal names the reason: {err}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"user data");
 }
 
 fn harness() -> (Arc<Mutex<MuxTree>>, Clients) {
@@ -3444,8 +3468,9 @@ fn a_pane_endpoint_answers_hooks_and_refuses_control_commands() {
     );
 }
 
-/// The startup sweep reclaims a stale `*.pane-*.sock` remnant and
-/// leaves a bound listener alone.
+/// The startup sweep reclaims a stale `*.pane-*.sock` remnant (a socket
+/// file its daemon never unlinked), leaves a bound listener alone, and
+/// never removes anything at such a name that is not a socket.
 #[cfg(unix)]
 #[test]
 fn the_startup_sweep_removes_a_stale_pane_endpoint_remnant() {
@@ -3454,11 +3479,18 @@ fn the_startup_sweep_removes_a_stale_pane_endpoint_remnant() {
     let dir = temp_dir();
     let control = dir.path().join("sweeptest.sock");
     let stale = pane_endpoint_path(&control, PaneId::from_str("%7").unwrap());
-    std::fs::write(&stale, b"stale remnant").expect("creates the remnant");
+    drop(std::os::unix::net::UnixListener::bind(&stale).expect("plant the stale socket remnant"));
+    let junk = pane_endpoint_path(&control, PaneId::from_str("%9").unwrap());
+    std::fs::write(&junk, b"not a socket").expect("creates a non-socket file");
     let live_path = pane_endpoint_path(&control, PaneId::from_str("%8").unwrap());
     let live = bind_local_listener(&live_path).expect("binds the live endpoint");
     sweep_pane_endpoint_remnants(&control);
     assert!(!stale.exists(), "the stale remnant is reclaimed");
+    assert_eq!(
+        std::fs::read(&junk).unwrap(),
+        b"not a socket",
+        "a file that is not a socket is never removed"
+    );
     assert!(live_path.exists(), "a bound endpoint is not touched");
     drop(live);
 }
