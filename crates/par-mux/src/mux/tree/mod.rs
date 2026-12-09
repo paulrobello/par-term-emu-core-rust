@@ -261,6 +261,8 @@ pub struct RespawnSpawn {
     pub cwd: Option<std::path::PathBuf>,
     /// The old pane's user title, carried to the replacement.
     user_title: Option<String>,
+    /// The old pane's own border color, carried to the replacement.
+    border_color: Option<String>,
     /// The old pane's restore-start-command choice, carried to the
     /// replacement — a respawn is a new process, not a new pane.
     restore_start_command: bool,

@@ -585,6 +585,7 @@ pub(super) fn roster_rows(guard: &MuxTree) -> Vec<String> {
 /// restored <secs-since-boot-restore>
 /// window @N <*|-> <name>
 /// pane %N [<title>]
+/// panecolor %N <#rrggbb>
 /// agent %N <agent> <state> <source> [key=value…]
 /// worktree +W <repo|worktree> <+P|-> <branch|-> <checkout>
 /// git +W <branch> <ahead|-> <behind|->
@@ -664,6 +665,14 @@ pub(super) fn cmd_client_snapshot(ctx: &Ctx<'_>, window: Target<WindowId>) -> Ou
             lines.push(format!("pane {pane_id}"));
         } else {
             lines.push(format!("pane {pane_id} {title}"));
+        }
+    }
+    // A pane's own border color (`select-pane -b`) is its own row kind:
+    // the `pane` row's remainder is the title, so a trailing token there
+    // would be read as part of it. Only panes with a color get a row.
+    for pane_id in shown.panes() {
+        if let Some(color) = guard.pane(pane_id).and_then(|pane| pane.border_color()) {
+            lines.push(format!("panecolor {pane_id} {color}"));
         }
     }
     lines.extend(

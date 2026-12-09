@@ -26,12 +26,26 @@ pub(super) fn plain_border_style(plain: Option<RtColor>) -> RtStyle {
     }
 }
 
+/// A pane's own border color (`select-pane -b`): the pane keeps the two
+/// looks the client's colors give it — bold while it is focused, plain
+/// otherwise — in its own color whatever the client's colors are.
+pub(super) fn own_border_style(own: RtColor, focused: bool) -> RtStyle {
+    let style = RtStyle::default().fg(own);
+    if focused {
+        style.add_modifier(RtModifier::BOLD)
+    } else {
+        style
+    }
+}
+
 /// One divider boundary's style at cell `index` of `len`: the tmux
 /// convention — the HALF of the divider nearer the active pane's side
 /// carries the highlight. A vertical divider (panes `a`|`b` side by
 /// side) highlights its TOP half while `a` (left) is focused and its
 /// BOTTOM half while `b` (right) is; a horizontal divider mirrors it
-/// (left half for the top pane, right half for the bottom pane).
+/// (left half for the top pane, right half for the bottom pane). A pane
+/// with its own border color (`a_own` / `b_own`) takes both looks in that
+/// color on its own half.
 #[allow(
     clippy::too_many_arguments,
     reason = "the tmux half rule reads as a flat (focus, drag, side, pair, half, colors) tuple"
@@ -46,10 +60,14 @@ pub(super) fn divider_style(
     len: u16,
     active: Option<RtColor>,
     plain: Option<RtColor>,
+    a_own: Option<RtColor>,
+    b_own: Option<RtColor>,
 ) -> RtStyle {
-    let mut style = match focused {
-        Some(f) if f == a && index * 2 < len => active_border_style(active),
-        Some(f) if f == b && index * 2 >= len => active_border_style(active),
+    let nearer = if index * 2 < len { a } else { b };
+    let own = if index * 2 < len { a_own } else { b_own };
+    let mut style = match own {
+        Some(color) => own_border_style(color, focused == Some(nearer)),
+        _ if focused == Some(nearer) => active_border_style(active),
         _ => plain_border_style(plain),
     };
     if drag == Some((vertical, a, b)) {
@@ -125,6 +143,22 @@ pub(super) fn col_overlap(a: &PaneRect, b: &PaneRect) -> Vec<u16> {
 }
 
 impl PaneRenderer {
+    /// One pane's border style: the pane's own color when it has one
+    /// (`select-pane -b`; bold while focused), else the client's focused
+    /// or plain color.
+    fn pane_border_style(
+        &self,
+        pane: u32,
+        active: Option<RtColor>,
+        plain: Option<RtColor>,
+    ) -> RtStyle {
+        match self.pane_colors.get(&pane) {
+            Some(own) => own_border_style(*own, Some(pane) == self.focused),
+            None if Some(pane) == self.focused => active_border_style(active),
+            None => plain_border_style(plain),
+        }
+    }
+
     /// Draw the dividers between adjacent layout rects. The daemon's
     /// geometry tiles exactly (no reserved gap), so a divider overlays the
     /// boundary column/row of the pane content — tmux's look on a grid the
@@ -185,6 +219,8 @@ impl PaneRenderer {
                 len,
                 active,
                 plain,
+                self.pane_colors.get(&a).copied(),
+                self.pane_colors.get(&b).copied(),
             );
             let cell = self.frames.chrome_cell(x, y);
             cell.reset();
@@ -223,7 +259,9 @@ impl PaneRenderer {
     /// Paint the per-pane border boxes (config `pane-borders`): a full
     /// ring per rect — the focused pane's border in `border-active-color`
     /// (default the bright-cyan accent), the rest in `border-color`
-    /// (default dim), herdr's look; labels follow their ring. When `show-label-in-border` is on, each
+    /// (default dim); a pane with its own border color
+    /// (`select-pane -b`) paints in that color either way; labels follow
+    /// their ring. When `show-label-in-border` is on, each
     /// pane's non-empty user title breaks the top edge, space-padded and
     /// truncated to fit (herdr's exact treatment); label cells are not
     /// drag handles ([`Self::label_cell_at`]).
@@ -233,11 +271,7 @@ impl PaneRenderer {
         let (active, plain) = self.border_colors();
         for layout_rect in &self.layout {
             let rect = self.display_rect(layout_rect);
-            let style = if Some(rect.pane) == self.focused {
-                active_border_style(active)
-            } else {
-                plain_border_style(plain)
-            };
+            let style = self.pane_border_style(rect.pane, active, plain);
             let x1 = rect.x + rect.width.saturating_sub(1);
             let y1 = rect.y + rect.height.saturating_sub(1);
             for y in rect.y..=y1 {
@@ -283,11 +317,7 @@ impl PaneRenderer {
             }
         }
         for (x, y, chars, pane) in labels {
-            let style = if Some(pane) == self.focused {
-                active_border_style(active)
-            } else {
-                plain_border_style(plain)
-            };
+            let style = self.pane_border_style(pane, active, plain);
             for (j, ch) in chars.into_iter().enumerate() {
                 let cell = self.frames.chrome_cell(x + j as u16, y);
                 cell.reset();

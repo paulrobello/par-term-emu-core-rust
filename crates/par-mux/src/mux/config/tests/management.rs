@@ -66,6 +66,8 @@ fn the_settings_doc_row_enumerates_every_management_default() {
         ("rename-window", ",", m.rename_window, b','),
         ("rename-pane", "$", m.rename_pane, b'$'),
         ("border-cycle", "B", m.border_cycle, b'B'),
+        ("border-color-cycle", "b", m.border_color_cycle, b'b'),
+        ("pane-color", "m", m.pane_color, b'm'),
         ("label-toggle", "l", m.label_toggle, b'l'),
         ("workspace-picker", "g", m.workspace_picker, b'g'),
         ("sidebar", "s", m.sidebar, b's'),

@@ -356,6 +356,16 @@ pub enum TmuxNotification {
         title: String,
     },
 
+    /// A pane's own border color changed (`select-pane -b`; par-mux
+    /// extension — real tmux never emits this).
+    /// Arguments: pane_id, new_color (empty = cleared)
+    PaneBorderColor {
+        /// Pane id (e.g. `%1`).
+        pane_id: String,
+        /// New border color, `#rrggbb` (empty = cleared).
+        color: String,
+    },
+
     /// A pane's process exited and the pane is held (remain-on-exit):
     /// the pane, its window, and its frozen screen stay in the tree for
     /// `respawn-pane`. The exit code is `None` only when the daemon had
@@ -443,6 +453,7 @@ impl TmuxNotification {
             Self::AgentReleased { .. } => "agent-released",
             Self::AgentTelemetryChanged { .. } => "agent-telemetry-changed",
             Self::PaneTitleChanged { .. } => "pane-title-changed",
+            Self::PaneBorderColor { .. } => "pane-border-color",
             Self::PaneExited { .. } => "pane-exited",
             Self::PaneRespawned { .. } => "pane-respawned",
             Self::Notification { .. } => "notification",

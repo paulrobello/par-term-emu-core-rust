@@ -908,7 +908,7 @@ fn render_mode_settings_notify_delivery_cycles() {
         &fixture,
         &["-t", &pane_a],
         "render",
-        "[client]\nborder-lines = \"herdr\"\nnotify-states = [\"working\", \"blocked\", \"idle\"]\nnotify-delivery = \"off\"\nscrollbar-gutter = true\nchange-cursor-shape = true\npane-gaps = 0\n",
+        "[client]\nborder-lines = \"boxes\"\nnotify-states = [\"working\", \"blocked\", \"idle\"]\nnotify-delivery = \"off\"\nscrollbar-gutter = true\nchange-cursor-shape = true\npane-gaps = 0\n",
     );
     let mut got = expect_output(
         &host,

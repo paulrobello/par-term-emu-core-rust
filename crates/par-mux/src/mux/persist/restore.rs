@@ -446,6 +446,9 @@ fn spawn_restored_pane(
     if let Some(title) = &pane.user_title {
         created.set_user_title(title);
     }
+    if let Some(color) = &pane.border_color {
+        created.set_border_color(color);
+    }
     // The persisted launch words ride back onto the pane's metadata, so the
     // next save re-persists them and composition survives a second restart
     // (the same verbatim passthrough the claim's resume argv uses — a

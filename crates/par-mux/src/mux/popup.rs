@@ -257,6 +257,8 @@ fn bound_keys(chords: &crate::mux::config::Chords) -> Vec<u8> {
             m.rename_window,
             m.rename_pane,
             m.border_cycle,
+            m.border_color_cycle,
+            m.pane_color,
             m.label_toggle,
             m.workspace_picker,
             m.sidebar,

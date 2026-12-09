@@ -214,7 +214,7 @@ pub(super) fn parse_split_window(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_select_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
-    let a = a.with_value_flags(&["-t", "-T"]);
+    let a = a.with_value_flags(&["-t", "-T", "-b"]);
     let pane = a.pane("-t")?;
     // `-T` carries the user title. Unlike a NAME flag, an explicitly empty
     // value is meaningful — `-T ''` is the clear operation — so the value
@@ -229,7 +229,31 @@ pub(super) fn parse_select_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     } else {
         None
     };
-    Ok(MuxCommand::SelectPane { pane, title })
+    // `-b` carries the pane's own border color on the same terms: an
+    // explicitly empty value clears it, anything else must be `#rrggbb`
+    // (stored lower-case, the spelling `#{pane_border_color}` reports).
+    let border_color = if a.has_flag("-b") {
+        match a.quoted_flag_allowing_empty("-b")? {
+            Some(value) if value.is_empty() => Some(String::new()),
+            Some(value) => match crate::mux::config::parse_hex_color(&value) {
+                Some((r, g, b)) => Some(format!("#{r:02x}{g:02x}{b:02x}")),
+                None => {
+                    return Err(format!(
+                        "{}: -b expects #rrggbb (or '' to clear), got {value:?}",
+                        a.name
+                    ));
+                }
+            },
+            None => return Err(format!("{}: -b requires a value", a.name)),
+        }
+    } else {
+        None
+    };
+    Ok(MuxCommand::SelectPane {
+        pane,
+        title,
+        border_color,
+    })
 }
 
 pub(super) fn parse_pane_title(a: &Args<'_>) -> Result<MuxCommand, String> {

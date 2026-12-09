@@ -90,7 +90,7 @@ fn render_session_inner(
     session.renderer.set_geometry(session.geometry);
     if !session.apply_chords(chords, &client.file) {
         eprintln!(
-            "par-mux: [client] border-lines {:?} unknown — valid: unicode, double, heavy, ascii, herdr",
+            "par-mux: [client] border-lines {:?} unknown — valid: boxes, unicode, double, heavy, ascii",
             chords.border_lines
         );
     }

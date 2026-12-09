@@ -54,6 +54,11 @@ pub struct MuxPane {
     /// [`MuxPane::effective_title`] falls back to the terminal's live OSC
     /// title instead.
     user_title: Option<String>,
+    /// The pane's own border color (`select-pane -b`), `#rrggbb`: the
+    /// render-mode client paints this pane's border in it whatever the
+    /// client's border colors are. `None` = the client's colors. Persisted;
+    /// carried across a respawn like the user title.
+    border_color: Option<String>,
     /// The pane was created with `--restore start-command`: a restore
     /// re-runs its start command instead of an agent resume invocation,
     /// handing the hook-reported session id to the command as

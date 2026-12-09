@@ -54,6 +54,30 @@ impl MuxPane {
         }
     }
 
+    /// The pane's own border color (`select-pane -b`), as `#rrggbb`, when
+    /// one is set.
+    pub fn border_color(&self) -> Option<&str> {
+        self.border_color.as_deref()
+    }
+
+    /// Set or clear the pane's border color. `color` is a validated
+    /// `#rrggbb` (the command parser checked it) or empty to clear.
+    /// Returns whether the stored value changed, so the dispatcher can
+    /// skip broadcasting a no-op `%pane-border-color`.
+    pub fn set_border_color(&mut self, color: &str) -> bool {
+        let new = if color.is_empty() {
+            None
+        } else {
+            Some(color.to_ascii_lowercase())
+        };
+        if self.border_color == new {
+            false
+        } else {
+            self.border_color = new;
+            true
+        }
+    }
+
     /// The title clients should display for this pane: the user title when
     /// one is set, else the pane terminal's current OSC 0/2 title (empty
     /// when the program set neither). Control characters are stripped:

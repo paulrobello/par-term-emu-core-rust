@@ -794,11 +794,11 @@ fn zoom_chord_toggles_the_cue_only_on_success() {
     assert_eq!(session.chrome.flash_text(), None);
 }
 
-/// The border chord cycles the glyph set; reaching herdr turns on
+/// The border chord cycles the glyph set; reaching `boxes` turns on
 /// per-pane boxes at the SESSION level, so a reseed (a split is one)
 /// keeps them — the regression the chord's comment names.
 #[test]
-fn border_cycle_reaches_herdr_boxes_that_survive_a_reseed() {
+fn border_cycle_reaches_boxes_that_survive_a_reseed() {
     let mut replies = std::collections::HashMap::new();
     reseed_replies(&mut replies, "@0 * main", "@0", "%1");
     let (_rx, mut conn, mut session) = two_pane_session(
@@ -817,13 +817,13 @@ fn border_cycle_reaches_herdr_boxes_that_survive_a_reseed() {
         );
     }
     chord(&mut session, &mut conn, b'B');
-    assert_eq!(session.render_opts.glyphs, Glyphs::Herdr);
+    assert_eq!(session.render_opts.glyphs, Glyphs::Boxes);
     assert!(session.render_opts.pane_borders && session.renderer.pane_borders);
-    assert_eq!(session.chrome.flash_text(), Some("border style: herdr"));
+    assert_eq!(session.chrome.flash_text(), Some("border style: boxes"));
     session.reseed_window(&mut conn, "@0", false);
     assert!(
         session.renderer.pane_borders,
-        "the re-fit renderer keeps the herdr boxes"
+        "the re-fit renderer keeps the boxes"
     );
     chord(&mut session, &mut conn, b'B');
     assert_eq!(
@@ -834,10 +834,30 @@ fn border_cycle_reaches_herdr_boxes_that_survive_a_reseed() {
     assert!(!session.renderer.pane_borders);
 }
 
+/// `herdr` is the spelling config files wrote before the style was named
+/// `boxes`: it still loads as the same style and reports its new name.
+#[test]
+fn the_old_herdr_spelling_still_loads_as_boxes() {
+    let (_rx, _conn, mut session) = two_pane_session("borderalias", FakeScript::default());
+    assert!(session.set_border_lines("herdr"), "the old spelling loads");
+    assert_eq!(session.render_opts.glyphs, Glyphs::Boxes);
+    assert_eq!(session.render_opts.glyphs.name(), "boxes");
+    assert!(
+        session.render_opts.pane_borders,
+        "the style owns the paint mode"
+    );
+    assert!(session.set_border_lines("boxes"));
+    assert_eq!(session.render_opts.glyphs.name(), "boxes");
+    assert!(
+        !session.set_border_lines("boxed"),
+        "only the two spellings load"
+    );
+}
+
 /// Card 01a11c5b: the size report declares the renderer's per-pane
 /// chrome (`-I`) against a daemon that advertises `refresh-client
 /// chrome`, and a runtime chrome change (the border-cycle chord leaving
-/// herdr turns the ring off) parks a grid refit whose report re-declares
+/// `boxes` turns the ring off) parks a grid refit whose report re-declares
 /// — here dropping `-I` — so the daemon re-sizes the PTYs. Against a
 /// daemon without the token nothing is declared.
 #[test]
@@ -865,7 +885,7 @@ fn border_toggle_redeclares_chrome_on_the_next_size_report() {
             ..FakeScript::default()
         },
     );
-    session.set_border_lines("herdr");
+    session.set_border_lines("boxes");
     assert!(session.render_opts.pane_borders);
     let mut sink = RecordingSink::default();
     session
@@ -896,7 +916,7 @@ fn border_toggle_redeclares_chrome_on_the_next_size_report() {
 
     // Against a daemon without the token, the ring is never declared.
     let (rx, mut conn, mut session) = two_pane_session("chrome-old", FakeScript::default());
-    session.set_border_lines("herdr");
+    session.set_border_lines("boxes");
     session
         .resize_to(&mut conn, 80, 23, &mut sink)
         .expect("resize");
@@ -933,7 +953,7 @@ fn the_size_report_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
         "refresh-client -t %1 -C 80x23 -T",
         "the report declares the TUI"
     );
-    session.set_border_lines("herdr");
+    session.set_border_lines("boxes");
     session
         .resize_to(&mut conn, 100, 30, &mut sink)
         .expect("resize");

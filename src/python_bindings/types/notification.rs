@@ -248,6 +248,8 @@ impl From<&crate::tmux_control::TmuxNotification> for PyTmuxNotification {
             // list-agents roster, so clients re-query.
             AgentTelemetryChanged { pane_id => pane_id: own, agent => name: own };
             PaneTitleChanged { pane_id => pane_id: own, title => name: own };
+            // The pane's own border color as a hex string; None once cleared.
+            PaneBorderColor { pane_id => pane_id: own, color => value: nonempty };
             PaneRespawned { pane_id => pane_id: own };
             Notification { title => name: own, body => message: nonempty };
             Pause { pane_id => pane_id: own };
@@ -466,6 +468,8 @@ mod tests {
         "agent-released | None | Some(\"p-agent-released\") | None | None | Some(\"agent-released\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "agent-telemetry-changed | None | Some(\"p-agent-telemetry\") | None | None | Some(\"agent-telemetry\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-title-changed | None | Some(\"p-title\") | None | None | Some(\"pane-title\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
+        "pane-border-color | None | Some(\"p-border-color\") | None | None | None | None | None | None | None | None | None | None | None | Some(\"#ff5c57\") | None | None | None | None | None | None | None | None\n",
+        "pane-border-color | None | Some(\"p-border-color-cleared\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-exited | None | Some(\"p-exited\") | None | None | Some(\"3\") | Some(3) | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-exited | None | Some(\"p-exited-signal\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
         "pane-respawned | None | Some(\"p-respawned\") | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None | None\n",
@@ -590,6 +594,14 @@ mod tests {
                 pane_id: "p-title".to_string(),
                 title: "pane-title".to_string(),
             },
+            TmuxNotification::PaneBorderColor {
+                pane_id: "p-border-color".to_string(),
+                color: "#ff5c57".to_string(),
+            },
+            TmuxNotification::PaneBorderColor {
+                pane_id: "p-border-color-cleared".to_string(),
+                color: String::new(),
+            },
             TmuxNotification::PaneExited {
                 pane_id: "p-exited".to_string(),
                 exit_code: Some(3),
@@ -708,6 +720,7 @@ mod tests {
                 TmuxNotification::AgentReleased { .. } => (),
                 TmuxNotification::AgentTelemetryChanged { .. } => (),
                 TmuxNotification::PaneTitleChanged { .. } => (),
+                TmuxNotification::PaneBorderColor { .. } => (),
                 TmuxNotification::PaneExited { .. } => (),
                 TmuxNotification::PaneRespawned { .. } => (),
                 TmuxNotification::Notification { .. } => (),

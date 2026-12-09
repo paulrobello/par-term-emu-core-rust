@@ -26,6 +26,7 @@ use std::collections::{HashMap, VecDeque};
 pub(super) mod cell_borders;
 mod chord_router;
 mod chrome;
+mod colors;
 mod copy_mode;
 mod cursor;
 mod drag;
@@ -40,6 +41,7 @@ mod modal;
 mod modal_help;
 mod modal_layouts;
 mod modal_menu;
+mod modal_palette;
 mod modal_picker;
 mod modal_prompt;
 mod modal_settings;
@@ -247,6 +249,12 @@ pub struct PaneRenderer {
     /// pairs the title with the emulator's OSC title as of the query, so
     /// a later OSC change marks the entry stale.
     user_titles: HashMap<u32, (String, String)>,
+    /// Each pane's own border color (`select-pane -b`): a pane with an
+    /// entry paints its border and its divider halves in that color,
+    /// whatever the client's border colors are. The daemon is
+    /// authoritative: seeded from the client snapshot's `panecolor` rows
+    /// and patched by `%pane-border-color`.
+    pane_colors: HashMap<u32, RtColor>,
     /// Reserve a right-edge gutter column in each pane rect (config
     /// `scrollbar-gutter`): content narrows by one; the gutter renders a
     /// minimal position indicator while the pane's client scroll offset
@@ -631,6 +639,9 @@ enum Modal {
     Settings(modal_settings::SettingsState),
     /// The layouts dialog (the command menu's `Layouts…`).
     Layouts(modal_layouts::LayoutsState),
+    /// The color palette: a border color row of the settings dialog, or
+    /// the focused pane's own border color.
+    Palette(modal_palette::PaletteState),
     /// Sticky resize mode: arrows adjust the focused pane's edges; Enter,
     /// Escape, and `q` exit; any other key leaves the mode (consumed, so
     /// keys never leak into the pane during a modal chord).
@@ -651,6 +662,7 @@ impl Modal {
                 | Modal::Picker(_)
                 | Modal::Settings(_)
                 | Modal::Layouts(_)
+                | Modal::Palette(_)
                 | Modal::Resize
                 | Modal::Copy(_)
         )
@@ -1497,6 +1509,10 @@ impl WindowSession {
             }
             TmuxNotification::PaneTitleChanged { pane_id, title } => {
                 self.on_pane_title_changed(&pane_id, &title);
+                EventOutcome::Continue
+            }
+            TmuxNotification::PaneBorderColor { pane_id, color } => {
+                self.on_pane_border_color(&pane_id, &color);
                 EventOutcome::Continue
             }
             // Agent churn carries its own fact: patch the cached roster

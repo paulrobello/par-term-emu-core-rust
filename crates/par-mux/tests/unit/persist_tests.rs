@@ -912,6 +912,63 @@ fn a_save_file_without_the_title_field_still_loads() {
     );
 }
 
+#[test]
+fn round_trip_preserves_a_pane_border_color() {
+    let mut tree = tree();
+    let session = tree.new_session("colored", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    tree.pane_mut(pane_id)
+        .expect("the session's pane exists")
+        .set_border_color("#FF8800");
+    assert_eq!(
+        tree.pane(pane_id).and_then(|p| p.border_color()),
+        Some("#ff8800"),
+        "the stored spelling is lower-case"
+    );
+
+    let state = tree.to_persist_state();
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).unwrap();
+    assert_eq!(
+        restored.pane(pane_id).and_then(|p| p.border_color()),
+        Some("#ff8800"),
+        "the pane's own border color survives the round trip"
+    );
+}
+
+#[test]
+fn a_save_file_without_the_border_color_field_still_loads() {
+    // serde(default): a save file written before pane border colors
+    // existed carries no `border_color` key and must decode with no color
+    // rather than fail.
+    let mut tree = tree();
+    let session = tree.new_session("old", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane_id = tree.window(window).unwrap().panes()[0];
+    tree.pane_mut(pane_id).unwrap().set_border_color("#ff8800");
+
+    let json = serde_json::to_string(&tree.to_persist_state()).unwrap();
+    assert!(
+        json.contains("\"border_color\""),
+        "positive control: the field is on the wire"
+    );
+    let old_format = json.replace(",\"border_color\":\"#ff8800\"", "");
+    assert!(
+        !old_format.contains("border_color"),
+        "the strip removed the only occurrence"
+    );
+
+    let state: PersistState = serde_json::from_str(&old_format).expect("a pre-color save decodes");
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).unwrap();
+    assert_eq!(
+        restored.pane(pane_id).and_then(|p| p.border_color()),
+        None,
+        "a missing field decodes as no color, not an error"
+    );
+}
+
 /// A pane's last reported cwd (OSC 7 first, the process's live cwd
 /// second) is captured on save and handed back to the factory on
 /// restore, so a resumed pane — shell or agent — lands where it left

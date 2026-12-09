@@ -73,6 +73,7 @@ pub(super) fn parse_line(line: &str) -> Option<TmuxNotification> {
         "agent-released" => agent::parse_agent_released(args),
         "agent-telemetry-changed" => agent::parse_agent_telemetry_changed(args),
         "pane-title-changed" => window::parse_pane_title_changed(args),
+        "pane-border-color" => window::parse_pane_border_color(args),
         "pane-exited" => window::parse_pane_exited(args),
         "pane-respawned" => window::parse_pane_id_only(args),
         "notification" => misc::parse_notification(args),
@@ -290,6 +291,17 @@ mod tests {
         assert!(matches!(
             line("%pane-title-changed %1"),
             Some(TmuxNotification::PaneTitleChanged { title, .. }) if title.is_empty()
+        ));
+        assert_eq!(
+            line("%pane-border-color %1 #ff8800"),
+            Some(TmuxNotification::PaneBorderColor {
+                pane_id: "%1".into(),
+                color: "#ff8800".into()
+            })
+        );
+        assert!(matches!(
+            line("%pane-border-color %1"),
+            Some(TmuxNotification::PaneBorderColor { color, .. }) if color.is_empty()
         ));
         assert!(matches!(
             line("%pane-exited %1 7"),

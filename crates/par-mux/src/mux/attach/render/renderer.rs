@@ -54,7 +54,7 @@ impl Default for RenderOptions {
     /// The chrome-free baseline a session renders with before its config
     /// applies: unicode dividers, no borders or labels, a 20-column side
     /// panel when shown, built-in colors. NOT the configured defaults:
-    /// those live once in `Chords::with_defaults` (herdr glyphs, labels
+    /// those live once in `Chords::with_defaults` (boxes glyphs, labels
     /// on) and reach the session through `render_session_inner`.
     fn default() -> Self {
         Self {
@@ -108,6 +108,7 @@ impl PaneRenderer {
             sidebar_scroll: crate::mux::attach::panels::SidebarScroll::default(),
             sidebar_active: crate::mux::attach::panels::SidebarActiveRow::default(),
             user_titles: HashMap::new(),
+            pane_colors: HashMap::new(),
             glyphs: options.glyphs,
             bg: options.bg,
             drag_divider: None,
@@ -160,6 +161,23 @@ impl PaneRenderer {
             self.border_plain = plain;
             self.frames.dirty = true;
         }
+    }
+
+    /// Set or clear one pane's own border color (`select-pane -b`). A
+    /// change dirties the frame.
+    pub(crate) fn set_pane_color(&mut self, pane: u32, color: Option<RtColor>) {
+        let changed = match color {
+            Some(color) => self.pane_colors.insert(pane, color) != Some(color),
+            None => self.pane_colors.remove(&pane).is_some(),
+        };
+        if changed {
+            self.frames.dirty = true;
+        }
+    }
+
+    /// One pane's own border color, when it has one.
+    pub(crate) fn pane_color(&self, pane: u32) -> Option<RtColor> {
+        self.pane_colors.get(&pane).copied()
     }
 
     /// Set the scrollbar thumb color from the resolved config (`#rrggbb`
@@ -327,6 +345,10 @@ impl PaneRenderer {
         // while the pane was off screen.
         self.emulators.retain(|id, _| new_ids.contains(id));
         self.user_titles.retain(|id, _| new_ids.contains(id));
+        // A pane's own border color is dropped with it for the same
+        // reason: the next client snapshot of a window that holds it
+        // again re-seeds the entry.
+        self.pane_colors.retain(|id, _| new_ids.contains(id));
         // Create / re-fit the rest to the pane's PTY grid.
         for rect in &layout {
             let (cols, rows) = self.emulator_size(rect);

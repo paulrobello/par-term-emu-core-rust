@@ -215,7 +215,15 @@ pub(crate) fn help_rows(
             ),
             (
                 format!("{p} {}", spell_chord(&m.border_cycle)),
-                "cycle the border style (herdr = per-pane boxes)".to_string(),
+                "cycle the border style (boxes = a box around every pane)".to_string(),
+            ),
+            (
+                format!("{p} {}", spell_chord(&m.border_color_cycle)),
+                "cycle the border colors through the named presets".to_string(),
+            ),
+            (
+                format!("{p} {}", spell_chord(&m.pane_color)),
+                "pick the focused pane's own border color".to_string(),
             ),
             (
                 format!("{p} {}", spell_chord(&m.label_toggle)),

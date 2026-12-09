@@ -14,9 +14,10 @@ pub enum Glyphs {
     /// VT100 ACS spelling (`| - +`): the fallback for charset-hostile
     /// terminals.
     Ascii,
-    /// herdr's look: UTF-8 rounded box drawing (`╭ ╮ ╰ ╯`) with every
-    /// pane drawing its own complete box (not the shared dividers).
-    Herdr,
+    /// A full box around every pane: UTF-8 rounded box drawing
+    /// (`╭ ╮ ╰ ╯`), each pane with a complete box of its own instead of
+    /// the shared dividers.
+    Boxes,
 }
 
 impl Glyphs {
@@ -28,7 +29,7 @@ impl Glyphs {
             Glyphs::Double => "double",
             Glyphs::Heavy => "heavy",
             Glyphs::Ascii => "ascii",
-            Glyphs::Herdr => "herdr",
+            Glyphs::Boxes => "boxes",
         }
     }
 
@@ -38,8 +39,8 @@ impl Glyphs {
             Glyphs::Unicode => Glyphs::Double,
             Glyphs::Double => Glyphs::Heavy,
             Glyphs::Heavy => Glyphs::Ascii,
-            Glyphs::Ascii => Glyphs::Herdr,
-            Glyphs::Herdr => Glyphs::Unicode,
+            Glyphs::Ascii => Glyphs::Boxes,
+            Glyphs::Boxes => Glyphs::Unicode,
         }
     }
 
@@ -49,7 +50,7 @@ impl Glyphs {
             Glyphs::Double => "║",
             Glyphs::Heavy => "┃",
             Glyphs::Ascii => "|",
-            Glyphs::Herdr => "│",
+            Glyphs::Boxes => "│",
         }
     }
 
@@ -59,7 +60,7 @@ impl Glyphs {
             Glyphs::Double => "═",
             Glyphs::Heavy => "━",
             Glyphs::Ascii => "-",
-            Glyphs::Herdr => "─",
+            Glyphs::Boxes => "─",
         }
     }
 
@@ -69,7 +70,7 @@ impl Glyphs {
             Glyphs::Double => "╬",
             Glyphs::Heavy => "╋",
             Glyphs::Ascii => "+",
-            Glyphs::Herdr => "┼",
+            Glyphs::Boxes => "┼",
         }
     }
 
@@ -80,7 +81,7 @@ impl Glyphs {
             Glyphs::Double => "╔",
             Glyphs::Heavy => "┏",
             Glyphs::Ascii => "+",
-            Glyphs::Herdr => "╭",
+            Glyphs::Boxes => "╭",
         }
     }
 
@@ -91,7 +92,7 @@ impl Glyphs {
             Glyphs::Double => "╗",
             Glyphs::Heavy => "┓",
             Glyphs::Ascii => "+",
-            Glyphs::Herdr => "╮",
+            Glyphs::Boxes => "╮",
         }
     }
 
@@ -102,7 +103,7 @@ impl Glyphs {
             Glyphs::Double => "╚",
             Glyphs::Heavy => "┗",
             Glyphs::Ascii => "+",
-            Glyphs::Herdr => "╰",
+            Glyphs::Boxes => "╰",
         }
     }
 
@@ -113,7 +114,7 @@ impl Glyphs {
             Glyphs::Double => "╝",
             Glyphs::Heavy => "┛",
             Glyphs::Ascii => "+",
-            Glyphs::Herdr => "╯",
+            Glyphs::Boxes => "╯",
         }
     }
 }

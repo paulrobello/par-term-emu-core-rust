@@ -102,6 +102,8 @@ impl ChordRouter {
             (m.rename_window, ManagementKey::RenameWindow),
             (m.rename_pane, ManagementKey::RenamePane),
             (m.border_cycle, ManagementKey::BorderCycle),
+            (m.border_color_cycle, ManagementKey::BorderColorCycle),
+            (m.pane_color, ManagementKey::PaneColor),
             (m.label_toggle, ManagementKey::Labels),
             (m.workspace_picker, ManagementKey::WorkspacePicker),
             (m.sidebar, ManagementKey::Sidebar),

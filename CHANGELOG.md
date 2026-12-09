@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- par-mux attach: border colors can be changed at runtime. The settings
+  dialog's `focus color` and `border color` rows open a color palette
+  (the named colors as a grid; the panes preview as the selection moves;
+  Enter keeps and writes the color, Escape restores, `custom…` opens the
+  typed-hex prompt). `prefix b` (`[client] border-color-cycle`) cycles the
+  focused and unfocused border colors through the named presets and writes
+  the pair to the config file. One pane can carry a border color of its
+  own: `select-pane -t <pane> -b '#rrggbb'` sets it on the daemon (saved
+  with the tree, carried across a respawn, the same for every client),
+  `prefix m` (`[client] pane-color`) picks it from the palette for the
+  focused pane, `#{pane_border_color}` reports it, `%pane-border-color`
+  announces each change and the client snapshot carries it as `panecolor`
+  rows. Card 01a2583bde9f763c8e5df0d0a9df8bd1.
 - par-mux attach: a scrollbar thumb color setting. `[client]
   scrollbar-thumb-color` (`#rrggbb`) recolors every scrollbar the
   render-mode TUI paints: the side panel's area thumbs, the modal
@@ -51,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a257347293.
 
 ### Changed
+- par-mux attach: the border style once named `herdr` is named `boxes` (a
+  full box around every pane; still the default). The settings dialog, the
+  help panel, the status flash and this manual use the new name; the old
+  spelling still loads from existing config files.
 - ci: the `Mux tests` macOS leg runs on GitHub's hosted `macos-latest`
   runner while minimac is being replaced, instead of the repo's minimac
   self-hosted runner. It goes back when par-director closes board card

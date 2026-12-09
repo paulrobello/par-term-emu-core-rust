@@ -333,6 +333,7 @@ impl WindowSession {
                 Modal::Help(_) => |s, _, byte| s.help_byte(byte),
                 Modal::Settings(_) => |s, conn, byte| s.settings_byte(conn, byte),
                 Modal::Layouts(_) => |s, conn, byte| s.layouts_byte(conn, byte),
+                Modal::Palette(_) => |s, conn, byte| s.palette_byte(conn, byte),
                 Modal::Picker(_) => |s, conn, byte| s.picker_byte(conn, byte),
             };
         for &byte in bytes {
@@ -387,6 +388,7 @@ impl WindowSession {
             Modal::Help(_) => return self.help_key(ev),
             Modal::Settings(_) => return self.settings_key(ev, conn),
             Modal::Layouts(_) => return self.layouts_key(conn, ev),
+            Modal::Palette(_) => return self.palette_key(conn, ev),
             Modal::Picker(_) => return self.picker_key(conn, ev),
             Modal::Resize => return self.resize_key(conn, ev),
             Modal::None => {}

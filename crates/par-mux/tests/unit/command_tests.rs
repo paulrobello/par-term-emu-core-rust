@@ -1219,6 +1219,7 @@ fn parses_select_and_swap_pane() {
         MuxCommand::SelectPane {
             pane: Target::Id(PaneId(2)),
             title: None,
+            border_color: None,
         }
     );
     assert_eq!(
@@ -1239,6 +1240,7 @@ fn parses_select_pane_title_flag() {
         MuxCommand::SelectPane {
             pane: Target::Id(PaneId(0)),
             title: Some("My build pane".to_string()),
+            border_color: None,
         }
     );
     // An explicitly empty -T is the CLEAR operation, not an error.
@@ -1247,6 +1249,7 @@ fn parses_select_pane_title_flag() {
         MuxCommand::SelectPane {
             pane: Target::Id(PaneId(0)),
             title: Some(String::new()),
+            border_color: None,
         }
     );
     // Unquoted single word, and no -T at all.
@@ -1255,10 +1258,61 @@ fn parses_select_pane_title_flag() {
         MuxCommand::SelectPane {
             pane: Target::Id(PaneId(0)),
             title: Some("logs".to_string()),
+            border_color: None,
         }
     );
     // -T with nothing following it is malformed, not "clear".
     assert!(parse_command("select-pane -t %0 -T").is_err());
+}
+
+#[test]
+fn parses_select_pane_border_color_flag() {
+    // The color is stored in one spelling — lower-case `#rrggbb` — so the
+    // stored value, `#{pane_border_color}` and the notification agree
+    // whatever case the caller typed.
+    assert_eq!(
+        parse_command("select-pane -t %0 -b '#FF8800'").unwrap(),
+        MuxCommand::SelectPane {
+            pane: Target::Id(PaneId(0)),
+            title: None,
+            border_color: Some("#ff8800".to_string()),
+        }
+    );
+    // Title and color ride one command.
+    assert_eq!(
+        parse_command("select-pane -t %0 -T 'build tool' -b '#00ff00'").unwrap(),
+        MuxCommand::SelectPane {
+            pane: Target::Id(PaneId(0)),
+            title: Some("build tool".to_string()),
+            border_color: Some("#00ff00".to_string()),
+        }
+    );
+    // An explicitly empty -b is the CLEAR operation, not an error.
+    assert_eq!(
+        parse_command("select-pane -t %0 -b ''").unwrap(),
+        MuxCommand::SelectPane {
+            pane: Target::Id(PaneId(0)),
+            title: None,
+            border_color: Some(String::new()),
+        }
+    );
+    // Anything that is not #rrggbb is refused at the parser.
+    let err = parse_command("select-pane -t %0 -b red").unwrap_err();
+    assert!(err.contains("-b expects #rrggbb"), "{err}");
+    let err = parse_command("select-pane -t %0 -b '#ff00'").unwrap_err();
+    assert!(err.contains("-b expects #rrggbb"), "{err}");
+    // -b with nothing following it is malformed, not "clear".
+    let err = parse_command("select-pane -t %0 -b").unwrap_err();
+    assert!(err.contains("-b requires a value"), "{err}");
+    // A flag-looking target name stays a name, as it does for -T.
+    assert_eq!(
+        parse_command("select-pane -t -b").unwrap(),
+        MuxCommand::SelectPane {
+            pane: Target::Name("-b".into()),
+            title: None,
+            border_color: None,
+        }
+    );
 }
 
 #[test]
@@ -1938,6 +1992,7 @@ fn mutates_marks_exactly_the_structural_commands() {
         MuxCommand::SelectPane {
             pane: Target::Id(PaneId(0)),
             title: None,
+            border_color: None,
         },
         MuxCommand::ResizePane {
             pane: Target::Id(PaneId(0)),
@@ -3282,6 +3337,7 @@ fn select_pane_title_is_not_read_from_a_quoted_target() {
         MuxCommand::SelectPane {
             pane: Target::Name("a -T b".into()),
             title: None,
+            border_color: None,
         }
     );
     assert_eq!(
@@ -3289,6 +3345,7 @@ fn select_pane_title_is_not_read_from_a_quoted_target() {
         MuxCommand::SelectPane {
             pane: Target::Name("a -T b".into()),
             title: Some("new".into()),
+            border_color: None,
         }
     );
 }
@@ -3615,6 +3672,7 @@ fn flag_spelled_value_is_read_once() {
         MuxCommand::SelectPane {
             pane: Target::Name("-T".into()),
             title: None,
+            border_color: None,
         }
     );
     assert_eq!(

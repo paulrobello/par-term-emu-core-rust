@@ -182,7 +182,7 @@ fn render_mode_zoom_rename_border_chords() {
         "Escape must cancel the prompt without committing: {title:?}"
     );
 
-    // prefix B cycles the border glyphs (herdr is the seed default, so
+    // prefix B cycles the border glyphs (`boxes` is the seed default, so
     // two presses land on double): the flash names the new style and
     // the same repaint carries the double-line vertical.
     host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
@@ -203,23 +203,23 @@ fn render_mode_zoom_rename_border_chords() {
         "the border cycle must repaint the dividers at the new glyphs"
     );
 
-    // Three more cycles land on herdr: every pane draws its own rounded
+    // Three more cycles land on `boxes`: every pane draws its own rounded
     // box; the flash names the style and the repaint carries the corner.
     for _ in 0..3 {
         host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     }
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"border style: herdr", Duration::from_secs(10));
+    let mut got = wait_for_output(&host, b"border style: boxes", Duration::from_secs(10));
     got.extend(wait_for_output(&host, b"", Duration::from_millis(700)));
     assert!(
-        plain_text(&got).contains("border style: herdr"),
-        "cycling to herdr must flash the style. stderr: {}\nbytes: {:?}",
+        plain_text(&got).contains("border style: boxes"),
+        "cycling to boxes must flash the style. stderr: {}\nbytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
     );
     assert!(
         got.windows("╭".len()).any(|w| w == "╭".as_bytes()),
-        "the herdr style must paint per-pane rounded boxes"
+        "the boxes style must paint per-pane rounded boxes"
     );
 
     // prefix l toggles the pane labels; the flash names the new state.
@@ -1600,7 +1600,7 @@ fn render_mode_status_bar_toggle_hides_and_restores_the_row() {
         "the chip is gone while hidden. text: {:?}",
         plain_text(&hidden)
     );
-    // The pane claims the vacated row: with herdr's per-pane boxes the
+    // The pane claims the vacated row: with the `boxes` style's per-pane boxes the
     // pane rectangle's bottom edge (the ring's ─) moves DOWN onto host
     // row 24 — a row no flush could target while the bar owned it, since
     // the hidden state never writes the row at all.
@@ -2037,33 +2037,33 @@ fn render_mode_border_style_survives_split() {
         .expect("a pane")
         .to_string();
     let (mut host, stderr) = spawn_attach_render(&fixture, &["-t", &pane_a]);
-    // herdr is the DEFAULT: the seed's first frame (which flushes before
+    // `boxes` is the DEFAULT: the seed's first frame (which flushes before
     // the shell's prompt bytes) already paints per-pane boxes.
     let pre = expect_output(
         &host,
         b"\xe2\x95\xad",
         common::CEILING,
-        "herdr corner at seed",
+        "boxes corner at seed",
     );
     // plain_text latin-1s multi-byte glyphs, so a painted ╭ is matched
     // on the raw bytes (the glyph's UTF-8 is contiguous in one cell's
     // flush); the wait needle is the same three bytes.
     assert!(
         pre.windows(3).any(|w| w == b"\xe2\x95\xad"),
-        "herdr corner must paint at seed. stderr: {}",
+        "boxes corner must paint at seed. stderr: {}",
         stderr.lock().unwrap()
     );
 
-    // Cycle all the way around (herdr → unicode → … → herdr): five
+    // Cycle all the way around (`boxes` → unicode → … → `boxes`): five
     // presses return to the default set.
     for _ in 0..5 {
         host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     }
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"border style: herdr", Duration::from_secs(10));
+    let got = wait_for_output(&host, b"border style: boxes", Duration::from_secs(10));
     assert!(
-        plain_text(&got).contains("border style: herdr"),
-        "the full cycle must land back on herdr"
+        plain_text(&got).contains("border style: boxes"),
+        "the full cycle must land back on boxes"
     );
 
     // Split via the CHORD: the split's re-seed used to restore the
@@ -2118,7 +2118,7 @@ fn render_mode_border_label_paints_the_user_title() {
         "render client up (mouse reporting enabled)",
     );
 
-    // Cycle to herdr: the per-pane-box mode labels paint in.
+    // Cycle to `boxes`: the per-pane-box mode labels paint in.
     for _ in 0..4 {
         host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     }
@@ -2143,7 +2143,7 @@ fn render_mode_border_label_paints_the_user_title() {
 }
 
 /// Card 01a11c5b (the size-path twin of 7059335's mouse inset): with the
-/// pane-border ring on (the default herdr style), a full-screen app's last
+/// pane-border ring on (the default `boxes` style), a full-screen app's last
 /// row must be VISIBLE. The client declares its per-pane chrome on the
 /// size report, so the daemon sizes the pane's PTY to the ring's interior:
 /// the 80x24 host leaves an 80x22 content grid (tab strip + status bar),

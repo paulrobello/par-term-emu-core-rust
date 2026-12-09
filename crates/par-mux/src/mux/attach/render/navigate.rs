@@ -74,6 +74,8 @@ impl WindowSession {
             ManagementKey::RenamePane => self.enter_prompt(PromptTarget::Pane),
             ManagementKey::StatusBar => self.toggle_status_bar(),
             ManagementKey::BorderCycle => self.cycle_border_style(),
+            ManagementKey::BorderColorCycle => self.chord_border_colors(conn),
+            ManagementKey::PaneColor => self.chord_pane_color(),
             ManagementKey::Labels => self.toggle_border_labels(),
             ManagementKey::WorkspacePicker => self.enter_ws_picker(conn),
             ManagementKey::Sidebar => self.toggle_sidebar(conn),
@@ -480,7 +482,7 @@ impl WindowSession {
         self.draw_status_row();
     }
 
-    /// herdr style: every pane draws its own complete box, not
+    /// The `boxes` style: every pane draws its own complete box, not
     /// the shared dividers — the style owns the paint mode.
     /// Through the session-level setter: the chord used to
     /// flip the renderer's flag only, so every re-seed (a
@@ -489,10 +491,64 @@ impl WindowSession {
     fn cycle_border_style(&mut self) {
         let glyphs = self.render_opts.glyphs.next();
         self.set_glyphs(glyphs);
-        self.set_pane_borders(matches!(glyphs, Glyphs::Herdr));
+        self.set_pane_borders(matches!(glyphs, Glyphs::Boxes));
         self.chrome
             .flash(format!("border style: {}", glyphs.name()));
         self.draw_status_row();
+    }
+
+    /// The border-color chord: the next of the named presets — the
+    /// focused and the unfocused border together — shown at once and
+    /// written to the config file, so a later reload keeps it. Colors
+    /// that are no preset (typed by hand) step to the first named one.
+    /// With no config file location the pair stays on for this session
+    /// only, and the status row says so.
+    fn chord_border_colors(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        use super::colors;
+        let preset = colors::next_border_preset(
+            self.render_opts.border_active,
+            self.render_opts.border_plain,
+        );
+        self.set_border_colors(preset.active, preset.plain);
+        let Some(path) = self.settings_path.clone() else {
+            self.chrome.flash(format!(
+                "border colors: {} (not saved: no config file location known)",
+                preset.name
+            ));
+            self.draw_status_row();
+            return;
+        };
+        let hex = |color: Option<ratatui::style::Color>| {
+            crate::mux::attach::settings_write::SettingValue::Str(
+                color.and_then(colors::hex_of).unwrap_or_default(),
+            )
+        };
+        let (active, plain) = (hex(preset.active), hex(preset.plain));
+        let written = crate::mux::attach::settings_write::write_client_key(
+            &path,
+            "border-active-color",
+            &active,
+        )
+        .and_then(|()| {
+            crate::mux::attach::settings_write::write_client_key(&path, "border-color", &plain)
+        });
+        // The reload re-applies the file: the pair just written, or —
+        // after a failed write — the colors the file still holds. Its
+        // status text names what happened instead of `config reloaded`.
+        let outcome = written
+            .map(|()| format!("border colors: {}", preset.name))
+            .unwrap_or_else(|err| format!("border colors not saved: {err}"));
+        self.reload_config_with(conn, &outcome);
+        self.draw_status_row();
+    }
+
+    /// The pane-color chord: the color palette on the focused pane's
+    /// own border color. No pane focused (nothing shown): nothing.
+    fn chord_pane_color(&mut self) {
+        let Some(pane) = self.renderer.focused() else {
+            return;
+        };
+        self.enter_color_palette(super::modal_palette::PaletteTarget::Pane(pane));
     }
 
     /// Toggle each pane's title in its border: the session's
@@ -570,15 +626,29 @@ impl WindowSession {
         if conn.has_command_feature("client-snapshot", "v1") {
             // The snapshot already carried every pane's title: no query.
             let panes: Vec<u32> = self.renderer.layout().iter().map(|r| r.pane).collect();
-            for pane in panes {
+            for pane in &panes {
                 let title = self
                     .status
                     .pane_titles()
                     .iter()
-                    .find(|(p, _)| *p == pane)
+                    .find(|(p, _)| p == pane)
                     .map(|(_, title)| title.trim().to_string())
                     .unwrap_or_default();
-                self.renderer.set_user_title(pane, &title);
+                self.renderer.set_user_title(*pane, &title);
+            }
+            // It is authoritative for the panes' own border colors too: a
+            // pane without a `panecolor` row has none. A palette that is
+            // previewing a pane's color owns it until it closes.
+            if !self.palette_previews_a_pane() {
+                for pane in &panes {
+                    let color = self
+                        .status
+                        .pane_colors()
+                        .iter()
+                        .find(|(p, _)| p == pane)
+                        .and_then(|(_, hex)| super::colors::rgb_of(hex));
+                    self.renderer.set_pane_color(*pane, color);
+                }
             }
             return Ok(());
         }
@@ -742,9 +812,20 @@ impl WindowSession {
     /// passthrough session performs, plus a status-row flash, plus the
     /// daemon's `reload-config` — best-effort either way.
     pub(super) fn reload_config(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        self.reload_config_with(conn, "config reloaded");
+    }
+
+    /// [`Self::reload_config`] flashing `ok_text` when the file applies
+    /// cleanly — a caller that made one change names it instead of the
+    /// reload. A display warning or a load failure still wins.
+    pub(super) fn reload_config_with(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        ok_text: &str,
+    ) {
         match self.load_client_file() {
             Ok(file) => {
-                let text = self.apply_client_file(&file, "config reloaded");
+                let text = self.apply_client_file(&file, ok_text);
                 self.chrome.flash(text);
             }
             Err(err) => self.chrome.flash(format!("reload failed: {err}")),

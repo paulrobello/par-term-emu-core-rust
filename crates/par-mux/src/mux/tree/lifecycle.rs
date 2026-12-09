@@ -576,7 +576,16 @@ impl MuxTree {
                 .ok_or(MuxError::NoSuchWindow(window_id))?;
             (session.id, session.name.clone(), session.env.clone())
         };
-        let (cols, rows, stored_command, stored_cwd, user_title, restore_start_command, alive) = {
+        let (
+            cols,
+            rows,
+            stored_command,
+            stored_cwd,
+            user_title,
+            border_color,
+            restore_start_command,
+            alive,
+        ) = {
             let pane = self
                 .panes
                 .get_mut(&pane)
@@ -588,6 +597,7 @@ impl MuxTree {
                 pane.spawn_command().map(str::to_string),
                 pane.respawn_cwd(),
                 pane.user_title().map(str::to_string),
+                pane.border_color().map(str::to_string),
                 pane.restore_start_command(),
                 pane.poll_running(),
             )
@@ -608,6 +618,7 @@ impl MuxTree {
             // fallback — where a fresh pane lands (SEC-128).
             cwd: cwd.map(Path::to_owned).or(stored_cwd),
             user_title,
+            border_color,
             restore_start_command,
         })
     }
@@ -636,6 +647,12 @@ impl MuxTree {
         if let Some(title) = user_title {
             if let Some(pane) = self.panes.get_mut(&plan.pane_id) {
                 pane.set_user_title(&title);
+            }
+        }
+        // The pane's own border color rides the respawn on the same terms.
+        if let Some(color) = plan.border_color {
+            if let Some(pane) = self.panes.get_mut(&plan.pane_id) {
+                pane.set_border_color(&color);
             }
         }
         // The restore-start-command choice rides the respawn too: a

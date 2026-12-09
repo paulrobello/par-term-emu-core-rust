@@ -653,6 +653,7 @@ fn notification_bytes(notification: &TmuxNotification) -> usize {
                 cap(pane_id) + cap(agent)
             }
             N::PaneTitleChanged { pane_id, title } => cap(pane_id) + cap(title),
+            N::PaneBorderColor { pane_id, color } => cap(pane_id) + cap(color),
             N::SubscriptionChanged { name, value } => cap(name) + cap(value),
             N::PasteBufferChanged { name } | N::PasteBufferDeleted { name } => cap(name),
             N::Notification { title, body } => cap(title) + cap(body),

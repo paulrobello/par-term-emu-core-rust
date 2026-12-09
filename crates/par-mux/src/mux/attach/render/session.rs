@@ -339,7 +339,7 @@ impl WindowSession {
         self.git_poll_secs = chords.git_poll_secs;
         self.modals.popups = chords.popups.clone();
         // The border style first, the explicit `pane-borders` flag after
-        // it — the style implies a paint mode (herdr = per-pane boxes),
+        // it — the style implies a paint mode (`boxes` = per-pane boxes),
         // and the explicit config key still overrides for any glyph set.
         let known_style = self.set_border_lines(&chords.border_lines);
         // An explicit `pane-borders` key survives every reload; an absent
@@ -348,7 +348,7 @@ impl WindowSession {
         // decides.
         match file.client.pane_borders {
             Some(on) => self.set_pane_borders(on),
-            None => self.set_pane_borders(matches!(self.render_opts.glyphs, Glyphs::Herdr)),
+            None => self.set_pane_borders(matches!(self.render_opts.glyphs, Glyphs::Boxes)),
         }
         self.set_show_label_in_border(chords.show_label_in_border);
         self.set_pane_gaps(chords.pane_gaps);
@@ -454,15 +454,17 @@ impl WindowSession {
             "double" => Glyphs::Double,
             "heavy" => Glyphs::Heavy,
             "ascii" => Glyphs::Ascii,
-            "herdr" => Glyphs::Herdr,
+            // `herdr` is the spelling configs written before the style was
+            // named `boxes`; it still loads.
+            "boxes" | "herdr" => Glyphs::Boxes,
             _ => return false,
         };
         self.set_glyphs(glyphs);
-        // The style owns the paint mode: herdr draws every pane its own
+        // The style owns the paint mode: `boxes` draws every pane its own
         // complete box, the rest the shared dividers. Applied before the
         // config's explicit `pane-borders` at the init/reload sites, so
         // that key still overrides for any glyph set.
-        self.set_pane_borders(matches!(glyphs, Glyphs::Herdr));
+        self.set_pane_borders(matches!(glyphs, Glyphs::Boxes));
         true
     }
 

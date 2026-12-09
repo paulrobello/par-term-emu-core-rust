@@ -372,6 +372,12 @@ pub enum MuxCommand {
         /// the sticky user title, which the pane program's OSC 0/2 title
         /// never overwrites (the documented divergence from tmux).
         title: Option<String>,
+        /// `-b`: the pane's own border color, `#rrggbb`, that the
+        /// render-mode client paints its border in whatever the client's
+        /// border colors are. `None` = flag absent; `Some("")` = clear
+        /// (the client's colors again); any other value is the validated,
+        /// lower-case hex.
+        border_color: Option<String>,
     },
     /// Read a pane's effective title: the user `-T` title when one is set,
     /// else the pane terminal's current OSC 0/2 title.

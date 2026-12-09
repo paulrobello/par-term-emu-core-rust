@@ -409,8 +409,16 @@ fn settings_prompt_rows_edit_numbers_hex_and_chords() {
         "the dialog is back"
     );
     // The borders tab (one back-Tab from general), `focus color` (row
-    // 4): the empty seed means the built-in; a hex commits and applies.
+    // 4): Enter opens the color palette; its `custom…` cell (the last of
+    // the grid: three rights, three downs) opens the prompt, where the
+    // empty seed means the built-in and a hex commits and applies.
     session.route_stdin_bytes(&mut conn, b"hjjjj\r");
+    assert!(
+        matches!(session.modals.current, Modal::Palette(_)),
+        "the palette opened: {:?}",
+        session.modals.current
+    );
+    session.route_stdin_bytes(&mut conn, b"llljjj\r");
     let Modal::Prompt(prompt) = &session.modals.current else {
         panic!("hex prompt opened: {:?}", session.modals.current)
     };
@@ -534,10 +542,11 @@ fn settings_keys_section_scrolls_to_every_row() {
     assert_eq!(state.selected, 0);
     assert_eq!(state.top, 0);
     // Down to the last row: the window follows the selection (the keys
-    // section holds every management chord plus prefix and reload — 35
+    // section holds every management chord plus prefix and reload — 37
     // rows with break-pane, join-pane, the move-tab and tab-strip
-    // chords, notify-jump, and the five layout chords aboard).
-    session.route_stdin_bytes(&mut conn, &[b'j'; 34][..]);
+    // chords, notify-jump, the five layout chords, and the border-color
+    // and pane-color chords aboard).
+    session.route_stdin_bytes(&mut conn, &[b'j'; 36][..]);
     let Modal::Settings(state) = &session.modals.current else {
         panic!("open")
     };
@@ -550,7 +559,7 @@ fn settings_keys_section_scrolls_to_every_row() {
     assert!(last_row.contains("respawn dead pane"), "{last_row}");
     assert!(last_row.trim_end().ends_with(" r"), "{last_row}");
     // Up to the first: the window snaps back.
-    session.route_stdin_bytes(&mut conn, &[b'k'; 34][..]);
+    session.route_stdin_bytes(&mut conn, &[b'k'; 36][..]);
     let Modal::Settings(state) = &session.modals.current else {
         panic!("open")
     };

@@ -57,6 +57,8 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
         rename_window: chord!(rename_window, "rename-window"),
         rename_pane: chord!(rename_pane, "rename-pane"),
         border_cycle: chord!(border_cycle, "border-cycle"),
+        border_color_cycle: chord!(border_color_cycle, "border-color-cycle"),
+        pane_color: chord!(pane_color, "pane-color"),
         label_toggle: chord!(label_toggle, "label-toggle"),
         workspace_picker: chord!(workspace_picker, "workspace-picker"),
         sidebar: chord!(sidebar, "sidebar"),

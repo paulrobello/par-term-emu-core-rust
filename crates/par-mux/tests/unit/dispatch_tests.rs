@@ -2716,6 +2716,92 @@ fn list_panes_format_carries_the_user_title_alone() {
     );
 }
 
+/// Card 01a2583bde9f (a pane's own border color), daemon side:
+/// `select-pane -b` sets it, `#{pane_border_color}` and `client-snapshot`
+/// report it, every change is broadcast, and a no-op set is silent.
+#[test]
+fn select_pane_border_color_sets_reports_and_broadcasts() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s work"));
+    assert_ok(&h.run("split-window -t %0"));
+    h.drain();
+
+    assert_ok(&h.run("select-pane -t %1 -b '#FF8800'"));
+    let colors = assert_ok(&h.run("list-panes -F '#{pane_id}=#{pane_border_color}'"));
+    assert_eq!(
+        colors,
+        vec!["%0=".to_string(), "%1=#ff8800".to_string()],
+        "{colors:?}"
+    );
+    let targeted = assert_ok(&h.run("list-panes -t @0 -F '#{pane_id}=#{pane_border_color}'"));
+    assert_eq!(
+        targeted,
+        vec!["%0=".to_string(), "%1=#ff8800".to_string()],
+        "{targeted:?}"
+    );
+    let window = h.windows_of(h.session_named("work"))[0];
+    let snapshot = assert_ok(&h.run(&format!("client-snapshot -t {window}")));
+    assert!(
+        snapshot.contains(&"panecolor %1 #ff8800".to_string()),
+        "{snapshot:?}"
+    );
+    assert!(
+        !snapshot.iter().any(|line| line.starts_with("panecolor %0")),
+        "a pane without a color gets no row: {snapshot:?}"
+    );
+    // `select-pane` selects too, so the layout and active-pane lines
+    // ride along; the color's own line is what this card adds.
+    let broadcast = h.drain();
+    assert!(
+        broadcast.contains(&"%pane-border-color %1 #ff8800\n".to_string()),
+        "the set is broadcast in the stored spelling: {broadcast:?}"
+    );
+
+    // Setting the color already in place changes nothing and tells no one.
+    assert_ok(&h.run("select-pane -t %1 -b '#ff8800'"));
+    assert!(
+        h.drain()
+            .iter()
+            .all(|line| !line.starts_with("%pane-border-color")),
+        "a no-op set is silent"
+    );
+
+    // The clear is broadcast without a color token.
+    assert_ok(&h.run("select-pane -t %1 -b ''"));
+    let colors = assert_ok(&h.run("list-panes -F '#{pane_id}=#{pane_border_color}'"));
+    assert_eq!(
+        colors,
+        vec!["%0=".to_string(), "%1=".to_string()],
+        "{colors:?}"
+    );
+    let snapshot = assert_ok(&h.run(&format!("client-snapshot -t {window}")));
+    assert!(
+        !snapshot.iter().any(|line| line.starts_with("panecolor")),
+        "{snapshot:?}"
+    );
+    assert!(
+        h.drain().contains(&"%pane-border-color %1\n".to_string()),
+        "the clear is broadcast with no color token"
+    );
+
+    assert_error(
+        &h.run("select-pane -t %99 -b '#ff8800'"),
+        "no such pane: %99",
+    );
+}
+
+/// A respawn is a new process, not a new pane: the pane's own border
+/// color rides it, as the user title does.
+#[test]
+fn a_respawned_pane_keeps_its_border_color() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s work"));
+    assert_ok(&h.run("select-pane -t %0 -b '#ff8800'"));
+    assert_ok(&h.run("respawn-pane -t %0"));
+    let colors = assert_ok(&h.run("list-panes -F '#{pane_id}=#{pane_border_color}'"));
+    assert_eq!(colors, vec!["%0=#ff8800".to_string()], "{colors:?}");
+}
+
 fn report_state(
     h: &Harness,
     pane: PaneId,

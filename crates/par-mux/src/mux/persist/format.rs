@@ -376,6 +376,14 @@ pub struct PersistPane {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub user_title: Option<String>,
+    /// The pane's own border color (`select-pane -b`), `#rrggbb`, when
+    /// set. Skipped when absent and defaulted on load, on the same terms
+    /// as `user_title`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub border_color: Option<String>,
     /// Agent session identity, when a hook claimed this pane (Phase 6,
     /// task 6.1). Skipped when absent so a non-agent pane serializes
     /// byte-identically to the pre-change format.

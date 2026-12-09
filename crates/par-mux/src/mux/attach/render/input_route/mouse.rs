@@ -39,6 +39,11 @@ pub(in crate::mux::attach::render) enum Hit {
     LayoutsRow(usize),
     /// A press outside the layouts dialog: close it.
     LayoutsClose,
+    /// A press on the color palette at grid row `row` (under its
+    /// heading), inner column `col`.
+    PaletteAt { row: usize, col: usize },
+    /// A press outside the color palette: leave it, keeping nothing.
+    PaletteClose,
     /// A press on the in-app toast: focus its agent's pane.
     ToastPress { pane: Option<u32> },
     /// The side panel's ` new ` chip: open the new-workspace prompt.
@@ -218,6 +223,8 @@ impl WindowSession {
             Hit::MenuMove(delta) => self.menu_move(delta),
             Hit::LayoutsRow(row) => self.layouts_click(conn, row),
             Hit::LayoutsClose => self.leave_layouts(),
+            Hit::PaletteAt { row, col } => self.palette_click(conn, row, col),
+            Hit::PaletteClose => self.palette_cancel(),
             Hit::MenuClose => self.leave_menu(),
             Hit::ToastPress { pane } => self.toast_press(conn, pane),
             Hit::PickerMove(delta) => self.picker_move(delta),
@@ -569,6 +576,9 @@ impl WindowSession {
         if matches!(self.modals.current, Modal::Layouts(_)) {
             return self.layouts_hit(mouse, x, y);
         }
+        if matches!(self.modals.current, Modal::Palette(_)) {
+            return self.palette_hit(mouse, x, y);
+        }
         if let Some(hit) = self.toast_hit(mouse, x, y) {
             return hit;
         }
@@ -625,6 +635,7 @@ impl WindowSession {
             | Modal::Menu(_)
             | Modal::Settings(_)
             | Modal::Layouts(_)
+            | Modal::Palette(_)
             | Modal::Resize => {}
         }
         if y < self.geometry.session_strip_rows {
@@ -667,6 +678,21 @@ impl WindowSession {
         match (mouse.is_press(), self.renderer.overlay_row_at(x, y)) {
             (true, Some(row)) => Hit::LayoutsRow(row),
             (true, None) if !self.renderer.overlay_contains(x, y) => Hit::LayoutsClose,
+            _ => Hit::Consumed,
+        }
+    }
+
+    /// The color palette is modal for the pointer the same way: a press
+    /// on one of its grid rows (the heading above them is not one) keeps
+    /// the cell under it, a press outside leaves, the rest is consumed.
+    fn palette_hit(&self, mouse: &SgrMouse, x: u16, y: u16) -> Hit {
+        match (
+            mouse.is_press(),
+            self.renderer.overlay_row_at(x, y),
+            self.renderer.overlay_col_at(x),
+        ) {
+            (true, Some(row), Some(col)) if row >= 1 => Hit::PaletteAt { row: row - 1, col },
+            (true, _, _) if !self.renderer.overlay_contains(x, y) => Hit::PaletteClose,
             _ => Hit::Consumed,
         }
     }

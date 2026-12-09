@@ -103,6 +103,22 @@ pub(super) fn parse_pane_title_changed(args: &str) -> Option<TmuxNotification> {
     })
 }
 
+pub(super) fn parse_pane_border_color(args: &str) -> Option<TmuxNotification> {
+    // A MISSING second token is the explicit clear (the emitter omits the
+    // separator for an empty color, as it does for a cleared title).
+    let (pane_id, color) = match args.split_once(' ') {
+        Some((id, rest)) => (id, rest),
+        None => (args, ""),
+    };
+    if pane_id.is_empty() {
+        return None;
+    }
+    Some(TmuxNotification::PaneBorderColor {
+        pane_id: pane_id.to_string(),
+        color: color.to_string(),
+    })
+}
+
 pub(super) fn parse_pane_exited(args: &str) -> Option<TmuxNotification> {
     // pane_id [exit_code] — a missing code token means the daemon had
     // no exit status to read as it observed the death.

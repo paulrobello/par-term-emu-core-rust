@@ -842,6 +842,8 @@ impl Session {
             | ManagementKey::RenameWindow
             | ManagementKey::RenamePane
             | ManagementKey::BorderCycle
+            | ManagementKey::BorderColorCycle
+            | ManagementKey::PaneColor
             | ManagementKey::Labels
             | ManagementKey::WorkspacePicker
             | ManagementKey::Sidebar
@@ -1001,6 +1003,10 @@ pub(crate) enum ManagementKey {
     RenamePane,
     /// Cycle the divider/border glyph set.
     BorderCycle,
+    /// Cycle the border colors through the named presets (render mode).
+    BorderColorCycle,
+    /// Pick the focused pane's own border color (render mode).
+    PaneColor,
     /// Toggle pane titles embedded in the pane borders (render mode).
     Labels,
     /// Open the workspace picker modal (the window picker's
@@ -1055,6 +1061,8 @@ impl ManagementKey {
             | Self::RenameWindow
             | Self::RenamePane
             | Self::BorderCycle
+            | Self::BorderColorCycle
+            | Self::PaneColor
             | Self::Labels
             | Self::WorkspacePicker
             | Self::Sidebar

@@ -3,7 +3,7 @@ name: par-mux
 description: Use when managing par-mux (the terminal multiplexer bundled with par-term) from a script or agent — starting/stopping/restarting the par-mux daemon, creating workspaces, sessions, windows, and panes, spawning panes for dev servers or long-running commands, sending keys or text to a pane, capturing pane output, reading the agent roster (list-agents), reporting agent state via hook reports, resizing/renaming/titling panes, or debugging "no daemon running" and stale-daemon errors. Covers the `par-mux` CLI (client mode) and the pane env contract.
 ---
 
-<!-- PAR_MUX_INTEGRATION_VERSION=7 -->
+<!-- PAR_MUX_INTEGRATION_VERSION=8 -->
 
 # par-mux
 
@@ -127,6 +127,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | Prompt an agent | `agent-prompt -t %N -w [-T ms] -- <text>` — submits the prompt and blocks until the agent is idle/done/blocked; exit 1 with `stalled` if it never started working within 5 s. `agent-explain -t %N` shows how its state is detected |
 | Read a title | `pane-title -t %N` (empty reply = none set) |
 | Set a sticky title | `select-pane -t %N -T 'dev server'` (``-T ''`` clears) |
+| Color one pane's border | `select-pane -t %N -b '#ff5c57'` — the render-mode TUI paints that pane's border in the color whatever the client's border colors are; the daemon keeps it across restarts (``-b ''`` clears; `list-panes -F '#{pane_border_color}'` reads it) |
 | Pane geometry | `pane-info -t %N` → `%N @W COLSxROWS`; `resize-pane -t %N -x 80 -y 24` (or `-L\|-R\|-U\|-D [cells]`) |
 | Rename | `rename-workspace -t +N <name>` / `rename-session -t $N <name>` / `rename-window -t @N <name>` |
 | Kill | `kill-pane -t %N` (the last pane of a window closes the window too), `kill-window -t @N`, `kill-session -t $N`, `kill-workspace -t +N [-g]` (`-g` closes a repo workspace together with its linked worktree workspaces; see below) |

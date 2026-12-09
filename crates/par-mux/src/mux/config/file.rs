@@ -120,6 +120,8 @@ pub fn render(eff: &EffectiveConfig) -> String {
             rename_window: None,
             rename_pane: None,
             border_cycle: None,
+            border_color_cycle: None,
+            pane_color: None,
             label_toggle: None,
             workspace_picker: None,
             sidebar: None,

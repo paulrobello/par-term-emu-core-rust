@@ -113,6 +113,7 @@ struct StatusFacts {
     active_window: Option<String>,
     pane_title: Option<String>,
     pane_titles: Option<Vec<(u32, String)>>,
+    pane_colors: Option<Vec<(u32, String)>>,
     agents: Option<Vec<RosterEntry>>,
     worktrees: Option<Vec<WorktreeRow>>,
 }
@@ -245,6 +246,10 @@ pub(crate) struct StatusState {
     /// Every pane title of the shown window as `(pane, title)`, from the
     /// last `client-snapshot` (empty on the legacy query path).
     pane_titles: Vec<(u32, String)>,
+    /// Every pane of the shown window that has its own border color
+    /// (`select-pane -b`), as `(pane, #rrggbb)`, from the last
+    /// `client-snapshot`. Panes absent here have none.
+    pane_colors: Vec<(u32, String)>,
     /// The agent roster, pane-id order (the order `list-agents` sorts
     /// by), so a payload patch keeps it.
     agents: Vec<RosterEntry>,
@@ -415,6 +420,7 @@ impl StatusState {
             active_window,
             pane_title,
             pane_titles,
+            pane_colors,
             agents,
             worktrees,
         } = facts;
@@ -450,6 +456,9 @@ impl StatusState {
         }
         if let Some(pane_titles) = pane_titles {
             self.pane_titles = pane_titles;
+        }
+        if let Some(pane_colors) = pane_colors {
+            self.pane_colors = pane_colors;
         }
         if let Some(pane_title) = pane_title {
             self.pane_title = pane_title;
@@ -544,6 +553,16 @@ impl StatusState {
                             .pane_titles
                             .get_or_insert_with(Vec::new)
                             .push((pane, title.to_string()));
+                    }
+                }
+                "panecolor" => {
+                    // `%N #rrggbb`, only for panes that have one.
+                    let (id, color) = rest.split_once(' ').unwrap_or((rest, ""));
+                    if let Some(pane) = pane_number(id) {
+                        facts
+                            .pane_colors
+                            .get_or_insert_with(Vec::new)
+                            .push((pane, color.trim().to_string()));
                     }
                 }
                 "agent" => {
@@ -870,6 +889,27 @@ impl StatusState {
     /// `client-snapshot`, layout order.
     pub(crate) fn pane_titles(&self) -> &[(u32, String)] {
         &self.pane_titles
+    }
+
+    /// The shown window's panes that have their own border color, as
+    /// `(pane, #rrggbb)`, from the last `client-snapshot`.
+    pub(crate) fn pane_colors(&self) -> &[(u32, String)] {
+        &self.pane_colors
+    }
+
+    /// Replace one pane's own border color in the cached snapshot rows
+    /// (`None` removes the pane's row): a `%pane-border-color` push then
+    /// holds until the next snapshot replaces the rows.
+    pub(crate) fn patch_pane_color(&mut self, pane: u32, color: Option<String>) {
+        let at = self.pane_colors.iter().position(|(p, _)| *p == pane);
+        match (at, color) {
+            (Some(at), Some(color)) => self.pane_colors[at].1 = color,
+            (Some(at), None) => {
+                self.pane_colors.remove(at);
+            }
+            (None, Some(color)) => self.pane_colors.push((pane, color)),
+            (None, None) => {}
+        }
     }
 
     /// The workspace the client's chrome highlights: the DISPLAYED
@@ -1318,6 +1358,7 @@ mod tests {
             active_window: Some("@0".to_string()),
             pane_title: "~/src".to_string(),
             pane_titles: Vec::new(),
+            pane_colors: Vec::new(),
             agents: vec![entry(1, "claude", "working"), {
                 let mut kimi = entry(2, "kimi", "blocked");
                 kimi.message = Some("wait".to_string());

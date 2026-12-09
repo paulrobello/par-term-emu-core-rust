@@ -376,6 +376,7 @@ impl ShellPaneFactory {
             spawn_command,
             spawn_cwd: None,
             user_title: None,
+            border_color: None,
             restore_start_command: false,
             dead: false,
             exit_code: None,

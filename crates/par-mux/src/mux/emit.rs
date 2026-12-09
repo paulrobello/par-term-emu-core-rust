@@ -240,6 +240,16 @@ pub fn emit(notification: &TmuxNotification) -> String {
             };
             format!("%pane-title-changed {pane_id}{tail}\n")
         }
+        TmuxNotification::PaneBorderColor { pane_id, color } => {
+            // The same rule as a cleared title: no separator for an empty
+            // color, so the wire never carries a trailing space.
+            let tail = if color.is_empty() {
+                String::new()
+            } else {
+                format!(" {color}")
+            };
+            format!("%pane-border-color {pane_id}{tail}\n")
+        }
         TmuxNotification::PaneExited { pane_id, exit_code } => {
             // A missing code token means unreadable (signal death, reaped
             // before the pass saw it) — the parser reads it back as None.
@@ -793,6 +803,29 @@ mod tests {
             pane_id: "%3".to_string(),
             title: "My build pane".to_string(),
         };
+        let parsed = round_trip(&original);
+        assert_eq!(parsed.len(), 1, "one line in, one notification out");
+        assert_eq!(&parsed[0], &original, "round trip changed the notification");
+    }
+
+    #[test]
+    fn pane_border_color_round_trips_set_and_clear() {
+        let original = TmuxNotification::PaneBorderColor {
+            pane_id: "%3".to_string(),
+            color: "#ff8800".to_string(),
+        };
+        assert_eq!(emit(&original), "%pane-border-color %3 #ff8800\n");
+        let parsed = round_trip(&original);
+        assert_eq!(parsed.len(), 1, "one line in, one notification out");
+        assert_eq!(&parsed[0], &original, "round trip changed the notification");
+
+        // A cleared color emits no separator, so the wire never carries a
+        // trailing space; the parser reads the missing token as empty.
+        let original = TmuxNotification::PaneBorderColor {
+            pane_id: "%3".to_string(),
+            color: String::new(),
+        };
+        assert_eq!(emit(&original), "%pane-border-color %3\n");
         let parsed = round_trip(&original);
         assert_eq!(parsed.len(), 1, "one line in, one notification out");
         assert_eq!(&parsed[0], &original, "round trip changed the notification");

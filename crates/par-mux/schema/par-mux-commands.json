@@ -466,10 +466,11 @@
       "name": "select-pane",
       "features": [],
       "flags": [
+        "-b",
         "-T",
         "-t"
       ],
-      "synopsis": "-t <pane> [-T 'title']"
+      "synopsis": "-t <pane> [-T 'title'] [-b '#rrggbb']"
     },
     {
       "name": "select-window",

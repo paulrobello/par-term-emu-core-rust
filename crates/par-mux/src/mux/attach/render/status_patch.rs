@@ -32,6 +32,33 @@ impl WindowSession {
         }
     }
 
+    /// A pane's own border color changed (`%pane-border-color`; an empty
+    /// color means cleared). The payload IS the new fact, so the pane
+    /// paints it without a query, and the cached snapshot rows carry it
+    /// until the next snapshot replaces them. A palette previewing this
+    /// pane keeps its preview until it closes.
+    pub(super) fn on_pane_border_color(&mut self, pane_id: &str, color: &str) {
+        let Some(pane) = pane_id
+            .strip_prefix('%')
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            return;
+        };
+        if !self.renderer.layout().iter().any(|r| r.pane == pane) {
+            return;
+        }
+        let color = color.trim();
+        let rgb = (!color.is_empty())
+            .then(|| super::colors::rgb_of(color))
+            .flatten();
+        let stored = rgb.is_some().then(|| color.to_ascii_lowercase());
+        self.status.patch_pane_color(pane, stored);
+        if self.palette_previews_pane(pane) {
+            return;
+        }
+        self.renderer.set_pane_color(pane, rgb);
+    }
+
     /// An agent's state changed (`state` is `Some`) or it was released
     /// (`None`): patch the cached roster and rebuild the side panel's
     /// agents section from it, with no re-query (ENH-043). The status row

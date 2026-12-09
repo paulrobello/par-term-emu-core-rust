@@ -86,8 +86,8 @@ pub struct Chords {
     /// `git-poll-secs`); 0 disables polling, otherwise clamped 3-600;
     /// default 10. Live on reload.
     pub git_poll_secs: u64,
-    /// The divider/border glyph set (config `border-lines`): `herdr`,
-    /// `unicode`, `double`, `heavy`, or `ascii`. Default `herdr`.
+    /// The divider/border glyph set (config `border-lines`): `boxes`,
+    /// `unicode`, `double`, `heavy`, or `ascii`. Default `boxes`.
     pub border_lines: String,
     /// The agents area's roster ordering (config `agents-sort`): herdr's
     /// `agent_panel_sort` — `grouped` (workspace groups, status priority
@@ -228,7 +228,7 @@ impl Chords {
             git_poll_secs: 10,
             tab_width_min: 0,
             tab_width_max: 0,
-            border_lines: "herdr".to_string(),
+            border_lines: "boxes".to_string(),
             agents_sort: "grouped".to_string(),
             session_strip: "auto".to_string(),
             agent_state_dots: "off".to_string(),

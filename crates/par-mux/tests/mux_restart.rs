@@ -76,6 +76,101 @@ fn a_restart_restores_pane_titles() {
     sigterm_clean(&mut second);
 }
 
+/// Card 01a2583bde9f: a pane's own border color (`select-pane -b`) is
+/// every client's to read and survives a restart. The set is broadcast, a
+/// client connecting later reads it back (`list-panes -F` and the
+/// `client-snapshot` row the render client seeds from), and the next
+/// daemon on the same socket restores it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_border_color_is_broadcast_read_back_and_restored() {
+    let fixture = MuxFixture::new("panecolor");
+    let path = fixture.socket();
+
+    let mut first = spawn_daemon(&fixture);
+    wait_listening(path);
+    {
+        let stream = connect_local_stream(path).expect("first daemon accepts");
+        let mut writer = stream.try_clone().expect("clone");
+        let mut reader = BufReader::new(stream);
+        command(&mut writer, &mut reader, "new-session -s colored");
+        let pane = pane_ids(&command(&mut writer, &mut reader, "list-panes").join(""))
+            .first()
+            .expect("new-session created a pane")
+            .clone();
+        // A second connection is the "attached client" that must hear the
+        // change: it joins the broadcast set with its first command, then
+        // the set lands. It polls a benign command and scans everything it
+        // reads for the broadcast, so a missing one fails at the deadline
+        // instead of hanging.
+        let observer = connect_local_stream(path).expect("observer connects");
+        let mut seen_writer = observer.try_clone().expect("clone");
+        let mut observed = BufReader::new(observer);
+        command(&mut seen_writer, &mut observed, "list-panes");
+        command(
+            &mut writer,
+            &mut reader,
+            &format!("select-pane -t {pane} -b '#FF8800'"),
+        );
+        let set_line = format!("%pane-border-color {pane} #ff8800");
+        let mut seen = String::new();
+        let deadline = std::time::Instant::now() + common::CEILING;
+        loop {
+            seen.push_str(&command(&mut seen_writer, &mut observed, "list-panes").join(""));
+            if seen.lines().any(|l| l == set_line) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the observer never saw {set_line:?}; read so far: {seen}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // A client arriving after the set reads it back two ways.
+        let colors = command(
+            &mut writer,
+            &mut reader,
+            &format!("list-panes -t {pane} -F '#{{pane_id}}=#{{pane_border_color}}'"),
+        )
+        .join("");
+        assert!(
+            colors.contains(&format!("{pane}=#ff8800")),
+            "list-panes -F reports the color: {colors}"
+        );
+        let snapshot = command(&mut writer, &mut reader, "client-snapshot -t @0").join("");
+        assert!(
+            snapshot.contains(&format!("panecolor {pane} #ff8800")),
+            "the client snapshot carries the pane's color: {snapshot}"
+        );
+    }
+    sigterm_clean(&mut first);
+
+    let mut second = spawn_daemon(&fixture);
+    wait_listening(path);
+    {
+        let stream = connect_local_stream(path).expect("second daemon accepts");
+        let mut writer = stream.try_clone().expect("clone");
+        let mut reader = BufReader::new(stream);
+        let listed = command(&mut writer, &mut reader, "list-panes").join("");
+        let pane = pane_ids(&listed)
+            .first()
+            .expect("the pane survived the restart")
+            .clone();
+        let after = command(
+            &mut writer,
+            &mut reader,
+            &format!("list-panes -t {pane} -F '#{{pane_border_color}}'"),
+        )
+        .join("");
+        assert!(
+            after.lines().any(|l| l.trim() == "#ff8800"),
+            "the pane's own border color survives the restart: {after}"
+        );
+    }
+    sigterm_clean(&mut second);
+}
+
 /// Task 3.6: one daemon builds a session with a split, screen content and
 /// scrollback; a SIGTERM stops it; a second daemon on the SAME socket must
 /// serve the saved tree back — same session, same pane ids, same screen and
