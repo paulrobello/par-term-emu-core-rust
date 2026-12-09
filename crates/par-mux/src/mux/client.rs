@@ -379,7 +379,16 @@ impl MuxClient {
         }
     }
 
+    /// One call is one command. The wire is line-based, so a newline inside
+    /// `command` would end it and start another: text forwarded through a
+    /// payload could run `kill-server` as its second line.
     fn write_line(&mut self, command: &str) -> io::Result<()> {
+        if command.contains(['\n', '\r']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "command contains a newline; one call carries one command",
+            ));
+        }
         writeln!(self.writer, "{command}")?;
         self.writer.flush()
     }

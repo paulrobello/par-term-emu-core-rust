@@ -3,7 +3,7 @@ name: par-mux
 description: Use when managing par-mux (the terminal multiplexer bundled with par-term) from a script or agent — starting/stopping/restarting the par-mux daemon, creating workspaces, sessions, windows, and panes, spawning panes for dev servers or long-running commands, sending keys or text to a pane, capturing pane output, reading the agent roster (list-agents), reporting agent state via hook reports, resizing/renaming/titling panes, or debugging "no daemon running" and stale-daemon errors. Covers the `par-mux` CLI (client mode) and the pane env contract.
 ---
 
-<!-- PAR_MUX_INTEGRATION_VERSION=9 -->
+<!-- PAR_MUX_INTEGRATION_VERSION=10 -->
 
 # par-mux
 
@@ -187,7 +187,9 @@ an existing pane. `split-window -t @1` fails with `no such pane: @1`; use the
 pane in that window (`%1`), then capture the new pane id from the reply.
 
 **2. The wire is line-based — never send a bare newline inside a payload.**
-`send-keys` appends nothing: `Enter` is an expressible key you send
+A command string that contains a newline is refused with exit 2
+(`command contains a newline`): on this wire its second line was a second
+command. `send-keys` appends nothing: `Enter` is an expressible key you send
 explicitly. To type multi-line text, send one line per call, or send raw
 bytes with `-H`, which takes **one hex byte pair per token**
 (`send-keys -t %N -H 63 61 74 0a` types `cat\n`; a longer hex string like
@@ -279,10 +281,15 @@ socket and reading **one JSON reply** (`{"id":…,"result":"ok"}`). No `--cmd`
 support — this is a raw socket write:
 
 ```sh
-printf '%s\n' "{\"id\":1,\"method\":\"pane.report_agent\",\"params\":{
-  \"pane_id\":\"$PAR_MUX_PANE_ID\",\"agent\":\"claude\",\"seq\":$(date +%s),
-  \"state\":\"blocked\",\"message\":\"waiting for review\"}}" | nc -U "$PAR_MUX_SOCKET"
+printf '%s\n' "{\"id\":1,\"method\":\"pane.report_agent\",\"params\":{\"pane_id\":\"$PAR_MUX_PANE_ID\",\"agent\":\"claude\",\"seq\":$(date +%s),\"state\":\"blocked\",\"message\":\"waiting for review\"}}" | nc -U "$PAR_MUX_SOCKET"
 ```
+
+The report is ONE physical line, as above. The socket reads line by line: a
+report split over several lines fails as invalid JSON, and once a
+connection has sent a hook frame the daemon reads JSON only from it (a
+later line is refused and the connection closes; until 2026-12-09 those
+lines ran as control commands). Build the JSON with `jq` when a message
+may carry quotes or newlines.
 
 - `state` is `working` / `blocked` / `question` / `done` / `idle` (`unknown` accepted, never
   stored; the daemon stores an `idle` after work as `done` until a client views

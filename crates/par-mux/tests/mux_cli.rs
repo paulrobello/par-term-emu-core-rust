@@ -323,6 +323,50 @@ fn an_error_reply_exits_non_zero_with_the_message_on_stderr() {
     assert!(!run.stderr.is_empty(), "the failure is reported on stderr");
 }
 
+/// One invocation carries one command. The wire is line-based, so a
+/// newline inside the command used to end it and start another: text
+/// forwarded through a `send-keys` payload could run `kill-server`. The
+/// client refuses it before anything reaches the daemon.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_newline_inside_a_command_is_refused_before_it_reaches_the_daemon() {
+    let fixture = MuxFixture::new("clinewline");
+    let _daemon = daemon_with_session(&fixture, "work");
+    let socket = fixture.socket();
+    for command in [
+        "list-sessions\nkill-server",
+        "list-sessions\r\nkill-server",
+        "send-keys -t %0 -l 'first line\nkill-session'",
+    ] {
+        let run = cmd(socket, command);
+        assert_eq!(run.code, Some(2), "{command:?}; stderr: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "nothing ran: {:?}", run.stdout);
+        assert!(
+            run.stderr.contains("command contains a newline"),
+            "the refusal names the reason: {}",
+            run.stderr
+        );
+    }
+    assert!(
+        cmd_ok(socket, "list-sessions").contains("work"),
+        "the daemon and its session survived"
+    );
+
+    // The library client refuses the same input for every embedder.
+    let mut client = par_mux::mux::MuxClient::connect(socket).expect("connect");
+    let err = client
+        .send_checked("list-sessions\nkill-server")
+        .expect_err("a newline is refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        client
+            .send_checked("list-sessions")
+            .expect("still usable")
+            .ok,
+        "the client stays in step with the daemon"
+    );
+}
+
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn no_daemon_fails_fast_and_does_not_start_one() {

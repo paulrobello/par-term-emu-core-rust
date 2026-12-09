@@ -233,6 +233,7 @@ pub(super) fn handle_client(
         registration,
         command_number: 0,
         stream: None,
+        hook_only: false,
         output_epoch,
         peer,
     };
@@ -364,6 +365,10 @@ impl Flow {
 fn stream_marker(pane: PaneId) -> String {
     format!("\0{pane}\n")
 }
+
+/// The reply that ends a hook connection's first non-JSON line.
+const HOOK_ONLY_LINE: &str =
+    "{\"error\":\"this connection reports agent state and carries JSON lines only\"}\n";
 
 /// Split a queue item into its stream marker's pane id (if it carries
 /// one) and the bytes to write.
@@ -563,6 +568,10 @@ struct Connection {
     registration: Registration,
     command_number: u32,
     stream: Option<PaneStreamMode>,
+    /// Set once the connection has sent an agent-state hook frame: it
+    /// carries JSON lines only from then on, so the rest of a split or
+    /// hostile frame is never dispatched as a control command.
+    hook_only: bool,
     /// The daemon-wide output epoch — the seed export's race check.
     output_epoch: OutputEpoch,
     /// What the transport said about the peer at accept (card 01a1b228).
@@ -636,14 +645,35 @@ impl Connection {
     /// One line, two grammars: [`parse_line`] classifies. A hook report is
     /// answered in place (no registration, no command number); a control
     /// command — or a parse error — is a numbered dispatch.
+    ///
+    /// The grammar latches on the first hook frame: after it, only JSON
+    /// lines are read. A report split over several lines, or one whose
+    /// text carries a raw newline, otherwise had its later lines parsed as
+    /// control commands on a connection that then joined the broadcast. A
+    /// frame that is not JSON also ends the connection once its error has
+    /// been sent.
     fn on_line(&mut self, mut line: String) -> Flow {
         while line.ends_with('\n') || line.ends_with('\r') {
             line.pop();
         }
-        match parse_line(&line) {
-            Ok(Line::Hook(report)) => self.on_hook(&report),
-            Ok(Line::Control(command)) => self.on_control(command, &line),
-            Err(err) => self.on_parse_error(&err, &line),
+        if !line.trim_start().starts_with('{') {
+            if self.hook_only {
+                let _ = self.tx.send(HOOK_ONLY_LINE.to_string());
+                return Flow::Close;
+            }
+            return match parse_line(&line) {
+                Ok(Line::Hook(report)) => self.on_hook(&report),
+                Ok(Line::Control(command)) => self.on_control(command, &line),
+                Err(err) => self.on_parse_error(&err, &line),
+            };
+        }
+        self.hook_only = true;
+        let whole = serde_json::from_str::<serde_json::Value>(&line).is_ok();
+        let flow = self.on_hook(&line);
+        if whole {
+            flow
+        } else {
+            Flow::Close
         }
     }
 

@@ -76,6 +76,15 @@ fn run_command_budgeted(
         eprintln!("par-mux: empty command");
         return ExitCode::from(2);
     }
+    // The wire is line-based: a newline would end this command and start
+    // another, so text forwarded through a payload could run `kill-server`.
+    if command.contains(['\n', '\r']) {
+        eprintln!(
+            "par-mux: command contains a newline; one invocation carries one command (type \
+             multi-line text one line per send-keys, or as bytes with -H)"
+        );
+        return ExitCode::from(2);
+    }
     if command.trim() == "help" {
         let mut out = std::io::stdout().lock();
         for name in par_mux::mux::command::command_names() {

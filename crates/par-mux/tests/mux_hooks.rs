@@ -829,6 +829,110 @@ fn a_hook_connection_receives_no_broadcast_pushes() {
     sigterm_clean(&mut stage.daemon);
 }
 
+/// A hook report is one line. The documented example answers exactly one
+/// `ok` line; a frame split over several lines — the shape that example
+/// once had in the skill — or one followed by a control-looking line used
+/// to have those lines parsed as control commands on a connection that
+/// then joined the broadcast. After its first hook frame a connection
+/// carries JSON only: the later lines are refused, nothing runs, and the
+/// connection closes.
+#[test]
+fn a_hook_connection_carries_json_only_and_a_split_frame_runs_nothing() {
+    let mut stage = stage("split-hook");
+    let whole_report = |state: &str, seq: u32| {
+        format!(
+            r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{}","agent":"claude","seq":{seq},"state":"{state}"}}}}"#,
+            stage.pane
+        )
+    };
+
+    // The documented shape, on one physical line.
+    let documented = format!(
+        r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{}","agent":"claude","seq":1,"state":"blocked","message":"waiting for review"}}}}"#,
+        stage.pane
+    );
+    assert_eq!(
+        hook_round_trip(&stage.path, &documented),
+        concat!(r#"{"id":1,"result":"ok"}"#, "\n"),
+    );
+    let roster = stage.control.command("list-agents").join("");
+    assert!(
+        roster.contains("claude blocked"),
+        "the roster shows the report: {roster}"
+    );
+
+    // The same report cut after `"params":{`, its remaining text sent as
+    // two more lines.
+    let hook = UnixStream::connect(&stage.path).expect("daemon accepts hook connection");
+    hook.set_read_timeout(Some(common::CEILING))
+        .expect("timeout installs");
+    let mut writer = hook.try_clone().expect("clone");
+    let split = concat!(
+        r#"{"id":1,"method":"pane.report_agent","params":{"#,
+        "\n",
+        "new-window -d -n INJECTED\n",
+        r#""}}"#,
+        "\n"
+    );
+    writer
+        .write_all(split.as_bytes())
+        .expect("send the split frame");
+    writer.flush().expect("flush");
+    let mut reader = BufReader::new(hook);
+    let mut reply = String::new();
+    assert!(
+        reader.read_line(&mut reply).expect("read reply") > 0,
+        "server closed before replying"
+    );
+    assert!(
+        reply.contains(r#""error":"invalid JSON"#),
+        "the broken frame is answered as invalid JSON: {reply}"
+    );
+    let mut rest = String::new();
+    reader
+        .read_to_string(&mut rest)
+        .expect("the connection ends");
+    assert!(rest.is_empty(), "no reply and no push follows: {rest}");
+    drop((writer, reader));
+
+    // A whole frame, then a control-looking line on the same connection.
+    let hook = UnixStream::connect(&stage.path).expect("daemon accepts hook connection");
+    hook.set_read_timeout(Some(common::CEILING))
+        .expect("timeout installs");
+    let mut writer = hook.try_clone().expect("clone");
+    writeln!(writer, "{}", whole_report("idle", 2)).expect("send a whole report");
+    writeln!(writer, "new-window -d -n INJECTED2").expect("send a control line after it");
+    writer.flush().expect("flush");
+    let mut reader = BufReader::new(hook);
+    let mut first = String::new();
+    assert!(reader.read_line(&mut first).expect("read reply") > 0);
+    assert!(
+        first.contains(r#""result":"ok""#),
+        "the whole report is accepted: {first}"
+    );
+    let mut second = String::new();
+    reader.read_line(&mut second).expect("read the refusal");
+    assert!(
+        second.contains(r#""error""#) && !second.starts_with('%'),
+        "the control line is refused in JSON, never answered as a command: {second}"
+    );
+    let mut rest = String::new();
+    reader
+        .read_to_string(&mut rest)
+        .expect("the connection ends");
+    assert!(rest.is_empty(), "the connection ends there: {rest}");
+    drop((writer, reader));
+
+    let windows = stage.control.command("list-windows -a").join("");
+    assert!(
+        !windows.contains("INJECTED"),
+        "no window came out of either frame: {windows}"
+    );
+
+    drop(stage.control.0.shutdown(Shutdown::Both));
+    sigterm_clean(&mut stage.daemon);
+}
+
 /// The port proof, parameterized over `--pane-endpoints` (ENH-039
 /// criterion 4): the asset script is untouched, and in endpoint mode it
 /// runs with the pane's own endpoint — the socket the pane's env actually
