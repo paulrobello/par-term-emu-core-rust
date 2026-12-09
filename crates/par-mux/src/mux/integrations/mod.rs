@@ -1395,10 +1395,12 @@ fn append_to_container(
 /// Only what the hook installers need: write bytes to a sibling temp
 /// file, fsync, then rename over the target, preserving the target mode
 /// when it exists (0o600 for a new file) and fsyncing the parent dir
-/// best-effort so the rename survives a crash.
+/// best-effort so the rename survives a crash. A config a dotfiles manager
+/// symlinks is written through the link: the file it names is replaced and
+/// the link stays.
 mod atomic {
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1408,6 +1410,8 @@ mod atomic {
         path: &Path,
         contents: &str,
     ) -> io::Result<()> {
+        let resolved = resolve_symlink_leaf(path)?;
+        let path = resolved.as_path();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -1430,29 +1434,74 @@ mod atomic {
         Ok(())
     }
 
+    /// The file `path` names once its symlink chain is followed.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn resolve_symlink_leaf(path: &Path) -> io::Result<PathBuf> {
+        #[cfg(not(unix))]
+        return Ok(path.to_path_buf());
+        #[cfg(unix)]
+        {
+            let mut current = path.to_path_buf();
+            for _ in 0..16 {
+                match std::fs::read_link(&current) {
+                    Ok(destination) => {
+                        current = if destination.is_absolute() {
+                            destination
+                        } else {
+                            current.parent().unwrap_or(Path::new("")).join(destination)
+                        };
+                    }
+                    // Not a link, or nothing there yet: the path itself.
+                    Err(_) => return Ok(current),
+                }
+            }
+            Err(io::Error::other(format!(
+                "{}: too many levels of symbolic links",
+                path.display()
+            )))
+        }
+    }
+
     #[cfg_attr(not(unix), allow(unused_variables))]
     fn write_staged(temp_path: &Path, target: &Path, contents: &str) -> io::Result<()> {
         use std::io::Write as _;
-        let mut file = std::fs::File::create(temp_path)?;
+        let mut file = create_private(temp_path)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         #[cfg(unix)]
-        preserve_mode(target, &file)?;
+        keep_target_mode(target, &file)?;
         Ok(())
     }
 
-    /// Give the staged file the target current mode before the rename
-    /// replaces it: `symlink_metadata` deliberately, so a symlink target
-    /// keeps the link own mode, not the mode of what it pointed at.
+    /// The staged file starts owner-only: a config that holds hook commands
+    /// is private until the target it replaces says otherwise.
     #[cfg(unix)]
-    fn preserve_mode(target: &Path, staged: &std::fs::File) -> io::Result<()> {
+    fn create_private(path: &Path) -> io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+    }
+
+    #[cfg(not(unix))]
+    fn create_private(path: &Path) -> io::Result<std::fs::File> {
+        std::fs::File::create(path)
+    }
+
+    /// Give the staged file the target's mode before the rename replaces
+    /// it, without the group and other write bits. The metadata follows
+    /// symlinks and the leaf is already resolved, so a link's own 0o777
+    /// mode is never the one copied.
+    #[cfg(unix)]
+    fn keep_target_mode(target: &Path, staged: &std::fs::File) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::symlink_metadata(target)
-            .ok()
-            .map(|meta| meta.permissions().mode())
-            .filter(|mode| *mode != 0o600);
-        if let Some(mode) = mode {
-            staged.set_permissions(std::fs::Permissions::from_mode(mode))?
+        if let Ok(meta) = std::fs::metadata(target) {
+            staged.set_permissions(std::fs::Permissions::from_mode(
+                meta.permissions().mode() & !0o022,
+            ))?;
         }
         Ok(())
     }
@@ -1462,6 +1511,96 @@ mod atomic {
             if let Ok(dir) = std::fs::File::open(parent) {
                 let _ = dir.sync_all();
             }
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn mode_of(path: &Path) -> u32 {
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777
+        }
+
+        /// A config a dotfiles manager symlinks is written through: the
+        /// link stays, its target gains the contents, and the target keeps
+        /// its own mode — never the link's 0o777.
+        #[test]
+        fn a_symlinked_config_is_written_through_the_link() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let dots = root.path().join("dots");
+            let config = root.path().join("config");
+            std::fs::create_dir_all(&dots).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            let target = dots.join("settings.json");
+            std::fs::write(&target, "{}\n").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let link = config.join("settings.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+
+            save_string_atomic_preserving_mode(&link, "{\"hooks\":[]}\n").unwrap();
+
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the link stays a link"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "{\"hooks\":[]}\n",
+                "the target is what changed"
+            );
+            assert_eq!(mode_of(&target), 0o644, "the target keeps its mode");
+
+            // A relative link resolves against the link's own directory.
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink("../dots/settings.json", &link).unwrap();
+            save_string_atomic_preserving_mode(&link, "{}\n").unwrap();
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "{}\n");
+
+            // A link whose target does not exist yet creates the target.
+            let fresh_link = config.join("fresh.toml");
+            std::os::unix::fs::symlink(dots.join("fresh.toml"), &fresh_link).unwrap();
+            save_string_atomic_preserving_mode(&fresh_link, "model = \"x\"\n").unwrap();
+            assert!(fresh_link
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(mode_of(&dots.join("fresh.toml")), 0o600);
+        }
+
+        /// A file that holds hook commands is private: a new file is
+        /// 0o600, an existing one keeps its mode, and neither is ever
+        /// group- or world-writable afterwards.
+        #[test]
+        fn a_written_config_is_never_writable_by_others() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let path = root.path().join("settings.json");
+            save_string_atomic_preserving_mode(&path, "{}\n").unwrap();
+            assert_eq!(mode_of(&path), 0o600, "a new file is owner-only");
+
+            save_string_atomic_preserving_mode(&path, "{}\n").unwrap();
+            assert_eq!(mode_of(&path), 0o600, "0o600 is kept, not widened");
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+            save_string_atomic_preserving_mode(&path, "{}\n").unwrap();
+            assert_eq!(
+                mode_of(&path),
+                0o644,
+                "group and other write bits are dropped"
+            );
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            save_string_atomic_preserving_mode(&path, "{}\n").unwrap();
+            assert_eq!(mode_of(&path), 0o640, "every other bit is kept");
         }
     }
 }

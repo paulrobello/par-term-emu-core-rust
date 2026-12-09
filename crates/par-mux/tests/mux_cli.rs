@@ -1729,6 +1729,72 @@ fn install_agent_hooks_skips_absent_droid_copilot_and_cursor() {
     }
 }
 
+/// A settings or config file a dotfiles manager symlinks is written
+/// through the link — the link stays and its target gains the hooks — and
+/// the file that holds hook commands is never group- or world-writable.
+#[cfg(unix)]
+#[test]
+fn agent_hook_install_writes_through_symlinked_configs_without_widening_access() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().expect("temp dir");
+    let home = root.path().join("home");
+    let dots = root.path().join("dots");
+    let claude_dir = home.join(".claude");
+    let codex_dir = home.join(".codex");
+    for dir in [&claude_dir, &codex_dir, &dots] {
+        std::fs::create_dir_all(dir).expect("directory");
+    }
+    let claude_target = dots.join("settings.json");
+    let codex_target = dots.join("config.toml");
+    std::fs::write(&claude_target, "{}\n").unwrap();
+    std::fs::write(&codex_target, "model = \"x\"\n").unwrap();
+    let claude_link = claude_dir.join("settings.json");
+    let codex_link = codex_dir.join("config.toml");
+    std::os::unix::fs::symlink(&claude_target, &claude_link).unwrap();
+    std::os::unix::fs::symlink(&codex_target, &codex_link).unwrap();
+
+    let run = par_mux_with(
+        &["--install-agent-hooks"],
+        &[
+            ("HOME", home.to_str().expect("utf-8 home")),
+            ("CLAUDE_CONFIG_DIR", claude_dir.to_str().expect("utf-8 dir")),
+            ("CODEX_HOME", codex_dir.to_str().expect("utf-8 dir")),
+            (
+                "PAR_MUX_CONFIG",
+                root.path().join("pmx.toml").to_str().expect("utf-8"),
+            ),
+            ("XDG_CONFIG_HOME", ""),
+        ],
+    );
+    let report = format!("stdout {:?} stderr {:?}", run.stdout, run.stderr);
+    // The claude settings carry the hook commands; the codex config only
+    // turns its hooks feature on beside them.
+    for (link, target, marker) in [
+        (&claude_link, &claude_target, "par-mux"),
+        (&codex_link, &codex_target, "hooks = true"),
+    ] {
+        assert!(
+            std::fs::symlink_metadata(link)
+                .expect("the link exists")
+                .file_type()
+                .is_symlink(),
+            "the link stays a link: {report}"
+        );
+        let text = std::fs::read_to_string(target).expect("the target reads");
+        assert!(text.contains(marker), "the target gains the hooks: {text}");
+        let mode = std::fs::metadata(target)
+            .expect("the target exists")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o022,
+            0,
+            "never group- or world-writable: {:o}",
+            mode
+        );
+    }
+}
+
 /// Machine profiles: add/list/rename/disable/enable/remove against a temp
 /// config, and the credentials contract — the file holds only label,
 /// target, session, and enabled state.

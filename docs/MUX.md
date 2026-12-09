@@ -985,6 +985,8 @@ par-mux --uninstall-agent-extensions      Remove them
 par-mux --heal-agent-hooks                Rewrite a registered hook asset that went missing
 ```
 
+The installers edit each agent's own config (`~/.claude/settings.json`, `~/.codex/config.toml`, …) through a sibling-temp rename. A config a dotfiles manager symlinks is written through the link: the file it names changes and the link stays. The file keeps its mode without the group and other write bits, and a new file is `0600`. Until 2026-12-09 a symlinked config was replaced by a regular file carrying the link's own `0777` mode (pinned by `a_symlinked_config_is_written_through_the_link` and `agent_hook_install_writes_through_symlinked_configs_without_widening_access`).
+
 The hooks never slow an agent down: outside a par-mux pane the scripts
 exit on their env guards before doing anything, inside one the single
 socket write carries a 0.5 s timeout, and every failure is swallowed
