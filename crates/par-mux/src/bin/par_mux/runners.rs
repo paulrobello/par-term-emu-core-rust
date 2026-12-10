@@ -26,14 +26,15 @@ pub(super) fn run_pane_stream(
     cli.name = at.name.or(cli.name.take());
     cli.socket = at.socket.or(cli.socket.take());
     cli.state_dir = at.state_dir.or(cli.state_dir.take());
+    // Exit 2 is the mid-stream drop; a refused invocation is 1.
     if refuse_reserved_server_name(cli.name.as_deref(), cli.socket.as_ref()) {
-        return std::process::ExitCode::from(2);
+        return std::process::ExitCode::from(1);
     }
     let size = match size.as_deref().map(parse_size).transpose() {
         Ok(size) => size,
         Err(message) => {
             eprintln!("par-mux: {message}");
-            return std::process::ExitCode::from(2);
+            return std::process::ExitCode::from(1);
         }
     };
     let path = resolve_cli_socket(cli);
@@ -46,12 +47,13 @@ pub(super) fn run_pane_stream(
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(2))
 }
 
-/// `--size WxH`, both halves positive.
+/// `--size WxH`, both halves positive and within the daemon's cap.
 fn parse_size(raw: &str) -> Result<(u16, u16), String> {
     raw.split_once('x')
         .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
         .filter(|(c, r)| *c > 0 && *r > 0)
         .ok_or_else(|| format!("--size expects WxH, got {raw:?}"))
+        .and_then(par_mux::mux::pane_stream::check_size)
 }
 
 /// Run one control command against the daemon on `path` (client mode).

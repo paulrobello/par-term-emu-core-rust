@@ -242,8 +242,8 @@ The seed reproduces the screen in a fresh emulator of the reported size;
 apply the following `%output` bytes to stay live. `observe` is for scripts
 and embedders running their own terminal model (piping a pane into a logger
 or an emulator); `control` adds input for driving a program that must see
-raw bytes. Both exit 0 on the daemon's `%exit`, 1 when refused, 2 on a
-mid-stream drop. For interactive single-pane use, run `par-mux attach -t %N`.
+raw bytes. Both exit 0 on the daemon's `%exit`, 1 when refused (a usage
+error or a `--size` over 1000x500 included), 2 on a mid-stream drop. For interactive single-pane use, run `par-mux attach -t %N`.
 
 Agent panes spawn with an env contract a script inside the pane can use:
 

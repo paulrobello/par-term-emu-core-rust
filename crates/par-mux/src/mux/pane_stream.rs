@@ -289,6 +289,19 @@ pub struct StreamOptions {
     pub no_seed: bool,
 }
 
+/// Refuse a `--size` the daemon's `refresh-client -C` would refuse, so the
+/// controller fails before streaming instead of continuing unsized.
+pub fn check_size(size: (u16, u16)) -> Result<(u16, u16), String> {
+    use crate::mux::command::{MAX_CLIENT_COLS, MAX_CLIENT_ROWS};
+    if size.0 > MAX_CLIENT_COLS || size.1 > MAX_CLIENT_ROWS {
+        return Err(format!(
+            "--size exceeds {MAX_CLIENT_COLS}x{MAX_CLIENT_ROWS}: {}x{}",
+            size.0, size.1
+        ));
+    }
+    Ok(size)
+}
+
 /// What the stream runner's main loop waits on.
 enum Wake {
     Event(io::Result<Option<StreamEvent>>),
@@ -526,6 +539,13 @@ fn terminal_size() -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_past_the_daemons_cap_is_refused_client_side() {
+        assert_eq!(check_size((1000, 500)), Ok((1000, 500)));
+        assert!(check_size((1001, 500)).unwrap_err().contains("1000x500"));
+        assert!(check_size((80, 501)).is_err());
+    }
 
     fn feed(decoder: &mut StreamDecoder, lines: &[&str]) -> Vec<StreamEvent> {
         lines.iter().filter_map(|l| decoder.on_line(l)).collect()

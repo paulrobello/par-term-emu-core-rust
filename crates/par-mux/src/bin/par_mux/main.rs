@@ -994,8 +994,38 @@ mod update_cli;
 /// nonzero exit from the daemon path (the CLI did-you-mean card —
 /// `par-mux lss` inside a pane refuses with the nesting story alone;
 /// the hint names the verb).
+/// Exit code for a failed parse of `args`. `observe` and `control` use 2 for
+/// a mid-stream drop, so their usage errors exit 1 (refused); every other
+/// invocation keeps clap's 2.
+fn usage_exit_code(args: &[&str], err: &clap::Error) -> i32 {
+    let mut rest = args.iter().skip(1);
+    let verb = loop {
+        match rest.next() {
+            Some(&("--socket" | "--state-dir" | "--machine")) => {
+                rest.next();
+            }
+            Some(flag) if flag.starts_with('-') => {}
+            other => break other.copied(),
+        }
+    };
+    if err.use_stderr() && matches!(verb, Some("observe" | "control")) {
+        1
+    } else {
+        err.exit_code()
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    let mut cli = Cli::parse();
+    let args: Vec<String> = std::env::args().collect();
+    let mut cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let code = usage_exit_code(&refs, &err);
+            let _ = err.print();
+            return std::process::ExitCode::from(u8::try_from(code).unwrap_or(2));
+        }
+    };
     // Snapshot before `resolve` consumes the verb: after it runs, a bare
     // NAME and an explicit `start NAME` look identical on the Cli.
     let name_form = name_form_start_name(&cli);
@@ -1149,6 +1179,34 @@ impl log::Log for StderrLog {
 }
 
 static STDERR_LOG: StderrLog = StderrLog;
+
+#[cfg(test)]
+mod stream_usage_exit_tests {
+    use super::*;
+    use clap::Parser;
+
+    fn exit_for(args: &[&str]) -> i32 {
+        let err = Cli::try_parse_from(args).expect_err("a usage error");
+        usage_exit_code(args, &err)
+    }
+
+    #[test]
+    fn stream_verbs_report_usage_errors_as_refused_not_as_a_stream_drop() {
+        assert_eq!(exit_for(&["par-mux", "observe"]), 1);
+        assert_eq!(exit_for(&["par-mux", "observe", "--bogus"]), 1);
+        assert_eq!(exit_for(&["par-mux", "--socket", "/x", "control"]), 1);
+        assert_eq!(
+            exit_for(&["par-mux", "--bogus"]),
+            2,
+            "other verbs keep clap's 2"
+        );
+        assert_eq!(
+            exit_for(&["par-mux", "observe", "--help"]),
+            0,
+            "help is not an error"
+        );
+    }
+}
 
 #[cfg(test)]
 mod mode_group_tests {
