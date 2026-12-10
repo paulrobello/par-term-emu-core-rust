@@ -2816,6 +2816,33 @@ fn a_respawned_pane_keeps_its_border_color() {
     assert_eq!(colors, vec!["%0=#ff8800".to_string()], "{colors:?}");
 }
 
+/// PM-020: a name with control characters is refused at the door, so no
+/// rename broadcast carries one (NUL, ESC, BEL, CSI).
+#[test]
+fn renames_with_control_characters_are_refused() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s one"));
+    h.drain();
+    for line in [
+        "rename-session -t one \"a\x1b]0;PWNED\x07c\"",
+        "rename-session -t one \"a\x00b\"",
+        "rename-window -t @0 a\x1b[2Jb",
+    ] {
+        let reply = h.run(line);
+        assert!(
+            reply.contains("name must not contain control characters"),
+            "{line:?}: {reply}"
+        );
+    }
+    assert!(
+        h.drain()
+            .iter()
+            .all(|l| !l.starts_with("%session-renamed") && !l.starts_with("%window-renamed")),
+        "a refused rename broadcasts nothing"
+    );
+    assert_ok(&h.run("rename-session -t one fine"));
+}
+
 fn report_state(
     h: &Harness,
     pane: PaneId,

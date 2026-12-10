@@ -199,6 +199,11 @@ pub(super) fn cmd_kill_window(ctx: &Ctx<'_>, window: Target<WindowId>) -> Outcom
 }
 
 pub(super) fn cmd_rename_window(ctx: &Ctx<'_>, window: Target<WindowId>, name: String) -> Outcome {
+    // Refused at the door rather than silently stripped: the name rides
+    // `%window-renamed` to every client, which must carry what was asked.
+    if name.chars().any(char::is_control) {
+        return Outcome::err(ctx, "name must not contain control characters");
+    }
     let window = {
         let guard = ctx.tree.lock();
         match guard.resolve_window_target(window) {

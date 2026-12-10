@@ -30,6 +30,41 @@ pub fn escape_output(bytes: &[u8]) -> String {
     out
 }
 
+/// Text for a name-bearing field of a notification line. A name is the rest
+/// of its line, and any process in a pane (a pane title) or any client (a
+/// rename) can put control bytes in one: a newline forges a whole
+/// notification for every client, and ESC or NUL reaches a client's
+/// terminal live. Every control character is octal-escaped byte by byte,
+/// the way `%output` escapes its payload, so none survives to the wire.
+fn wire_text(text: &str) -> std::borrow::Cow<'_, str> {
+    escape_controls(text, true)
+}
+
+/// [`wire_text`] for a reply body: a body is multi-line by design, so
+/// `\n` is kept and every other control character is escaped.
+fn wire_body(text: &str) -> std::borrow::Cow<'_, str> {
+    escape_controls(text, false)
+}
+
+fn escape_controls(text: &str, escape_newline: bool) -> std::borrow::Cow<'_, str> {
+    let hostile = |c: char| c.is_control() && (escape_newline || c != '\n');
+    if !text.chars().any(hostile) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut utf8 = [0u8; 4];
+    for c in text.chars() {
+        if hostile(c) {
+            for byte in c.encode_utf8(&mut utf8).bytes() {
+                out.push_str(&format!("\\{byte:03o}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// The optional trailing `source=`, `ws=` and `msg=` tokens of an
 /// `%agent-state-changed` line, in wire order (see the field comments at the
 /// call site for the compatibility reasoning behind that order).
@@ -122,15 +157,15 @@ pub fn emit(notification: &TmuxNotification) -> String {
             format!("%pane-mode-changed {pane_id}\n")
         }
         TmuxNotification::WindowRenamed { window_id, name } => {
-            format!("%window-renamed {window_id} {name}\n")
+            format!("%window-renamed {window_id} {}\n", wire_text(name))
         }
         TmuxNotification::SessionChanged { session_id, name } => {
-            format!("%session-changed {session_id} {name}\n")
+            format!("%session-changed {session_id} {}\n", wire_text(name))
         }
         // The name is the rest of the line (no quoting): the parser reads
         // it back with splitn, so a name with spaces round-trips.
         TmuxNotification::SessionRenamed { session_id, name } => {
-            format!("%session-renamed {session_id} {name}\n")
+            format!("%session-renamed {session_id} {}\n", wire_text(name))
         }
         // The session set changed (one created or destroyed) — tmux's own
         // argument-less shape: clients re-query `list-sessions` rather than
@@ -204,7 +239,11 @@ pub fn emit(notification: &TmuxNotification) -> String {
             session_id,
             name,
         } => {
-            format!("%client-session-changed {client} {session_id} {name}\n")
+            format!(
+                "%client-session-changed {} {session_id} {}\n",
+                wire_text(client),
+                wire_text(name)
+            )
         }
         TmuxNotification::SessionWindowChanged {
             session_id,
@@ -236,7 +275,7 @@ pub fn emit(notification: &TmuxNotification) -> String {
             let tail = if title.is_empty() {
                 String::new()
             } else {
-                format!(" {title}")
+                format!(" {}", wire_text(title))
             };
             format!("%pane-title-changed {pane_id}{tail}\n")
         }
@@ -246,7 +285,7 @@ pub fn emit(notification: &TmuxNotification) -> String {
             let tail = if color.is_empty() {
                 String::new()
             } else {
-                format!(" {color}")
+                format!(" {}", wire_text(color))
             };
             format!("%pane-border-color {pane_id}{tail}\n")
         }
@@ -316,6 +355,11 @@ pub fn emit_block_flags(command_number: u32, body: &str, ok: bool, flags: &str) 
         command_number,
         flags: "1".to_string(),
     }));
+    // An error body echoes caller text (an unknown command's name, a target
+    // that did not resolve), so its control characters are escaped; an ok
+    // body is the command's real output (styled screen content) and is not.
+    let body = if ok { body.into() } else { wire_body(body) };
+    let body = body.as_ref();
     if !body.is_empty() {
         out.push_str(body);
         if !body.ends_with('\n') {
@@ -341,6 +385,42 @@ pub fn emit_block_flags(command_number: u32, body: &str, ok: bool, flags: &str) 
 
 #[cfg(test)]
 mod tests {
+    /// PM-020: no byte below 0x20 other than the `\n` terminator reaches
+    /// the wire through a name-bearing notification or an error body.
+    #[test]
+    fn control_bytes_never_reach_the_wire_raw() {
+        let hostile = "a\u{0}b\u{1b}]0;PWNED\u{7}c\u{1b}[2J\u{9b}d";
+        let lines = [
+            emit(&TmuxNotification::SessionRenamed {
+                session_id: "$0".to_string(),
+                name: hostile.to_string(),
+            }),
+            emit(&TmuxNotification::WindowRenamed {
+                window_id: "@0".to_string(),
+                name: hostile.to_string(),
+            }),
+            emit(&TmuxNotification::SessionChanged {
+                session_id: "$0".to_string(),
+                name: hostile.to_string(),
+            }),
+            emit(&TmuxNotification::ClientSessionChanged {
+                client: "c".to_string(),
+                session_id: "$0".to_string(),
+                name: hostile.to_string(),
+            }),
+            emit_block(1, &format!("unknown command: {hostile}"), false),
+        ];
+        for line in lines {
+            let body = line.strip_suffix('\n').expect("newline terminated");
+            assert!(
+                !body.chars().any(|c| c.is_control() && c != '\n'),
+                "a raw control character rode the wire: {line:?}"
+            );
+        }
+        // A successful reply body carries styled screen content and is untouched.
+        assert!(emit_block(1, "\u{1b}[31mred", true).contains('\u{1b}'));
+    }
+
     use super::*;
     use par_term_emu_core::tmux_control::{TmuxControlParser, TmuxNotification};
 
