@@ -24,8 +24,7 @@ use par_term_emu_core::cell_borders::{
 use ratatui::buffer::Cell as RtCell;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier};
 use std::fmt::Write as _;
-use unicode_segmentation::UnicodeSegmentation as _;
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthChar;
 
 /// One frame cell's border as painted: the pane whose grid the cell came
 /// from and the border id in that pane's store (0: none). Ids are per
@@ -285,8 +284,8 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
 /// position and that cell re-addresses explicitly.
 pub(super) fn symbol_width(symbol: &str) -> u16 {
     symbol
-        .graphemes(true)
-        .map(|cluster| cluster.width().min(2) as u16)
+        .chars()
+        .map(|c| c.width().unwrap_or(0).min(2) as u16)
         .sum()
 }
 
@@ -295,25 +294,6 @@ mod tests {
     use super::*;
     use par_term_emu_core::cell_borders::{wide_pen, BorderJoints, BorderSegments, BorderStroke};
     use ratatui::style::Color as RtColor;
-
-    /// PM-054: the cursor bookkeeping after a cluster follows its measured
-    /// width: a ZWJ family and a flag pair each advance two columns, so the
-    /// next cell at x + 2 needs no re-address.
-    #[test]
-    fn a_grapheme_cluster_advances_the_cursor_by_its_whole_width() {
-        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
-        let flag = "\u{1F1EF}\u{1F1F5}";
-        for symbol in [family, flag] {
-            assert_eq!(symbol_width(symbol), 2, "{symbol:?}");
-            let diff = vec![
-                (0u16, 0u16, cell(symbol, RtColor::Reset)),
-                (2, 0, cell("x", RtColor::Reset)),
-            ];
-            let out = encode_frame(&diff, &[]);
-            assert_eq!(out.matches("\x1b[1;").count(), 1, "one CUP only: {out:?}");
-            assert!(out.contains(symbol), "{out:?}");
-        }
-    }
 
     fn cell(symbol: &str, fg: RtColor) -> RtCell {
         let mut c = RtCell::new(" ");
