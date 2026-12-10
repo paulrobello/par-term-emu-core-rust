@@ -1122,10 +1122,10 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 | `rename-window` | `-t <window> [--] <name>` | empty | `%window-renamed` |
 | `rename-session` | `-t <session> <name>` | empty | `%session-renamed` |
 | `kill-session` | `-t <session>` | empty | `%window-close` per killed window, then `%sessions-changed` |
-| `save-layout` | `<name>` | `layout saved: <name>`; the live tree is captured in the persistence format and written to the named layout file, replacing a layout of the same name. `%error` for a name outside `[A-Za-z0-9._-]+` (see [Named Layouts](#named-layouts)) | — |
+| `save-layout` | `<name>` | `layout saved: <name>`; the live tree is captured in the persistence format and written to the named layout file, replacing a layout of the same name. `%error` for a name outside `[A-Za-z0-9_][A-Za-z0-9._-]{0,199}` (see [Named Layouts](#named-layouts)) | — |
 | `load-layout` | `[-f] <name>` | `layout loaded: <name>`; the live tree is replaced by the stored one and the stored panes are respawned. Without `-f` it is refused (`%error`) while any live pane exists, because the swap kills their processes. `%error` for an unknown or unreadable layout | `%sessions-changed` |
 | `list-layouts` | — | One saved layout name per line, sorted; an empty body when none exist | — |
-| `kill-layout` | `<name>` | `layout killed: <name>`; deletes the layout file. `%error` for an unknown name. Never touches the live tree | — |
+| `kill-layout` | `<name>` | `layout killed: <name>`; deletes the layout file and the saved screen grids and environment beside it (`<name>.panes/`, `<name>.env/`). `%error` for an unknown name. Never touches the live tree | — |
 | `split-window` | `-t <pane\|window\|session> [-h\|-v] [-b] [-p 1-99] [-c dir] [--] [command]` | The new pane id (`%N`) | `%layout-change`, `%window-pane-changed` |
 | `select-pane` | `-t <pane> [-T 'title'] [-b '#rrggbb']` | empty | `%layout-change`, `%window-pane-changed`; `%pane-title-changed` when `-T` changed the title; `%pane-border-color` when `-b` changed the pane's own border color (`-b ''` clears it; the daemon stores and reports the color in lower case) |
 | `pane-title` | `-t <pane>` | The pane's effective title as the body; an empty body (no lines) = no title set | — |
@@ -1649,7 +1649,7 @@ panes die.
 
 A named layout is a saved copy of the live tree (sessions, windows, panes, split layout, and each pane's screen and scrollback content) that can be reloaded later. It uses the same on-disk format as the crash-safe state file described under [Persistence and Restart](#persistence-and-restart), but is only written when asked.
 
-- **Verbs:** `save-layout <name>`, `load-layout [-f] <name>`, `list-layouts`, and `kill-layout <name>` (see the [Command Reference](#command-reference)). Names are restricted to `[A-Za-z0-9._-]+`.
+- **Verbs:** `save-layout <name>`, `load-layout [-f] <name>`, `list-layouts`, and `kill-layout <name>` (see the [Command Reference](#command-reference)). Names are restricted to `[A-Za-z0-9_][A-Za-z0-9._-]{0,199}`: at most 200 characters, and no leading `.` (a hidden file) or `-` (read as a flag). A layout file already on disk under an older name that now fails this rule (`.hidden.json`) stops being listed.
 - **Storage:** `<platform state dir>/par-mux/layouts/<name>.json`, created `0600` like the state file. A daemon started with `--state-dir <dir>` serves its layouts beside the state file instead — `<dir>/par-mux/layouts` — so test and multi-instance setups isolate the store by the flag (on Windows, where the platform dir resolves to `%APPDATA%\par-mux\layouts` and ignores `HOME`/`XDG_*`, this is the isolation mechanism).
 - **Replace semantics:** `save-layout` overwrites a layout of the same name. `load-layout` replaces the whole live tree: the current panes are killed and the stored panes are respawned fresh (their saved screen content is restored, but running processes are not). Attached clients are told with `%sessions-changed` and re-fit to the loaded tree.
 - **The `-f` guard:** without `-f`, `load-layout` refuses while any live pane exists. Pass `-f` to confirm that the live panes should be killed.

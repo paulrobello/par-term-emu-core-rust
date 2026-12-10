@@ -96,6 +96,34 @@ fn layout_name_validation() {
     for bad in ["", ".", "..", "a/b", "../x", "a b", "üñî"] {
         assert!(!valid_layout_name(bad), "{bad:?}");
     }
+    // PM-065: no hidden files, no names a flag scan reads as an option, and
+    // a length the filesystem accepts with the `.json` and `.panes` suffixes.
+    for bad in ["...", ".hidden", "-x", "--", &"a".repeat(201)] {
+        assert!(!valid_layout_name(bad), "{bad:?}");
+    }
+    assert!(valid_layout_name(&"a".repeat(200)));
+    assert!(valid_layout_name("a.hidden"));
+}
+
+/// PM-040: deleting a layout deletes the screen grids and environment
+/// sidecars saved beside it, not just the `.json`.
+#[test]
+fn layout_kill_removes_its_sidecar_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = populated_tree();
+    save_layout_in(dir.path(), &tree, "good").unwrap();
+    let layouts = layouts_dir_in(dir.path());
+    for sidecar in ["good.panes", "good.env"] {
+        fs::create_dir_all(layouts.join(sidecar)).unwrap();
+        fs::write(layouts.join(sidecar).join("pane-0.json"), "{}").unwrap();
+    }
+    fs::create_dir_all(layouts.join("other.panes")).unwrap();
+    kill_layout_in(dir.path(), "good").unwrap();
+    let left: Vec<_> = fs::read_dir(&layouts)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["other.panes"], "only the other layout's data stays");
 }
 
 #[test]

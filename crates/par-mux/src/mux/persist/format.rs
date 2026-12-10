@@ -113,7 +113,8 @@ pub enum PersistError {
     Io(std::io::Error),
     /// Encoding the state failed.
     Serialize(serde_json::Error),
-    /// A layout name outside `[A-Za-z0-9._-]+` (or `.`/`..`).
+    /// A layout name outside `[A-Za-z0-9._-]{1,200}`, or one starting with
+    /// `.` or `-`.
     InvalidLayoutName {
         /// The rejected name.
         name: String,
@@ -135,7 +136,7 @@ impl std::fmt::Display for PersistError {
             PersistError::InvalidLayoutName { name } => {
                 write!(
                     f,
-                    "invalid layout name {name:?} (allowed: A-Z a-z 0-9 . _ -)"
+                    "invalid layout name {name:?} (allowed: A-Z a-z 0-9 . _ -, up to 200 characters, not starting with . or -)"
                 )
             }
         }

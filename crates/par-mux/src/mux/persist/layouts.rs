@@ -20,13 +20,18 @@ pub fn layouts_dir() -> PathBuf {
     layouts_dir_in(&platform_state_dir())
 }
 
-/// Whether `name` is a safe layout file stem: non-empty, only
-/// `[A-Za-z0-9._-]`, and not `.` or `..`.
+/// The longest layout name: the file stem plus `.json` or `.panes` must fit
+/// a 255-byte file name.
+const MAX_LAYOUT_NAME: usize = 200;
+
+/// Whether `name` is a safe layout file stem: 1 to [`MAX_LAYOUT_NAME`]
+/// characters of `[A-Za-z0-9._-]` that do not start with `.` (a hidden
+/// file) or `-` (a flag word the verbs cannot take as a name).
 #[must_use]
 pub fn valid_layout_name(name: &str) -> bool {
     !name.is_empty()
-        && name != "."
-        && name != ".."
+        && name.len() <= MAX_LAYOUT_NAME
+        && !name.starts_with(['.', '-'])
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -141,9 +146,20 @@ pub fn list_layouts_in(base: &Path) -> Vec<String> {
 }
 
 /// Delete layout `name` from an explicit layouts directory; a missing
-/// layout is the I/O not-found error.
+/// layout is the I/O not-found error. The layout's sidecar grid and env
+/// directories go with it: they hold the captured screen content.
 pub fn kill_layout_in_dir(dir: &Path, name: &str) -> Result<(), PersistError> {
-    fs::remove_file(layout_file_in_dir(dir, name)?)?;
+    let target = layout_file_in_dir(dir, name)?;
+    fs::remove_file(&target)?;
+    for sidecar in [
+        super::grid_store::grid_store_dir(&target),
+        super::env_store::env_store_dir(&target),
+    ] {
+        match fs::remove_dir_all(&sidecar) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
     Ok(())
 }
 
