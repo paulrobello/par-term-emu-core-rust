@@ -105,6 +105,7 @@ struct Cli {
     /// Named default socket path (par-mux::default_socket_path). Ignored if
     /// --socket is set; if absent, `$PAR_MUX_SOCKET` decides before the
     /// `default` name does.
+    #[arg(value_parser = parse_daemon_name)]
     name: Option<String>,
 
     /// Bind an explicit socket path instead of the named default.
@@ -415,6 +416,7 @@ struct AttachArgs {
     /// Named default socket path. Only STARTING a daemon named "attach"
     /// needs --socket (the subcommand shadows the NAME form there);
     /// attaching by this NAME form works, including for "attach".
+    #[arg(value_parser = parse_daemon_name)]
     name: Option<String>,
 
     /// Connect to an explicit socket path instead of the named default.
@@ -638,6 +640,7 @@ struct StreamArgs {
 #[derive(clap::Args, Debug)]
 struct StartArgs {
     /// Named default socket path.
+    #[arg(value_parser = parse_daemon_name)]
     name: Option<String>,
     /// Bind an explicit socket path instead of the named default.
     #[arg(long, value_name = "PATH")]
@@ -673,6 +676,7 @@ struct StartArgs {
 #[derive(clap::Args, Debug)]
 struct TargetArgs {
     /// Named default socket path.
+    #[arg(value_parser = parse_daemon_name)]
     name: Option<String>,
     /// Connect to an explicit socket path instead of the named default.
     #[arg(long, value_name = "PATH")]
@@ -980,6 +984,29 @@ fn parse_otel_enabled(value: &str) -> Result<bool, String> {
     }
 }
 
+/// A daemon NAME is a label joined into `par-mux-<NAME>.sock` under the
+/// private socket directory, so a separator or dot-segment would escape it.
+/// An absolute path stays valid: `attach <name|path>` addresses a socket
+/// directly.
+fn parse_daemon_name(value: &str) -> Result<String, String> {
+    if std::path::Path::new(value).is_absolute() {
+        return Ok(value.to_string());
+    }
+    let safe = !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if safe {
+        Ok(value.to_string())
+    } else {
+        Err(format!(
+            "invalid daemon name {value:?}: use letters, digits, . _ - or pass --socket for a path"
+        ))
+    }
+}
+
 mod daemon;
 mod dispatch;
 mod machine;
@@ -1205,6 +1232,31 @@ mod stream_usage_exit_tests {
             0,
             "help is not an error"
         );
+    }
+}
+
+#[cfg(test)]
+mod daemon_name_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn a_name_that_would_leave_the_socket_directory_is_a_usage_error() {
+        for bad in ["../x", "a/b", "..", ".", "", "a b", "x\\y"] {
+            let err = Cli::try_parse_from(["par-mux", bad])
+                .expect_err(&format!("{bad:?} must be refused"));
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
+            assert!(err.to_string().contains("invalid daemon name"), "{err}");
+        }
+        for verb in ["start", "stop", "status", "ls"] {
+            assert!(
+                Cli::try_parse_from(["par-mux", verb, "../x"]).is_err(),
+                "{verb}"
+            );
+        }
+        for good in ["work", "a.b_c-1", "/tmp/explicit.sock"] {
+            assert!(Cli::try_parse_from(["par-mux", good]).is_ok(), "{good}");
+        }
     }
 }
 
