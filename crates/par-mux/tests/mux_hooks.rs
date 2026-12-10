@@ -830,6 +830,50 @@ fn a_hook_connection_receives_no_broadcast_pushes() {
     sigterm_clean(&mut stage.daemon);
 }
 
+/// PM-019: a hook connection that never reads is closed once its queued
+/// replies pass a small budget, instead of pinning every reply until the
+/// 524k-item backstop. Bounded: one connection, 30k tiny frames (~1 MB of
+/// replies), a read ceiling instead of a hang.
+#[test]
+fn a_hook_connection_that_never_reads_is_evicted() {
+    let mut stage = stage("hook-flood");
+    let mut flooder = UnixStream::connect(&stage.path).expect("daemon accepts hook connection");
+    flooder
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout installs");
+    flooder
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("timeout installs");
+    let frame = "{\"id\":1,\"method\":\"x\"}\n";
+    let frames = 30_000_usize;
+    let chunk = frame.repeat(500);
+    for _ in 0..frames / 500 {
+        // The daemon closing mid-flood is the fixed behavior; stop writing.
+        if flooder.write_all(chunk.as_bytes()).is_err() {
+            break;
+        }
+    }
+
+    let mut replies = 0_usize;
+    let mut buf = [0u8; 65536];
+    let closed = loop {
+        match flooder.read(&mut buf) {
+            Ok(0) => break true,
+            Ok(n) => replies += buf[..n].iter().filter(|b| **b == b'\n').count(),
+            Err(err) if timed_out(&err) => break false,
+            // A reset after the close still means the daemon ended it.
+            Err(_) => break true,
+        }
+    };
+    assert!(
+        closed && replies < frames,
+        "the daemon must close a hook connection that stopped reading (closed={closed}, \
+         {replies} of {frames} replies delivered)"
+    );
+    drop(stage.control.0.shutdown(Shutdown::Both));
+    sigterm_clean(&mut stage.daemon);
+}
+
 /// A hook report is one line. The documented example answers exactly one
 /// `ok` line; a frame split over several lines — the shape that example
 /// once had in the skill — or one followed by a control-looking line used

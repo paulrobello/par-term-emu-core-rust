@@ -693,7 +693,24 @@ impl Connection {
         if let Some(notification) = broadcast {
             record_and_broadcast(&self.tree, &self.clients, &notification);
         }
-        Flow::after_send(self.tx.send(reply))
+        // Counted before the send, so the writer's drain subtraction never
+        // runs ahead of the count; only a connection that stopped reading
+        // accumulates past the budget.
+        let reply_bytes = reply.len();
+        let queued = self.queued.fetch_add(reply_bytes, Ordering::Relaxed) + reply_bytes;
+        if self.tx.send(reply).is_err() {
+            return Flow::Close;
+        }
+        if queued >= HOOK_QUEUE_BYTES {
+            log::warn!(
+                "par-mux: closing hook connection {}: {queued} reply bytes undelivered \
+                 exceeds the {HOOK_QUEUE_BYTES} hook byte budget (not reading)",
+                self.client_id
+            );
+            self.evicted.store(true, Ordering::Relaxed);
+            return Flow::Close;
+        }
+        Flow::Continue
     }
 
     fn on_control(&mut self, command: crate::mux::command::MuxCommand, line: &str) -> Flow {

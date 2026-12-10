@@ -123,6 +123,14 @@ const MIN_BROADCAST_LINE_BYTES: usize = 16;
 /// cap: Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget).
 const CLIENT_QUEUE_MAX_ITEMS: usize = CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES;
 
+/// A hook connection is one frame in, one reply out, so a connection whose
+/// undelivered replies pass this budget has stopped reading. Hook
+/// connections never join the broadcast set, so the fan-out's eviction
+/// never sees them; the hook path enforces this bound itself and closes
+/// the connection.
+/// cap: Bytes of undelivered replies queued for one hook connection before the daemon closes it.
+const HOOK_QUEUE_BYTES: usize = 64 * 1024;
+
 /// Per-line byte budget for the control-socket read loop (SEC-104). A line
 /// is accumulated until its newline, so without a budget a client streaming
 /// an unterminated line grows the daemon's memory until the socket closes.
