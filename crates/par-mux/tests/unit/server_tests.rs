@@ -2091,6 +2091,14 @@ fn capture_range_clamps_offsets_beyond_the_buffer() {
     assert_eq!(out, "h1\ns1\ns2");
 }
 
+/// PM-037: the `-S -` / `-E -` spellings parse to the extreme offsets,
+/// which must span all of history through the end of the screen.
+#[test]
+fn capture_range_extreme_offsets_span_history_and_screen() {
+    let out = capture_range("h2\nh1\n", "s1\ns2", Some(i64::MIN), Some(i64::MAX));
+    assert_eq!(out, "h1\nh2\ns1\ns2");
+}
+
 #[test]
 fn capture_range_returns_empty_for_a_reversed_range() {
     let out = capture_range("h2\nh1\n", "s1", Some(1), Some(-1));

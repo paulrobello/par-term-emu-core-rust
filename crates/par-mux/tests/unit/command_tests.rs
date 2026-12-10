@@ -1034,11 +1034,11 @@ fn parses_capture_pane_with_and_without_history() {
         }
     );
     assert_eq!(
-        parse_command("capture-pane -t %3 -p -S 50 -E -1").unwrap(),
+        parse_command("capture-pane -t %3 -p -S 50 -E 99").unwrap(),
         MuxCommand::CapturePane {
             pane: Target::Id(PaneId(3)),
             start_line: Some(50),
-            end_line: Some(-1),
+            end_line: Some(99),
             escape: false
         }
     );
@@ -4108,6 +4108,37 @@ fn id_targets_reject_a_signed_number() {
     assert!(parse_command("kill-window -t @+1").is_err());
     assert!(parse_command("split-window -t %+5").is_err());
     assert!(parse_command("kill-pane -t %5").is_ok());
+}
+
+/// PM-037: `capture-pane` and `wait-output` share one range grammar: a bad
+/// offset is a usage error naming the value, `-` spans history/screen, and a
+/// start past the end is refused in both.
+#[test]
+fn capture_pane_and_wait_output_share_the_range_grammar() {
+    for bad in ["abc", "1.5", "0x10", "-99999999999999999999"] {
+        for flag in ["-S", "-E"] {
+            let line = format!("capture-pane -t %0 {flag} {bad}");
+            let err = parse_command(&line).unwrap_err();
+            assert!(err.contains(bad) && err.contains(flag), "{line}: {err}");
+        }
+    }
+    assert_eq!(
+        parse_command("capture-pane -t %0 -S - -E -").unwrap(),
+        MuxCommand::CapturePane {
+            pane: Target::Id(PaneId(0)),
+            start_line: Some(i64::MIN),
+            end_line: Some(i64::MAX),
+            escape: false
+        }
+    );
+    for line in [
+        "capture-pane -t %0 -S -5 -E -10",
+        "wait-output -t %0 -m x -S -5 -E -10",
+    ] {
+        let err = parse_command(line).unwrap_err();
+        assert!(err.contains("after -E"), "{line}: {err}");
+    }
+    assert!(parse_command("capture-pane -t %0 -S -10 -E -5").is_ok());
 }
 
 /// PM-056: a value-taking flag with no value is a usage error.

@@ -9,8 +9,9 @@ pub(super) fn parse_capture_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     // kept as-is (negative counts back from the screen top into
     // history) and the server-side adapter resolves them against
     // the combined scrollback+screen buffer.
-    let start_line = a.flag("-S").and_then(|raw| raw.parse::<i64>().ok());
-    let end_line = a.flag("-E").and_then(|raw| raw.parse::<i64>().ok());
+    let start_line = capture_offset(&a, "-S")?;
+    let end_line = capture_offset(&a, "-E")?;
+    check_range_order(a.name, start_line, end_line)?;
     // `-e` is valueless (tmux's "include escape sequences").
     let escape = a.has_flag("-e");
     Ok(MuxCommand::CapturePane {
@@ -19,6 +20,38 @@ pub(super) fn parse_capture_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
         end_line,
         escape,
     })
+}
+
+/// A `-S`/`-E` line offset: an integer, or `-` for tmux's "start of history"
+/// (`-S`) and "end of screen" (`-E`), which resolve against the buffer by
+/// clamping. Anything else is a usage error naming the raw value.
+fn capture_offset(a: &Args<'_>, flag: &str) -> Result<Option<i64>, String> {
+    a.flag(flag)
+        .map(|raw| {
+            parse_capture_offset(&raw, flag)
+                .ok_or_else(|| format!("{}: invalid {flag}: {raw}", a.name))
+        })
+        .transpose()
+}
+
+/// The grammar `capture-pane` and `wait-output` share for one offset.
+fn parse_capture_offset(raw: &str, flag: &str) -> Option<i64> {
+    match raw {
+        "-" if flag == "-S" => Some(i64::MIN),
+        "-" => Some(i64::MAX),
+        _ => raw.parse::<i64>().ok(),
+    }
+}
+
+/// A range whose start lies past its end selects nothing; refuse it rather
+/// than return one blank line.
+fn check_range_order(name: &str, start: Option<i64>, end: Option<i64>) -> Result<(), String> {
+    match (start, end) {
+        (Some(start), Some(end)) if start > end => {
+            Err(format!("{name}: -S {start} is after -E {end}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `wait-output -t <pane> (-m TEXT | -r REGEX) [-T ms] [-S start] [-E end]`.
@@ -62,8 +95,8 @@ pub(super) fn parse_wait_output(a: &Args<'_>) -> Result<MuxCommand, String> {
     let line_offset = |flag: &str| -> Result<Option<i64>, String> {
         lead.value(flag)
             .map(|raw| {
-                raw.parse::<i64>()
-                    .map_err(|_| format!("{}: invalid {flag}: {raw}", a.name))
+                parse_capture_offset(raw, flag)
+                    .ok_or_else(|| format!("{}: invalid {flag}: {raw}", a.name))
             })
             .transpose()
     };
@@ -74,12 +107,14 @@ pub(super) fn parse_wait_output(a: &Args<'_>) -> Result<MuxCommand, String> {
                 .map_err(|_| format!("{}: invalid -T milliseconds: {raw}", a.name))
         })
         .transpose()?;
+    let (start_line, end_line) = (line_offset("-S")?, line_offset("-E")?);
+    check_range_order(a.name, start_line, end_line)?;
     Ok(MuxCommand::WaitOutput {
         pane,
         pattern,
         timeout_ms,
-        start_line: line_offset("-S")?,
-        end_line: line_offset("-E")?,
+        start_line,
+        end_line,
     })
 }
 
