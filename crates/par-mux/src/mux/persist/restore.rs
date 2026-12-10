@@ -581,6 +581,12 @@ fn restored_spawn_cwd(
         Some(dir) if dir.is_dir() => Some(dir.to_path_buf()),
         Some(dir) => {
             let home = dirs::home_dir().unwrap_or_default();
+            log::warn!(
+                "par-mux: saved cwd {} of pane %{} is missing, restoring in {}",
+                dir.display(),
+                pane.id,
+                home.display()
+            );
             cwd_fallbacks.insert(
                 pane.id,
                 format!(

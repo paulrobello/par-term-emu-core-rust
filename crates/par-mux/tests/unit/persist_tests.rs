@@ -1302,6 +1302,22 @@ fn osc7_wins_over_the_process_cwd() {
     );
 }
 
+/// Every `log` record the lib test binary emits, for the tests that pin a
+/// log line (the binary installs no other logger).
+static CAPTURED_LOG: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+struct CaptureLog;
+
+impl log::Log for CaptureLog {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        CAPTURED_LOG.lock().push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
 /// A persisted cwd whose directory no longer exists must not fail the
 /// restore: the pane spawns in home and the pane itself says so.
 /// Unix only: the degradation lives in the unix spawn path — windows
@@ -1310,6 +1326,8 @@ fn osc7_wins_over_the_process_cwd() {
 #[test]
 #[cfg(unix)]
 fn a_gone_persisted_cwd_falls_back_to_home_with_a_visible_message() {
+    let _ = log::set_logger(&CaptureLog);
+    log::set_max_level(log::LevelFilter::Warn);
     let mut tree = tree();
     let session = tree.new_session("gone", 80, 24).unwrap();
     let window = tree.session(session).unwrap().windows[0];
@@ -1333,6 +1351,16 @@ fn a_gone_persisted_cwd_falls_back_to_home_with_a_visible_message() {
     assert!(
         text.contains("par-mux: /par-mux-test-no-such-dir is gone"),
         "the fallback announced itself in the pane; screen held: {text}"
+    );
+    // IMP-005: the daemon log names the missing cwd too, so an operator
+    // reading it (not the pane) sees why a restore landed in the fallback.
+    assert!(
+        CAPTURED_LOG
+            .lock()
+            .iter()
+            .any(|line| line.contains("/par-mux-test-no-such-dir") && line.contains("missing")),
+        "the log names the missing cwd: {:?}",
+        CAPTURED_LOG.lock()
     );
     // QA-195 consistency check: the wait-free cursor matches the
     // terminal's after a restore. Not isolating — the re-fit that ends
