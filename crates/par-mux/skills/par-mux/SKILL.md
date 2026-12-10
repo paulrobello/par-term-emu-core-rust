@@ -123,8 +123,8 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
 | Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
 | Type a command | `send-keys -t %N -l "make test" --enter` — the `--enter` flag appends Enter (one call); the two-step `… "make test" Enter` also works |
-| Capture screen | `capture-pane -t %N` — visible screen; `-S -200` adds 200 history lines |
-| Capture styled | `capture-pane -t %N -e` — one line per grid row with SGR escapes inline |
+| Capture screen | `capture-pane -t %N` — visible screen, escape-free text; `-S -200` adds 200 history lines |
+| Capture styled | `capture-pane -t %N -e` — one line per grid row with SGR escapes inline. SGR is the ONLY escape it carries: OSC (clipboard, hyperlink, title), DCS, APC and 8-bit C1 are stripped, so neither form can deliver a terminal-control payload to you and the output is safe to print to your own terminal |
 | Wait for output | `wait-output -t %N (-m TEXT \| -r REGEX) [-T ms]` — blocks until a line matches; exit 0 + the line, exit 1 on timeout/exit/close |
 | Stream raw bytes | `par-mux observe -t %N [--no-seed]` — the pane's raw PTY bytes to stdout, read-only; `par-mux control -t %N [--size WxH]` also forwards stdin. For scripts/embedders, not interactive use (that is `par-mux attach -t %N`) |
 | Launch an agent | `agent-start -t %N [-T ms] <kind> [args…]` — types the agent into a pane at its shell prompt; exit 0 with `%N <agent> <state> <source>` once detected ready (idle), exit 1 on timeout or blocked startup |

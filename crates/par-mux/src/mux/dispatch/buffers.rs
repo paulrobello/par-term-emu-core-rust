@@ -468,3 +468,74 @@ pub(super) fn cmd_list_commands(ctx: &Ctx<'_>, schema: bool) -> Outcome {
         Outcome::ok(ctx, &list_commands_body())
     }
 }
+
+#[cfg(test)]
+mod capture_safety_tests {
+    use super::capture_text;
+    use par_term_emu_core::terminal::Terminal;
+
+    /// OSC 52 (clipboard), OSC 8 (hyperlink), OSC 0 (title), DCS, APC and an
+    /// SGR run, each between printable markers.
+    const PAYLOAD: &[u8] =
+        b"A\x1b]52;c;SGVsbG8=\x07B \x1b]8;;http://x.example\x07LINK\x1b]8;;\x07D \
+        \x1b]0;title\x07E \x1bPqdcs-body\x1b\\F \x1b_Gapc-body\x1b\\G \x1b[31mred\x1b[0m H";
+
+    fn is_control(ch: char) -> bool {
+        ch == '\u{1b}' || ch == '\u{7}' || ('\u{80}'..='\u{9f}').contains(&ch)
+    }
+
+    fn terminal() -> Terminal {
+        let mut term = Terminal::new(80, 24);
+        term.process(PAYLOAD);
+        term
+    }
+
+    /// `capture-pane` is a safety boundary agents rely on: the plain capture
+    /// is escape-free text and `-e` keeps SGR only, so neither can carry a
+    /// terminal-control payload (clipboard write, hyperlink, title, DCS,
+    /// APC, 8-bit C1) to the caller (IMP-002).
+    #[test]
+    fn capture_pane_strips_every_non_sgr_control_sequence() {
+        let term = terminal();
+
+        let plain = capture_text(&term, None, None, false);
+        assert!(!plain.chars().any(is_control), "plain capture: {plain:?}");
+        assert!(plain.contains("red"), "visible text survives: {plain:?}");
+
+        let styled = capture_text(&term, None, None, true);
+        assert!(styled.contains("31m"), "-e keeps SGR: {styled:?}");
+        // Every ESC in the styled capture opens an SGR (`[` digits/`;` `m`).
+        let mut rest = styled.as_str();
+        while let Some(at) = rest.find('\u{1b}') {
+            let after = &rest[at + 1..];
+            let end = after.find('m').expect("an SGR terminator");
+            assert!(
+                after.starts_with('[')
+                    && after[1..end]
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ';'),
+                "only SGR escapes survive -e: {styled:?}"
+            );
+            rest = &after[end + 1..];
+        }
+        assert!(
+            !styled
+                .chars()
+                .any(|c| c == '\u{7}' || ('\u{80}'..='\u{9f}').contains(&c)),
+            "-e: no BEL or C1: {styled:?}"
+        );
+        for body in ["SGVsbG8", "dcs-body", "apc-body", "x.example"] {
+            assert!(
+                !plain.contains(body) && !styled.contains(body),
+                "{body} must not reach the caller"
+            );
+        }
+    }
+
+    /// Non-vacuity: the control check fires on the raw payload, so the
+    /// assertions above can fail.
+    #[test]
+    fn the_control_check_catches_the_raw_payload() {
+        assert!(String::from_utf8_lossy(PAYLOAD).chars().any(is_control));
+    }
+}
