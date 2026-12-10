@@ -1076,7 +1076,7 @@ devin's reporter resolves its session id from the hook payload, else from
 fresh-turn events, where a stale session would be claimed). The remaining
 agents get state from the scrape tier's bundled patterns below. `--install-agent-hooks` prints `skipped (… not installed)`
 for ANY agent whose config directory is absent (claude, codex, grok and muse included) instead of failing
-the run, and `--install-agent-extensions` does the same for pi and omp: the exit status is 0 unless a present agent's install failed (a malformed settings file, a write error). par-term
+the run, and `--install-agent-extensions` does the same for pi and omp: the exit status is 0 unless a present agent's install failed (a malformed settings file, a write error). The codex install also skips, writing nothing, when the user's `~/.codex/config.toml` sets `[features] hooks = false` explicitly: that switch is theirs, so the line `par-mux: codex hook: skipped (hooks disabled in … [features]: set hooks = true there to enable the codex hook)` names the one edit that turns it on (an unset flag is still enabled by the install). par-term
 
 invokes these flags for its integrations dialog, CLI, Settings status rows,
 and startup self-heal instead of embedding its own copies, so the

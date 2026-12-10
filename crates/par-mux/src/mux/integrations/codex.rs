@@ -237,6 +237,15 @@ fn ensure_features_hooks_true(content: &str, config_path: &Path) -> io::Result<O
     if features_hooks_enabled(&parsed) {
         return Ok(None);
     }
+    // An explicit `hooks = false` is the user's own switch (they may have
+    // turned hooks off to silence their own hooks.json entries): flipping it
+    // would re-enable them silently, and uninstall never restores it.
+    if features_hooks_value(&parsed) == Some(false) {
+        return Err(super::install_skipped(format!(
+            "hooks disabled in {} [features]: set hooks = true there to enable the codex hook",
+            config_path.display()
+        )));
+    }
 
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
     let trailing_newline = content.ends_with('\n');
@@ -297,12 +306,15 @@ fn ensure_features_hooks_true(content: &str, config_path: &Path) -> io::Result<O
     Ok(Some(updated))
 }
 
-fn features_hooks_enabled(config: &toml::Table) -> bool {
+fn features_hooks_value(config: &toml::Table) -> Option<bool> {
     config
         .get("features")
         .and_then(|features| features.get("hooks"))
         .and_then(|hooks| hooks.as_bool())
-        == Some(true)
+}
+
+fn features_hooks_enabled(config: &toml::Table) -> bool {
+    features_hooks_value(config) == Some(true)
 }
 
 fn join_toml_lines(lines: Vec<String>, trailing_newline: bool) -> String {
@@ -664,21 +676,27 @@ args = ["mcp", "serve"]
     }
 
     #[test]
-    fn a_disabled_flag_is_flipped_and_its_comment_preserved() {
+    fn an_explicit_disabled_flag_is_never_flipped_and_nothing_is_written() {
         let root = temp_root();
         let codex_dir = root.path().join("codex");
         fs::create_dir_all(&codex_dir).unwrap();
-        fs::write(
-            codex_dir.join("config.toml"),
-            "[features]\nhooks = false # keep me\n",
-        )
-        .unwrap();
+        let original = "[features]\nhooks = false # keep me\n";
+        fs::write(codex_dir.join("config.toml"), original).unwrap();
         let hook = root.path().join(codex_hook_install_name());
 
-        install_codex_hook_into(&codex_dir, &hook).unwrap();
+        let err = install_codex_hook_into(&codex_dir, &hook).unwrap_err();
 
-        let config = fs::read_to_string(codex_dir.join("config.toml")).unwrap();
-        assert_eq!(config, "[features]\nhooks = true # keep me\n");
+        assert!(
+            super::super::is_install_skipped(&err),
+            "a user's own switch is a skip, not a failure: {err}"
+        );
+        assert!(err.to_string().contains("hooks disabled"), "{err}");
+        assert_eq!(
+            fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
+            original
+        );
+        assert!(!codex_dir.join("hooks.json").exists(), "no leftover {{}}");
+        assert!(!hook.exists(), "not even the asset is written");
     }
 
     #[test]
@@ -746,10 +764,12 @@ args = ["mcp", "serve"]
         let codex_dir = root.path().join("codex");
         fs::create_dir_all(&codex_dir).unwrap();
         // A line edit cannot flip a dotted/inline features table without
-        // creating a duplicate definition — refuse instead.
+        // creating a duplicate definition — refuse instead. (The flag is
+        // unset here, so this is the line-splice failure and not the
+        // explicit-false skip.)
         fs::write(
             codex_dir.join("config.toml"),
-            "model = \"gpt-5\"\nfeatures = { hooks = false }\n",
+            "model = \"gpt-5\"\nfeatures = { web_search = true }\n",
         )
         .unwrap();
         let original_hooks = "{}\n";
@@ -766,7 +786,7 @@ args = ["mcp", "serve"]
         );
         assert_eq!(
             fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
-            "model = \"gpt-5\"\nfeatures = { hooks = false }\n"
+            "model = \"gpt-5\"\nfeatures = { web_search = true }\n"
         );
         assert_eq!(
             fs::read_to_string(codex_dir.join("hooks.json")).unwrap(),
