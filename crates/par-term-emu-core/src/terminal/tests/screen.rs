@@ -763,3 +763,36 @@ fn test_is_line_start() {
     let term = Terminal::new(80, 24);
     assert!(term.is_line_start(0));
 }
+
+/// A wide character's spacer cell is a grid column, not a character: the
+/// text readers must not turn it into a space, or an agent grepping
+/// `capture-pane` output sees "A😀 B".
+#[test]
+fn content_and_exports_skip_wide_character_spacer_cells() {
+    let mut term = Terminal::with_scrollback(40, 3, 100);
+    let line = "A😀B\u{FF21}C中D";
+    term.process(format!("{line}\r\n").as_bytes());
+    assert_eq!(term.content().lines().next(), Some(line));
+    assert_eq!(term.get_logical_lines()[0], line);
+    assert_eq!(
+        term.get_line_unwrapped(0).as_deref().map(str::trim_end),
+        Some(line)
+    );
+
+    for _ in 0..4 {
+        term.process(b"filler\r\n");
+    }
+    assert!(term.grid().scrollback_len() > 0);
+    let plain = term.export_scrollback(crate::terminal::ExportFormat::Plain, None);
+    assert!(
+        plain.lines().any(|l| l.trim_end() == line),
+        "plain scrollback: {plain:?}"
+    );
+    assert!(term.scrollback().iter().any(|l| l.trim_end() == line));
+    assert!(term.export_text().lines().any(|l| l.trim_end() == line));
+    assert!(term
+        .text_export_snapshot()
+        .export_text()
+        .lines()
+        .any(|l| l.trim_end() == line));
+}

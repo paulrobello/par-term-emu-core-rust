@@ -703,7 +703,7 @@ impl Terminal {
                 let mut output = String::new();
                 for i in newest.rev() {
                     if let Some(line) = self.grid.scrollback_line(i) {
-                        output.push_str(&crate::text_utils::cells_to_text(line));
+                        output.push_str(&crate::text_utils::cells_to_plain_text(line));
                         output.push('\n');
                     }
                 }

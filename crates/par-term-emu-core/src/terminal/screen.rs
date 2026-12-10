@@ -252,14 +252,14 @@ impl Terminal {
         // Collect the first line
         {
             let line = grid.row(current_row)?;
-            lines.push(crate::text_utils::cells_to_text(line));
+            lines.push(crate::text_utils::cells_to_plain_text(line));
         }
 
         // Follow wrapped lines
         while current_row < grid.rows() - 1 && grid.is_line_wrapped(current_row) {
             current_row += 1;
             if let Some(line) = grid.row(current_row) {
-                lines.push(crate::text_utils::cells_to_text(line));
+                lines.push(crate::text_utils::cells_to_plain_text(line));
             } else {
                 break;
             }

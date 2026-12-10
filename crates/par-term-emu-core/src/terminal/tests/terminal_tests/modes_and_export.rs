@@ -126,11 +126,15 @@ fn test_insert_mode_with_wide_chars() {
     // Insert a wide character (emoji)
     term.process("🦀".as_bytes());
 
-    // Should insert the wide char (2 cells), shifting "ello" to the right by 2 columns
-    // This results in "H🦀 ello" with an extra space
+    // Should insert the wide char (2 cells), shifting "ello" to the right by 2 columns;
+    // the spacer cell is a column, so it adds no character to the text
     let content = term.content();
     let content = content.trim_end();
-    assert!(content.starts_with("H🦀 ello"), "Got: {}", content);
+    assert!(content.starts_with("H🦀ello"), "Got: {}", content);
+    let cells = term.active_grid().row(0).expect("row 0");
+    assert_eq!(cells[1].c, '🦀');
+    assert!(cells[2].flags.wide_char_spacer());
+    assert_eq!(cells[3].c, 'e');
 }
 
 #[test]

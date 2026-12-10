@@ -274,6 +274,19 @@ pub fn cells_to_text(cells: &[Cell]) -> String {
     result
 }
 
+/// Convert a row of cells to the text the program wrote: a wide character's
+/// spacer cell contributes nothing. Column-indexed readers (selection) use
+/// [`cells_to_text`], whose one-char-per-column shape they depend on.
+pub fn cells_to_plain_text(cells: &[Cell]) -> String {
+    let mut result = String::with_capacity(cells.len());
+    for c in cells {
+        if !c.flags.wide_char_spacer() {
+            c.push_grapheme(&mut result);
+        }
+    }
+    result
+}
+
 /// Escape HTML special characters (`<`, `>`, `&`, `"`, `'`).
 pub fn html_escape(s: &str) -> String {
     let mut result = String::with_capacity(s.len());

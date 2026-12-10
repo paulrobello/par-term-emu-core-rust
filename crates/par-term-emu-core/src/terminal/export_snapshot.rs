@@ -60,7 +60,7 @@ impl Terminal {
 pub(super) fn scrollback_lines(grid: &Grid) -> Vec<String> {
     (0..grid.scrollback_len())
         .filter_map(|i| grid.scrollback_line(i))
-        .map(crate::text_utils::cells_to_text)
+        .map(crate::text_utils::cells_to_plain_text)
         .collect()
 }
 
@@ -74,11 +74,11 @@ pub(super) fn logical_lines(grid: &Grid) -> Vec<String> {
             row += 1;
             continue;
         };
-        let mut text = crate::text_utils::cells_to_text(first);
+        let mut text = crate::text_utils::cells_to_plain_text(first);
         while row < grid.rows() - 1 && grid.is_line_wrapped(row) {
             row += 1;
             match grid.row(row) {
-                Some(next) => text.push_str(&crate::text_utils::cells_to_text(next)),
+                Some(next) => text.push_str(&crate::text_utils::cells_to_plain_text(next)),
                 None => break,
             }
         }
@@ -94,7 +94,7 @@ pub(super) fn export_text(primary: &Grid, active: &Grid) -> String {
     let mut output = String::new();
     for i in (0..primary.scrollback_len()).rev() {
         if let Some(line) = primary.scrollback_line(i) {
-            output.push_str(&crate::text_utils::cells_to_text(line));
+            output.push_str(&crate::text_utils::cells_to_plain_text(line));
             output.push('\n');
         }
     }
