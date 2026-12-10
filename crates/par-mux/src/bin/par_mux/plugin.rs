@@ -148,6 +148,7 @@ fn install(dir: &std::path::Path, source: &str, trust: bool) -> Result<String, S
         version: manifest.version.clone(),
         source: source.to_string(),
         installed_unix_ms: now_unix_ms(),
+        manifest_sha256: Some(par_mux::mux::plugins::manifest_digest(&text)),
     });
     write_installations(dir, &records)?;
     out.push_str(&format!(

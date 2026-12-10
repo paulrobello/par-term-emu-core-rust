@@ -2144,6 +2144,15 @@ fn plugin_install_previews_then_installs_with_trust() {
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(run.stdout.contains("installed into"));
     assert!(state.join("par-mux").join("plugins").join("bell").exists());
+    // --trust pins the previewed manifest's digest, the value the daemon's
+    // loader re-checks before it runs the plugin (PM-051).
+    let records =
+        std::fs::read_to_string(state.join("par-mux").join("plugins").join("installed.json"))
+            .expect("installed.json");
+    assert!(
+        records.contains("\"manifest_sha256\"") && records.contains("\"name\": \"bell\""),
+        "the record pins the trusted manifest: {records}"
+    );
 
     let run = par_mux_with(&["--state-dir", &state_str, "plugin", "list"], &[]);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
