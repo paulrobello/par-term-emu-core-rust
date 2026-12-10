@@ -823,6 +823,18 @@ fn fork_daemon(stderr_log: Option<&std::path::Path>) -> std::io::Result<ForkOutc
 /// it cannot be opened — the reason is in [`fork_daemon`]'s doc comment).
 /// The forked child runs it after `setsid`; a launchd job's in-place
 /// instance runs it instead of the fork.
+/// Creates the daemon log's directory owner-only (0700) whatever the umask
+/// (PM-018): it is usually the first creator of the state tree, so a mode
+/// chosen here is the mode of the tree's root.
+#[cfg(unix)]
+fn create_log_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 #[cfg(unix)]
 fn service_stdio(stderr_log: Option<&std::path::Path>) -> std::io::Result<()> {
     use std::os::fd::AsRawFd as _;
@@ -843,7 +855,7 @@ fn service_stdio(stderr_log: Option<&std::path::Path>) -> std::io::Result<()> {
     // The log's parent (the state dir) may not exist yet — create it rather
     // than silently losing the log.
     if let Some(parent) = stderr_log.and_then(std::path::Path::parent) {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = create_log_dir(parent);
     }
     let log = stderr_log.and_then(|log_path| {
         let mut options = std::fs::OpenOptions::new();
@@ -1275,5 +1287,25 @@ mod signal_tests {
         // async-signal-safe store-or-return of on_sigterm.
         let term = unsafe { libc::raise(signal::SIGTERM as i32) };
         assert_eq!(term, 0, "SIGTERM must reach its handler and return");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod log_dir_tests {
+    use super::create_log_dir;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// PM-018: the first creator of the state tree makes every new
+    /// directory owner-only, including the levels above the log's parent
+    /// (the mode is explicit, not inherited from the process umask).
+    #[test]
+    fn the_log_directory_and_its_new_parents_are_owner_only() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("state").join("par-mux");
+        create_log_dir(&dir).unwrap();
+        for level in [base.path().join("state"), dir] {
+            let mode = std::fs::metadata(&level).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", level.display());
+        }
     }
 }
