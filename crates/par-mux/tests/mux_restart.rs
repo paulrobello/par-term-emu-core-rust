@@ -1074,9 +1074,10 @@ fn cli_restart_after_emptying_announces_the_empty_restore() {
     );
 }
 
-/// (c) A fresh daemon whose serve fails AFTER the fork (here: a socket
-/// path past the platform Unix-socket address limit, so the bind can never
-/// succeed) leaves the failure visible in the daemon log beside the state
+/// (c) A fresh daemon whose serve fails AFTER the fork (here: the socket's
+/// parent is a regular file, so the bind can never succeed on any platform
+/// or uid; a path past the address limit no longer reaches the fork, PM-044)
+/// leaves the failure visible in the daemon log beside the state
 /// file — pre-fix, that stderr went to /dev/null and the restart failed
 /// silently, which is exactly how the owner lost the daemon with no error
 /// text.
@@ -1087,10 +1088,9 @@ fn cli_restart_surfaces_a_fresh_daemon_startup_failure() {
     use std::time::Duration;
 
     let fixture = MuxFixture::new("cli-fail");
-    // Every platform's sun_path is 104 (macOS) or 108 (Linux); 200 always
-    // exceeds it.
-    let long_name = format!("long-{}", "x".repeat(200));
-    let socket = fixture.socket().with_file_name(long_name);
+    let not_a_dir = fixture.socket().with_file_name("not-a-dir");
+    std::fs::write(&not_a_dir, b"").expect("a regular file where a directory belongs");
+    let socket = not_a_dir.join("serve.sock");
 
     let output = wait_exited(
         Command::new(env!("CARGO_BIN_EXE_par-mux"))
@@ -1123,7 +1123,7 @@ fn cli_restart_surfaces_a_fresh_daemon_startup_failure() {
     std::thread::sleep(Duration::from_millis(1500));
     assert!(
         connect_local_stream(&socket).is_err(),
-        "no daemon can bind a path past the address limit"
+        "no daemon can bind under a path whose parent is a file"
     );
 
     // The failure is on disk where the caller can find it.
