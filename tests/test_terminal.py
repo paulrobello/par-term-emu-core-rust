@@ -2074,9 +2074,10 @@ def test_insert_mode_with_wide_chars():
     term.process("🦀".encode())
 
     # Should insert the wide char, shifting "ello" to the right by 2 columns
-    # (wide chars take 2 cells), resulting in "H🦀 ello" with an extra space
+    # (wide chars take 2 cells). content() skips the spacer cell, so the
+    # captured text carries no padding space after the wide character.
     content = term.content()
-    assert "H🦀 ello" in content
+    assert "H🦀ello" in content
 
 
 # ===== Scrollback Reflow Tests =====
