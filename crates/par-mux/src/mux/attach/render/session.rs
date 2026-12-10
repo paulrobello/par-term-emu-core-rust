@@ -9,7 +9,7 @@ use super::{
 use crate::mux::attach::status::{Segment, StatusRow};
 use crate::mux::attach::tabs::TabStrip;
 use crate::mux::attach::targets::{
-    active_window_row, cascade_landing, initial_attach_session, window_named,
+    active_window_row, cascade_landing, initial_attach_session, window_named, wire_target,
 };
 use crate::mux::attach::{layout, status};
 use par_term_emu_core::cursor::CursorStyle;
@@ -38,13 +38,14 @@ pub(super) fn resolve_window_and_pane(
             Ok((window, pane))
         }
         Some(target) => {
+            let wire = wire_target(target)?;
             // A pane: pane-info's second field names the window. A
             // transport failure (a reply past the bound) says nothing
             // about the target's kind: falling through let the window
             // probe below adopt a live `%N` as a window id, which no
             // `%layout-change` can ever name.
             let reply = conn
-                .send_checked(&format!("pane-info -t {target}"))
+                .send_checked(&format!("pane-info -t {wire}"))
                 .map_err(|err| format!("pane-info failed: {err}"))?;
             if reply.ok {
                 if let Some(row) = reply
@@ -58,7 +59,7 @@ pub(super) fn resolve_window_and_pane(
             // A session: its active window. Probed BEFORE the window
             // branch — `list-panes -t` accepts session targets too (the
             // one-rule grammar), so it can no longer prove windowness.
-            if let Ok(reply) = conn.send_checked(&format!("list-windows -t {target}")) {
+            if let Ok(reply) = conn.send_checked(&format!("list-windows -t {wire}")) {
                 if reply.ok {
                     let window =
                         active_window_row(&reply.body).ok_or("the session has no windows")?;
@@ -74,7 +75,7 @@ pub(super) fn resolve_window_and_pane(
             let window = if target.starts_with('@') {
                 target.to_string()
             } else {
-                window_named(conn, target)?.unwrap_or_else(|| target.to_string())
+                window_named(conn, target)?.unwrap_or(wire)
             };
             if let Ok(reply) = conn.send_checked(&format!("list-panes -t {window}")) {
                 if reply.ok {

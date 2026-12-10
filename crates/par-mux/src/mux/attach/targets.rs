@@ -494,6 +494,28 @@ pub(crate) fn workspace_switch_target(
     Ok(Some(ws_id))
 }
 
+/// The `-t` value as one protocol-line word. The wire is line-based and the
+/// daemon re-parses it, so an unquoted space split a name in two and a
+/// newline started a second command. Control bytes and the empty string are
+/// refused; a value with whitespace or quote characters travels in the
+/// bounded quoting grammar the daemon unquotes, and every other value
+/// (`%5`, `@1`, `work`) stays bare.
+pub(crate) fn wire_target(target: &str) -> Result<String, String> {
+    if target.is_empty() {
+        return Err("empty target".to_string());
+    }
+    if target.chars().any(char::is_control) {
+        return Err(format!("invalid target {target:?}: control characters"));
+    }
+    if target
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+    {
+        return Ok(wire_quote(target));
+    }
+    Ok(target.to_string())
+}
+
 /// Resolve the attach target to a pane id. A pane target (`%N` or a pane
 /// title name) goes straight to the daemon's matcher via `pane-info`; a
 /// window (`@N`/name) or session (`$N`/name) target narrows through the
@@ -517,12 +539,13 @@ pub(super) fn resolve_target(
             marked_pane(&panes.body, &window)
         }
         Some(target) => {
+            let wire = wire_target(target)?;
             // Try the daemon-side pane matcher first: ids and pane titles
             // both resolve here, and the failure tells us to try session or
             // window scopes. The reply's first line names the resolved
             // pane (`%N @W ...`), so an ok-but-empty reply does not count.
             if conn
-                .send_checked(&format!("pane-info -t {target}"))
+                .send_checked(&format!("pane-info -t {wire}"))
                 .is_ok_and(|reply| {
                     reply.ok
                         && reply
@@ -538,7 +561,7 @@ pub(super) fn resolve_target(
             // the window branch — `list-panes -t` accepts session
             // targets too (the one-rule grammar), so it can no longer
             // prove windowness.
-            if let Ok(reply) = conn.send_checked(&format!("list-windows -t {target}")) {
+            if let Ok(reply) = conn.send_checked(&format!("list-windows -t {wire}")) {
                 if reply.ok {
                     if let Some(window) = active_window_row(&reply.body) {
                         if let Ok(panes) = conn.send_checked(&format!("list-panes -t {window}")) {
@@ -556,7 +579,7 @@ pub(super) fn resolve_target(
             let window = if target.starts_with('@') {
                 target.to_string()
             } else {
-                window_named(conn, target)?.unwrap_or_else(|| target.to_string())
+                window_named(conn, target)?.unwrap_or(wire)
             };
             if let Ok(reply) = conn.send_checked(&format!("list-panes -t {window}")) {
                 if reply.ok {

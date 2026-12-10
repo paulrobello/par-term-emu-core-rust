@@ -343,3 +343,89 @@ fn a_window_name_target_resolves_and_a_twin_name_is_refused() {
         "the refusal names both holders"
     );
 }
+
+/// A daemon stand-in that records every command line and answers
+/// `list-windows -t 'a b'` for a session named `a b`, as the real daemon's
+/// quoted-flag parse does.
+fn recording_daemon(tag: &str) -> (Receiver<String>, conn::AttachConn) {
+    let path = test_socket(tag);
+    let _ = std::fs::remove_file(&path);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        use interprocess::TryClone as _;
+        let Ok(stream) = listener.accept() else {
+            return;
+        };
+        let mut writer = stream.try_clone().expect("clone");
+        let mut reader = BufReader::new(stream);
+        let mut number = 0u32;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tx.send(trimmed.to_owned()).ok();
+            number += 1;
+            let (reply, ok) = match trimmed {
+                "version" => ("9.9.9+deadbeef".to_string(), true),
+                "list-windows -t 'a b'" => ("@4 * main".to_string(), true),
+                "list-panes -t @4" => ("%9 0 *".to_string(), true),
+                _ => ("no such target".to_string(), false),
+            };
+            writer
+                .write_all(crate::mux::emit_block(number, &reply, ok).as_bytes())
+                .ok();
+            writer.flush().ok();
+        }
+    });
+    (rx, conn::AttachConn::connect(&path).expect("connect"))
+}
+
+/// PM-029: the `-t` value is one argument. A name with a space was pasted
+/// bare into the protocol line, so `attach -t 'a b'` failed for a session
+/// `has-session` finds; it now travels quoted.
+#[test]
+fn a_target_with_a_space_is_quoted_on_the_wire() {
+    let (rx, mut conn) = recording_daemon("target-space");
+    assert_eq!(
+        resolve_target(&mut conn, Some("a b")).expect("the spaced session resolves"),
+        "%9"
+    );
+    let lines: Vec<String> = rx.try_iter().collect();
+    assert!(
+        lines.contains(&"list-windows -t 'a b'".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| !l.contains("-t a b")),
+        "no bare spaced target on the wire: {lines:?}"
+    );
+}
+
+/// PM-029: control bytes and the empty string never reach the wire; the
+/// refusal names the problem instead of reading as a session with no
+/// windows.
+#[test]
+fn a_target_with_control_bytes_or_empty_is_refused_before_the_wire() {
+    for (bad, want) in [
+        ("x\nkill-session -t canary", "invalid target"),
+        ("x\r", "invalid target"),
+        ("x\0", "invalid target"),
+        ("", "empty target"),
+    ] {
+        let (rx, mut conn) = recording_daemon("target-control");
+        let err = resolve_target(&mut conn, Some(bad)).expect_err("refused");
+        assert!(err.contains(want), "{bad:?}: {err}");
+        assert!(
+            rx.try_iter().all(|l| !l.contains("kill-session")),
+            "{bad:?} reached the wire"
+        );
+    }
+}
