@@ -1162,16 +1162,17 @@ fn reports_with_an_invalid_state_or_label_are_rejected_without_broadcast() {
     let (_, notification) = handle_report(&state_report(pane_id, "kimi", "working", 1_000), &tree);
     assert!(notification.is_some(), "a valid report still lands");
 
-    // ZWJ joins emoji sequences and Indic/Persian text, so it stays legal.
+    // ZWJ is invisible: an agent label has no emoji or Indic text to join,
+    // and `a<ZWJ>b` would read as `ab` in the roster (PM-057).
     let (reply, notification) = handle_report(
         &state_report(pane_id, "a\u{200D}b", "working", 2_000),
         &tree,
     );
     assert!(
-        reply.contains(r#""result":"ok""#),
-        "a ZWJ label is accepted: {reply}"
+        reply.contains("agent label must not contain"),
+        "a ZWJ label is refused: {reply}"
     );
-    assert!(notification.is_some(), "a ZWJ label is broadcast");
+    assert_eq!(notification, None, "a ZWJ label is not broadcast");
 }
 
 /// SEC-105: free-text report values are bounded — an oversized label,
@@ -1407,6 +1408,53 @@ fn the_request_id_echoes_byte_identical_and_non_scalar_ids_are_refused() {
                 "{entry}: id {id} must be refused: {reply}"
             );
         }
+    }
+}
+
+/// PM-057: invisible format characters and id-like text are refused as an
+/// agent label, as the error text promises.
+#[test]
+fn an_agent_label_with_invisible_or_id_like_text_is_refused() {
+    let (tree, pane_id) = tree_with_pane();
+    for cp in [
+        '\u{00AD}',
+        '\u{034F}',
+        '\u{180E}',
+        '\u{2060}',
+        '\u{200C}',
+        '\u{200D}',
+        '\u{3164}',
+        '\u{E0041}',
+    ] {
+        let label = format!("clau{cp}de");
+        let (reply, notification) =
+            handle_report(&state_report(pane_id, &label, "working", 1_000), &tree);
+        assert!(
+            reply.contains("agent label must not contain"),
+            "U+{:04X} must be refused: {reply}",
+            cp as u32
+        );
+        assert_eq!(notification, None);
+    }
+    for label in ["%1", "$0", "@2", "+3"] {
+        let (reply, _) = handle_report(&state_report(pane_id, label, "working", 1_000), &tree);
+        assert!(reply.contains("agent label"), "{label}: {reply}");
+    }
+    assert!(
+        tree.lock()
+            .pane(pane_id)
+            .expect("pane")
+            .agent_claim()
+            .is_none(),
+        "no refused label wrote a claim"
+    );
+    // Ordinary labels, including a mid-string sigil, still land.
+    for label in ["claude", "claude-code", "a%1"] {
+        let (reply, _) = handle_report(&state_report(pane_id, label, "working", 2_000), &tree);
+        assert!(
+            reply.contains(r#""result""#) && !reply.contains("error"),
+            "{label}: {reply}"
+        );
     }
 }
 

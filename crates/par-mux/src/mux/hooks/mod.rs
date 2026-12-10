@@ -197,6 +197,32 @@ fn check_value_len(field: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Characters that render as nothing or reorder text: General_Category Cf
+/// plus the Default_Ignorable_Code_Point fillers (Hangul fillers, variation
+/// selectors, tag characters). A label made of them looks identical to the
+/// real one in the roster. Unlike [`crate::mux::is_spoofing_format_char`]
+/// this includes ZWJ and ZWNJ, which an agent label has no use for.
+fn is_invisible_format_char(c: char) -> bool {
+    crate::mux::is_spoofing_format_char(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{200C}'..='\u{200D}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
 fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
     let pane_id = params
         .get("pane_id")
@@ -217,10 +243,12 @@ fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
     // Any process in any pane can reach this endpoint, so the door is here.
     if agent
         .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || crate::mux::is_spoofing_format_char(c))
+        .any(|c| c.is_whitespace() || c.is_control() || is_invisible_format_char(c))
+        || agent.starts_with(['%', '$', '@', '+'])
     {
         return Err(
-            "agent label must not contain whitespace, control, or bidi/invisible format characters"
+            "agent label must not contain whitespace, control, or bidi/invisible format characters, \
+             or start with a %, $, @, or + id sigil"
                 .to_string(),
         );
     }
