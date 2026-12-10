@@ -82,6 +82,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux: the Medium and Low findings of the 0.98.0 adversarial test
+  report (card 01a25bb7c95774758602b064c53c58b1), one commit each.
+  Client: `machine list` prints its documented column order and `machine
+  add` refuses an option-like target (PM-070); layout verbs unquote their
+  name (PM-063); argument-free verbs refuse strays without start-command
+  advice (PM-064); a stdout write error no longer panics or exits 0 and
+  `status` is bounded by one 3 s deadline (PM-045, PM-047); a socket path
+  longer than `sun_path` is refused before the daemon forks (PM-044);
+  `observe`/`control` usage errors exit 1 and `--size` is capped
+  client-side (PM-060); a lost daemon connection prints a message and
+  exits 1 (PM-053); tab names lay out per grapheme cluster (PM-054).
+  Hooks and roster: a mistyped `seq` names the received value (PM-048);
+  state reports check the pane first and refuse dead panes (PM-058,
+  PM-059); an observe stream refuses hook frames (PM-050); `agent-prompt
+  -T` validates before side effects (PM-055); a bad upload chunk aborts
+  the upload (PM-061); a report dropped by the per-source `seq` rule
+  replies `stale` (PM-017); hook replies echo the request id
+  byte-identical (PM-049); a hook connection that stops reading is closed
+  at a 64 KiB reply budget (PM-019); the bare `report-state` clear hands a
+  never-hooked pane back to the scrape tier (PM-035); the hook screen
+  override is documented as agent-generic and shown by `agent-explain`
+  (PM-031). Commands and persistence: create and destructive verbs refuse
+  unread flags, signed ids and a bad resize count (PM-015, PM-034, PM-037,
+  PM-046); `capture-pane` refuses a bad `-S`/`-E` and shares
+  `wait-output`'s range grammar (PM-040, PM-056); `kill-layout` removes
+  the saved grids and layout names are bounded (PM-065); `load-layout`
+  refuses a tree naming a missing pane (PM-038); `worktree-remove -f`
+  closes a workspace whose checkout is gone (IMP-008); a restore into the
+  fallback directory logs the missing cwd (IMP-005). Installers: an absent
+  agent config directory is a skip, not a failure (PM-066); the codex
+  install keeps an explicit `[features] hooks = false` (PM-041);
+  `--install-skill` follows `CLAUDE_CONFIG_DIR` and names the failing path
+  (PM-042, PM-067); status grades a modified asset as modified and an
+  unmarked pi/omp file as foreign (PM-068, PM-069); `capture-pane` output
+  is documented as carrying no terminal-control payload (IMP-002).
+  Resources: a control connection costs hundreds of bytes instead of
+  reserving a 16 MiB queue, a refused thread spawn closes one connection,
+  and a control line stalled part-way for 10 s is closed (PM-021, PM-036).
+- core: captured text (`Terminal::content()`, scrollback and logical-line
+  exports) no longer adds a space after every wide character (PM-030). The
+  HTML exports keep the column-aligned padding.
 - fleet: `make fleet-par-mux-update` no longer takes a lenny's named
   par-mux daemons down (`scripts/fleet_update_par_mux.sh`). The Linux step
   ran `pkill -f /usr/local/bin/par-mux`, which matched every daemon run
