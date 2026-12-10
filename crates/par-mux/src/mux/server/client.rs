@@ -678,6 +678,17 @@ impl Connection {
     }
 
     fn on_hook(&mut self, report: &str) -> Flow {
+        // A hook frame is a command like any other: a read-only stream
+        // refuses it, as a numbered block so the stream filter delivers
+        // the refusal.
+        if self.stream.is_some_and(|mode| !mode.control) {
+            let command_number = self.next_command();
+            return Flow::after_send(self.tx.send(emit_block(
+                command_number,
+                "observe-pane: this connection is a read-only pane stream",
+                false,
+            )));
+        }
         let (reply, broadcast) = crate::mux::hooks::handle_report(report, &self.tree);
         if let Some(notification) = broadcast {
             record_and_broadcast(&self.tree, &self.clients, &notification);

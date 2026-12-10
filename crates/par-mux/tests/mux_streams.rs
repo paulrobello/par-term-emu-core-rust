@@ -200,6 +200,33 @@ fn an_observer_is_read_only_and_its_stream_ends_with_the_pane() {
     );
 }
 
+/// PM-050: a JSON hook frame is a command like any other, so a read-only
+/// stream refuses it with a reply the stream filter delivers, and the
+/// roster is untouched.
+#[test]
+fn an_observer_refuses_hook_frames_with_a_visible_reply() {
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes("obs-hook");
+    let mut observer = Conn::connect(fixture.socket());
+    observer.command(&format!("observe-pane -t {a}"));
+
+    let refused = observer.command(&format!(
+        r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{a}","agent":"claude","seq":1,"state":"blocked"}}}}"#
+    ));
+    assert!(
+        refused.last().is_some_and(|l| l.starts_with("%error")),
+        "a hook frame on an observer is refused: {refused:?}"
+    );
+    assert!(
+        refused.iter().any(|l| l.contains("read-only pane stream")),
+        "with the read-only reason: {refused:?}"
+    );
+    let roster = ctl.command("list-agents");
+    assert!(
+        !roster.iter().any(|l| l.contains("claude")),
+        "the refused report wrote no agent state: {roster:?}"
+    );
+}
+
 #[test]
 fn an_unknown_pane_is_refused_and_the_connection_stays_a_control_client() {
     let (fixture, _daemon, _ctl, _a, _b) = two_panes("obs-missing");
