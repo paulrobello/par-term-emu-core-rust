@@ -120,6 +120,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Resources: a control connection costs hundreds of bytes instead of
   reserving a 16 MiB queue, a refused thread spawn closes one connection,
   and a control line stalled part-way for 10 s is closed (PM-021, PM-036).
+- par-mux security (reviewed and approved by the owner, card
+  01a25df1ab4073359c22c335d5fe782f): a daemon NAME must be a plain label,
+  so `par-mux ../x` is a usage error (PM-013); `attach -t` is one quoted
+  argument and control bytes in it are refused (PM-029); session, window
+  and workspace names spelled like ids are refused (PM-016); the state tree
+  is owner-only whatever the umask (PM-018); control bytes in names and
+  error bodies no longer reach clients raw (PM-020); agent labels refuse
+  invisible format characters and id sigils (PM-057); plugin hooks no
+  longer inherit the agent-session variables panes strip (PM-024); the
+  daemon loads only plugins that `plugin install --trust` recorded, pinned
+  to the previewed manifest, and a legacy record with no pin still loads
+  with a warning (PM-051); `--pane-endpoints` is documented as a guard
+  against accident, not a security boundary (PM-027).
 - core: captured text (`Terminal::content()`, scrollback and logical-line
   exports) no longer adds a space after every wide character (PM-030). The
   HTML exports keep the column-aligned padding.
