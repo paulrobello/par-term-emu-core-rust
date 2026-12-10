@@ -1201,6 +1201,8 @@ socket file is owner-only, and an accepted connection is refused unless
 the peer runs as the daemon's user (see [Socket
 Permissions](#socket-permissions)).
 
+The optional [pane endpoints](MUX.md#pane-endpoints-opt-in) guard against accidental control through the hook socket. They do not isolate code running as the daemon user.
+
 ### Socket Permissions
 
 - **Unix:** the default path lives under `$XDG_RUNTIME_DIR` (per-user by
@@ -1352,6 +1354,9 @@ as the terminal sessions it came from:
   not chmod-after, so no umask-readable window exists), through an atomic
   tmp-file + fsync + rename. On Windows the file inherits the owner-only
   ACL of the user-profile state directory.
+- Unix startup removes group and other mode bits from the existing
+  daemon-owned `par-mux/` state directory. It does not change the state
+  base or recursively change existing descendants.
 - A corrupt or unknown-version state file is **quarantined** — renamed
   aside with a timestamp suffix rather than deleted or overwritten — so
   startup never blocks on unreadable state and the evidence survives.
@@ -1366,10 +1371,10 @@ one JSON reply). Validation is bounded and ordered:
 
 - The report must parse as JSON and carry a well-formed `pane_id`, a
   non-empty `agent` label, and an integer `seq`.
-- **The agent label may not contain whitespace or control characters** —
-  it is interpolated into the `%agent-state-changed` and roster lines, so
-  a newline would forge a control-mode line delivered to every client.
-  The `source` tag may not contain control characters.
+- After trimming, the agent label may not contain whitespace, control
+  characters, or disallowed invisible characters, or start with an ID
+  sigil. The label appears in the `%agent-state-changed` and roster
+  lines. The `source` tag may not contain control characters.
 - Every free-text value — label, source, session id/path, blocked reason,
   `session_start_source`, and the JSON-encoded `session_resume_argv` — is
   capped at **4 KiB**: these values persist into pane metadata and the

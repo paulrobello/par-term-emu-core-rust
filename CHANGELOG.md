@@ -121,12 +121,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserving a 16 MiB queue, a refused thread spawn closes one connection,
   and a control line stalled part-way for 10 s is closed (PM-021, PM-036).
 - par-mux security (reviewed and approved by the owner, card
-  01a25df1ab4073359c22c335d5fe782f): a daemon NAME must be a plain label,
-  so `par-mux ../x` is a usage error (PM-013); `attach -t` is one quoted
+  01a25df1ab4073359c22c335d5fe782f): a positional daemon NAME accepts a plain
+  ASCII label or an absolute socket path (PM-013); `attach -t` is one quoted
   argument and control bytes in it are refused (PM-029); session, window
-  and workspace names spelled like ids are refused (PM-016); the state tree
-  is owner-only whatever the umask (PM-018); control bytes in names and
-  error bodies no longer reach clients raw (PM-020); agent labels refuse
+  and workspace names spelled like ids are refused (PM-016); state uses
+  owner-only creation modes and startup tightens the existing managed state
+  directory (PM-018); name-bearing notifications and command errors escape
+  control characters, with line breaks preserved in errors (PM-020); agent labels refuse
   invisible format characters and id sigils (PM-057); plugin hooks no
   longer inherit the agent-session variables panes strip (PM-024); the
   daemon loads only plugins that `plugin install --trust` recorded, pinned
