@@ -2823,6 +2823,11 @@ fn parses_agent_prompt() {
         ("agent-prompt -t %1 -T 5 hi", "-T requires -w"),
         ("agent-prompt -t %1 -u idle hi", "-u requires -w"),
         ("agent-prompt -t %1 -w -u sleeping hi", "invalid -u state"),
+        ("agent-prompt -t %1 -w -T 0 hi", "-T must be between 1 and"),
+        (
+            "agent-prompt -t %1 -w -T 18446744073709551615 hi",
+            "-T must be between 1 and",
+        ),
         (
             "agent-prompt --to agent@h:p -t %1 hi",
             "--to requires --mesh",

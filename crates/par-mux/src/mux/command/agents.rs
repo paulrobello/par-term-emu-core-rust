@@ -10,6 +10,11 @@ pub const AGENT_START_DEFAULT_TIMEOUT_MS: u64 = 30_000;
 /// The longest `agent-start -T` accepted (herdr's `MAX_AGENT_START_TIMEOUT`).
 pub const AGENT_START_MAX_TIMEOUT_MS: u64 = 300_000;
 
+/// The longest `agent-prompt -T` accepted: a turn can run for hours, so the
+/// bound is a day rather than `agent-start`'s startup budget. It keeps a
+/// huge value from overflowing the deadline into "no deadline at all".
+pub const AGENT_PROMPT_MAX_TIMEOUT_MS: u64 = 86_400_000;
+
 /// The states `agent-prompt -u` may name.
 const PROMPT_UNTIL_STATES: &[&str] = &["working", "blocked", "done", "idle"];
 
@@ -109,6 +114,12 @@ pub(super) fn parse_agent_prompt(a: &Args<'_>) -> Result<MuxCommand, String> {
     let timeout_ms = parse_timeout(a.name, lead.value("-T"))?;
     if timeout_ms.is_some() && !wait {
         return Err(format!("{}: -T requires -w", a.name));
+    }
+    if timeout_ms.is_some_and(|ms| ms == 0 || ms > AGENT_PROMPT_MAX_TIMEOUT_MS) {
+        return Err(format!(
+            "{}: -T must be between 1 and {AGENT_PROMPT_MAX_TIMEOUT_MS} milliseconds",
+            a.name
+        ));
     }
     let mesh = lead.has("--mesh");
     let mesh_to = match lead.value("--to") {
