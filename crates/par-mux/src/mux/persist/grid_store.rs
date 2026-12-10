@@ -90,7 +90,7 @@ pub(crate) fn write_grid_files(
         return Ok(keep);
     }
     let dir = grid_store_dir(target);
-    fs::create_dir_all(&dir)?;
+    super::state_file::create_private_dir_all(&dir)?;
     for grid in grids {
         let name = grid_file_name(grid.pane_id, &grid.rev);
         let path = dir.join(&name);

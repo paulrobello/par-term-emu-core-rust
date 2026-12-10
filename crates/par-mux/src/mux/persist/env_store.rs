@@ -122,7 +122,7 @@ pub(crate) fn write_env_records(
         return Ok(keep);
     }
     let dir = env_store_dir(target);
-    fs::create_dir_all(&dir)?;
+    super::state_file::create_private_dir_all(&dir)?;
     for (pane_id, record) in &extracted.panes {
         let name = format!("pane-{pane_id}.json");
         write_sidecar(&dir.join(&name), record)?;

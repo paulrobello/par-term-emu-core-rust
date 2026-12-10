@@ -596,7 +596,7 @@ pub fn write_job(
             );
             return Ok(());
         }
-        fs::create_dir_all(parent)?;
+        super::state_file::create_private_dir_all(parent)?;
     }
     // The env and grid splits need a mutable copy — `state` is borrowed,
     // and the in-memory capture (whose env the restore-side cache reads)
@@ -778,7 +778,7 @@ pub(super) fn maintain_snapshot_history_in(
         }
     }
     let dir = snapshots_dir(target);
-    fs::create_dir_all(&dir)?;
+    super::state_file::create_private_dir_all(&dir)?;
     let stem = target
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())

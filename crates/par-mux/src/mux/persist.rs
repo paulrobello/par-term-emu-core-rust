@@ -36,6 +36,7 @@ pub use restore::{load_or_quarantine, peek_state, Loaded, StatePeek};
 #[allow(deprecated)]
 pub use save::save_to_with_origin;
 pub use save::{save_off_lock, save_to, write_job, write_state, PersistCapture, SaveOrigin};
+pub(crate) use state_file::create_private_dir_all;
 pub use state_file::{
     acquire_state_lock, platform_state_dir, state_file_in, state_file_path, StateLock,
 };

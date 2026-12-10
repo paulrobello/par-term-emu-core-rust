@@ -4,6 +4,27 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// `create_dir_all` whose new directories are owner-only (0700 on Unix)
+/// whatever the caller's umask: the state tree holds pane content, and a
+/// daemon started under `umask 000` otherwise made it world-writable. An
+/// existing directory keeps its mode (it may be a path the user chose). On
+/// Windows the directories inherit the user-profile ACL, as the state file
+/// already does.
+pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
+}
+
 /// The state file for a server listening on `socket_path` (D3.4):
 /// `<state_dir>/par-mux/<socket-stem>.state.json`. The socket itself lives
 /// in the ephemeral temp dir by design; state must not — pane content is as
@@ -80,14 +101,16 @@ pub fn acquire_state_lock(state_path: &Path) -> std::io::Result<StateLock> {
     // exist yet (a fresh --state-dir); the daemon owns its state base
     // and creates it as write_job would.
     if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)?;
+        create_private_dir_all(parent)?;
     }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&lock_path)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut held = try_lock_exclusive(&file);
     while held.is_err() && std::time::Instant::now() < deadline {

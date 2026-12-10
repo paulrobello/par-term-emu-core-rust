@@ -171,7 +171,7 @@ pub fn register(base: &Path, socket: &Path) -> io::Result<()> {
         stamp: crate::mux::build_stamp().to_owned(),
     };
     let dir = registry_dir(base);
-    std::fs::create_dir_all(&dir)?;
+    crate::mux::persist::create_private_dir_all(&dir)?;
     // Tmp-then-rename, the state file's atomicity shape: a reader mid-list
     // sees either the previous entry or the complete new one, never a torn
     // write.
@@ -181,7 +181,19 @@ pub fn register(base: &Path, socket: &Path) -> io::Result<()> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     ));
-    std::fs::write(&tmp, serde_json::to_vec(&entry)?)?;
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&tmp)?
+            .write_all(&serde_json::to_vec(&entry)?)?;
+    }
     std::fs::rename(&tmp, &file)
 }
 

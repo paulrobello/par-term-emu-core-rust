@@ -129,6 +129,47 @@ fn layout_load_refuses_a_tree_that_names_a_missing_pane() {
     );
 }
 
+/// PM-018 (security-flagged): the daemon owns its state tree, so every
+/// directory it creates is 0700 and every file 0600 under the default umask
+/// (a 0755 directory here is the unfixed behavior; under `umask 000` it was
+/// 0777). The saved state, the lock, the grid and env sidecars, and the
+/// snapshot history all live under the tree.
+#[cfg(unix)]
+#[test]
+fn the_state_tree_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::tempdir().unwrap();
+    let state_dir = base.path().join("fresh").join("state");
+    let target = state_dir.join("par-mux").join("daemon.state.json");
+    let _lock = acquire_state_lock(&target).unwrap();
+    let mut tree = populated_tree();
+    let pane = tree.pane_mut(PaneId(0)).expect("pane %0");
+    pane.set_metadata("agent", "claude");
+    save_to(&tree, &target).unwrap();
+
+    let mut insecure = Vec::new();
+    let mut stack = vec![state_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let mode = meta.permissions().mode() & 0o777;
+            let want = if meta.is_dir() { 0o700 } else { 0o600 };
+            if mode != want {
+                insecure.push(format!("{} {mode:o}", path.display()));
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    assert!(insecure.is_empty(), "not owner-only: {insecure:#?}");
+    assert_eq!(
+        fs::metadata(&state_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
 /// PM-040: deleting a layout deletes the screen grids and environment
 /// sidecars saved beside it, not just the `.json`.
 #[test]
