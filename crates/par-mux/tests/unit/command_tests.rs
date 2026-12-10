@@ -3961,6 +3961,25 @@ fn parses_new_session_restore_start_command() {
 }
 
 #[test]
+fn argument_free_verbs_refuse_strays_without_start_command_advice() {
+    for line in ["show-options foo", "events since", "list-layouts extra"] {
+        let err = parse_command(line).unwrap_err();
+        assert!(err.contains("unexpected argument"), "{line}: {err}");
+        assert!(!err.contains("respawn-pane"), "{line}: {err}");
+    }
+    for line in [
+        "pane-exited-replay garbage",
+        "pane-exited-replay %1",
+        "show-options -g -1",
+    ] {
+        assert!(parse_command(line).is_err(), "{line} must be refused");
+    }
+    assert!(parse_command("pane-exited-replay").is_ok());
+    assert!(parse_command("show-options").is_ok());
+    assert!(parse_command("show-options -g").is_ok());
+}
+
+#[test]
 fn layout_verbs_unquote_their_name_like_every_other_verb() {
     for quoted in ["'good'", "\"good\"", "good"] {
         assert_eq!(

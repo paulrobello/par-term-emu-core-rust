@@ -30,10 +30,7 @@ pub(super) fn reject_positionals(a: &Args<'_>, value_flags: &[&str]) -> Result<(
             continue;
         }
         if after_dashes || !(word.len() > 1 && word.starts_with('-')) {
-            return Err(format!(
-                "{}: unexpected argument {word:?}: a start command is not supported; use respawn-pane",
-                a.name
-            ));
+            return Err(format!("{}: unexpected argument {word:?}", a.name));
         }
         if value_flags.contains(&word.as_str()) {
             if let Some((_, value_end, _)) = next_shell_word(a.line, pos) {
@@ -144,9 +141,10 @@ pub(super) fn parse_has_session(a: &Args<'_>) -> Result<MuxCommand, String> {
     Ok(MuxCommand::HasSession { session })
 }
 
-/// `show-options`: dump the applied daemon settings. No flags.
+/// `show-options`: dump the applied daemon settings. Only tmux's `-g`
+/// (global) is tolerated, because every option here is daemon-wide.
 pub(super) fn parse_show_options(a: &Args<'_>) -> Result<MuxCommand, String> {
-    reject_positionals(a, &[])?;
+    reject_leftovers(a, &["-g"])?;
     Ok(MuxCommand::ShowOptions)
 }
 

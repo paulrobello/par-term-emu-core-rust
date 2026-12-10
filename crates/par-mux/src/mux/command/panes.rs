@@ -269,7 +269,8 @@ pub(super) fn parse_pane_info(a: &Args<'_>) -> Result<MuxCommand, String> {
     })
 }
 
-pub(super) fn parse_pane_exited_replay(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_pane_exited_replay(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::PaneExitedReplay)
 }
 
