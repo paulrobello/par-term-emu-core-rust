@@ -227,6 +227,32 @@ fn an_observer_refuses_hook_frames_with_a_visible_reply() {
     );
 }
 
+/// PM-061: an undecodable chunk aborts the upload like any other rejected
+/// chunk, so the id is dead afterwards.
+#[test]
+fn an_undecodable_upload_chunk_aborts_the_upload() {
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes("upload-bad-b64");
+    let begin = ctl.command("upload-begin note.txt 5");
+    let id = begin
+        .iter()
+        .find(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .expect("upload-begin answers the id")
+        .trim()
+        .to_string();
+    let bad = ctl.command(&format!("upload-chunk {id} !!!not-base64!!!"));
+    assert!(
+        bad.iter().any(|l| l.contains("not valid base64")),
+        "the bad chunk is rejected: {bad:?}"
+    );
+    let again = ctl.command(&format!("upload-chunk {id} aGVsbG8="));
+    assert!(
+        again.last().is_some_and(|l| l.starts_with("%error"))
+            && again.iter().any(|l| l.contains("no such upload")),
+        "the id died with the bad chunk: {again:?}"
+    );
+    let _ = (fixture, a);
+}
+
 #[test]
 fn an_unknown_pane_is_refused_and_the_connection_stays_a_control_client() {
     let (fixture, _daemon, _ctl, _a, _b) = two_panes("obs-missing");

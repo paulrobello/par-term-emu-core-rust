@@ -29,7 +29,18 @@ fn cmd_upload_begin(ctx: &Ctx<'_>, filename: &str, total_bytes: u64) -> Outcome 
     }
 }
 
-fn cmd_upload_chunk(ctx: &Ctx<'_>, upload: u64, data: &[u8]) -> Outcome {
+fn cmd_upload_chunk(ctx: &Ctx<'_>, upload: u64, data: &Result<Vec<u8>, String>) -> Outcome {
+    let data = match data {
+        Ok(data) => data,
+        // Any rejected chunk aborts the upload, an undecodable one
+        // included. An unknown id keeps its own "no such upload".
+        Err(message) => {
+            return match uploads::abort(upload) {
+                Ok(()) => Outcome::err(ctx, &format!("{message} (upload {upload} aborted)")),
+                Err(err) => Outcome::err(ctx, &err),
+            };
+        }
+    };
     match uploads::chunk(upload, data) {
         Ok(()) => Outcome::ok(ctx, ""),
         Err(err) => Outcome::err(ctx, &err),

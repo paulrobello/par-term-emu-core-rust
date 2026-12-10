@@ -844,13 +844,15 @@ pub enum MuxCommand {
     },
     /// Append one chunk to a staged upload (`upload-chunk <id> <base64>`).
     /// The payload rides as one standard-alphabet base64 token. Any
-    /// rejection (per-chunk cap, total cap, chunk-count cap) aborts the
-    /// upload and invalidates the id.
+    /// rejection (per-chunk cap, total cap, chunk-count cap, undecodable
+    /// base64) aborts the upload and invalidates the id.
     UploadChunk {
         /// The id `upload-begin` replied.
         upload: u64,
-        /// The chunk bytes.
-        data: Vec<u8>,
+        /// The chunk bytes, or the decode error. The error rides to
+        /// dispatch instead of failing the parse, because aborting the
+        /// upload needs the id the parser already read.
+        data: Result<Vec<u8>, String>,
     },
     /// Materialize a staged upload and bracket-paste the file's PATH into
     /// a pane (`upload-commit <id> -t <pane>`). Consumes the upload; the

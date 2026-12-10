@@ -58,7 +58,7 @@ pub(super) fn parse_upload_chunk(a: &Args<'_>) -> Result<MuxCommand, String> {
         .map_err(|_| format!("{}: invalid upload id: {id}", a.name))?;
     let data = base64::engine::general_purpose::STANDARD
         .decode(payload.as_bytes())
-        .map_err(|_| format!("{}: chunk is not valid base64", a.name))?;
+        .map_err(|_| format!("{}: chunk is not valid base64", a.name));
     Ok(MuxCommand::UploadChunk { upload, data })
 }
 
@@ -140,7 +140,7 @@ mod tests {
             parse("upload-chunk 7 aGVsbG8=").expect("parse"),
             MuxCommand::UploadChunk {
                 upload: 7,
-                data: b"hello".to_vec(),
+                data: Ok(b"hello".to_vec()),
             }
         );
     }
@@ -150,7 +150,16 @@ mod tests {
         assert!(parse("upload-chunk").is_err());
         assert!(parse("upload-chunk 7").is_err());
         assert!(parse("upload-chunk x aGVsbG8=").is_err());
-        assert!(parse("upload-chunk 7 !!!not-base64!!!").is_err());
+        assert!(
+            matches!(
+                parse("upload-chunk 7 !!!not-base64!!!"),
+                Ok(MuxCommand::UploadChunk {
+                    upload: 7,
+                    data: Err(_)
+                })
+            ),
+            "a bad payload parses far enough to name the upload it aborts"
+        );
     }
 
     #[test]

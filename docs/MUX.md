@@ -1162,7 +1162,7 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 | `show-buffer` | — | The buffer content | — |
 | `paste-buffer` | `-t <pane>` | empty | — |
 | `upload-begin` | `<filename> <total-bytes>` | The upload id (one decimal number) the other upload verbs key on; `%error` on a hostile name, an over-cap total, or the concurrent-upload cap | — |
-| `upload-chunk` | `<id> <base64>` | empty; `%error` — and the upload aborted, its spool file deleted — on an over-cap chunk, an over-cap total, the chunk-count cap, or an unknown/expired id | — |
+| `upload-chunk` | `<id> <base64>` | empty; `%error` — and the upload aborted, its spool file deleted — on an over-cap chunk, an over-cap total, the chunk-count cap, an undecodable base64 payload, or an unknown/expired id | — |
 | `upload-commit` | `-t <pane> <id>` | The materialized file's absolute path, bracket-pasted into the pane (the pane's own bracketed-paste markers frame it when it has bracketed paste on); `%error` naming the file's location on an unknown pane, or reporting the byte count on an incomplete upload (which stays open for the remaining chunks) | — |
 | `upload-abort` | `<id>` | empty | — |
 | `version` | — | The daemon's build stamp, one line: `<crate version>+<git sha[-dirty]>` (a `src-<16hex>` content digest when built outside a repository, e.g. from a crates.io tarball) | — |
