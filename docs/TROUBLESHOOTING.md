@@ -152,7 +152,7 @@ When the restarted daemon fails to start, its stderr is in `<state file>.log` be
 
 **Cause:** the daemon runs with `--pane-endpoints`, so `$PAR_MUX_SOCKET` inside a pane names a hook-only endpoint that refuses control commands.
 
-**Fix:** start the daemon with `--expose-control-socket`, or pass the control socket with `--socket`. See [MUX.md Pane endpoints](MUX.md#pane-endpoints-opt-in).
+**Fix:** start the daemon with `--expose-control-socket`. See [MUX.md Pane endpoints](MUX.md#pane-endpoints-opt-in).
 
 ## Attach client
 

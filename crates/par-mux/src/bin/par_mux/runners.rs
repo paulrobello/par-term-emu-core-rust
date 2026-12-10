@@ -119,7 +119,7 @@ fn run_command_budgeted(
             if err.kind() == std::io::ErrorKind::ConnectionAborted && pane_endpoint_refusal(path) {
                 eprintln!(
                     "par-mux: this pane has hook-only access; start the daemon with \
-                     --expose-control-socket or pass --socket"
+                     --expose-control-socket"
                 );
                 return ExitCode::from(1);
             }

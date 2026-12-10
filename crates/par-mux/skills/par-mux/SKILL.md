@@ -256,7 +256,9 @@ echo "pane=$PAR_MUX_PANE_ID session=$PAR_MUX_SESSION_ID window=$PAR_MUX_WINDOW_I
 pane can drive every other pane through it. Only on a daemon started with
 `--pane-endpoints` does it name a hook-only socket bound to that pane alone;
 such daemons also export `PAR_MUX_CONTROL_SOCKET` (started with
-`--expose-control-socket`) for full control. The vars are fixed at spawn — a
+`--expose-control-socket`) for full control. The endpoint guards against
+accidental control, not against same-uid code, which can still reach the
+control socket directly. The vars are fixed at spawn — a
 rename or a pane move leaves the name fields stale (the id fields stay
 valid), and `respawn-pane` re-seeds them.
 

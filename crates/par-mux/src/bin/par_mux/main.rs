@@ -257,8 +257,9 @@ struct Cli {
 
     /// Give each pane its own hook-only socket endpoint: `PAR_MUX_SOCKET`
     /// in a pane then names a socket that accepts ONLY hook reports for
-    /// that pane, so its child processes cannot drive other panes or stop
-    /// the server. Default off — the in-pane full-socket fallback is a core
+    /// that pane, a guard against accidental control by pane children, not a
+    /// security boundary: same-uid code can still reach the control socket
+    /// directly. Default off — the in-pane full-socket fallback is a core
     /// feature; see docs/MUX.md for the trade and the default-flip gate.
     #[arg(long)]
     pane_endpoints: bool,
@@ -1530,6 +1531,23 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
         assert!(Cli::try_parse_from(["par-mux", "--check-update", "--self-update"]).is_err());
     }
     use clap::{CommandFactory, Parser};
+
+    /// PM-027: a pane child can derive the control socket path from its
+    /// endpoint path, so the help must not promise confinement.
+    #[test]
+    fn pane_endpoints_help_says_it_is_not_a_boundary_against_same_uid_code() {
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "pane_endpoints")
+            .expect("the flag exists");
+        let help = arg.get_long_help().or(arg.get_help()).unwrap().to_string();
+        assert!(help.contains("same-uid"), "help: {help}");
+        assert!(
+            !help.contains("cannot drive other panes"),
+            "help promises confinement: {help}"
+        );
+    }
 
     /// The bulk --install-agent-hooks/--uninstall-agent-hooks flag covers
     /// every library CONFIG_HOOK_ARMS entry: the docs promise the full
