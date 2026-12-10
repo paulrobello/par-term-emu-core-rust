@@ -105,6 +105,30 @@ fn layout_name_validation() {
     assert!(valid_layout_name("a.hidden"));
 }
 
+/// PM-038: a layout whose tree names a pane its window does not carry is a
+/// corrupt layout, refused at load before restore spawns or replaces
+/// anything (it once panicked mid-swap and left a phantom pane).
+#[test]
+fn layout_load_refuses_a_tree_that_names_a_missing_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = populated_tree();
+    save_layout_in(dir.path(), &tree, "base").unwrap();
+    let file = layout_file_in(dir.path(), "base").unwrap();
+    let mut state = load_layout_in(dir.path(), "base").unwrap();
+    state.sessions[0].windows[0].layout = crate::mux::layout::LayoutTree::Pane(PaneId(99));
+    fs::write(&file, serde_json::to_string(&state).unwrap()).unwrap();
+
+    let err = load_layout_in(dir.path(), "base").unwrap_err();
+    assert!(
+        matches!(err, PersistError::Serialize(_)),
+        "a dangling leaf reads as a corrupt layout: {err}"
+    );
+    assert!(
+        err.to_string().contains("pane 99"),
+        "the reason names the pane: {err}"
+    );
+}
+
 /// PM-040: deleting a layout deletes the screen grids and environment
 /// sidecars saved beside it, not just the `.json`.
 #[test]

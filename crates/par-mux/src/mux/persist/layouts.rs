@@ -88,6 +88,42 @@ pub fn save_layout_state_in(
     save_layout_state_in_dir(&layouts_dir_in(base), state, name)
 }
 
+/// Refuse a decoded layout whose tree names a pane its window does not
+/// carry, or lists one pane twice. Restore trusts these references: a
+/// dangling leaf panicked it mid-swap, after the live tree's panes were
+/// already replaced. This runs before anything is spawned or killed, and a
+/// failure reads as a corrupt layout file.
+fn check_layout_references(state: &PersistState) -> Result<(), PersistError> {
+    for window in state.sessions.iter().flat_map(|s| &s.windows) {
+        let mut seen = std::collections::HashSet::new();
+        if !window.panes.iter().all(|pane| seen.insert(pane.id)) {
+            return Err(corrupt_layout(format!(
+                "window {} lists a pane twice",
+                window.id
+            )));
+        }
+        for leaf in window.layout.pane_ids() {
+            if !seen.contains(&leaf.0) {
+                return Err(corrupt_layout(format!(
+                    "window {} lays out pane {} that it does not carry",
+                    window.id, leaf.0
+                )));
+            }
+        }
+        if !seen.is_empty() && !seen.contains(&window.active_pane) {
+            return Err(corrupt_layout(format!(
+                "window {} names an active pane it does not carry",
+                window.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn corrupt_layout(reason: String) -> PersistError {
+    PersistError::Serialize(<serde_json::Error as serde::de::Error>::custom(reason))
+}
+
 /// Read layout `name` from an explicit layouts directory; unlike
 /// [`load_or_quarantine`](super::load_or_quarantine), a bad file is reported and left in place: it is
 /// not the daemon's boot state.
@@ -101,6 +137,7 @@ pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, Persis
             supported: FORMAT_VERSION,
         });
     }
+    check_layout_references(&state)?;
     // Layouts save through the same write path as the boot state, so their
     // env and grids ride the sidecar stores beside the layout file.
     super::env_store::attach_env_sidecars(&mut state, &target);
