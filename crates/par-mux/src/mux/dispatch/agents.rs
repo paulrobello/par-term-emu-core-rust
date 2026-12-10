@@ -916,8 +916,10 @@ fn await_prompt_state(
                 } else {
                     state.as_deref()
                 };
-                let in_view = fresh == "idle" || fresh == "done";
-                let in_view = in_view && crate::mux::hooks::pane_in_view(&ctx.tree.lock(), pane);
+                let in_view = matches!(fresh, "idle" | "done")
+                    && crate::mux::tree::with_tree(ctx.tree, |tree| {
+                        crate::mux::hooks::pane_in_view(tree, pane)
+                    });
                 state = Some(crate::mux::hooks::derive_state(prior, fresh, in_view).to_string());
                 source = Some("scrape".to_string());
             } else {
