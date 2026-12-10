@@ -266,6 +266,11 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
             out.push_str(&encode_set(spacer));
             cursor = Some((x + 1, y));
         }
+        // Hosts can widen emoji-presentation clusters independently of
+        // their scalar widths. Address the next printed cell explicitly.
+        if cell.symbol().contains('\u{fe0f}') {
+            cursor = None;
+        }
         if border.is_some() {
             next_border += 1;
         }
@@ -436,6 +441,31 @@ mod tests {
             "\x1b[4;6H\x1b[0mab\x1b[4;10Hd\x1b[5;1H\x1b[0m\x1b[38;5;2me"
         );
         assert!(!encode_frame(&diff, &[]).contains("cell-border"));
+    }
+
+    #[test]
+    fn frame_repositions_the_next_cell_after_vs16() {
+        let diff = [
+            (0, 0, cell("☺\u{fe0f}", RtColor::Reset)),
+            (1, 0, cell("a", RtColor::Reset)),
+            (2, 0, cell("b", RtColor::Reset)),
+        ];
+        let out = encode_frame(&diff, &[]);
+
+        // The frame has a one-column symbol, but a grapheme-width host
+        // advances two columns before it receives the following cells.
+        for codepoint_widths in [false, true] {
+            let mut host = par_term_emu_core::terminal::Terminal::new(8, 4);
+            host.set_codepoint_widths(codepoint_widths);
+            host.process(out.as_bytes());
+            let grid = host.active_grid();
+            assert_eq!(grid.get(1, 0).unwrap().c(), 'a', "{out:?}");
+            assert_eq!(grid.get(2, 0).unwrap().c(), 'b', "{out:?}");
+            assert_eq!(grid.get(3, 0).unwrap().c(), ' ', "{out:?}");
+            if codepoint_widths {
+                assert_eq!(grid.get(0, 0).unwrap().get_grapheme(), "☺\u{fe0f}");
+            }
+        }
     }
 
     /// A lossy transition (the pen holds an outside colour the next set
