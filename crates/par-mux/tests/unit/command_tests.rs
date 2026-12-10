@@ -4141,6 +4141,40 @@ fn capture_pane_and_wait_output_share_the_range_grammar() {
     assert!(parse_command("capture-pane -t %0 -S -10 -E -5").is_ok());
 }
 
+/// PM-016 (security-flagged): a name spelled like an id (`$5`, `%0`, `@1`,
+/// `+0`) is unaddressable by name, since an id-shaped `-t` always means the
+/// id, so `kill-session -t '$5'` hit another object. Creating or renaming to
+/// one is refused. `:` and `.` stay valid: the resolver gives them no
+/// meaning, so such a name is addressable.
+#[test]
+fn names_spelled_like_ids_are_refused() {
+    for name in ["$5", "%0", "@1", "+0"] {
+        for line in [
+            format!("new-session -d -s '{name}'"),
+            format!("new-session -d -n '{name}'"),
+            format!("new-window -n '{name}'"),
+            format!("rename-session -t s1 '{name}'"),
+            format!("rename-window -t @1 {name}"),
+            format!("rename-workspace -t +1 '{name}'"),
+            format!("new-workspace -n '{name}'"),
+            format!("new-workspace --session-name '{name}'"),
+            format!("break-pane -s %1 -n '{name}'"),
+        ] {
+            let err = parse_command(&line).unwrap_err();
+            assert!(
+                err.contains(name) && err.contains("looks like"),
+                "{line}: {err}"
+            );
+        }
+    }
+    for name in ["a:b", "v1.2", "$x", "%", "5", "+", "main-2"] {
+        assert!(
+            parse_command(&format!("new-session -d -s '{name}'")).is_ok(),
+            "{name}"
+        );
+    }
+}
+
 /// PM-056: a value-taking flag with no value is a usage error.
 #[test]
 fn worktree_create_refuses_a_valueless_base() {

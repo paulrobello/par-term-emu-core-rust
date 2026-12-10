@@ -41,6 +41,34 @@ pub(super) fn reject_positionals(a: &Args<'_>, value_flags: &[&str]) -> Result<(
     Ok(())
 }
 
+/// Refuse a session, window, or workspace name spelled like an id (`$5`,
+/// `@1`, `%0`, `+0`): a `-t` value of that shape always means the id, so such
+/// a name could never be addressed and `kill-session -t '$5'` would hit the
+/// object whose id is 5 instead.
+pub(super) fn refuse_id_lookalike(command: &str, name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let looks_like_id = matches!(chars.next(), Some('$' | '@' | '%' | '+'))
+        && !chars.as_str().is_empty()
+        && chars.all(|c| c.is_ascii_digit());
+    if looks_like_id {
+        return Err(format!(
+            "{command}: invalid name {name:?}: it looks like an id, which a target would read \
+             as the id"
+        ));
+    }
+    Ok(())
+}
+
+/// [`Args::quoted_flag`] for a flag whose value is a session, window, or
+/// workspace name ([`refuse_id_lookalike`]).
+pub(super) fn quoted_name_flag(a: &Args<'_>, flag: &str) -> Result<Option<String>, String> {
+    let name = a.quoted_flag(flag)?;
+    if let Some(name) = &name {
+        refuse_id_lookalike(a.name, name)?;
+    }
+    Ok(name)
+}
+
 pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
     let (command, a) = a.start_command(NEW_SESSION_VALUE_FLAGS, NEW_SESSION_REJECT_FLAGS)?;
     let env = a
@@ -59,12 +87,12 @@ pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
             Ok((name.to_string(), value.to_string()))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let name = a.quoted_flag("-s")?;
+    let name = quoted_name_flag(&a, "-s")?;
     let workspace = a.workspace_opt("-t")?;
     // `-n`/`-c`/`-x`/`-y` gain their tmux meanings here (R3/R4): the
     // first window's name, the first pane's start directory, and the
     // initial grid extents — parity with `new-window`'s flag set.
-    let window_name = a.quoted_flag("-n")?;
+    let window_name = quoted_name_flag(&a, "-n")?;
     let start_dir = a.quoted_flag("-c")?;
     let cols = a.size("-x", MAX_CLIENT_COLS)?;
     let rows = a.size("-y", MAX_CLIENT_ROWS)?;
@@ -238,8 +266,8 @@ pub(super) fn parse_list_sessions(a: &Args<'_>) -> Result<MuxCommand, String> {
 /// workspace.
 pub(super) fn parse_new_workspace(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-n", "--session-name"]);
-    let name = a.quoted_flag("-n")?;
-    let session_name = a.quoted_flag("--session-name")?;
+    let name = quoted_name_flag(&a, "-n")?;
+    let session_name = quoted_name_flag(&a, "--session-name")?;
     reject_positionals(&a, &["-n", "--session-name"])?;
     Ok(MuxCommand::NewWorkspace { name, session_name })
 }
@@ -284,10 +312,13 @@ pub(super) fn parse_rename_workspace(a: &Args<'_>) -> Result<MuxCommand, String>
     let workspace = Target::parse(raw).map_err(|_| format!("invalid workspace target: {raw}"))?;
     match positional.len() {
         0 => Err("rename-workspace requires a new name".to_string()),
-        1 => Ok(MuxCommand::RenameWorkspace {
-            workspace,
-            name: positional.remove(0),
-        }),
+        1 => {
+            refuse_id_lookalike(a.name, &positional[0])?;
+            Ok(MuxCommand::RenameWorkspace {
+                workspace,
+                name: positional.remove(0),
+            })
+        }
         _ => Err("rename-workspace takes exactly one name".to_string()),
     }
 }
@@ -377,10 +408,13 @@ pub(super) fn parse_rename_session(a: &Args<'_>) -> Result<MuxCommand, String> {
     let session = Target::parse(raw).map_err(|_| format!("invalid session target: {raw}"))?;
     match positional.len() {
         0 => Err("rename-session requires a new name".to_string()),
-        1 => Ok(MuxCommand::RenameSession {
-            session,
-            name: positional.remove(0),
-        }),
+        1 => {
+            refuse_id_lookalike(a.name, &positional[0])?;
+            Ok(MuxCommand::RenameSession {
+                session,
+                name: positional.remove(0),
+            })
+        }
         _ => Err("rename-session takes exactly one name".to_string()),
     }
 }

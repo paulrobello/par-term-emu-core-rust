@@ -405,7 +405,7 @@ pub(super) fn parse_select_layout(a: &Args<'_>) -> Result<MuxCommand, String> {
 pub(super) fn parse_break_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     Ok(MuxCommand::BreakPane {
         source: a.pane("-s")?,
-        name: a.quoted_flag("-n")?,
+        name: quoted_name_flag(a, "-n")?,
     })
 }
 
