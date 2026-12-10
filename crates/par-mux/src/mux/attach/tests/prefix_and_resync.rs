@@ -187,7 +187,7 @@ fn resync_feeds_the_shadow_the_restore_stream_verbatim() {
         output_fence: None,
         border_queries: Default::default(),
     };
-    session.resync();
+    session.resync_at_grid((80, 24));
     let cursor = session.emulator.terminal().cursor();
     assert_eq!(
         (cursor.col, cursor.row),
@@ -238,7 +238,7 @@ fn resync_size_reports_the_target_window_before_the_replay() {
         output_fence: None,
         border_queries: Default::default(),
     };
-    session.resync();
+    session.resync_at_grid((80, 24));
     // The connect-time handshake sends its own target-less size report
     // (refresh-client -C WxH -p); the resync's targeted report is the
     // first refresh-client naming the pane.
@@ -278,7 +278,7 @@ fn resync_selects_the_shown_pane_before_the_size_report() {
         "@0",
         "%3",
     );
-    session.resync();
+    session.resync_at_grid((80, 24));
     let mut sent = Vec::new();
     while let Ok((name, line)) = _daemon
         .received
@@ -300,9 +300,7 @@ fn resync_selects_the_shown_pane_before_the_size_report() {
 
 /// Against a daemon that advertises `refresh-client tui`, the resync's
 /// targeted size report declares the connection the attach TUI (`-T`), so
-/// `pane-info` can name the pane passthrough shows. Unix-only: it pins
-/// `terminal_grid`'s non-tty (80, 24) fallback.
-#[cfg(unix)]
+/// `pane-info` can name the pane passthrough shows.
 #[test]
 fn resync_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
     let (_daemon, path) = FakeDaemon::bind_with_commands(
@@ -314,7 +312,7 @@ fn resync_declares_the_attach_tui_when_the_daemon_knows_the_flag() {
         "@0",
         "%3",
     );
-    session.resync();
+    session.resync_at_grid((80, 24));
     // The connect-time handshake sends its own target-less size report
     // (refresh-client -C WxH -p); the resync's targeted report is the
     // first refresh-client naming the pane.
