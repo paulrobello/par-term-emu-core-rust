@@ -487,6 +487,48 @@ fn agent_start_times_out_and_untags() {
     assert_eq!(f.metadata("agent"), None, "the failed start's tag is gone");
 }
 
+#[cfg(unix)]
+#[test]
+fn agent_start_reports_a_missing_program_before_the_timeout() {
+    let f = Fixture::new();
+    f.wait_for_shell();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-agent");
+    let reply = f.run(&format!(
+        "agent-start -t %0 -T 7000 -x '{}' testagent",
+        missing.display()
+    ));
+    let (lines, ok) = body(&reply);
+    assert!(!ok, "{reply}");
+    assert!(lines[0].contains("returned to its shell"), "{reply}");
+    assert!(lines[0].contains("missing-agent"), "{reply}");
+    assert_eq!(f.metadata("agent"), None);
+    assert_eq!(f.metadata("agent_launch_argv"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_start_does_not_mistake_a_bash_shim_for_the_pane_shell() {
+    let f = Fixture::new();
+    f.wait_for_shell();
+    let dir = tempfile::tempdir().unwrap();
+    let shim = dir.path().join("droid");
+    std::fs::write(&shim, "printf 'SHIM-READY\\n'\nread -r line\n").unwrap();
+    // No scrape tick or hook: startup must still be pending when the shell
+    // probe sees Bash running the script, not the pane's own shell.
+    let reply = f.run(&format!(
+        "agent-start -t %0 -T 4000 -x /bin/bash droid '{}'",
+        shim.display()
+    ));
+    f.wait_for_line("SHIM-READY");
+    let (lines, ok) = body(&reply);
+    assert!(!ok, "{reply}");
+    assert_eq!(
+        lines,
+        vec!["agent-start: timed out after 4000ms waiting for droid on %0"]
+    );
+}
+
 /// The test-side contract behind [`Fixture::tagged`]: a non-shell in the
 /// foreground holds agent-start's readiness gate, so the tag lands late.
 /// The fixed-sleep version (report 400 ms in) collided with the start
@@ -573,6 +615,63 @@ fn agent_prompt_waits_for_working_then_idle() {
         assert_eq!(lines, vec!["%0 testagent done hook"]);
         assert!(started.elapsed() >= Duration::from_millis(1000));
     });
+}
+
+#[cfg(unix)]
+fn prompt_reader(response: &str) -> Fixture {
+    let f = Fixture::bare(crate::mux::config::EffectiveConfig::default());
+    let reply = f.run(&format!(
+        r#"new-session -s agents -- /bin/sh -c 'stty -echo; printf "\033]0;\342\234\263 Ready\007Ready\n"; read -r line; printf "{response}"; read -r line'"#
+    ));
+    assert!(reply.contains("%end"), "{reply}");
+    f.wait_for_line("Ready");
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_metadata("agent", "claude");
+    crate::mux::scrape::scrape_tick_with(
+        &f.tree,
+        &crate::mux::scrape::ScrapeEngine::bundled(),
+        None,
+    );
+    assert_eq!(f.metadata("agent_state").as_deref(), Some("idle"));
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_prompt_scrapes_an_output_only_turn_without_a_tick() {
+    let f = prompt_reader(r"Answer to the prompt\n");
+    let reply = f.run("agent-prompt -t %0 -w -T 3000 -- hello");
+    let (lines, ok) = body(&reply);
+    assert!(ok, "{reply}");
+    assert_eq!(lines, vec!["%0 claude idle scrape"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_prompt_scrapes_a_title_only_turn_without_a_tick() {
+    let f = prompt_reader(r"\033]0;\342\234\263 Answered\007");
+    let reply = f.run("agent-prompt -t %0 -w -T 3000 -- hello");
+    let (lines, ok) = body(&reply);
+    assert!(ok, "{reply}");
+    assert_eq!(lines, vec!["%0 claude idle scrape"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_prompt_does_not_return_pre_tick_idle_when_the_screen_is_working() {
+    for response in [r"\033]0;\342\240\213 Working\007", r"* Thinking…\n"] {
+        let f = prompt_reader(response);
+        let reply = f.run("agent-prompt -t %0 -w -T 2000 -- hello");
+        let (lines, ok) = body(&reply);
+        assert!(!ok, "{response}: {reply}");
+        assert!(
+            lines[0].ends_with("current state is working"),
+            "{response}: {reply}"
+        );
+    }
 }
 
 /// AC2 anti-stall: a prompt nothing reacts to fails as stalled after the

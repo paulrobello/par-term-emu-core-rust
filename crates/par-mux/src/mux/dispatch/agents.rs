@@ -11,6 +11,8 @@ use super::*;
 use crate::mux::command::AGENT_START_DEFAULT_TIMEOUT_MS;
 use crate::mux::scrape::{PaneSnapshot, ScrapeEngine};
 use par_term_emu_core::pty_session::PtyInputHandle;
+use par_term_emu_core::terminal::Terminal;
+use parking_lot::RwLock;
 use std::time::{Duration, Instant};
 
 /// How often a blocked agent verb re-reads the pane's claim.
@@ -24,6 +26,9 @@ const SHELL_READY_RETRY: Duration = Duration::from_secs(2);
 /// that only the idle fallback produced: a TUI still drawing its first
 /// frame matches no rule either (herdr's `AGENT_START_SETTLE_DELAY`).
 const START_SETTLE: Duration = Duration::from_secs(3);
+
+/// Give the shell time to start the typed command before probing for a return.
+const START_SHELL_PROBE: Duration = Duration::from_secs(1);
 
 /// The gap between a prompt's text and its Enter, so a TUI that reads a
 /// fast paste as typing commits the text before the submit key (herdr's
@@ -313,7 +318,17 @@ pub(super) fn cmd_agent_start(
     // Phase 4: wait for a hook claim or scrape rule to report the agent
     // ready under the tag.
     let typed_at = Instant::now();
-    await_detection(ctx, pane, kind, &engine, typed_at, deadline, timeout)
+    await_detection(
+        ctx,
+        pane,
+        kind,
+        &engine,
+        typed_at,
+        deadline,
+        timeout,
+        child_pid,
+        program.as_deref().unwrap_or(kind),
+    )
 }
 
 /// Phase 1 of `agent-start`: whether the pane's foreground is an
@@ -404,8 +419,9 @@ fn compose_launch_line(
     line
 }
 
-/// Phase 4 of `agent-start`: the detection loop. Every failure exits
-/// through [`fail`], which untags the start that nothing ever claimed.
+/// Phase 4 of `agent-start`: wait for detection and remove an undetected
+/// launch's tag on failure.
+#[allow(clippy::too_many_arguments)]
 fn await_detection(
     ctx: &Ctx<'_>,
     pane: PaneId,
@@ -414,9 +430,12 @@ fn await_detection(
     typed_at: Instant,
     deadline: Instant,
     timeout: Duration,
+    child_pid: Option<u32>,
+    program: &str,
 ) -> Outcome {
     let mut still_working = false;
     let mut settling = false;
+    let mut next_shell_probe = typed_at + START_SHELL_PROBE;
     loop {
         match observe(ctx.tree, pane) {
             Observed::Closed => {
@@ -478,7 +497,25 @@ fn await_detection(
                     let source = source.unwrap_or_else(|| "hook".to_string());
                     return Outcome::ok(ctx, &format!("{pane} {agent} {state} {source}"));
                 }
-                (Some(_), None) => {}
+                (Some(_), None) => {
+                    let now = Instant::now();
+                    if now >= next_shell_probe && now < deadline {
+                        next_shell_probe = now + START_SHELL_PROBE;
+                        let returned = child_pid.is_some_and(|root| {
+                            crate::mux::foreground::ProcessTable::snapshot()
+                                .and_then(|table| table.foreground_process(root))
+                                .is_some_and(|(pid, name)| pid == root && is_shell_name(&name))
+                        });
+                        if returned && untag_undetected(ctx.tree, pane, kind) {
+                            return Outcome::err(
+                                ctx,
+                                &format!(
+                                    "agent-start: pane {pane} returned to its shell before {program:?} was detected; check the command and pane output"
+                                ),
+                            );
+                        }
+                    }
+                }
             },
         }
         if Instant::now() >= deadline {
@@ -518,7 +555,7 @@ fn fail(ctx: &Ctx<'_>, pane: PaneId, kind: &str, msg: String) -> Outcome {
 /// Remove the `agent` tag `agent-start` wrote when no hook or scrape ever
 /// claimed the pane under it, so a failed start does not linger in the
 /// persisted label set.
-fn untag_undetected(tree: &Arc<Mutex<MuxTree>>, pane: PaneId, kind: &str) {
+fn untag_undetected(tree: &Arc<Mutex<MuxTree>>, pane: PaneId, kind: &str) -> bool {
     let mut guard = tree.lock();
     if let Some(target) = guard.pane_mut(pane) {
         let metadata = target.metadata();
@@ -527,8 +564,11 @@ fn untag_undetected(tree: &Arc<Mutex<MuxTree>>, pane: PaneId, kind: &str) {
             && !metadata.contains_key("agent_seq")
         {
             crate::mux::hooks::clear_agent_claim(target);
+            target.clear_metadata(&["agent_launch_argv"]);
+            return true;
         }
     }
+    false
 }
 
 /// `agent-prompt`: submit `text` to the pane's agent, and with `-w` block
@@ -538,9 +578,9 @@ fn untag_undetected(tree: &Arc<Mutex<MuxTree>>, pane: PaneId, kind: &str) {
 /// pane agent's mesh address instead — the prompt arrives as an agent turn
 /// and the input box is never touched, so a human typing there cannot
 /// collide (card 01a192b57). The anti-stall
-/// gate first requires evidence the prompt landed — an entry into
-/// `working` or `blocked` after submission, or an agent already working —
-/// within [`PROMPT_EFFECT_TIMEOUT`]; a prompt nothing reacted to is
+/// gate requires evidence the prompt landed: recorded activity, an agent
+/// already working, or a fresh scrape verdict from changed terminal output.
+/// With no evidence within [`PROMPT_EFFECT_TIMEOUT`], the prompt is
 /// reported stalled instead of being mistaken for a finished turn.
 pub(super) fn cmd_agent_prompt(
     ctx: &Ctx<'_>,
@@ -558,7 +598,7 @@ pub(super) fn cmd_agent_prompt(
         PromptDelivery::Mesh { to } => (true, to),
     };
     // Phase 1: read the pane's prompt state under one tree lock.
-    let target = match resolve_prompt_pane(ctx, pane, mesh) {
+    let target = match resolve_prompt_pane(ctx, pane, mesh, wait) {
         Ok(target) => target,
         Err(msg) => return Outcome::err(ctx, &msg),
     };
@@ -571,6 +611,7 @@ pub(super) fn cmd_agent_prompt(
         input,
         paste,
         focus,
+        mut scrape,
     } = target;
     // Phase 2: deliver — the par-mesh CLI for --mesh, otherwise the PTY
     // paste/Enter write.
@@ -580,13 +621,10 @@ pub(super) fn cmd_agent_prompt(
         let Some(input) = input else {
             return Outcome::err(ctx, "agent-prompt: internal: no PTY input for PTY delivery");
         };
-        pty_deliver(&input, paste, &focus, text)
+        pty_deliver(&input, paste, &focus, text, scrape.as_mut())
     };
     if let Err(err) = delivery {
         return Outcome::err(ctx, &format!("agent-prompt: {err}"));
-    }
-    if !wait {
-        return Outcome::ok(ctx, "");
     }
     // Phase 3: with -w, park until the agent reaches an `until` state.
     if !wait {
@@ -607,6 +645,7 @@ pub(super) fn cmd_agent_prompt(
         deadline,
         started,
         timeout_ms,
+        scrape,
     )
 }
 
@@ -623,6 +662,7 @@ struct PromptTarget {
     input: Option<PtyInputHandle>,
     paste: bool,
     focus: Vec<u8>,
+    scrape: Option<PromptScrape>,
 }
 
 /// Phase 1 of `agent-prompt`: the pane's prompt state under one tree
@@ -634,6 +674,7 @@ fn resolve_prompt_pane(
     ctx: &Ctx<'_>,
     pane: Target<PaneId>,
     mesh: bool,
+    wait: bool,
 ) -> Result<PromptTarget, String> {
     let guard = ctx.tree.lock();
     let id = match guard.resolve_pane_target(pane) {
@@ -689,6 +730,19 @@ fn resolve_prompt_pane(
         };
         (term.bracketed_paste(), focus)
     };
+    let scrape = if wait
+        && !matches!(
+            metadata.get("agent_state_source").map(String::as_str),
+            Some("hook" | "self")
+        ) {
+        let engine = engine_of(&guard);
+        engine
+            .set_for(&agent)
+            .is_some()
+            .then(|| PromptScrape::new(target, engine))
+    } else {
+        None
+    };
     Ok(PromptTarget {
         pane: id,
         agent,
@@ -698,7 +752,72 @@ fn resolve_prompt_pane(
         input,
         paste,
         focus,
+        scrape,
     })
+}
+
+/// The waiter can see a completed turn before the heartbeat ever sees it
+/// working. Classify a changed screen locally, without changing claim authority.
+struct PromptScrape {
+    terminal: Arc<RwLock<Terminal>>,
+    engine: Arc<ScrapeEngine>,
+    child_pid: Option<u32>,
+    generation: u64,
+    snapshot: PaneSnapshot,
+    /// Outer None means no evidence since submission, inner None means unknown.
+    state: Option<Option<String>>,
+}
+
+impl PromptScrape {
+    fn new(pane: &crate::mux::pane::MuxPane, engine: Arc<ScrapeEngine>) -> Self {
+        let terminal = pane.terminal();
+        let (generation, snapshot) = Self::sample(&terminal.read());
+        Self {
+            terminal,
+            engine,
+            child_pid: pane.child_pid(),
+            generation,
+            snapshot,
+            state: None,
+        }
+    }
+
+    fn sample(term: &Terminal) -> (u64, PaneSnapshot) {
+        (
+            term.damage_generation(),
+            PaneSnapshot {
+                title: term.title().to_string(),
+                screen: term.content(),
+            },
+        )
+    }
+
+    fn before_submit(&mut self) {
+        (self.generation, self.snapshot) = Self::sample(&self.terminal.read());
+    }
+
+    fn classify(&mut self, agent: &str) -> Option<Option<&str>> {
+        let set = self.engine.set_for(agent)?;
+        let term = self.terminal.read();
+        if term.damage_generation() != self.generation || term.title() != self.snapshot.title {
+            let (generation, snapshot) = Self::sample(&term);
+            drop(term);
+            self.generation = generation;
+            if snapshot.title != self.snapshot.title || snapshot.screen != self.snapshot.screen {
+                let state = set.explain(&snapshot).0.map(|rule| rule.state).or_else(|| {
+                    if !set.idle_fallback() {
+                        return None;
+                    }
+                    let table = crate::mux::foreground::ProcessTable::snapshot();
+                    set.fallback(agent, self.child_pid, table.as_ref())
+                        .map(|(state, _)| state)
+                });
+                self.state = Some(state.map(str::to_string));
+                self.snapshot = snapshot;
+            }
+        }
+        self.state.as_ref().map(|state| state.as_deref())
+    }
 }
 
 /// Phase 2 of `agent-prompt`, PTY delivery: a bracketed paste (when the
@@ -709,6 +828,7 @@ fn pty_deliver(
     paste: bool,
     focus: &[u8],
     text: &str,
+    scrape: Option<&mut PromptScrape>,
 ) -> Result<(), String> {
     let mut body = focus.to_vec();
     if paste {
@@ -724,16 +844,16 @@ fn pty_deliver(
         .write(&body)
         .and_then(|()| {
             std::thread::sleep(PROMPT_SUBMIT_DELAY);
+            if let Some(scrape) = scrape {
+                scrape.before_submit();
+            }
             input.write(b"\r")
         })
         .map_err(|err| err.to_string())
 }
 
-/// Phase 3 of `agent-prompt`: the `-w` wait. The gate first requires
-/// evidence the prompt landed — an entry into `working` or `blocked`
-/// after submission, or an agent already working — within
-/// [`PROMPT_EFFECT_TIMEOUT`]; a prompt nothing reacted to is reported
-/// stalled instead of being mistaken for a finished turn.
+/// Phase 3 of `agent-prompt`: wait for an `until` state after the prompt
+/// has shown an effect, never on the idle state left by the previous turn.
 #[allow(clippy::too_many_arguments)]
 fn await_prompt_state(
     ctx: &Ctx<'_>,
@@ -745,13 +865,15 @@ fn await_prompt_state(
     deadline: Option<Instant>,
     started: Instant,
     timeout_ms: Option<u64>,
+    mut scrape: Option<PromptScrape>,
 ) -> Outcome {
+    let mut scraped_active = false;
     // The gate: a working agent already proves the prompt has a turn to
     // join; otherwise wait for a fresh entry into working/blocked.
     let mut gated = prior_state == Some("working");
     let gate_deadline = started + PROMPT_EFFECT_TIMEOUT;
     loop {
-        let (state, source, now_activity) = match observe(ctx.tree, pane) {
+        let (mut state, mut source, now_activity) = match observe(ctx.tree, pane) {
             Observed::Closed => {
                 return Outcome::err(ctx, &format!("agent-prompt: pane {pane} closed"));
             }
@@ -778,6 +900,30 @@ fn await_prompt_state(
             }
         };
         gated |= now_activity != activity;
+        let fresh = if matches!(source.as_deref(), Some("hook" | "self")) {
+            None
+        } else {
+            scrape.as_mut().and_then(|probe| probe.classify(agent))
+        };
+        if let Some(fresh) = fresh {
+            // Fresh output is not itself a completed turn. Use only the
+            // classification of that output, never the pre-tick idle state.
+            if let Some(fresh) = fresh {
+                gated = true;
+                scraped_active |= matches!(fresh, "working" | "blocked" | "question");
+                let prior = if scraped_active {
+                    Some("working")
+                } else {
+                    state.as_deref()
+                };
+                let in_view = fresh == "idle" || fresh == "done";
+                let in_view = in_view && crate::mux::hooks::pane_in_view(&ctx.tree.lock(), pane);
+                state = Some(crate::mux::hooks::derive_state(prior, fresh, in_view).to_string());
+                source = Some("scrape".to_string());
+            } else {
+                state = None;
+            }
+        }
         let now = Instant::now();
         if gated {
             if let Some(state) = state.as_deref().filter(|state| until.contains(state)) {

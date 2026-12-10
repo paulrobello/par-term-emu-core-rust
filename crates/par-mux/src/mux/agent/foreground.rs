@@ -288,6 +288,12 @@ impl ProcessTable {
     /// is served absent (the `git_branch` rule), not truncated or stripped:
     /// a partial name is a different name.
     pub(crate) fn foreground_command(&self, root: u32) -> Option<String> {
+        self.foreground_process(root).map(|(_, name)| name)
+    }
+
+    /// The same foreground estimate with its PID, so a caller can tell a
+    /// shell running a script from the pane's own shell.
+    pub(crate) fn foreground_process(&self, root: u32) -> Option<(u32, String)> {
         let root = root as i32;
         if !self.metas.iter().any(|meta| meta.pid == root) {
             return None;
@@ -311,7 +317,8 @@ impl ProcessTable {
                 stack.extend(kids.iter().map(|&kid| (kid, depth + 1)));
             }
         }
-        let argv = self.argv_of(best?.1)?;
+        let pid = best?.1;
+        let argv = self.argv_of(pid)?;
         let argv0 = argv.first()?;
         let name = argv0.rsplit('/').next().unwrap_or(argv0.as_str());
         if name.is_empty()
@@ -320,7 +327,7 @@ impl ProcessTable {
         {
             return None;
         }
-        Some(name.to_string())
+        Some((pid as u32, name.to_string()))
     }
 
     fn argv_of(&self, pid: i32) -> Option<Vec<String>> {

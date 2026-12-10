@@ -352,7 +352,7 @@ impl CompiledSet {
     /// opts in and the process table proves the agent (under its label or
     /// the set's id) runs in the pane's process tree. No table (Windows)
     /// proves nothing, so the pane stays unknown.
-    pub(super) fn fallback(
+    pub(crate) fn fallback(
         &self,
         label: &str,
         child_pid: Option<u32>,
