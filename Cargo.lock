@@ -2315,6 +2315,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "unicode-segmentation",
  "unicode-width",
  "widestring",
  "windows-sys 0.61.2",

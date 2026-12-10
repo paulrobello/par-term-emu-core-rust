@@ -29,6 +29,9 @@ required-features = ["mux-bin"]
 
 [dependencies]
 unicode-width = { workspace = true }
+# Chrome text is laid out per extended grapheme cluster (tab names with ZWJ
+# emoji sequences and flag pairs); the same version the core member pins.
+unicode-segmentation = "1.13.3"
 # The terminal core. Exact pin + lockstep version (`make core-version-check`).
 par-term-emu-core = { path = "../par-term-emu-core", version = "=0.98.0", features = ["mux", "pty_session", "serde"] }
 log = { workspace = true }

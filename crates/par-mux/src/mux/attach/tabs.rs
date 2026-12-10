@@ -27,10 +27,11 @@
 //! the click lands on — the same layout function paint uses, so what a
 //! click highlights is exactly what painted there.
 
-use super::text_input::{char_width, display_width, truncate_to_width};
+use super::text_input::{cluster_width, display_width, truncate_to_width};
 use ratatui::buffer::{Buffer, Cell as RtCell};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The theme accent: the same indexed color the pane borders and the
 /// help modal are themed with.
@@ -624,8 +625,8 @@ impl TabStrip {
             // A wide (CJK) glyph spans two columns: the next glyph starts
             // past its right half, which the buffer diff skips.
             let mut x = cell.col + PAD as u16;
-            for ch in cell.text.chars() {
-                let width = char_width(ch) as u16;
+            for cluster in cell.text.graphemes(true) {
+                let width = cluster_width(cluster) as u16;
                 if width == 0 {
                     continue;
                 }
@@ -633,7 +634,7 @@ impl TabStrip {
                     break;
                 }
                 let buffer_cell = &mut self.buffer[(x, 0)];
-                buffer_cell.set_symbol(&ch.to_string());
+                buffer_cell.set_symbol(cluster);
                 buffer_cell.set_style(style);
                 x += width;
             }
@@ -1095,6 +1096,40 @@ mod tests {
             assert_eq!(strip.buffer[(col, 0)].bg, BAR_BG, "bar col {col}");
             assert_eq!(strip.buffer[(col, 0)].symbol(), " ", "bar col {col}");
         }
+    }
+
+    /// PM-054: a name paints per grapheme cluster. A ZWJ family and a
+    /// flag pair each land whole in ONE buffer cell (measured once), never
+    /// as their separate code points, and nothing is drawn past the strip.
+    #[test]
+    fn paint_keeps_grapheme_clusters_whole() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let flag = "\u{1F1EF}\u{1F1F5}";
+        let ws = vec![("@0".to_string(), format!("{family}{flag}e\u{301}"))];
+        let mut strip = TabStrip::new(40);
+        strip.paint(&ws, Some("@0"), None);
+        let symbols: Vec<String> = (0..40u16)
+            .map(|x| strip.buffer[(x, 0)].symbol().to_string())
+            .collect();
+        assert_eq!(symbols[2], family, "{symbols:?}");
+        assert_eq!(symbols[4], flag, "{symbols:?}");
+        assert_eq!(symbols[6], "e\u{301}", "{symbols:?}");
+        assert!(
+            symbols.iter().all(|s| s != "\u{1F468}"),
+            "no cluster member stands alone: {symbols:?}"
+        );
+    }
+
+    /// PM-054: a budget that lands inside a cluster leaves the whole
+    /// cluster out.
+    #[test]
+    fn truncation_never_splits_a_cluster() {
+        let flag = "\u{1F1EF}\u{1F1F5}";
+        assert_eq!(truncate_to_width(flag, 1), ("", 0));
+        assert_eq!(truncate_to_width(flag, 2), (flag, 2));
+        let family = "\u{1F468}\u{200D}\u{1F469}";
+        assert_eq!(truncate_to_width(family, 1), ("", 0));
+        assert_eq!(truncate_to_width("a\u{1F1EF}\u{1F1F5}", 2), ("a", 1));
     }
 
     /// A theme repaints the strip from its palette: the bar panel_bg,

@@ -8,6 +8,7 @@
 //! multi-byte character needs reassembly before it can be judged.
 
 use par_term_emu_core::keyboard::TermKeyEvent;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// One [`Utf8Assembler::push`] outcome.
@@ -111,17 +112,25 @@ pub(crate) fn char_width(ch: char) -> usize {
 }
 
 /// The longest prefix of `s` that fits in `budget` cells, and its width.
-/// A wide character that would straddle the budget is left out whole.
+/// A wide character, or a grapheme cluster (a ZWJ emoji sequence, a flag
+/// pair, a base with combining marks), that would straddle the budget is
+/// left out whole.
 pub(crate) fn truncate_to_width(s: &str, budget: usize) -> (&str, usize) {
     let mut used = 0;
-    for (index, ch) in s.char_indices() {
-        let w = char_width(ch);
+    for (index, cluster) in s.grapheme_indices(true) {
+        let w = cluster_width(cluster);
         if used + w > budget {
             return (&s[..index], used);
         }
         used += w;
     }
     (s, used)
+}
+
+/// The cells one grapheme cluster occupies, measured as a whole: a ZWJ
+/// family is 2 cells, not the sum of its members.
+pub(crate) fn cluster_width(cluster: &str) -> usize {
+    UnicodeWidthStr::width(cluster)
 }
 
 #[cfg(test)]
