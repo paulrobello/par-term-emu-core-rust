@@ -2,7 +2,9 @@
 //! session identity. `pane.report_agent_session_cwd` is the muse arm's
 //! variant for agents whose hooks run with a cleared environment.
 
-use super::{check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq};
+use super::{
+    check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, stale_reply,
+};
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
@@ -104,7 +106,7 @@ pub(super) fn handle_state_report(
         // sequence number from the same source is dropped — no metadata
         // write, no broadcast.
         if is_stale(pane, header.source.as_deref(), header.seq) {
-            return (ok_reply(id), None);
+            return (stale_reply(id), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c): the
@@ -265,7 +267,7 @@ pub(super) fn handle_session_report(
             );
         };
         if is_stale(pane, header.source.as_deref(), header.seq) {
-            return (ok_reply(id), None);
+            return (stale_reply(id), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c), read

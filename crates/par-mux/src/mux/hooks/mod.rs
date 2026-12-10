@@ -440,6 +440,13 @@ fn ok_reply(id: Option<serde_json::Value>) -> String {
     format!("{}\n", serde_json::Value::Object(reply))
 }
 
+/// `{"id":…,"result":"stale"}` — an accepted-shape reply for a report the
+/// per-source seq rule dropped, so a reporter can tell the drop from a
+/// write. Scripts that ignore the reply see no difference.
+fn stale_reply(id: Option<serde_json::Value>) -> String {
+    ok_reply(id).replace(r#""result":"ok""#, r#""result":"stale""#)
+}
+
 fn error_reply(id: Option<serde_json::Value>, message: &str) -> String {
     let mut reply = serde_json::Map::new();
     if let Some(id) = id {

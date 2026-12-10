@@ -723,11 +723,12 @@ fn stale_report_over_the_wire_writes_and_broadcasts_nothing() {
         "the in-order broadcast",
     );
 
-    // Older, then equal sequence: ok replies, but nothing must broadcast.
+    // Older, then equal sequence: stale replies (not errors), but nothing
+    // must broadcast.
     for stale in [1_999_u64, 2_000] {
         let reply = hook_round_trip(&stage.path, &report(&stage.pane, "blocked", stale));
         assert!(
-            reply.contains(r#""result":"ok""#),
+            reply.contains(r#""result":"stale""#),
             "dropped is not an error: {reply}"
         );
     }

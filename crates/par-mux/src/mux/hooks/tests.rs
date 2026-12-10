@@ -1240,8 +1240,8 @@ fn stale_sequence_reports_are_dropped_without_write_or_broadcast() {
         let (reply, notification) =
             handle_report(&state_report(pane_id, "kimi", "blocked", stale_seq), &tree);
         assert!(
-            reply.contains(r#""result":"ok""#),
-            "dropped is not an error"
+            reply.contains(r#""result":"stale""#),
+            "dropped is not an error, and names itself: {reply}"
         );
         assert_eq!(notification, None, "seq {stale_seq} must not broadcast");
     }
@@ -1342,6 +1342,29 @@ fn a_state_report_for_a_dead_pane_is_refused() {
             .agent_claim()
             .is_none(),
         "no claim was written"
+    );
+}
+
+/// PM-017: a report dropped for a stale seq says so, so a hook that sent
+/// a clock too coarse to order two reports can see the drop.
+#[test]
+fn a_stale_state_report_replies_stale_and_writes_nothing() {
+    let (tree, pane_id) = tree_with_pane();
+    let (reply, _) = handle_report(&state_report(pane_id, "kimi", "working", 1_000), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let (reply, notification) =
+        handle_report(&state_report(pane_id, "kimi", "blocked", 1_000), &tree);
+    assert!(reply.contains(r#""result":"stale""#), "{reply}");
+    assert_eq!(notification, None);
+    assert_eq!(
+        tree.lock()
+            .pane(pane_id)
+            .expect("pane")
+            .metadata()
+            .get("agent_state")
+            .map(String::as_str),
+        Some("working"),
+        "the dropped report wrote nothing"
     );
 }
 

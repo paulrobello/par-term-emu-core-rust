@@ -282,7 +282,7 @@ socket and reading **one JSON reply** (`{"id":…,"result":"ok"}`). No `--cmd`
 support — this is a raw socket write:
 
 ```sh
-printf '%s\n' "{\"id\":1,\"method\":\"pane.report_agent\",\"params\":{\"pane_id\":\"$PAR_MUX_PANE_ID\",\"agent\":\"claude\",\"seq\":$(date +%s),\"state\":\"blocked\",\"message\":\"waiting for review\"}}" | nc -U "$PAR_MUX_SOCKET"
+printf '%s\n' "{\"id\":1,\"method\":\"pane.report_agent\",\"params\":{\"pane_id\":\"$PAR_MUX_PANE_ID\",\"agent\":\"claude\",\"seq\":$(python3 -c 'import time;print(time.time_ns())'),\"state\":\"blocked\",\"message\":\"waiting for review\"}}" | nc -U "$PAR_MUX_SOCKET"
 ```
 
 The report is ONE physical line, as above. The socket reads line by line: a
@@ -295,9 +295,13 @@ may carry quotes or newlines.
 - `state` is `working` / `blocked` / `question` / `done` / `idle` (`unknown` accepted, never
   stored; the daemon stores an `idle` after work as `done` until a client views
   the pane, so a reporter need not send `done` itself);
-  `seq` must increase per pane **per source** — stale reports are dropped
-  silently. Use an epoch clock (`date +%s`); a shell-start counter like
-  `$SECONDS` restarts near 0 for every invocation and gets dropped.
+  `seq` must increase per pane **per source** — a stale report (a seq at or
+  below the last accepted one) is dropped with no write and the reply
+  `{"id":…,"result":"stale"}`. Use a nanosecond epoch clock
+  (`python3 -c 'import time;print(time.time_ns())'`, or GNU `date +%s%N` on
+  Linux; macOS `date` has no `%N`). A whole-second clock (`date +%s`) drops
+  the second of two reports sent in one second, and a shell-start counter
+  like `$SECONDS` restarts near 0 for every invocation and gets dropped.
 - `pane.report_agent_session` (id/transcript path + optional resume argv) and
   `pane.report_agent_telemetry` (versioned, display-only) exist too;
   `pane.release_agent` is the exit announcement and clears the whole claim.
