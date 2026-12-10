@@ -141,9 +141,13 @@ fn run_command_budgeted(
         eprintln!("par-mux: {}", reply.body.join("\n"));
         return ExitCode::from(1);
     }
-    let mut text = reply.body.join("\n");
-    text.push('\n');
-    emit_stdout(&text)
+    emit_stdout(&body_text(&reply.body))
+}
+
+/// The reply body as stdout text: one newline-terminated line per body
+/// line, and nothing at all for an empty body (`send-keys`, `kill-*`).
+fn body_text(body: &[String]) -> String {
+    body.iter().map(|line| format!("{line}\n")).collect()
 }
 
 /// Write `text` and flush. A closed pipe (`par-mux -c ... | head -1`) ends
@@ -617,6 +621,14 @@ mod attach_explicit_target_tests {
 #[cfg(all(test, unix))]
 mod run_command_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_reply_prints_nothing_and_lines_stay_newline_terminated() {
+        assert_eq!(body_text(&[]), "");
+        assert_eq!(body_text(&["a".to_string(), "b".to_string()]), "a\nb\n");
+        assert_eq!(body_text(&[String::new()]), "\n", "a blank line is kept");
+    }
+
     use interprocess::local_socket::traits::Listener as _;
     use par_mux::mux::ipc::{bind_local_listener, LocalStream};
     use std::io::{BufRead, BufReader, Write as _};

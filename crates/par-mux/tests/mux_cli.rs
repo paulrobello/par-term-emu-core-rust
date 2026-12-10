@@ -2052,13 +2052,13 @@ fn machine_profiles_round_trip_through_the_config() {
     let run = par_mux_with(&["machine", "list"], &env);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(
-        run.stdout.contains("lab  main  enabled  lab"),
+        run.stdout.contains("lab  lab  main  enabled"),
         "{}",
         run.stdout
     );
     assert!(run
         .stdout
-        .contains("10.0.0.4  -  enabled  paul@10.0.0.4:2222"));
+        .contains("10.0.0.4  paul@10.0.0.4:2222  -  enabled"));
 
     let run = par_mux_with(&["machine", "disable", "lab"], &env);
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
