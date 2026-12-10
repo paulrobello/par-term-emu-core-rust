@@ -39,6 +39,7 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             label,
             session,
         } => {
+            refuse_option_target(&target)?;
             let label = label.unwrap_or_else(|| default_label(&target));
             let profile = MachineProfile {
                 target: target.clone(),
@@ -55,17 +56,8 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
                 return Ok("no saved machines; add one with par-mux machine add <target>\n".into());
             }
             let mut out = String::new();
-            for (label, profile) in machines {
-                let session = profile.session.as_deref().unwrap_or("-");
-                let state = if profile.enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                };
-                out.push_str(&format!(
-                    "{label}  {session}  {state}  {}\n",
-                    profile.target
-                ));
+            for (label, profile) in &machines {
+                out.push_str(&list_row(label, profile));
             }
             Ok(out)
         }
@@ -87,6 +79,28 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
         MachineCommand::Enable { label } => set_enabled(&text, &path, &label, true),
         MachineCommand::Disable { label } => set_enabled(&text, &path, &label, false),
     }
+}
+
+/// A target starting with `-` would be parsed by ssh as an option.
+fn refuse_option_target(target: &str) -> Result<(), String> {
+    if target.starts_with('-') {
+        return Err(format!(
+            "machine target {target:?} begins with '-', which ssh would read as an option"
+        ));
+    }
+    Ok(())
+}
+
+/// One `machine list` row in the column order the verb's help documents:
+/// `label  target  session  enabled|disabled`.
+fn list_row(label: &str, profile: &MachineProfile) -> String {
+    let session = profile.session.as_deref().unwrap_or("-");
+    let state = if profile.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    format!("{label}  {}  {session}  {state}\n", profile.target)
 }
 
 fn set_enabled(
@@ -257,6 +271,26 @@ fn machine_relay(label: &str) -> Result<std::process::Child, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_rows_follow_the_documented_column_order() {
+        let profile = MachineProfile {
+            target: "user@127.0.0.1".to_string(),
+            session: Some("work".to_string()),
+            enabled: true,
+        };
+        assert_eq!(
+            list_row("box", &profile),
+            "box  user@127.0.0.1  work  enabled\n"
+        );
+    }
+
+    #[test]
+    fn add_refuses_a_target_ssh_would_read_as_an_option() {
+        let err = refuse_option_target("-oFoo=bar").unwrap_err();
+        assert!(err.contains("-oFoo=bar"), "{err}");
+        assert!(refuse_option_target("user@host").is_ok());
+    }
 
     #[test]
     fn labels_default_to_the_target_host() {
