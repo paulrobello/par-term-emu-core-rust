@@ -188,13 +188,22 @@ fn cmd_worktree_create(
         let dir = existing_dir(repo_dir)?;
         let main = worktree::main_checkout(&dir)?;
         worktree::validate_branch(&main, branch)?;
+        let defaulted = path.is_none();
         let checkout = match path {
             Some(raw) => worktree::user_path(&raw)?,
             None => worktree::default_checkout_path(&main, branch),
         };
         if checkout.exists() {
+            // The default directory is the branch's slug, which drops
+            // characters (`a_b` and `a-b` both give `a-b`), so a clash there
+            // may be a different branch.
+            let hint = if defaulted {
+                " (the default directory is the branch name's slug; pass -p <path> to choose another)"
+            } else {
+                ""
+            };
             return Err(format!(
-                "checkout path already exists: {}",
+                "checkout path already exists: {}{hint}",
                 checkout.display()
             ));
         }
@@ -246,6 +255,9 @@ fn cmd_worktree_remove(ctx: &Ctx<'_>, workspace: Target<WorkspaceId>, force: boo
             let id = guard
                 .resolve_workspace_target(workspace)
                 .map_err(|err| err.to_string())?;
+            if guard.workspace(id).is_none() {
+                return Err(MuxError::NoSuchWorkspace(id).to_string());
+            }
             let link = guard
                 .workspace(id)
                 .and_then(|ws| ws.worktree.clone())
@@ -269,9 +281,23 @@ fn cmd_worktree_remove(ctx: &Ctx<'_>, workspace: Target<WorkspaceId>, force: boo
     // tree would — treating an error as clean hands a removal git itself
     // would have refused (its own non-force status check is the backstop,
     // not the authority).
-    let dirty = match worktree::is_dirty(&link.checkout) {
-        Ok(dirty) => dirty,
-        Err(err) => {
+    // A checkout directory that is gone has nothing to be dirty: `-f` goes
+    // straight to the removal, which prunes git's stale record.
+    let missing = !link.checkout.exists();
+    if missing && !force {
+        return Outcome::err(
+            ctx,
+            &format!(
+                "worktree-remove: checkout is missing: {}; use -f to close the workspace and \
+                 prune it",
+                link.checkout.display()
+            ),
+        );
+    }
+    let dirty = match (missing, worktree::is_dirty(&link.checkout)) {
+        (true, _) => false,
+        (false, Ok(dirty)) => dirty,
+        (false, Err(err)) => {
             return Outcome::err(
                 ctx,
                 &format!(

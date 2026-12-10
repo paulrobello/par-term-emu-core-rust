@@ -505,6 +505,61 @@ fn worktree_remove_refuses_dirty_and_running_agents_unless_forced() {
     assert!(h.tree.lock().linked_worktrees_of(parent).is_empty());
 }
 
+/// PM-034: `-f` removes a worktree workspace whose checkout directory is
+/// gone (the dirty check cannot run there), pruning git's stale record;
+/// without `-f` the refusal says the checkout is missing.
+#[test]
+fn worktree_remove_force_closes_a_workspace_whose_checkout_is_gone() {
+    let (_dir, repo) = test_repo();
+    let h = Harness::new();
+    let linked =
+        Harness::workspace_id(&h.ok(&format!("worktree-create -c {} -b gone", quoted(&repo))));
+    let checkout = canonical(&default_checkout_path(&repo, "gone"));
+    // A running pane still holds the directory; stop it first, as a
+    // user's `rm -rf` of the checkout would.
+    h.ok(&format!("kill-workspace -t {linked}"));
+    let relinked = Harness::workspace_id(&h.ok(&format!("worktree-open -c {}", quoted(&checkout))));
+    std::fs::remove_dir_all(&checkout).unwrap();
+
+    let (ok, err) = h.run(&format!("worktree-remove -t {relinked}"));
+    assert!(!ok && err.contains("checkout is missing"), "{err}");
+    assert!(h.live(relinked), "a refusal changes nothing");
+
+    h.ok(&format!("worktree-remove -t {relinked} -f"));
+    assert!(!h.live(relinked), "the workspace closed");
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !listing.contains(checkout.to_str().unwrap()),
+        "git's stale record is pruned: {listing}"
+    );
+}
+
+/// PM-056: a `+N` that names no workspace is "no such workspace", not "not
+/// a linked worktree workspace".
+#[test]
+fn worktree_remove_of_a_missing_workspace_says_so() {
+    let h = Harness::new();
+    let (ok, err) = h.run("worktree-remove -t +99");
+    assert!(!ok && err.contains("no such workspace: +99"), "{err}");
+}
+
+/// IMP-008: two branches whose slugs collide get an error that points at
+/// `-p`, since the default path is lossy.
+#[test]
+fn worktree_create_slug_collision_points_at_the_path_flag() {
+    let (_dir, repo) = test_repo();
+    let h = Harness::new();
+    h.ok(&format!("worktree-create -c {} -b a-b", quoted(&repo)));
+    let (ok, err) = h.run(&format!("worktree-create -c {} -b a_b", quoted(&repo)));
+    assert!(!ok && err.contains("-p"), "{err}");
+}
+
 #[test]
 fn worktree_links_survive_a_persist_round_trip() {
     let (_dir, repo) = test_repo();
