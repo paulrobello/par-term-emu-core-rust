@@ -186,10 +186,13 @@ fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
         );
     }
     check_value_len("agent label", &agent)?;
-    let seq = params
-        .get("seq")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "missing seq".to_string())?;
+    let seq = match params.get("seq") {
+        None => return Err("missing seq".to_string()),
+        Some(value) => value.as_u64().ok_or_else(|| {
+            let shown: String = value.to_string().chars().take(40).collect();
+            format!("seq must be a non-negative integer <= 2^64-1 (got {shown})")
+        })?,
+    };
     let source = params
         .get("source")
         .and_then(serde_json::Value::as_str)

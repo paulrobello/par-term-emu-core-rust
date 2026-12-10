@@ -1314,6 +1314,29 @@ fn malformed_reports_and_unknown_methods_error() {
     assert!(reply.contains("missing seq"), "{reply}");
 }
 
+/// PM-048: a present-but-wrongly-typed `seq` names the received value and
+/// says integer; only an absent `seq` reads as missing.
+#[test]
+fn a_wrongly_typed_seq_is_not_reported_as_missing() {
+    let (tree, pane_id) = tree_with_pane();
+    for raw in ["-1", "1.5", "\"7\"", "18446744073709551616", "null", "[1]"] {
+        let (reply, _) = handle_report(
+            &format!(
+                r#"{{"id":4,"method":"pane.report_agent","params":{{"pane_id":"{pane_id}","agent":"kimi","state":"working","seq":{raw}}}}}"#
+            ),
+            &tree,
+        );
+        assert!(
+            reply.contains("seq") && reply.contains("integer") && !reply.contains("missing"),
+            "seq {raw}: {reply}"
+        );
+        assert!(
+            reply.contains("got"),
+            "the reply names the received value for seq {raw}: {reply}"
+        );
+    }
+}
+
 #[test]
 fn session_report_after_a_state_report_broadcasts_the_known_state() {
     let (tree, pane_id) = tree_with_pane();
