@@ -977,7 +977,11 @@ pub(super) fn cmd_agent_explain(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome 
     if let Some(seq) = get("agent_seq") {
         lines.push(format!("hook-seq {seq}"));
     }
-    if source == "scrape" {
+    // A hook pane's state can carry the screen override's evidence
+    // (`hook+scrape:<rule>`, scrape/tick.rs): the roster source stays
+    // `hook`, so the rule line is the only place the override shows.
+    let screen_override = get("agent_state_rule").filter(|rule| rule.starts_with("hook+scrape:"));
+    if source == "scrape" || screen_override.is_some() {
         if let Some(rule) = get("agent_state_rule") {
             lines.push(format!("rule {rule}"));
         }
@@ -988,7 +992,11 @@ pub(super) fn cmd_agent_explain(ctx: &Ctx<'_>, pane: Target<PaneId>) -> Outcome 
             lines.push(format!("patterns {}", set.origin()));
             lines.push(format!("patterns-version {}", set.version()));
             if source == "hook" {
-                lines.push("scrape skipped hook-authoritative".to_string());
+                lines.push(match screen_override {
+                    Some(_) => "scrape skipped hook-authoritative, bounded screen override applied"
+                        .to_string(),
+                    None => "scrape skipped hook-authoritative".to_string(),
+                });
             } else {
                 let (matched, rules) = set.explain(&snapshot);
                 lines.push(format!("rules-evaluated {rules}"));

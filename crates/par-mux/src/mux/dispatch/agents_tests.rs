@@ -1452,6 +1452,31 @@ fn report_state_bare_clear_keeps_self_authority_after_a_hook_reported() {
     assert_eq!(f.metadata("agent_state_source").as_deref(), Some("self"));
 }
 
+/// PM-031: a hook pane whose state the screen override moved says so in
+/// `agent-explain` instead of claiming pure hook authority.
+#[test]
+fn agent_explain_names_the_screen_override_on_a_hook_pane() {
+    let f = Fixture::new();
+    f.report("claude", "working", 1);
+    f.tree
+        .lock()
+        .pane_mut(PANE)
+        .unwrap()
+        .set_metadata("agent_state_rule", "hook+scrape:permission_dialog");
+    let (lines, ok) = body(&f.run("agent-explain -t %0"));
+    assert!(ok);
+    assert!(
+        lines.contains(&"rule hook+scrape:permission_dialog".to_string()),
+        "the override rule is named: {lines:?}"
+    );
+    assert!(
+        lines.contains(
+            &"scrape skipped hook-authoritative, bounded screen override applied".to_string()
+        ),
+        "the skip line admits the override: {lines:?}"
+    );
+}
+
 /// `-a` omitted resolves to the pane's existing claim's label — the
 /// parked pane is the agent that already claimed it.
 #[test]

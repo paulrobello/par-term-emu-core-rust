@@ -307,7 +307,12 @@ may carry quotes or newlines.
   `pane.release_agent` is the exit announcement and clears the whole claim.
 - A hook report makes the pane **hook-authoritative** — the automatic
   screen-scrape (claude/codex/grok/muse/droid/copilot/cursor) never
-  overrides it. Panes whose agents
+  replaces it. One bounded exception: while the stored hook state is
+  `working`, a screen that matches the agent's `question` rule (any agent's,
+  for example a permission dialog) raises it to `question`, and a codex
+  interrupt rule can lower it. The roster source stays `hook`, the reason
+  token drops, and `agent-explain` names the evidence as
+  `rule hook+scrape:<id>`. Panes whose agents
   never report a hook get scraped state instead (roster `source=scrape`).
 - The control-verb spelling is `par-mux --cmd 'report-state -t %N [-a agent]
   [-s state] [-m message]'` — the same claim a hook report writes, roster
