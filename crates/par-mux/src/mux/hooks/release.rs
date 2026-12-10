@@ -1,6 +1,6 @@
 //! `pane.release_agent`: the claiming agent's teardown report.
 
-use super::{clear_agent_claim, error_reply, is_stale, ok_reply, parse_header};
+use super::{clear_agent_claim, error_reply, is_stale, ok_reply, parse_header, ReplyId};
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// report must clear the same monotonic-`seq` rule as every other report.
 /// Both failing guards are silent ok no-ops, exactly like a stale report.
 pub(super) fn handle_release_report(
-    id: Option<serde_json::Value>,
+    id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
 ) -> (String, Option<TmuxNotification>) {

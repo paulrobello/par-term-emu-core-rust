@@ -1,7 +1,7 @@
 //! `pane.report_agent_telemetry`: versioned, bounded, display-only agent
 //! telemetry, and the freshness rule its roster token is served under.
 
-use super::{check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq};
+use super::{check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, ReplyId};
 use crate::mux::tree::MuxTree;
 use base64::Engine as _;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -57,7 +57,7 @@ pub(crate) const TELEMETRY_FRESHNESS_MS: u64 = 55 * 60 * 1000;
 /// report whose agent is not the pane's current label (telemetry attaches
 /// to a claim; it never takes one over).
 pub(super) fn handle_telemetry_report(
-    id: Option<serde_json::Value>,
+    id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
 ) -> (String, Option<TmuxNotification>) {

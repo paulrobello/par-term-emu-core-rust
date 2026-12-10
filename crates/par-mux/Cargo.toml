@@ -38,7 +38,7 @@ log = { workspace = true }
 base64 = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 parking_lot = { workspace = true }
 # Cross-platform local socket (Unix domain sockets / Windows named pipes) for
 # the control socket (par-mux.md D4).

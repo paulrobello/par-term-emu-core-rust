@@ -54,15 +54,54 @@ use std::sync::Arc;
 /// locks of its own — the tree lock is taken once, inside, and released
 /// before the notification leaves.
 pub fn handle_report(line: &str, tree: &Arc<Mutex<MuxTree>>) -> (String, Option<TmuxNotification>) {
+    match parse_envelope(line) {
+        Ok((id, report)) => dispatch_report(id, &report, tree),
+        Err(reply) => (reply, None),
+    }
+}
+
+/// The request id as the sender wrote it: the raw JSON text of a string,
+/// integer, or `null`, echoed byte-identical (a `serde_json::Value` would
+/// turn an integer past `u64` into a float).
+type ReplyId = Option<Box<serde_json::value::RawValue>>;
+
+/// Parse a hook line into its echoed id and JSON body, or the finished
+/// error reply. A line that is not JSON has no id to echo, and an id that
+/// is not a string, integer, or `null` is refused without being echoed.
+fn parse_envelope(line: &str) -> Result<(ReplyId, serde_json::Value), String> {
     let report: serde_json::Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
             let reply = error_reply(None, &format!("invalid JSON: {err}"));
             log_report_outcome("?", "invalid-json", &reply);
-            return (reply, None);
+            return Err(reply);
         }
     };
-    let id = report.get("id").cloned();
+    // Through a raw map: an `Option<RawValue>` field would read `null` as
+    // absent and drop it from the echo.
+    let id = serde_json::from_str::<
+        std::collections::HashMap<&str, Box<serde_json::value::RawValue>>,
+    >(line)
+    .ok()
+    .and_then(|mut envelope| envelope.remove("id"));
+    if let Some(raw) = &id {
+        let text = raw.get();
+        let integer = text.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+            && !text.contains(['.', 'e', 'E']);
+        if !(text == "null" || text.starts_with('"') || integer) {
+            let reply = error_reply(None, "invalid id: must be a string, integer, or null");
+            log_report_outcome("?", "invalid-id", &reply);
+            return Err(reply);
+        }
+    }
+    Ok((id, report))
+}
+
+fn dispatch_report(
+    id: ReplyId,
+    report: &serde_json::Value,
+    tree: &Arc<Mutex<MuxTree>>,
+) -> (String, Option<TmuxNotification>) {
     let method = report
         .get("method")
         .and_then(serde_json::Value::as_str)
@@ -428,35 +467,30 @@ fn record_seq(pane: &mut MuxPane, source: Option<&str>, seq: u64) {
 
 /// `{"id":…,"result":"ok"}` — the reply shape herdr's scripts expect (and
 /// ignore), echoed id included.
-fn ok_reply(id: Option<serde_json::Value>) -> String {
-    let mut reply = serde_json::Map::new();
-    if let Some(id) = id {
-        reply.insert("id".to_string(), id);
-    }
-    reply.insert(
-        "result".to_string(),
-        serde_json::Value::String("ok".to_string()),
-    );
-    format!("{}\n", serde_json::Value::Object(reply))
+fn ok_reply(id: ReplyId) -> String {
+    result_reply(id, "ok")
 }
 
-/// `{"id":…,"result":"stale"}` — an accepted-shape reply for a report the
-/// per-source seq rule dropped, so a reporter can tell the drop from a
-/// write. Scripts that ignore the reply see no difference.
-fn stale_reply(id: Option<serde_json::Value>) -> String {
-    ok_reply(id).replace(r#""result":"ok""#, r#""result":"stale""#)
+/// `{"id":…,"result":"stale"}` — the reply for a report the per-source seq
+/// rule dropped, so a reporter can tell the drop from a write. Scripts that
+/// ignore the reply see no difference.
+fn stale_reply(id: ReplyId) -> String {
+    result_reply(id, "stale")
 }
 
-fn error_reply(id: Option<serde_json::Value>, message: &str) -> String {
-    let mut reply = serde_json::Map::new();
-    if let Some(id) = id {
-        reply.insert("id".to_string(), id);
+fn result_reply(id: ReplyId, result: &str) -> String {
+    match id {
+        Some(id) => format!("{{\"id\":{},\"result\":\"{result}\"}}\n", id.get()),
+        None => format!("{{\"result\":\"{result}\"}}\n"),
     }
-    reply.insert(
-        "error".to_string(),
-        serde_json::Value::String(message.to_string()),
-    );
-    format!("{}\n", serde_json::Value::Object(reply))
+}
+
+fn error_reply(id: ReplyId, message: &str) -> String {
+    let message = serde_json::Value::String(message.to_string());
+    match id {
+        Some(id) => format!("{{\"error\":{message},\"id\":{}}}\n", id.get()),
+        None => format!("{{\"error\":{message}}}\n"),
+    }
 }
 
 /// One debug line per hook report (card 01a1764da374): pane, method, and
@@ -498,19 +532,15 @@ pub fn handle_report_for(
     line: &str,
     tree: &Arc<Mutex<MuxTree>>,
 ) -> (String, Option<TmuxNotification>) {
-    let mut report: serde_json::Value = match serde_json::from_str(line) {
-        Ok(value) => value,
-        Err(err) => {
-            let reply = error_reply(None, &format!("invalid JSON: {err}"));
-            log_report_outcome("?", "invalid-json", &reply);
-            return (reply, None);
-        }
+    let (id, mut report) = match parse_envelope(line) {
+        Ok(parsed) => parsed,
+        Err(reply) => return (reply, None),
     };
-    let id = report.get("id").cloned();
     let method = report
         .get("method")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("invalid-json");
+        .unwrap_or("invalid-json")
+        .to_string();
     match report
         .get("params")
         .and_then(|params| params.get("pane_id"))
@@ -530,14 +560,14 @@ pub fn handle_report_for(
             let named = value.as_str().and_then(|raw| PaneId::from_str(raw).ok());
             if named != Some(bound) {
                 let reply = error_reply(id, "pane_id does not match this endpoint");
-                log_report_outcome(value.as_str().unwrap_or("?"), method, &reply);
+                log_report_outcome(value.as_str().unwrap_or("?"), &method, &reply);
                 return (reply, None);
             }
         }
     }
     // The (possibly pane-filled) report goes through the unbound dispatch:
     // same method table, same validation, same per-source seq rule.
-    handle_report(&report.to_string(), tree)
+    dispatch_report(id, &report, tree)
 }
 
 #[cfg(test)]

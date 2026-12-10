@@ -1368,6 +1368,48 @@ fn a_stale_state_report_replies_stale_and_writes_nothing() {
     );
 }
 
+/// PM-049: the request id is echoed byte-identical through both entry
+/// points, and an id that is not a string, integer, or null is refused.
+#[test]
+fn the_request_id_echoes_byte_identical_and_non_scalar_ids_are_refused() {
+    let (tree, pane_id) = tree_with_pane();
+    let bound = pane_id;
+    let body = format!(
+        r#""method":"pane.report_agent","params":{{"pane_id":"{pane_id}","agent":"kimi","state":"working","seq":1}}"#
+    );
+    for id in ["18446744073709551616", "-3", "null", r#""a-1""#, "0"] {
+        let line = format!(r#"{{"id":{id},{body}}}"#);
+        for (entry, reply) in [
+            ("handle_report", handle_report(&line, &tree).0),
+            (
+                "handle_report_for",
+                handle_report_for(bound, &line, &tree).0,
+            ),
+        ] {
+            assert!(
+                reply.contains(&format!(r#""id":{id},"#))
+                    || reply.contains(&format!(r#""id":{id}}}"#)),
+                "{entry}: id {id} must echo verbatim: {reply}"
+            );
+        }
+    }
+    for id in ["{}", r#"{"a":1}"#, "[1]", "1.5", "true"] {
+        let line = format!(r#"{{"id":{id},{body}}}"#);
+        for (entry, reply) in [
+            ("handle_report", handle_report(&line, &tree).0),
+            (
+                "handle_report_for",
+                handle_report_for(bound, &line, &tree).0,
+            ),
+        ] {
+            assert!(
+                reply.contains("invalid id") && !reply.contains(r#""result""#),
+                "{entry}: id {id} must be refused: {reply}"
+            );
+        }
+    }
+}
+
 /// PM-048: a present-but-wrongly-typed `seq` names the received value and
 /// says integer; only an absent `seq` reads as missing.
 #[test]

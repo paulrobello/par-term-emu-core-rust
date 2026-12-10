@@ -4,6 +4,7 @@
 
 use super::{
     check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, stale_reply,
+    ReplyId,
 };
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 /// `"self"` for the control verb's own report (`report-state`) — both are
 /// authoritative claims the scrape tier never overwrites.
 pub(super) fn handle_state_report(
-    id: Option<serde_json::Value>,
+    id: ReplyId,
     params: &serde_json::Value,
     state_source: &str,
     tree: &Arc<Mutex<MuxTree>>,
@@ -188,7 +189,7 @@ pub(super) fn handle_state_report(
 /// prefer the path and drop the id when one exists — requiring the id
 /// error-replies every path-carrying session report those two send.
 pub(super) fn handle_session_report(
-    id: Option<serde_json::Value>,
+    id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
 ) -> (String, Option<TmuxNotification>) {
@@ -452,7 +453,7 @@ fn parse_resume_argv(params: &serde_json::Value) -> Result<Option<Vec<String>>, 
 /// Ties resolve to the lowest pane id. No match is an error reply, which
 /// is what daemons without a match return and the reporter ignores.
 pub(super) fn handle_session_report_cwd(
-    id: Option<serde_json::Value>,
+    id: ReplyId,
     params: &serde_json::Value,
     tree: &Arc<Mutex<MuxTree>>,
 ) -> (String, Option<TmuxNotification>) {
