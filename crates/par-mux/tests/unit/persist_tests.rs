@@ -170,6 +170,23 @@ fn the_state_tree_is_owner_only() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_tightens_existing_managed_state_directory_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = tempfile::tempdir().unwrap();
+    fs::set_permissions(base.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let state = base.path().join("par-mux");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o775)).unwrap();
+
+    let _lock = acquire_state_lock(&state.join("daemon.state.json")).unwrap();
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&state), 0o700);
+    assert_eq!(mode(base.path()), 0o755);
+}
+
 /// PM-040: deleting a layout deletes the screen grids and environment
 /// sidecars saved beside it, not just the `.json`.
 #[test]

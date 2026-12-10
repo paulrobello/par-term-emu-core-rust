@@ -25,6 +25,34 @@ pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Tighten an existing application state root without chmodding its parent
+/// or following a symlink at the managed directory itself.
+#[cfg(unix)]
+fn restrict_state_root(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    let meta = dir.metadata()?;
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "state directory {} is not owned by the daemon user",
+                path.display()
+            ),
+        ));
+    }
+    let mode = meta.mode() & 0o7777;
+    if mode & !0o700 != 0 {
+        dir.set_permissions(fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(())
+}
+
 /// The state file for a server listening on `socket_path` (D3.4):
 /// `<state_dir>/par-mux/<socket-stem>.state.json`. The socket itself lives
 /// in the ephemeral temp dir by design; state must not — pane content is as
@@ -102,6 +130,10 @@ pub fn acquire_state_lock(state_path: &Path) -> std::io::Result<StateLock> {
     // and creates it as write_job would.
     if let Some(parent) = lock_path.parent() {
         create_private_dir_all(parent)?;
+        #[cfg(unix)]
+        if parent.file_name() == Some(std::ffi::OsStr::new("par-mux")) {
+            restrict_state_root(parent)?;
+        }
     }
     let mut options = fs::OpenOptions::new();
     options.create(true).truncate(false).read(true).write(true);
