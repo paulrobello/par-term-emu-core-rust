@@ -1634,6 +1634,83 @@ fn install_skill_writes_the_bundled_skill_without_a_daemon() {
     assert!(installed.starts_with("---\nname: par-mux\n"));
 }
 
+/// A locally edited hook asset reads `v<N> modified`, not "v<N> -> v<N>
+/// outdated" (PM-068), and a same-named pi extension file without the par-mux
+/// marker is foreign to every path: status says so, install refuses and keeps
+/// the user's bytes, uninstall leaves it (PM-069).
+#[cfg(unix)]
+#[test]
+fn modified_assets_read_modified_and_unmarked_extensions_are_foreign() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let home = root.path().join("home");
+    let codex = home.join(".codex");
+    let ext_dir = home.join(".pi").join("agent").join("extensions");
+    std::fs::create_dir_all(&codex).expect("codex dir");
+    std::fs::create_dir_all(&ext_dir).expect("extensions dir");
+    let config = root.path().join("pmx").join("config.toml");
+    let env = [
+        ("HOME", home.to_str().expect("utf-8 home")),
+        ("PAR_MUX_CONFIG", config.to_str().expect("utf-8 config")),
+        ("XDG_CONFIG_HOME", ""),
+        ("CLAUDE_CONFIG_DIR", ""),
+        ("CODEX_HOME", ""),
+        ("PI_CODING_AGENT_DIR", ""),
+        ("PI_CONFIG_DIR", ""),
+    ];
+
+    let run = par_mux_with(&["--install-agent-hooks"], &env);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let hook = root
+        .path()
+        .join("pmx")
+        .join("hooks")
+        .join("par-mux-codex-session-hook.sh");
+    let mut text = std::fs::read_to_string(&hook).expect("hook asset");
+    text.push_str("# tampered\n");
+    std::fs::write(&hook, text).expect("tamper");
+    let status = par_mux_with(&["--integration-status"], &env);
+    let line = status
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("hook codex "))
+        .expect("a codex status line");
+    assert!(line.contains("modified"), "{line}");
+    assert!(
+        !line.contains("\u{2192}"),
+        "no contradictory v4 -> v4: {line}"
+    );
+
+    let user_file = ext_dir.join("par-mux-agent-state.ts");
+    std::fs::write(&user_file, "// my own pi extension\n").expect("user file");
+    let status = par_mux_with(&["--integration-status"], &env);
+    let line = status
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("extension pi "))
+        .expect("a pi status line");
+    assert!(line.starts_with("extension pi absent foreign"), "{line}");
+    let run = par_mux_with(&["--uninstall-agent-extensions"], &env);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(user_file.is_file(), "uninstall leaves the user's file");
+    let run = par_mux_with(&["--install-agent-extensions"], &env);
+    assert_eq!(
+        run.code,
+        Some(1),
+        "install refuses; stdout {:?}",
+        run.stdout
+    );
+    assert!(
+        run.stderr.contains("not managed by par-mux"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(&user_file).expect("user file"),
+        "// my own pi extension\n",
+        "the user's bytes survive"
+    );
+}
+
 /// With `CLAUDE_CONFIG_DIR` set, the skill lands under it, beside the hooks
 /// the same variable redirects, and `--integration-status` reads the same
 /// place (PM-042).

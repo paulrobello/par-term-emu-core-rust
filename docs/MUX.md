@@ -986,7 +986,7 @@ which starts or contacts a daemon:
 ```text
 par-mux --install-agent-hooks            Install the claude/codex/grok/muse/droid/copilot/cursor/qwen/qodercli/kimi/devin/mastracode/agy session hooks
 par-mux --uninstall-agent-hooks          Remove them (config entries first, then the assets)
-par-mux --agent-hooks-status              One "<agent> installed|absent" line per agent, plus the asset's version currency when installed (v2, `v1 → v2 outdated`, `asset missing`)
+par-mux --agent-hooks-status              One "<agent> installed|absent" line per agent, plus the asset's version currency when installed (v2, `v1 → v2 outdated`, `v4 modified (bundled v4)` when the versions agree but the bytes were edited locally, `asset missing`; a pi/omp extension file without the par-mux marker reads `absent foreign (…)` and install, uninstall and status all leave it alone). `--heal-agent-hooks` and the startup self-heal restore only a MISSING asset, never a modified one: `--install-agent-hooks` is what rewrites an edited copy
 par-mux --integration-status              The same grammar for EVERY bundled asset: hook, extension, and skill lines
 par-mux --install-agent-extensions        Drop the pi and omp extension files
 par-mux --uninstall-agent-extensions      Remove them

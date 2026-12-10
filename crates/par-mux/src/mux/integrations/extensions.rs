@@ -77,6 +77,7 @@ pub fn install_pi_extension() -> io::Result<PathBuf> {
 pub fn install_pi_extension_into(dir: &Path) -> io::Result<PathBuf> {
     ensure_extension_dir(dir, "pi")?;
     let path = dir.join(PI_EXTENSION_INSTALL_NAME);
+    refuse_foreign_file(&path, PI_MARKER, "pi")?;
     fs::write(&path, PI_EXTENSION_ASSET)?;
     Ok(path)
 }
@@ -99,6 +100,7 @@ pub fn install_omp_extension_into(pi_dir: &Path, omp_dir: &Path) -> io::Result<P
     }
     ensure_extension_dir(omp_dir, "omp")?;
     let path = omp_dir.join(OMP_EXTENSION_INSTALL_NAME);
+    refuse_foreign_file(&path, OMP_MARKER, "omp")?;
     fs::write(&path, OMP_EXTENSION_ASSET)?;
     Ok(path)
 }
@@ -115,6 +117,20 @@ pub fn uninstall_omp_extension() -> io::Result<ExtensionRemoval> {
         OMP_EXTENSION_INSTALL_NAME,
         OMP_MARKER,
     )
+}
+
+/// One ownership rule for install, uninstall and status: a same-named file
+/// without our marker is the user's. Install refuses it instead of
+/// overwriting, exactly as uninstall refuses to delete it.
+fn refuse_foreign_file(path: &Path, marker: &str, agent: &str) -> io::Result<()> {
+    match fs::read_to_string(path) {
+        Ok(content) if !content.contains(marker) => Err(io::Error::other(format!(
+            "{agent} extension: {} exists and is not managed by par-mux (no {marker} marker); \
+             move it aside to install",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// The directory must already belong to an installed agent: create the
@@ -159,22 +175,27 @@ pub fn extension_status() -> Vec<ExtensionStatus> {
             pi_dir.as_deref(),
             PI_EXTENSION_INSTALL_NAME,
             PI_EXTENSION_ASSET,
+            PI_MARKER,
         ),
         (
             "omp",
             omp_dir.as_deref(),
             OMP_EXTENSION_INSTALL_NAME,
             OMP_EXTENSION_ASSET,
+            OMP_MARKER,
         ),
     ]
     .into_iter()
-    .map(|(agent, dir, install_name, bundled)| {
+    .map(|(agent, dir, install_name, bundled, marker)| {
         let asset = dir
-            .map(|dir| AssetState::at(&dir.join(install_name), bundled))
+            .map(|dir| AssetState::at_owned(&dir.join(install_name), bundled, marker))
             .unwrap_or_else(|| AssetState::absent(bundled));
         ExtensionStatus {
             agent: agent.to_string(),
-            installed: asset.currency != AssetCurrency::Absent,
+            installed: !matches!(
+                asset.currency,
+                AssetCurrency::Absent | AssetCurrency::Foreign
+            ),
             asset,
         }
     })
@@ -340,7 +361,9 @@ mod tests {
         fs::create_dir_all(&pi_home).unwrap();
 
         let path = install_pi_extension_into(&pi_home.join("extensions")).unwrap();
-        fs::write(&path, "// user edit").unwrap();
+        // An edited copy of OUR file keeps the marker and is overwritten;
+        // an unmarked file is the user's and is refused (PM-069).
+        fs::write(&path, format!("// {PI_MARKER}\n// user edit")).unwrap();
         install_pi_extension_into(&pi_home.join("extensions")).unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), PI_EXTENSION_ASSET);
@@ -373,6 +396,43 @@ mod tests {
             ),
             "error must contain the resolved path: {err}"
         );
+    }
+
+    /// One ownership rule for all three paths (PM-069): an unmarked
+    /// same-named file is the user's. Install refuses to overwrite it,
+    /// uninstall leaves it, and status calls it foreign instead of an
+    /// outdated copy of ours. A marked older copy still upgrades in place.
+    #[test]
+    fn an_unmarked_same_named_file_is_foreign_to_install_uninstall_and_status() {
+        let root = temp_root();
+        let dir = root.path().join("extensions");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(PI_EXTENSION_INSTALL_NAME);
+        fs::write(&path, "// my own pi extension\n").unwrap();
+
+        let err = install_pi_extension_into(&dir).unwrap_err().to_string();
+        assert!(err.contains("not managed by par-mux"), "{err}");
+        assert!(err.contains(path.display().to_string().as_str()), "{err}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "// my own pi extension\n"
+        );
+
+        let removal = uninstall_from(&dir, PI_EXTENSION_INSTALL_NAME, PI_MARKER).unwrap();
+        assert!(!removal.removed);
+        assert!(path.exists());
+
+        let state = AssetState::at_owned(&path, PI_EXTENSION_ASSET, PI_MARKER);
+        assert_eq!(state.currency, AssetCurrency::Foreign);
+
+        // An older copy of ours (marker present, different bytes) upgrades.
+        fs::write(
+            &path,
+            format!("// {PI_MARKER}\n// PAR_MUX_INTEGRATION_VERSION=0\n"),
+        )
+        .unwrap();
+        install_pi_extension_into(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), PI_EXTENSION_ASSET);
     }
 
     #[test]

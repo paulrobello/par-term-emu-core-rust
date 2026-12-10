@@ -151,8 +151,13 @@ pub enum AssetCurrency {
     Absent,
     /// Byte-identical to the bundled asset.
     Current,
-    /// Present but different from the bundled asset — an older build's copy.
+    /// Present but different from the bundled asset — an older build's copy,
+    /// or (when the version markers are equal) a locally modified one.
     Outdated,
+    /// A file sits at the install path that carries no par-mux integration
+    /// marker: the user's own file, which par-mux neither overwrites nor
+    /// removes (PM-069).
+    Foreign,
 }
 
 /// What the status surfaces know about one bundled asset: its currency
@@ -188,6 +193,20 @@ impl AssetState {
         }
     }
 
+    /// [`AssetState::at`] for an asset whose ownership marker `marker` must
+    /// be present: a readable file without it is the user's own and grades
+    /// [`AssetCurrency::Foreign`] instead of a stale copy of ours.
+    pub(crate) fn at_owned(path: &std::path::Path, bundled: &str, marker: &str) -> AssetState {
+        match fs::read_to_string(path) {
+            Ok(content) if !content.contains(marker) => AssetState {
+                currency: AssetCurrency::Foreign,
+                installed_version: None,
+                bundled_version: parse_integration_version(bundled),
+            },
+            _ => AssetState::at(path, bundled),
+        }
+    }
+
     /// The Absent state for an asset that cannot be read.
     pub(crate) fn absent(bundled: &str) -> AssetState {
         AssetState {
@@ -199,14 +218,23 @@ impl AssetState {
 
     /// The value the status surfaces show for this asset, given whether
     /// its integration is registered/installed at all: `v2` when current,
-    /// `v1 → v2 outdated` when a stale copy sits at the path, `not
-    /// installed` when there is nothing to grade.
+    /// `v1 → v2 outdated` when a stale copy sits at the path, `v2 modified
+    /// (bundled v2)` when the versions agree but the bytes do not, `foreign`
+    /// for a file par-mux does not own, `not installed` when there is
+    /// nothing to grade.
     pub fn display(&self, installed: bool) -> String {
+        if self.currency == AssetCurrency::Foreign {
+            return "foreign (a file par-mux does not manage sits at the install path)".to_string();
+        }
         if !installed {
             return "not installed".to_string();
         }
         let bundled = self.bundled_version.as_deref().unwrap_or("?");
         match self.currency {
+            AssetCurrency::Outdated if self.installed_version == self.bundled_version => {
+                format!("v{bundled} modified (bundled v{bundled})")
+            }
+            AssetCurrency::Foreign => unreachable!("returned above"),
             AssetCurrency::Absent => {
                 format!("asset missing (bundled v{bundled})")
             }
@@ -1698,6 +1726,49 @@ mod tests {
             bundled_version: Some("2".to_string()),
         };
         assert_eq!(outdated.display(true), "v1 \u{2192} v2 outdated");
+
+        // Equal versions with different bytes is a local edit, not an
+        // upgrade: "v4 -> v4 outdated" read as a bug (PM-068).
+        let modified = AssetState {
+            currency: AssetCurrency::Outdated,
+            installed_version: Some("2".to_string()),
+            bundled_version: Some("2".to_string()),
+        };
+        assert_eq!(modified.display(true), "v2 modified (bundled v2)");
+
+        let foreign = AssetState {
+            currency: AssetCurrency::Foreign,
+            installed_version: None,
+            bundled_version: Some("2".to_string()),
+        };
+        assert!(
+            foreign.display(false).starts_with("foreign"),
+            "{}",
+            foreign.display(false)
+        );
+    }
+
+    /// A readable file without the ownership marker grades Foreign, not a
+    /// stale copy of ours (PM-069).
+    #[test]
+    fn an_unmarked_file_grades_foreign() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("asset");
+        let bundled = "// PAR_MUX_INTEGRATION_ID=x\n// PAR_MUX_INTEGRATION_VERSION=2\n";
+        std::fs::write(&path, "// my own file\n").expect("writes");
+        assert_eq!(
+            AssetState::at_owned(&path, bundled, "PAR_MUX_INTEGRATION_ID=x").currency,
+            AssetCurrency::Foreign
+        );
+        std::fs::write(
+            &path,
+            "// PAR_MUX_INTEGRATION_ID=x\n// PAR_MUX_INTEGRATION_VERSION=1\n",
+        )
+        .expect("writes");
+        assert_eq!(
+            AssetState::at_owned(&path, bundled, "PAR_MUX_INTEGRATION_ID=x").currency,
+            AssetCurrency::Outdated
+        );
     }
 
     /// The settings dialog's update button selects only INSTALLED
