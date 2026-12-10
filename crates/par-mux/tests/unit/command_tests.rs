@@ -3961,6 +3961,33 @@ fn parses_new_session_restore_start_command() {
 }
 
 #[test]
+fn layout_verbs_unquote_their_name_like_every_other_verb() {
+    for quoted in ["'good'", "\"good\"", "good"] {
+        assert_eq!(
+            parse_command(&format!("save-layout {quoted}")).unwrap(),
+            MuxCommand::SaveLayout {
+                name: "good".to_string()
+            },
+            "save-layout {quoted}"
+        );
+        assert_eq!(
+            parse_command(&format!("kill-layout {quoted}")).unwrap(),
+            MuxCommand::KillLayout {
+                name: "good".to_string()
+            },
+            "kill-layout {quoted}"
+        );
+    }
+    assert_eq!(
+        parse_command("load-layout -f 'good'").unwrap(),
+        MuxCommand::LoadLayout {
+            name: "good".to_string(),
+            force: true
+        }
+    );
+}
+
+#[test]
 fn new_session_restore_flag_rejects_bad_values_and_a_missing_start_command() {
     assert!(
         parse_command("new-session --restore agent-resume claude").is_err(),

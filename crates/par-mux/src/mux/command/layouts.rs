@@ -5,17 +5,18 @@
 use super::*;
 
 /// The one positional name of a layout verb, with `-f` accepted when
-/// `allow_force`. Layout names never contain whitespace, so the
-/// whitespace-split tokens are the words.
+/// `allow_force`. Words are read with [`shell_split`], the grammar every
+/// other verb's arguments use, so a defensively quoted name arrives bare.
 fn name_and_force(a: &Args<'_>, allow_force: bool) -> Result<(String, bool), String> {
     let mut force = false;
     let mut name = None;
-    for word in a.args {
-        if allow_force && *word == "-f" {
+    let rest = a.line.trim_start().strip_prefix(a.name).unwrap_or_default();
+    for word in shell_split(rest) {
+        if allow_force && word == "-f" {
             force = true;
         } else if word.starts_with('-') && name.is_none() && word.len() > 1 {
             return Err(format!("{}: unknown flag {word}", a.name));
-        } else if name.replace((*word).to_string()).is_some() {
+        } else if name.replace(word).is_some() {
             return Err(format!("{} takes exactly one layout name", a.name));
         }
     }
