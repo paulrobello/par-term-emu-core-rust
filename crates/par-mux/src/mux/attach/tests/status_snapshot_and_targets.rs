@@ -126,6 +126,8 @@ fn passthrough_status_refresh_uses_client_snapshot_when_advertised() {
 fn passthrough_status_refresh_keeps_the_legacy_round_without_the_feature() {
     let mut script = std::collections::HashMap::new();
     script.insert("pane-info -t %1".to_string(), "%1 @0 80x24".to_string());
+    script.insert("list-sessions".to_string(), "$0: att".to_string());
+    script.insert("list-windows -t $0".to_string(), "@0 0 *".to_string());
     let (daemon, path) = scripted_daemon("snaplegacy", script);
     let conn = conn::AttachConn::connect(&path).expect("connect");
     let mut session = passthrough_session(conn, "@0", "%1");

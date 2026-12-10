@@ -349,6 +349,10 @@ fn run_inner(
 fn outcome_result(outcome: PumpOutcome, path: &std::path::Path) -> Result<(), AttachError> {
     match outcome {
         PumpOutcome::Detached => Ok(()),
+        PumpOutcome::SessionEnded => {
+            eprintln!("par-mux: [exited]");
+            Ok(())
+        }
         PumpOutcome::ConnectionClosed => Err(AttachError::ConnectionLost(path.to_path_buf())),
         PumpOutcome::DaemonExited => {
             eprintln!("par-mux: daemon exited");
@@ -360,8 +364,10 @@ fn outcome_result(outcome: PumpOutcome, path: &std::path::Path) -> Result<(), At
 /// How the pump ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PumpOutcome {
-    /// The user pressed prefix d.
+    /// The user pressed prefix d or stdin closed.
     Detached,
+    /// No sessions remain on the daemon.
+    SessionEnded,
     /// The daemon (or the socket) went away; the one reconnect failed.
     ConnectionClosed,
     /// The daemon said `%exit` (graceful shutdown).

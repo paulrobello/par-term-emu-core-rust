@@ -181,6 +181,7 @@ fn serve_management(
             // new-window in session $0: the fresh @1.
             "new-window -t $0" => "@1\n".to_string(),
             "select-window -t @1" => String::new(),
+            "list-sessions" => "$0: att".to_string(),
             "list-windows -t $0" => "@0 0 -\n@1 1 *".to_string(),
             // The new window's active pane: %1 (a distinct id keeps
             // the landing assertion honest — %0 is @0's pane).
