@@ -674,7 +674,8 @@ mod tests {
 
     #[test]
     fn archive_signature_gate_verifies_rejects_tamper_and_refuses_absent() {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let sig = minisign::sign(
             Some(&pair.pk),
             &pair.sk,

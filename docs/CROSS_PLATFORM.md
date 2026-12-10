@@ -259,7 +259,7 @@ par-term-emu-core-rust is built entirely in Rust with no C dependencies required
 - Consistent behavior everywhere
 
 **Required Tools:**
-- **Rust**: Version 1.99 or later (minimum specified in `Cargo.toml: rust-version = "1.99"`)
+- **Rust**: The toolchain version set by `rust-version` in [Cargo.toml](../Cargo.toml), or newer.
 - **Cargo**: Comes with Rust
 - **Python**: 3.12+ for Python bindings (if building with `python` feature)
 - **uv**: Python package manager for dependency management (recommended)

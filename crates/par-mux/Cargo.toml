@@ -7,7 +7,7 @@ name = "par-mux"
 # root's exact pin on it.
 version = "0.98.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.100.1"
 authors = ["Paul Robello <probello@gmail.com>"]
 description = "par-mux terminal multiplexer: tmux control-mode daemon, session tree, persistence, and attach client for par-term-emu-core"
 license = "MIT"
@@ -100,7 +100,7 @@ nix = { version = "0.32", features = ["process", "term", "signal", "poll"], opti
 # claim (SEC-005).
 [target.'cfg(windows)'.dependencies]
 widestring = { version = "1.2", optional = true }
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",

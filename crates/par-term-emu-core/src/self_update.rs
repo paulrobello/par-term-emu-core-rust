@@ -860,7 +860,8 @@ mod tests {
     }
 
     fn signed_fixture(payload: &[u8]) -> (String, String) {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let sig = minisign::sign(
             Some(&pair.pk),
             &pair.sk,

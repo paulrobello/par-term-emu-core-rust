@@ -40,7 +40,7 @@ uuid = { version = "1.23.2", features = ["v4", "serde"] }
 name = "par-term-emu-core-rust"
 version = "0.98.0"
 edition = "2021"
-rust-version = "1.100"
+rust-version = "1.100.1"
 authors = ["Paul Robello <probello@gmail.com>"]
 description = "Comprehensive terminal emulator library in Rust with Python bindings - VT100/VT220/VT320/VT420/VT520 support, PTY, Sixel/iTerm2/Kitty graphics"
 readme = "README.md"
@@ -191,7 +191,7 @@ libc = { workspace = true }
 # jemalloc for better server performance (5-15% throughput improvement)
 # Only available on non-Windows platforms
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-tikv-jemallocator = { version = "0.7.0", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
 
 # Criterion benches (ENH-007), optional behind the `bench` feature: criterion
 # 0.8 carries an alloca C shim that cannot cross-compile to Windows targets
@@ -207,7 +207,7 @@ pyo3 = { workspace = true, features = ["auto-initialize"] }
 tokio = { version = "1.52.3", features = ["full", "test-util"] }
 tempfile = { workspace = true }
 # Signing-capable counterpart of minisign-verify, tests only (throwaway keypairs).
-minisign = "0.10.0"
+minisign = "0.11"
 # axum already depends on tower/util; as a dev-dep it only adds ServiceExt
 # (.oneshot) for the in-process router tests in src/streaming/server.rs.
 tower = { version = "0.5", features = ["util"] }
