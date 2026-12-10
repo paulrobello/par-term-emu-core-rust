@@ -52,6 +52,14 @@ pub(super) fn handle_state_report(
     // `unknown` is the absence of a hook claim, not a state — never written,
     // never broadcast (the Phase 5 ruling that keeps an agent without hooks
     // out of the roster rather than misreporting it).
+    // The pane is resolved first, so an `unknown` report for a pane that
+    // does not exist errors like every other state does.
+    if tree.lock().pane(header.pane_id).is_none() {
+        return (
+            error_reply(id, &format!("no such pane: {}", header.pane_id)),
+            None,
+        );
+    }
     if state == "unknown" {
         return (ok_reply(id), None);
     }
@@ -83,6 +91,15 @@ pub(super) fn handle_state_report(
                 None,
             );
         };
+        // A dead pane holds no live agent, and the scrape tick skips it, so
+        // a claim written here would never be swept: refused like
+        // agent-start and adopt-pane refuse it.
+        if !pane.is_running() || pane.dead() {
+            return (
+                error_reply(id, &format!("pane {} has exited", header.pane_id)),
+                None,
+            );
+        }
         // herdr's out-of-order rule: a report at or below the last accepted
         // sequence number from the same source is dropped — no metadata
         // write, no broadcast.

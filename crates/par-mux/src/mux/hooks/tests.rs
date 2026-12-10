@@ -1314,6 +1314,37 @@ fn malformed_reports_and_unknown_methods_error() {
     assert!(reply.contains("missing seq"), "{reply}");
 }
 
+/// PM-058: pane existence is checked before the `unknown` short-circuit.
+#[test]
+fn an_unknown_state_report_for_a_missing_pane_errors_like_any_other_state() {
+    let (tree, _) = tree_with_pane();
+    for state in ["unknown", "working"] {
+        let (reply, notification) =
+            handle_report(&state_report(PaneId(9_999), "kimi", state, 1_000), &tree);
+        assert!(reply.contains("no such pane"), "{state}: {reply}");
+        assert_eq!(notification, None);
+    }
+}
+
+/// PM-059: a state report never lands a claim on a held-dead pane.
+#[test]
+fn a_state_report_for_a_dead_pane_is_refused() {
+    let (tree, pane_id) = tree_with_pane();
+    tree.lock().pane_mut(pane_id).expect("pane").mark_dead();
+    let (reply, notification) =
+        handle_report(&state_report(pane_id, "kimi", "working", 1_000), &tree);
+    assert!(reply.contains("has exited"), "{reply}");
+    assert_eq!(notification, None);
+    assert!(
+        tree.lock()
+            .pane(pane_id)
+            .expect("pane")
+            .agent_claim()
+            .is_none(),
+        "no claim was written"
+    );
+}
+
 /// PM-048: a present-but-wrongly-typed `seq` names the received value and
 /// says integer; only an absent `seq` reads as missing.
 #[test]
