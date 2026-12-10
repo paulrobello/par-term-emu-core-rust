@@ -11,7 +11,7 @@ use crate::mux::layout::LayoutPreset;
 pub(super) fn route_pane_command(
     ctx: &Ctx<'_>,
     command: MuxCommand,
-    issuer: Option<&SyncSender<String>>,
+    issuer: Option<&ClientTx>,
 ) -> Outcome {
     match command {
         MuxCommand::ListPanes { target, format } => cmd_list_panes(ctx, target, format),
@@ -652,10 +652,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
 /// ENH-042: queue the held panes' `%pane-exited` lines on the issuing
 /// client's own channel — ahead of this command's (empty) reply, the same
 /// framing registration replay uses. Nothing is broadcast.
-pub(super) fn cmd_pane_exited_replay(
-    ctx: &Ctx<'_>,
-    issuer: Option<&SyncSender<String>>,
-) -> Outcome {
+pub(super) fn cmd_pane_exited_replay(ctx: &Ctx<'_>, issuer: Option<&ClientTx>) -> Outcome {
     let lines = crate::mux::tree::with_tree(ctx.tree, replay_pane_exited_lines);
     if let Some(tx) = issuer {
         for line in lines {
@@ -675,7 +672,7 @@ pub(super) fn cmd_pane_exited_replay(
 pub(super) fn cmd_window_add_replay(
     ctx: &Ctx<'_>,
     session: Target<SessionId>,
-    issuer: Option<&SyncSender<String>>,
+    issuer: Option<&ClientTx>,
 ) -> Outcome {
     let lines = match crate::mux::tree::with_tree(ctx.tree, |guard| {
         match guard.resolve_session_target(session) {

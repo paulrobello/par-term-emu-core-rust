@@ -61,11 +61,10 @@ const MIN_NOTIFICATION_BYTES: usize = 16;
 /// smallest accounted item. The two bounds coincide by construction, so
 /// this binds only if the byte ledger ever undercounts. Safe to derive
 /// because the queue channel is crossbeam's unbounded list flavor, which
-/// allocates lazily in 32-slot chunks — the same allocation model as the
-/// daemon's std `SyncSender`; the same derivation over crossbeam's
-/// `bounded` Array flavor would preallocate tens of MiB in every client,
-/// which is what forced a small literal there. Overflow closes the
-/// connection like the byte budget.
+/// allocates lazily in 32-slot chunks — the daemon's per-client queue uses
+/// the same flavor; a bounded Array flavor of this size would preallocate
+/// tens of MiB per connection. Overflow closes the connection like the
+/// byte budget.
 /// cap: Parsed notification items queued per client before the reader closes the connection (backstop to the CLIENT_NOTIFICATION_QUEUE_BYTES budget).
 const CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS: usize =
     CLIENT_NOTIFICATION_QUEUE_BYTES / MIN_NOTIFICATION_BYTES;

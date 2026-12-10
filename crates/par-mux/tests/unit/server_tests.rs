@@ -140,7 +140,7 @@ fn registration_after_a_death_delivers_the_held_exit_once() {
     };
     tree.lock().pane_mut(pane).unwrap().mark_dead();
 
-    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let (tx, rx) = client_channel();
     let evicted = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut registration = Registration {
@@ -464,6 +464,43 @@ fn read_control_line_survives_a_wake_and_stops_when_evicted() {
     assert_eq!(
         read_control_line(&mut reader, &evicted),
         ControlLine::Closed
+    );
+}
+
+/// A line left partly received with no new bytes is closed once the stall
+/// bound passes, while one that keeps growing between poll wakes is not.
+#[test]
+fn read_control_line_closes_a_stalled_partial_line_but_not_a_trickle() {
+    let wake = || Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    let evicted = AtomicBool::new(false);
+    let mut reader = ScriptedReader::new(vec![
+        Ok(b"ab".to_vec()),
+        wake(),
+        Ok(b"c".to_vec()),
+        wake(),
+        Ok(b"d\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_control_line_within(&mut reader, &evicted, Duration::ZERO),
+        ControlLine::Line("abcd\n".to_string()),
+        "a line that grows between wakes is not stalled"
+    );
+    let mut reader = ScriptedReader::new(vec![
+        Ok(b"vers".to_vec()),
+        wake(),
+        wake(),
+        Ok(b"ion\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_control_line_within(&mut reader, &evicted, Duration::ZERO),
+        ControlLine::Closed,
+        "a partial line with no new bytes past the bound closes"
+    );
+    let mut idle = ScriptedReader::new(vec![wake(), wake(), Ok(b"ok\n".to_vec())]);
+    assert_eq!(
+        read_control_line_within(&mut idle, &evicted, Duration::ZERO),
+        ControlLine::Line("ok\n".to_string()),
+        "an idle connection with nothing buffered is never closed"
     );
 }
 
@@ -1356,7 +1393,7 @@ fn window_lifecycle_dispatch_round_trips() {
 /// Collect every broadcast a non-issuing client receives within a bounded
 /// window after a dispatch, so lifecycle-notification assertions see the
 /// push lines rather than the command's own reply block.
-fn drain_broadcasts(rx: &std::sync::mpsc::Receiver<String>) -> Vec<String> {
+fn drain_broadcasts(rx: &crate::mux::server::ClientRx) -> Vec<String> {
     let mut lines = Vec::new();
     while let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
         lines.push(line);
@@ -1425,7 +1462,7 @@ fn mutating_dispatches_broadcast_lifecycle_notifications_to_other_clients() {
     let window_id = tree.lock().session(session_id).unwrap().windows[0];
     let first = tree.lock().window(window_id).unwrap().panes()[0];
     // A second, non-issuing client: everything it sees is a broadcast.
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1537,7 +1574,7 @@ fn session_set_changes_broadcast_sessions_changed() {
     let (tree, clients) = quiet_harness();
 
     // An observer client: everything it sees is a broadcast.
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1585,7 +1622,7 @@ fn session_set_changes_broadcast_sessions_changed() {
 #[test]
 fn show_notification_broadcasts_to_every_client() {
     let (tree, clients) = quiet_harness();
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1618,7 +1655,7 @@ fn a_kill_pane_that_empties_the_session_broadcasts_sessions_changed() {
     let window_id = tree.lock().session(session_id).unwrap().windows[0];
     let pane_id = tree.lock().window(window_id).unwrap().panes()[0];
 
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1660,7 +1697,7 @@ fn rename_and_kill_session_broadcast_their_notifications() {
 
     // An observer client registered before the mutations: everything it
     // sees is a broadcast.
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1732,7 +1769,7 @@ fn new_session_broadcasts_window_add_and_notifies_the_issuer() {
     let (tree, clients) = harness();
     // The issuing client is NOT in the broadcast set: its channel receives
     // only what dispatch directs to it specifically.
-    let (issuer_tx, issuer_rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (issuer_tx, issuer_rx) = client_channel();
     dispatch_issued(
         "new-session -s main",
         1,
@@ -1772,7 +1809,7 @@ fn split_window_dispatch_splits_and_broadcasts_a_layout_change() {
     let pane_id = tree.lock().window(window_id).unwrap().panes()[0];
 
     // A second client observes the broadcast.
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1921,7 +1958,7 @@ fn resize_pane_absolute_dispatches_and_tracks_the_terminals() {
     let second = tree.lock().window(window_id).unwrap().panes()[1];
 
     // A second client observes the size-driven re-layout.
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1978,7 +2015,7 @@ fn refresh_client_size_report_resizes_the_window_and_broadcasts() {
     let window_id = tree.lock().session(session_id).unwrap().windows[0];
     let pane_id = tree.lock().window(window_id).unwrap().panes()[0];
 
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -2542,6 +2579,32 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
     worker.join().expect("the loop exits within a tick");
 }
 
+/// The queue allocates lazily, so the item bound is policed by length: a
+/// client holding `CLIENT_QUEUE_MAX_ITEMS` undelivered items is evicted even
+/// when each item is far too small for the byte budget to bind. Also pins
+/// that an idle client's queue costs nothing up front (a bounded std
+/// channel of this size reserved 16 MiB per connection).
+#[test]
+fn a_client_at_the_item_bound_is_evicted_by_length() {
+    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
+    let (tx, _rx) = client_channel();
+    let evicted = Arc::new(AtomicBool::new(false));
+    clients.lock().push((
+        1,
+        tx.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::clone(&evicted),
+        ConnectionAbort::none(),
+    ));
+    for _ in 0..CLIENT_QUEUE_MAX_ITEMS {
+        tx.send(String::new()).expect("queue accepts");
+    }
+    assert_eq!(clients.lock().len(), 1, "at the bound but not past it");
+    push_to_clients(&clients, "x".to_string());
+    assert!(clients.lock().is_empty(), "the full queue was evicted");
+    assert!(evicted.load(Ordering::Relaxed));
+}
+
 /// ARC-011, byte-budgeted: a client whose queue exceeds the byte budget
 /// (it stopped reading the socket) is evicted from the broadcast set,
 /// while a draining sibling still receives every line pushed past the
@@ -2552,7 +2615,7 @@ fn a_stalled_client_is_evicted_and_a_draining_sibling_keeps_every_line() {
 
     // The stalled client: registered, never drained. ~8 KiB lines, so the
     // byte budget crosses on the ~CLIENT_QUEUE_BYTES / 8 KiB-th push.
-    let (stalled_tx, _stalled_rx) = sync_channel::<String>(CLIENT_QUEUE_MAX_ITEMS);
+    let (stalled_tx, _stalled_rx) = client_channel();
     let stalled_flag = Arc::new(AtomicBool::new(false));
     clients.lock().push((
         1,
@@ -2565,7 +2628,7 @@ fn a_stalled_client_is_evicted_and_a_draining_sibling_keeps_every_line() {
     // The counter here is the writer's half in production, so the drain
     // subtracts the line's bytes the way spawn_writer would (clamped,
     // since replies are uncounted).
-    let (sibling_tx, sibling_rx) = sync_channel::<String>(CLIENT_QUEUE_MAX_ITEMS);
+    let (sibling_tx, sibling_rx) = client_channel();
     let sibling_queued = Arc::new(AtomicUsize::new(0));
     clients.lock().push((
         2,
@@ -2638,7 +2701,7 @@ fn a_stalled_client_is_evicted_and_a_draining_sibling_keeps_every_line() {
 #[test]
 fn a_slow_draining_client_is_evicted_once_its_backlog_passes_the_cap() {
     let clients: Clients = Arc::new(Mutex::new(Vec::new()));
-    let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     let flag = Arc::new(AtomicBool::new(false));
     clients.lock().push((
         7,
@@ -2696,7 +2759,7 @@ fn the_aggregate_cap_evicts_the_deepest_queue() {
     let mut flags = Vec::new();
     let mut counters = Vec::new();
     for (id, queued) in counts {
-        let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE_MAX_ITEMS);
+        let (tx, rx) = client_channel();
         let flag = Arc::new(AtomicBool::new(false));
         let counter = Arc::new(AtomicUsize::new(queued));
         clients.lock().push((
@@ -2772,7 +2835,7 @@ fn the_aggregate_cap_spares_shallow_queues() {
         );
     }
     for id in 0..10u64 {
-        let (tx, rx) = sync_channel::<String>(CLIENT_QUEUE_MAX_ITEMS);
+        let (tx, rx) = client_channel();
         clients.lock().push((
             id,
             tx,
@@ -3680,7 +3743,7 @@ fn a_client_gone_before_the_reply_leaves_one_live_window() {
 #[test]
 fn workspace_commands_dispatch_and_broadcast() {
     let (tree, clients) = quiet_harness();
-    let (tx, rx) = sync_channel(CLIENT_QUEUE_MAX_ITEMS);
+    let (tx, rx) = client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -3804,7 +3867,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     let epoch: OutputEpoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sink = pane_output_sink(&clients, PaneId(3), &epoch);
 
-    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    let (tx, rx) = client_channel();
     let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let evicted = Arc::new(std::sync::atomic::AtomicBool::new(false));
     clients.lock().push((

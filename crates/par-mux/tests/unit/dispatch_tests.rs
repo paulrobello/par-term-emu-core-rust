@@ -99,7 +99,7 @@ fn target_less_refresh_client_sizes_the_newest_active_window() {
     run("new-session -s second");
     // A registered broadcast sink, so the resize's %layout-change has
     // somewhere to land (the a_failed_respawn test's client shape).
-    let (sink_tx, sink_rx) = std::sync::mpsc::sync_channel(4096);
+    let (sink_tx, sink_rx) = crate::mux::server::client_channel();
     clients.lock().push((
         u64::MAX,
         sink_tx,
@@ -182,11 +182,8 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
     let clients: crate::mux::server::Clients = Arc::new(Mutex::new(Vec::new()));
     let channel = |clients: &crate::mux::server::Clients,
                    id: u64|
-     -> (
-        std::sync::mpsc::SyncSender<String>,
-        std::sync::mpsc::Receiver<String>,
-    ) {
-        let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+     -> (crate::mux::server::ClientTx, crate::mux::server::ClientRx) {
+        let (tx, rx) = crate::mux::server::client_channel();
         clients.lock().push((
             id,
             tx.clone(),
@@ -199,21 +196,20 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
     let (tx1, one) = channel(&clients, 1);
     let (_tx2, two) = channel(&clients, 2);
     let (_tx3, three) = channel(&clients, 3);
-    let run_as =
-        |client_id: u64, line: &str, issuer: &std::sync::mpsc::SyncSender<String>| -> String {
-            let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
-            let ctx = Ctx {
-                layouts_dir: None,
-                output_epoch: &__output_epoch,
-                tree: &tree,
-                clients: &clients,
-                command_number: 7,
-                shutdown: None,
-                config: None,
-                client_id: Some(client_id),
-            };
-            dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(issuer))
+    let run_as = |client_id: u64, line: &str, issuer: &crate::mux::server::ClientTx| -> String {
+        let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+        let ctx = Ctx {
+            layouts_dir: None,
+            output_epoch: &__output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 7,
+            shutdown: None,
+            config: None,
+            client_id: Some(client_id),
         };
+        dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(issuer))
+    };
     let extent = || {
         let guard = tree.lock();
         let session = guard.sessions()[0];
@@ -226,7 +222,7 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
 
     // The spawn's own pushes (%window-add and friends) are background
     // noise for this test; only %layout-change lines are asserted.
-    let next_layout = |rx: &std::sync::mpsc::Receiver<String>| -> String {
+    let next_layout = |rx: &crate::mux::server::ClientRx| -> String {
         loop {
             let line = rx
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -236,7 +232,7 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
             }
         }
     };
-    let no_layout = |rx: &std::sync::mpsc::Receiver<String>| {
+    let no_layout = |rx: &crate::mux::server::ClientRx| {
         while let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
             assert!(
                 !line.starts_with("%layout-change"),
@@ -565,7 +561,7 @@ fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
         let window = guard.session(session).unwrap().windows[0];
         guard.window(window).unwrap().panes()[0]
     };
-    let (tx, rx) = std::sync::mpsc::sync_channel(4096);
+    let (tx, rx) = crate::mux::server::client_channel();
     clients.lock().push((
         u64::MAX,
         tx,
@@ -1088,14 +1084,14 @@ impl PaneFactory for DeadPaneFactory {
 struct Harness {
     tree: Arc<Mutex<MuxTree>>,
     clients: crate::mux::server::Clients,
-    sink: std::sync::mpsc::Receiver<String>,
+    sink: crate::mux::server::ClientRx,
 }
 
 impl Harness {
     fn new() -> Self {
         let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(DeadPaneFactory))));
         let clients: crate::mux::server::Clients = Arc::new(Mutex::new(Vec::new()));
-        let (sink_tx, sink) = std::sync::mpsc::sync_channel(4096);
+        let (sink_tx, sink) = crate::mux::server::client_channel();
         clients.lock().push((
             u64::MAX,
             sink_tx,
@@ -1115,7 +1111,7 @@ impl Harness {
     fn with_factory(factory: Box<dyn PaneFactory>) -> Self {
         let tree = Arc::new(Mutex::new(MuxTree::new(factory)));
         let clients: crate::mux::server::Clients = Arc::new(Mutex::new(Vec::new()));
-        let (sink_tx, sink) = std::sync::mpsc::sync_channel(4096);
+        let (sink_tx, sink) = crate::mux::server::client_channel();
         clients.lock().push((
             u64::MAX,
             sink_tx,

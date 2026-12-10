@@ -1525,7 +1525,7 @@ fn report_state_self_authority_is_not_scraped() {
 fn kill_pane_of_a_claimed_pane_broadcasts_the_release() {
     let f = Fixture::new();
     // A broadcast sink so the test reads what a control client receives.
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     f.clients.lock().push((
         u64::MAX,
         sink_tx,
@@ -1576,7 +1576,7 @@ fn kill_pane_of_a_claimed_pane_broadcasts_the_release() {
 #[test]
 fn kill_window_of_a_claimed_pane_broadcasts_the_release() {
     let f = Fixture::new();
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     f.clients.lock().push((
         u64::MAX,
         sink_tx,
@@ -1616,7 +1616,7 @@ fn kill_window_of_a_claimed_pane_broadcasts_the_release() {
 #[test]
 fn kill_session_of_a_claimed_pane_broadcasts_the_release() {
     let f = Fixture::new();
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     f.clients.lock().push((
         u64::MAX,
         sink_tx,
@@ -1661,7 +1661,7 @@ fn kill_session_of_a_claimed_pane_broadcasts_the_release() {
 #[test]
 fn kill_workspace_of_a_claimed_pane_broadcasts_the_release() {
     let f = Fixture::new();
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     f.clients.lock().push((
         u64::MAX,
         sink_tx,

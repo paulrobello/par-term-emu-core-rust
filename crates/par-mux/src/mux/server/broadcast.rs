@@ -72,33 +72,31 @@ pub(super) fn push_to_clients_skipping(clients: &Clients, skip: Option<u64>, lin
             abort.cancel_blocked_io();
             return false;
         }
-        match tx.try_send(line.clone()) {
-            Ok(()) => {
-                let total = queued.fetch_add(line.len(), Ordering::Relaxed) + line.len();
-                if total >= CLIENT_QUEUE_BYTES {
-                    log::warn!(
-                        "par-mux: evicting client {id}: {total} broadcast bytes queued \
-                         exceeds the {CLIENT_QUEUE_BYTES} per-client byte budget \
-                         (stalled, or draining slower than the burst)"
-                    );
-                    evicted.store(true, Ordering::Relaxed);
-                    abort.cancel_blocked_io();
-                    false
-                } else {
-                    true
-                }
-            }
-            Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                log::warn!(
-                    "par-mux: evicting client {id}: {CLIENT_QUEUE_MAX_ITEMS} broadcast queue \
-                     items undelivered (pathological item backstop — stalled, or draining \
-                     slower than the burst)"
-                );
-                evicted.store(true, Ordering::Relaxed);
-                abort.cancel_blocked_io();
-                false
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+        if tx.len() >= CLIENT_QUEUE_MAX_ITEMS {
+            log::warn!(
+                "par-mux: evicting client {id}: {CLIENT_QUEUE_MAX_ITEMS} broadcast queue \
+                 items undelivered (pathological item backstop — stalled, or draining \
+                 slower than the burst)"
+            );
+            evicted.store(true, Ordering::Relaxed);
+            abort.cancel_blocked_io();
+            return false;
+        }
+        if tx.send(line.clone()).is_err() {
+            return false;
+        }
+        let total = queued.fetch_add(line.len(), Ordering::Relaxed) + line.len();
+        if total >= CLIENT_QUEUE_BYTES {
+            log::warn!(
+                "par-mux: evicting client {id}: {total} broadcast bytes queued \
+                 exceeds the {CLIENT_QUEUE_BYTES} per-client byte budget \
+                 (stalled, or draining slower than the burst)"
+            );
+            evicted.store(true, Ordering::Relaxed);
+            abort.cancel_blocked_io();
+            false
+        } else {
+            true
         }
     });
 }
@@ -112,7 +110,7 @@ pub(super) fn dispatch_contained(
     command: crate::mux::command::MuxCommand,
     ctx: &Ctx<'_>,
     persist: Option<&Sender<(SaveOrigin, PersistState)>>,
-    issuer: Option<&SyncSender<String>>,
+    issuer: Option<&ClientTx>,
 ) -> String {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         dispatch_command(command, ctx, persist, issuer)

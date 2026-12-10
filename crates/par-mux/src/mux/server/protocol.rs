@@ -71,7 +71,21 @@ pub(super) enum ControlLine {
 /// decoded once, after the line is complete. An unterminated final line is
 /// returned before EOF, matching `Lines`' last-item behavior.
 pub(super) fn read_control_line<R: BufRead>(reader: &mut R, evicted: &AtomicBool) -> ControlLine {
+    read_control_line_within(reader, evicted, PARTIAL_LINE_STALL)
+}
+
+/// [`read_control_line`] with the partial-line stall bound injected: a
+/// poll wake that finds a partly received line unchanged for `stall` ends
+/// the connection ([`PARTIAL_LINE_STALL`]), and a wake that finds new bytes
+/// restarts the clock.
+pub(super) fn read_control_line_within<R: BufRead>(
+    reader: &mut R,
+    evicted: &AtomicBool,
+    stall: Duration,
+) -> ControlLine {
     let mut buf: Vec<u8> = Vec::new();
+    let mut last_len = 0;
+    let mut last_progress = std::time::Instant::now();
     loop {
         match fill_line_bounded(reader, &mut buf, MAX_CONTROL_LINE_BYTES) {
             Ok(LineFill::Eof) if buf.is_empty() => return ControlLine::Closed,
@@ -80,6 +94,17 @@ pub(super) fn read_control_line<R: BufRead>(reader: &mut R, evicted: &AtomicBool
             Ok(LineFill::Complete) => break,
             Err(err) if is_poll_wake(&err) => {
                 if evicted.load(Ordering::Relaxed) {
+                    return ControlLine::Closed;
+                }
+                if buf.len() != last_len {
+                    last_len = buf.len();
+                    last_progress = std::time::Instant::now();
+                } else if !buf.is_empty() && last_progress.elapsed() >= stall {
+                    log::warn!(
+                        "par-mux: closing a client that left a {}-byte line unterminated for {}s",
+                        buf.len(),
+                        stall.as_secs()
+                    );
                     return ControlLine::Closed;
                 }
             }

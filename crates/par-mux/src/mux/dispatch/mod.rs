@@ -23,14 +23,15 @@ use crate::mux::pane::{MuxError, OutputSink, PaneFactory};
 use crate::mux::persist::{PersistState, SaveOrigin};
 use crate::mux::server::{
     broadcast_layout_change, capture_range, layout_change_notification, pane_output_sink,
-    record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines, Clients, OutputEpoch,
+    record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines, ClientTx, Clients,
+    OutputEpoch,
 };
 use crate::mux::tree::{MuxTree, SpawnPlan};
 use base64::Engine as _;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 /// Default pane size for sessions and windows created without an explicit
@@ -209,7 +210,7 @@ pub(super) fn dispatch_command(
     command: MuxCommand,
     ctx: &Ctx<'_>,
     persist: Option<&Sender<(SaveOrigin, PersistState)>>,
-    issuer: Option<&SyncSender<String>>,
+    issuer: Option<&ClientTx>,
 ) -> String {
     // QA-113 test hook: force a dispatcher panic to exercise the client
     // thread's containment (see `dispatch_contained`).
@@ -234,11 +235,7 @@ pub(super) fn dispatch_command(
 /// Route a command to its handler group. Wildcard-free on purpose: a new
 /// [`MuxCommand`] variant fails to compile here until it is assigned a
 /// group, and the group router then needs its arm.
-fn route_command(
-    command: MuxCommand,
-    ctx: &Ctx<'_>,
-    issuer: Option<&SyncSender<String>>,
-) -> Outcome {
+fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) -> Outcome {
     match command {
         command @ (MuxCommand::NewSession { .. }
         | MuxCommand::RenameSession { .. }
@@ -322,7 +319,7 @@ fn route_command(
 /// `%layout-change` first (it carries the geometry the pane-changed
 /// notification is read against), then lifecycle broadcasts, then the
 /// issuer-only notifications.
-fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&SyncSender<String>>) {
+fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) {
     for window_id in &outcome.layout_changed {
         broadcast_layout_change(ctx.tree, ctx.clients, *window_id);
     }

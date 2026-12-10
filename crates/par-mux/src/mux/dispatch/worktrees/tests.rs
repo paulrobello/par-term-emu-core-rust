@@ -291,7 +291,7 @@ fn kill_workspace_of_a_parent_with_linked_worktrees_requires_g() {
 fn kill_workspace_group_broadcasts_releases_for_linked_members() {
     let (_dir, repo) = test_repo();
     let h = Harness::new();
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     h.clients.lock().push((
         u64::MAX,
         sink_tx,
@@ -386,7 +386,7 @@ fn kill_workspace_group_broadcasts_releases_for_linked_members() {
 fn worktree_remove_force_broadcasts_releases_for_claimed_panes() {
     let (_dir, repo) = test_repo();
     let h = Harness::new();
-    let (sink_tx, sink) = std::sync::mpsc::sync_channel(1024);
+    let (sink_tx, sink) = crate::mux::server::client_channel();
     h.clients.lock().push((
         u64::MAX,
         sink_tx,

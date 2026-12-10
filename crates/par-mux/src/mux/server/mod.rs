@@ -36,7 +36,7 @@ use std::io::{BufRead, BufReader, Write};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -114,12 +114,14 @@ const CLIENT_QUEUE_AGGREGATE_BYTES: usize = CLIENT_QUEUE_BYTES * 2;
 /// real line shape.
 const MIN_BROADCAST_LINE_BYTES: usize = 16;
 
-/// The per-client channel's item bound (the SyncSender needs a numeric
-/// bound): a pathological backstop derived from the byte budget at
-/// [`MIN_BROADCAST_LINE_BYTES`]. Real lines exceed the minimum, so the
-/// byte budget binds first for every real line shape and the item bound
-/// only fires for degenerate sub-minimum fragments — at a pinned total
-/// still at or under the byte budget.
+/// The per-client queue's item bound: a pathological backstop derived from
+/// the byte budget at [`MIN_BROADCAST_LINE_BYTES`]. Real lines exceed the
+/// minimum, so the byte budget binds first for every real line shape and the
+/// item bound only fires for degenerate sub-minimum fragments, and for a
+/// client that pipelines commands without reading the replies. The queue is
+/// an unbounded crossbeam list channel that allocates lazily, so the bound is
+/// checked against its length instead of being preallocated: a std
+/// `sync_channel` of this size reserves 16 MiB per connection up front.
 /// cap: Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget).
 const CLIENT_QUEUE_MAX_ITEMS: usize = CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES;
 
@@ -131,6 +133,19 @@ const CLIENT_QUEUE_MAX_ITEMS: usize = CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BY
 /// cap: Bytes of undelivered replies queued for one hook connection before the daemon closes it.
 const HOOK_QUEUE_BYTES: usize = 64 * 1024;
 
+/// The sending half of a control client's queue.
+pub(crate) type ClientTx = crossbeam_channel::Sender<String>;
+
+/// The receiving half of a control client's queue.
+pub(crate) type ClientRx = crossbeam_channel::Receiver<String>;
+
+/// A fresh client queue. Unbounded and lazily allocated, so an idle
+/// connection costs a few hundred bytes; depth is policed against
+/// [`CLIENT_QUEUE_MAX_ITEMS`] by the fan-out and the read loop.
+pub(crate) fn client_channel() -> (ClientTx, ClientRx) {
+    crossbeam_channel::unbounded()
+}
+
 /// Per-line byte budget for the control-socket read loop (SEC-104). A line
 /// is accumulated until its newline, so without a budget a client streaming
 /// an unterminated line grows the daemon's memory until the socket closes.
@@ -139,6 +154,15 @@ const HOOK_QUEUE_BYTES: usize = 64 * 1024;
 /// so this bounds accidental growth, not an adversary.
 /// cap: Bytes accumulated from one control-socket client line before the daemon closes it.
 const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
+
+/// How long a control-socket line may sit partly received with no new bytes
+/// before the daemon closes the connection. The line budget above bounds
+/// one line's size, not how long a client may hold it: without a stall
+/// bound a few hundred clients each parking a nearly full line pin that
+/// memory until they hang up. A connection that is merely idle between
+/// lines is not affected.
+/// cap: Seconds a control-socket line may stay partly received with no new bytes before the daemon closes the connection.
+const PARTIAL_LINE_STALL: Duration = Duration::from_secs(10);
 
 /// How long shutdown waits for the host-probe worker before detaching it
 /// (SEC-133).
@@ -199,7 +223,7 @@ use reap::*;
 /// ever wakes them.
 pub(crate) type ClientEntry = (
     u64,
-    SyncSender<String>,
+    ClientTx,
     Arc<AtomicUsize>,
     Arc<AtomicBool>,
     ConnectionAbort,
@@ -502,19 +526,30 @@ impl MuxServer {
                     let config = self.config.clone();
                     let output_epoch = Arc::clone(&self.output_epoch);
                     let layouts_dir = layouts_dir.clone();
-                    std::thread::spawn(move || {
-                        handle_client(
-                            stream,
-                            tree,
-                            clients,
-                            persist,
-                            Some(shutdown),
-                            abort,
-                            config,
-                            output_epoch,
-                            layouts_dir,
-                        )
-                    });
+                    // A refused thread (EAGAIN under a pids or address-space
+                    // limit) drops the stream, closing that one connection:
+                    // `std::thread::spawn` would panic the accept thread
+                    // and take every session down with it.
+                    if let Err(err) = std::thread::Builder::new()
+                        .name("par-mux-client".into())
+                        .spawn(move || {
+                            handle_client(
+                                stream,
+                                tree,
+                                clients,
+                                persist,
+                                Some(shutdown),
+                                abort,
+                                config,
+                                output_epoch,
+                                layouts_dir,
+                            )
+                        })
+                    {
+                        log::warn!(
+                            "par-mux: refusing a connection, cannot spawn its thread ({err})"
+                        );
+                    }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -526,10 +561,18 @@ impl MuxServer {
                         while let Ok((stream, abort, pane_id)) = pane_connections.inner.try_recv() {
                             let tree = Arc::clone(&self.tree);
                             let clients = Arc::clone(&self.clients);
-                            std::thread::spawn(move || {
-                                let _ = abort;
-                                serve_pane_connection(stream, pane_id, &tree, &clients);
-                            });
+                            if let Err(err) = std::thread::Builder::new()
+                                .name("par-mux-pane-endpoint".into())
+                                .spawn(move || {
+                                    let _ = abort;
+                                    serve_pane_connection(stream, pane_id, &tree, &clients);
+                                })
+                            {
+                                log::warn!(
+                                    "par-mux: refusing a pane endpoint connection, cannot \
+                                     spawn its thread ({err})"
+                                );
+                            }
                         }
                     }
                 }
@@ -937,7 +980,7 @@ fn dispatch_issued(
     tree: &Arc<Mutex<MuxTree>>,
     clients: &Clients,
     persist: Option<&Sender<(SaveOrigin, PersistState)>>,
-    issuer: Option<&SyncSender<String>>,
+    issuer: Option<&ClientTx>,
 ) -> String {
     match parse_command(line) {
         Ok(command) => {

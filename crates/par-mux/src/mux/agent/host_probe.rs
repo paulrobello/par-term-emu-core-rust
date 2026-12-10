@@ -1420,7 +1420,7 @@ mod tests {
             pane.set_metadata("agent", "kimi");
             pane.set_metadata("agent_state", "working");
         }
-        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(16);
+        let (tx, rx) = crate::mux::server::client_channel();
         let clients: Clients = Arc::new(Mutex::new(vec![(
             1,
             tx,
