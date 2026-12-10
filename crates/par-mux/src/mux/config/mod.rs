@@ -49,7 +49,9 @@ pub use file::{
 pub use management::{management_chord, management_key, Management};
 pub use parse::{parse_chord, parse_hex_color, parse_prefix, spell_chord, ChordKey};
 pub use reload::{reload_client_chords, reload_report};
-pub use resolve::{resolve, EffectiveConfig, Overrides, DEFAULT_AGENT_RESUME_PROMPT};
+pub use resolve::{
+    resolve, EffectiveConfig, Overrides, DEFAULT_AGENT_RESUME_PROMPT, MAX_SCROLLBACK_LINES,
+};
 
 use serde::{Deserialize, Serialize};
 

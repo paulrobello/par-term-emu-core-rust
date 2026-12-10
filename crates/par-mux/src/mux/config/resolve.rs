@@ -32,6 +32,11 @@ pub struct EffectiveConfig {
     /// Off by default; pane-info advertises the mode (`reflow=1`) so
     /// streaming mirrors can stay in lockstep.
     pub xterm_resize_reflow: bool,
+    /// Scrollback lines each new pane keeps (`[daemon] scrollback-lines`).
+    pub scrollback_lines: usize,
+    /// Daemon-wide scrollback budget in cells (`[daemon]
+    /// scrollback-budget-cells`); 0 = unlimited.
+    pub scrollback_budget_cells: usize,
     /// Hold a pane whose child exited instead of removing it. The one
     /// live daemon setting: `reload-config` applies a changed value at
     /// once (it takes effect at the next observed death), everything
@@ -97,6 +102,10 @@ pub struct EffectiveConfig {
     pub agent_resume_prompt: String,
 }
 
+/// Ceiling on `[daemon] scrollback-lines`: a file value above it is clamped.
+/// cap: Scrollback lines one pane may be configured to keep.
+pub const MAX_SCROLLBACK_LINES: usize = 1_000_000;
+
 /// The default continuation prompt: assess-first wording, so a resumed
 /// agent re-grounds itself instead of blindly redoing whatever was in
 /// flight when the daemon died.
@@ -115,6 +124,8 @@ impl Default for EffectiveConfig {
             pane_endpoints: false,
             expose_control_socket: false,
             xterm_resize_reflow: false,
+            scrollback_lines: crate::mux::pane::DEFAULT_SCROLLBACK,
+            scrollback_budget_cells: crate::mux::pane::DEFAULT_SCROLLBACK_BUDGET_CELLS,
             remain_on_exit: false,
             exit_action: ExitAction::Remove,
             exit_empty: true,
@@ -207,6 +218,12 @@ pub fn resolve(file: &ConfigFile, o: &Overrides) -> EffectiveConfig {
     }
     if let Some(v) = o.xterm_resize_reflow.or(file.daemon.xterm_resize_reflow) {
         eff.xterm_resize_reflow = v;
+    }
+    if let Some(v) = file.daemon.scrollback_lines {
+        eff.scrollback_lines = v.min(MAX_SCROLLBACK_LINES);
+    }
+    if let Some(v) = file.daemon.scrollback_budget_cells {
+        eff.scrollback_budget_cells = v;
     }
     if let Some(v) = file.daemon.remain_on_exit {
         eff.remain_on_exit = v;

@@ -746,13 +746,13 @@ fn reload_config_reports_restart_required_per_changed_setting() {
     };
     // The dispatch re-reads the stamped path (above: absent), so the
     // reply is the all-unchanged shape no matter what the host's real
-    // config.toml holds: 8 daemon settings + one line per
+    // config.toml holds: 10 daemon settings + one line per
     // daemon.agent-append kind.
     let reply = dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
     let unchanged = reply.lines().filter(|l| l.contains("unchanged:")).count();
     assert_eq!(
         unchanged,
-        8 + crate::mux::config::AGENT_APPEND_KINDS.len(),
+        10 + crate::mux::config::AGENT_APPEND_KINDS.len(),
         "an absent file leaves every setting unchanged: {reply}"
     );
     // The pure report over a written file: the moved/flipped settings
@@ -779,6 +779,24 @@ fn reload_config_reports_restart_required_per_changed_setting() {
     assert!(
         report.contains("unchanged: daemon.socket"),
         "an unstated setting says unchanged: {report}"
+    );
+    // The scrollback settings are fixed at pane spawn: a stated difference
+    // is restart-required and never applied in place, and the default
+    // leaves them unchanged.
+    let scrollback: crate::mux::config::ConfigFile =
+        toml::from_str("[daemon]\nscrollback-lines = 500\nscrollback-budget-cells = 1000\n")
+            .unwrap();
+    let mut scrollback_copy = applied.lock().clone();
+    let report = crate::mux::config::reload_report(&mut scrollback_copy, Some(&scrollback));
+    assert!(
+        report.contains("restart-required: daemon.scrollback-lines")
+            && report.contains("restart-required: daemon.scrollback-budget-cells"),
+        "a changed scrollback setting is restart-required: {report}"
+    );
+    assert_eq!(
+        scrollback_copy.scrollback_lines,
+        applied.lock().scrollback_lines,
+        "restart-required settings are never applied in place"
     );
 }
 

@@ -600,7 +600,18 @@ impl DaemonLaunch {
         // One factory serves both fresh and restored trees, so every pane gets
         // the same env contract. PAR_MUX_BIN is this executable: only the binary
         // knows it — in library code current_exe() names the embedding process.
+        // One budget serves the whole daemon: every factory the closure
+        // builds (fresh tree or restore) draws from the same reservation.
+        // A zero budget (the default) builds none, so panes carry no grant
+        // and a restore keeps each pane's saved depth.
+        let scrollback_budget = (eff.scrollback_budget_cells > 0).then(|| {
+            std::sync::Arc::new(par_mux::mux::pane::ScrollbackBudget::new(
+                eff.scrollback_budget_cells,
+            ))
+        });
         let factory = || par_mux::mux::pane::ShellPaneFactory {
+            scrollback_lines: Some(eff.scrollback_lines),
+            scrollback_budget: scrollback_budget.clone(),
             socket_path: Some(path.to_string_lossy().into_owned()),
             bin_path: std::env::current_exe()
                 .ok()

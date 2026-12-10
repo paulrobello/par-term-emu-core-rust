@@ -116,6 +116,22 @@ pub struct DaemonSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub xterm_resize_reflow: Option<bool>,
+    /// Scrollback lines each new pane keeps (default 10 000, clamped
+    /// 0 to 1 000 000). Restart-required: panes size their grid at spawn.
+    #[serde(
+        default,
+        rename = "scrollback-lines",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scrollback_lines: Option<usize>,
+    /// Scrollback cells the daemon reserves across all live panes before
+    /// new panes shrink (default 8 000 000; 0 = unlimited). Restart-required.
+    #[serde(
+        default,
+        rename = "scrollback-budget-cells",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scrollback_budget_cells: Option<usize>,
     /// Hold a pane whose child exited instead of removing it. `false`
     /// (the default) auto-removes a dead pane through the kill-pane
     /// contract at the reaper's next pass; `true` preserves the

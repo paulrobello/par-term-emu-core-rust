@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- par-mux: `[daemon] scrollback-lines` (default 10 000, restart-required) sets
+  each new pane's live scrollback, and `scrollback-budget-cells` (default 0,
+  unlimited) caps the cells reserved across all live panes: panes spawned
+  after the budget is spent get what is left, never under 200 lines. A
+  flooding 80-column pane at the default holds about 94 MB; the budget is
+  opt-in, so a default daemon is unchanged. A restore keeps a budgeted
+  pane at its granted depth. See Scrollback memory in `docs/MUX.md`.
 - par-mux attach: border colors can be changed at runtime. The settings
   dialog's `focus color` and `border color` rows open a color palette
   (the named colors as a grid; the panes preview as the selection moves;

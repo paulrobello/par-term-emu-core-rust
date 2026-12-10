@@ -168,6 +168,8 @@ pub fn render(eff: &EffectiveConfig) -> String {
             pane_endpoints: Some(eff.pane_endpoints),
             expose_control_socket: Some(eff.expose_control_socket),
             xterm_resize_reflow: Some(eff.xterm_resize_reflow),
+            scrollback_lines: Some(eff.scrollback_lines),
+            scrollback_budget_cells: Some(eff.scrollback_budget_cells),
             remain_on_exit: Some(eff.remain_on_exit),
             exit_action: Some(eff.exit_action.name().to_string()),
             exit_empty: Some(eff.exit_empty),

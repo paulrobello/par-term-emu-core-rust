@@ -18,7 +18,10 @@ use crate::mux::ids::PaneId;
 pub use error::MuxError;
 #[cfg(test)]
 pub(crate) use lifecycle::test_support;
-pub use lifecycle::{AgentPaneFactory, PaneFactory, ShellPaneFactory, SpawnContext};
+pub use lifecycle::{
+    AgentPaneFactory, PaneFactory, ScrollbackBudget, ShellPaneFactory, SpawnContext,
+    DEFAULT_SCROLLBACK, DEFAULT_SCROLLBACK_BUDGET_CELLS,
+};
 pub use output::OutputSink;
 use par_term_emu_core::pty_session::PtySession;
 use parking_lot::Mutex;
@@ -136,4 +139,8 @@ pub struct MuxPane {
     /// `Drop` side effect only — nothing reads the value.
     #[expect(dead_code, reason = "held only for its Drop (endpoint teardown)")]
     pub(crate) pane_endpoint: Option<crate::mux::server::PaneEndpoint>,
+    /// This pane's slice of the daemon-wide scrollback budget, returned
+    /// when the pane drops (a kill, a respawn's replaced pane, a removed
+    /// window). Held for its `Drop` only.
+    pub(crate) _scrollback_grant: lifecycle::ScrollbackGrant,
 }

@@ -799,6 +799,68 @@ fn a_duplicate_claim_never_reaches_a_second_start_command_wrapper() {
     assert_eq!(factory.resume_session_id_for(loser), None, "and gets no id");
 }
 
+/// A restore stays inside the daemon's scrollback budget: the saved
+/// snapshot's depth (10 000 lines) is NOT adopted by a pane the budget
+/// granted less, and the pane's budget share comes back when it drops.
+/// Control: a factory with no budget keeps the saved depth, as before.
+#[test]
+fn a_restored_pane_stays_inside_the_scrollback_budget() {
+    use crate::mux::pane::ScrollbackBudget;
+    let mut source = tree();
+    source.new_session("deep", 80, 24).unwrap();
+    let state = source.to_persist_state();
+    drop(source);
+    let saved_depth = state.sessions[0].windows[0].panes[0]
+        .terminal
+        .as_ref()
+        .map(|t| t.grid.max_scrollback)
+        .expect("the saved pane carries a snapshot");
+    assert_eq!(saved_depth, 10_000, "the fixture saves a full-depth pane");
+
+    let budget = std::sync::Arc::new(ScrollbackBudget::new(80 * 300));
+    let factory = ShellPaneFactory {
+        scrollback_budget: Some(std::sync::Arc::clone(&budget)),
+        default_command: Some("sleep 30".to_string()),
+        ..Default::default()
+    };
+    let restored = MuxTree::from_persist_state(&state, Box::new(factory)).expect("restores");
+    let session = restored.sessions()[0];
+    let window = restored.session(session).unwrap().windows[0];
+    let pane_id = restored.window(window).unwrap().panes()[0];
+    let depth = restored
+        .pane(pane_id)
+        .unwrap()
+        .terminal()
+        .read()
+        .grid()
+        .max_scrollback();
+    assert_eq!(depth, 300, "the budget's grant wins over the saved depth");
+    assert_eq!(budget.used_cells(), 300 * 80);
+    drop(restored);
+    assert_eq!(
+        budget.used_cells(),
+        0,
+        "dropping the tree returns the budget"
+    );
+
+    let unbudgeted = ShellPaneFactory {
+        default_command: Some("sleep 30".to_string()),
+        ..Default::default()
+    };
+    let restored = MuxTree::from_persist_state(&state, Box::new(unbudgeted)).expect("restores");
+    let session = restored.sessions()[0];
+    let window = restored.session(session).unwrap().windows[0];
+    let pane_id = restored.window(window).unwrap().panes()[0];
+    let depth = restored
+        .pane(pane_id)
+        .unwrap()
+        .terminal()
+        .read()
+        .grid()
+        .max_scrollback();
+    assert_eq!(depth, 10_000, "no budget: the saved depth is kept");
+}
+
 /// A direct-spawn agent pane (the daemon holds only the shell string)
 /// composes from a quote-aware parse of the persisted spawn command.
 #[test]

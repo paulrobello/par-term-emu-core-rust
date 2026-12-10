@@ -680,6 +680,15 @@ fn restore_pane_screen(
         } else {
             restored.restore_for_new_process(snapshot);
         }
+        // The snapshot carries the depth the pane had when it was saved; the
+        // daemon's scrollback budget granted this pane its own, and that
+        // wins, so a restore cannot put every pane back at full depth
+        // outside the budget. A pane no budget issued keeps the saved depth.
+        if let Some(granted) = restored_pane.budgeted_scrollback() {
+            if restored.grid().max_scrollback() != granted {
+                restored.set_max_scrollback(granted);
+            }
+        }
         // After the snapshot re-hangs, so the note is the last thing on
         // screen rather than scrolled away. Its observer events wait for
         // the terminal lock to drop and go out with the re-fits'.

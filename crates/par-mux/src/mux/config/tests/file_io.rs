@@ -61,6 +61,8 @@ fn render_round_trips_through_the_parser() {
         pane_endpoints: true,
         expose_control_socket: true,
         xterm_resize_reflow: true,
+        scrollback_lines: 2_500,
+        scrollback_budget_cells: 1_234_000,
         remain_on_exit: true,
         exit_action: ExitAction::Hold,
         exit_empty: true,

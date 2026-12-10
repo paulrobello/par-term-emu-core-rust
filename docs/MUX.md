@@ -769,6 +769,8 @@ state-dir = ""        # empty = the OS default state directory
 pane-endpoints = false
 expose-control-socket = false
 xterm-resize-reflow = false  # run pane terminals with xterm-style resize reflow; pane-info advertises reflow=1 so streaming mirrors can lockstep, and a pane's refresh-client replay reply carries reflow=1 for attach clients
+scrollback-lines = 10000  # scrollback lines each new pane asks for (0 to 1000000; restart-required; see Scrollback memory)
+scrollback-budget-cells = 0  # cells reserved across ALL live panes; once spent, new panes get what is left (never under 200 lines). 0 = unlimited (the default); restart-required
 remain-on-exit = false  # hold a pane whose child exited instead of removing it (the attach respawn cue; under the default auto-remove a shown pane's death flashes the affordance instead)
 exit-action = "remove"  # the default exit action: remove, hold, or shell (see Pane Reaping); absent folds remain-on-exit = true to hold
 exit-empty = true       # exit after the 5 s grace once no sessions (or only dead panes) remain; attached clients do not hold it. Startup flag tier: --keep-alive (one-shot for this run; a stated key still wins live on reload)
@@ -827,6 +829,7 @@ setting:
 | `daemon.split-start-dir` | **Live** — a stated difference applies at once (`applied: daemon.split-start-dir`); the next `split-window` honors it. A value other than `home-dir`, `previous-pane-dir`, or `workspace-dir` keeps the home default; a setting source that is gone (a stale pane cwd, a workspace without a launch folder) does too. An explicit `split-window -c` always wins. |
 | `daemon.agent-append.<kind>` | **Live** — a stated difference applies at once (`applied: daemon.agent-append.<kind>`), one report line per supported kind; the next `agent-start` of that kind appends the words, and a daemon restart's resume invocation appends the same words onto the resume argv (deduped against the tokens the resume shape itself carries). Words are whitespace-split and shell-quoted on typing (a value can never execute shell syntax); `{name}` expands to the pane cwd's basename, unknown `{tokens}` stay literal. Blank = launch bare. |
 | `daemon.agent-resume-prompt` | Restart-required (reported as such) — it feeds the boot restore: the next daemon start passes it to every resumed claude session as a trailing positional prompt (`claude --resume <id> "<prompt>"`), so the session picks its work back up instead of idling at its prompt. A persisted park message (`report-state -m`) composes in front: `You were parked as: <message>. <prompt>`. Only agents whose resume CLI verifiably takes a trailing positional are injected (claude today; the resume table's no-guesses rule gates the list). Empty disables the injection. The start-command restore path is untouched — a wrapper owns its own prompts. |
+| `daemon.scrollback-lines` / `daemon.scrollback-budget-cells` | Restart-required (reported as such) — a pane sizes its grid when it spawns. See Scrollback memory. |
 | `daemon.pane-endpoints` / `daemon.expose-control-socket` | Startup-only in v1 (reported as restart-required). |
 | `daemon.state-dir` | Startup-only — the daemon resolves the persist path once at startup and the persist worker writes to that fixed path. |
 
@@ -1607,6 +1610,30 @@ State saving is crash-safe by construction (`crates/par-mux/src/mux/persist/save
   A failed Windows resume still has no fallback shell — a non-zero exit still exits into the reaper, the one asymmetry that remains.
   One conversation resumes in one pane. When a state file carries the same live agent session (same agent, same session id or transcript path) on more than one pane, the first pane in state-file order resumes it and every later one restores as a plain shell in its own cwd, with its saved screen, no agent claim, no resume invocation, no saved start command, and no `PAR_MUX_RESUME_SESSION_ID`. That pane prints `par-mux: this pane's agent conversation was already resumed in %N; restored as a shell`. Two live agents appending to one transcript cannot see each other's turns, so the restore never creates that. Panes without a session identity (scrape-tier claims) and held-dead panes name no conversation and are never demoted.
 - **State is keyed by socket basename:** the state file is `<state_dir>/par-mux/<socket-stem>.state.json`, so a daemon started on a socket path with the same basename restores that stem's tree — this is the resurrection feature, and it spans daemon generations. Ephemeral and CI harnesses that start a fresh daemon per run on a stable socket path therefore inherit every prior run's panes, and the state file grows across runs (measured 2026-09-28 on a test harness: 94 panes, a 262 MB state file, daemon startup >10 s). Pass a distinct `--state-dir` per run (or remove the state file between runs) so each daemon starts fresh.
+
+## Scrollback memory
+
+Every pane keeps `[daemon] scrollback-lines` lines of live scrollback
+(default 10 000). A flooding pane (a loop printing 128-character lines at
+80 columns) costs about 117 bytes per cell, so one full-depth pane holds up
+to 10 000 x 80 cells, about 94 MB measured on 2026-12-09 (Linux sandbox,
+release build). Ten such panes took the daemon from 27 MB to 1.0 to 1.3 GB.
+Quiet panes cost almost nothing until their scrollback fills.
+
+`[daemon] scrollback-budget-cells` (default 0, unlimited) caps the cells the
+daemon reserves across all live panes. A pane spawned after the budget is
+spent gets the lines that are left, never fewer than 200, and returns its
+share when it closes. The reservation is taken at spawn from the requested
+depth, not from use, so a budget set below `live panes x columns x
+scrollback-lines` shortens the panes spawned last, quiet or not. A restore
+keeps a budgeted pane at the depth its budget granted, not the deeper saved
+depth. Both settings are restart-required.
+
+For a host that runs many panes, lower `scrollback-lines` first. Setting
+`MALLOC_ARENA_MAX=2` in the daemon's environment also cuts resident memory
+(40 flooding panes peaked at 3.4 GB with default arenas and 1.6 GB with it),
+because glibc otherwise keeps freed pages in per-thread arenas after the
+panes die.
 
 ## Named Layouts
 
