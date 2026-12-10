@@ -1005,8 +1005,8 @@ fn report_state_rides_the_hook_pipeline_over_a_live_daemon() {
     assert!(
         reply
             .iter()
-            .any(|l| l.contains(&format!("{pane} claude done self"))),
-        "the clear reply: {reply:?}"
+            .any(|l| l.contains(&format!("{pane} claude done scrape"))),
+        "the clear reply (a never-hooked pane returns to scrape): {reply:?}"
     );
     let broadcast = observer.line_until(
         |line| line.starts_with("%agent-state-changed"),
@@ -1014,7 +1014,7 @@ fn report_state_rides_the_hook_pipeline_over_a_live_daemon() {
     );
     assert_eq!(
         broadcast,
-        format!("%agent-state-changed {pane} claude done source=self ws={ws}\n"),
+        format!("%agent-state-changed {pane} claude done source=scrape ws={ws}\n"),
         "the observer saw the clear, message token gone"
     );
 

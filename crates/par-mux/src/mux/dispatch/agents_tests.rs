@@ -1404,15 +1404,52 @@ fn report_state_bare_form_clears_and_a_hook_reclaims() {
     let reply = f.run("report-state -t %0");
     assert!(!reply.contains("%error"), "clear failed: {reply}");
     assert!(
-        reply.contains("%0 claude done self"),
-        "the unseen clear stores done: {reply}"
+        reply.contains("%0 claude done scrape"),
+        "the unseen clear stores done and hands the pane back to scrape: {reply}"
     );
     assert_eq!(f.metadata("agent_state").as_deref(), Some("done"));
-    assert_eq!(f.metadata("agent_state_source").as_deref(), Some("self"));
+    assert_eq!(f.metadata("agent_state_source").as_deref(), Some("scrape"));
     // Hook authority wins back the column.
     f.report("claude", "working", 1);
     assert_eq!(f.metadata("agent_state").as_deref(), Some("working"));
     assert_eq!(f.metadata("agent_state_source").as_deref(), Some("hook"));
+}
+
+/// PM-035: the bare clear returns a pane no hook ever reported on to the
+/// scrape tier, so its roster row tracks the agent again instead of
+/// freezing at `done self`.
+#[test]
+fn report_state_bare_clear_returns_a_scrape_pane_to_scrape() {
+    let f = Fixture::quiet();
+    f.run("report-state -t %0 -a claude -s working -m parked");
+    let reply = f.run("report-state -t %0");
+    assert!(!reply.contains("%error"), "clear failed: {reply}");
+    assert!(
+        reply.contains("%0 claude done scrape"),
+        "the reply names the restored authority: {reply}"
+    );
+    assert_eq!(f.metadata("agent_state_source").as_deref(), Some("scrape"));
+    // The tick owns the state again: a claude working title wins.
+    let terminal = f.tree.lock().pane(PANE).unwrap().terminal();
+    terminal
+        .write()
+        .process("\x1b]2;\u{2802} Working\x07".as_bytes());
+    drop(terminal);
+    let engine = crate::mux::scrape::ScrapeEngine::bundled();
+    crate::mux::scrape::scrape_tick_with(&f.tree, &engine, None);
+    assert_eq!(f.metadata("agent_state").as_deref(), Some("working"));
+    assert_eq!(f.metadata("agent_state_source").as_deref(), Some("scrape"));
+}
+
+/// A pane a hook HAS reported on keeps self authority after the clear: the
+/// hook's own next report re-takes the state, as documented.
+#[test]
+fn report_state_bare_clear_keeps_self_authority_after_a_hook_reported() {
+    let f = Fixture::quiet();
+    f.report("claude", "working", 1);
+    f.run("report-state -t %0 -s blocked -m parked");
+    f.run("report-state -t %0");
+    assert_eq!(f.metadata("agent_state_source").as_deref(), Some("self"));
 }
 
 /// `-a` omitted resolves to the pane's existing claim's label — the

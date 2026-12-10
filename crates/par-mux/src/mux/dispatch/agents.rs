@@ -1126,6 +1126,7 @@ pub(super) fn cmd_report_state(
     // The clear form: idle through the same report path (see the handler
     // doc). The state set was validated at parse; the report path
     // re-validates.
+    let clearing = state.is_none();
     let state = state.unwrap_or_else(|| "idle".to_string());
     let mut params = serde_json::json!({
         "pane_id": pane_id.to_string(),
@@ -1136,7 +1137,21 @@ pub(super) fn cmd_report_state(
         params["message"] = serde_json::json!(message);
     }
     match crate::mux::hooks::handle_self_state_report(params, ctx.tree) {
-        Ok(notification) => {
+        Ok(mut notification) => {
+            // The bare clear ends the park: a pane no hook ever reported on
+            // goes back to the scrape tier, which tracks the agent from the
+            // screen again (a `self` claim is never scraped, so without
+            // this the row froze at the clear's state for good).
+            let source = if clearing && release_to_scrape(ctx.tree, pane_id) {
+                if let Some(TmuxNotification::AgentStateChanged { source, .. }) =
+                    notification.as_mut()
+                {
+                    *source = "scrape".to_string();
+                }
+                "scrape"
+            } else {
+                "self"
+            };
             // The reply mirrors the roster row shape, source included, so a
             // scripting agent reads back what the roster now shows.
             let body = ctx
@@ -1146,7 +1161,7 @@ pub(super) fn cmd_report_state(
                 .and_then(|p| p.agent_claim())
                 .map(|claim| {
                     format!(
-                        "{} {} {} self",
+                        "{} {} {} {source}",
                         pane_id,
                         claim.agent,
                         claim.state.as_deref().unwrap_or("unknown")
@@ -1161,6 +1176,24 @@ pub(super) fn cmd_report_state(
         }
         Err(message) => Outcome::err(ctx, &message),
     }
+}
+
+/// Hand a cleared `self` claim back to the scrape tier when no hook has
+/// reported on the pane since the claim began (the per-source sequence
+/// buckets hold only the verb's own `self` stamp). A pane any hook has
+/// reported on keeps `self` authority: the hook's next report re-takes the
+/// state, as documented. The buckets are volatile, so after a daemon
+/// restart a hook-tracked pane reads as hookless until its next report.
+fn release_to_scrape(tree: &Arc<Mutex<MuxTree>>, pane: PaneId) -> bool {
+    let mut guard = tree.lock();
+    let Some(target) = guard.pane_mut(pane) else {
+        return false;
+    };
+    if target.seq_by_source.keys().any(|source| source != "self") {
+        return false;
+    }
+    target.set_metadata("agent_state_source", "scrape");
+    true
 }
 
 #[cfg(all(test, unix))]

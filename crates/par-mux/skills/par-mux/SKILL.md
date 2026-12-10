@@ -316,7 +316,9 @@ may carry quotes or newlines.
   `par-mux --cmd "report-state -t $PAR_MUX_PANE_ID -s working -m 'awaiting 2
   background agents'"` so the roster shows the park instead of idle, and
   clear it with the bare form (`-s` omitted reports `idle`) when the work
-  drains. The state rides the normal notify/sound pipeline (the
+  drains; a pane no hook ever reported on returns to the scrape tier at the
+  clear (roster `source=scrape`), while a hook-reported pane keeps source
+  `self` until its next hook report. The state rides the normal notify/sound pipeline (the
   `%agent-state-changed` broadcast), and the next hook report re-takes the
   state (`source=hook` again).
   The verb is pane-scoped by design — every roster row is a pane (hooks,
