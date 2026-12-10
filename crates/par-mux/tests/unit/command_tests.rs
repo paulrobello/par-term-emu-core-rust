@@ -4022,3 +4022,97 @@ fn new_session_restore_flag_rejects_bad_values_and_a_missing_start_command() {
         "a default shell has nothing to keep"
     );
 }
+
+/// PM-015: an unread flag on `split-window` is refused by name, so its
+/// value is never run as the start command (`-x 0` once ran `0`).
+#[test]
+fn split_window_refuses_unknown_flags_by_name() {
+    for (line, flag) in [
+        ("split-window -t %0 -d -x 0 sleep 1", "-x"),
+        ("split-window -t %0 -d -Q", "-Q"),
+    ] {
+        let err = parse_command(line).unwrap_err();
+        assert!(err.contains(flag), "{line}: {err}");
+    }
+    // tmux's harmless bare flags, par-term's own forms, and a `--` command.
+    for line in [
+        "split-window -h -t %0",
+        "split-window -t %0 -d -P -b -p 30",
+        "split-window -t %0 -- -x",
+        "split-window -t %0 sleep 1 -x",
+    ] {
+        assert!(parse_command(line).is_ok(), "{line}");
+    }
+}
+
+/// PM-015: a relative resize count must be a positive integer; a flag-like
+/// next word still means "no count" (tmux's default of 5).
+#[test]
+fn resize_pane_refuses_a_malformed_cell_count() {
+    for bad in ["abc", "-5", "1.5", "0"] {
+        let line = format!("resize-pane -t %0 -U {bad}");
+        let err = parse_command(&line).unwrap_err();
+        assert!(err.contains(bad), "{line}: {err}");
+    }
+    for line in ["resize-pane -t %0 -U", "resize-pane -U -t %0"] {
+        assert!(
+            matches!(
+                parse_command(line).unwrap(),
+                MuxCommand::ResizePane {
+                    adjustment: ResizeAdjustment::Relative { cells: 5, .. },
+                    ..
+                }
+            ),
+            "{line}"
+        );
+    }
+}
+
+/// PM-046: destructive and list verbs refuse unread flags and surplus
+/// words before acting, with messages naming the offending token.
+#[test]
+fn destructive_verbs_refuse_unread_flags_and_extra_words() {
+    for (line, token) in [
+        ("kill-pane -t %1 -Z", "-Z"),
+        ("kill-pane -t %1 -a", "-a"),
+        ("kill-session -t s1 extra", "extra"),
+        ("kill-session -t s1 -a", "-a"),
+        ("kill-window -t @1 -a", "-a"),
+        ("list-sessions -x", "-x"),
+        ("list-panes extra", "extra"),
+        ("select-pane -t %0 -x", "-x"),
+    ] {
+        let err = parse_command(line).unwrap_err();
+        assert!(err.contains(token), "{line}: {err}");
+    }
+    let err = parse_command("list-windows extra").unwrap_err();
+    assert!(!err.contains("start command"), "{err}");
+    let err = parse_command("new-window -c ''").unwrap_err();
+    assert!(err.contains("directory"), "{err}");
+    // The forms par-term sends stay valid.
+    for line in [
+        "kill-pane -t %1",
+        "kill-session -t 'it'\\''s mine'",
+        "list-sessions -F '#{session_id}'",
+        "select-pane -t %0 -L",
+        "select-pane -t %0 -T title",
+    ] {
+        assert!(parse_command(line).is_ok(), "{line}");
+    }
+}
+
+/// PM-046: `u32::from_str` takes a leading `+`, so `%+5` used to mean `%5`.
+#[test]
+fn id_targets_reject_a_signed_number() {
+    assert!(parse_command("kill-pane -t %+5").is_err());
+    assert!(parse_command("kill-window -t @+1").is_err());
+    assert!(parse_command("split-window -t %+5").is_err());
+    assert!(parse_command("kill-pane -t %5").is_ok());
+}
+
+/// PM-056: a value-taking flag with no value is a usage error.
+#[test]
+fn worktree_create_refuses_a_valueless_base() {
+    let err = parse_command("worktree-create -c /tmp/r -b nb --base").unwrap_err();
+    assert!(err.contains("--base requires a value"), "{err}");
+}

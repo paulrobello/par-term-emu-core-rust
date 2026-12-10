@@ -226,6 +226,8 @@ pub(super) fn parse_set_environment(a: &Args<'_>) -> Result<MuxCommand, String> 
 }
 
 pub(super) fn parse_list_sessions(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t", "-F"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::ListSessions {
         workspace: a.workspace_opt("-t")?,
         format: a.quoted_flag("-F")?,
@@ -385,6 +387,9 @@ pub(super) fn parse_rename_session(a: &Args<'_>) -> Result<MuxCommand, String> {
 
 /// `kill-session -t $N`.
 pub(super) fn parse_kill_session(a: &Args<'_>) -> Result<MuxCommand, String> {
+    // tmux's `-a` kills every OTHER session: dropping it would kill the target.
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     let session = a
         .session("-t")?
         .ok_or_else(|| format!("{} requires -t", a.name))?;

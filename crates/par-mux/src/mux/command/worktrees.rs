@@ -25,6 +25,11 @@ pub(super) fn parse_worktree_create(a: &Args<'_>) -> Result<MuxCommand, String> 
         );
     }
     reject_positionals(a, WORKTREE_CREATE_VALUE_FLAGS)?;
+    for flag in WORKTREE_CREATE_VALUE_FLAGS {
+        if a.has_flag(flag) && a.flag(flag).is_none() {
+            return Err(format!("{}: {flag} requires a value", a.name));
+        }
+    }
     let repo_dir = a
         .quoted_flag("-c")?
         .ok_or("worktree-create requires -c <repo dir>")?;

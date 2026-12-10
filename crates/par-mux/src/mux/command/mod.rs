@@ -1183,7 +1183,8 @@ impl<'a> Args<'a> {
             // not a tmux name; a client that sent one has a bug worth
             // surfacing rather than defaulting away.
             Some(v) if v.is_empty() => {
-                Err(format!("{}: {flag} requires a non-empty name", self.name))
+                let what = if flag == "-c" { "directory" } else { "name" };
+                Err(format!("{}: {flag} requires a non-empty {what}", self.name))
             }
             other => Ok(other),
         }

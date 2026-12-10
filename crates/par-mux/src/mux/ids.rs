@@ -44,7 +44,9 @@ macro_rules! mux_id {
                 let rest = s
                     .strip_prefix($sigil)
                     .ok_or_else(|| ParseIdError(s.to_string()))?;
-                if rest.is_empty() {
+                // `u32::from_str` accepts a leading `+`, so `%+5` would
+                // normalize to `%5`.
+                if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(ParseIdError(s.to_string()));
                 }
                 rest.parse::<u32>()
@@ -127,6 +129,9 @@ impl AnyTarget {
     /// non-number keeps [`Target::parse`]'s invalid-target error.
     pub fn parse(raw: &str) -> Result<Self, ParseIdError> {
         let number = |rest: &str| {
+            if !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ParseIdError(raw.to_string()));
+            }
             rest.parse::<u32>()
                 .map_err(|_| ParseIdError(raw.to_string()))
         };

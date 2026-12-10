@@ -40,6 +40,9 @@ pub(super) fn parse_select_window(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_kill_window(a: &Args<'_>) -> Result<MuxCommand, String> {
+    // tmux's `-a` kills every OTHER window: dropping it would kill the target.
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::KillWindow {
         window: a.window("-t")?,
     })
