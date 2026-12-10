@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Environment variables a spawned PTY never inherits, besides the
+/// `PAR_MUX_` prefix (see [`dropped_by_name`]).
+const DROP_VARS: &[&str] = &[
+    "COLUMNS",
+    "LINES",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "WINDOW",
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "OMPCODE",
+    "CODEX_THREAD_ID",
+];
+
+/// Whether a spawned PTY's environment drops `name`: the one list a pane's
+/// child and a par-mux plugin hook both read, so a third-party hook never
+/// receives the agent-session identity a pane is stripped of.
+#[doc(hidden)]
+pub fn dropped_by_name(name: &str) -> bool {
+    DROP_VARS.contains(&name) || name.starts_with("PAR_MUX_")
+}
+
 impl PtySession {
     /// The environment a spawn inherits: the real process env, or the test
     /// override when one is set.
@@ -375,23 +400,6 @@ impl PtySession {
         // CommandBuilder::new() pre-loads the full parent environment via
         // get_base_env(), so we must explicitly remove unwanted vars with
         // env_remove() — simply skipping them in the loop below is not enough.
-        const DROP_VARS: &[&str] = &[
-            "COLUMNS",
-            "LINES",
-            "TMUX",
-            "TMUX_PANE",
-            "STY",
-            "WINDOW",
-            "CLAUDECODE",
-            "CLAUDE_CODE_SESSION_ID",
-            "CLAUDE_CODE_CHILD_SESSION",
-            "CLAUDE_CODE_MESSAGING_TOKEN",
-            "OMPCODE",
-            "CODEX_THREAD_ID",
-        ];
-        fn dropped_by_name(name: &str) -> bool {
-            DROP_VARS.contains(&name) || name.starts_with("PAR_MUX_")
-        }
         // A test override replaces the preloaded real env wholesale.
         #[cfg(test)]
         if self.parent_env_override.is_some() {

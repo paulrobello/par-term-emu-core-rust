@@ -237,10 +237,8 @@ impl PluginEngine {
                 return false;
             }
             let mut command = hook_command(&hook.command);
+            apply_hook_env(&mut command, std::env::vars_os(), &hook.event, line);
             command
-                .env("PAR_MUX_EVENT", &hook.event)
-                .env("PAR_MUX_EVENT_LINE", line)
-                .env_remove("PAR_MUX_SOCKET")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -273,6 +271,30 @@ impl PluginEngine {
             child.try_wait().ok().flatten().is_none()
         });
     }
+}
+
+/// A hook's environment: the daemon's own minus every name a pane's child
+/// is stripped of (`par_term_emu_core::pty_session::dropped_by_name`: the
+/// agent-session identity and token variables, the multiplexer variables,
+/// every `PAR_MUX_*` including the control sockets), then the two event
+/// variables. A plugin is third-party code, so it never inherits the launching
+/// agent's session identity or messaging token, and it cannot drive the
+/// daemon's panes. The event variables are set last: they are `PAR_MUX_*`
+/// names the strip would otherwise remove.
+fn apply_hook_env(
+    command: &mut std::process::Command,
+    parent_env: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    event: &str,
+    line: &str,
+) {
+    for (name, _) in parent_env {
+        if par_term_emu_core::pty_session::dropped_by_name(&name.to_string_lossy()) {
+            command.env_remove(&name);
+        }
+    }
+    command
+        .env("PAR_MUX_EVENT", event)
+        .env("PAR_MUX_EVENT_LINE", line);
 }
 
 /// The shell a hook command line runs through: POSIX sh, the daemon's
@@ -464,6 +486,73 @@ mod tests {
                 "{name:?} must be refused"
             );
         }
+    }
+
+    /// A hook never inherits what a pane's child is stripped of: the agent
+    /// session identity and messaging token, the multiplexer variables, and
+    /// every `PAR_MUX_*` (control sockets included). The two event variables
+    /// still arrive, and unrelated variables pass through (PM-024).
+    #[test]
+    fn a_hook_env_drops_what_panes_drop_and_keeps_the_event_vars() {
+        let dropped = [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "OMPCODE",
+            "CODEX_THREAD_ID",
+            "TMUX",
+            "TMUX_PANE",
+            "STY",
+            "WINDOW",
+            "PAR_MUX_SOCKET",
+            "PAR_MUX_CONTROL_SOCKET",
+            "PAR_MUX_PANE_ID",
+        ];
+        let parent = dropped
+            .iter()
+            .map(|name| (*name, "secret"))
+            .chain([("PATH", "/usr/bin"), ("HOME", "/home/u")])
+            .map(|(name, value)| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
+                )
+            });
+        let mut command = std::process::Command::new("true");
+
+        apply_hook_env(
+            &mut command,
+            parent,
+            "sessions-changed",
+            "%sessions-changed",
+        );
+
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for name in dropped {
+            assert_eq!(
+                envs.get(name),
+                Some(&None),
+                "{name} must be removed from the hook env"
+            );
+        }
+        assert_eq!(envs["PAR_MUX_EVENT"].as_deref(), Some("sessions-changed"));
+        assert_eq!(
+            envs["PAR_MUX_EVENT_LINE"].as_deref(),
+            Some("%sessions-changed")
+        );
+        assert!(
+            !envs.contains_key("PATH") && !envs.contains_key("HOME"),
+            "unrelated variables are inherited untouched, not overridden"
+        );
     }
 
     #[test]

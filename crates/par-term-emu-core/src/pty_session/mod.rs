@@ -55,6 +55,8 @@ mod coprocess;
 mod io;
 use io::InputWriterQueue;
 mod lifecycle;
+#[doc(hidden)]
+pub use lifecycle::dropped_by_name;
 mod query;
 mod updates;
 #[doc(hidden)]
