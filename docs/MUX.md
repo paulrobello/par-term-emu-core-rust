@@ -1075,8 +1075,8 @@ devin's reporter resolves its session id from the hook payload, else from
 `devin list --format json` matched by working directory (never on the
 fresh-turn events, where a stale session would be claimed). The remaining
 agents get state from the scrape tier's bundled patterns below. `--install-agent-hooks` prints `skipped (… not installed)`
-for any of these whose config directory is absent instead of failing
-the run. par-term
+for ANY agent whose config directory is absent (claude, codex, grok and muse included) instead of failing
+the run, and `--install-agent-extensions` does the same for pi and omp: the exit status is 0 unless a present agent's install failed (a malformed settings file, a write error). par-term
 
 invokes these flags for its integrations dialog, CLI, Settings status rows,
 and startup self-heal instead of embedding its own copies, so the

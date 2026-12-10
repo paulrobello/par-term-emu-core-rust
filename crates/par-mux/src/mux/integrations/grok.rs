@@ -81,7 +81,7 @@ pub fn install_grok_hook() -> io::Result<GrokHookInstall> {
 /// Install with an explicit config directory (test/install seam).
 pub fn install_grok_hook_into(dir: &Path) -> io::Result<GrokHookInstall> {
     if !dir.is_dir() {
-        return Err(io::Error::other(format!(
+        return Err(super::install_skipped(format!(
             "grok config directory not found at {}. install grok cli first",
             dir.display()
         )));

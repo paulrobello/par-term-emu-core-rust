@@ -134,7 +134,7 @@ pub fn install_codex_hook() -> io::Result<CodexHookInstall> {
 /// Install with explicit paths (test/install seam).
 pub fn install_codex_hook_into(codex_dir: &Path, hook_path: &Path) -> io::Result<CodexHookInstall> {
     if !codex_dir.is_dir() {
-        return Err(io::Error::other(format!(
+        return Err(super::install_skipped(format!(
             "codex config directory not found at {}. install codex first",
             codex_dir.display()
         )));

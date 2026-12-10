@@ -127,7 +127,7 @@ fn ensure_extension_dir(dir: &Path, agent: &str) -> io::Result<()> {
     if dir.parent().is_some_and(|parent| parent.is_dir()) {
         return fs::create_dir_all(dir);
     }
-    Err(io::Error::other(format!(
+    Err(super::install_skipped(format!(
         "{agent} extension directory not found at {}. install {agent} first",
         dir.display()
     )))

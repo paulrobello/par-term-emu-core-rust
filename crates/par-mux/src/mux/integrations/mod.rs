@@ -96,6 +96,33 @@ pub fn heal_hook_assets() {
     }
 }
 
+/// An install that did nothing on purpose: the agent is not installed (no
+/// config directory) or the user's own config forbids the install. The bulk
+/// flags print it as `skipped (...)` and keep their failure exit status for
+/// real errors, the line the [`ConfigHookArm`] arms already drew.
+#[derive(Debug)]
+pub struct InstallSkipped(String);
+
+impl std::fmt::Display for InstallSkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InstallSkipped {}
+
+/// The skip as an `io::Error`, so the installers keep their `io::Result`
+/// shape and the message text.
+pub(crate) fn install_skipped(reason: String) -> io::Error {
+    io::Error::other(InstallSkipped(reason))
+}
+
+/// Whether `err` is an [`InstallSkipped`] rather than a failure.
+pub fn is_install_skipped(err: &io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.is::<InstallSkipped>())
+}
+
 /// Read-only install state of one agent session hook. Never writes anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentHookStatus {

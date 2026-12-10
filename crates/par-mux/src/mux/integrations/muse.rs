@@ -116,7 +116,7 @@ pub fn install_muse_hook_into(
         ))
     })?;
     if !agent_dir.is_dir() {
-        return Err(io::Error::other(format!(
+        return Err(super::install_skipped(format!(
             "muse settings directory not found at {}. install muse cli first",
             agent_dir.display()
         )));

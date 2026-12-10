@@ -152,7 +152,7 @@ pub fn install_claude_hook_into(
         ))
     })?;
     if !agent_dir.is_dir() {
-        return Err(io::Error::other(format!(
+        return Err(super::install_skipped(format!(
             "claude settings directory not found at {}. install claude first",
             agent_dir.display()
         )));

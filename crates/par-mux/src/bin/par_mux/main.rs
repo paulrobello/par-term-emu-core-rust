@@ -857,6 +857,9 @@ fn run_arms(arms: &[(&str, Arm)]) -> std::process::ExitCode {
     for (name, action) in arms {
         match action() {
             Ok(detail) => println!("par-mux: {name} hook: {detail}"),
+            Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
+                println!("par-mux: {name} hook: skipped ({err})")
+            }
             Err(err) => {
                 failed = true;
                 eprintln!("par-mux: {name} hook failed: {err}")
@@ -953,6 +956,9 @@ fn run_agent_extension_action(install: bool) -> std::process::ExitCode {
     for (name, action) in arms {
         match action() {
             Ok(detail) => println!("par-mux: {name} extension: {detail}"),
+            Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
+                println!("par-mux: {name} extension: skipped ({err})")
+            }
             Err(err) => {
                 failed = true;
                 eprintln!("par-mux: {name} extension failed: {err}")

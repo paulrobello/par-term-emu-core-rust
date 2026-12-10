@@ -1683,7 +1683,8 @@ fn agent_hooks_status_prints_one_line_per_agent_without_a_daemon() {
 /// their config directories is created. Every env override the arms read is
 /// cleared so each resolves under the temp HOME. (claude/codex/grok/muse
 /// keep their missing-directory failure, so this asserts only the registry
-/// arms' lines.)
+/// arms' lines; the claude/codex/grok/muse skip is pinned by
+/// `absent_agents_are_skipped_and_only_real_failures_exit_nonzero`.)
 #[cfg(unix)]
 #[test]
 fn install_agent_hooks_skips_absent_droid_copilot_and_cursor() {
@@ -1727,6 +1728,79 @@ fn install_agent_hooks_skips_absent_droid_copilot_and_cursor() {
     for dir in [".factory", ".copilot", ".cursor"] {
         assert!(!home.join(dir).exists(), "{dir} must not be created");
     }
+}
+
+/// An agent that is not installed is skipped for all of them, claude, codex,
+/// grok and muse included, and the pi/omp extensions likewise: the exit is
+/// 0 unless a PRESENT agent's install failed (PM-066). A malformed
+/// settings.json is still a failure, so the exit status keeps its meaning.
+#[cfg(unix)]
+#[test]
+fn absent_agents_are_skipped_and_only_real_failures_exit_nonzero() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).expect("home");
+    let home_str = home.to_str().expect("utf-8 home");
+    let config = root.path().join("pmx").join("config.toml");
+    let config_str = config.to_str().expect("utf-8 config");
+    let env = [
+        ("HOME", home_str),
+        ("PAR_MUX_CONFIG", config_str),
+        ("XDG_CONFIG_HOME", ""),
+        ("CLAUDE_CONFIG_DIR", ""),
+        ("CODEX_HOME", ""),
+        ("GROK_HOME", ""),
+        ("PI_CODING_AGENT_DIR", ""),
+        ("PI_CONFIG_DIR", ""),
+        ("COPILOT_HOME", ""),
+        ("CURSOR_CONFIG_DIR", ""),
+        ("QWEN_HOME", ""),
+        ("QODERCLI_CONFIG_DIR", ""),
+        ("KIMI_CODE_HOME", ""),
+    ];
+
+    let run = par_mux_with(&["--install-agent-hooks"], &env);
+    assert_eq!(
+        run.code,
+        Some(0),
+        "no agent installed is not a failure: stdout {:?} stderr {:?}",
+        run.stdout,
+        run.stderr
+    );
+    for agent in ["claude", "codex", "grok", "muse"] {
+        assert!(
+            run.stdout
+                .lines()
+                .any(|line| line.starts_with(&format!("par-mux: {agent} hook: skipped"))),
+            "{agent} must be skipped: stdout {:?}",
+            run.stdout
+        );
+    }
+    assert!(run.stderr.is_empty(), "stderr: {}", run.stderr);
+
+    let run = par_mux_with(&["--install-agent-extensions"], &env);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    for agent in ["pi", "omp"] {
+        assert!(
+            run.stdout
+                .lines()
+                .any(|line| line.starts_with(&format!("par-mux: {agent} extension: skipped"))),
+            "{agent} must be skipped: stdout {:?}",
+            run.stdout
+        );
+    }
+
+    // A present agent whose config is malformed still fails the run.
+    let claude_dir = home.join(".claude");
+    std::fs::create_dir_all(&claude_dir).expect("claude dir");
+    std::fs::write(claude_dir.join("settings.json"), "{ not json").expect("settings");
+    let run = par_mux_with(&["--install-agent-hooks"], &env);
+    assert_eq!(run.code, Some(1), "stdout {:?}", run.stdout);
+    assert!(
+        run.stderr.contains("par-mux: claude hook failed"),
+        "stderr: {}",
+        run.stderr
+    );
 }
 
 /// A settings or config file a dotfiles manager symlinks is written
