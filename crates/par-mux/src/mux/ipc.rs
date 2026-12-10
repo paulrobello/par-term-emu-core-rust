@@ -916,16 +916,36 @@ fn connect_windows_bounded(path: &Path, deadline: std::time::Instant) -> io::Res
     }
 }
 
-/// Refuse a socket path that something other than a socket occupies.
+/// Refuse a socket path the daemon could never bind: one longer than
+/// `sun_path` holds, or one that something other than a socket occupies.
 ///
 /// Only a socket file can be a server's own leftover, so a regular file or
 /// a directory at the path is never removed — not by
 /// [`prepare_socket_path`], which reports this error, and a daemon start
-/// checks before it forks. `Ok` when nothing is there or a socket is.
+/// checks before it forks. An over-long path is refused here too, because
+/// the forked daemon would only fail to bind and the parent would wait out
+/// its readiness deadline. `Ok` when nothing is there or a socket is.
 pub fn refuse_non_socket_path(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
+        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::FileTypeExt;
+        // SAFETY: an all-zero sockaddr_un is a valid value; only its
+        // sun_path capacity is read.
+        let capacity = unsafe { std::mem::zeroed::<libc::sockaddr_un>() }
+            .sun_path
+            .len();
+        let bytes = path.as_os_str().as_bytes().len();
+        if bytes >= capacity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "socket path {} is {bytes} bytes; the limit is {} — pass a shorter --socket",
+                    path.display(),
+                    capacity - 1
+                ),
+            ));
+        }
         let meta = match std::fs::metadata(path) {
             Ok(meta) => meta,
             Err(_) => return Ok(()),
@@ -1485,6 +1505,16 @@ mod tests {
         let err = prepare_socket_path(socket.path()).expect_err("a directory is refused");
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(socket.path().is_dir(), "the directory survives");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_over_long_socket_path_is_refused_up_front() {
+        let long = Path::new("/tmp").join("x".repeat(200)).join("d.sock");
+        let err = refuse_non_socket_path(&long).expect_err("too long for sun_path");
+        let message = err.to_string();
+        assert!(message.contains("bytes; the limit is"), "{message}");
+        refuse_non_socket_path(Path::new("/tmp/short.sock")).expect("a short path passes");
     }
 
     #[test]
