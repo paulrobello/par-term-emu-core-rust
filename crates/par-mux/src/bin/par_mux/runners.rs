@@ -70,7 +70,6 @@ fn run_command_budgeted(
     command: &str,
     default_budget: Option<std::time::Duration>,
 ) -> std::process::ExitCode {
-    use std::io::Write;
     use std::process::ExitCode;
     if command.trim().is_empty() {
         eprintln!("par-mux: empty command");
@@ -86,13 +85,8 @@ fn run_command_budgeted(
         return ExitCode::from(2);
     }
     if command.trim() == "help" {
-        let mut out = std::io::stdout().lock();
-        for name in par_mux::mux::command::command_names() {
-            if writeln!(out, "{name}").is_err() {
-                break;
-            }
-        }
-        return ExitCode::SUCCESS;
+        let names = par_mux::mux::command::command_names();
+        return emit_stdout(&format!("{}\n", names.join("\n")));
     }
     let mut client = match par_mux::mux::MuxClient::connect(path) {
         Ok(client) => client,
@@ -145,16 +139,33 @@ fn run_command_budgeted(
         eprintln!("par-mux: {}", reply.body.join("\n"));
         return ExitCode::from(1);
     }
-    // A closed pipe (`par-mux -c ... | head -1`) ends the output quietly
-    // instead of panicking the way println! would.
-    let mut out = std::io::stdout().lock();
-    for line in &reply.body {
-        if writeln!(out, "{line}").is_err() {
-            break;
+    let mut text = reply.body.join("\n");
+    text.push('\n');
+    emit_stdout(&text)
+}
+
+/// Write `text` and flush. A closed pipe (`par-mux -c ... | head -1`) ends
+/// the output quietly; any other failure is returned as the message to
+/// report, because exit 0 must mean the output was delivered.
+fn write_text(out: &mut dyn std::io::Write, text: &str) -> Result<(), String> {
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("write error: {err}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// [`write_text`] to stdout as an exit code: `println!` would panic (101)
+/// on a write error.
+pub(super) fn emit_stdout(text: &str) -> std::process::ExitCode {
+    match write_text(&mut std::io::stdout().lock(), text) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("par-mux: {message}");
+            std::process::ExitCode::from(2)
         }
     }
-    let _ = out.flush();
-    ExitCode::SUCCESS
 }
 
 /// `par-mux --list-servers`: enumerate and probe every known server under
@@ -283,6 +294,16 @@ pub(super) fn resolve_cli_socket(cli: &Cli) -> std::path::PathBuf {
 /// no new wire surface, and a daemon too old to answer one of them
 /// degrades that section to `?` instead of failing the whole reply.
 pub(super) fn run_status(path: &std::path::Path) -> std::process::ExitCode {
+    run_status_budgeted(path, STATUS_BUDGET)
+}
+
+/// Total time `status` spends waiting on replies across every section.
+const STATUS_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn run_status_budgeted(
+    path: &std::path::Path,
+    budget: std::time::Duration,
+) -> std::process::ExitCode {
     let mut client = match par_mux::mux::MuxClient::connect(path) {
         Ok(client) => client,
         Err(err) => {
@@ -296,36 +317,48 @@ pub(super) fn run_status(path: &std::path::Path) -> std::process::ExitCode {
         }
     };
     // Best-effort sections: each query's failure degrades to `?` so one
-    // missing section never hides the rest.
-    let section = |client: &mut par_mux::mux::MuxClient, command: &str| -> Vec<String> {
-        client
-            .send(command)
-            .unwrap_or_else(|_| vec!["?".to_string()])
+    // missing section never hides the rest. One deadline bounds them all,
+    // and the first failure skips the remaining queries: an unresponsive
+    // daemon costs `budget` instead of the reply budget per section.
+    let deadline = std::time::Instant::now() + budget;
+    let mut failed = false;
+    let mut section = |client: &mut par_mux::mux::MuxClient, command: &str| -> Vec<String> {
+        if failed {
+            return vec!["?".to_string()];
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match client.send_checked_timeout(command, remaining) {
+            Ok(reply) => reply.body,
+            Err(_) => {
+                failed = true;
+                vec!["?".to_string()]
+            }
+        }
     };
     let stamp = section(&mut client, "version")
         .into_iter()
         .next()
         .unwrap_or_else(|| "?".to_string());
-    println!("par-mux {}  {}", path.display(), stamp);
-    println!("workspaces:");
+    let mut out = format!("par-mux {}  {}\n", path.display(), stamp);
+    out.push_str("workspaces:\n");
     for line in section(&mut client, "list-workspaces") {
-        println!("  {line}");
+        out.push_str(&format!("  {line}\n"));
     }
-    println!("sessions:");
+    out.push_str("sessions:\n");
     for line in section(&mut client, "list-sessions") {
-        println!("  {line}");
+        out.push_str(&format!("  {line}\n"));
     }
     let displayed = section(&mut client, "switch-client")
         .into_iter()
         .next()
         .unwrap_or_else(|| "?".to_string());
-    println!("displayed: {displayed}");
+    out.push_str(&format!("displayed: {displayed}\n"));
     let panes = section(&mut client, "list-panes")
         .into_iter()
         .filter(|l| l.starts_with('%'))
         .count();
-    println!("panes: {panes}");
-    std::process::ExitCode::SUCCESS
+    out.push_str(&format!("panes: {panes}\n"));
+    emit_stdout(&out)
 }
 
 /// par-mux attach: subcommand form — run the attach client and exit
@@ -498,6 +531,32 @@ fn attach_explicit_target(
         })
 }
 
+#[cfg(test)]
+mod write_text_tests {
+    use super::write_text;
+
+    struct FailWith(std::io::ErrorKind);
+
+    impl std::io::Write for FailWith {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn a_full_disk_is_reported_and_a_closed_pipe_is_quiet() {
+        let err = write_text(&mut FailWith(std::io::ErrorKind::StorageFull), "x\n").unwrap_err();
+        assert!(err.starts_with("write error:"), "{err}");
+        assert!(write_text(&mut FailWith(std::io::ErrorKind::BrokenPipe), "x\n").is_ok());
+        let mut sink = Vec::new();
+        assert!(write_text(&mut sink, "ok\n").is_ok());
+        assert_eq!(sink, b"ok\n");
+    }
+}
+
 #[cfg(all(test, feature = "attach"))]
 mod attach_explicit_target_tests {
     use super::*;
@@ -660,6 +719,28 @@ mod run_command_tests {
             daemon.lines(),
             vec![command.to_string()],
             "the command reaches the daemon exactly once"
+        );
+    }
+
+    /// PM-047: `status` against a daemon that never answers waited the full
+    /// reply budget once per section (51 s measured). One deadline bounds
+    /// them all.
+    #[test]
+    fn status_against_an_unresponsive_daemon_returns_within_its_budget() {
+        let daemon = FakeDaemon::start("silent", |_, _, stream| {
+            // Hold the connection open and never answer.
+            std::thread::sleep(Duration::from_secs(30));
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+
+        let code = run_status_budgeted(&daemon.path, TEST_BUDGET);
+
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(
+            started.elapsed() < TEST_BUDGET * 3,
+            "status waited {:?} for a {TEST_BUDGET:?} budget",
+            started.elapsed()
         );
     }
 

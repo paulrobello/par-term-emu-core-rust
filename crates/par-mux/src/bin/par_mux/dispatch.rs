@@ -12,7 +12,7 @@ use super::plugin::run_plugin_command;
 #[cfg(feature = "attach")]
 use super::runners::run_attach;
 use super::runners::{
-    refuse_reserved_server_name, resolve_cli_socket, run_command, run_gen_config,
+    emit_stdout, refuse_reserved_server_name, resolve_cli_socket, run_command, run_gen_config,
     run_install_skill, run_list_servers, run_pane_stream, run_status,
 };
 use super::update_cli::{self, run_update_command};
@@ -408,14 +408,8 @@ pub(super) fn run(mut cli: Cli, mode: Mode) -> ExitCode {
             .ok();
     }
     match mode {
-        Mode::PrintSchema => {
-            print!("{}", par_mux::mux::command::COMMAND_SCHEMA_JSON);
-            ExitCode::SUCCESS
-        }
-        Mode::Completions(shell) => {
-            print!("{}", completion_script(shell));
-            ExitCode::SUCCESS
-        }
+        Mode::PrintSchema => emit_stdout(par_mux::mux::command::COMMAND_SCHEMA_JSON),
+        Mode::Completions(shell) => emit_stdout(&completion_script(shell)),
         Mode::MachineRelay(label) => run_machine_relay(&label),
         Mode::Status(path) => run_status(&path),
         Mode::Ls(path) => run_command(&path, "list-sessions"),
