@@ -304,6 +304,7 @@ the documented API; they are the root's private reach into the core.
 | `terminal::event_fields` module + `EventField` + `event_fields()` (`python`/`ffi`) | ffi, python_bindings observer |
 | `pty_session::PtyInputHandle` + `::write` + `PtySession::input_handle` (`mux`) | mux pane, mux dispatch |
 | `pty_session::pixel_extent` | mux pane |
+| `pty_session::dropped_by_name` | mux plugin hook environment (PM-024: the one list a pane child and a plugin hook both strip) |
 | `PtySession::{resize_deferred, resize_with_pixels_deferred}` (`mux`) | mux pane |
 | `graphics::{pixel_at_in, sample_half_block_in, cell_size_for, PlacedPixels}` (built through `PlacedPixels::new`) | python_bindings graphics |
 | `terminal::fuzz_apc_filter` (`cfg(fuzzing)`) | the `apc_filter` cargo-fuzz target |
@@ -341,6 +342,8 @@ field may be promoted again.
 - `pty_session::PtySession::input_handle (fn)`
 - `pty_session::PtySession::resize_deferred (fn)`
 - `pty_session::PtySession::resize_with_pixels_deferred (fn)`
+- `pty_session::dropped_by_name (fn)`
+- `pty_session::dropped_by_name (re-export)`
 - `pty_session::pixel_extent (fn)`
 - `pty_session::pixel_extent (re-export)`
 - `terminal::EventField (enum)`

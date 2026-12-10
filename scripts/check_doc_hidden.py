@@ -46,7 +46,7 @@ SRC_REL = "crates/par-term-emu-core/src"
 
 # The recorded ceilings. Lower MAX_ITEMS when promoted items are removed.
 MAX_FIELDS = 0
-MAX_ITEMS = 22
+MAX_ITEMS = 24
 DESIGN_REL = "crates/par-term-emu-core/DESIGN.md"
 BEGIN = "<!-- doc-hidden-baseline:begin -->"
 END = "<!-- doc-hidden-baseline:end -->"
