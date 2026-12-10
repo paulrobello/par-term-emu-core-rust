@@ -529,7 +529,7 @@ fn spawn_pane_stream_watch(
             if !clients.lock().iter().any(|(id, ..)| *id == client_id) {
                 return;
             }
-            if tree.lock().pane(pane).is_none() {
+            if crate::mux::tree::with_tree(&tree, |t| t.pane(pane).is_none()) {
                 end_connection_with(&clients, client_id, "%exit\n");
                 let deadline = std::time::Instant::now() + STREAM_END_GRACE;
                 while clients.lock().iter().any(|(id, ..)| *id == client_id) {

@@ -57,7 +57,7 @@ pub(super) fn handle_state_report(
     // out of the roster rather than misreporting it).
     // The pane is resolved first, so an `unknown` report for a pane that
     // does not exist errors like every other state does.
-    if tree.lock().pane(header.pane_id).is_none() {
+    if crate::mux::tree::with_tree(tree, |t| t.pane(header.pane_id).is_none()) {
         return (
             error_reply(id, &format!("no such pane: {}", header.pane_id)),
             None,
