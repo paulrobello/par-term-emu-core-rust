@@ -3,7 +3,7 @@ name: par-mux
 description: Use when managing par-mux (the terminal multiplexer bundled with par-term) from a script or agent — starting/stopping/restarting the par-mux daemon, creating workspaces, sessions, windows, and panes, spawning panes for dev servers or long-running commands, sending keys or text to a pane, capturing pane output, reading the agent roster (list-agents), reporting agent state via hook reports, resizing/renaming/titling panes, or debugging "no daemon running" and stale-daemon errors. Covers the `par-mux` CLI (client mode) and the pane env contract.
 ---
 
-<!-- PAR_MUX_INTEGRATION_VERSION=10 -->
+<!-- PAR_MUX_INTEGRATION_VERSION=11 -->
 
 # par-mux
 
@@ -328,7 +328,8 @@ may carry quotes or newlines.
   place it next to par-term), or standalone — `cargo install par-mux
   --features mux-bin,attach` from crates.io, plus GitHub Releases binaries.
 - This skill installs itself: `par-mux --install-skill` writes it to
-  `~/.claude/skills/par-mux/` (overwriting any older copy), and par-term runs
+  `~/.claude/skills/par-mux/` (`$CLAUDE_CONFIG_DIR/skills/par-mux/` when that
+  variable is set; overwriting any older copy), and par-term runs
   that same command after installing par-mux — so the skill always documents
   the binary you actually have.
 - Full command reference (list-commands feature tokens, client-snapshot,

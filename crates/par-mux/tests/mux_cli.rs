@@ -1634,6 +1634,71 @@ fn install_skill_writes_the_bundled_skill_without_a_daemon() {
     assert!(installed.starts_with("---\nname: par-mux\n"));
 }
 
+/// With `CLAUDE_CONFIG_DIR` set, the skill lands under it, beside the hooks
+/// the same variable redirects, and `--integration-status` reads the same
+/// place (PM-042).
+#[test]
+fn install_skill_follows_claude_config_dir() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let home = root.path().join("home");
+    let alt = root.path().join("claude-alt");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::create_dir_all(&alt).expect("alt");
+    let config = root.path().join("pmx.toml");
+    let env = [
+        ("HOME", home.to_str().expect("utf-8 home")),
+        ("CLAUDE_CONFIG_DIR", alt.to_str().expect("utf-8 alt")),
+        ("PAR_MUX_CONFIG", config.to_str().expect("utf-8")),
+        ("XDG_CONFIG_HOME", ""),
+    ];
+
+    let run = par_mux_with(&["--install-skill"], &env);
+
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    let skill = alt.join("skills").join("par-mux").join("SKILL.md");
+    assert!(skill.is_file(), "stdout {:?}", run.stdout);
+    assert!(
+        !home.join(".claude").exists(),
+        "nothing under the default location"
+    );
+    let status = par_mux_with(&["--integration-status"], &env);
+    assert!(
+        status
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("skill par-mux installed")),
+        "{}",
+        status.stdout
+    );
+}
+
+/// A failed skill install names the path it could not write, and a stray
+/// `--skills-dir` (no `--install-skill`) is refused instead of being ignored
+/// by whichever mode runs (PM-067).
+#[test]
+fn skill_install_errors_name_the_path_and_skills_dir_needs_install_skill() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let file = root.path().join("afile");
+    std::fs::write(&file, "x").expect("file");
+    let file_str = file.to_str().expect("utf-8 path");
+
+    let run = par_mux(&["--install-skill", "--skills-dir", file_str]);
+    assert_eq!(run.code, Some(1), "stdout {:?}", run.stdout);
+    assert!(
+        run.stderr.contains(file_str) && run.stderr.contains("cannot install skill into"),
+        "the error names the offending path: {}",
+        run.stderr
+    );
+
+    let run = par_mux(&["--integration-status", "--skills-dir", file_str]);
+    assert_eq!(run.code, Some(2), "stdout {:?}", run.stdout);
+    assert!(
+        run.stderr.contains("--skills-dir requires --install-skill"),
+        "{}",
+        run.stderr
+    );
+}
+
 /// `--agent-hooks-status` needs no daemon and prints exactly one line per
 /// agent — the second token is still `installed|absent`, the shape the
 /// par-term Settings rows consume; what follows it names the asset's

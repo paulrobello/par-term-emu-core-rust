@@ -214,11 +214,16 @@ This is the routine fix after rebuilding par-mux, since clients attach to whatev
 
 `--install-skill` writes the agent skill embedded in the binary (the
 `skills/par-mux/SKILL.md` this repository ships — the docs a coding agent
-loads to drive this CLI) to `~/.claude/skills/par-mux/SKILL.md`, creating
+loads to drive this CLI) to `~/.claude/skills/par-mux/SKILL.md` (under
+`$CLAUDE_CONFIG_DIR/skills/` when that variable is set and non-empty, the
+same rule the claude hook installer's settings path follows, and the one
+`--integration-status` reads), creating
 the directory, and prints the installed path. Always overwrites: the
 embedded copy is the source of truth, so a re-install after an upgrade
 refreshes the skill; `--skills-dir DIR` retargets the skills root (tests,
-other agent harnesses). Like `--cmd`, it never starts or contacts a daemon,
+other agent harnesses) and is refused with exit 2 unless `--install-skill`
+is also given. A write failure names the path it could not write
+(`cannot install skill into <path>: …`). Like `--cmd`, it never starts or contacts a daemon,
 so it works with nothing running and from inside a pane. par-term invokes
 it after installing par-mux instead of embedding its own copy of the skill,
 so what an agent reads always matches the binary it drives.

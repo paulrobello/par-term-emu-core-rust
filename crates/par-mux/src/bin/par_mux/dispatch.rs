@@ -116,6 +116,14 @@ pub(super) fn resolve(cli: &mut Cli) -> Result<Mode, ExitCode> {
         return Err(ExitCode::from(2));
     }
 
+    // clap's `requires = "install_skill"` on --skills-dir does not fire for
+    // the SetTrue flag, so a stray --skills-dir was silently ignored by every
+    // other mode (`--integration-status --skills-dir X` read the default root).
+    if cli.skills_dir.is_some() && !cli.install_skill {
+        eprintln!("par-mux: --skills-dir requires --install-skill");
+        return Err(ExitCode::from(2));
+    }
+
     if cli.print_schema {
         return Ok(Mode::PrintSchema);
     }

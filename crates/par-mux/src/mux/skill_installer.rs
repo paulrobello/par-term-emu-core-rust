@@ -15,10 +15,26 @@ use std::path::{Path, PathBuf};
 /// The bundled par-mux agent skill, embedded at compile time.
 pub const PAR_MUX_SKILL_MD: &str = include_str!("../../skills/par-mux/SKILL.md");
 
-/// The Claude Code skills directory: `~/.claude/skills`.
+/// The Claude Code skills directory: `$CLAUDE_CONFIG_DIR/skills` when that
+/// variable is set and non-empty (the rule the hook installer's settings
+/// path follows), else `~/.claude/skills`.
 pub fn claude_skills_dir() -> io::Result<PathBuf> {
-    dirs::home_dir()
-        .map(|home| home.join(".claude").join("skills"))
+    skills_dir_for(
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        dirs::home_dir().as_deref(),
+    )
+}
+
+/// [`claude_skills_dir`] over explicit inputs (test seam: tests never
+/// mutate the process environment).
+fn skills_dir_for(
+    config_dir: Option<std::ffi::OsString>,
+    home: Option<&Path>,
+) -> io::Result<PathBuf> {
+    if let Some(dir) = config_dir.filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(dir).join("skills"));
+    }
+    home.map(|home| home.join(".claude").join("skills"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))
 }
 
@@ -27,9 +43,18 @@ pub fn claude_skills_dir() -> io::Result<PathBuf> {
 /// [`install_skill`] and the bin `--skills-dir` flag.
 pub fn install_skill_into(skills_dir: &Path) -> io::Result<PathBuf> {
     let dir = skills_dir.join("par-mux");
-    std::fs::create_dir_all(&dir)?;
     let path = dir.join("SKILL.md");
-    std::fs::write(&path, PAR_MUX_SKILL_MD)?;
+    let at = |target: &Path| {
+        let target = target.to_path_buf();
+        move |err: io::Error| {
+            io::Error::new(
+                err.kind(),
+                format!("cannot install skill into {}: {err}", target.display()),
+            )
+        }
+    };
+    std::fs::create_dir_all(&dir).map_err(at(&dir))?;
+    std::fs::write(&path, PAR_MUX_SKILL_MD).map_err(at(&path))?;
     Ok(path)
 }
 
@@ -72,6 +97,27 @@ pub fn skill_status() -> io::Result<SkillStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_skills_dir_follows_claude_config_dir_like_the_hook_settings() {
+        let home = Path::new("/home/u");
+        assert_eq!(
+            skills_dir_for(Some("/alt/claude".into()), Some(home)).unwrap(),
+            Path::new("/alt/claude/skills")
+        );
+        for unset in [None, Some(std::ffi::OsString::new())] {
+            assert_eq!(
+                skills_dir_for(unset, Some(home)).unwrap(),
+                Path::new("/home/u/.claude/skills")
+            );
+        }
+        assert!(skills_dir_for(None, None).is_err());
+        assert_eq!(
+            skills_dir_for(Some("/alt/claude".into()), None).unwrap(),
+            Path::new("/alt/claude/skills"),
+            "a set config dir needs no home"
+        );
+    }
 
     #[test]
     fn install_writes_the_embedded_asset_under_the_skills_root() {
