@@ -2830,6 +2830,11 @@ fn report_state(
     String,
     Option<par_term_emu_core::tmux_control::TmuxNotification>,
 ) {
+    // The harness's panes are born held-dead; hook reports refuse a dead
+    // pane, and these tests are about the seen/done derivation.
+    if let Some(target) = h.tree.lock().pane_mut(pane) {
+        target.revive_for_test();
+    }
     crate::mux::hooks::handle_report(
         &format!(
             r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"{pane}","agent":"{agent}","state":"{state}","seq":{seq},"source":"t"}}}}"#

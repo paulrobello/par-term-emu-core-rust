@@ -97,7 +97,7 @@ pub(super) fn handle_state_report(
         // A dead pane holds no live agent, and the scrape tick skips it, so
         // a claim written here would never be swept: refused like
         // agent-start and adopt-pane refuse it.
-        if !pane.is_running() || pane.dead() {
+        if pane.dead() {
             return (
                 error_reply(id, &format!("pane {} has exited", header.pane_id)),
                 None,

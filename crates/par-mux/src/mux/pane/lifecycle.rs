@@ -176,6 +176,14 @@ impl MuxPane {
         self.mark_dead_with_code(code);
     }
 
+    /// Clear the held-dead flag on a process-free fixture pane, so a test
+    /// about report handling can report on a pane the dead-pane factory
+    /// made (hook reports refuse a dead pane).
+    #[cfg(test)]
+    pub(crate) fn revive_for_test(&mut self) {
+        self.dead = false;
+    }
+
     /// Record a death with an already-known exit code, without asking the
     /// OS child handle. The restore path's seam (ARC-114): a pane persisted
     /// held-dead comes back with no process, so [`Self::mark_dead`] would
