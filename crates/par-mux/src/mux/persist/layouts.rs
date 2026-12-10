@@ -24,7 +24,7 @@ pub fn layouts_dir() -> PathBuf {
 /// a 255-byte file name.
 const MAX_LAYOUT_NAME: usize = 200;
 
-/// Whether `name` is a safe layout file stem: 1 to [`MAX_LAYOUT_NAME`]
+/// Whether `name` is a safe layout file stem: 1 to 200
 /// characters of `[A-Za-z0-9._-]` that do not start with `.` (a hidden
 /// file) or `-` (a flag word the verbs cannot take as a name).
 #[must_use]

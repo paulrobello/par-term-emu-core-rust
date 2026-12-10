@@ -1328,10 +1328,13 @@ fn osc7_wins_over_the_process_cwd() {
 
 /// Every `log` record the lib test binary emits, for the tests that pin a
 /// log line (the binary installs no other logger).
+#[cfg(unix)]
 static CAPTURED_LOG: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
 
+#[cfg(unix)]
 struct CaptureLog;
 
+#[cfg(unix)]
 impl log::Log for CaptureLog {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
         true
