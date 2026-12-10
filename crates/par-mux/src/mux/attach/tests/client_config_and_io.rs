@@ -68,6 +68,19 @@ fn resolve_client_rejects_a_malformed_prefix() {
     }
 }
 
+/// PM-053: a lost connection is an error exit and a user detach is not,
+/// so a daemon crash never reads as a clean detach.
+#[test]
+fn a_lost_connection_is_an_error_and_a_detach_is_not() {
+    let path = std::path::Path::new("/tmp/x.sock");
+    assert!(outcome_result(PumpOutcome::Detached, path).is_ok());
+    assert!(outcome_result(PumpOutcome::DaemonExited, path).is_ok());
+    match outcome_result(PumpOutcome::ConnectionClosed, path) {
+        Err(AttachError::ConnectionLost(p)) => assert_eq!(p, path),
+        other => panic!("a lost connection must be an error, got {other:?}"),
+    }
+}
+
 fn ids(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }

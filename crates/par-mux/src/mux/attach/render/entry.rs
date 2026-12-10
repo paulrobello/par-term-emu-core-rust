@@ -2,7 +2,7 @@
 //! guard that restores the host on every exit path.
 
 use super::sidebar;
-use super::{FlushSink as _, StdoutSink, WindowSession};
+use super::{EndReason, FlushSink as _, StdoutSink, WindowSession};
 
 /// The Phase B render-mode attach session: connect, seed the window's
 /// panes from the daemon (layout via a size-report `%layout-change`,
@@ -14,7 +14,22 @@ pub(crate) fn run_render_session(
     client: &crate::mux::attach::ResolvedClient,
 ) -> std::process::ExitCode {
     match render_session_inner(options, client) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(None) => std::process::ExitCode::SUCCESS,
+        Ok(Some(EndReason::DaemonExited)) => {
+            eprintln!("par-mux: daemon exited");
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(Some(EndReason::SessionEnded)) => {
+            eprintln!("par-mux: [exited]");
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(Some(EndReason::ServerLost)) => {
+            eprintln!(
+                "par-mux: lost connection to the daemon on {}",
+                options.socket_path().display()
+            );
+            std::process::ExitCode::FAILURE
+        }
         Err(err) => {
             eprintln!("par-mux: attach failed: {err}");
             std::process::ExitCode::FAILURE
@@ -25,7 +40,7 @@ pub(crate) fn run_render_session(
 fn render_session_inner(
     options: &crate::mux::attach::AttachOptions,
     client: &crate::mux::attach::ResolvedClient,
-) -> Result<(), String> {
+) -> Result<Option<EndReason>, String> {
     let path = options.socket_path();
     let no_daemon = || format!("no daemon running on {}", path.display());
     // The session picker runs before the attach connection and the
@@ -135,7 +150,9 @@ fn render_session_inner(
     // being eaten.
     session.stdin_primer = probe.primer;
 
-    let result = session.run(&mut conn, target.as_deref(), &mut StdoutSink);
+    let result = session
+        .run(&mut conn, target.as_deref(), &mut StdoutSink)
+        .map(|()| session.end_reason);
     session.popup_teardown(&mut conn);
     // Host-side images outlive the alternate screen on some terminals:
     // delete them while the screen guard still holds the screen.

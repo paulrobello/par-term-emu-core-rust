@@ -396,7 +396,7 @@ The draw also keeps a shadow emulator of the pane (the same core `Terminal` the 
 
 #### Passthrough exit paths
 
-Prefix `d` detaches and exits 0; the daemon's `%exit` (graceful shutdown, `--stop`) reports "daemon exited" and exits 0; a closed socket (the daemon died, or the eviction policy disconnected the client) triggers one reconnect-and-requery — a fresh handshake plus a resync of the same pane — and exits 0 when that succeeds or the daemon is truly gone.
+Prefix `d` detaches and exits 0; the daemon's `%exit` (graceful shutdown, `--stop`) reports "daemon exited" and exits 0; a closed socket (the daemon died, or the eviction policy disconnected the client) triggers one reconnect-and-requery — a fresh handshake plus a resync of the same pane — and continues when that succeeds. When the daemon is truly gone the client prints `par-mux: lost connection to the daemon on <socket>` and exits 1, in both modes, so a crash never reads as a detach (until 2026-12-09 it exited 0 silently). Render mode also prints `par-mux: [exited]` (exit 0) when the shown session ends with nothing left to land on (pinned by `a_lost_connection_is_an_error_and_a_detach_is_not` and `the_view_records_why_it_ended`).
 The terminal is restored (raw mode off, scroll region reset) on every path, including errors: attach never leaves a terminal wedged.
 
 ### Library API (feature `attach`)

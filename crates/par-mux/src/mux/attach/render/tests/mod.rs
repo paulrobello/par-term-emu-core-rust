@@ -1649,6 +1649,9 @@ struct FakeScript {
     /// Replies whose closing line carries the given flag space verbatim
     /// (`gen=` plus what rides beside it, such as `reflow=1`).
     flag_replies: std::collections::HashMap<String, (String, String)>,
+    /// A line that makes the fake hang up instead of answering (the
+    /// daemon dying underneath an attached client).
+    close_on: Option<String>,
 }
 
 fn fake_daemon(
@@ -1665,6 +1668,7 @@ fn fake_daemon(
         delays,
         gen_replies,
         flag_replies,
+        close_on,
     } = script;
     let mut path = std::env::temp_dir();
     path.push(format!("par-mux-render-{tag}-{}.sock", std::process::id()));
@@ -1691,6 +1695,9 @@ fn fake_daemon(
             let trimmed = line.trim_end();
             if trimmed.is_empty() {
                 continue;
+            }
+            if close_on.as_deref() == Some(trimmed) {
+                break;
             }
             let name = trimmed.split_whitespace().next().unwrap_or("").to_owned();
             let wildcard = format!("{name} *");

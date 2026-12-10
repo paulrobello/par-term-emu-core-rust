@@ -74,6 +74,46 @@ fn exit_drained_in_a_resize_parks_pending_end() {
     );
 }
 
+/// PM-053: a daemon that dies under an attached render client ends the
+/// view as `ServerLost` (the entry exits non-zero with a message), a
+/// daemon `%exit` as `DaemonExited`, and a fresh or detached view has no
+/// reason (exit 0): a crash never reads as a detach.
+#[test]
+fn the_view_records_why_it_ended() {
+    let wait_for_end = |session: &mut WindowSession, conn: &mut _| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !session.drain_pushes(conn).is_break() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let (_rx, mut conn, mut session) = two_pane_session(
+        "end-reason-lost",
+        FakeScript {
+            close_on: Some("die".to_string()),
+            ..FakeScript::default()
+        },
+    );
+    let _ = conn.send_checked("die");
+    wait_for_end(&mut session, &mut conn);
+    assert_eq!(session.end_reason, Some(EndReason::ServerLost));
+
+    let mut notify = std::collections::HashMap::new();
+    notify.insert("bye".to_string(), "%exit".to_string());
+    let (_rx, mut conn, mut session) = two_pane_session(
+        "end-reason-exit",
+        FakeScript {
+            notify,
+            ..FakeScript::default()
+        },
+    );
+    let _ = conn.send_checked("bye");
+    wait_for_end(&mut session, &mut conn);
+    assert_eq!(session.end_reason, Some(EndReason::DaemonExited));
+
+    let (_rx, _conn, session) = two_pane_session("end-reason-detach", FakeScript::default());
+    assert_eq!(session.end_reason, None);
+}
+
 #[test]
 fn follow_tab_routes_typing_to_the_active_nonfirst_pane() {
     assert_follow_routes_typing("follow-tab", false, false);

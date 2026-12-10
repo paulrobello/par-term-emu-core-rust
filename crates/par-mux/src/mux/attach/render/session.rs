@@ -237,6 +237,8 @@ impl WindowSession {
                 }
                 other => {
                     if self.handle_event(other) == super::EventOutcome::End {
+                        self.end_reason
+                            .get_or_insert(super::EndReason::SessionEnded);
                         self.pending_end = true;
                     }
                 }

@@ -498,6 +498,10 @@ struct WindowSession {
     /// a refit's layout change consumed ([`Self::drain_around_layout`]);
     /// the pump ends the view on it right after the refit returns.
     pending_end: bool,
+    /// Why the view ended when the user did not detach: the entry turns
+    /// it into the exit message and code so a crash never reads as a
+    /// detach.
+    end_reason: Option<EndReason>,
     /// Pushes the seed drained before the view existed, in arrival
     /// order: the pump handles them ahead of the channel on its first
     /// drain, so an event that landed mid-seed (an agent's state change)
@@ -822,6 +826,7 @@ impl WindowSession {
             detach_requested: false,
             frame_hold_since: None,
             pending_end: false,
+            end_reason: None,
             deferred: std::collections::VecDeque::new(),
             geometry,
         }
@@ -947,6 +952,7 @@ impl WindowSession {
         if self.status_inflight.end
             || (self.status_inflight.dirty && self.refresh_status(conn) == EventOutcome::End)
         {
+            self.end_reason.get_or_insert(EndReason::SessionEnded);
             return std::ops::ControlFlow::Break(());
         }
         std::ops::ControlFlow::Continue(())
@@ -1039,6 +1045,7 @@ impl WindowSession {
         while let Some(event) = self.deferred.pop_front() {
             *handled = true;
             if self.handle_event(event) == EventOutcome::End {
+                self.end_reason.get_or_insert(EndReason::SessionEnded);
                 return std::ops::ControlFlow::Break(());
             }
         }
@@ -1047,6 +1054,7 @@ impl WindowSession {
                 Ok(event) => {
                     *handled = true;
                     if self.handle_event(event) == EventOutcome::End {
+                        self.end_reason.get_or_insert(EndReason::SessionEnded);
                         return std::ops::ControlFlow::Break(());
                     }
                 }
@@ -1054,6 +1062,7 @@ impl WindowSession {
                     return std::ops::ControlFlow::Continue(());
                 }
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.end_reason = Some(EndReason::ServerLost);
                     return std::ops::ControlFlow::Break(());
                 }
             }
@@ -1135,13 +1144,17 @@ impl WindowSession {
                 match event {
                     Ok(event) => {
                         if self.handle_event(event) == EventOutcome::End {
+                            self.end_reason.get_or_insert(EndReason::SessionEnded);
                             return std::ops::ControlFlow::Break(());
                         }
                     }
                     // Empty + disconnected: the reader thread ended and
                     // dropped the sender — the connection-ended signal
                     // (the recv-family disconnect contract).
-                    Err(_) => return std::ops::ControlFlow::Break(()),
+                    Err(_) => {
+                        self.end_reason = Some(EndReason::ServerLost);
+                        return std::ops::ControlFlow::Break(());
+                    }
                 }
             }
             recv(stdin.wake_rx()) -> msg => stdin.stash_wake(msg),
@@ -1481,7 +1494,10 @@ impl WindowSession {
                 self.on_layout_change(&window_layout, &window_visible_layout, &window_raw_flags);
                 EventOutcome::Continue
             }
-            TmuxNotification::Exit => EventOutcome::End,
+            TmuxNotification::Exit => {
+                self.end_reason = Some(EndReason::DaemonExited);
+                EventOutcome::End
+            }
             // The status facts that the payload does not carry (session
             // churn, window add/close, selection moves) re-query (the
             // contract's throttled re-query; one burst of events collapses
@@ -1659,6 +1675,17 @@ impl WindowSession {
         }
         false
     }
+}
+
+/// Why a render view ended without the user detaching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndReason {
+    /// The daemon closed or died under the client: an error exit.
+    ServerLost,
+    /// The daemon announced `%exit` (a graceful shutdown).
+    DaemonExited,
+    /// The shown session, and every session to land on, is gone.
+    SessionEnded,
 }
 
 /// What handling one event told the pump.
