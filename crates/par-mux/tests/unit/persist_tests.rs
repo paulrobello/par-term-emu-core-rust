@@ -3711,6 +3711,74 @@ fn the_state_file_is_metadata_only_and_panes_reference_grid_files() {
     );
 }
 
+#[test]
+fn blank_grid_sidecar_is_under_ten_kilobytes() {
+    let (dir, target) = temp_target("grid-compact");
+    let mut tree = tree();
+    tree.new_session("blank", 80, 24).unwrap();
+    let mut state = tree.to_persist_state();
+    let pane = &mut state.sessions[0].windows[0].panes[0];
+    let snapshot = pane.terminal.as_mut().unwrap();
+    for grid in [&mut snapshot.grid, &mut snapshot.alt_grid] {
+        grid.cells = vec![par_term_emu_core::cell::Cell::default(); 80 * 24];
+    }
+    write_state(&state, &target).unwrap();
+    let sidecar = fs::read_dir(dir.path().join("state.panes"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let size = sidecar.metadata().unwrap().len();
+    assert!(size < 10_000, "blank 80x24 sidecar is {size} bytes");
+    println!("blank 80x24 sidecar is {size} bytes");
+}
+
+#[test]
+fn compact_and_legacy_grid_sidecars_restore_the_same_cells() {
+    use par_term_emu_core::cell::Cell;
+
+    let (dir, target) = temp_target("grid-compact-compat");
+    let mut tree = tree();
+    tree.new_session("compat", 80, 24).unwrap();
+    let mut state = tree.to_persist_state();
+    let snapshot = state.sessions[0].windows[0].panes[0]
+        .terminal
+        .as_mut()
+        .unwrap();
+    snapshot.grid.cells = vec![Cell::default(); 80 * 24];
+    snapshot.alt_grid.cells = vec![Cell::default(); 80 * 24];
+    snapshot.grid.cells[83] = Cell::new('X');
+    snapshot.alt_grid.cells[99] = Cell::new('Y');
+    let legacy_bytes = serde_json::to_vec(snapshot).unwrap();
+    write_state(&state, &target).unwrap();
+    let path = fs::read_dir(dir.path().join("state.panes"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let load = || {
+        let Loaded::State(loaded) = load_or_quarantine(&target) else {
+            panic!("state should load")
+        };
+        let mut snapshot = loaded.sessions[0].windows[0].panes[0]
+            .terminal
+            .clone()
+            .unwrap();
+        super::format::clamp_restored_grid_dims(&mut snapshot);
+        snapshot
+    };
+    let compact = load();
+    fs::write(path, legacy_bytes).unwrap();
+    let legacy = load();
+    assert_eq!(compact.grid.cells, legacy.grid.cells);
+    assert_eq!(compact.alt_grid.cells, legacy.alt_grid.cells);
+    assert_eq!(compact.grid.cells.len(), 80 * 24);
+    assert_eq!(compact.alt_grid.cells.len(), 80 * 24);
+    assert_eq!(compact.grid.cells[83].c(), 'X');
+    assert_eq!(compact.alt_grid.cells[99].c(), 'Y');
+}
+
 /// Criterion 2 (card 01a1fa94ce7a): a save rewrites only the panes whose
 /// content changed. The grid revision is content-addressed (the snapshot
 /// cache's validity key), so an unchanged pane's revision file already

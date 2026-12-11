@@ -116,7 +116,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand --help 'Print help'
         }
         &'par-mux;attach'= {
-            cand -t 'Initial target (session/window/pane, tmux-style — resolves like a send-keys -t target); Phase A''s view attaches to it'
+            cand -t 'Initial session, window, or pane target (tmux-style)'
             cand --prefix 'Detach prefix key, tmux spelling (e.g. `C-b`); Phase A routes it'
             cand --mode 'Render pipeline: `render` (the default — the Phase B pane renderer with the input router: mode-aware key re-encode, mouse routing, wheel scrollback) or `passthrough` (pane bytes to the host terminal verbatim, Phase A). Absent = the `[client] mode` from the config file, else render'
             cand --socket 'Connect to an explicit socket path instead of the named default. The top-level `par-mux --socket PATH attach` spelling reaches here too: run_attach copies the global flag in when this one is absent'

@@ -62,8 +62,18 @@ pub(crate) fn split_grids_out_of(state: &mut PersistState) -> Vec<SplitGrid> {
     for session in &mut state.sessions {
         for window in &mut session.windows {
             for pane in &mut window.panes {
-                if let Some(snapshot) = pane.terminal.take() {
+                if let Some(mut snapshot) = pane.terminal.take() {
                     if let Some(rev) = pane.grid_rev.clone() {
+                        // Readers pad the visible grid to its saved dimensions.
+                        let blank = par_term_emu_core::cell::Cell::default();
+                        for grid in [&mut snapshot.grid, &mut snapshot.alt_grid] {
+                            let len = grid
+                                .cells
+                                .iter()
+                                .rposition(|cell| *cell != blank)
+                                .map_or(0, |i| i + 1);
+                            grid.cells.truncate(len);
+                        }
                         grids.push(SplitGrid {
                             pane_id: pane.id,
                             rev,

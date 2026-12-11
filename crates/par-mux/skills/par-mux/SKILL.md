@@ -245,7 +245,8 @@ or an emulator); `control` adds input for driving a program that must see
 raw bytes. Both exit 0 on the daemon's `%exit`, 1 when refused (a usage
 error or a `--size` over 1000x500 included), 2 on a mid-stream drop. For interactive single-pane use, run `par-mux attach -t %N`.
 
-Agent panes spawn with an env contract a script inside the pane can use:
+Agent panes spawn with an env contract a script inside the pane can use.
+This example assumes the default full-control pane socket:
 
 ```sh
 echo "pane=$PAR_MUX_PANE_ID session=$PAR_MUX_SESSION_ID window=$PAR_MUX_WINDOW_ID socket=$PAR_MUX_SOCKET bin=$PAR_MUX_BIN"

@@ -102,9 +102,7 @@ struct Cli {
     /// Permit replacing a binary inside an .app bundle (breaks signature/TCC).
     #[arg(long, requires = "self_update")]
     force_self_update: bool,
-    /// Named default socket path (par-mux::default_socket_path). Ignored if
-    /// --socket is set; if absent, `$PAR_MUX_SOCKET` decides before the
-    /// `default` name does.
+    /// Daemon label or absolute socket path. An explicit --socket takes precedence.
     #[arg(value_parser = parse_daemon_name)]
     name: Option<String>,
 
@@ -397,8 +395,7 @@ enum AttachCommand {
 #[cfg(feature = "attach")]
 #[derive(clap::Args, Debug)]
 struct AttachArgs {
-    /// Initial target (session/window/pane, tmux-style — resolves like a
-    /// send-keys -t target); Phase A's view attaches to it.
+    /// Initial session, window, or pane target (tmux-style).
     #[arg(short = 't', value_name = "TARGET")]
     target: Option<String>,
 
