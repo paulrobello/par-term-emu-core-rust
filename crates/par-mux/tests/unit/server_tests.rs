@@ -147,6 +147,7 @@ fn registration_after_a_death_delivers_the_held_exit_once() {
         done: false,
         announced: false,
         abort: Some(ConnectionAbort::none()),
+        live_pane_output: true,
     };
     registration.ensure(&tree, &clients, 7, &tx, &queued, &evicted);
     registration.ensure(&tree, &clients, 7, &tx, &queued, &evicted);
@@ -1469,6 +1470,7 @@ fn mutating_dispatches_broadcast_lifecycle_notifications_to_other_clients() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     // new-window broadcasts %window-add naming the new window.
@@ -1581,6 +1583,7 @@ fn session_set_changes_broadcast_sessions_changed() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     // Create side: new-session lands in the observer's channel.
@@ -1629,6 +1632,7 @@ fn show_notification_broadcasts_to_every_client() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
     let reply = dispatch(
         "show-notification -b 'see the log' build failed",
@@ -1662,6 +1666,7 @@ fn a_kill_pane_that_empties_the_session_broadcasts_sessions_changed() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
     dispatch(&format!("kill-pane -t {pane_id}"), 2, &tree, &clients, None);
     let lines = drain_broadcasts(&rx);
@@ -1704,6 +1709,7 @@ fn rename_and_kill_session_broadcast_their_notifications() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     dispatch(
@@ -1816,6 +1822,7 @@ fn split_window_dispatch_splits_and_broadcasts_a_layout_change() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     let reply = dispatch(
@@ -1965,6 +1972,7 @@ fn resize_pane_absolute_dispatches_and_tracks_the_terminals() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     let reply = dispatch(
@@ -2022,6 +2030,7 @@ fn refresh_client_size_report_resizes_the_window_and_broadcasts() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     let reply = dispatch(
@@ -2595,6 +2604,7 @@ fn a_client_at_the_item_bound_is_evicted_by_length() {
         Arc::new(AtomicUsize::new(0)),
         Arc::clone(&evicted),
         ConnectionAbort::none(),
+        true,
     ));
     for _ in 0..CLIENT_QUEUE_MAX_ITEMS {
         tx.send(String::new()).expect("queue accepts");
@@ -2623,6 +2633,7 @@ fn a_stalled_client_is_evicted_and_a_draining_sibling_keeps_every_line() {
         Arc::new(AtomicUsize::new(0)),
         Arc::clone(&stalled_flag),
         ConnectionAbort::none(),
+        true,
     ));
     // The sibling: drains as lines arrive, like a healthy reader thread.
     // The counter here is the writer's half in production, so the drain
@@ -2636,6 +2647,7 @@ fn a_stalled_client_is_evicted_and_a_draining_sibling_keeps_every_line() {
         Arc::clone(&sibling_queued),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     let mut pushed = 0usize;
@@ -2709,6 +2721,7 @@ fn a_slow_draining_client_is_evicted_once_its_backlog_passes_the_cap() {
         Arc::new(AtomicUsize::new(0)),
         Arc::clone(&flag),
         ConnectionAbort::none(),
+        true,
     ));
 
     // Drains exactly one line per two pushes — continuously, but at
@@ -2768,6 +2781,7 @@ fn the_aggregate_cap_evicts_the_deepest_queue() {
             Arc::clone(&counter),
             Arc::clone(&flag),
             ConnectionAbort::none(),
+            true,
         ));
         channels.push((id, rx));
         flags.push((id, flag));
@@ -2842,6 +2856,7 @@ fn the_aggregate_cap_spares_shallow_queues() {
             Arc::new(AtomicUsize::new(shallow)),
             Arc::new(AtomicBool::new(false)),
             ConnectionAbort::none(),
+            true,
         ));
         receivers.push(rx);
     }
@@ -3249,7 +3264,7 @@ fn exit_flush_survives_scripted_writer_delay() {
             .lock()
             .iter()
             .find(|(id, ..)| *id == client_id)
-            .map(|(_, _, queued, evicted, _)| {
+            .map(|(_, _, queued, evicted, ..)| {
                 (
                     queued.load(std::sync::atomic::Ordering::Relaxed),
                     evicted.load(std::sync::atomic::Ordering::Relaxed),
@@ -3750,6 +3765,7 @@ fn workspace_commands_dispatch_and_broadcast() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         ConnectionAbort::none(),
+        true,
     ));
 
     // new-workspace replies with the id, selects it, and cues the roster.
@@ -3876,6 +3892,7 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
         Arc::clone(&queued),
         Arc::clone(&evicted),
         ConnectionAbort::none(),
+        true,
     ));
 
     // First chunk: generation advanced (never-forwarded sentinel), so the

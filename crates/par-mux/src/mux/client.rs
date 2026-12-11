@@ -72,6 +72,11 @@ const CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS: usize =
 /// How long `connect_or_spawn_at` keeps retrying after spawning a daemon.
 const SPAWN_CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 
+/// First command on a one-shot control connection. Older daemons ignore the
+/// option and acknowledge a targetless, sizeless refresh as a no-op.
+#[doc(hidden)]
+pub const COMMAND_ONLY_PRELUDE: &str = "refresh-client --no-pane-output";
+
 /// A control-mode client connected (or connectable) to a par-mux daemon.
 pub struct MuxClient {
     writer: LocalStream,

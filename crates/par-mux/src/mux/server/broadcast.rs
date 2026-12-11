@@ -21,17 +21,26 @@ use crate::mux::ids::SessionId;
 /// eviction also aborts the blocked I/O through the entry's
 /// [`ConnectionAbort`].
 pub(crate) fn push_to_clients(clients: &Clients, line: String) {
-    push_to_clients_skipping(clients, None, line);
+    fan_out(clients, None, BroadcastKind::General, line);
 }
 
 /// [`push_to_clients`] skipping one client (the announcement's subject, who
 /// must not hear about itself). Eviction rules are identical.
 pub(super) fn push_to_clients_except(clients: &Clients, skip: u64, line: String) {
-    push_to_clients_skipping(clients, Some(skip), line);
+    fan_out(clients, Some(skip), BroadcastKind::General, line);
 }
 
-pub(super) fn push_to_clients_skipping(clients: &Clients, skip: Option<u64>, line: String) {
+enum BroadcastKind {
+    General,
+    LivePaneOutput,
+}
+
+fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: String) {
     let mut clients = clients.lock();
+    let subscribed = |entry: &ClientEntry| match kind {
+        BroadcastKind::General => true,
+        BroadcastKind::LivePaneOutput => entry.5,
+    };
     // Aggregate byte bound (ARC-008): the per-client budget alone lets K
     // stalled clients pin K x CLIENT_QUEUE_BYTES, so once the summed queue
     // byte counters cross [`CLIENT_QUEUE_AGGREGATE_BYTES`] the client
@@ -45,21 +54,24 @@ pub(super) fn push_to_clients_skipping(clients: &Clients, skip: Option<u64>, lin
     // eviction.
     let aggregate: usize = clients
         .iter()
-        .map(|(_, _, queued, _, _)| queued.load(Ordering::Relaxed))
+        .filter(|entry| subscribed(entry))
+        .map(|(_, _, queued, ..)| queued.load(Ordering::Relaxed))
         .sum();
     let victim = if aggregate >= CLIENT_QUEUE_AGGREGATE_BYTES {
         clients
             .iter()
-            .filter(|(id, _, queued, _, _)| {
+            .filter(|entry| subscribed(entry))
+            .filter(|(id, _, queued, ..)| {
                 skip != Some(*id) && queued.load(Ordering::Relaxed) >= CLIENT_QUEUE_BYTES / 4
             })
-            .max_by_key(|(_, _, queued, _, _)| queued.load(Ordering::Relaxed))
-            .map(|(id, _, _, _, _)| *id)
+            .max_by_key(|(_, _, queued, ..)| queued.load(Ordering::Relaxed))
+            .map(|(id, ..)| *id)
     } else {
         None
     };
-    clients.retain(|(id, tx, queued, evicted, abort)| {
-        if skip == Some(*id) {
+    clients.retain(|entry| {
+        let (id, tx, queued, evicted, abort, _) = entry;
+        if skip == Some(*id) || !subscribed(entry) {
             return true;
         }
         if victim == Some(*id) {
@@ -219,9 +231,9 @@ pub(crate) fn pane_output_sink(
             let mut combined = String::with_capacity(line.len() + damage.len());
             combined.push_str(&line);
             combined.push_str(&damage);
-            push_to_clients(&sinks, combined);
+            fan_out(&sinks, None, BroadcastKind::LivePaneOutput, combined);
         } else {
-            push_to_clients(&sinks, line);
+            fan_out(&sinks, None, BroadcastKind::LivePaneOutput, line);
         }
     }
 }

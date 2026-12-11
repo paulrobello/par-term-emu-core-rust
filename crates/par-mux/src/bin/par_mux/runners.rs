@@ -106,23 +106,40 @@ fn run_command_budgeted(
     let budget = par_mux::mux::command::reply_timeout(command)
         .or(default_budget)
         .unwrap_or(par_mux::mux::client::REPLY_TIMEOUT);
-    let sent = client.send_checked_timeout(command, budget);
-    let reply = match sent {
-        Ok(reply) => reply,
+    let deadline = std::time::Instant::now() + budget;
+    let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    match client.send_checked_timeout(par_mux::mux::client::COMMAND_ONLY_PRELUDE, remaining()) {
+        Ok(reply) if reply.ok => {}
+        Ok(reply) => {
+            eprintln!(
+                "par-mux: command prelude rejected: {}",
+                reply.body.join("\n")
+            );
+            return ExitCode::from(1);
+        }
         Err(err) => {
-            // A pane endpoint (ENH-039) answers a control command with one
-            // {"error":"hook-only endpoint"} JSON line and closes — no
-            // %begin/%end block, so the client sees a closed connection.
-            // Only that failure is probed, and the probe never carries
-            // `command` (see `pane_endpoint_refusal`): the command has
-            // already reached the daemon.
-            if err.kind() == std::io::ErrorKind::ConnectionAborted && pane_endpoint_refusal(path) {
+            // Hook-only endpoints close with an unframed JSON diagnostic.
+            if err.kind() == std::io::ErrorKind::ConnectionAborted
+                && pane_endpoint_refusal(path, remaining())
+            {
                 eprintln!(
                     "par-mux: this pane has hook-only access; start the daemon with \
                      --expose-control-socket"
                 );
                 return ExitCode::from(1);
             }
+            eprintln!("par-mux: command prelude failed: {err}; command not sent");
+            return ExitCode::from(2);
+        }
+    }
+    let remaining = remaining();
+    if remaining.is_zero() {
+        eprintln!("par-mux: reply budget expired during the command prelude; command not sent");
+        return ExitCode::from(2);
+    }
+    let reply = match client.send_checked_timeout(command, remaining) {
+        Ok(reply) => reply,
+        Err(err) => {
             // Only the command name: arguments may carry set-environment
             // values, which can be secrets.
             let name = command.split_whitespace().next().unwrap_or_default();
@@ -217,13 +234,13 @@ fn discovery_base(cli: &Cli) -> std::path::PathBuf {
 /// the endpoint's hook-only error — the one-JSON-line reply a `MuxClient`
 /// cannot parse into a reply block.
 ///
-/// The probe never carries the failed command. That line already reached
-/// the daemon, so re-sending it ran it a second time: one `new-window`
-/// opened two worker windows when a loaded daemon's reply outlasted the
-/// client's budget (card 01a257fc96e2). One line is read and one reply
-/// budget waited — a control daemon answers `version` and then keeps the
-/// connection open.
-fn pane_endpoint_refusal(path: &std::path::Path) -> bool {
+/// The probe reads just one line: a control daemon answers `version` and
+/// keeps the connection open. It runs only before the user command is sent.
+fn pane_endpoint_refusal(path: &std::path::Path, budget: std::time::Duration) -> bool {
+    if budget.is_zero() {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + budget;
     use interprocess::TryClone as _;
     use std::io::{BufRead, BufReader, Write as _};
     use std::sync::mpsc;
@@ -248,7 +265,7 @@ fn pane_endpoint_refusal(path: &std::path::Path) -> bool {
         let read = BufReader::new(stream).read_line(&mut line);
         let _ = tx.send(read.is_ok_and(|n| n > 0) && line.contains("hook-only endpoint"));
     });
-    rx.recv_timeout(par_mux::mux::client::REPLY_TIMEOUT)
+    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .unwrap_or(false)
 }
 
@@ -648,10 +665,44 @@ mod run_command_tests {
     /// How long a test waits for `run_command` to return.
     const RETURN_BOUND: Duration = Duration::from_secs(10);
 
-    /// A daemon stand-in on a fresh socket. Each connection is read for
-    /// one command line on its own thread and the line is recorded before
-    /// `answer` runs with the connection's index (0 is the command's
-    /// own), the line and the stream. Returning drops the connection.
+    const PRELUDE: &str = "refresh-client --no-pane-output";
+
+    #[test]
+    fn command_only_consumes_the_prelude_reply_then_sends_the_command_once() {
+        let daemon = FakeDaemon::start("prelude", true, |_, _, mut reader| {
+            let stream = reader.get_mut();
+            write!(stream, "%begin 1 2 1\ncommand rejected\n%error 1 2 1\n").unwrap();
+            stream.flush().unwrap();
+        });
+        assert_eq!(
+            run_command(&daemon.path, "version"),
+            std::process::ExitCode::from(1)
+        );
+        assert_eq!(daemon.lines(), [PRELUDE, "version"]);
+    }
+
+    #[test]
+    fn command_only_stops_after_a_framed_prelude_rejection() {
+        let (done, trailing) = mpsc::channel();
+        let daemon = FakeDaemon::start("rejection", false, move |_, _, mut reader| {
+            let stream = reader.get_mut();
+            write!(stream, "%begin 1 1 1\nprelude rejected\n%error 1 1 1\n").unwrap();
+            stream.flush().unwrap();
+            let mut line = String::new();
+            let _ = done.send(reader.read_line(&mut line));
+        });
+        assert_eq!(
+            run_command(&daemon.path, "version"),
+            std::process::ExitCode::from(1)
+        );
+        assert_eq!(trailing.recv_timeout(RETURN_BOUND).unwrap().unwrap(), 0);
+        assert_eq!(daemon.lines(), [PRELUDE]);
+    }
+
+    /// A daemon stand-in on a fresh socket. Each connection is read on its
+    /// own thread. Read lines are recorded, and the first connection can
+    /// acknowledge the prelude before handing the next line to `answer`.
+    /// Returning from `answer` drops the connection.
     struct FakeDaemon {
         _dir: tempfile::TempDir,
         path: PathBuf,
@@ -661,7 +712,8 @@ mod run_command_tests {
     impl FakeDaemon {
         fn start(
             tag: &str,
-            answer: impl Fn(usize, &str, LocalStream) + Send + Sync + 'static,
+            with_prelude: bool,
+            answer: impl Fn(usize, &str, BufReader<LocalStream>) + Send + Sync + 'static,
         ) -> Self {
             let dir = tempfile::Builder::new()
                 .prefix("par-mux-cmd-")
@@ -678,14 +730,25 @@ mod run_command_tests {
                     std::thread::spawn(move || {
                         let mut reader = BufReader::new(stream);
                         let mut line = String::new();
-                        // One command per connection: that is all the CLI
-                        // sends before it waits.
                         if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
                             return;
                         }
-                        let line = line.trim_end().to_string();
-                        let _ = tx.send(line.clone());
-                        answer(index, &line, reader.into_inner());
+                        let _ = tx.send(line.trim_end().to_string());
+                        if with_prelude && index == 0 && line.trim_end() == PRELUDE {
+                            // The old daemon's no-op refresh-client still returns a framed success.
+                            let stream = reader.get_mut();
+                            if stream.write_all(b"%begin 1 1 1\n%end 1 1 1\n").is_err()
+                                || stream.flush().is_err()
+                            {
+                                return;
+                            }
+                            line.clear();
+                            if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                                return;
+                            }
+                            let _ = tx.send(line.trim_end().to_string());
+                        }
+                        answer(index, line.trim_end(), reader);
                     });
                 }
             });
@@ -714,10 +777,10 @@ mod run_command_tests {
     /// re-probe re-sent the command, and the daemon ran it again.
     #[test]
     fn a_command_whose_reply_outlasts_its_budget_is_sent_once() {
-        let daemon = FakeDaemon::start("lateanswer", move |_, _, mut stream| {
+        let daemon = FakeDaemon::start("lateanswer", true, move |_, _, mut reader| {
             // A loaded daemon: the command has run and its reply is late.
             std::thread::sleep(TEST_BUDGET * 2);
-            reply_block(&mut stream, "@9");
+            reply_block(reader.get_mut(), "@9");
         });
         let command = "new-window -t $0 -- echo once";
 
@@ -731,7 +794,7 @@ mod run_command_tests {
         std::thread::sleep(NO_RESEND_GRACE);
         assert_eq!(
             daemon.lines(),
-            vec![command.to_string()],
+            [PRELUDE, command],
             "the command reaches the daemon exactly once"
         );
     }
@@ -741,7 +804,7 @@ mod run_command_tests {
     /// them all.
     #[test]
     fn status_against_an_unresponsive_daemon_returns_within_its_budget() {
-        let daemon = FakeDaemon::start("silent", |_, _, stream| {
+        let daemon = FakeDaemon::start("silent", false, |_, _, stream| {
             // Hold the connection open and never answer.
             std::thread::sleep(Duration::from_secs(30));
             drop(stream);
@@ -760,10 +823,11 @@ mod run_command_tests {
 
     /// A pane endpoint answers with one JSON line and closes; the message
     /// that names the condition is looked for by a probe, and the probe
-    /// must not carry the command again.
+    /// must not carry the user command at all.
     #[test]
-    fn a_hook_only_endpoint_is_named_without_resending_the_command() {
-        let daemon = FakeDaemon::start("hookonly", |_, _, mut stream| {
+    fn command_only_hook_endpoint_is_named_without_sending_the_command() {
+        let daemon = FakeDaemon::start("hookonly", false, |_, _, mut reader| {
+            let stream = reader.get_mut();
             let _ = writeln!(stream, "{{\"error\":\"hook-only endpoint\"}}");
             let _ = stream.flush();
         });
@@ -775,20 +839,7 @@ mod run_command_tests {
             std::process::ExitCode::from(1),
             "the hook-only refusal takes the exit-1 path"
         );
-        let lines = daemon.lines();
-        assert_eq!(
-            lines.first().map(String::as_str),
-            Some("list-panes"),
-            "the command is sent: {lines:?}"
-        );
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|line| line.as_str() == "list-panes")
-                .count(),
-            1,
-            "and is never re-sent: {lines:?}"
-        );
+        assert_eq!(daemon.lines(), [PRELUDE, "version"]);
     }
 
     /// The probe used to read until the peer closed. A control daemon
@@ -796,13 +847,13 @@ mod run_command_tests {
     /// send the CLI stayed blocked on it.
     #[test]
     fn a_probe_against_a_control_daemon_returns() {
-        let daemon = FakeDaemon::start("controlprobe", |index, _, mut stream| {
+        let daemon = FakeDaemon::start("controlprobe", false, |index, _, mut reader| {
             if index == 0 {
                 // The command's own connection: the daemon goes away
                 // before it answers.
                 return;
             }
-            reply_block(&mut stream, "par-mux 0.0.0");
+            reply_block(reader.get_mut(), "par-mux 0.0.0");
             // A control daemon keeps serving the connection it answered.
             std::thread::sleep(Duration::from_secs(30));
         });
@@ -819,8 +870,8 @@ mod run_command_tests {
         assert_eq!(code, std::process::ExitCode::from(2));
         assert_eq!(
             daemon.lines(),
-            ["new-window -t $0", "version"],
-            "the failed command once, then the read-only probe"
+            [PRELUDE, "version"],
+            "the failed prelude, then the read-only probe"
         );
     }
 }

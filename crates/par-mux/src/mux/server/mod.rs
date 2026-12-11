@@ -220,13 +220,15 @@ use reap::*;
 /// eviction flag [`push_to_clients`] sets when the queue overflows — the
 /// connection's own threads poll it to tear down (ENH-012) — and the
 /// abort handle that unblocks those threads on Windows, where no timeout
-/// ever wakes them.
+/// ever wakes them. The last field is whether this connection subscribes to
+/// live pane output, fixed at registration.
 pub(crate) type ClientEntry = (
     u64,
     ClientTx,
     Arc<AtomicUsize>,
     Arc<AtomicBool>,
     ConnectionAbort,
+    bool,
 );
 pub(crate) type Clients = Arc<Mutex<Vec<ClientEntry>>>;
 

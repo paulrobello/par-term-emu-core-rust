@@ -69,8 +69,8 @@ pub(super) fn cmd_refresh_client(
     }
     match (pane, size) {
         (None, Some(size)) => refresh_newest_window(ctx, size, chrome),
-        // Sizeless and targetless is meaningless (the parser
-        // rejects it), but dispatch stays total: an empty ok.
+        // A targetless, sizeless refresh is a no-op. The one-shot
+        // prelude relies on this reply even on older daemons.
         (None, None) => Outcome::ok(ctx, ""),
         (Some(pane), size) => {
             let resolved = ctx.tree.lock().resolve_pane_target(pane);

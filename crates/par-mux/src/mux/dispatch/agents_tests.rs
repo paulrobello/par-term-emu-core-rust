@@ -1631,6 +1631,7 @@ fn kill_pane_of_a_claimed_pane_broadcasts_the_release() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     f.report("claude", "blocked", 1);
     assert!(
@@ -1682,6 +1683,7 @@ fn kill_window_of_a_claimed_pane_broadcasts_the_release() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     f.report("claude", "blocked", 1);
     assert!(
@@ -1722,6 +1724,7 @@ fn kill_session_of_a_claimed_pane_broadcasts_the_release() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     f.report("claude", "blocked", 1);
     assert!(
@@ -1767,6 +1770,7 @@ fn kill_workspace_of_a_claimed_pane_broadcasts_the_release() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     f.report("claude", "blocked", 1);
     assert!(

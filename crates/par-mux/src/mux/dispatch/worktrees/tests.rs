@@ -298,6 +298,7 @@ fn kill_workspace_group_broadcasts_releases_for_linked_members() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     let a = Harness::workspace_id(&h.ok(&format!("worktree-create -c {} -b a", quoted(&repo))));
     let parent = h.tree.lock().repo_workspace(&repo).unwrap();
@@ -393,6 +394,7 @@ fn worktree_remove_force_broadcasts_releases_for_claimed_panes() {
         Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     let linked =
         Harness::workspace_id(&h.ok(&format!("worktree-create -c {} -b wip", quoted(&repo))));

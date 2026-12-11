@@ -106,6 +106,7 @@ fn target_less_refresh_client_sizes_the_newest_active_window() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
     let (second_window, pane) = {
         let guard = tree.lock();
@@ -190,6 +191,7 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(false)),
             crate::mux::ipc::ConnectionAbort::none(),
+            true,
         ));
         (tx, rx)
     };
@@ -568,6 +570,7 @@ fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicBool::new(false)),
         crate::mux::ipc::ConnectionAbort::none(),
+        true,
     ));
 
     let reply = run(&format!("respawn-pane -k -t {pane}"));
@@ -1098,6 +1101,7 @@ impl Harness {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(false)),
             crate::mux::ipc::ConnectionAbort::none(),
+            true,
         ));
         Self {
             tree,
@@ -1118,6 +1122,7 @@ impl Harness {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(false)),
             crate::mux::ipc::ConnectionAbort::none(),
+            true,
         ));
         Self {
             tree,

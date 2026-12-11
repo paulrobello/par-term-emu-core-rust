@@ -17,6 +17,7 @@ pub(super) struct Registration {
     /// missed.
     pub(super) announced: bool,
     pub(super) abort: Option<ConnectionAbort>,
+    pub(super) live_pane_output: bool,
 }
 
 impl Registration {
@@ -51,6 +52,7 @@ impl Registration {
                 Arc::clone(queued),
                 Arc::clone(evicted),
                 self.abort.take().expect("abort is registered once"),
+                self.live_pane_output,
             ));
             lines
         };
@@ -203,6 +205,7 @@ pub(super) fn handle_client(
         done: false,
         announced: false,
         abort: Some(abort),
+        live_pane_output: true,
     };
 
     if spawn_writer(
@@ -408,7 +411,7 @@ fn take_final_marker(item: String) -> (bool, String) {
 /// wakes the threads, and a `CancelIoEx` on Windows, where nothing else
 /// would.
 fn cancel_connection_io(clients: &Clients, client_id: u64) {
-    if let Some((.., abort)) = clients.lock().iter().find(|(id, ..)| *id == client_id) {
+    if let Some((.., abort, _)) = clients.lock().iter().find(|(id, ..)| *id == client_id) {
         abort.cancel_blocked_io();
     }
 }
@@ -445,7 +448,7 @@ pub(super) fn pane_stream_passes(line: &str, pane: &str) -> bool {
 /// nothing the writer can deliver anyway, and the entry must tear down.
 fn end_connection_with(clients: &Clients, client_id: u64, line: &str) {
     let guard = clients.lock();
-    if let Some((_, tx, queued, evicted, _)) = guard.iter().find(|(id, ..)| *id == client_id) {
+    if let Some((_, tx, queued, evicted, ..)) = guard.iter().find(|(id, ..)| *id == client_id) {
         let item = final_item(line);
         if tx.try_send(item.clone()).is_ok() {
             queued.fetch_add(item.len(), Ordering::Relaxed);
@@ -539,7 +542,7 @@ fn spawn_pane_stream_watch(
                         // raise the flag — the Unix writer's poll abandons the
                         // connection — and abort the blocked pipe I/O the
                         // Windows reader needs woken.
-                        if let Some((_, _, _, evicted, _)) =
+                        if let Some((_, _, _, evicted, ..)) =
                             clients.lock().iter().find(|(id, ..)| *id == client_id)
                         {
                             evicted.store(true, Ordering::Relaxed);
@@ -731,6 +734,10 @@ impl Connection {
     }
 
     fn on_control(&mut self, command: crate::mux::command::MuxCommand, line: &str) -> Flow {
+        // Only the standalone prelude can opt out, and only on initial registration.
+        if !self.registration.done && line == crate::mux::client::COMMAND_ONLY_PRELUDE {
+            self.registration.live_pane_output = false;
+        }
         let command_number = self.next_command();
         let client_id = self.client_id;
         if let Some(mode) = self.stream {
@@ -1275,6 +1282,74 @@ pub(super) fn test_writer_delay_arm() {
 #[cfg(test)]
 pub(super) fn test_writer_delay_release() {
     TEST_WRITER_DELAY.store(false, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod output_subscription_tests {
+    use super::*;
+
+    #[test]
+    fn command_only_registration_skips_live_output_and_still_gets_lifecycle_pushes() {
+        let clients: Clients = Arc::default();
+        let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+            crate::mux::dispatch::tests::DeadPaneFactory,
+        ))));
+        let epoch: OutputEpoch = Arc::default();
+        let connect = |client_id: u64| {
+            let (tx, rx) = client_channel();
+            let connection = Connection {
+                client_id,
+                tree: Arc::clone(&tree),
+                clients: Arc::clone(&clients),
+                persist: None,
+                shutdown: None,
+                config: None,
+                layouts_dir: None,
+                tx,
+                queued: Arc::default(),
+                evicted: Arc::default(),
+                registration: Registration {
+                    done: false,
+                    announced: false,
+                    abort: Some(ConnectionAbort::none()),
+                    live_pane_output: true,
+                },
+                command_number: 0,
+                stream: None,
+                hook_only: false,
+                output_epoch: Arc::clone(&epoch),
+                peer: None,
+            };
+            (connection, rx)
+        };
+        let (mut command, command_rx) = connect(1);
+        let (mut subscriber, subscriber_rx) = connect(2);
+        command.on_line("refresh-client --no-pane-output".into());
+        assert!(!reply_is_error(&command_rx.try_recv().unwrap()));
+        subscriber.on_line("version".into());
+        subscriber_rx.try_recv().unwrap();
+        subscriber.on_line("refresh-client --no-pane-output".into());
+        subscriber_rx.try_recv().unwrap();
+
+        let output = pane_output_sink(&clients, PaneId(3), &epoch);
+        output(b"a", 1, 2, &[(0, 0)]);
+        output(b"b", 1, 3, &[]);
+        let pair = subscriber_rx.try_recv().unwrap();
+        assert!(pair.starts_with("%output %3 "));
+        assert!(pair.contains("\n%pane-damage %3 "));
+        let raw = subscriber_rx.try_recv().unwrap();
+        assert!(raw.starts_with("%output %3 "));
+        assert!(!raw.contains("%pane-damage"));
+        assert!(command_rx.is_empty());
+        assert_eq!(command.queued.load(Ordering::Relaxed), 0);
+        assert!(!command.evicted.load(Ordering::Relaxed));
+
+        push_to_clients(&clients, "%pane-exited %3 0\n".into());
+        assert_eq!(command_rx.try_recv().unwrap(), "%pane-exited %3 0\n");
+        assert_eq!(subscriber_rx.try_recv().unwrap(), "%pane-exited %3 0\n");
+        command.on_line("version".into());
+        assert!(!reply_is_error(&command_rx.try_recv().unwrap()));
+    }
 }
 
 /// The seed/replay export race check's retry contract, pinned against the

@@ -1427,6 +1427,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             Arc::new(AtomicBool::new(false)),
             crate::mux::ipc::ConnectionAbort::none(),
+            true,
         )]));
 
         // First sweep: project None→Some is a change, so exactly one
