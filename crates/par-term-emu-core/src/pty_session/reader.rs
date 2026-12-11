@@ -10,6 +10,7 @@ use parking_lot::{Condvar, Mutex};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
 use std::thread;
 
 /// Whether a PTY read error means the pty is dead and the reader must
@@ -94,7 +95,7 @@ impl PtySession {
         mut reader: Box<dyn Read + Send>,
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         child_pid: Option<u32>,
-    ) {
+    ) -> std::io::Result<()> {
         let terminal = Arc::clone(&self.terminal);
         let running = Arc::clone(&self.running);
         let update_generation = Arc::clone(&self.update_generation);
@@ -114,7 +115,7 @@ impl PtySession {
         #[cfg(test)]
         let first_read_delay = self.first_read_delay;
 
-        let handle = thread::spawn(move || {
+        let handle = super::spawn_worker("pty-reader", move || {
             let mut buffer = [0u8; 16384];
             // The damage chain anchor (card 01a19ca4): every chunk's ranges
             // are computed since the previous chunk's generation, so a
@@ -378,9 +379,10 @@ impl PtySession {
                     }
                 }
             }
-        });
+        })?;
 
         self.reader_thread = Some(handle);
+        Ok(())
     }
 }
 
@@ -477,11 +479,13 @@ mod tests {
         // The reader stops after its early generation bump but before it
         // requests the terminal write lock. A seed can still take a read lock.
         let block_apply = manager.lock();
-        session.start_reader_thread(
-            Box::new(GatedRead(Some(gate))),
-            Arc::new(Mutex::new(Box::new(std::io::sink()))),
-            None,
-        );
+        session
+            .start_reader_thread(
+                Box::new(GatedRead(Some(gate))),
+                Arc::new(Mutex::new(Box::new(std::io::sink()))),
+                None,
+            )
+            .expect("the reader starts");
         let before = session.update_generation();
         start.send(()).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -559,7 +563,9 @@ mod tests {
             Arc::new(Mutex::new(Box::new(std::io::sink())));
         let gen_before = session.update_generation();
 
-        session.start_reader_thread(Box::new(reader), writer, None);
+        session
+            .start_reader_thread(Box::new(reader), writer, None)
+            .expect("the reader starts");
 
         // The reader must exit promptly: running flips and the read count
         // stops growing (a spinning loop would keep incrementing `reads`).

@@ -49,6 +49,57 @@ use std::thread::JoinHandle;
 
 mod reader;
 
+/// Spawn a named PTY worker thread (input writer, reader). A spawn failure
+/// is returned, never panicked, so `spawn()` can roll the half-built
+/// session back and report it.
+fn spawn_worker(
+    name: &str,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<JoinHandle<()>> {
+    #[cfg(test)]
+    if let Some(err) = test_seam::take(name) {
+        return Err(err);
+    }
+    std::thread::Builder::new().name(name.into()).spawn(body)
+}
+
+/// Deterministic startup-failure injection. Thread-local because
+/// `spawn()` runs entirely on the calling thread, so parallel tests cannot
+/// trip each other's injection.
+#[cfg(test)]
+mod test_seam {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static FAIL_AT: RefCell<Option<&'static str>> = const { RefCell::new(None) };
+        static LAST_CHILD_PID: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Fail the next startup step named `point` on this thread.
+    pub(super) fn fail_next(point: &'static str) {
+        FAIL_AT.with(|f| *f.borrow_mut() = Some(point));
+    }
+
+    /// Consume the injection if it targets `point`.
+    pub(super) fn take(point: &str) -> Option<std::io::Error> {
+        FAIL_AT.with(|f| {
+            let mut slot = f.borrow_mut();
+            (*slot == Some(point)).then(|| {
+                *slot = None;
+                std::io::Error::other(format!("injected {point} failure"))
+            })
+        })
+    }
+
+    pub(super) fn record_child_pid(pid: Option<u32>) {
+        LAST_CHILD_PID.with(|c| c.set(pid));
+    }
+
+    pub(super) fn last_child_pid() -> Option<u32> {
+        LAST_CHILD_PID.with(Cell::get)
+    }
+}
+
 // `PtySession` methods by concern (ARC-003): spawn/lifecycle, input and
 // resize I/O, terminal queries, update generation, coprocess forwarding.
 mod coprocess;

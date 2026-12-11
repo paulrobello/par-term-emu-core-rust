@@ -2433,7 +2433,8 @@ fn input_queue_latches_tty_errors_sticky() {
         Arc::new(Mutex::new(Box::new(AlwaysFail))),
         Arc::clone(&session.terminal),
         Arc::clone(&session.recording_flag),
-    );
+    )
+    .expect("the drain thread starts");
 
     let _ = queue.write(b"first");
     // One drain iteration later the latch is set for certain.
@@ -2451,4 +2452,77 @@ fn input_queue_latches_tty_errors_sticky() {
         queue.write(b"third").is_err(),
         "writes after shutdown must fail"
     );
+}
+
+/// A startup failure after the child exists must roll the session back to
+/// its never-started shape and reap the child (no leaked process, no
+/// half-installed workers), and the same session must spawn cleanly again.
+#[cfg(unix)]
+fn assert_rolled_back(session: &PtySession, label: &str) {
+    assert!(!session.is_running(), "{label}: running must be false");
+    assert!(session.child.is_none(), "{label}: child handle leaked");
+    assert!(session.pty_master.is_none(), "{label}: master leaked");
+    assert!(session.writer.is_none(), "{label}: writer leaked");
+    assert!(session.input_queue.is_none(), "{label}: input queue leaked");
+    assert!(
+        session.reader_thread.is_none(),
+        "{label}: reader thread leaked"
+    );
+    assert!(session.child_pid.is_none(), "{label}: pid retained");
+    let pid = test_seam::last_child_pid().expect("a child was spawned before the failure");
+    // SAFETY: signal 0 only probes for existence.
+    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+    assert!(!alive, "{label}: child {pid} still exists after rollback");
+}
+
+#[cfg(unix)]
+fn assert_respawn_works(session: &mut PtySession) {
+    session
+        .spawn("/usr/bin/true", &[])
+        .expect("the session spawns again after a rolled-back failure");
+    let _ = session.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn input_writer_thread_failure_fails_spawn_and_rolls_back() {
+    let mut session = new_test_session(80, 24, 100);
+    test_seam::fail_next("pty-input-writer");
+    let err = session
+        .spawn("/bin/sleep", &["30"])
+        .expect_err("a dead input writer must fail spawn, not report Ok");
+    assert!(
+        err.to_string().contains("pty-input-writer"),
+        "error names the failed worker: {err}"
+    );
+    assert_rolled_back(&session, "input writer");
+    assert_respawn_works(&mut session);
+}
+
+#[cfg(unix)]
+#[test]
+fn reader_thread_failure_fails_spawn_and_rolls_back() {
+    let mut session = new_test_session(80, 24, 100);
+    test_seam::fail_next("pty-reader");
+    let err = session
+        .spawn("/bin/sleep", &["30"])
+        .expect_err("a reader start failure must fail spawn, not panic");
+    assert!(
+        err.to_string().contains("pty-reader"),
+        "error names the failed worker: {err}"
+    );
+    assert_rolled_back(&session, "reader");
+    assert_respawn_works(&mut session);
+}
+
+#[cfg(unix)]
+#[test]
+fn writer_handle_failure_reaps_the_spawned_child() {
+    let mut session = new_test_session(80, 24, 100);
+    test_seam::fail_next("take-writer");
+    session
+        .spawn("/bin/sleep", &["30"])
+        .expect_err("a writer handle failure must fail spawn");
+    assert_rolled_back(&session, "take_writer");
+    assert_respawn_works(&mut session);
 }

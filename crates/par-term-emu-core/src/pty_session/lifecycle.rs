@@ -27,6 +27,13 @@ pub fn dropped_by_name(name: &str) -> bool {
     DROP_VARS.contains(&name) || name.starts_with("PAR_MUX_")
 }
 
+/// Kill and reap a child whose session never finished starting, so a failed
+/// `spawn()` leaves no orphan. Best effort: the child may already be gone.
+fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 impl PtySession {
     /// The environment a spawn inherits: the real process env, or the test
     /// override when one is set.
@@ -490,17 +497,53 @@ impl PtySession {
             drop(slave);
             None
         };
+        #[cfg(test)]
+        test_seam::record_child_pid(child.process_id());
 
-        // Get the master reader
-        let reader = master
-            .try_clone_reader()
-            .map_err(|e| PtyError::ProcessSpawnError(e.to_string()))?;
+        // Every step from here to the stores below can fail with the child
+        // already running. Nothing is installed on `self` until all of them
+        // succeed, so a failure only has to reap the child; the master and
+        // slave drop on return.
+        let setup = (|| -> Result<_, PtyError> {
+            let reader = master
+                .try_clone_reader()
+                .map_err(|e| PtyError::ProcessSpawnError(e.to_string()))?;
 
-        // Get the master writer (wrapped in Arc<Mutex<>> for shared access)
-        let writer = master
-            .take_writer()
-            .map_err(|e| PtyError::ProcessSpawnError(e.to_string()))?;
-        let writer = Arc::new(Mutex::new(writer));
+            // The master writer, wrapped in Arc<Mutex<>> for shared access.
+            #[cfg(test)]
+            if let Some(e) = test_seam::take("take-writer") {
+                return Err(PtyError::ProcessSpawnError(e.to_string()));
+            }
+            let writer = master
+                .take_writer()
+                .map_err(|e| PtyError::ProcessSpawnError(e.to_string()))?;
+            let writer = Arc::new(Mutex::new(writer));
+
+            // Background input writer (card 01a218f2): writes enqueue onto a
+            // bounded queue; the drain thread owns the tty write. Caller
+            // throughput is enqueue-limited, not tty-round-trip-limited.
+            let queue = InputWriterQueue::start(
+                Arc::clone(&writer),
+                Arc::clone(&self.terminal),
+                Arc::clone(&self.recording_flag),
+            )
+            .map_err(|e| {
+                PtyError::ProcessSpawnError(format!("failed to start pty-input-writer: {e}"))
+            })?;
+            Ok((reader, writer, queue))
+        })();
+        let (reader, writer, queue) = match setup {
+            Ok(parts) => parts,
+            Err(e) => {
+                // Close both pty ends before reaping: an exiting session
+                // leader stalls on macOS while its tty is still open, which
+                // would block the reap's wait.
+                drop(master);
+                drop(held_slave);
+                reap_failed_child(child);
+                return Err(e);
+            }
+        };
 
         // Get child PID before storing
         let child_pid = child.process_id();
@@ -510,14 +553,7 @@ impl PtySession {
         self.held_slave = held_slave;
         self.child = Some(child);
         self.writer = Some(Arc::clone(&writer));
-        // Background input writer (card 01a218f2): writes enqueue onto a
-        // bounded queue; the drain thread owns the tty write. Caller
-        // throughput is enqueue-limited, not tty-round-trip-limited.
-        self.input_queue = Some(Arc::new(InputWriterQueue::start(
-            Arc::clone(&writer),
-            Arc::clone(&self.terminal),
-            Arc::clone(&self.recording_flag),
-        )));
+        self.input_queue = Some(Arc::new(queue));
         self.running.store(true, Ordering::SeqCst);
         self.child_pid = child_pid;
         // A fresh record, not a cleared one: a previous reader still
@@ -525,7 +561,16 @@ impl PtySession {
         self.reaped = Arc::new(Mutex::new(None));
 
         // Spawn the reader thread (shares writer for device query responses)
-        self.start_reader_thread(reader, writer, child_pid);
+        if let Err(e) = self.start_reader_thread(reader, writer, child_pid) {
+            // Everything is installed and the child is live: the same
+            // teardown a respawn runs stops the queue, closes the master
+            // and reaps the child, leaving the never-started shape.
+            self.running.store(false, Ordering::SeqCst);
+            self.cleanup_previous_session();
+            return Err(PtyError::ProcessSpawnError(format!(
+                "failed to start pty-reader: {e}"
+            )));
+        }
 
         Ok(())
     }
