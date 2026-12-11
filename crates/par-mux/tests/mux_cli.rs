@@ -90,6 +90,40 @@ fn run_par_mux(mut command: Command) -> Run {
     }
 }
 
+/// [`run_par_mux`] with stderr in `log` and no pipes. A pipe's
+/// close-on-exec flag is set only after the pipe exists, so a process
+/// spawned from another thread in that window inherits it and keeps the
+/// reader waiting for an end of file that never comes. A log file is
+/// created with the flag already set.
+fn run_par_mux_logged(mut command: Command, log: &Path) -> Run {
+    let stderr = std::fs::File::create(log).expect("create the par-mux log");
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr));
+    let mut child = command.spawn().expect("par-mux spawns");
+    let deadline = Instant::now() + CLI_DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll par-mux") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "par-mux did not exit within {CLI_DEADLINE:?}; see {}",
+                log.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Run {
+        code: status.code(),
+        stdout: String::new(),
+        stderr: std::fs::read_to_string(log).expect("read the par-mux log"),
+    }
+}
+
 /// `par-mux --socket <path> --cmd <command>`.
 fn cmd(socket: &Path, command: &str) -> Run {
     let socket = socket.to_str().expect("utf-8 socket path");
@@ -2546,6 +2580,80 @@ fn the_default_start_daemonizes_and_exits_leaving_a_live_daemon() {
     assert_eq!(stop.code, Some(0), "stop: {:?}", stop.stderr);
 }
 
+/// PM-026: starts that race on a cold socket leave ONE daemon, and it
+/// stays stopped. Each racing start used to fork its own child; the
+/// losers then waited for the state claim and took it over once the
+/// winner was stopped, so a stopped daemon came back by itself.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn concurrent_cold_starts_leave_one_daemon_that_stays_stopped() {
+    const STARTERS: usize = 4;
+    let fixture = MuxFixture::new("clicold");
+    let socket = fixture.socket().to_path_buf();
+    let state_dir = fixture.state_dir();
+    let scratch = fixture.dir().to_path_buf();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(STARTERS));
+    let starters: Vec<_> = (0..STARTERS)
+        .map(|index| {
+            let (barrier, socket, state_dir, scratch) = (
+                barrier.clone(),
+                socket.clone(),
+                state_dir.clone(),
+                scratch.clone(),
+            );
+            std::thread::spawn(move || {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+                command
+                    .arg("--socket")
+                    .arg(&socket)
+                    .arg("--state-dir")
+                    .arg(&state_dir)
+                    .args(["--keep-alive", "--no-attach"]);
+                pin_to_scratch(&mut command, &scratch);
+                let log = scratch.join(format!("starter-{index}.log"));
+                barrier.wait();
+                run_par_mux_logged(command, &log)
+            })
+        })
+        .collect();
+    let starts: Vec<Run> = starters
+        .into_iter()
+        .map(|starter| starter.join().expect("a starter thread ends"))
+        .collect();
+    let socket_arg = socket.to_str().expect("utf-8 socket path");
+    let serve = par_mux(&["--socket", socket_arg, "--cmd", "list-sessions"]);
+    let stop = par_mux(&["--socket", socket_arg, "--stop"]);
+    // A loser's takeover landed well inside this watch once the winner
+    // released the claim.
+    let settled = Instant::now() + Duration::from_secs(2);
+    let mut rebound = false;
+    while Instant::now() < settled && !rebound {
+        rebound = par_mux::mux::connect_local_stream(&socket).is_ok();
+        if !rebound {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    // Leave no daemon behind for the next test. A takeover can chain once
+    // per extra start, so each stop is followed by a look for the next.
+    for _ in 0..=STARTERS {
+        if par_mux::mux::connect_local_stream(&socket).is_err() {
+            break;
+        }
+        let _ = par_mux(&["--socket", socket_arg, "--cmd", "kill-server"]);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    for run in &starts {
+        assert_eq!(run.code, Some(0), "a racing start: {}", run.stderr);
+    }
+    assert_eq!(serve.code, Some(0), "one daemon serves: {}", serve.stderr);
+    assert_eq!(stop.code, Some(0), "stop: {}", stop.stderr);
+    assert!(
+        !rebound,
+        "a stopped daemon came back: a losing start took the state over"
+    );
+}
+
 /// A regular file at the `--socket` path is never removed: the start
 /// refuses, names the path, and leaves the file exactly as it was. The
 /// check runs before anything is forked, so no daemon appears either.
@@ -2645,29 +2753,37 @@ fn status_without_a_daemon_hints_and_exits_one() {
     );
 }
 
-/// [`par_mux`] with everything a NAME-form start would touch pinned inside
-/// `fixture`: the default socket directory, the temp directory and the home
-/// directory. A bare word that slips past the collision guard then starts
-/// its daemon there, never beside the developer's own.
-fn par_mux_in(args: &[&str], fixture: &MuxFixture) -> Run {
-    let home = fixture.dir().join("home");
+/// Pin everything a start would touch inside `scratch`: the default socket
+/// directory, the temp directory and the home directory, with no pane or
+/// desktop hand-off env.
+fn pin_to_scratch(command: &mut Command, scratch: &std::path::Path) {
+    let home = scratch.join("home");
     std::fs::create_dir_all(&home).expect("scratch home");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
     command
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .env_remove("PAR_MUX_SOCKET")
         .env_remove("PAR_MUX_CONTROL_SOCKET")
         // The pane env contract marks a nested daemon: a gate run from
         // inside a par-mux pane must behave like CI.
         .env_remove("PAR_MUX_ENV")
         .env_remove("PAR_MUX_CONFIG")
-        .env("XDG_RUNTIME_DIR", fixture.dir())
-        .env("TMPDIR", fixture.dir())
+        .env("XDG_RUNTIME_DIR", scratch)
+        .env("TMPDIR", scratch)
         .env("HOME", home)
         .env("PAR_MUX_NO_APP_WRAPPER", "1")
         .env("PAR_MUX_NO_LAUNCHD", "1");
+}
+
+/// [`par_mux`] with everything a NAME-form start would touch pinned inside
+/// `fixture`: the default socket directory, the temp directory and the home
+/// directory. A bare word that slips past the collision guard then starts
+/// its daemon there, never beside the developer's own.
+fn par_mux_in(args: &[&str], fixture: &MuxFixture) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    pin_to_scratch(&mut command, fixture.dir());
     run_par_mux(command)
 }
 

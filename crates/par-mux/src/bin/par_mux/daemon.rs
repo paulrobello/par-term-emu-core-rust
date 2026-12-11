@@ -13,6 +13,10 @@ use super::{effective, update_cli, Cli};
 /// How long --stop/--restart wait for the old daemon to release its socket.
 const STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a detached start's launcher waits for its daemon's socket.
+#[cfg(unix)]
+const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running.
 fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
@@ -186,11 +190,32 @@ pub(super) fn run_daemon(
     // inside-pane start keeps its deliberate serve-refusal and
     // --restart-exemption semantics byte for byte.
     #[cfg(unix)]
+    let mut inherited_lock = None;
+    #[cfg(not(unix))]
+    let inherited_lock: Option<par_mux::mux::persist::StateLock> = None;
+    #[cfg(unix)]
     if !launch.cli.foreground {
+        let socket_is_live = || par_mux::mux::connect_local_stream(&launch.path).is_ok();
         if let Some(code) = launch.detach_phase(
             par_mux::mux::nested_daemon_refusal(),
-            || par_mux::mux::connect_local_stream(&launch.path).is_ok(),
-            fork_daemon,
+            socket_is_live,
+            |log_path| {
+                if !launch.cli.restart {
+                    match claim_for_detached_start(
+                        &launch.state_path,
+                        socket_is_live,
+                        READY_DEADLINE,
+                    )? {
+                        Some(lock) => inherited_lock = Some(lock),
+                        None => return Ok(ForkOutcome::Parent),
+                    }
+                }
+                let outcome = fork_daemon(log_path)?;
+                if matches!(outcome, ForkOutcome::Parent) {
+                    drop(inherited_lock.take());
+                }
+                Ok(outcome)
+            },
         )? {
             return Ok(code);
         }
@@ -205,8 +230,16 @@ pub(super) fn run_daemon(
     // the fork (the serving child inherits the open file description,
     // and a flock lives as long as any fd to that description does), and
     // releases on exit, so the --stop/--restart handoff re-acquires
-    // inside the retry window.
-    let _state_lock = match par_mux::mux::persist::acquire_state_lock(&launch.state_path) {
+    // inside the retry window. An ordinary detached start keeps the claim
+    // it took before forking (see [`claim_for_detached_start`]).
+    let state_lock = match inherited_lock {
+        Some(mut lock) => {
+            lock.record_current_pid()?;
+            Ok(lock)
+        }
+        None => par_mux::mux::persist::acquire_state_lock(&launch.state_path),
+    };
+    let _state_lock = match state_lock {
         Ok(lock) => lock,
         Err(err) => {
             // The autostart agent launches the bundle bare (`--foreground`,
@@ -1096,6 +1129,35 @@ fn query_daemon_stamp(path: &std::path::Path) -> Option<String> {
     }
 }
 
+/// An ordinary detached start claims the state before it forks (PM-026).
+/// Two starts on a cold socket used to fork a child each; the loser sat
+/// out the claim's retry window and took the state over once the winner
+/// was stopped, so a stopped daemon came back by itself. While another
+/// process holds the claim the starter waits for the live socket (the
+/// other start's daemon, which it then attaches to instead of forking)
+/// or for the claim itself (a stopping daemon's handoff). `Ok(None)`
+/// means fork nothing. The wait is the launcher's readiness deadline: a
+/// winner still restoring under load must not turn the other starts away.
+#[cfg(unix)]
+fn claim_for_detached_start(
+    state_path: &std::path::Path,
+    socket_is_live: impl Fn() -> bool,
+    wait: std::time::Duration,
+) -> std::io::Result<Option<par_mux::mux::persist::StateLock>> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match par_mux::mux::persist::try_acquire_state_lock(state_path) {
+            Ok(lock) => return Ok(Some(lock)),
+            Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => return Err(err),
+            Err(_) if socket_is_live() => return Ok(None),
+            Err(_) if std::time::Instant::now() >= deadline => {
+                return Err(par_mux::mux::persist::state_lock_refusal(state_path));
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
 /// Wait for a new detached daemon's socket before using the attach-or-exit
 /// path. Startup failures after the fork are recorded in the daemon log.
 #[cfg(unix)]
@@ -1105,7 +1167,6 @@ fn run_detached_parent(
     state_path: &std::path::Path,
     state_dir_pinned: bool,
 ) -> std::io::Result<std::process::ExitCode> {
-    const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
     let deadline = std::time::Instant::now() + READY_DEADLINE;
     let mut ready = false;
     while std::time::Instant::now() < deadline {
@@ -1262,9 +1323,72 @@ fn install_signal_handlers() -> std::io::Result<()> {
 
 #[cfg(all(test, unix))]
 mod detached_start_tests {
-    use super::{config, Cli, DaemonLaunch, ForkOutcome};
+    use super::{claim_for_detached_start, config, Cli, DaemonLaunch, ForkOutcome};
     use clap::Parser as _;
     use std::process::ExitCode;
+    use std::time::Duration;
+
+    /// A state file in a scratch directory and its claim's scratch window.
+    fn unclaimed_state() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("cold.state.json");
+        (dir, state)
+    }
+
+    /// PM-026: a start that finds the state claimed attaches to the
+    /// holder's socket and forks nothing.
+    #[test]
+    fn a_claimed_state_attaches_to_the_live_socket_without_forking() {
+        let (_dir, state) = unclaimed_state();
+        let held = par_mux::mux::persist::acquire_state_lock(&state).unwrap();
+        let started = std::time::Instant::now();
+        let claim = claim_for_detached_start(&state, || true, Duration::from_secs(5)).unwrap();
+        assert!(claim.is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(held);
+    }
+
+    #[test]
+    fn an_unclaimed_state_is_taken_without_waiting() {
+        let (_dir, state) = unclaimed_state();
+        let started = std::time::Instant::now();
+        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(5)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _lock = claim.expect("the free claim is taken");
+        let refused = par_mux::mux::persist::try_acquire_state_lock(&state).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// A daemon that stops mid-start releases the claim inside the window:
+    /// the start takes the state over and may fork.
+    #[test]
+    fn a_claim_released_inside_the_window_is_taken_over() {
+        let (_dir, state) = unclaimed_state();
+        let held = par_mux::mux::persist::acquire_state_lock(&state).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let claim = claim_for_detached_start(&state, || false, Duration::from_secs(5)).unwrap();
+        releaser.join().unwrap();
+        assert!(claim.is_some(), "the released claim is taken");
+    }
+
+    /// A holder that outlasts the window is refused by pid, so the starter
+    /// neither forks nor waits for a socket nobody will bind.
+    #[test]
+    fn a_claim_held_past_the_window_is_refused_by_pid() {
+        let (_dir, state) = unclaimed_state();
+        let held = par_mux::mux::persist::acquire_state_lock(&state).unwrap();
+        let err =
+            claim_for_detached_start(&state, || false, Duration::from_millis(300)).unwrap_err();
+        drop(held);
+        assert!(
+            err.to_string()
+                .contains(&format!("pid {}", std::process::id())),
+            "{err}"
+        );
+    }
 
     fn launch() -> DaemonLaunch {
         DaemonLaunch {

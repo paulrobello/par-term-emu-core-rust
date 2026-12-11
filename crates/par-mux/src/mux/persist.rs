@@ -38,7 +38,8 @@ pub use save::save_to_with_origin;
 pub use save::{save_off_lock, save_to, write_job, write_state, PersistCapture, SaveOrigin};
 pub(crate) use state_file::create_private_dir_all;
 pub use state_file::{
-    acquire_state_lock, platform_state_dir, state_file_in, state_file_path, StateLock,
+    acquire_state_lock, platform_state_dir, state_file_in, state_file_path, state_lock_refusal,
+    try_acquire_state_lock, StateLock,
 };
 
 // Unit tests live outside the src tree (QA-003); `#[path]` keeps them in
