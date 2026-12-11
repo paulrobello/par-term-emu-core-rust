@@ -14,6 +14,7 @@
 // the nextest profile filters exact names.
 #[path = "agent/agent_resume.rs"]
 pub mod agent_resume;
+pub mod allocator;
 #[cfg(feature = "attach")]
 pub mod attach;
 pub mod client;

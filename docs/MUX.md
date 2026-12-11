@@ -1656,6 +1656,17 @@ For a host that runs many panes, lower `scrollback-lines` first. Setting
 because glibc otherwise keeps freed pages in per-thread arenas after the
 panes die.
 
+**Memory after clients disconnect.** On Linux with glibc the daemon fixes
+its allocator's mmap and trim threshold at 256 KiB when it starts. glibc's
+default threshold is dynamic: once a large block is freed it rises to that
+block's size, and later blocks of that size come from the heap, which is not
+returned. With the threshold fixed, the request buffers of disconnected
+clients go back to the system: after 200 clients each held an incomplete
+1 MB request, resident memory settled at 1.6 times its baseline, against 4 to
+7 times before. Setting `MALLOC_MMAP_THRESHOLD_` or `MALLOC_TRIM_THRESHOLD_`
+in the daemon's environment turns this off and leaves the allocator to the
+operator. The daemon log says which case applies.
+
 ## Named Layouts
 
 A named layout is a saved copy of the live tree (sessions, windows, panes, split layout, and each pane's screen and scrollback content) that can be reloaded later. It uses the same on-disk format as the crash-safe state file described under [Persistence and Restart](#persistence-and-restart), but is only written when asked.

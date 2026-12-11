@@ -220,6 +220,17 @@ pub(super) fn run_daemon(
             return Ok(code);
         }
     }
+    // The serving process sets its allocator before any thread exists, so
+    // the line reaches the daemon log in both the foreground and the
+    // detached shape.
+    let tuning = par_mux::mux::allocator::tune_at_startup();
+    if let Some(line) = tuning.log_line() {
+        if tuning.is_warning() {
+            log::warn!("{line}");
+        } else {
+            log::info!("{line}");
+        }
+    }
     // Claim the state file before any serving half starts, detached or
     // foreground: a second daemon on the same state raced the first's
     // fixed-tmp saves into corruption (the 2026-10-27 crash loop), and

@@ -3954,3 +3954,77 @@ fn a_detached_start_without_keep_alive_exits_on_the_empty_grace() {
         "the log must name the exit-when-empty verdict: {contents}"
     );
 }
+
+/// The daemon fixes glibc's mmap and trim threshold when it starts, so the
+/// request buffers of disconnected clients go back to the system, and it
+/// leaves the allocator to the operator who set either variable.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_daemon_fixes_its_glibc_thresholds_unless_the_operator_did() {
+    use std::process::Stdio;
+
+    fn start_and_read(
+        fixture: &MuxFixture,
+        extra_env: Option<(&str, &str)>,
+        needle: &str,
+    ) -> String {
+        let stderr = tempfile::NamedTempFile::new().expect("daemon stderr file");
+        let stderr_path = stderr.path().to_path_buf();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"));
+        command
+            .arg("--socket")
+            .arg(fixture.socket())
+            .arg("--state-dir")
+            .arg(fixture.state_dir())
+            .args(["--foreground", "--keep-alive"])
+            .env("PAR_MUX_DIE_WITH_PARENT", "1")
+            .env("PAR_MUX_CONFIG", fixture.dir().join("none.toml"))
+            .env_remove("PAR_MUX_ENV")
+            .env_remove("MALLOC_MMAP_THRESHOLD_")
+            .env_remove("MALLOC_TRIM_THRESHOLD_");
+        if let Some((key, value)) = extra_env {
+            command.env(key, value);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                stderr.reopen().expect("reopen the stderr file"),
+            ));
+        let mut daemon = command.spawn().expect("daemon binary spawns");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let log = loop {
+            match std::fs::read_to_string(&stderr_path) {
+                Ok(text) if text.contains(needle) => break text,
+                _ if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(text) => {
+                    let _ = daemon.kill();
+                    let _ = daemon.wait();
+                    panic!("the daemon log lacks {needle:?}: {text}");
+                }
+                Err(err) => {
+                    let _ = daemon.kill();
+                    let _ = daemon.wait();
+                    panic!("cannot read the daemon log: {err}");
+                }
+            }
+        };
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        log
+    }
+
+    let own = MuxFixture::new("allocfix");
+    let log = start_and_read(&own, None, "glibc allocator thresholds fixed");
+    assert!(!log.contains("left to the operator"), "{log}");
+
+    let set = MuxFixture::new("allocenv");
+    let log = start_and_read(
+        &set,
+        Some(("MALLOC_MMAP_THRESHOLD_", "1048576")),
+        "allocator thresholds left to the operator",
+    );
+    assert!(!log.contains("glibc allocator thresholds fixed"), "{log}");
+}
