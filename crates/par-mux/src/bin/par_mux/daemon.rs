@@ -187,7 +187,11 @@ pub(super) fn run_daemon(
     // --restart-exemption semantics byte for byte.
     #[cfg(unix)]
     if !launch.cli.foreground {
-        if let Some(code) = launch.detach_phase()? {
+        if let Some(code) = launch.detach_phase(
+            par_mux::mux::nested_daemon_refusal(),
+            || par_mux::mux::connect_local_stream(&launch.path).is_ok(),
+            fork_daemon,
+        )? {
             return Ok(code);
         }
     }
@@ -332,25 +336,30 @@ impl DaemonLaunch {
     /// job's own instance, which serves in place; `Some` is the parent's
     /// exit after its wait-and-attach.
     #[cfg(unix)]
-    fn detach_phase(&self) -> std::io::Result<Option<std::process::ExitCode>> {
+    fn detach_phase(
+        &self,
+        nested: Option<&'static str>,
+        socket_is_live: impl Fn() -> bool,
+        fork: impl FnOnce(Option<&std::path::Path>) -> std::io::Result<ForkOutcome>,
+    ) -> std::io::Result<Option<std::process::ExitCode>> {
         // The nested-daemon refusal first, on the terminal rather than
         // buried in the daemon log (--restart stays exempt: it may be
         // typed inside a pane deliberately; the guard below still runs in
         // the serving child for the non-exempt paths).
-        let nested = par_mux::mux::nested_daemon_refusal();
         if let (Some(reason), false) = (nested, self.cli.restart) {
             return Err(std::io::Error::other(reason));
         }
-        // The wrapper hand-off only for starts the refusal passed: a pane
-        // keeps its own semantics (a handed-off daemon would land OUTSIDE
-        // the pane's daemon, silently dodging the nested guard).
+        // Reuse an incumbent without claiming the state file or forking.
+        // A negative probe does not reserve the socket against concurrent starts.
+        if !self.cli.restart && socket_is_live() {
+            return attach_to_ready_daemon(&self.cli, &self.path).map(Some);
+        }
+        // Hand-off redirects the invoking terminal's stdio. A plain start
+        // already checked for an incumbent; a restart still checks here.
         #[cfg(target_os = "macos")]
-        // Only a real start hands off: with a daemon already serving, the
-        // attach below must keep the invoking terminal's stdio, which the
-        // launcher's daemon.log redirect would swallow (2026-10-27).
         if !self.cli.par_mux_in_app_wrapper
             && nested.is_none()
-            && par_mux::mux::connect_local_stream(&self.path).is_err()
+            && (!self.cli.restart || !socket_is_live())
         {
             // The launchd hand-off (card 01a1b21b) comes first: when the
             // installed Par-mux.app job supervises this default instance,
@@ -435,7 +444,7 @@ impl DaemonLaunch {
                 }
             }
         }
-        match fork_daemon(Some(&daemon_log_path(
+        match fork(Some(&daemon_log_path(
             &self.state_path,
             self.state_dir_pinned,
         )))? {
@@ -880,13 +889,6 @@ fn service_stdio(stderr_log: Option<&std::path::Path>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The parent half of a detached start: wait (bounded) for the child's
-/// socket to accept, then either exit daemon-only (--no-attach, or stdin
-/// is not a terminal — scripted starts never attach) or exec the attach
-/// client in this process, herdr's launch-or-attach. A socket that never
-/// accepts is an error naming the daemon log, because after the fork the
-/// child's failures are only visible there.
-#[cfg(unix)]
 /// The installed Par-mux.app wrapper's launcher, when a daemon start
 /// should hand off to it: the launcher exists, the running binary is not
 /// itself inside that bundle (a wrapper must never hand off to itself),
@@ -1094,6 +1096,8 @@ fn query_daemon_stamp(path: &std::path::Path) -> Option<String> {
     }
 }
 
+/// Wait for a new detached daemon's socket before using the attach-or-exit
+/// path. Startup failures after the fork are recorded in the daemon log.
 #[cfg(unix)]
 fn run_detached_parent(
     cli: &Cli,
@@ -1128,6 +1132,14 @@ fn run_detached_parent(
         }
         return Err(std::io::Error::other(note));
     }
+    attach_to_ready_daemon(cli, path)
+}
+
+#[cfg(unix)]
+fn attach_to_ready_daemon(
+    cli: &Cli,
+    path: &std::path::Path,
+) -> std::io::Result<std::process::ExitCode> {
     eprintln!("par-mux: daemon running on {}", path.display());
     if cli.no_attach {
         return Ok(std::process::ExitCode::SUCCESS);
@@ -1246,6 +1258,68 @@ fn install_signal_handlers() -> std::io::Result<()> {
         unsafe { signal::sigaction(discarded, &ignore) }.map_err(std::io::Error::other)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod detached_start_tests {
+    use super::{config, Cli, DaemonLaunch, ForkOutcome};
+    use clap::Parser as _;
+    use std::process::ExitCode;
+
+    fn launch() -> DaemonLaunch {
+        DaemonLaunch {
+            cli: Cli::parse_from(["par-mux", "--no-attach"]),
+            path: "/unused/pm-026.sock".into(),
+            eff: config::resolve(&Default::default(), &Default::default()),
+            state_dir_pinned: false,
+            state_path: "/unused/pm-026.state.json".into(),
+        }
+    }
+
+    #[test]
+    fn detached_start_reuses_a_live_daemon_without_forking() {
+        let exit = launch()
+            .detach_phase(
+                None,
+                || true,
+                |_| panic!("must not fork with a live daemon"),
+            )
+            .unwrap();
+        assert_eq!(exit, Some(ExitCode::SUCCESS));
+    }
+
+    #[test]
+    fn detached_start_without_a_live_daemon_can_fork() {
+        let mut launch = launch();
+        launch.cli.par_mux_in_app_wrapper = true;
+        let exit = launch
+            .detach_phase(None, || false, |_| Ok(ForkOutcome::Child))
+            .unwrap();
+        assert_eq!(exit, None);
+    }
+
+    #[test]
+    fn detached_restart_does_not_reuse_a_live_daemon() {
+        let mut launch = launch();
+        launch.cli.par_mux_in_app_wrapper = true;
+        launch.cli.restart = true;
+        let exit = launch
+            .detach_phase(Some("nested"), || true, |_| Ok(ForkOutcome::Child))
+            .unwrap();
+        assert_eq!(exit, None);
+    }
+
+    #[test]
+    fn nested_detached_start_refuses_before_probing() {
+        let err = launch()
+            .detach_phase(
+                Some("nested"),
+                || panic!("must not probe from a disallowed nested start"),
+                |_| panic!("must not fork from a disallowed nested start"),
+            )
+            .unwrap_err();
+        assert_eq!(err.to_string(), "nested");
+    }
 }
 
 #[cfg(all(test, unix))]
