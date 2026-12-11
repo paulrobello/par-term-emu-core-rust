@@ -60,6 +60,7 @@ pub mod server;
 pub mod shutdown_inhibit;
 #[cfg(feature = "mux-bin")]
 pub mod skill_installer;
+pub mod subprocess;
 #[cfg(test)]
 pub(crate) mod test_wait;
 pub mod theme;

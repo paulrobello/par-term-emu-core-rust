@@ -229,53 +229,39 @@ fn resolve(dir: &Path) -> Option<GitBadge> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
-    let Some(mut pipe) = child.stdout.take() else {
-        reap_detached(child);
-        return None;
-    };
     let deadline = Instant::now() + GIT_TIMEOUT;
     let mut timed_out = false;
-    let output = std::thread::scope(|scope| {
-        let reader = scope.spawn(move || {
-            use std::io::Read as _;
-            let mut out = String::new();
-            let _ = pipe.read_to_string(&mut out);
-            out
-        });
-        let mut status = None;
-        while status.is_none() {
+    // The read ends when git exits, not when the pipe closes: a process
+    // forked elsewhere may have inherited the pipe's write end.
+    let collected = crate::mux::subprocess::collect_while(&mut child, usize::MAX, |child| {
+        loop {
             match child.try_wait() {
-                Ok(Some(exit)) => status = Some(exit),
+                Ok(Some(exit)) => return Ok(Some(exit)),
                 Ok(None) => {
                     if Instant::now() >= deadline {
-                        timed_out = true;
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(_) => {
-                    timed_out = true;
-                    break;
-                }
+                Err(_) => break,
             }
         }
-        // The scope joins the reader at its end, so a still-running child
-        // (the deadline hit, or a wait error) must die FIRST — its held
-        // stdout pipe would block `read_to_string` forever.
-        if timed_out {
-            let _ = child.kill();
-        }
-        reader.join().ok().map(|stdout| (status, stdout))
-    })?;
+        timed_out = true;
+        let _ = child.kill();
+        Ok(None)
+    });
+    let Ok((status, stdout, _)) = collected else {
+        reap_detached(child);
+        return None;
+    };
     if timed_out {
-        // The kill already closed the pipe (that is what unblocked the
-        // reader); the reap goes to a detached thread — `wait` on a
-        // child stuck in uninterruptible I/O never returns, and the
-        // caller must not block on it.
+        // The reap goes to a detached thread — `wait` on a child stuck in
+        // uninterruptible I/O never returns, and the caller must not
+        // block on it.
         reap_detached(child);
         return None;
     }
-    let (status, stdout) = output;
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
     if !status.is_some_and(|exit| exit.success()) {
         return None;
     }

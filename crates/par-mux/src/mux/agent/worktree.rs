@@ -60,9 +60,7 @@ fn one_line(text: &str) -> String {
 /// Run git in `dir` with `args`; stdout on success, git's diagnostic
 /// (stderr, else stdout, else the status) as one line on failure.
 fn run(dir: &Path, args: &[&std::ffi::OsStr]) -> Result<String, String> {
-    let output = git(dir)
-        .args(args)
-        .output()
+    let output = crate::mux::subprocess::output(git(dir).args(args))
         .map_err(|err| format!("cannot run git: {err}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());

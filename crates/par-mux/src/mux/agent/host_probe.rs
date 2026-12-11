@@ -168,10 +168,6 @@ const PROBE_SETTLE: Duration = Duration::from_millis(500);
 /// How often a waiting sweep re-checks the shutdown flag.
 const PROBE_POLL: Duration = Duration::from_millis(100);
 
-/// How long a finished child's output may take to arrive from its reader
-/// thread (a grandchild still holding the pipe open is not waited for).
-const OUTPUT_GRACE: Duration = Duration::from_millis(250);
-
 /// The branch string cap — the hub's `_bounded_string(branch, 128)`.
 /// cap: Bytes of git branch name the host probe serves for one pane cwd.
 const MAX_GIT_BRANCH_LEN: usize = 128;
@@ -442,8 +438,6 @@ fn run_bounded(
     deadline: Instant,
     bounds: &ProbeBounds,
 ) -> Option<Output> {
-    use std::io::Read as _;
-
     if bounds.shutdown.load(Ordering::Relaxed) || Instant::now() >= deadline {
         return None;
     }
@@ -453,42 +447,33 @@ fn run_bounded(
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let Some(pipe) = child.stdout.take() else {
-        kill_detached(child, &bounds.outstanding);
-        return None;
-    };
-    let (tx, rx) = channel();
-    let reader = std::thread::Builder::new()
-        .name("par-mux-probe-stdout".to_string())
-        .spawn(move || {
-            let mut out = Vec::new();
-            // `take` owns the pipe, so the read end closes at the end of
-            // this statement, however much was read.
-            let _ = pipe.take(stdout_cap as u64).read_to_end(&mut out);
-            let _ = tx.send(out);
-        });
-    if reader.is_err() {
-        kill_detached(child, &bounds.outstanding);
-        return None;
-    }
-    let status = loop {
+    // The read ends when the child exits, not when the pipe closes: a
+    // process forked elsewhere may have inherited the pipe's write end.
+    let mut gave_up = false;
+    let collected = crate::mux::subprocess::collect_while(&mut child, stdout_cap, |child| loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => return Ok(Some(status)),
             Ok(None) if Instant::now() < deadline && !bounds.shutdown.load(Ordering::Relaxed) => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
-                kill_detached(child, &bounds.outstanding);
-                return None;
+                gave_up = true;
+                let _ = child.kill();
+                return Ok(None);
             }
         }
-    };
-    let stdout = rx.recv_timeout(OUTPUT_GRACE).ok()?;
-    Some(Output {
-        status,
-        stdout,
-        stderr: Vec::new(),
-    })
+    });
+    match collected {
+        Ok((Some(status), stdout, _)) if !gave_up => Some(Output {
+            status,
+            stdout,
+            stderr: Vec::new(),
+        }),
+        _ => {
+            kill_detached(child, &bounds.outstanding);
+            None
+        }
+    }
 }
 
 /// Kill `child` and reap it on a detached thread, never on the caller's.

@@ -1551,8 +1551,8 @@ sections; the numbers live here.
 | Constant | Value | Location | Bounds |
 |----------|-------|----------|--------|
 | `MAX_FOREGROUND_NAME_LEN` | 128 | `crates/par-mux/src/mux/agent/foreground.rs:42` | Bytes of a pane's foreground command name served by pane-info. |
-| `MAX_GIT_BRANCH_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:176` | Bytes of git branch name the host probe serves for one pane cwd. |
-| `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:291` | Bytes of project name the host probe serves for one pane cwd. |
+| `MAX_GIT_BRANCH_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:172` | Bytes of git branch name the host probe serves for one pane cwd. |
+| `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:287` | Bytes of project name the host probe serves for one pane cwd. |
 | `MAX_REPLY_LINE_BYTES` | 4 MiB | `crates/par-mux/src/mux/client.rs:36` | Bytes accumulated from one daemon reply or notification line before the client closes the connection. |
 | `CLIENT_NOTIFICATION_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/client.rs:48` | Bytes of parsed daemon notifications queued for a client's consumer before the reader closes the connection. |
 | `MIN_NOTIFICATION_BYTES` | 16 | `crates/par-mux/src/mux/client.rs:56` | Smallest per-item size credited by the client notification queue's byte ledger (daemon `MIN_BROADCAST_LINE_BYTES` parity). |

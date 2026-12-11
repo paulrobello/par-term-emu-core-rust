@@ -1021,11 +1021,12 @@ pub(super) fn restart_routes_through_job(job: &LaunchdJob) -> bool {
 /// any failure reads as not loaded.
 #[cfg(target_os = "macos")]
 fn launchd_job(job: &str) -> LaunchdJob {
-    let probe = std::process::Command::new("launchctl")
-        .arg("print")
-        .arg(job)
-        .stderr(std::process::Stdio::null())
-        .output();
+    let probe = par_mux::mux::subprocess::output(
+        std::process::Command::new("launchctl")
+            .arg("print")
+            .arg(job)
+            .stderr(std::process::Stdio::null()),
+    );
     match probe {
         Ok(output) if output.status.success() => LaunchdJob::Loaded {
             instance: launchd_instance_pid(&String::from_utf8_lossy(&output.stdout)),

@@ -1048,11 +1048,12 @@ fn mesh_deliver(
                     "{agent} on this pane has no cwd to scope a project from; pass --to name@host:project"
                 ));
             };
-            let list = std::process::Command::new(bin)
-                .arg("list")
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map_err(|err| format!("par-mesh list failed: {err}"))?;
+            let list = crate::mux::subprocess::output(
+                std::process::Command::new(bin)
+                    .arg("list")
+                    .stdin(std::process::Stdio::null()),
+            )
+            .map_err(|err| format!("par-mesh list failed: {err}"))?;
             if !list.status.success() {
                 return Err(format!(
                     "par-mesh list failed: {}",
@@ -1062,11 +1063,12 @@ fn mesh_deliver(
             resolve_mesh_addr(&String::from_utf8_lossy(&list.stdout), project)?
         }
     };
-    let sent = std::process::Command::new(bin)
-        .args(["send", &addr, text])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("par-mesh send to {addr} failed: {err}"))?;
+    let sent = crate::mux::subprocess::output(
+        std::process::Command::new(bin)
+            .args(["send", &addr, text])
+            .stdin(std::process::Stdio::null()),
+    )
+    .map_err(|err| format!("par-mesh send to {addr} failed: {err}"))?;
     if !sent.status.success() {
         return Err(format!(
             "par-mesh send to {addr} failed: {}",

@@ -36,11 +36,12 @@ pub fn probe_responsible_pid(_pid: i32) -> Option<i32> {
 /// model). `codesign -dv` prints its display block on stderr.
 #[cfg(target_os = "macos")]
 pub fn probe_team_identifier(exe: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/codesign")
-        .arg("-dv")
-        .arg(exe)
-        .output()
-        .ok()?;
+    let out = crate::mux::subprocess::output(
+        std::process::Command::new("/usr/bin/codesign")
+            .arg("-dv")
+            .arg(exe),
+    )
+    .ok()?;
     let text = String::from_utf8_lossy(&out.stderr);
     for line in text.lines() {
         if let Some(team) = line.strip_prefix("TeamIdentifier=") {
