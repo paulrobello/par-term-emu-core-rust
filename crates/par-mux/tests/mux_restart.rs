@@ -408,10 +408,9 @@ fn a_shutdown_race_restores_the_pre_exit_layout() {
     // Wait out the reaper by observation, not a fixed sleep: pane-info
     // flags a held-dead pane ` exited=`, and flagging happens in the very
     // reap pass that enqueues the death persist — so once BOTH panes show
-    // it, the state file's mtime must move past that moment before
-    // SIGTERM, and the exercised interleaving is the one where the deaths
-    // ARE persisted first.
-    let flagged_at = {
+    // it, a save issued afterwards is a post-death save, and the exercised
+    // interleaving is the one where the deaths ARE persisted first.
+    {
         let deadline = std::time::Instant::now() + common::CEILING;
         loop {
             let left_info =
@@ -419,7 +418,7 @@ fn a_shutdown_race_restores_the_pre_exit_layout() {
             let right_info =
                 command(&mut writer, &mut reader, &format!("pane-info -t {right}")).join("");
             if left_info.contains(" exited=") && right_info.contains(" exited=") {
-                break std::time::SystemTime::now();
+                break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
@@ -437,9 +436,12 @@ fn a_shutdown_race_restores_the_pre_exit_layout() {
         // (same pass as the flag) already wrote before the flag was seen.
         command(&mut writer, &mut reader, "set-buffer reaped");
         loop {
-            let written = std::fs::metadata(&state)
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|mtime| mtime > flagged_at);
+            // The buffer in the file is the signal, not the file's mtime:
+            // Linux stamps a write with a coarse clock, so a save that lands
+            // in the same tick as an earlier `SystemTime::now()` never reads
+            // as newer and this wait runs out its ceiling.
+            let written =
+                std::fs::read_to_string(&state).is_ok_and(|saved| saved.contains("reaped"));
             if written {
                 break;
             }
