@@ -41,7 +41,10 @@ fn cmd_save_layout(ctx: &Ctx<'_>, name: &str) -> Outcome {
         return Outcome::err(ctx, &err.to_string());
     }
     let capture = ctx.tree.lock().collect_persist_capture();
-    let state = capture.capture();
+    let state = match capture.try_capture() {
+        Ok(state) => state,
+        Err(err) => return Outcome::err(ctx, &err.to_string()),
+    };
     match persist::save_layout_state_in_dir(&layouts_dir(ctx), &state, name) {
         Ok(_) => Outcome::ok(ctx, &format!("layout saved: {name}")),
         Err(err) => Outcome::err(ctx, &err.to_string()),

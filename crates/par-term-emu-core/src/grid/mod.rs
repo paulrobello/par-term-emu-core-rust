@@ -134,6 +134,9 @@ pub struct Grid {
     /// store drains it after each scroll so its scrollback anchors follow
     /// the eviction, one line at a time.
     pub(in crate::grid) scrollback_evictions: usize,
+    /// Cumulative count of scrollback lines whose storage could not be
+    /// allocated at runtime ([`Grid::scrollback_alloc_failures`]).
+    pub(in crate::grid) scrollback_alloc_failures: usize,
 }
 
 impl Grid {
@@ -161,6 +164,7 @@ impl Grid {
             gen: 0,
             last_buffer_reflow: None,
             scrollback_evictions: 0,
+            scrollback_alloc_failures: 0,
         }
     }
 
@@ -586,6 +590,16 @@ impl Grid {
         std::mem::take(&mut self.scrollback_evictions)
     }
 
+    /// Cumulative number of lines that reached the scrollback while its
+    /// storage could not be allocated. Each one cost history: the oldest
+    /// line was dropped to make room (also counted by
+    /// [`Grid::take_scrollback_evictions`]), the new line was not kept when
+    /// the scrollback was empty, or its text was replaced by an empty line
+    /// when the copy failed. Zero in normal operation.
+    pub fn scrollback_alloc_failures(&self) -> usize {
+        self.scrollback_alloc_failures
+    }
+
     /// Check if a line is wrapped
     pub fn is_line_wrapped(&self, row: usize) -> bool {
         self.wrapped.get(row).copied().unwrap_or(false)
@@ -662,6 +676,14 @@ impl Grid {
     /// is copied. Returns the row that left the buffer — the evicted oldest
     /// line, or `row` itself when there is no scrollback — so the caller
     /// can reuse its allocation (see [`Grid::recycle_row`]).
+    ///
+    /// Growing the two paired deques is fallible: both reserve their slot
+    /// before either is mutated. When a reserve fails, the oldest line is
+    /// dropped to make room (the same eviction a full buffer performs, so
+    /// zones and graphics anchors follow), or, with nothing to drop, `row`
+    /// itself is handed back and counted as an eviction. Either way the
+    /// deques stay paired and the loss is counted in
+    /// [`Grid::scrollback_alloc_failures`].
     pub(in crate::grid) fn push_scrollback_row(
         &mut self,
         row: Box<[Cell]>,
@@ -676,10 +698,47 @@ impl Grid {
             self.scrollback_wrapped.pop_front();
             self.scrollback_evictions += 1;
         }
+        if !self.reserve_scrollback_slot() {
+            self.scrollback_alloc_failures += 1;
+            self.scrollback_evictions += 1;
+            match self.scrollback_rows.pop_front() {
+                Some(oldest) => {
+                    // Both deques were full when a reserve failed, so the
+                    // pop frees the slot the pushes below need.
+                    self.scrollback_wrapped.pop_front();
+                    evicted = Some(oldest);
+                }
+                None => {
+                    self.scrollback_lines = 0;
+                    return Some(row);
+                }
+            }
+        }
         self.scrollback_rows.push_back(row);
         self.scrollback_wrapped.push_back(wrapped);
         self.scrollback_lines = self.scrollback_rows.len();
         evicted
+    }
+
+    /// Make room for one more line in both paired scrollback deques without
+    /// mutating either. `false` when either allocation fails.
+    fn reserve_scrollback_slot(&mut self) -> bool {
+        !injected_alloc_failure()
+            && self.scrollback_rows.try_reserve(1).is_ok()
+            && self.scrollback_wrapped.try_reserve(1).is_ok()
+    }
+
+    /// Copy `cells` into a new boxed line. On allocation failure the line
+    /// is an empty one instead (it keeps its scrollback slot, so absolute
+    /// row numbering still lines up) and the failure is counted.
+    pub(in crate::grid) fn copy_line_or_empty(&mut self, cells: &[Cell]) -> Box<[Cell]> {
+        let mut line = Vec::new();
+        if injected_alloc_failure() || line.try_reserve_exact(cells.len()).is_err() {
+            self.scrollback_alloc_failures += 1;
+            return Box::default();
+        }
+        line.extend_from_slice(cells);
+        line.into_boxed_slice()
     }
 
     /// A blank screen row (default cells, `cols` wide), built in the
@@ -743,6 +802,35 @@ pub(in crate::grid) fn used_len(cells: &[Cell]) -> usize {
         .iter()
         .rposition(|cell| *cell != blank)
         .map_or(0, |last| last + 1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Remaining forced scrollback allocation failures on this thread.
+    static INJECTED_ALLOC_FAILURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test hook: make the next `n` scrollback allocation points on this thread
+/// report failure, without exhausting memory.
+#[cfg(test)]
+pub(in crate::grid) fn inject_alloc_failures(n: usize) {
+    INJECTED_ALLOC_FAILURES.with(|c| c.set(n));
+}
+
+/// Consume one injected failure, if any are pending.
+#[cfg(test)]
+fn injected_alloc_failure() -> bool {
+    INJECTED_ALLOC_FAILURES.with(|c| {
+        let n = c.get();
+        c.set(n.saturating_sub(1));
+        n > 0
+    })
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn injected_alloc_failure() -> bool {
+    false
 }
 
 /// One blank screen row of `cols` default cells.

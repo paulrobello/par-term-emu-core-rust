@@ -1730,6 +1730,110 @@ mod snapshot_tests {
         assert_eq!(grid.zones()[0].id, 1);
     }
 
+    /// A grid whose scrollback holds `lines` lines, each starting with a
+    /// digit marker of its logical index (oldest = 0).
+    fn grid_with_scrollback(cols: usize, lines: usize) -> Grid {
+        let mut grid = Grid::new(cols, 3, lines + 10);
+        for line in 0..lines {
+            grid.get_mut(0, 0).unwrap().c = char::from(b'0' + (line % 10) as u8);
+            grid.scroll_up(1);
+        }
+        assert_eq!(grid.scrollback_len(), lines);
+        grid
+    }
+
+    #[test]
+    fn capped_capture_allocates_only_the_retained_tail() {
+        let (cols, lines, cap_cells) = (10, 50, 30);
+        let grid = grid_with_scrollback(cols, lines);
+        let snap = grid.try_capture_snapshot_capped(cap_cells).unwrap();
+
+        let keep = cap_cells / cols;
+        assert_eq!(snap.scrollback_lines, keep);
+        assert_eq!(snap.scrollback_cells.len(), keep * cols);
+        assert_eq!(snap.scrollback_wrapped.len(), keep);
+        // The allocation bound at the source: nothing near the full
+        // `lines * cols` payload was ever reserved.
+        assert!(
+            snap.scrollback_cells.capacity() <= cap_cells,
+            "capacity {} exceeds the cap {cap_cells}",
+            snap.scrollback_cells.capacity()
+        );
+        assert!(snap.scrollback_wrapped.capacity() < lines);
+        // Newest lines kept, oldest first.
+        for slot in 0..keep {
+            let logical = lines - keep + slot;
+            assert_eq!(
+                snap.scrollback_cells[slot * cols].c,
+                char::from(b'0' + (logical % 10) as u8)
+            );
+        }
+        assert_eq!(snap.total_lines_scrolled, lines);
+        assert_eq!(snap.max_scrollback, grid.max_scrollback());
+    }
+
+    #[test]
+    fn capped_capture_under_the_cap_equals_the_full_capture() {
+        let grid = grid_with_scrollback(10, 5);
+        let full = grid.capture_snapshot();
+        let capped = grid.try_capture_snapshot_capped(1_000).unwrap();
+        assert_eq!(capped.scrollback_cells, full.scrollback_cells);
+        assert_eq!(capped.scrollback_wrapped, full.scrollback_wrapped);
+        assert_eq!(capped.scrollback_lines, full.scrollback_lines);
+        assert_eq!(capped.zones, full.zones);
+    }
+
+    #[test]
+    fn capped_capture_zero_cap_keeps_no_scrollback_and_the_frame() {
+        let grid = grid_with_scrollback(10, 7);
+        let snap = grid.try_capture_snapshot_capped(0).unwrap();
+        assert_eq!(snap.scrollback_lines, 0);
+        assert!(snap.scrollback_cells.is_empty());
+        assert!(snap.scrollback_wrapped.is_empty());
+        assert_eq!(snap.total_lines_scrolled, 7);
+        // A cap narrower than one line keeps zero lines too.
+        let narrow = grid.try_capture_snapshot_capped(9).unwrap();
+        assert_eq!(narrow.scrollback_lines, 0);
+    }
+
+    #[test]
+    fn capped_capture_matches_trimming_the_full_capture() {
+        // The policy oracle: newest-tail trim of the full snapshot, with
+        // zones clamped at the new floor like live eviction.
+        let mut grid = grid_with_scrollback(10, 40);
+        let floor_zone = |id, start, end| {
+            let mut zone = Zone::new(id, ZoneType::Output, start, None);
+            zone.abs_row_end = end;
+            zone
+        };
+        grid.push_zone(floor_zone(1, 0, 5));
+        grid.push_zone(floor_zone(2, 30, 38));
+        grid.push_zone(floor_zone(3, 39, 40));
+        let cap_cells = 100;
+        let keep = cap_cells / 10;
+        let full = grid.capture_snapshot();
+        let capped = grid.try_capture_snapshot_capped(cap_cells).unwrap();
+
+        let drop_lines = full.scrollback_lines - keep;
+        assert_eq!(
+            capped.scrollback_cells,
+            full.scrollback_cells[drop_lines * 10..].to_vec()
+        );
+        assert_eq!(
+            capped.scrollback_wrapped,
+            full.scrollback_wrapped[drop_lines..]
+        );
+        let floor = full.total_lines_scrolled - keep;
+        let ids: Vec<usize> = capped.zones.iter().map(|z| z.id).collect();
+        assert_eq!(ids, vec![2, 3], "a zone wholly below the floor is gone");
+        assert!(capped.zones.iter().all(|z| z.abs_row_start >= floor));
+        assert_eq!(capped.zones[0].abs_row_start, floor.max(30));
+        // Screen, geometry and the absolute frame are untouched.
+        assert_eq!(capped.cells, full.cells);
+        assert_eq!(capped.total_lines_scrolled, full.total_lines_scrolled);
+        assert_eq!(capped.max_scrollback, full.max_scrollback);
+    }
+
     #[test]
     fn test_scrollback_roundtrip() {
         let mut grid = Grid::new(5, 3, 10);
@@ -2146,4 +2250,158 @@ fn border_aware_exports_equal_border_free_exports_without_borders() {
         grid.export_row_styled_with_borders(grid.row(0).unwrap(), &store),
         grid.export_row_styled(grid.row(0).unwrap())
     );
+}
+
+/// Runtime scrollback growth failure handling, driven by the test-only
+/// allocation fault hook (`inject_alloc_failures`); no memory is exhausted.
+#[cfg(test)]
+mod scrollback_alloc_failure_tests {
+    use super::*;
+    use crate::zone::{Zone, ZoneType};
+
+    /// A 4x2 grid whose scrollback holds `lines` lines: line `i` is filled
+    /// with `'a' + i`, odd lines are wrapped, and each has a one-row zone.
+    fn grid_with_lines(max_scrollback: usize, lines: usize) -> Grid {
+        let mut grid = Grid::new(4, 2, max_scrollback);
+        for i in 0..lines {
+            let abs_row = grid.total_lines_scrolled();
+            for col in 0..4 {
+                grid.set(col, 0, Cell::new((b'a' + i as u8) as char));
+            }
+            grid.set_line_wrapped(0, i % 2 == 1);
+            let mut zone = Zone::new(i, ZoneType::Output, abs_row, None);
+            zone.close(abs_row);
+            grid.push_zone(zone);
+            grid.scroll_up(1);
+        }
+        grid
+    }
+
+    fn assert_paired(grid: &Grid) {
+        assert_eq!(grid.scrollback_rows.len(), grid.scrollback_wrapped.len());
+        assert_eq!(grid.scrollback_lines, grid.scrollback_rows.len());
+        assert!(grid.scrollback_rows.len() <= grid.max_scrollback);
+    }
+
+    fn first_chars(grid: &Grid) -> Vec<char> {
+        (0..grid.scrollback_len())
+            .map(|i| {
+                grid.scrollback_line(i)
+                    .unwrap()
+                    .first()
+                    .map_or(' ', |c| c.c)
+            })
+            .collect()
+    }
+
+    fn assert_screen_row_blank(grid: &Grid, row: usize) {
+        let cells = grid.row(row).unwrap();
+        assert_eq!(cells.len(), grid.cols());
+        assert!(cells.iter().all(|c| *c == Cell::default()));
+    }
+
+    #[test]
+    fn growth_failure_drops_oldest_and_keeps_newest_line() {
+        let mut grid = grid_with_lines(8, 3);
+        assert_eq!(grid.take_scrollback_evictions(), 0);
+        inject_alloc_failures(1);
+
+        for col in 0..4 {
+            grid.set(col, 0, Cell::new('z'));
+        }
+        grid.set_line_wrapped(0, true);
+        grid.scroll_up(1);
+
+        // The paired deques stayed in step; the oldest line made room.
+        assert_paired(&grid);
+        assert_eq!(first_chars(&grid), vec!['b', 'c', 'z']);
+        // Wrap flags travelled with their lines: b wrapped, c not, z wrapped.
+        let flags: Vec<bool> = (0..3).map(|i| grid.is_scrollback_wrapped(i)).collect();
+        assert_eq!(flags, vec![true, false, true]);
+        // The dropped history is signalled to graphics and zones.
+        assert_eq!(grid.take_scrollback_evictions(), 1);
+        assert_eq!(grid.scrollback_alloc_failures(), 1);
+        assert_eq!(grid.total_lines_scrolled(), 4);
+        let evicted: Vec<usize> = grid.drain_evicted_zones().iter().map(|z| z.id).collect();
+        assert_eq!(evicted, vec![0]);
+        let oldest_abs = grid.total_lines_scrolled() - grid.scrollback_len();
+        for zone in grid.zones() {
+            let line = grid
+                .scrollback_line(zone.abs_row_start - oldest_abs)
+                .unwrap();
+            assert_eq!(line[0].c, (b'a' + zone.id as u8) as char);
+        }
+        assert_screen_row_blank(&grid, 0);
+    }
+
+    #[test]
+    fn growth_failure_with_empty_scrollback_recycles_supplied_row() {
+        let mut grid = Grid::new(4, 2, 8);
+        inject_alloc_failures(1);
+        for col in 0..4 {
+            grid.set(col, 0, Cell::new('q'));
+        }
+        grid.scroll_up(1);
+
+        assert_paired(&grid);
+        assert_eq!(grid.scrollback_len(), 0);
+        assert_eq!(grid.total_lines_scrolled(), 1);
+        assert_eq!(grid.take_scrollback_evictions(), 1);
+        assert_eq!(grid.scrollback_alloc_failures(), 1);
+        assert_screen_row_blank(&grid, 0);
+        assert_screen_row_blank(&grid, 1);
+    }
+
+    #[test]
+    fn scrollback_keeps_growing_after_a_growth_failure() {
+        let mut grid = grid_with_lines(8, 2);
+        inject_alloc_failures(1);
+        grid.scroll_up(1);
+        for col in 0..4 {
+            grid.set(col, 0, Cell::new('n'));
+        }
+        grid.scroll_up(1);
+
+        assert_paired(&grid);
+        assert_eq!(first_chars(&grid), vec!['b', ' ', 'n']);
+        assert_eq!(grid.scrollback_alloc_failures(), 1);
+    }
+
+    #[test]
+    fn compact_copy_failure_stores_empty_line_and_blanks_screen_row() {
+        let mut grid = Grid::new(6, 2, 8);
+        grid.set_compact_scrollback(true);
+        grid.set(0, 0, Cell::new('k'));
+        grid.scroll_up(1);
+        grid.set(0, 0, Cell::new('m'));
+        inject_alloc_failures(1);
+        grid.scroll_up(1);
+
+        assert_paired(&grid);
+        assert_eq!(grid.scrollback_len(), 2);
+        assert_eq!(grid.scrollback_line(0).unwrap()[0].c, 'k');
+        // The line whose copy failed keeps its slot as an empty line, so the
+        // absolute-row numbering still lines up with the zones.
+        assert!(grid.scrollback_line(1).unwrap().is_empty());
+        assert_eq!(grid.total_lines_scrolled(), 2);
+        assert_eq!(grid.scrollback_alloc_failures(), 1);
+        assert_screen_row_blank(&grid, 0);
+    }
+
+    #[test]
+    fn reflow_copy_failure_keeps_scrollback_consistent() {
+        let mut grid = Grid::new(10, 3, 8);
+        for row in 0..3 {
+            for col in 0..10 {
+                grid.set(col, row, Cell::new('x'));
+            }
+        }
+        inject_alloc_failures(1);
+        grid.resize(5, 3);
+
+        assert_paired(&grid);
+        assert_eq!(grid.scrollback_len(), grid.total_lines_scrolled());
+        assert_eq!(grid.scrollback_alloc_failures(), 1);
+        assert!(grid.scrollback_line(0).unwrap().is_empty());
+    }
 }

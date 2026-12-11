@@ -119,6 +119,15 @@ pub enum PersistError {
         /// The rejected name.
         name: String,
     },
+    /// Capturing a pane's bounded scrollback could not reserve its buffers.
+    /// The capture is abandoned whole, so nothing reaches the state file and
+    /// the previous good state stays as it was.
+    CaptureAlloc {
+        /// The pane whose capture failed.
+        pane: u32,
+        /// The refused reservation.
+        source: std::collections::TryReserveError,
+    },
 }
 
 impl std::fmt::Display for PersistError {
@@ -133,6 +142,11 @@ impl std::fmt::Display for PersistError {
             PersistError::Mux(err) => write!(f, "restore failed: {err}"),
             PersistError::Io(err) => write!(f, "state file I/O failed: {err}"),
             PersistError::Serialize(err) => write!(f, "state encoding failed: {err}"),
+            PersistError::CaptureAlloc { pane, source } => write!(
+                f,
+                "state capture abandoned: pane {pane}'s bounded scrollback could not be \
+                 reserved ({source}); the previous saved state is kept"
+            ),
             PersistError::InvalidLayoutName { name } => {
                 write!(
                     f,

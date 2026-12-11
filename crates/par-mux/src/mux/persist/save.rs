@@ -9,9 +9,10 @@ use super::format::{
 use crate::mux::foreground::ProcessTable;
 use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::layout::LayoutTree;
-use crate::mux::pane::{snapshot_from_parts, PaneSnapshotParts};
+use crate::mux::pane::{capped_snapshot_from_parts, PaneSnapshotParts};
 use crate::mux::tree::MuxTree;
-use par_term_emu_core::terminal::replay_snapshot::{GridSnapshot, TerminalSnapshot};
+#[cfg(test)]
+use par_term_emu_core::terminal::replay_snapshot::GridSnapshot;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -106,10 +107,9 @@ fn resolve_agent_env(
 /// The collected-under-lock half of a tree save (ARC-032): the structure
 /// plus per-pane capture handles, no pane payloads. Built by
 /// [`MuxTree::collect_persist_capture`] while the tree lock is held (cheap
-/// field reads only); [`PersistCapture::capture`] then finishes the save
-/// after the lock drops — the grid-walk snapshots on cache miss and the
-/// per-pane cwd syscalls are the expensive half, and they no longer run
-/// with every client waiting on the tree.
+/// field reads only); [`PersistCapture::try_capture`] then finishes the save
+/// after the lock drops. Bounded grid snapshots and per-pane cwd lookups
+/// run without holding the tree lock.
 pub struct PersistCapture {
     next_ids: (u32, u32, u32, u32),
     workspaces: Vec<WorkspaceCapture>,
@@ -167,18 +167,54 @@ struct PaneCapture {
 }
 
 impl PersistCapture {
-    /// Finish the capture off the tree lock: per-pane snapshots (cached
-    /// while unchanged) and cwd resolution, then the same shape
-    /// [`MuxTree::to_persist_state`] produces — sessions in id order so two
-    /// captures of an unchanged tree differ only in their timestamps.
+    /// Test seam: make the bounded scrollback capture of `pane` fail with a
+    /// reserve error, so the abandon-whole-capture path is exercised
+    /// deterministically (a real allocator refusal cannot be forced).
+    #[cfg(all(test, unix))]
+    pub(crate) fn inject_reserve_failure(&mut self, pane: PaneId) {
+        for window in self
+            .sessions
+            .iter_mut()
+            .flat_map(|session| session.windows.iter_mut())
+        {
+            for capture in window.panes.iter_mut().filter(|capture| capture.id == pane) {
+                capture.parts.inject_reserve_failure = true;
+            }
+        }
+    }
+
+    /// Finish the capture off the tree lock: bounded pane snapshots and
+    /// cwd resolution, with sessions sorted by id.
+    ///
+    /// Fails, having produced nothing, when a pane's bounded scrollback
+    /// cannot be reserved: a caller that publishes only on `Ok` leaves the
+    /// previous saved state untouched.
+    pub fn try_capture(self) -> Result<PersistState, PersistError> {
+        self.try_capture_with_table(crate::mux::foreground::ProcessTable::snapshot())
+    }
+
+    /// [`Self::try_capture`] for tests, where the bounded reservation of a
+    /// small fixture cannot fail.
+    #[cfg(test)]
     pub fn capture(self) -> PersistState {
-        self.capture_with_table(crate::mux::foreground::ProcessTable::snapshot())
+        self.try_capture().expect("test capture reserves")
+    }
+
+    /// [`Self::try_capture_with_table`] for tests whose fixture cannot fail
+    /// the bounded reservation.
+    #[cfg(test)]
+    pub(crate) fn capture_with_table(self, table: Option<ProcessTable>) -> PersistState {
+        self.try_capture_with_table(table)
+            .expect("test capture reserves")
     }
 
     /// [`Self::capture`] with an explicit process table — the test seam
     /// (the real snapshot reads the host's process table; the gate's
     /// verdict must be deterministic in tests).
-    pub(crate) fn capture_with_table(self, table: Option<ProcessTable>) -> PersistState {
+    pub(crate) fn try_capture_with_table(
+        self,
+        table: Option<ProcessTable>,
+    ) -> Result<PersistState, PersistError> {
         let nonce = self.nonce;
         let mut workspaces: Vec<PersistWorkspace> = self
             .workspaces
@@ -205,116 +241,137 @@ impl PersistCapture {
         let mut sessions: Vec<PersistSession> = self
             .sessions
             .into_iter()
-            .map(|session| PersistSession {
-                id: session.id.0,
-                name: session.name,
-                active_window_index: session.active,
-                env: session.env,
-                windows: session
-                    .windows
-                    .into_iter()
-                    .map(|window| PersistWindow {
-                        id: window.id.0,
-                        name: window.name,
-                        cols: window.cols,
-                        rows: window.rows,
-                        active_pane: window.active_pane.0,
-                        layout: window.layout,
-                        panes: window
-                            .panes
-                            .into_iter()
-                            .map(|mut pane| {
-                                // The resurrect gate (Paul, 2026-10-31): a
-                                // hook claim whose agent the process table
-                                // PROVES gone from the pane's tree must not
-                                // ride the save — restore would re-launch a
-                                // finished session. Mismatch only: Unknown
-                                // (Windows, unreadable argv, mid-exit race)
-                                // keeps the claim, the resume stays
-                                // best-effort. A held-dead pane skips the
-                                // gate: it never resumes (ARC-114), its
-                                // stale child pid proves nothing, and its
-                                // claim only carries identity for the
-                                // roster.
-                                if let Some(agent) =
-                                    pane.agent_session.as_ref().filter(|_| !pane.dead)
-                                {
-                                    let alive = table
-                                        .as_ref()
-                                        .zip(pane.child_pid)
-                                        .map(|(table, root)| table.agent_alive(root, &agent.agent));
-                                    let mut dead = matches!(
-                                        alive,
-                                        Some(crate::mux::foreground::Liveness::Mismatch)
-                                    );
-                                    // Identity liveness (hook v5's stamp, card
-                                    // 01a1a765): a stamped pid provably gone
-                                    // from the pane's tree marks the CLAIMED
-                                    // session dead even when another
-                                    // same-label agent runs in the pane — the
-                                    // composition (no-release exit + refused
-                                    // replacement reports) that resurrected a
-                                    // dead transcript at restart. No stamp
-                                    // (v4 hook, older save) or an unwalkable
-                                    // tree keeps the label verdict above.
-                                    if !dead {
-                                        dead = agent.agent_pid.is_some_and(|pid| {
-                                            table.as_ref().zip(pane.child_pid).and_then(
-                                                |(table, root)| table.pid_in_tree(root, pid),
-                                            ) == Some(false)
-                                        });
-                                    }
-                                    if dead {
-                                        pane.agent_session = None;
-                                    }
-                                }
-                                if let Some(agent) = &mut pane.agent_session {
-                                    resolve_agent_env(
-                                        &table,
-                                        agent,
-                                        pane.child_pid,
-                                        &pane.agent_env,
-                                    );
-                                }
-                                PersistPane {
-                                    id: pane.id.0,
-                                    // The grid revision rides beside the
-                                    // snapshot: the snapshot cache's own
-                                    // validity key under the tree nonce.
-                                    // write_job strips the snapshot into
-                                    // its content-addressed grid file and
-                                    // keeps only this reference in the
-                                    // metadata (card 01a1fa94ce7a).
-                                    grid_rev: {
-                                        let (generation, cols, rows) = pane.parts.snapshot_key();
-                                        Some(format!("{nonce}-{generation}x{cols}x{rows}"))
-                                    },
-                                    terminal: Some(cap_persisted_scrollback(snapshot_from_parts(
-                                        &pane.parts,
-                                    ))),
-                                    spawn_command: pane.spawn_command,
-                                    user_title: pane.user_title,
-                                    border_color: pane.border_color,
-                                    agent_session: pane.agent_session,
-                                    agent_launch_argv: pane.agent_launch_argv,
-                                    cwd: pane
-                                        .parts
-                                        .cwd()
-                                        .map(|dir| dir.to_string_lossy().into_owned()),
-                                    cwd_host: pane.parts.cwd_host(),
-                                    dead: pane.dead,
-                                    exit_code: pane.exit_code,
-                                    restore_start_command: pane.restore_start_command,
-                                }
+            .map(|session| {
+                Ok(PersistSession {
+                    id: session.id.0,
+                    name: session.name,
+                    active_window_index: session.active,
+                    env: session.env,
+                    windows: session
+                        .windows
+                        .into_iter()
+                        .map(|window| {
+                            Ok(PersistWindow {
+                                id: window.id.0,
+                                name: window.name,
+                                cols: window.cols,
+                                rows: window.rows,
+                                active_pane: window.active_pane.0,
+                                layout: window.layout,
+                                panes: window
+                                    .panes
+                                    .into_iter()
+                                    .map(|mut pane| {
+                                        // The resurrect gate (Paul, 2026-10-31): a
+                                        // hook claim whose agent the process table
+                                        // PROVES gone from the pane's tree must not
+                                        // ride the save — restore would re-launch a
+                                        // finished session. Mismatch only: Unknown
+                                        // (Windows, unreadable argv, mid-exit race)
+                                        // keeps the claim, the resume stays
+                                        // best-effort. A held-dead pane skips the
+                                        // gate: it never resumes (ARC-114), its
+                                        // stale child pid proves nothing, and its
+                                        // claim only carries identity for the
+                                        // roster.
+                                        if let Some(agent) =
+                                            pane.agent_session.as_ref().filter(|_| !pane.dead)
+                                        {
+                                            let alive = table.as_ref().zip(pane.child_pid).map(
+                                                |(table, root)| {
+                                                    table.agent_alive(root, &agent.agent)
+                                                },
+                                            );
+                                            let mut dead = matches!(
+                                                alive,
+                                                Some(crate::mux::foreground::Liveness::Mismatch)
+                                            );
+                                            // Identity liveness (hook v5's stamp, card
+                                            // 01a1a765): a stamped pid provably gone
+                                            // from the pane's tree marks the CLAIMED
+                                            // session dead even when another
+                                            // same-label agent runs in the pane — the
+                                            // composition (no-release exit + refused
+                                            // replacement reports) that resurrected a
+                                            // dead transcript at restart. No stamp
+                                            // (v4 hook, older save) or an unwalkable
+                                            // tree keeps the label verdict above.
+                                            if !dead {
+                                                dead = agent.agent_pid.is_some_and(|pid| {
+                                                    table.as_ref().zip(pane.child_pid).and_then(
+                                                        |(table, root)| {
+                                                            table.pid_in_tree(root, pid)
+                                                        },
+                                                    ) == Some(false)
+                                                });
+                                            }
+                                            if dead {
+                                                pane.agent_session = None;
+                                            }
+                                        }
+                                        if let Some(agent) = &mut pane.agent_session {
+                                            resolve_agent_env(
+                                                &table,
+                                                agent,
+                                                pane.child_pid,
+                                                &pane.agent_env,
+                                            );
+                                        }
+                                        // The scrollback is bounded while it is copied
+                                        // out of the terminal, so the full history is
+                                        // never flattened. A refused reservation
+                                        // abandons the whole capture: persisting this
+                                        // pane without its screen would let the save
+                                        // replace the last good state with a missing
+                                        // grid reference.
+                                        let terminal = capped_snapshot_from_parts(
+                                            &pane.parts,
+                                            MAX_PERSISTED_SCROLLBACK_CELLS,
+                                        )
+                                        .map_err(|source| PersistError::CaptureAlloc {
+                                            pane: pane.id.0,
+                                            source,
+                                        })?;
+                                        Ok(PersistPane {
+                                            id: pane.id.0,
+                                            // The grid revision rides beside the
+                                            // snapshot: the snapshot cache's own
+                                            // validity key under the tree nonce.
+                                            // write_job strips the snapshot into
+                                            // its content-addressed grid file and
+                                            // keeps only this reference in the
+                                            // metadata (card 01a1fa94ce7a).
+                                            grid_rev: {
+                                                let (generation, cols, rows) =
+                                                    pane.parts.snapshot_key();
+                                                Some(format!("{nonce}-{generation}x{cols}x{rows}"))
+                                            },
+                                            terminal: Some(terminal),
+                                            spawn_command: pane.spawn_command,
+                                            user_title: pane.user_title,
+                                            border_color: pane.border_color,
+                                            agent_session: pane.agent_session,
+                                            agent_launch_argv: pane.agent_launch_argv,
+                                            cwd: pane
+                                                .parts
+                                                .cwd()
+                                                .map(|dir| dir.to_string_lossy().into_owned()),
+                                            cwd_host: pane.parts.cwd_host(),
+                                            dead: pane.dead,
+                                            exit_code: pane.exit_code,
+                                            restore_start_command: pane.restore_start_command,
+                                        })
+                                    })
+                                    .collect::<Result<Vec<_>, PersistError>>()?,
                             })
-                            .collect(),
-                    })
-                    .collect(),
+                        })
+                        .collect::<Result<Vec<_>, PersistError>>()?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, PersistError>>()?;
         sessions.sort_by_key(|session| session.id);
 
-        PersistState {
+        Ok(PersistState {
             format_version: FORMAT_VERSION,
             saved_at_unix_ms: unix_ms(),
             next_ids: self.next_ids,
@@ -322,20 +379,27 @@ impl PersistCapture {
             active_workspace: self.active_workspace.map(|id| id.0),
             sessions,
             buffers: self.buffers,
-        }
+        })
     }
 }
 
 impl MuxTree {
     /// Capture the whole tree into its persisted form (D3.2) — the one-shot
-    /// form of [`Self::collect_persist_capture`] + [`PersistCapture::capture`],
+    /// form of [`Self::collect_persist_capture`] + [`PersistCapture::try_capture`],
     /// for callers that do not hold the tree lock through the capture.
+    pub fn try_to_persist_state(&self) -> Result<PersistState, PersistError> {
+        self.collect_persist_capture().try_capture()
+    }
+
+    /// [`Self::try_to_persist_state`] for tests, where the bounded
+    /// reservation of a small fixture cannot fail.
+    #[cfg(test)]
     pub fn to_persist_state(&self) -> PersistState {
-        self.collect_persist_capture().capture()
+        self.try_to_persist_state().expect("test capture reserves")
     }
 
     /// The under-lock half of a save (ARC-032): structure and capture
-    /// handles only. Pair with [`PersistCapture::capture`] after dropping
+    /// handles only. Pair with [`PersistCapture::try_capture`] after dropping
     /// the tree lock.
     pub fn collect_persist_capture(&self) -> PersistCapture {
         PersistCapture {
@@ -422,24 +486,19 @@ impl MuxTree {
 /// save overwrites, never a torn file. On Unix the file is created `0600`,
 /// the same owner-only posture as the socket (D3.4).
 ///
-/// Cap one pane's persisted snapshot to [`MAX_PERSISTED_SCROLLBACK_CELLS`]
-/// scrollback cells, keeping the newest lines (see the const's note for why
-/// the bound exists). Both grids are capped; the alternate screen rarely
-/// holds scrollback, but uniformity costs nothing.
-fn cap_persisted_scrollback(mut snapshot: TerminalSnapshot) -> TerminalSnapshot {
-    snapshot.grid = cap_grid_scrollback(snapshot.grid);
-    snapshot.alt_grid = cap_grid_scrollback(snapshot.alt_grid);
-    snapshot
-}
-
 /// Keep only the newest `MAX_PERSISTED_SCROLLBACK_CELLS` scrollback cells
-/// of one grid snapshot, dropping the oldest lines. The result is shaped
+/// of one grid snapshot, dropping the oldest lines. Test-only since the cap
+/// moved to the source (`capped_snapshot_from_parts` bounds the copy while
+/// capturing, both grids, the alternate screen included): this
+/// capture-then-trim form is the policy oracle the bounded capture is
+/// asserted equal to. The result is shaped
 /// exactly like a younger grid that scrolled only the retained lines:
 /// oldest-first contiguous payload (`cells.len() == lines * cols`) and the
 /// original `max_scrollback`, so a restored pane still grows to its
 /// configured depth. Zones are dropped and clamped at the new floor the
 /// same way live eviction does in `push_rows_to_scrollback` — absolute rows
 /// and `total_lines_scrolled` keep their frame.
+#[cfg(test)]
 pub(super) fn cap_grid_scrollback(mut grid: GridSnapshot) -> GridSnapshot {
     let cols = grid.cols;
     if cols == 0 || grid.scrollback_lines == 0 {
@@ -523,7 +582,7 @@ pub enum SaveOrigin {
 /// server's persist worker, which writes through [`write_job`] off the
 /// lock.
 pub fn save_to(tree: &MuxTree, target: &Path) -> Result<(), PersistError> {
-    write_job(SaveOrigin::Shutdown, &tree.to_persist_state(), target)
+    write_job(SaveOrigin::Shutdown, &tree.try_to_persist_state()?, target)
 }
 
 /// [`save_to`] with an explicit origin. The whole save — capture, cwd
@@ -538,7 +597,7 @@ pub fn save_to_with_origin(
     target: &Path,
     origin: SaveOrigin,
 ) -> Result<(), PersistError> {
-    write_job(origin, &tree.to_persist_state(), target)
+    write_job(origin, &tree.try_to_persist_state()?, target)
 }
 
 /// Save a mutex-held tree with the lock held only for the cheap structure
@@ -554,7 +613,18 @@ pub fn save_off_lock(
     origin: SaveOrigin,
 ) -> Result<(), PersistError> {
     let capture = tree.lock().collect_persist_capture();
-    write_job(origin, &capture.capture(), target)
+    save_capture(capture, origin, target)
+}
+
+/// Finish `capture` and land it. The capture completes before any file is
+/// touched, so a capture failure returns here with the previous state file,
+/// last-good copy, history and sidecars exactly as they were.
+pub(crate) fn save_capture(
+    capture: PersistCapture,
+    origin: SaveOrigin,
+    target: &Path,
+) -> Result<(), PersistError> {
+    write_job(origin, &capture.try_capture()?, target)
 }
 
 /// Serialize and atomically land one already-captured state with the

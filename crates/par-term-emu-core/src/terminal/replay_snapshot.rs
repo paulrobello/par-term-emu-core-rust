@@ -180,9 +180,33 @@ impl TerminalSnapshot {
 impl Terminal {
     /// Capture a complete snapshot of the current terminal state.
     pub fn capture_snapshot(&self) -> TerminalSnapshot {
+        self.snapshot_with_grids(
+            self.grid.capture_snapshot(),
+            self.alt_grid.capture_snapshot(),
+        )
+    }
+
+    /// [`Terminal::capture_snapshot`] with each grid's scrollback bounded at
+    /// the source to `max_scrollback_cells` cells, newest lines kept (see
+    /// `Grid::try_capture_snapshot_capped`). For persistence, which keeps
+    /// only a bounded tail and must not first flatten the whole history.
+    /// Fails, with nothing captured, when the bounded buffers cannot be
+    /// reserved.
+    pub fn try_capture_snapshot_capped(
+        &self,
+        max_scrollback_cells: usize,
+    ) -> Result<TerminalSnapshot, std::collections::TryReserveError> {
+        let grid = self
+            .grid
+            .try_capture_snapshot_capped(max_scrollback_cells)?;
+        let alt_grid = self
+            .alt_grid
+            .try_capture_snapshot_capped(max_scrollback_cells)?;
+        Ok(self.snapshot_with_grids(grid, alt_grid))
+    }
+
+    fn snapshot_with_grids(&self, grid: GridSnapshot, alt_grid: GridSnapshot) -> TerminalSnapshot {
         let (cols, rows) = self.size();
-        let grid = self.grid.capture_snapshot();
-        let alt_grid = self.alt_grid.capture_snapshot();
 
         let mut snap = TerminalSnapshot {
             timestamp: crate::text_utils::unix_millis(),

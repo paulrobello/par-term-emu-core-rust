@@ -449,8 +449,20 @@ fn two_phase_capture_matches_one_shot() {
         let one_shot = serde_json::to_value(tree.to_persist_state()).unwrap();
         let two_phase = serde_json::to_value(tree.collect_persist_capture().capture()).unwrap();
         if generations(&tree) == before {
+            // Each capture stamps its own wall clock: the save's, and every
+            // pane's terminal snapshot (the bounded capture does not share
+            // a cached snapshot between the two captures).
             let strip = |mut value: serde_json::Value| {
                 value.as_object_mut().unwrap().remove("saved_at_unix_ms");
+                for session in value["sessions"].as_array_mut().unwrap() {
+                    for window in session["windows"].as_array_mut().unwrap() {
+                        for pane in window["panes"].as_array_mut().unwrap() {
+                            if let Some(terminal) = pane["terminal"].as_object_mut() {
+                                terminal.remove("timestamp");
+                            }
+                        }
+                    }
+                }
                 value
             };
             assert_eq!(strip(one_shot), strip(two_phase));
@@ -2724,6 +2736,86 @@ fn a_shutdown_save_respects_a_state_dir_deleted_mid_run() {
     // daemon owns its state until the exit.
     write_job(SaveOrigin::Command, &populated, &target).unwrap();
     assert!(target.is_file());
+}
+
+/// Every file under `dir` with its bytes, keyed by relative path: the
+/// state file, last-good copy, history tier, grid and env sidecars.
+#[cfg(unix)]
+fn dir_contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// A scrollback reservation refused while capturing one pane abandons the
+/// whole save before publication: every file of the last good persisted
+/// state (state, last-good, history, grid and env sidecars) is byte-for-byte
+/// what it was, for every origin, and the state still restores with every
+/// pane's saved screen. The failure is injected deterministically; a real
+/// allocator refusal cannot be forced.
+#[cfg(unix)]
+#[test]
+fn a_failed_scrollback_reserve_leaves_the_last_good_state_unchanged() {
+    use super::save::save_capture;
+
+    let (dir, target) = temp_target("reserve-fail");
+    let tree = populated_tree();
+    save_capture(tree.collect_persist_capture(), SaveOrigin::Command, &target).unwrap();
+    let before = dir_contents(dir.path());
+    assert!(
+        before
+            .keys()
+            .any(|path| path.to_string_lossy().contains(".grid.json")),
+        "the good state carries grid files: {:?}",
+        before.keys().collect::<Vec<_>>()
+    );
+
+    let victim = *tree.panes.keys().min().expect("populated tree has panes");
+    for origin in [
+        SaveOrigin::Command,
+        SaveOrigin::Reap,
+        SaveOrigin::Shutdown,
+        SaveOrigin::ShutdownEmpty,
+    ] {
+        let mut capture = tree.collect_persist_capture();
+        capture.inject_reserve_failure(victim);
+        let err = save_capture(capture, origin, &target).expect_err("the capture must fail");
+        assert!(
+            matches!(err, PersistError::CaptureAlloc { pane, .. } if pane == victim.0),
+            "{origin:?}: {err}"
+        );
+        assert_eq!(
+            dir_contents(dir.path()),
+            before,
+            "{origin:?}: a failed capture must not touch any persisted file"
+        );
+    }
+
+    match load_or_quarantine(&target) {
+        Loaded::State(state) => assert!(
+            state
+                .sessions
+                .iter()
+                .flat_map(|s| &s.windows)
+                .flat_map(|w| &w.panes)
+                .all(|pane| pane.grid_rev.is_some() && pane.terminal.is_some()),
+            "every pane keeps its saved screen reference"
+        ),
+        other => panic!("the last good state loaded as {other:?}"),
+    }
 }
 
 #[test]

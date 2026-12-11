@@ -61,7 +61,7 @@ pub fn layout_file_in(base: &Path, name: &str) -> Result<PathBuf, PersistError> 
 /// caller holding the tree lock should capture under it and call
 /// [`save_layout_state_in`] after dropping it.
 pub fn save_layout_in(base: &Path, tree: &MuxTree, name: &str) -> Result<PathBuf, PersistError> {
-    save_layout_state_in(base, &tree.to_persist_state(), name)
+    save_layout_state_in(base, &tree.try_to_persist_state()?, name)
 }
 
 /// Write an already-captured `state` as layout `name` under an explicit

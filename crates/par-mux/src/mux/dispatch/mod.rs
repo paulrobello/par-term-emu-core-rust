@@ -382,8 +382,14 @@ pub(super) fn format_expansion(format: &str, vars: &[(&str, &str)]) -> String {
 fn persist_state(ctx: &Ctx<'_>, persist: Option<&Sender<(SaveOrigin, PersistState)>>) {
     if let Some(tx) = persist {
         let capture = ctx.tree.lock().collect_persist_capture();
-        let state = capture.capture();
-        let _ = tx.send((SaveOrigin::Command, state));
+        // A failed capture sends nothing: the worker keeps the last good
+        // state on disk rather than publishing a partial one.
+        match capture.try_capture() {
+            Ok(state) => {
+                let _ = tx.send((SaveOrigin::Command, state));
+            }
+            Err(err) => log::warn!("par-mux: command save skipped: {err}"),
+        }
     }
 }
 

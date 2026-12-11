@@ -42,7 +42,13 @@ impl SaveOnShutdown {
     /// same shape every dispatch save takes, off the inhibitor's thread.
     fn request(&self) {
         let capture = self.tree.lock().collect_persist_capture();
-        let state = capture.capture();
+        let state = match capture.try_capture() {
+            Ok(state) => state,
+            Err(err) => {
+                log::warn!("par-mux: shutdown save skipped: {err}");
+                return;
+            }
+        };
         if let Err(err) = self.persist_tx.send((SaveOrigin::Shutdown, state)) {
             log::warn!("par-mux: shutdown save request could not reach the persist worker: {err}");
         }

@@ -98,11 +98,13 @@ impl Grid {
             let spare = self.push_scrollback_row(line, wrapped);
             self.screen[row] = self.recycle_row(spare);
         } else {
-            let cells = &mut self.screen[row];
-            // `take` leaves default cells behind, which blanks the copied
-            // part of the screen row on the way.
-            let line: Box<[Cell]> = cells[..len].iter_mut().map(std::mem::take).collect();
-            cells[len..used].fill(Cell::default());
+            // The row is taken out so the fallible copy can borrow `self`;
+            // a failed copy still blanks the screen row and keeps the
+            // line's scrollback slot (as an empty line).
+            let mut cells = std::mem::take(&mut self.screen[row]);
+            let line = self.copy_line_or_empty(&cells[..len]);
+            cells[..used].fill(Cell::default());
+            self.screen[row] = cells;
             let _evicted = self.push_scrollback_row(line, wrapped);
         }
     }
@@ -330,10 +332,8 @@ impl Grid {
         for line_idx in 0..count {
             let start = line_idx * cols;
             let is_wrapped = wrapped.get(line_idx).copied().unwrap_or(false);
-            let _evicted = self.push_scrollback_row(
-                cells[start..start + cols].to_vec().into_boxed_slice(),
-                is_wrapped,
-            );
+            let line = self.copy_line_or_empty(&cells[start..start + cols]);
+            let _evicted = self.push_scrollback_row(line, is_wrapped);
         }
         self.total_lines_scrolled += count;
         // The floor is computed after the pushes, so a batch that crosses

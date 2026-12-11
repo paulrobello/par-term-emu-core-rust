@@ -53,6 +53,82 @@ impl GridSnapshot {
 }
 
 impl Grid {
+    /// [`Grid::capture_snapshot`] with the scrollback bounded at the source:
+    /// only the newest lines that fit in `max_scrollback_cells` cells are
+    /// copied, so the flattened payload is never allocated at the full
+    /// history's size. Lines are whole (`cap / cols` of them), oldest of the
+    /// kept window first. Zones are dropped and clamped at the new floor the
+    /// way live eviction does, so absolute rows and `total_lines_scrolled`
+    /// keep their frame. The visible screen and `max_scrollback` are
+    /// captured as-is.
+    ///
+    /// The scrollback buffers are reserved fallibly: a refused allocation
+    /// returns the error, and no partial snapshot escapes.
+    pub fn try_capture_snapshot_capped(
+        &self,
+        max_scrollback_cells: usize,
+    ) -> Result<GridSnapshot, std::collections::TryReserveError> {
+        let total = self.scrollback_rows.len();
+        let keep = match self.cols {
+            0 => total,
+            cols => (max_scrollback_cells / cols).min(total),
+        };
+        let skip = total - keep;
+
+        let mut scrollback_cells: Vec<Cell> = Vec::new();
+        scrollback_cells.try_reserve_exact(keep.saturating_mul(self.cols))?;
+        let mut scrollback_wrapped: Vec<bool> = Vec::new();
+        scrollback_wrapped.try_reserve_exact(keep)?;
+        for (row, wrapped) in self
+            .scrollback_rows
+            .iter()
+            .zip(self.scrollback_wrapped.iter())
+            .skip(skip)
+        {
+            // Same fixed-width shaping as `flatten_scrollback`.
+            let start = scrollback_cells.len();
+            scrollback_cells.extend_from_slice(&row[..row.len().min(self.cols)]);
+            scrollback_cells.resize(start + self.cols, Cell::default());
+            scrollback_wrapped.push(*wrapped);
+        }
+
+        let zones = if skip == 0 {
+            self.zones.clone()
+        } else {
+            let floor = self.total_lines_scrolled.saturating_sub(keep);
+            self.zones
+                .iter()
+                .filter(|zone| zone.abs_row_end >= floor)
+                .cloned()
+                .map(|mut zone| {
+                    zone.abs_row_start = zone.abs_row_start.max(floor);
+                    zone
+                })
+                .collect()
+        };
+
+        Ok(GridSnapshot {
+            cells: self
+                .screen
+                .iter()
+                .flat_map(|row| row.iter().cloned())
+                .collect(),
+            scrollback_cells,
+            scrollback_lines: if skip == 0 {
+                self.scrollback_lines
+            } else {
+                keep
+            },
+            max_scrollback: self.max_scrollback,
+            cols: self.cols,
+            rows: self.rows,
+            wrapped: self.wrapped.clone(),
+            scrollback_wrapped,
+            zones,
+            total_lines_scrolled: self.total_lines_scrolled,
+        })
+    }
+
     /// Call `visit` with the border id of every cell that carries one, on
     /// the screen and in the scrollback. Screen cells at or past
     /// `row_used` are `Cell::default()` and skipped; a scrollback line is

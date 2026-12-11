@@ -297,3 +297,35 @@ fn persisted_state_caps_scrollback_to_the_newest_lines() {
         full.grid.scrollback_lines
     );
 }
+
+/// The bounded capture is the old capture-then-trim policy computed at the
+/// source: at the real cap, a terminal's capped capture equals trimming its
+/// full capture with `cap_grid_scrollback` (the retained newest tail, wrap
+/// flags, zones, absolute frame and `max_scrollback`).
+#[test]
+fn bounded_capture_equals_capture_then_trim_at_the_real_cap() {
+    let cols = 80;
+    let keep = MAX_PERSISTED_SCROLLBACK_CELLS / cols;
+    let mut term = par_term_emu_core::terminal::Terminal::with_scrollback(cols, 24, keep + 400);
+    for i in 0..keep + 300 {
+        term.process(format!("L{i:06}\r\n").as_bytes());
+    }
+    let full = term.capture_snapshot();
+    assert!(full.grid.scrollback_lines > keep, "fixture exceeds the cap");
+
+    let bounded = term
+        .try_capture_snapshot_capped(MAX_PERSISTED_SCROLLBACK_CELLS)
+        .expect("bounded reserve succeeds");
+    let trimmed = cap_grid_scrollback(full.grid.clone());
+    assert_eq!(bounded.grid.scrollback_lines, trimmed.scrollback_lines);
+    assert_eq!(bounded.grid.scrollback_cells, trimmed.scrollback_cells);
+    assert_eq!(bounded.grid.scrollback_wrapped, trimmed.scrollback_wrapped);
+    assert_eq!(bounded.grid.zones, trimmed.zones);
+    assert_eq!(bounded.grid.cells, trimmed.cells);
+    assert_eq!(bounded.grid.max_scrollback, trimmed.max_scrollback);
+    assert_eq!(
+        bounded.grid.total_lines_scrolled,
+        trimmed.total_lines_scrolled
+    );
+    assert!(bounded.grid.scrollback_cells.capacity() <= MAX_PERSISTED_SCROLLBACK_CELLS);
+}

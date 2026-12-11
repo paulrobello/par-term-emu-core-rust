@@ -34,6 +34,10 @@ pub(crate) struct PaneSnapshotParts {
     /// The cwd the pane was spawned in (the persistence floor) — a cheap
     /// field read under the tree lock, unlike the child-cwd syscall.
     spawn_cwd: Option<std::path::PathBuf>,
+    /// Failure-injection seam: the bounded capture reports a reserve error
+    /// for this pane.
+    #[cfg(test)]
+    pub(crate) inject_reserve_failure: bool,
 }
 
 impl PaneSnapshotParts {
@@ -94,8 +98,7 @@ pub(crate) fn snapshot_from_parts(parts: &PaneSnapshotParts) -> TerminalSnapshot
         terminal,
         generation,
         cache,
-        child_pid: _,
-        spawn_cwd: _,
+        ..
     } = parts;
     let (cols, rows) = terminal.read().size();
     let key = SnapshotCacheKey {
@@ -115,6 +118,37 @@ pub(crate) fn snapshot_from_parts(parts: &PaneSnapshotParts) -> TerminalSnapshot
         snapshot: snapshot.clone(),
     });
     snapshot
+}
+
+/// [`snapshot_from_parts`] for persistence: each grid's scrollback is
+/// bounded to the newest `max_scrollback_cells` cells while it is copied
+/// out of the terminal, so the full history is never flattened. It bypasses
+/// the snapshot cache on purpose: a hit or a store there is an infallible
+/// clone of the same bounded payload, which would defeat the fallible
+/// reservation, and a hit costs one such clone anyway, no cheaper than the
+/// bounded copy itself. A capture that cannot reserve its bounded buffers
+/// is an error, never a truncated snapshot.
+pub(crate) fn capped_snapshot_from_parts(
+    parts: &PaneSnapshotParts,
+    max_scrollback_cells: usize,
+) -> Result<TerminalSnapshot, std::collections::TryReserveError> {
+    #[cfg(test)]
+    if parts.inject_reserve_failure {
+        return Err(reserve_overflow_error());
+    }
+    parts
+        .terminal
+        .read()
+        .try_capture_snapshot_capped(max_scrollback_cells)
+}
+
+/// A real [`std::collections::TryReserveError`] (capacity overflow), built
+/// without allocating, for the failure-injection seam.
+#[cfg(test)]
+fn reserve_overflow_error() -> std::collections::TryReserveError {
+    Vec::<u64>::new()
+        .try_reserve_exact(usize::MAX)
+        .expect_err("a usize::MAX reservation overflows")
 }
 
 impl MuxPane {
@@ -176,6 +210,8 @@ impl MuxPane {
             cache: Arc::clone(&self.snapshot_cache),
             child_pid: self.session.child_pid(),
             spawn_cwd: self.spawn_cwd.clone(),
+            #[cfg(test)]
+            inject_reserve_failure: false,
         }
     }
 }
@@ -231,6 +267,93 @@ mod tests {
     use crate::mux::ids::PaneId;
     use crate::mux::pane::{PaneFactory, ShellPaneFactory, SpawnContext};
 
+    /// Parts over a bare terminal (no child process) holding `lines`
+    /// scrollback lines at 10 columns.
+    fn parts_with_scrollback(lines: usize) -> PaneSnapshotParts {
+        let mut term = Terminal::with_scrollback(10, 3, lines + 10);
+        for i in 0..lines {
+            term.process(format!("L{i:03}\r\n").as_bytes());
+        }
+        PaneSnapshotParts {
+            terminal: Arc::new(RwLock::new(term)),
+            generation: 1,
+            cache: Arc::new(Mutex::new(None)),
+            child_pid: None,
+            spawn_cwd: None,
+            inject_reserve_failure: false,
+        }
+    }
+
+    /// The persistence capture bounds the copy at the source: the flattened
+    /// payload never exceeds the cap (capacity, not just length), keeps the
+    /// newest lines, and leaves the live terminal's history untouched.
+    #[test]
+    fn capped_capture_bounds_the_scrollback_allocation() {
+        let parts = parts_with_scrollback(40);
+        let live_lines = parts
+            .terminal
+            .read()
+            .capture_snapshot()
+            .grid
+            .scrollback_lines;
+        assert!(live_lines >= 30, "fixture scrolled {live_lines} lines");
+
+        let cap_cells = 50; // 5 lines at 10 columns
+        let snap = capped_snapshot_from_parts(&parts, cap_cells).expect("small reserve succeeds");
+        for grid in [&snap.grid, &snap.alt_grid] {
+            assert!(grid.scrollback_cells.capacity() <= cap_cells);
+            assert_eq!(grid.scrollback_cells.len(), grid.scrollback_lines * 10);
+            assert!(grid.scrollback_lines <= 5);
+        }
+        assert_eq!(snap.grid.scrollback_lines, 5);
+        assert_eq!(
+            snap.grid.total_lines_scrolled, live_lines,
+            "absolute frame is kept"
+        );
+        let text: String = snap.grid.scrollback_cells.iter().map(|c| c.c()).collect();
+        assert!(text.contains(&format!("L{:03}", live_lines - 1)));
+        assert!(!text.contains("L000"), "the oldest lines are not copied");
+        // Runtime scrollback is intact.
+        assert_eq!(
+            parts
+                .terminal
+                .read()
+                .capture_snapshot()
+                .grid
+                .scrollback_lines,
+            live_lines
+        );
+    }
+
+    /// The persistence capture never touches the pane's snapshot cache, so
+    /// it neither stores an infallible clone of the bounded payload nor
+    /// serves a full capture, and a cached full capture never leaks into it.
+    #[test]
+    fn capped_capture_bypasses_the_snapshot_cache() {
+        let parts = parts_with_scrollback(40);
+        let capped = capped_snapshot_from_parts(&parts, 50).unwrap();
+        assert!(
+            parts.cache.lock().is_none(),
+            "the capped path stores nothing in the cache"
+        );
+        let full = snapshot_from_parts(&parts);
+        assert!(parts.cache.lock().is_some());
+        assert!(full.grid.scrollback_lines > capped.grid.scrollback_lines);
+        let capped_again = capped_snapshot_from_parts(&parts, 50).unwrap();
+        assert_eq!(
+            capped_again.grid.scrollback_lines, capped.grid.scrollback_lines,
+            "a cached full capture is not served to the capped path"
+        );
+    }
+
+    /// The injected reserve failure surfaces as an error, never a snapshot.
+    #[test]
+    fn capped_capture_reports_an_injected_reserve_failure() {
+        let mut parts = parts_with_scrollback(4);
+        parts.inject_reserve_failure = true;
+        assert!(capped_snapshot_from_parts(&parts, 50).is_err());
+    }
+
     /// The persistence cwd's floor (card 01a17f7511): with no OSC 7 on
     /// the terminal and no live child to ask — the agent-TUI and
     /// churn-killed-child shapes — the cwd the pane was spawned in is
@@ -258,6 +381,7 @@ mod tests {
             cache: Arc::new(Mutex::new(None)),
             child_pid: None,
             spawn_cwd: pane.spawn_cwd.clone(),
+            inject_reserve_failure: false,
         };
         assert_eq!(parts.cwd(), Some(cwd));
     }

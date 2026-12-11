@@ -26,7 +26,7 @@ pub use output::OutputSink;
 use par_term_emu_core::pty_session::PtySession;
 use parking_lot::Mutex;
 use snapshot::SnapshotCacheEntry;
-pub(crate) use snapshot::{process_cwd, snapshot_from_parts, PaneSnapshotParts};
+pub(crate) use snapshot::{capped_snapshot_from_parts, process_cwd, PaneSnapshotParts};
 pub(crate) use state::{now_epoch_ms, AgentEnvSnapshot};
 use std::collections::HashMap;
 use std::sync::Arc;
