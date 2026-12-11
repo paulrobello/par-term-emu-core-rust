@@ -3,6 +3,26 @@
 
 use crate::mux::config::*;
 
+#[test]
+fn reload_reports_reader_limit_changes_without_applying_them() {
+    let mut applied = EffectiveConfig::default();
+    let file: ConfigFile = toml::from_str("[daemon]\nmax-active-readers = 2").unwrap();
+    assert!(reload_report(&mut applied, Some(&file))
+        .lines()
+        .any(|line| line == "restart-required: daemon.max-active-readers"));
+    assert_eq!(applied.max_active_readers, 0);
+
+    let mut applied = resolve(&file, &Overrides::default());
+    assert!(reload_report(&mut applied, Some(&file))
+        .lines()
+        .any(|line| line == "unchanged: daemon.max-active-readers"));
+    let disabled: ConfigFile = toml::from_str("[daemon]\nmax-active-readers = 0").unwrap();
+    assert!(reload_report(&mut applied, Some(&disabled))
+        .lines()
+        .any(|line| line == "restart-required: daemon.max-active-readers"));
+    assert_eq!(applied.max_active_readers, 2);
+}
+
 /// remain-on-exit and exit-empty are the LIVE daemon settings: a stated
 /// difference is applied to the applied copy and reported `applied:`;
 /// the same value or an absent key stays `unchanged:`.

@@ -191,6 +191,7 @@ static CLIENT_SEQ: AtomicU64 = AtomicU64::new(0);
 // Server seams (ARC-003): line protocol plumbing, the per-client thread,
 // broadcast/reply sinks, dead-pane reaping, and the hook-only pane endpoints.
 // The accept loop (`MuxServer`) stays here.
+mod admission;
 mod broadcast;
 mod client;
 mod endpoint;
@@ -260,6 +261,7 @@ pub struct MuxServer {
     /// through [`pane_endpoint_channel`]; drained and served on the accept
     /// loop's idle tick. `None` = the mode is off.
     pane_connections: Option<PaneEndpointRx>,
+    reader_admission: admission::ReaderAdmission,
     /// The daemon's applied settings (`reload-config` diffs against and
     /// reports from this copy). `None` when the embedder did not set one —
     /// `reload-config` then answers with an explicit error rather than a
@@ -309,6 +311,7 @@ impl MuxServer {
             clients,
             shutdown: Arc::new(AtomicBool::new(false)),
             pane_connections: None,
+            reader_admission: admission::ReaderAdmission::default(),
             config: None,
             output_epoch,
         })
@@ -330,10 +333,12 @@ impl MuxServer {
         Ok(server)
     }
 
-    /// Publish the daemon's applied settings for `reload-config`. Call
-    /// once after bind, before `run`/`run_persisting` — the accept loop
-    /// forwards it into every dispatch context.
+    /// Apply the startup reader limit and publish the daemon's applied
+    /// settings for `reload-config`. Call after bind, before
+    /// `run`/`run_persisting`.
     pub fn set_config(&mut self, config: Arc<Mutex<EffectiveConfig>>) {
+        let limit = std::num::NonZeroUsize::new(config.lock().max_active_readers);
+        self.reader_admission.set_limit(limit);
         self.config = Some(config);
     }
 
@@ -528,25 +533,28 @@ impl MuxServer {
                     let config = self.config.clone();
                     let output_epoch = Arc::clone(&self.output_epoch);
                     let layouts_dir = layouts_dir.clone();
+                    let Some(serve) = self.reader_admission.wrap(move || {
+                        handle_client(
+                            stream,
+                            tree,
+                            clients,
+                            persist,
+                            Some(shutdown),
+                            abort,
+                            config,
+                            output_epoch,
+                            layouts_dir,
+                        );
+                    }) else {
+                        continue;
+                    };
                     // A refused thread (EAGAIN under a pids or address-space
                     // limit) drops the stream, closing that one connection:
                     // `std::thread::spawn` would panic the accept thread
                     // and take every session down with it.
                     if let Err(err) = std::thread::Builder::new()
                         .name("par-mux-client".into())
-                        .spawn(move || {
-                            handle_client(
-                                stream,
-                                tree,
-                                clients,
-                                persist,
-                                Some(shutdown),
-                                abort,
-                                config,
-                                output_epoch,
-                                layouts_dir,
-                            )
-                        })
+                        .spawn(serve)
                     {
                         log::warn!(
                             "par-mux: refusing a connection, cannot spawn its thread ({err})"
@@ -563,12 +571,15 @@ impl MuxServer {
                         while let Ok((stream, abort, pane_id)) = pane_connections.inner.try_recv() {
                             let tree = Arc::clone(&self.tree);
                             let clients = Arc::clone(&self.clients);
+                            let Some(serve) = self.reader_admission.wrap(move || {
+                                let _ = abort;
+                                serve_pane_connection(stream, pane_id, &tree, &clients);
+                            }) else {
+                                continue;
+                            };
                             if let Err(err) = std::thread::Builder::new()
                                 .name("par-mux-pane-endpoint".into())
-                                .spawn(move || {
-                                    let _ = abort;
-                                    serve_pane_connection(stream, pane_id, &tree, &clients);
-                                })
+                                .spawn(serve)
                             {
                                 log::warn!(
                                     "par-mux: refusing a pane endpoint connection, cannot \

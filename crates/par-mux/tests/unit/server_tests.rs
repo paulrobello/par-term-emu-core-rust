@@ -21,6 +21,27 @@ fn temp_dir() -> tempfile::TempDir {
 }
 
 #[test]
+fn startup_config_sets_the_shared_reader_limit() {
+    use crate::mux::config::{resolve, ConfigFile, Overrides};
+
+    let dir = temp_dir();
+    let mut server = MuxServer::bind(&dir.path().join("reader-limit.sock")).expect("bind");
+    for (text, limited) in [
+        ("[daemon]", false),
+        ("[daemon]\nmax-active-readers = 1", true),
+        ("[daemon]\nmax-active-readers = 0", false),
+    ] {
+        let file: ConfigFile = toml::from_str(text).expect("valid startup config");
+        let config = resolve(&file, &Overrides::default());
+        server.set_config(Arc::new(Mutex::new(config)));
+        let first = server.reader_admission.wrap(|| {}).expect("first slot");
+        assert_eq!(server.reader_admission.wrap(|| {}).is_none(), limited);
+        first();
+    }
+    assert!(toml::from_str::<ConfigFile>("[daemon]\nmax-active-readers = -1").is_err());
+}
+
+#[test]
 fn reply_is_error_detects_the_error_terminator() {
     assert!(reply_is_error(
         "%begin 1 2 1\ncan't find pane\n%error 1 2 1\n"

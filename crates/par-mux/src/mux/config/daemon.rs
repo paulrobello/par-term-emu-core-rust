@@ -132,6 +132,14 @@ pub struct DaemonSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub scrollback_budget_cells: Option<usize>,
+    /// Active full-control and pane-endpoint readers (0 = unlimited).
+    /// Restart-required.
+    #[serde(
+        default,
+        rename = "max-active-readers",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_active_readers: Option<usize>,
     /// Hold a pane whose child exited instead of removing it. `false`
     /// (the default) auto-removes a dead pane through the kill-pane
     /// contract at the reaper's next pass; `true` preserves the

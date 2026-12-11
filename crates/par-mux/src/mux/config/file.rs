@@ -170,6 +170,7 @@ pub fn render(eff: &EffectiveConfig) -> String {
             xterm_resize_reflow: Some(eff.xterm_resize_reflow),
             scrollback_lines: Some(eff.scrollback_lines),
             scrollback_budget_cells: Some(eff.scrollback_budget_cells),
+            max_active_readers: Some(eff.max_active_readers),
             remain_on_exit: Some(eff.remain_on_exit),
             exit_action: Some(eff.exit_action.name().to_string()),
             exit_empty: Some(eff.exit_empty),

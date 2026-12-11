@@ -1248,9 +1248,8 @@ The connect's euid verification then covers whatever answers.
 
 ### Control-Connection Resource Bounds
 
-Both bounds below exist on a connection whose peer is already verified to
-be the same user — they bound accidental and runaway growth, not an
-adversary:
+These bounds apply after the local transport's same-user checks. They
+limit resource use, not what an authorized peer can do:
 
 - **Per-line byte budget (`MAX_CONTROL_LINE_BYTES`):** the client
   read loop accumulates a line until its newline; without a budget a
@@ -1258,7 +1257,21 @@ adversary:
   the socket closes. The budget is checked on every chunk read, so a line
   — complete or unterminated — exceeding it is answered with one `%error`
   block ("line exceeds 1 MiB budget, closing connection") and the
-  connection is closed without waiting for a newline.
+  connection is closed without waiting for a newline. The 1 MiB limit
+  includes the newline when present. Pane endpoints use the same line
+  reader but retain their hook-only error response.
+- **Opt-in aggregate reader admission:** a positive `[daemon]`
+  `max-active-readers` value sets `N` slots shared across full-control and
+  pane endpoint readers at startup. At capacity, new
+  connections close before a reader starts, without a protocol reply or
+  eviction of an existing reader. Idle clients and observers also hold a
+  slot. Successful line buffers total at most `N × 1,048,576` bytes of
+  input. Line accumulation itself can briefly hold the one additional byte
+  used to detect oversize input, so the exact upper bound on the sum of
+  line-buffer lengths is `N × 1,048,577` bytes. This does not bound socket or
+  buffered-reader read-ahead, parsed data, output queues, allocator
+  capacity, thread stacks, or process RSS. The daemon does not enable an
+  aggregate reader limit by default.
 - **Client-side per-line budget (`MAX_REPLY_LINE_BYTES`, ENH-058):** the
   par-mux client reader (`crates/par-mux/src/mux/client.rs`) reuses the
   daemon's bounded-line helper with its own 4 MiB budget. A healthy
@@ -1562,7 +1575,7 @@ sections; the numbers live here.
 | `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1043` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
 | `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1045` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
 | `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1047` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
-| `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:106` | Scrollback lines one pane may be configured to keep. |
+| `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:108` | Scrollback lines one pane may be configured to keep. |
 | `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:357` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:187` | Bytes accepted for one hook or agent report value sent from a pane. |

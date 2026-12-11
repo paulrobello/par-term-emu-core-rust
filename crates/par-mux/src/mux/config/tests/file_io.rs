@@ -60,6 +60,7 @@ fn render_round_trips_through_the_parser() {
         state_dir: "/tmp/rt-state".into(),
         pane_endpoints: true,
         expose_control_socket: true,
+        max_active_readers: 16,
         xterm_resize_reflow: true,
         scrollback_lines: 2_500,
         scrollback_budget_cells: 1_234_000,
@@ -261,6 +262,7 @@ fn gen_config_round_trips_through_load_and_resolve() {
     let mutated = EffectiveConfig {
         prefix: "C-a".into(),
         mode: "render".into(),
+        max_active_readers: 2,
         ..EffectiveConfig::default()
     };
     let path2 = dir.path().join("mutated.toml");

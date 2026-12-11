@@ -37,6 +37,8 @@ pub struct EffectiveConfig {
     /// Daemon-wide scrollback budget in cells (`[daemon]
     /// scrollback-budget-cells`); 0 = unlimited.
     pub scrollback_budget_cells: usize,
+    /// Daemon-wide active socket reader limit; 0 = unlimited.
+    pub max_active_readers: usize,
     /// Hold a pane whose child exited instead of removing it. The one
     /// live daemon setting: `reload-config` applies a changed value at
     /// once (it takes effect at the next observed death), everything
@@ -126,6 +128,7 @@ impl Default for EffectiveConfig {
             xterm_resize_reflow: false,
             scrollback_lines: crate::mux::pane::DEFAULT_SCROLLBACK,
             scrollback_budget_cells: crate::mux::pane::DEFAULT_SCROLLBACK_BUDGET_CELLS,
+            max_active_readers: 0,
             remain_on_exit: false,
             exit_action: ExitAction::Remove,
             exit_empty: true,
@@ -224,6 +227,9 @@ pub fn resolve(file: &ConfigFile, o: &Overrides) -> EffectiveConfig {
     }
     if let Some(v) = file.daemon.scrollback_budget_cells {
         eff.scrollback_budget_cells = v;
+    }
+    if let Some(v) = file.daemon.max_active_readers {
+        eff.max_active_readers = v;
     }
     if let Some(v) = file.daemon.remain_on_exit {
         eff.remain_on_exit = v;

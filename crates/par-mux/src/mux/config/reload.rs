@@ -281,6 +281,7 @@ pub fn reload_report(applied: &mut EffectiveConfig, file: Option<&ConfigFile>) -
             "unchanged: daemon.expose-control-socket",
             "unchanged: daemon.scrollback-lines",
             "unchanged: daemon.scrollback-budget-cells",
+            "unchanged: daemon.max-active-readers",
             "unchanged: daemon.remain-on-exit",
             "unchanged: daemon.exit-action",
             "unchanged: daemon.exit-empty",
@@ -355,6 +356,11 @@ pub fn reload_report(applied: &mut EffectiveConfig, file: Option<&ConfigFile>) -
             "daemon.scrollback-budget-cells",
             file.daemon.scrollback_budget_cells,
             applied.scrollback_budget_cells,
+        ),
+        (
+            "daemon.max-active-readers",
+            file.daemon.max_active_readers,
+            applied.max_active_readers,
         ),
     ] {
         lines.push(match stated {

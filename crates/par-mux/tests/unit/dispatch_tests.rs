@@ -745,15 +745,18 @@ fn reload_config_reports_restart_required_per_changed_setting() {
     };
     // The dispatch re-reads the stamped path (above: absent), so the
     // reply is the all-unchanged shape no matter what the host's real
-    // config.toml holds: 10 daemon settings + one line per
+    // config.toml holds: 11 daemon settings + one line per
     // daemon.agent-append kind.
     let reply = dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
     let unchanged = reply.lines().filter(|l| l.contains("unchanged:")).count();
     assert_eq!(
         unchanged,
-        10 + crate::mux::config::AGENT_APPEND_KINDS.len(),
+        11 + crate::mux::config::AGENT_APPEND_KINDS.len(),
         "an absent file leaves every setting unchanged: {reply}"
     );
+    assert!(reply
+        .lines()
+        .any(|line| line == "unchanged: daemon.max-active-readers"));
     // The pure report over a written file: the moved/flipped settings
     // are restart-required, the live settings apply, the unstated one
     // stays unchanged.
