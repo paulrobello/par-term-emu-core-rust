@@ -245,6 +245,28 @@ pub(crate) fn is_dirty(checkout: &Path) -> Result<bool, String> {
     .map(|out| !out.trim().is_empty())
 }
 
+/// Roll back a newly added checkout without force, pruning, or a direct filesystem fallback.
+pub(crate) fn rollback_add(repo: &Path, checkout: &Path) -> Result<(), String> {
+    let status = run_str(
+        checkout,
+        &[
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    if !status.is_empty() {
+        return Err("checkout contains local changes or ignored files".into());
+    }
+    let os = std::ffi::OsStr::new;
+    run(repo, &[os("worktree"), os("remove"), checkout.as_os_str()]).map(|_| ())
+}
+
 /// Whether the repo's `worktree list` still registers `checkout`. An
 /// unlistable repo counts as registered, so callers keep git's own error
 /// instead of deleting a directory git may still own.

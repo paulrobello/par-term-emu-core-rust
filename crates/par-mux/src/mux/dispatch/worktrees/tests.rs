@@ -12,7 +12,10 @@ use std::sync::Arc;
 /// Records every spawn's cwd and runs a bounded sleeper instead of a
 /// shell, so no pane process keeps a checkout busy past the test.
 #[derive(Clone, Default)]
-struct CwdFactory(Arc<Mutex<Vec<Spawned>>>);
+struct CwdFactory(
+    Arc<Mutex<Vec<Spawned>>>,
+    Arc<Mutex<Option<(PathBuf, bool)>>>,
+);
 
 /// One recorded spawn: the pane and the cwd its context carried.
 type Spawned = (PaneId, Option<PathBuf>);
@@ -26,6 +29,19 @@ impl PaneFactory for CwdFactory {
         _command: Option<&str>,
         context: &SpawnContext<'_>,
     ) -> Result<MuxPane, MuxError> {
+        if let Some((cwd, write_ignored_file)) = self
+            .1
+            .lock()
+            .as_ref()
+            .filter(|(cwd, _)| context.cwd == Some(cwd.as_path()))
+        {
+            if *write_ignored_file {
+                std::fs::write(cwd.join("local-cache"), "preserve me").unwrap();
+            }
+            return Err(MuxError::Pty(
+                par_term_emu_core::pty_error::PtyError::NotStartedError,
+            ));
+        }
         self.0.lock().push((id, context.cwd.map(Path::to_path_buf)));
         ShellPaneFactory::default().create_pane(id, cols, rows, Some("sleep 60"), context)
     }
@@ -99,6 +115,67 @@ impl Harness {
 
 fn quoted(path: &Path) -> String {
     format!("'{}'", path.display())
+}
+
+#[test]
+fn worktree_create_startup_error_rolls_back_clean_checkout() {
+    let (_dir, repo) = test_repo();
+    let socket_dir = tempfile::tempdir().unwrap();
+    let socket = socket_dir.path().join("m.sock");
+    let checkout = default_checkout_path(&repo, "recover");
+    let factory = CwdFactory::default();
+    *factory.1.lock() = Some((checkout.clone(), false));
+    let tree = MuxTree::new(Box::new(factory.clone()));
+    let server = crate::mux::server::MuxServer::bind_with_tree(&socket, tree).unwrap();
+    let shutdown = server.shutdown_handle();
+    let worker = std::thread::spawn(move || server.run());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut client = crate::mux::client::MuxClient::connect(&socket).unwrap();
+        let command = format!("worktree-create -c {} -b recover", quoted(&repo));
+        let err = client.send_ok(&command).unwrap_err();
+        assert!(err.to_string().contains("rolled back"), "{err}");
+        assert!(!checkout.exists(), "the checkout was not rolled back");
+        let worktrees = client.send_ok("list-worktrees").unwrap().join("\n");
+        assert!(!worktrees.contains(" recover "), "{worktrees}");
+
+        *factory.1.lock() = None;
+        let reply = client.send_ok(&command).unwrap().join("\n");
+        let workspace = Harness::workspace_id(&reply);
+        let worktrees = client.send_ok("list-worktrees").unwrap().join("\n");
+        assert!(
+            worktrees.lines().any(|line| {
+                line.starts_with(&format!("{workspace} worktree ")) && line.contains(" recover ")
+            }),
+            "{worktrees}"
+        );
+        assert!(checkout.is_dir());
+    }));
+    shutdown.store(true, std::sync::atomic::Ordering::Release);
+    worker.join().unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[test]
+fn worktree_create_startup_error_preserves_ignored_files() {
+    let (_dir, repo) = test_repo();
+    std::fs::write(repo.join(".git/info/exclude"), "local-cache\n").unwrap();
+    let h = Harness::new();
+    let checkout = default_checkout_path(&repo, "recover");
+    *h.spawns.1.lock() = Some((checkout.clone(), true));
+    let (ok, body) = h.run(&format!("worktree-create -c {} -b recover", quoted(&repo)));
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("local-cache")).unwrap(),
+        "preserve me"
+    );
+    assert!(
+        body.contains("worktree-open -c"),
+        "missing recovery hint: {body}"
+    );
+    *h.spawns.1.lock() = None;
+    h.ok(&format!("worktree-open -c {}", quoted(&checkout)));
 }
 
 #[test]
