@@ -346,6 +346,26 @@ fn write_fixture_config(fixture: &MuxFixture, remain_on_exit: bool) {
     .expect("write fixture config");
 }
 
+/// The shell a fixture daemon gives a pane that has no command of its own.
+/// The suite types into such panes and waits for exact rows, so on macOS
+/// the fixture pins their shell instead of inheriting the developer's: a
+/// login shell prints its own startup output into the pane, and bash on
+/// macOS prints an intermittent `child setpgid: Operation not permitted`
+/// there. `/bin/sh` there is bash in POSIX mode and reads no startup
+/// file. `PAR_TEST_PANE_SHELL` replaces the pin on any platform, to run
+/// the suite against another shell; elsewhere the fixture keeps the
+/// environment's shell, as CI has it.
+#[cfg(unix)]
+fn fixture_pane_shell() -> Option<PathBuf> {
+    if let Some(shell) = std::env::var_os("PAR_TEST_PANE_SHELL") {
+        return Some(PathBuf::from(shell));
+    }
+    if cfg!(target_os = "macos") {
+        return Some(PathBuf::from("/bin/sh"));
+    }
+    None
+}
+
 /// The spawn the two policy helpers share: `--socket`, `--state-dir`,
 /// `PAR_MUX_CONFIG` when given, null stdio.
 fn spawn_daemon_on(
@@ -356,6 +376,13 @@ fn spawn_daemon_on(
 ) -> DaemonGuard {
     use std::process::Stdio;
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    // A pane with no command runs the daemon's `$SHELL`, so the fixture
+    // decides which ([`fixture_pane_shell`]). A caller's `env` is applied
+    // below and still wins.
+    #[cfg(unix)]
+    if let Some(shell) = fixture_pane_shell() {
+        command.env("SHELL", shell);
+    }
     // --foreground: the guard kills the process it spawned, so the spawned
     // process must BE the daemon — the default daemonize-to-background
     // would orphan a detached grandchild the guard can never name.

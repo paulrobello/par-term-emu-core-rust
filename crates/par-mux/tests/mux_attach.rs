@@ -1090,17 +1090,50 @@ fn row24_furthest_col_on(bytes: &[u8], row_want: u16) -> usize {
     furthest
 }
 
-/// Prints `marker` on a fresh pane line. The leading empty `echo` keeps the
-/// output off any wrapped typed line, and the `""` split keeps the typed
-/// literal from containing the marker: pane prompts vary by host (24 chars
-/// on CI runners), and without both the CUP geometry reads report the wrap
+/// Wait until `pane` has printed something. A pane created lines earlier
+/// may still be starting its shell, and keys written before the shell
+/// reads can be lost: under `/bin/sh` on macOS the line echoes but its
+/// Enter never runs. The shell's first output is its prompt, and keys
+/// typed after it are read.
+#[cfg(unix)]
+fn wait_pane_output(client: &mut par_mux::mux::MuxClient, pane: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let screen = common::send(client, &format!("capture-pane -t {pane}"))
+            .expect("capture-pane")
+            .join("\n");
+        if !screen.trim().is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "{pane} never printed a prompt: {screen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Prints `marker` on a fresh pane line, once the pane's shell takes keys
+/// ([`wait_pane_output`]). The leading empty `echo` keeps the output off
+/// any wrapped typed line, and the `""` split keeps the typed literal from
+/// containing the marker: pane prompts vary by host (24 chars on CI
+/// runners), and without both the CUP geometry reads report the wrap
 /// continuation's column instead of the pane's content column.
+///
+/// The trailing empty `echo`s leave five blank rows between the marker
+/// and the next prompt. A refit that narrows the pane re-wraps the lines
+/// above the prompt while the terminal keeps the cursor on its old row,
+/// so the shell's prompt redraw lands one or more rows above the prompt;
+/// without the gap it erased the marker under `/bin/sh`.
 #[cfg(unix)]
 fn print_marker_line(client: &mut par_mux::mux::MuxClient, pane: &str, marker: &str) {
+    wait_pane_output(client, pane);
     let (head, tail) = marker.split_at(marker.len() / 2);
     common::send(
         client,
-        &format!("send-keys -t {pane} -l 'echo; echo {head}\"\"{tail}'"),
+        &format!(
+            "send-keys -t {pane} -l 'echo; echo {head}\"\"{tail}; echo; echo; echo; echo; echo'"
+        ),
     )
     .expect("marker");
     common::send(client, &format!("send-keys -t {pane} Enter")).expect("Enter");
@@ -1169,9 +1202,11 @@ fn shown_and_background_panes(client: &mut par_mux::mux::MuxClient) -> (String, 
     (shown, background)
 }
 
-/// Type `echo <marker>` + Enter into `pane`.
+/// Type `echo <marker>` + Enter into `pane`, once the pane's shell takes
+/// keys ([`wait_pane_output`]).
 #[cfg(unix)]
 fn echo_marker(client: &mut par_mux::mux::MuxClient, pane: &str, marker: &str) {
+    wait_pane_output(client, pane);
     client
         .send(&format!("send-keys -t {pane} -l 'echo {marker}'"))
         .expect("marker keys");

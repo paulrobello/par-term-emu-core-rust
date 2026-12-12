@@ -244,6 +244,54 @@ fn send_keys_from_the_cli_drives_a_live_pane() {
     }
 }
 
+/// A fixture daemon's pane with no command runs the shell the fixture
+/// pins, not the developer's login shell: whatever that shell prints at
+/// startup lands in the pane and displaces the rows other tests wait for.
+/// macOS only, like the pin; `PAR_TEST_PANE_SHELL` replaces it.
+#[cfg(target_os = "macos")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_fixture_pane_runs_the_pinned_shell() {
+    if std::env::var_os("PAR_TEST_PANE_SHELL").is_some() {
+        return;
+    }
+    let fixture = MuxFixture::new("pinnedshell");
+    let _daemon = daemon_with_session(&fixture, "pinnedshell");
+    let socket = fixture.socket();
+    let pane = pane_ids(&cmd_ok(socket, "list-panes"))
+        .first()
+        .expect("the session has a pane")
+        .clone();
+    // Keys written before the fresh pane's shell reads can be lost.
+    common::wait_daemon(
+        socket,
+        &format!("capture-pane -t {pane}"),
+        |screen: &str| !screen.trim().is_empty(),
+        Duration::from_secs(10),
+        "the fresh pane's shell prints its first prompt",
+    );
+    cmd_ok(
+        socket,
+        &format!("send-keys -t {pane} 'echo PINNED-SHELL-IS $0' Enter"),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let screen = cmd_ok(socket, &format!("capture-pane -t {pane}"));
+        if screen
+            .lines()
+            .any(|l| l.trim() == "PINNED-SHELL-IS /bin/sh")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the pane runs the developer's shell, not the pinned one; screen:\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_multi_line_reply_prints_one_line_per_reply_line_without_framing() {
     let fixture = MuxFixture::new("clilist");

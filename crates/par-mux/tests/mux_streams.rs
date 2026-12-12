@@ -147,6 +147,17 @@ fn several_observers_each_get_only_their_panes_output() {
         );
     }
 
+    // Keys written before a fresh pane's shell reads can be lost: type
+    // once each pane has printed its prompt.
+    for pane in [&a, &b] {
+        common::wait_daemon(
+            fixture.socket(),
+            &format!("capture-pane -t {pane}"),
+            |screen: &str| !screen.trim().is_empty(),
+            common::CEILING,
+            "the pane's first prompt",
+        );
+    }
     ctl.command(&format!("send-keys -t {b} -l 'echo BMARK''B'"));
     ctl.command(&format!("send-keys -t {b} Enter"));
     ctl.command(&format!("send-keys -t {a} -l 'echo AMARK''A'"));
@@ -158,9 +169,14 @@ fn several_observers_each_get_only_their_panes_output() {
             !lines.iter().any(|l| l.contains("BMARKB")),
             "pane B's output leaked into an observer of A: {lines:?}"
         );
+        // An observer's stream carries its pane's `%output` lines and the
+        // `%pane-damage` report that follows each of them (docs/MUX.md).
         assert!(
-            lines.iter().all(|l| l.starts_with("%output ")),
-            "an observer only carries its pane's output: {lines:?}"
+            lines.iter().all(|l| {
+                l.starts_with(&format!("%output {a} "))
+                    || l.starts_with(&format!("%pane-damage {a} "))
+            }),
+            "an observer only carries its own pane's output and damage: {lines:?}"
         );
         assert!(output_of(&lines, &a).contains("AMARKA"));
     }

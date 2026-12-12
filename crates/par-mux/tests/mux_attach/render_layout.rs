@@ -639,18 +639,8 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
         .and_then(|l| l.split_whitespace().next())
         .expect("the split's pane")
         .to_string();
-    client
-        .send(&format!("send-keys -t {pane0} -l 'echo LEFT-MARKER'"))
-        .expect("keys left");
-    client
-        .send(&format!("send-keys -t {pane0} Enter"))
-        .expect("enter left");
-    client
-        .send(&format!("send-keys -t {pane1} -l 'echo RIGHT-MARKER'"))
-        .expect("keys right");
-    client
-        .send(&format!("send-keys -t {pane1} Enter"))
-        .expect("enter right");
+    echo_marker(&mut client, &pane0, "LEFT-MARKER");
+    echo_marker(&mut client, &pane1, "RIGHT-MARKER");
     common::wait_daemon(
         fixture.socket(),
         &format!("capture-pane -t {pane1}"),
@@ -667,18 +657,23 @@ fn render_mode_host_resize_refits_window_layout_and_status_row() {
         Duration::from_secs(10),
         "render client enabled host mouse reporting",
     );
-    expect_output(
+    // Both markers ride the first frame, so one PTY read can carry the
+    // right pane's marker together with the left one: the right marker is
+    // looked for in what the left wait collected before any new bytes.
+    let mut seeded = expect_output(
         &host,
         b"LEFT-MARKER",
         Duration::from_secs(10),
         "LEFT-MARKER on the host screen",
     );
-    expect_output(
-        &host,
-        b"RIGHT-MARKER",
-        Duration::from_secs(10),
-        "RIGHT-MARKER on the host screen",
-    );
+    if !output_contains(&seeded, b"RIGHT-MARKER") {
+        seeded.extend(expect_output(
+            &host,
+            b"RIGHT-MARKER",
+            Duration::from_secs(10),
+            "RIGHT-MARKER on the host screen",
+        ));
+    }
     while host.output_rx.try_recv().is_ok() {}
 
     // Resize the host terminal: 24x80 -> 30x100. Everything the host
@@ -993,18 +988,8 @@ fn render_mode_daemon_zoom_shows_single_pane_and_unzoom_restores_split() {
         .and_then(|l| l.split_whitespace().next())
         .expect("the split's pane")
         .to_string();
-    client
-        .send(&format!("send-keys -t {pane0} -l 'echo LEFT-MARKER'"))
-        .expect("keys left");
-    client
-        .send(&format!("send-keys -t {pane0} Enter"))
-        .expect("enter left");
-    client
-        .send(&format!("send-keys -t {pane1} -l 'echo RIGHT-MARKER'"))
-        .expect("keys right");
-    client
-        .send(&format!("send-keys -t {pane1} Enter"))
-        .expect("enter right");
+    echo_marker(&mut client, &pane0, "LEFT-MARKER");
+    echo_marker(&mut client, &pane1, "RIGHT-MARKER");
     common::wait_daemon(
         fixture.socket(),
         &format!("capture-pane -t {pane1}"),
