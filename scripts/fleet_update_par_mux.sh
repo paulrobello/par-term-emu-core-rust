@@ -382,7 +382,9 @@ announce_self_test() (
     PATH="$TMP/onpath:$PATH" par_mesh_cli || fail "a linked par-mesh"
     [ "${PAR_MESH_CLI[*]}" = par-mesh ] || fail "a linked par-mesh is used as is"
     : >"$TMP/checkout/Repos/par-mesh/dist/cli.js"
-    HOME="$TMP/checkout" par_mesh_cli || fail "a checkout with bun"
+    # The caller's PATH is kept out: a linked par-mesh on it would take the
+    # first branch, and this step is about the checkout.
+    HOME="$TMP/checkout" PATH="/usr/bin:/bin" par_mesh_cli || fail "a checkout with bun"
     case "${PAR_MESH_CLI[*]}" in
         *"${TMP}/checkout/Repos/par-mesh/dist/cli.js") ;;
         *) fail "the checkout CLI: ${PAR_MESH_CLI[*]}" ;;
