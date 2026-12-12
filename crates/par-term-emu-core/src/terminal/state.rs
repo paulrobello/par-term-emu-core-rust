@@ -718,6 +718,10 @@ impl Default for TextAttributes {
 pub(crate) struct SavedCursorState {
     /// Saved cursor position (for save/restore)
     pub(crate) saved_cursor: Option<Cursor>,
+    /// Whether the saved cursor is a position of the primary screen, the
+    /// screen a resize reflows. A cursor saved on the alternate screen is
+    /// not moved by one.
+    pub(crate) saved_on_primary: bool,
     /// Saved foreground color
     pub(crate) saved_fg: Color,
     /// Saved background color
@@ -734,6 +738,7 @@ impl Default for SavedCursorState {
     fn default() -> Self {
         Self {
             saved_cursor: None,
+            saved_on_primary: true,
             // DECSC's saved SGR baseline mirrors the fresh-terminal colors.
             saved_fg: Color::Named(NamedColor::White),
             saved_bg: Color::Named(NamedColor::Black),
@@ -745,9 +750,11 @@ impl Default for SavedCursorState {
 }
 
 impl SavedCursorState {
-    /// DECSC / SCOSC: snapshot the cursor and the SGR pen.
-    pub(crate) fn save(&mut self, cursor: &Cursor, attrs: &TextAttributes) {
+    /// DECSC / SCOSC: snapshot the cursor and the SGR pen. `on_primary` says
+    /// the cursor stands on the primary screen.
+    pub(crate) fn save(&mut self, cursor: &Cursor, attrs: &TextAttributes, on_primary: bool) {
         self.saved_cursor = Some(*cursor);
+        self.saved_on_primary = on_primary;
         self.saved_fg = attrs.fg;
         self.saved_bg = attrs.bg;
         self.saved_underline_color = attrs.underline_color;

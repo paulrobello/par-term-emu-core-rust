@@ -45,6 +45,8 @@ mod rectangles;
 #[cfg(test)]
 mod replay_snapshot_tests;
 #[cfg(test)]
+mod resize_cursor;
+#[cfg(test)]
 mod scrolling;
 #[cfg(test)]
 mod search;

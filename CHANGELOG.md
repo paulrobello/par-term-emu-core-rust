@@ -178,6 +178,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- core: a width change in the default resize mode keeps the cursor on its
+  own text. The visible screen was rewrapped while the cursor kept its
+  old row, so a shell that redraws its prompt in place after the resize
+  (bash on SIGWINCH) wrote over the line above the prompt, or one row
+  of a two-row prompt, and on a widening redrew the prompt below the
+  old one. The cursor and the saved cursor now follow their lines: the
+  same column of the same logical line, or the first row when the
+  reflow pushed their own row into the scrollback. A cursor an
+  application saved on the alternate screen stays where it was saved,
+  and a pending wrap survives only in the last column. Height-only and
+  alternate-screen resizes are unchanged, and so is the xterm.js mode.
+  `Grid::resize_with_cursor` is the grid-side API. Found while making
+  the par-mux attach suite shell-independent.
+  Card 01a26bee41397732bb74242aa57f93ae.
 - ci: the stub-drift step in `.github/workflows/ci.yml` formats the
   regenerated stub before comparing it, as `make stubs` does. Since the
   step was added on 2026-12-04 it compared the generator's raw output

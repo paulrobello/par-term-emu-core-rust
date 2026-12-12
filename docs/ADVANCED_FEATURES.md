@@ -2124,6 +2124,12 @@ Scrollback is stored as one boxed row per line, oldest first. Each line keeps th
 **Height-Only Changes:**
 - Scrollback content remains unchanged
 
+**Where the cursor lands after a width change:**
+- On its own text: the same column of the same logical line, so a shell that redraws its prompt in place rewrites the prompt's row and no other
+- On the screen's first row when the reflow pushed its own row into the scrollback
+- On its line's last row when it stood past the line's text, as far past the text as the row has room
+- A pending wrap survives only where the cursor lands in the last column; the saved cursor follows its line the same way, unless an application saved it on the alternate screen
+
 ### Preserved for Retained History
 
 - All text content, colors, attributes, and hyperlink associations of retained lines
@@ -2160,7 +2166,7 @@ Three Rust-only `Terminal` settings change the behavior above. They have no Pyth
 
 | Mode | Enable with | Resize and storage behavior |
 |------|-------------|-----------------------------|
-| Default | (nothing) | Only the visible screen reflows. Stored scrollback lines keep the width they scrolled off at. Each stored line keeps its full width. |
+| Default | (nothing) | Only the visible screen reflows. Stored scrollback lines keep the width they scrolled off at. Each stored line keeps its full width. The cursor and the saved cursor follow their lines on the visible screen, to the first row at the least. |
 | xterm.js reflow | `set_xterm_resize(true)` | The primary screen and its scrollback reflow as one buffer. The cursor, saved cursor, and viewport follow their lines. A taller screen pulls lines back from the scrollback. `take_buffer_reflow()` reports where each line went. |
 | Compact storage | `set_compact_scrollback(true)` | Lines enter the scrollback without their trailing default cells. Reads, snapshots, and resize behavior are unchanged. |
 

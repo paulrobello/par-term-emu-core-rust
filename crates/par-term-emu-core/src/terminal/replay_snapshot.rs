@@ -290,6 +290,8 @@ impl Terminal {
         self.cursor = snap.cursor;
         self.alt_cursor = snap.alt_cursor;
         self.saved_state.saved_cursor = snap.saved_cursor;
+        // The snapshot does not say which screen the cursor was saved on.
+        self.saved_state.saved_on_primary = true;
         self.attrs.fg = snap.fg;
         self.attrs.bg = snap.bg;
         self.attrs.underline_color = snap.underline_color;

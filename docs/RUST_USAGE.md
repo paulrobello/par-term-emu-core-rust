@@ -189,7 +189,7 @@ fn main() {
 
 > **Note:** The `process()` method is thread-safe for reading but requires `&mut self` for modifications. For concurrent access, wrap `Terminal` in `Arc<Mutex<Terminal>>`.
 
-> **Resize Behavior:** When terminal width changes, the visible screen is reflowed--wrapped lines are unwrapped (width increase) or re-wrapped (width decrease). Stored scrollback lines keep the width they scrolled off at and are not rebuilt. All cell attributes are preserved. Height-only changes do not trigger reflow. To reflow the scrollback together with the screen, see [Resize and Scrollback Modes](#resize-and-scrollback-modes).
+> **Resize Behavior:** When terminal width changes, the visible screen is reflowed--wrapped lines are unwrapped (width increase) or re-wrapped (width decrease). Stored scrollback lines keep the width they scrolled off at and are not rebuilt. All cell attributes are preserved. Height-only changes do not trigger reflow. After a width change the cursor and the saved cursor sit on the same column of the same logical line (`Grid::resize_with_cursor`), or on the first row when the reflow pushed their own row into the scrollback, and a pending wrap survives only where the cursor lands in the last column. A cursor saved on the alternate screen is not moved. To reflow the scrollback together with the screen, see [Resize and Scrollback Modes](#resize-and-scrollback-modes).
 
 ## Cell Borders (Experimental)
 

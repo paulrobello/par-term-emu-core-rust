@@ -141,7 +141,7 @@ use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
 use crate::graphics::kitty::KittyParser;
 use crate::graphics::GraphicsStore;
-use crate::grid::Grid;
+use crate::grid::{Grid, ScreenPositions};
 use crate::terminal::apc_filter::ApcFilterState;
 
 use std::sync::atomic::Ordering;
@@ -506,6 +506,14 @@ impl Terminal {
 
     /// Resize the terminal
     ///
+    /// A width change reflows the visible screen and the cursor follows its
+    /// line ([`Grid::resize_with_cursor`]): afterwards it sits on the same
+    /// column of the same logical line, or on the first row when the reflow
+    /// pushed its own row into the scrollback. The saved cursor follows its
+    /// line the same way when it was saved on the primary screen. The
+    /// alternate screen never reflows, so its cursor
+    /// is only clamped.
+    ///
     /// Ends with the same tail as [`Terminal::process`]: zones the reflow
     /// pushed off the scrollback floor are queued as `ZoneScrolledOut` and
     /// delivered to observers before this returns.
@@ -556,7 +564,48 @@ impl Terminal {
         let viewport_top = if self.host.xterm_resize {
             self.resize_screens_xterm(cols, rows, viewport_top)
         } else {
-            self.grid.resize(cols, rows);
+            // The primary cursor follows its line through the reflow
+            // (Grid::resize_with_cursor). While the alternate screen is shown
+            // it waits in `alt_cursor`, and the pending wrap is the shown
+            // screen's. The saved cursor follows too when it is a position of
+            // the primary screen: one saved there, such as 1049's entry save
+            // before a full-screen app takes over. A cursor the application
+            // saved on the alternate screen belongs to a screen that does not
+            // reflow, so it stays.
+            let primary_active = !self.alt_screen_active;
+            let primary_cursor = if primary_active {
+                self.cursor
+            } else {
+                self.alt_cursor
+            };
+            let mut positions = ScreenPositions {
+                cursor: (
+                    primary_cursor.col,
+                    primary_cursor.row,
+                    primary_active && self.pending_wrap,
+                ),
+                saved: self
+                    .saved_state
+                    .saved_cursor
+                    .filter(|_| primary_active || self.saved_state.saved_on_primary)
+                    .map(|saved| (saved.col, saved.row)),
+            };
+            self.grid.resize_with_cursor(cols, rows, &mut positions);
+            let (col, row, pending_wrap) = positions.cursor;
+            if primary_active {
+                self.cursor.col = col;
+                self.cursor.row = row;
+                self.pending_wrap = pending_wrap;
+            } else {
+                self.alt_cursor.col = col;
+                self.alt_cursor.row = row;
+            }
+            if let Some((col, row)) = positions.saved {
+                if let Some(saved) = self.saved_state.saved_cursor.as_mut() {
+                    saved.col = col;
+                    saved.row = row;
+                }
+            }
             // The alt screen never reflows (see Grid::resize_without_reflow).
             self.alt_grid.resize_without_reflow(cols, rows);
             self.grid.scrollback_len()
@@ -1511,9 +1560,10 @@ impl Terminal {
 
     /// Resize the screens the way xterm.js resizes its buffers
     /// (`Grid::resize_xterm`): the primary screen and its scrollback reflow
-    /// as one buffer, so the cursor follows its line and lines come back
-    /// from the scrollback, and both screens drop the rows below the cursor
-    /// before the rows above it. Off by default; survives RIS.
+    /// as one buffer, so lines come back from the scrollback on a taller
+    /// screen, and both screens drop the rows below the cursor before the
+    /// rows above it. The cursor follows its line in this mode too
+    /// (`Terminal::resize`). Off by default; survives RIS.
     pub fn set_xterm_resize(&mut self, on: bool) {
         self.host.xterm_resize = on;
     }

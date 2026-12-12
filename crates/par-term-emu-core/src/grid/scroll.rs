@@ -287,6 +287,29 @@ impl Grid {
     /// marked damaged. A no-op when the size is unchanged or either
     /// dimension is zero.
     pub fn resize(&mut self, cols: usize, rows: usize) {
+        self.resize_inner(cols, rows, None);
+    }
+
+    /// [`Grid::resize`] for a screen with a cursor, which follows its text
+    /// through the reflow: `positions` holds the cursor and the saved cursor
+    /// before the resize and where they land after it. On a width change a
+    /// position lands on the same column of the same logical line, and on that
+    /// line's first row still on the screen when the reflow pushed its own into
+    /// the scrollback. Past its line's text it stays that far past it, as far as
+    /// the row has room. A pending wrap survives only where the cursor lands in
+    /// the last column. Without a width change the cursor is only clamped into
+    /// the new size and the saved cursor is not touched; for a size the grid
+    /// refuses neither is ([`Grid::resize`]).
+    pub fn resize_with_cursor(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        positions: &mut ScreenPositions,
+    ) {
+        self.resize_inner(cols, rows, Some(positions));
+    }
+
+    fn resize_inner(&mut self, cols: usize, rows: usize, positions: Option<&mut ScreenPositions>) {
         if self.cols == cols && self.rows == rows {
             return;
         }
@@ -306,6 +329,11 @@ impl Grid {
             self.rows = rows;
             self.reset_damage_for_resize();
 
+            if let Some(positions) = positions {
+                let (col, row, pending_wrap) = positions.cursor;
+                positions.cursor = (col.min(cols - 1), row.min(rows - 1), pending_wrap);
+            }
+
             // Scrollback remains identical (no push/pull)
             // Zones remain valid as they track absolute indices
             return;
@@ -317,8 +345,11 @@ impl Grid {
         // way: the scrollback and the screen reflow as one buffer.)
         let old_cols = self.cols;
         let old_rows = self.rows;
-        self.reflow_main_grid(old_cols, old_rows, cols, rows);
+        let moved = self.reflow_main_grid(old_cols, old_rows, cols, rows, positions.as_deref());
         self.reset_damage_for_resize();
+        if let (Some(positions), Some(moved)) = (positions, moved) {
+            *positions = moved;
+        }
     }
 
     /// Push reflowed excess lines into scrollback (resize path) with the
@@ -344,19 +375,50 @@ impl Grid {
         self.evict_zones(floor);
     }
 
+    /// Rewrap the visible screen at `new_cols` × `new_rows` from the first row.
+    /// The cursor and the saved cursor of `positions`, positions on the old
+    /// screen, follow their text through the reflow
+    /// ([`Grid::resize_with_cursor`]).
     fn reflow_main_grid(
         &mut self,
         old_cols: usize,
         old_rows: usize,
         new_cols: usize,
         new_rows: usize,
-    ) {
+        positions: Option<&ScreenPositions>,
+    ) -> Option<ScreenPositions> {
+        let positions = positions.copied();
+        let tracked = positions.map(|positions| {
+            [
+                Some(positions.cursor),
+                positions.saved.map(|(col, row)| (col, row, false)),
+            ]
+            .map(|position| {
+                position.map(|(col, row, pending_wrap)| {
+                    (self.logical_position(col, row, pending_wrap), pending_wrap)
+                })
+            })
+        });
         let logical_lines = self.extract_main_grid_logical_lines(old_cols, old_rows);
         let mut all_cells = Vec::new();
         let mut all_wrapped = Vec::new();
+        // Each tracked position's row and column in the reflowed buffer.
+        let mut tracked_screen: [Option<(usize, usize)>; 2] = [None, None];
 
-        for logical_line in logical_lines {
-            let (cells, wrapped_flags) = self.rewrap_logical_line(&logical_line, new_cols);
+        for (line_index, logical_line) in logical_lines.iter().enumerate() {
+            if let Some(tracked) = &tracked {
+                for (slot, screen) in tracked.iter().zip(tracked_screen.iter_mut()) {
+                    if let Some(((index, logical_col), _)) = slot {
+                        if *index == line_index {
+                            let (row_in_line, col) =
+                                place_in_line(logical_line, new_cols, *logical_col);
+                            *screen = Some((all_wrapped.len() + row_in_line, col));
+                        }
+                    }
+                }
+            }
+
+            let (cells, wrapped_flags) = self.rewrap_logical_line(logical_line, new_cols);
 
             if cells.is_empty() {
                 for _ in 0..new_cols {
@@ -388,13 +450,36 @@ impl Grid {
         }
 
         let effective_lines = last_content_line.max(1);
-        if effective_lines > new_rows {
-            let excess_lines = effective_lines - new_rows;
+        let excess_lines = effective_lines.saturating_sub(new_rows);
+        if excess_lines > 0 {
             self.reflow_push_lines(&all_cells, &all_wrapped, new_cols, excess_lines);
             let keep_start = excess_lines * new_cols;
             all_cells = all_cells[keep_start..].to_vec();
             all_wrapped = all_wrapped[excess_lines..].to_vec();
         }
+
+        // A position whose own row left for the scrollback lands on the
+        // screen's first row.
+        let landed = tracked_screen.map(|screen| {
+            screen.map(|(row, col)| {
+                if row < excess_lines {
+                    (0, 0)
+                } else {
+                    (col.min(new_cols - 1), row.min(new_rows - 1))
+                }
+            })
+        });
+        let moved = match (positions, tracked) {
+            (Some(positions), Some(tracked)) => {
+                tracked[0]
+                    .zip(landed[0])
+                    .map(|((_, pending_wrap), (col, row))| ScreenPositions {
+                        cursor: (col, row, pending_wrap && col == new_cols - 1),
+                        saved: landed[1].or(positions.saved),
+                    })
+            }
+            _ => None,
+        };
 
         let mut new_wrapped = vec![false; new_rows];
         let lines_to_copy = all_wrapped.len().min(new_rows);
@@ -409,6 +494,25 @@ impl Grid {
         self.screen = super::rows_from_cells(&all_cells, new_cols, new_rows);
         self.row_used = vec![new_cols; new_rows];
         self.wrapped = new_wrapped;
+        moved
+    }
+
+    /// The logical line screen row `row` is part of, by its index among the
+    /// screen's logical lines, and the column `col` of that row counts from the
+    /// line's first column. A wrap pending on the cursor stands past the row's
+    /// last column.
+    fn logical_position(&self, col: usize, row: usize, pending_wrap: bool) -> (usize, usize) {
+        // A row's wrap flag says it continues on the row below, so a logical
+        // line ends at every row without one.
+        let mut line_start = row;
+        while line_start > 0 && self.is_line_wrapped(line_start - 1) {
+            line_start -= 1;
+        }
+        let line_index = (0..line_start)
+            .filter(|row_above| !self.is_line_wrapped(*row_above))
+            .count();
+        let col = if pending_wrap { self.cols } else { col };
+        (line_index, (row - line_start) * self.cols + col)
     }
 
     fn extract_main_grid_logical_lines(&self, old_cols: usize, old_rows: usize) -> Vec<Line> {
@@ -475,6 +579,46 @@ impl Grid {
     }
 }
 
+/// The positions a screen has before and after [`Grid::resize_with_cursor`]
+/// reflowed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScreenPositions {
+    /// The cursor's column, its screen row, and whether a wrap is pending on
+    /// it.
+    pub cursor: (usize, usize, bool),
+    /// The saved cursor's column and screen row, when the screen has one.
+    pub saved: Option<(usize, usize)>,
+}
+
+/// Where column `logical_col` of a logical line (counted from the line's first
+/// column) is once the line is rewrapped at `width`: its `(row within the
+/// line, column)`, cut where [`Grid::rewrap_logical_line`] cuts. Past the
+/// line's cells the position stays on the line's last row, as far past its text
+/// as it was, as far as the row has room.
+fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize) {
+    let mut row = 0;
+    let mut col = 0;
+    // The columns before the cell at `col`; a wide cell that does not fit
+    // leaves `col` short of them at the row's end.
+    let mut columns = 0;
+    for lc in line {
+        let char_width = lc.cell.width();
+        if col + char_width > width {
+            row += 1;
+            col = 0;
+        }
+        if logical_col < columns + char_width {
+            return (row, col + usize::from(logical_col > columns));
+        }
+        columns += char_width;
+        col += char_width;
+    }
+    (
+        row,
+        (col + logical_col.saturating_sub(columns)).min(width - 1),
+    )
+}
+
 /// One non-spacer cell of a logical line during a reflow, with the border
 /// id of the spacer that followed it on the screen when it is the base of
 /// a wide pair (0 otherwise, and for a base without a spacer).
@@ -490,7 +634,7 @@ type Line = Vec<LogicalCell>;
 mod tests {
     use crate::cell::Cell;
     use crate::color::Color;
-    use crate::grid::{Grid, ScrollDamage, MAX_SCROLL_OPS};
+    use crate::grid::{Grid, ScreenPositions, ScrollDamage, MAX_SCROLL_OPS};
 
     fn grid() -> Grid {
         Grid::new(8, 6, 100)
@@ -616,6 +760,34 @@ mod tests {
         let since = g.generation();
         g.restore_from_snapshot(&snap);
         assert!(g.scroll_damage_since(since).full_redraw);
+    }
+
+    #[test]
+    fn resize_with_cursor_follows_the_text_through_a_width_change_only() {
+        let mut g = Grid::new(10, 4, 100);
+        for (row, text) in ["abcdefghij", "klmn", "$ "].iter().enumerate() {
+            for (col, c) in text.chars().enumerate() {
+                g.set(col, row, Cell::new(c));
+            }
+        }
+        g.set_line_wrapped(0, true);
+        let mut positions = ScreenPositions {
+            cursor: (2, 2, false),
+            saved: Some((4, 1)),
+        };
+
+        g.resize_with_cursor(20, 4, &mut positions);
+        assert_eq!(positions.cursor, (2, 1, false));
+        assert_eq!(positions.saved, Some((14, 0)));
+
+        positions.saved = Some((5, 3));
+        g.resize_with_cursor(20, 1, &mut positions);
+        assert_eq!(positions.cursor, (2, 0, false));
+        assert_eq!(positions.saved, Some((5, 3)));
+
+        g.resize_with_cursor(0, 1, &mut positions);
+        assert_eq!((g.cols(), g.rows()), (20, 1));
+        assert_eq!(positions.cursor, (2, 0, false));
     }
 
     const PAIR_FG: Color = Color::Rgb(1, 2, 3);

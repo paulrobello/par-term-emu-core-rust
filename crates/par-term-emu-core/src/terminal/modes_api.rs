@@ -160,7 +160,8 @@ impl Terminal {
 
     /// Save current cursor state
     pub fn save_cursor(&mut self) {
-        self.saved_state.save(&self.cursor, &self.attrs);
+        self.saved_state
+            .save(&self.cursor, &self.attrs, !self.alt_screen_active);
     }
 
     /// Restore previously saved cursor state

@@ -102,8 +102,8 @@ Terminal *make_terminal(void) {
 
 - `ptec_terminal_create(cols, rows, scrollback)` returns `NULL` when `cols` or `rows` is 0.
 - `ptec_terminal_free(term)` releases the handle; `NULL` is a no-op.
-- `ptec_terminal_resize(term, cols, rows)` reflows the grid; a zero dimension is a no-op.
-- `ptec_terminal_set_xterm_resize(term, on)` switches later resizes to the xterm.js-style reflow (cursor follows its line, scrollback lines return on grow) — off by default.
+- `ptec_terminal_resize(term, cols, rows)` reflows the grid, and the cursor lands on the same column of the same logical line, or on the first row when the reflow pushed its own row into the scrollback; a zero dimension is a no-op.
+- `ptec_terminal_set_xterm_resize(term, on)` switches later resizes to the xterm.js-style reflow (scrollback and screen rewrap as one buffer, the saved cursor and the viewport follow their lines too, scrollback lines return on grow) — off by default.
 - `ptec_terminal_set_codepoint_widths(term, on)` counts emoji sequences per code point (wcwidth-style: `❤️` is 1 column, `👨‍💻` is 4) instead of per cluster — off by default, survives RIS. Use it when the host's own width accounting is wcwidth-based (what shells, readline, and ncurses count); programs in the mode-2027 grapheme-clustering dialect instead keep this off so the cursor stays where they place it.
 - `ptec_terminal_set_max_scrollback(term, max)` changes the scrollback capacity while the terminal runs; a smaller capacity drops the oldest lines like a scroll at capacity and evicts the graphics anchored to them.
 

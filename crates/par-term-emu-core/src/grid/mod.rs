@@ -18,6 +18,7 @@ mod snapshot;
 mod zone;
 
 pub use reflow::{BufferPositions, BufferReflow};
+pub use scroll::ScreenPositions;
 pub use snapshot::GridSnapshot;
 
 /// One recorded vertical scroll (ENH-038): `[top, bottom]` rotated by
