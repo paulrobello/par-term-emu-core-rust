@@ -4055,3 +4055,90 @@ fn the_daemon_tunes_its_glibc_allocator_unless_the_operator_did() {
     );
     assert!(!log.contains(THRESHOLDS_FIXED), "{log}");
 }
+
+/// glibc keeps freed pages inside its arenas, so memory only comes back
+/// when the daemon hands those pages to the system itself. It does that
+/// once most of the panes that were open have closed, and says so.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_daemon_trims_its_allocator_once_most_panes_have_closed() {
+    use std::process::Stdio;
+
+    fn wait_for_log(stderr_path: &std::path::Path, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match std::fs::read_to_string(stderr_path) {
+                Ok(text) if text.contains(needle) => break text,
+                _ if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(text) => panic!("the daemon log lacks {needle:?}: {text}"),
+                Err(err) => panic!("cannot read the daemon log: {err}"),
+            }
+        }
+    }
+
+    let fixture = MuxFixture::new("alloctrim");
+    let stderr = tempfile::NamedTempFile::new().expect("daemon stderr file");
+    let stderr_path = stderr.path().to_path_buf();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .arg("--socket")
+        .arg(fixture.socket())
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .args(["--foreground", "--keep-alive"])
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .env("PAR_MUX_CONFIG", fixture.dir().join("none.toml"))
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            stderr.reopen().expect("reopen the stderr file"),
+        ));
+    let mut daemon = command.spawn().expect("daemon binary spawns");
+
+    let log = wait_for_log(&stderr_path, "par-mux listening on");
+    let client = |line: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"))
+            .arg("--socket")
+            .arg(fixture.socket())
+            .arg("--cmd")
+            .arg(line)
+            .output()
+            .expect("the client runs");
+        assert!(output.status.success(), "{line} failed: {output:?}");
+        String::from_utf8(output.stdout).expect("utf-8 reply")
+    };
+    // Closing a workspace removes it, so the next batch gets a new id.
+    let kill_every_workspace = || {
+        for id in client("list-workspaces")
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .map(|first| first.trim_end_matches(':').to_string())
+        {
+            client(&format!("kill-workspace -t {id}"));
+        }
+    };
+    // Fewer than eight panes never trigger a trim.
+    for i in 1..=4 {
+        client(&format!("new-session -s few{i} -- sleep 600"));
+    }
+    kill_every_workspace();
+    std::thread::sleep(Duration::from_millis(600));
+    let text = std::fs::read_to_string(&stderr_path).expect("reread the daemon log");
+    assert!(!text.contains("trimmed the allocator"), "{text}");
+
+    for i in 1..=9 {
+        client(&format!("new-session -s many{i} -- sleep 600"));
+    }
+    // The daemon samples the pane count four times a second, so the nine
+    // have to be open that long for it to see them.
+    std::thread::sleep(Duration::from_millis(1000));
+    kill_every_workspace();
+    let text = wait_for_log(&stderr_path, "trimmed the allocator");
+    assert!(text.contains("9 panes were open, 0 remain"), "{text}");
+    assert!(log.contains("par-mux listening on"));
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}

@@ -733,6 +733,7 @@ fn run_cadence_loop(handles: &CadenceHandles) {
     let mut last_scrape = std::time::Instant::now();
     let mut last_reap = std::time::Instant::now();
     let mut last_progress = std::time::Instant::now();
+    let mut trim = crate::mux::allocator::TrimSchedule::default();
     // When the daemon (persisting only) first observed an empty tree —
     // zero sessions (clients do not hold it), or only dead panes with no
     // client connected — reset to None the moment a session (or live pane)
@@ -772,6 +773,31 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                 output_epoch,
             );
             last_reap = std::time::Instant::now();
+            // Closed panes leave free pages inside the allocator's arenas
+            // that it does not return by itself. Once half of at least
+            // eight panes have closed since the last time, hand them back
+            // on every pass while that keeps releasing memory.
+            let panes = crate::mux::tree::with_tree(tree, |tree| tree.pane_count());
+            if let Some(pass) = trim.note_panes(panes, std::time::Instant::now()) {
+                let before = crate::mux::allocator::resident_bytes();
+                if crate::mux::allocator::trim_memory() {
+                    if pass.first {
+                        log::info!(
+                            "par-mux: trimmed the allocator after panes closed \
+                             ({} panes were open, {} remain)",
+                            pass.most_panes,
+                            pass.panes
+                        );
+                    }
+                    let released = match (before, crate::mux::allocator::resident_bytes()) {
+                        (Some(before), Some(after)) => before.saturating_sub(after),
+                        _ => 0,
+                    };
+                    trim.trimmed(released, std::time::Instant::now());
+                } else {
+                    trim.stop();
+                }
+            }
         }
         // Agent progress (transcript growth, process CPU): the liveness
         // signal for headless workers, on its own slower cadence — it
@@ -832,25 +858,31 @@ fn spawn_persist_worker(
 ) -> (Sender<(SaveOrigin, PersistState)>, JoinHandle<()>) {
     let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
     let join = std::thread::spawn(move || {
-        persist_worker_loop(rx, &path, &shutdown, write_job);
+        persist_worker_loop(rx, &path, &shutdown, write_job, || {
+            crate::mux::allocator::trim_memory();
+        });
     });
     (tx, join)
 }
 
-/// The worker's loop, generic over the write op so the coalescing test can
-/// count writes through a delegating closure instead of the file.
+/// The worker's loop, generic over the write op and the release that follows
+/// it, so the coalescing test can count writes through a delegating closure
+/// instead of the file.
 ///
 /// Never blocks indefinitely: `recv_timeout` returns at least every
 /// [`PERSIST_POLL`], and the exit conditions are the channel disconnecting
 /// (no senders remain) or the shutdown flag observed while idle.
-fn persist_worker_loop<W>(
+fn persist_worker_loop<W, R>(
     rx: Receiver<(SaveOrigin, PersistState)>,
     path: &Path,
     shutdown: &AtomicBool,
     mut write: W,
+    release: R,
 ) where
     W: FnMut(SaveOrigin, &PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
+    R: FnMut(),
 {
+    let mut release = release;
     let mut write_newest = |mut newest: (SaveOrigin, PersistState)| {
         // Coalesce: everything queued behind the newest arrival is strictly
         // newer state; only the last needs writing.
@@ -860,6 +892,8 @@ fn persist_worker_loop<W>(
         if let Err(err) = write(newest.0, &newest.1, path) {
             log::error!("par-mux: state save to {} failed: {err}", path.display());
         }
+        drop(newest);
+        release();
     };
     loop {
         match rx.recv_timeout(PERSIST_POLL) {

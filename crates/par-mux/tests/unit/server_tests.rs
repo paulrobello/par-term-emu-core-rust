@@ -2455,6 +2455,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
                 *seen.lock() = Some(state.saved_at_unix_ms);
                 Ok(())
             },
+            || {},
         )
     });
 
@@ -2488,6 +2489,54 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
     );
 }
 
+/// Every written state is released once the write is over. A large state is
+/// the biggest thing the daemon holds between saves, and its pages only go
+/// back to the system when the worker hands them over after dropping it.
+#[test]
+fn persist_worker_releases_each_state_after_its_write() {
+    let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let write_count = Arc::clone(&writes);
+    let release_count = Arc::clone(&releases);
+    let worker = std::thread::spawn(move || {
+        persist_worker_loop(
+            rx,
+            Path::new("/nonexistent-par-mux-release-test"),
+            &stop,
+            |_origin: SaveOrigin, _state: &PersistState, _path| {
+                write_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+            || {
+                release_count.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+    });
+
+    for stamp in 1..=3 {
+        let state = PersistState {
+            workspaces: Vec::new(),
+            active_workspace: None,
+            format_version: crate::mux::persist::FORMAT_VERSION,
+            saved_at_unix_ms: stamp,
+            next_ids: (0, 0, 0, 0),
+            sessions: Vec::new(),
+            buffers: std::collections::HashMap::new(),
+        };
+        tx.send((SaveOrigin::Command, state))
+            .expect("worker owns the receiver");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    drop(tx);
+    worker.join().expect("worker exits when the channel closes");
+    let writes = writes.load(Ordering::Relaxed);
+    assert_eq!(writes, 3, "one write per spaced state");
+    assert_eq!(releases.load(Ordering::Relaxed), writes);
+}
+
 /// Criterion 5 (card 01a17f4438, the load-tolerance rule): a failed save
 /// never stops the worker — it logs and keeps receiving, so the next
 /// mutation's save lands. A daemon under heavy host load must not die
@@ -2517,6 +2566,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
                 assert_eq!(state.saved_at_unix_ms, 2, "the retried save is the newest");
                 Ok(())
             },
+            || {},
         )
     });
 

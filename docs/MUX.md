@@ -1674,6 +1674,18 @@ two are independent, and the daemon log says which case applies. Two arenas
 can cost allocation throughput when dozens of threads allocate at once; none
 was measured on a 4-vCPU host.
 
+**Memory after panes close.** glibc returns memory at the top of a heap on
+its own and keeps the free pages inside the rest until asked. Once half of
+at least eight panes have closed since the last time, the daemon hands those
+pages back (`malloc_trim`) on every pass while each pass still releases
+something: at least a second, at most ten. It does the same after each
+state save, because the saved snapshot is the largest thing it holds in
+between. Without it, 200 flooding panes at the opt-in budget left the daemon
+holding 1.3 GiB with no pane open; with it the daemon went from 1.7 GiB to
+16 MB within a second of the kill (measured 2026-12-11, Linux sandbox). The
+daemon samples the pane count four times a second, so a burst of panes that
+opens and closes within a quarter of a second is not counted.
+
 ## Named Layouts
 
 A named layout is a saved copy of the live tree (sessions, windows, panes, split layout, and each pane's screen and scrollback content) that can be reloaded later. It uses the same on-disk format as the crash-safe state file described under [Persistence and Restart](#persistence-and-restart), but is only written when asked.
