@@ -117,8 +117,10 @@ fn prune(max_age: Duration) {
 
 /// The daemon-wide badge refresher: the one thread that runs the
 /// bounded `git status` reads behind the sidebar badges, so no reply
-/// path ever spawns git. Follows the host-probe worker's lifecycle —
-/// 2 s wakes, exits within one wake of shutdown. The daemon-side
+/// path ever spawns git. Follows the host-probe worker's lifecycle: it
+/// wakes every [`REFRESH_TICK`] on the daemon's background clock (the one
+/// idle cadence this daemon keeps: a badge's worst-case age is `ttl` plus
+/// one wake), and a shutdown request ends it at once. The daemon-side
 /// `[client] git-status` gate and `git-poll-secs` clock are read fresh
 /// each wake (live on reload).
 pub(crate) fn spawn_badge_refresher(
@@ -126,22 +128,29 @@ pub(crate) fn spawn_badge_refresher(
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     config: Option<std::sync::Arc<parking_lot::Mutex<crate::mux::config::EffectiveConfig>>>,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(REFRESH_TICK);
-        if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
-            break;
-        }
-        let Some((enabled, ttl)) = config.as_ref().map(|config| {
-            let cfg = config.lock();
-            (cfg.git_status, badge_ttl(cfg.git_poll_secs))
-        }) else {
-            continue;
-        };
-        if !enabled {
-            continue;
-        }
-        refresh_known_badges(&tree.lock(), ttl);
-    })
+    std::thread::Builder::new()
+        .name("par-mux-badges".into())
+        .spawn(move || loop {
+            // Before the flag is read: a shutdown wake that lands during
+            // the refresh below still ends the sleep after it.
+            let stamp = crate::mux::background::stamp();
+            if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let Some((enabled, ttl)) = config.as_ref().map(|config| {
+                let cfg = config.lock();
+                (cfg.git_status, badge_ttl(cfg.git_poll_secs))
+            }) else {
+                continue;
+            };
+            if !enabled {
+                crate::mux::background::park_until(stamp, std::time::Instant::now() + REFRESH_TICK);
+                continue;
+            }
+            refresh_known_badges(&tree.lock(), ttl);
+            crate::mux::background::park_until(stamp, std::time::Instant::now() + REFRESH_TICK);
+        })
+        .expect("spawning the git badge thread")
 }
 
 /// The badge TTL from the configured poll (`git-poll-secs`): one second

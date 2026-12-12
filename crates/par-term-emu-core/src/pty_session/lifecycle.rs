@@ -34,6 +34,13 @@ fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
     let _ = child.wait();
 }
 
+/// How long after the PTY reader sees the end of the output a child with
+/// no readable exit status is still alive to [`PtySession::poll_running`].
+/// The status can lag the last closed descriptor by a moment; after this
+/// the reader's flag decides and the pane is dead, as it was on the next
+/// pass of a periodic reaper.
+pub const EXIT_STATUS_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl PtySession {
     /// The environment a spawn inherits: the real process env, or the test
     /// override when one is set.
@@ -624,8 +631,21 @@ impl PtySession {
     /// flag stays true for 15+ s. A reaper that only trusts the flag never
     /// reaps on Windows; this poll asks the OS when the flag claims alive.
     pub fn poll_running(&mut self) -> bool {
-        if self.reaped.lock().is_some() || !self.running.load(Ordering::SeqCst) {
+        if self.reaped.lock().is_some() {
             return false;
+        }
+        if !self.running.load(Ordering::SeqCst) {
+            // The reader saw the end of the output. That normally means the
+            // child is gone, but its exit status can lag its last closed
+            // descriptor by a moment: ask the OS before calling the pane
+            // dead, or a reaper that runs at once records a death with no
+            // code. Once the grace has passed the flag decides, as it did
+            // on the next pass of a periodic reaper.
+            return match self.try_wait() {
+                Ok(Some(_)) => false,
+                Ok(None) => self.exit_is_recent(),
+                Err(_) => false,
+            };
         }
         match self.try_wait() {
             // Still waiting on the OS: alive. A poll error is not evidence
@@ -633,6 +653,33 @@ impl PtySession {
             Ok(Some(_)) => false,
             Ok(None) | Err(_) => true,
         }
+    }
+
+    /// Whether the reader saw the end of the output and the child's exit
+    /// status is not readable yet ([`PtySession::poll_running`] then says
+    /// alive). True only within [`EXIT_STATUS_GRACE`] of the reader seeing
+    /// it, so a reaper that asks again shortly finds the status; false once
+    /// it has, once the grace has passed, and for a child whose output
+    /// never ended.
+    pub fn exit_status_pending(&mut self) -> bool {
+        self.reaped.lock().is_none()
+            && !self.running.load(Ordering::SeqCst)
+            && self.exit_is_recent()
+            && matches!(self.try_wait(), Ok(None))
+    }
+
+    /// Whether the reader saw the end of the output less than
+    /// [`EXIT_STATUS_GRACE`] ago.
+    fn exit_is_recent(&self) -> bool {
+        let seen_ms = self.exit_seen_at.load(Ordering::SeqCst);
+        if seen_ms == 0 {
+            return false;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        now_ms.saturating_sub(seen_ms) < EXIT_STATUS_GRACE.as_millis() as u64
     }
 
     /// Return the PID of the spawned child process (shell or command).
@@ -695,6 +742,7 @@ impl PtySession {
             },
         };
         self.running.store(false, Ordering::SeqCst);
+        self.notify_exit();
         Ok(Some(code))
     }
 
@@ -729,6 +777,7 @@ impl PtySession {
                 }
             }
             self.running.store(false, Ordering::SeqCst);
+            self.notify_exit();
             Ok(())
         } else {
             Err(PtyError::NotStartedError)

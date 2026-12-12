@@ -20,18 +20,17 @@ use crate::mux::foreground::ProcessTable;
 use crate::mux::ids::{AnyTarget, PaneId, SessionId, Target, WindowId, WorkspaceId};
 use crate::mux::layout::SplitDirection;
 use crate::mux::pane::{MuxError, OutputSink, PaneFactory};
-use crate::mux::persist::{PersistState, SaveOrigin};
+use crate::mux::persist::SaveOrigin;
 use crate::mux::server::{
     broadcast_layout_change, capture_range, layout_change_notification, pane_output_sink,
     record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines, ClientTx, Clients,
-    OutputEpoch,
+    OutputEpoch, PersistTx, ShutdownSignal,
 };
 use crate::mux::tree::{MuxTree, SpawnPlan};
 use base64::Engine as _;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
 /// Default pane size for sessions and windows created without an explicit
@@ -98,9 +97,9 @@ pub(super) struct Ctx<'a> {
     /// The issuing client's per-connection command counter — the `%begin`/
     /// `%end` number the reply block carries.
     pub(super) command_number: u32,
-    /// The server's shutdown flag, for `kill-server`. `None` for embedders
-    /// and tests that dispatch without a running accept loop.
-    pub(super) shutdown: Option<&'a std::sync::atomic::AtomicBool>,
+    /// The server's shutdown request, for `kill-server`. `None` for
+    /// embedders and tests that dispatch without a running accept loop.
+    pub(super) shutdown: Option<&'a ShutdownSignal>,
     /// The daemon's applied settings copy, behind its lock — what
     /// `reload-config` compares a re-read file against and what it would
     /// update. `None` for embedders and tests that dispatch without a
@@ -209,7 +208,7 @@ impl Outcome {
 pub(super) fn dispatch_command(
     command: MuxCommand,
     ctx: &Ctx<'_>,
-    persist: Option<&Sender<(SaveOrigin, PersistState)>>,
+    persist: Option<&PersistTx>,
     issuer: Option<&ClientTx>,
 ) -> String {
     // QA-113 test hook: force a dispatcher panic to exercise the client
@@ -225,10 +224,17 @@ pub(super) fn dispatch_command(
     for notification in &seen {
         record_and_broadcast(ctx.tree, ctx.clients, notification);
     }
-    if mutates && outcome.succeeded {
+    let changed = mutates && outcome.succeeded;
+    if changed {
         persist_state(ctx, persist);
     }
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
+    // A command that emptied the tree is what starts exit-when-empty. The
+    // cadence worker sleeps between its passes now (IMP-004), so it is woken
+    // to run that check instead of finding the empty tree on its next one.
+    if changed && crate::mux::server::idle_empty(ctx.tree, ctx.clients) {
+        crate::mux::background::wake();
+    }
     outcome.reply
 }
 
@@ -379,7 +385,7 @@ pub(super) fn format_expansion(format: &str, vars: &[(&str, &str)]) -> String {
 /// stall every client (ARC-032) — and hand off to the worker, which
 /// serializes and fsyncs off the lock (ARC-003). A send fails only if the
 /// worker is gone; the shutdown save is the durability backstop.
-fn persist_state(ctx: &Ctx<'_>, persist: Option<&Sender<(SaveOrigin, PersistState)>>) {
+fn persist_state(ctx: &Ctx<'_>, persist: Option<&PersistTx>) {
     if let Some(tx) = persist {
         let capture = ctx.tree.lock().collect_persist_capture();
         // A failed capture sends nothing: the worker keeps the last good

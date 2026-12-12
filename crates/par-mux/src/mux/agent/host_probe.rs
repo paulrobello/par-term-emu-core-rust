@@ -710,29 +710,39 @@ fn unix_now_ms() -> u64 {
 }
 
 /// The cadence thread (see module docs): one sweep per
-/// [`HOST_PROBE_INTERVAL`], the first after one full interval. Once the
-/// shutdown flag is raised it exits within one 500 ms idle poll, or, mid
-/// sweep, within one [`PROBE_POLL`] wait: in-flight git children are
-/// killed and pane workers are left detached, never awaited.
+/// [`HOST_PROBE_INTERVAL`], the first after one full interval. Between
+/// sweeps it sleeps until the next one on the daemon's background clock
+/// (IMP-004: it used to wake every 500 ms to look at the shutdown flag); a
+/// shutdown request wakes it, and it exits then, or, mid sweep, within one
+/// [`PROBE_POLL`] wait: in-flight git children are killed and pane workers
+/// are left detached, never awaited.
 pub(crate) fn spawn_host_probe_worker(
     tree: Arc<Mutex<MuxTree>>,
     shutdown: Arc<AtomicBool>,
     clients: Clients,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut state = ProbeState::default();
-        let mut last_probe = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if shutdown.load(Ordering::Relaxed) {
-                break;
+    std::thread::Builder::new()
+        .name("par-mux-host-probe".into())
+        .spawn(move || {
+            let mut state = ProbeState::default();
+            let mut last_probe = Instant::now();
+            loop {
+                // Before the flag is read: a wake that lands during the
+                // sweep below still ends the sleep after it.
+                let stamp = crate::mux::background::stamp();
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                if last_probe.elapsed() >= HOST_PROBE_INTERVAL {
+                    host_probe_sweep(&tree, &shutdown, &mut state, &clients);
+                    last_probe = Instant::now();
+                }
+                let next_sweep =
+                    Instant::now() + HOST_PROBE_INTERVAL.saturating_sub(last_probe.elapsed());
+                crate::mux::background::park_until(stamp, next_sweep);
             }
-            if last_probe.elapsed() >= HOST_PROBE_INTERVAL {
-                host_probe_sweep(&tree, &shutdown, &mut state, &clients);
-                last_probe = Instant::now();
-            }
-        }
-    })
+        })
+        .expect("spawning the host probe thread")
 }
 
 #[cfg(test)]

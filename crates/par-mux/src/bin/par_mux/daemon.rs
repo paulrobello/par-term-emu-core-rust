@@ -776,7 +776,9 @@ impl Serving {
         // per-instance (ARC-016) and published to the handler via OnceLock.
         #[cfg(unix)]
         {
-            SHUTDOWN_HANDLE.set(server.shutdown_handle()).ok();
+            // Before the handlers go in: a SIGTERM that lands first would
+            // find no signal to request through.
+            SHUTDOWN_SIGNAL.set(server.shutdown_signal()).ok();
             install_signal_handlers()?;
         }
 
@@ -791,12 +793,12 @@ impl Serving {
         // exiting frees their ttys without a per-pane sweep.
         #[cfg(unix)]
         if std::env::var_os("PAR_MUX_DIE_WITH_PARENT").is_some() {
-            let shutdown = server.shutdown_handle();
+            let shutdown = server.shutdown_signal();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 // SAFETY: getppid is a trivially safe syscall wrapper.
                 if unsafe { libc::getppid() } == 1 {
-                    shutdown.store(true, std::sync::atomic::Ordering::Release);
+                    shutdown.request();
                     return;
                 }
             });
@@ -1273,24 +1275,26 @@ fn daemon_log_path(state_path: &std::path::Path, state_dir_pinned: bool) -> std:
     std::path::PathBuf::from(name)
 }
 
-/// The running server's per-instance shutdown flag (ARC-016), published for
-/// the signal handler. `OnceLock::get` is async-signal-safe enough for this
-/// use: it is only read after `main` set it, and the store it performs is
-/// one atomic write.
+/// The running server's per-instance shutdown request (ARC-016), published
+/// for the signal handler. `OnceLock::get` is async-signal-safe enough for
+/// this use: it is only read after `main` set it.
 #[cfg(unix)]
-static SHUTDOWN_HANDLE: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> =
+static SHUTDOWN_SIGNAL: std::sync::OnceLock<par_mux::mux::server::ShutdownSignal> =
     std::sync::OnceLock::new();
 
-/// Minimal async-signal-safe handler: request shutdown and return.
+/// Minimal async-signal-safe handler: request shutdown and return. The
+/// request stores the flag and writes one byte to the accept loop's wake
+/// pipe, which ends the loop's wait at once; the flag alone would be seen
+/// only at the loop's next look.
 #[cfg(unix)]
 extern "C" fn on_sigterm(_signum: i32) {
-    if let Some(flag) = SHUTDOWN_HANDLE.get() {
-        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(signal) = SHUTDOWN_SIGNAL.get() {
+        signal.request_from_signal_handler();
     }
 }
 
 /// Install the daemon's signal dispositions. SIGTERM requests the clean
-/// shutdown (the accept loop notices the shutdown flag on its own tick, so
+/// shutdown (it wakes the accept loop through the server's wake pipe, so
 /// no SA_RESTART subtleties are involved); the terminal-generated set is
 /// ignored, because a daemon whose clients and panes outlive any one
 /// terminal must survive that terminal's hangup and stray Ctrl-C/Ctrl-Z —
@@ -1308,7 +1312,7 @@ fn install_signal_handlers() -> std::io::Result<()> {
         signal::SigSet::empty(),
     );
     // SAFETY: `on_sigterm` is async-signal-safe: it only reads an
-    // initialized `OnceLock` and performs one atomic store.
+    // initialized `OnceLock`, stores one atomic and makes one `write(2)`.
     unsafe { signal::sigaction(signal::SIGTERM, &shutdown) }.map_err(std::io::Error::other)?;
     let ignore = SigAction::new(
         SigHandler::SigIgn,

@@ -249,10 +249,7 @@ pub(super) fn cmd_wait_output(
                 ),
             );
         }
-        if ctx
-            .shutdown
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-        {
+        if ctx.shutdown.is_some_and(ShutdownSignal::requested) {
             return Outcome::err(ctx, "wait-output: the daemon is shutting down");
         }
         // A client that hung up mid-wait leaves the broadcast registry on

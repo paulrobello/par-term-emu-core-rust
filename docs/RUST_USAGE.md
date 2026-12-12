@@ -394,6 +394,15 @@ fn main() -> Result<(), PtyError> {
         print!("{}", String::from_utf8_lossy(data));
     }));
 
+    // Set the exit callback: runs when the PTY reader sees the end of the
+    // output and when try_wait/wait/kill observe the exit. A consumer that
+    // reaps on a schedule can reap at once; `poll_running` and
+    // `exit_status_pending` are what to ask then (the exit status can
+    // lag the end of the output by a moment)
+    pty.set_exit_callback(Arc::new(|| {
+        eprintln!("The pane's output has ended or its process exited");
+    }));
+
     // Send input to shell
     if let Some(writer) = pty.get_writer() {
         let mut w = writer.lock();

@@ -195,8 +195,8 @@ pub(super) fn handle_client(
     stream: LocalStream,
     tree: Arc<Mutex<MuxTree>>,
     clients: Clients,
-    persist: Option<Sender<(SaveOrigin, PersistState)>>,
-    shutdown: Option<Arc<AtomicBool>>,
+    persist: Option<PersistTx>,
+    shutdown: Option<ShutdownSignal>,
     abort: ConnectionAbort,
     config: Option<Arc<Mutex<EffectiveConfig>>>,
     output_epoch: OutputEpoch,
@@ -631,8 +631,8 @@ struct Connection {
     client_id: u64,
     tree: Arc<Mutex<MuxTree>>,
     clients: Clients,
-    persist: Option<Sender<(SaveOrigin, PersistState)>>,
-    shutdown: Option<Arc<AtomicBool>>,
+    persist: Option<PersistTx>,
+    shutdown: Option<ShutdownSignal>,
     config: Option<Arc<Mutex<EffectiveConfig>>>,
     /// The daemon's layouts dir (the state dir's `layouts` sibling); `None`
     /// without a persisting server — the store keeps the platform default.
@@ -912,7 +912,7 @@ impl Connection {
             tree: &self.tree,
             clients: &self.clients,
             command_number,
-            shutdown: self.shutdown.as_deref(),
+            shutdown: self.shutdown.as_ref(),
             config: self.config.as_deref(),
             client_id: Some(client_id),
             layouts_dir: self.layouts_dir.as_deref(),
@@ -1112,7 +1112,7 @@ impl Connection {
             tree: &self.tree,
             clients: &self.clients,
             command_number,
-            shutdown: self.shutdown.as_deref(),
+            shutdown: self.shutdown.as_ref(),
             config: self.config.as_deref(),
             client_id: Some(self.client_id),
             layouts_dir: self.layouts_dir.as_deref(),
@@ -1207,6 +1207,12 @@ impl Connection {
         }
         let client_id = self.client_id;
         self.clients.lock().retain(|(id, ..)| *id != client_id);
+        // A client leaving is what can leave only dead panes with nobody
+        // connected: the exit-when-empty shape. The cadence worker sleeps
+        // between its passes (IMP-004), so it is woken for that check.
+        if idle_empty(&self.tree, &self.clients) {
+            crate::mux::background::wake();
+        }
         // The disconnect drops the connection's sizing contribution; the
         // windows it constrained may grow to the remaining viewers'
         // minimum, and the grown windows broadcast `%layout-change` to the

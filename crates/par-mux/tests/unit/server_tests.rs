@@ -633,7 +633,6 @@ fn an_empty_persisting_server_exits_and_clears_the_snapshot() {
 #[test]
 fn a_connected_client_receives_exit_when_the_tree_empties() {
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     let dir = temp_dir();
     let path = dir.path().join("empty-under-client.sock");
@@ -714,7 +713,6 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
 #[test]
 fn cadence_advances_while_a_slow_client_holds_its_connection() {
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     let dir = temp_dir();
     let path = dir.path().join("cadence-slow-client.sock");
@@ -835,7 +833,6 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
 #[test]
 fn exit_empty_false_keeps_an_empty_persisting_server_alive() {
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     let dir = temp_dir();
     let path = dir.path().join("exit-empty-off.sock");
@@ -2397,7 +2394,7 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
     let dir = temp_dir();
     let target = dir.path().join("state.json");
 
-    let (tx, worker) = spawn_persist_worker(target.clone(), Arc::new(AtomicBool::new(false)));
+    let (tx, exit, worker) = spawn_persist_worker(target.clone());
 
     dispatch("list-sessions", 1, &tree, &clients, Some(&tx));
     assert!(
@@ -2429,8 +2426,8 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
         other => panic!("expected a readable state file, got {other:?}"),
     }
 
-    // The channel closing (all senders dropped) is the worker's exit.
-    drop(tx);
+    // The exit signal is the worker's exit while senders are still held.
+    let _ = exit.send(());
     let _ = worker.join();
 }
 
@@ -2438,18 +2435,18 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
 /// and the last state written is the newest one sent.
 #[test]
 fn persist_worker_coalesces_a_burst_to_the_newest_state() {
-    let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let last_seen = Arc::new(Mutex::new(None::<u64>));
-    let stop = Arc::new(AtomicBool::new(false));
 
     let write_count = Arc::clone(&writes);
     let seen = Arc::clone(&last_seen);
     let worker = std::thread::spawn(move || {
         persist_worker_loop(
             rx,
+            exit_rx,
             Path::new("/nonexistent-par-mux-coalescing-test"),
-            &stop,
             |_origin: SaveOrigin, state: &PersistState, _path| {
                 write_count.fetch_add(1, Ordering::Relaxed);
                 *seen.lock() = Some(state.saved_at_unix_ms);
@@ -2476,6 +2473,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
             .expect("worker owns the receiver");
     }
     drop(tx);
+    drop(exit_tx);
     worker.join().expect("worker exits when the channel closes");
     assert!(
         (writes.load(Ordering::Relaxed) as u64) < burst,
@@ -2494,18 +2492,18 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
 /// back to the system when the worker hands them over after dropping it.
 #[test]
 fn persist_worker_releases_each_state_after_its_write() {
-    let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
 
     let write_count = Arc::clone(&writes);
     let release_count = Arc::clone(&releases);
     let worker = std::thread::spawn(move || {
         persist_worker_loop(
             rx,
+            exit_rx,
             Path::new("/nonexistent-par-mux-release-test"),
-            &stop,
             |_origin: SaveOrigin, _state: &PersistState, _path| {
                 write_count.fetch_add(1, Ordering::Relaxed);
                 Ok(())
@@ -2531,6 +2529,7 @@ fn persist_worker_releases_each_state_after_its_write() {
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
     drop(tx);
+    drop(exit_tx);
     worker.join().expect("worker exits when the channel closes");
     let writes = writes.load(Ordering::Relaxed);
     assert_eq!(writes, 3, "one write per spaced state");
@@ -2543,18 +2542,18 @@ fn persist_worker_releases_each_state_after_its_write() {
 /// because one save hit a stall.
 #[test]
 fn persist_worker_survives_a_failed_write_and_completes_the_next() {
-    let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let ok_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
 
     let attempts_cell = Arc::clone(&attempts);
     let ok_cell = Arc::clone(&ok_writes);
     let worker = std::thread::spawn(move || {
         persist_worker_loop(
             rx,
+            exit_rx,
             Path::new("/nonexistent-par-mux-worker-test"),
-            &stop,
             move |_origin: SaveOrigin, state: &PersistState, _path| {
                 let attempt = attempts_cell.fetch_add(1, Ordering::Relaxed);
                 if attempt == 0 {
@@ -2595,6 +2594,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
     tx.send((SaveOrigin::Command, state(2)))
         .expect("worker owns the receiver");
     drop(tx);
+    drop(exit_tx);
     worker.join().expect("the worker outlives the failed write");
     assert_eq!(attempts.load(Ordering::Relaxed), 2, "both saves attempted");
     assert_eq!(ok_writes.load(Ordering::Relaxed), 1, "the second landed");
@@ -2613,12 +2613,12 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
     ))));
     let session = tree.lock().new_session("keepalive", 80, 24).unwrap();
     let exit_request: Arc<Mutex<Option<LoopExit>>> = Arc::new(Mutex::new(None));
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
     let handles = CadenceHandles {
         tree: Arc::clone(&tree),
         clients: Arc::new(Mutex::new(Vec::new())),
         engine: crate::mux::scrape::ScrapeEngine::bundled(),
-        shutdown: Arc::clone(&shutdown),
+        shutdown: shutdown.clone(),
         config: Some(Arc::new(Mutex::new(
             crate::mux::config::EffectiveConfig::default(),
         ))),
@@ -2626,6 +2626,9 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
         output_epoch: Arc::default(),
         exit_request: Arc::clone(&exit_request),
         persisting: true,
+        reap_interval: REAP_INTERVAL,
+        clock: crate::mux::background::clock(),
+        idle: Arc::default(),
     };
     let worker = std::thread::spawn(move || run_cadence_loop(&handles));
 
@@ -2655,8 +2658,8 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
         "genuine continued emptiness fires the verdict after the grace"
     );
 
-    shutdown.store(true, Ordering::Relaxed);
-    worker.join().expect("the loop exits within a tick");
+    shutdown.request();
+    worker.join().expect("the loop exits on the request");
 }
 
 /// The queue allocates lazily, so the item bound is policed by length: a
@@ -3066,7 +3069,6 @@ fn an_evicted_clients_connection_closes() {
 fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
     use crate::mux::dispatch::{dispatch_command, Ctx};
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     let dir = temp_dir();
     let socket_path = dir.path().join("stream-exit.sock");
@@ -3377,7 +3379,6 @@ fn a_connections_threads_run_on_the_profiles_stack_sizes() {
 fn a_pane_stream_adds_no_watch_thread() {
     use crate::mux::dispatch::{dispatch_command, Ctx};
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     let (tree, clients, socket_path, _dir) = one_connection_listener("stream-threads");
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
@@ -3579,7 +3580,6 @@ fn exit_flush_survives_scripted_writer_delay() {
     use super::client::{test_writer_delay_arm, test_writer_delay_release};
     use crate::mux::dispatch::{dispatch_command, Ctx};
     use crate::mux::ipc::connect_local_stream;
-    use std::io::{BufRead, BufReader, Write};
 
     // The delay releases itself if its holder panics; the guard covers the
     // assertion paths in between.
@@ -4363,5 +4363,383 @@ fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged
     assert!(
         line.contains("\n%pane-damage %3 6 2-2\n"),
         "non-empty ranges always emit: {line:?}"
+    );
+}
+
+// ---- IMP-004: the idle loops park, and what wakes them ----
+
+/// A server whose idle backstops are an hour away, serving on its own
+/// thread. With nothing to end a wait early, a loop that still turns is
+/// turning because something woke it: the shutdown signal, the idle
+/// counters, the serving handle and the directory that holds the socket.
+fn parked_server(
+    tag: &str,
+) -> (
+    ShutdownSignal,
+    Arc<IdleCounters>,
+    std::thread::JoinHandle<()>,
+    tempfile::TempDir,
+) {
+    let dir = temp_dir();
+    let path = dir.path().join(format!("{tag}.sock"));
+    let mut server = MuxServer::bind(&path).expect("bind");
+    server.set_idle_backstops(Duration::from_secs(3600), Duration::from_secs(3600));
+    let signal = server.shutdown_signal();
+    let idle = server.idle_counts();
+    let serving = std::thread::spawn(move || server.run());
+    (signal, idle, serving, dir)
+}
+
+/// IMP-004: a shutdown request wakes an accept loop that is parked on its
+/// listener. The loop used to sleep 10 ms between looks and notice the flag
+/// on its own within one of them.
+#[test]
+fn a_shutdown_request_wakes_the_parked_accept_loop() {
+    let (signal, _idle, serving, _dir) = parked_server("wake-accept");
+    std::thread::sleep(Duration::from_millis(300));
+
+    signal.request();
+
+    assert!(
+        join_bounded(serving, Duration::from_secs(10)),
+        "the accept loop ended on the request, not on its hour-long backstop"
+    );
+}
+
+/// IMP-004: the plain flag from `shutdown_handle` cannot wake anything, so
+/// a server that handed one out keeps the accept loop's 10 ms poll.
+#[test]
+fn a_plain_shutdown_flag_still_ends_the_accept_loop() {
+    let dir = temp_dir();
+    let path = dir.path().join("legacy-flag.sock");
+    let mut server = MuxServer::bind(&path).expect("bind");
+    server.set_idle_backstops(Duration::from_secs(3600), Duration::from_secs(3600));
+    let flag = server.shutdown_handle();
+    let serving = std::thread::spawn(move || server.run());
+    std::thread::sleep(Duration::from_millis(300));
+
+    flag.store(true, Ordering::Relaxed);
+
+    assert!(
+        join_bounded(serving, Duration::from_secs(10)),
+        "the legacy flag ends the loop through its poll"
+    );
+}
+
+/// `kill-server` makes the same request over the wire: with no plain flag
+/// handed out, the command's own wake is what ends a parked accept loop.
+#[test]
+fn kill_server_wakes_the_parked_accept_loop() {
+    let dir = temp_dir();
+    let path = dir.path().join("wake-kill-server.sock");
+    let mut server = MuxServer::bind(&path).expect("bind");
+    server.set_idle_backstops(Duration::from_secs(3600), Duration::from_secs(3600));
+    let serving = std::thread::spawn(move || server.run());
+    let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+
+    client.send_ok("kill-server").expect("kill-server answers");
+
+    assert!(
+        join_bounded(serving, Duration::from_secs(10)),
+        "the accept loop ended on the command's request"
+    );
+}
+
+/// IMP-004: an idle accept loop is not woken by a timer. With no client and
+/// its backstop an hour away, nothing ends its wait, so it never looks at
+/// its listener again until something wakes it.
+#[test]
+fn an_idle_accept_loop_parks_until_something_wakes_it() {
+    let (signal, idle, serving, _dir) = parked_server("idle-accept");
+    std::thread::sleep(Duration::from_millis(1200));
+    let listener_rechecks = idle.accept_rechecks.load(Ordering::Relaxed);
+
+    signal.request();
+    assert!(join_bounded(serving, Duration::from_secs(10)));
+
+    assert_eq!(
+        listener_rechecks, 0,
+        "no connection and no wake: the accept loop never looked again"
+    );
+}
+
+/// IMP-004: an idle cadence worker sleeps until its scrape tick, a second
+/// away, and to nothing shorter. Before, a 10 ms tick ended its sleep a
+/// hundred times a second. The worker runs on its own clock here, so no
+/// other test's daemon can wake it, and the waits only bound a failure: a
+/// slow host delays the ticks, it cannot make them come sooner.
+#[test]
+fn an_idle_cadence_worker_keeps_only_its_scrape_tick() {
+    let (tree, clients) = quiet_harness();
+    let clock = Arc::new(crate::mux::background::Signal::new());
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
+    let idle = Arc::default();
+    let handles = CadenceHandles {
+        tree: Arc::clone(&tree),
+        clients,
+        engine: crate::mux::scrape::ScrapeEngine::bundled(),
+        shutdown: shutdown.clone(),
+        config: None,
+        persist_tx: None,
+        output_epoch: Arc::default(),
+        exit_request: Arc::default(),
+        persisting: false,
+        reap_interval: Duration::from_secs(3600),
+        clock: Arc::clone(&clock),
+        idle: Arc::clone(&idle),
+    };
+    let started = std::time::Instant::now();
+    let worker = std::thread::spawn(move || run_cadence_loop(&handles));
+
+    // The first sleep that ends by its own deadline is the scrape tick.
+    let deadline = started + Duration::from_secs(30);
+    while idle.cadence_deadlines.load(Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no deadline ended the worker's sleep in 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let first_tick = started.elapsed();
+    let at_first_tick = idle.cadence_deadlines.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(1500));
+    let later = idle.cadence_deadlines.load(Ordering::Relaxed);
+
+    shutdown.request();
+    clock.wake();
+    assert!(join_bounded(worker, Duration::from_secs(10)));
+
+    assert!(
+        first_tick >= Duration::from_millis(900),
+        "a sleep ended by its own deadline after {first_tick:?}: something \
+         shorter than the scrape tick is ticking"
+    );
+    assert!(
+        later <= at_first_tick + 4,
+        "about one scrape tick per second, got {} more in 1.5 s",
+        later - at_first_tick
+    );
+}
+
+/// IMP-004: a pane whose process exits is reaped by the wake of its exit,
+/// not found by the periodic pass, which is an hour away here. An embedded
+/// server without a published config holds a dead pane, so what the wake
+/// did is mark the pane dead.
+#[cfg(unix)]
+#[test]
+fn a_pane_whose_process_exits_is_reaped_by_the_wake() {
+    let dir = temp_dir();
+    let path = dir.path().join("reap-wake.sock");
+    let mut server = MuxServer::bind(&path).expect("bind");
+    server.set_idle_backstops(Duration::from_secs(3600), Duration::from_secs(3600));
+    let signal = server.shutdown_signal();
+    let serving = std::thread::spawn(move || server.run());
+    let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+    client
+        .send_ok("new-session -s s -x 80 -y 24 -- /bin/sh -c 'sleep 0.2'")
+        .expect("new-session");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut reaped = false;
+    while std::time::Instant::now() < deadline {
+        let panes = client
+            .send_ok("list-panes -a -F '#{pane_id} #{pane_dead}'")
+            .expect("list-panes");
+        if panes.is_empty() || panes.iter().any(|line| line.ends_with(" 1")) {
+            reaped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    signal.request();
+    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(
+        reaped,
+        "the exited pane was not reaped within 10 s: the wake of its exit \
+         never reached the cadence worker"
+    );
+}
+
+/// IMP-004: the host-probe and badge workers sleep until their next sweep
+/// on the background clock, so a shutdown wake is what ends them. The next
+/// probe is 30 s away, well past the join bound the daemon allows it.
+#[test]
+fn a_background_wake_ends_the_host_probe_and_badge_workers() {
+    let (tree, clients) = quiet_harness();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let probe = crate::mux::host_probe::spawn_host_probe_worker(
+        Arc::clone(&tree),
+        Arc::clone(&shutdown),
+        Arc::clone(&clients),
+    );
+    let badges = crate::mux::git_status::spawn_badge_refresher(
+        Arc::clone(&tree),
+        Arc::clone(&shutdown),
+        None,
+    );
+    std::thread::sleep(Duration::from_millis(300));
+
+    shutdown.store(true, Ordering::Relaxed);
+    crate::mux::background::wake();
+
+    assert!(
+        join_bounded(probe, PROBE_JOIN_BOUND),
+        "the host-probe worker ended on the wake"
+    );
+    assert!(
+        join_bounded(badges, BADGE_JOIN_BOUND),
+        "the badge worker ended on the wake"
+    );
+}
+
+/// IMP-004: the persist worker waits on its inbox and on its exit signal,
+/// and on nothing else (it used to wake every 200 ms to look at the
+/// shutdown flag). A connected client holds an inbox sender, so the inbox
+/// never closes under it; the signal ends the wait while one is held.
+#[test]
+fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
+    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&writes);
+    let worker = std::thread::spawn(move || {
+        persist_worker_loop(
+            rx,
+            exit_rx,
+            Path::new("/nonexistent-par-mux-exit-signal-test"),
+            move |_origin: SaveOrigin, _state: &PersistState, _path| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            },
+            || {},
+        )
+    });
+    let state = PersistState {
+        workspaces: Vec::new(),
+        active_workspace: None,
+        format_version: crate::mux::persist::FORMAT_VERSION,
+        saved_at_unix_ms: 1,
+        next_ids: (0, 0, 0, 0),
+        sessions: Vec::new(),
+        buffers: std::collections::HashMap::new(),
+    };
+    tx.send((SaveOrigin::Command, state))
+        .expect("worker owns the receiver");
+
+    exit_tx.send(()).expect("worker owns the exit receiver");
+
+    assert!(
+        join_bounded(worker, Duration::from_secs(10)),
+        "the signal ended the worker while a sender was still held"
+    );
+    assert_eq!(
+        writes.load(Ordering::Relaxed),
+        1,
+        "the queued save was written before the worker left"
+    );
+    drop(tx);
+}
+
+/// A pane reaped the moment its output ends still records its exit code.
+/// A child's exit status can lag its last closed descriptor by a moment,
+/// so a reaper that runs at once (the exit callback wakes it) can ask the
+/// OS before the status exists. The code must not be lost: an exited pane
+/// would otherwise be held as "code unknown" for good, and a client
+/// showing "Process exited (code N)" would never learn N. The reaping
+/// itself is not delayed by more than the old reaper's interval.
+#[cfg(unix)]
+#[test]
+fn a_pane_reaped_at_its_exit_still_records_its_exit_code() {
+    let dir = temp_dir();
+    let path = dir.path().join("exit-code.sock");
+    let server = MuxServer::bind(&path).expect("bind");
+    let signal = server.shutdown_signal();
+    let serving = std::thread::spawn(move || server.run());
+    let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+
+    const PANES: usize = 25;
+    for round in 0..PANES {
+        client
+            .send_ok(&format!(
+                "new-session -s s{round} -x 80 -y 24 -- /bin/sh -c 'exit 7'"
+            ))
+            .expect("new-session");
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut lines = Vec::new();
+    while std::time::Instant::now() < deadline {
+        lines = client
+            .send_ok("list-panes -a -F '#{pane_id} #{pane_dead} #{pane_exit_code}'")
+            .expect("list-panes");
+        if lines.iter().all(|line| line.ends_with(" 1 7")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    signal.request();
+    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert_eq!(lines.len(), PANES, "every pane is held: {lines:?}");
+    let lost: Vec<&String> = lines
+        .iter()
+        .filter(|line| !line.ends_with(" 1 7"))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "an exited pane without its exit code: {lost:?}"
+    );
+}
+
+/// The same race in the shape that showed it: a pane respawned into a
+/// command that exits at once. The exit callback wakes the reaper before
+/// the child's status can be read, and the reaper used to record the pane
+/// as exited with no code. Reproduced before the fix as 5 of 40 panes in
+/// one run with no code; a clean run does not prove the fix by itself, the
+/// core test on the grace does.
+#[cfg(unix)]
+#[test]
+fn a_respawned_pane_reaped_at_its_exit_still_records_its_exit_code() {
+    let dir = temp_dir();
+    let path = dir.path().join("respawn-exit-code.sock");
+    let server = MuxServer::bind(&path).expect("bind");
+    let signal = server.shutdown_signal();
+    let serving = std::thread::spawn(move || server.run());
+    let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+
+    let mut without_code = Vec::new();
+    for round in 0..40 {
+        client
+            .send_ok(&format!("new-session -s s{round}"))
+            .expect("new-session");
+        let pane = format!("%{round}");
+        client
+            .send_ok(&format!("respawn-pane -k -t {pane} sh -c 'exit 7'"))
+            .expect("respawn");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut state = String::new();
+        while std::time::Instant::now() < deadline {
+            let rows = client
+                .send_ok(&format!(
+                    "list-panes -t {pane} -F '#{{pane_dead}} #{{pane_exit_code}}'"
+                ))
+                .expect("list-panes");
+            state = rows.first().cloned().unwrap_or_default();
+            if state.starts_with('1') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if state.trim() != "1 7" {
+            without_code.push((pane, state));
+        }
+    }
+
+    signal.request();
+    assert!(join_bounded(serving, Duration::from_secs(10)));
+    assert!(
+        without_code.is_empty(),
+        "panes reaped at their exit without the exit code: {without_code:?}"
     );
 }

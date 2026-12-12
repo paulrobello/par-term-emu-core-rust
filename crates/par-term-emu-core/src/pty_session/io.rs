@@ -275,6 +275,33 @@ impl PtySession {
         *self.output_damage_callback.lock() = Some(callback);
     }
 
+    /// Set the callback for the child's exit ([`ExitCallback`]). It runs
+    /// when the PTY reader reaches EOF or a terminal read error, and when
+    /// `try_wait`, `wait` or `kill` observes the exit; never on a session
+    /// whose child is still running.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use par_term_emu_core::pty_session::PtySession;
+    /// use std::sync::Arc;
+    ///
+    /// let mut pty = PtySession::new(80, 24, 1000);
+    /// pty.set_exit_callback(Arc::new(|| {
+    ///     println!("The pane's process is gone");
+    /// }));
+    /// ```
+    pub fn set_exit_callback(&mut self, callback: ExitCallback) {
+        *self.exit_callback.lock() = Some(callback);
+    }
+
+    /// Run the exit callback, if one is set, without holding its lock.
+    pub(super) fn notify_exit(&self) {
+        let callback = self.exit_callback.lock().clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
     /// Remove the output callback
     pub fn clear_output_callback(&mut self) {
         *self.output_callback.lock() = None;

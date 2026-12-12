@@ -158,6 +158,13 @@ impl MuxPane {
         self.session.poll_running()
     }
 
+    /// Whether the pane's output has ended and the child's exit status is
+    /// not readable yet: the reaper asks again shortly
+    /// ([`par_term_emu_core::pty_session::PtySession::exit_status_pending`]).
+    pub fn exit_status_pending(&mut self) -> bool {
+        self.session.exit_status_pending()
+    }
+
     /// Whether a liveness pass has observed this pane's process dead.
     /// A dead pane is held (remain-on-exit): its frozen screen stays in
     /// the tree until `respawn-pane` restarts it or `kill-pane` removes
@@ -368,6 +375,10 @@ impl ShellPaneFactory {
             },
         };
         let mut session = PtySession::new(cols as usize, rows as usize, grant.lines());
+        // A pane's exit is an event for the daemon, not something its
+        // cadence worker finds on a later pass: the callback wakes that
+        // worker, which reaps the pane at once (IMP-004).
+        session.set_exit_callback(Arc::new(crate::mux::server::note_pane_exit));
         if self.xterm_resize_reflow {
             session.set_xterm_resize(true);
         }

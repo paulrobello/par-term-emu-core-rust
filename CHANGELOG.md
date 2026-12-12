@@ -70,7 +70,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   minutes is done by hand, as the script's header describes. Card
   01a257347293.
 
+- par-term-emu-core: `PtySession::set_exit_callback` registers a callback
+  that runs when a pane's child is gone (the PTY reader's EOF, or `try_wait`,
+  `wait` or `kill` observing the exit), so a Rust embedder that reaps on a
+  schedule can reap at once. par-mux's daemon reaps through it, with
+  `PtySession::exit_status_pending`: a child's exit status can lag the end
+  of its output by a moment, so for `EXIT_STATUS_GRACE` (250 ms) a reaper
+  that asks at once reads the pane as still alive instead of recording a
+  death with no code. No Python bindings for either: the flat Python
+  classes do not grow (ARC-001).
+
 ### Changed
+- par-mux: an idle daemon no longer wakes on fixed timers. The accept loop
+  parks on its listener and a wake pipe instead of sleeping 10 ms between
+  looks; the cadence worker sleeps to its next deadline and a pane's exit
+  wakes it, so an exited pane is reaped at once instead of on a 250 ms
+  pass and its exit code is still recorded (a `respawn-pane` into a
+  command that exits at once could be held as "code unknown"); the
+  persist, host-probe and git-badge workers wait for work
+  instead of polling. An idle daemon with 12 panes and no clients made 28
+  to 32 context switches per 10 s where it made about 1,800 (linux/arm64,
+  release build). `MuxServer::shutdown_signal()` is the wake-capable
+  shutdown request; `shutdown_handle()` still works and keeps that
+  server's accept loop on its 10 ms poll. The daemon's worker threads are
+  named (`par-mux-cadence`, `par-mux-persist`, `par-mux-host-probe`,
+  `par-mux-badges`). See "Idle cost" in `docs/MUX.md`.
+  Card 01a25df15dc074e5abfedec3837a72fa.
 - par-mux: a control client or observer costs the daemon less. Each
   connection's reader and writer threads run on 384 KiB and 128 KiB stacks
   in a release build (the platform default is 2 MiB), and a raw pane

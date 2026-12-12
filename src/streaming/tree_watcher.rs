@@ -925,10 +925,13 @@ mod tests {
             || format!("{:?}", watcher.snapshot()),
         );
 
-        // Respawn back to the default shell: the exited state clears.
+        // Respawn to a command that stays up: the exited state clears.
+        // A respawn without a command re-runs the pane's stored command,
+        // here `exit 7` again; the pane is reaped the moment it exits, so
+        // only a command that keeps running leaves the tree "running".
         control
-            .send("respawn-pane -k -t %0")
-            .expect("respawn shell");
+            .send("respawn-pane -k -t %0 sleep 60")
+            .expect("respawn to a pane that stays up");
         wait_tree(
             &rx,
             |tree| {

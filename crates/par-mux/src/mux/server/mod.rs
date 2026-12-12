@@ -36,29 +36,35 @@ use std::io::{BufRead, BufReader, Write};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+#[cfg(test)]
+use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often the cadence worker runs the scrape tier — the fallback state
 /// pass over panes whose agent reports no state hook (par-mux.md Phase 5
 /// scrape tier).
-const SCRAPE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+const SCRAPE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How often the cadence worker runs the pane reaper — the pass
-/// that closes panes whose child exited (tmux semantics: a pane dies with
-/// its process). The PTY reader flips `is_running` on EOF within
-/// milliseconds of the exit; this poll bounds the close latency.
-const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// How often the cadence worker runs the pane reaper when nothing woke it.
+/// The reaper is the pass that closes panes whose child exited (tmux
+/// semantics: a pane dies with its process). On Unix a pane's exit wakes
+/// the worker at once ([`note_pane_exit`]), so this pass is only the
+/// backstop for an exit that sends no wake. On Windows the ConPTY reader
+/// never sees EOF after an exit, so the poll is what notices it, at the
+/// interval it always had.
+#[cfg(not(windows))]
+const REAP_INTERVAL: Duration = Duration::from_secs(1);
+/// [`REAP_INTERVAL`] on Windows, where the poll is the only exit signal.
+#[cfg(windows)]
+const REAP_INTERVAL: Duration = Duration::from_millis(250);
 
-/// The cadence worker's tick: how often it re-checks the shutdown flag and
-/// the scrape/reap due times while idle.
+/// The cadence worker's tick while plugin hook children are tracked: their
+/// deadlines can be as short as 1 ms, so it keeps this short cadence then.
+/// With none tracked the worker sleeps to its next deadline instead
+/// (IMP-004: a 10 ms tick made an idle daemon's two busiest threads).
 const CADENCE_TICK: Duration = Duration::from_millis(10);
-
-/// How often the persist worker re-checks the shutdown flag while idle.
-/// Bounds how long the shutdown join waits after the flag is set.
-const PERSIST_POLL: Duration = Duration::from_millis(200);
 
 /// How long a persisting daemon tolerates an empty tree — zero sessions
 /// (connected clients notwithstanding), or only dead panes with no client
@@ -139,6 +145,14 @@ pub(crate) type ClientTx = crossbeam_channel::Sender<String>;
 /// The receiving half of a control client's queue.
 pub(crate) type ClientRx = crossbeam_channel::Receiver<String>;
 
+/// The sending half of the persist worker's inbox: one `(origin, state)` per
+/// save request. A crossbeam channel so the worker can wait on it and on its
+/// exit signal together, woken by a save and by nothing else.
+pub(crate) type PersistTx = crossbeam_channel::Sender<(SaveOrigin, PersistState)>;
+
+/// The receiving half of the persist worker's inbox.
+pub(crate) type PersistRx = crossbeam_channel::Receiver<(SaveOrigin, PersistState)>;
+
 /// A fresh client queue. Unbounded and lazily allocated, so an idle
 /// connection costs a few hundred bytes; depth is policed against
 /// [`CLIENT_QUEUE_MAX_ITEMS`] by the fan-out and the read loop.
@@ -172,10 +186,17 @@ const PROBE_JOIN_BOUND: Duration = Duration::from_secs(1);
 /// plus slack.
 const BADGE_JOIN_BOUND: Duration = Duration::from_secs(3);
 
-/// The cadence worker's shutdown join bound (SEC-133): the worker exits
-/// within one [`CADENCE_TICK`] of the shutdown flag, so the bound covers a
-/// tick plus whatever duty it is mid-flight in.
+/// The cadence worker's shutdown join bound (SEC-133): the worker is woken
+/// with the shutdown request, so the bound covers one pass plus whatever
+/// duty it is mid-flight in.
 const CADENCE_JOIN_BOUND: Duration = Duration::from_secs(3);
+
+/// How often the accept loop looks at its listener again when nothing woke
+/// it. A wake is what makes a connection, a queued pane-endpoint connection
+/// or a shutdown prompt; the recheck is the backstop for a listener that
+/// went bad without one, as when its descriptor is replaced under it.
+#[cfg(unix)]
+const ACCEPT_RECHECK: Duration = Duration::from_secs(1);
 
 /// How often an evicted client's connection threads re-check the eviction
 /// flag. Both the writer and the reader of a connection run with
@@ -190,13 +211,15 @@ static CLIENT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // Server seams (ARC-003): line protocol plumbing, the per-client thread,
 // broadcast/reply sinks, dead-pane reaping, and the hook-only pane endpoints.
-// The accept loop (`MuxServer`) stays here.
+// The accept loop (`MuxServer`) stays here, on the wake primitives in
+// `wake` (IMP-004).
 mod admission;
 mod broadcast;
 mod client;
 mod endpoint;
 mod protocol;
 mod reap;
+mod wake;
 use broadcast::*;
 pub(crate) use broadcast::{
     broadcast_layout_change, broadcast_notification, capture_range, layout_change_notification,
@@ -212,6 +235,9 @@ use protocol::*;
 // (ENH-058): one definition, two sides of the socket.
 pub(crate) use protocol::{fill_line_bounded, is_poll_wake, LineFill};
 use reap::*;
+pub use wake::ShutdownSignal;
+#[cfg(unix)]
+use wake::{wait_readable, WakePipe};
 
 /// Connected clients' broadcast senders, keyed by their monotonic id.
 /// One registered control client: its identity, its bounded queue sender
@@ -253,9 +279,14 @@ pub struct MuxServer {
     path: PathBuf,
     tree: Arc<Mutex<MuxTree>>,
     clients: Clients,
-    /// Per-instance shutdown flag (ARC-016): the accept loop polls it, the
-    /// binary's signal handler reaches it through [`Self::shutdown_handle`].
-    shutdown: Arc<AtomicBool>,
+    /// Per-instance shutdown request (ARC-016): the flag every loop checks
+    /// and the wake that reaches each one. The binary's signal handler
+    /// reaches it through [`Self::shutdown_signal`].
+    shutdown: ShutdownSignal,
+    /// Set once [`Self::shutdown_handle`] has handed out the plain flag: a
+    /// bare store cannot wake a parked loop, so from then on the accept
+    /// loop keeps the 10 ms idle poll every server had before IMP-004.
+    legacy_poll: AtomicBool,
     /// ENH-039: connections accepted by the tree's pane endpoints (the
     /// opt-in `--pane-endpoints` mode), forwarded by their accept threads
     /// through [`pane_endpoint_channel`]; drained and served on the accept
@@ -270,6 +301,29 @@ pub struct MuxServer {
     /// The daemon-wide output epoch (see `pane_output_sink`): bumped by
     /// every `%output` fan-out, read by the pane-stream seed's race check.
     output_epoch: OutputEpoch,
+    /// How long the accept loop waits for a wake before it looks at its
+    /// listener again ([`ACCEPT_RECHECK`]; tests lengthen it).
+    #[cfg(unix)]
+    accept_recheck: Duration,
+    /// The cadence worker's reap backstop ([`REAP_INTERVAL`]; tests lengthen it).
+    reap_interval: Duration,
+    /// Test seam: how many times each idle loop was ended by its backstop
+    /// rather than by a wake.
+    #[cfg(test)]
+    idle: Arc<IdleCounters>,
+}
+
+/// The idle loops' backstop timeouts, for the tests that pin that an idle
+/// server's loops are woken by something and not by their own timers.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct IdleCounters {
+    /// Accept-loop waits that ran to [`MuxServer::accept_recheck`].
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) accept_rechecks: AtomicU64,
+    /// Cadence sleeps that ran to their deadline. An idle daemon still has
+    /// its one-second scrape.
+    pub(crate) cadence_deadlines: AtomicU64,
 }
 
 impl MuxServer {
@@ -309,11 +363,17 @@ impl MuxServer {
             path: path.to_path_buf(),
             tree,
             clients,
-            shutdown: Arc::new(AtomicBool::new(false)),
+            shutdown: ShutdownSignal::new()?,
+            legacy_poll: AtomicBool::new(false),
             pane_connections: None,
             reader_admission: admission::ReaderAdmission::default(),
             config: None,
             output_epoch,
+            #[cfg(unix)]
+            accept_recheck: ACCEPT_RECHECK,
+            reap_interval: REAP_INTERVAL,
+            #[cfg(test)]
+            idle: Arc::default(),
         })
     }
 
@@ -329,6 +389,10 @@ impl MuxServer {
         pane_connections: PaneEndpointRx,
     ) -> std::io::Result<Self> {
         let mut server = Self::bind_with_tree(path, tree)?;
+        #[cfg(unix)]
+        let mut pane_connections = pane_connections;
+        #[cfg(unix)]
+        pane_connections.set_wake(Arc::clone(server.shutdown.pipe()));
         server.pane_connections = Some(pane_connections);
         Ok(server)
     }
@@ -345,6 +409,28 @@ impl MuxServer {
     /// The path this server is listening on.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Lengthen what the idle loops wait for before they look on their own
+    /// (tests): the accept loop's listener recheck and the cadence worker's
+    /// reap backstop. With both far away, a loop that still reacts does so
+    /// because something woke it.
+    #[cfg(test)]
+    pub(crate) fn set_idle_backstops(&mut self, accept_recheck: Duration, reap_interval: Duration) {
+        #[cfg(unix)]
+        {
+            self.accept_recheck = accept_recheck;
+        }
+        #[cfg(not(unix))]
+        let _ = accept_recheck;
+        self.reap_interval = reap_interval;
+    }
+
+    /// The idle loops' backstop counts ([`IdleCounters`]), readable while
+    /// the server serves (tests).
+    #[cfg(test)]
+    pub(crate) fn idle_counts(&self) -> Arc<IdleCounters> {
+        Arc::clone(&self.idle)
     }
 
     /// Accept connections until the listener is closed or shutdown is
@@ -399,19 +485,35 @@ impl MuxServer {
     }
 
     /// A shareable handle to this server's shutdown flag (ARC-016): storing
-    /// `true` stops this instance's accept loop on its next tick. One atomic
-    /// store, so a signal handler may write it directly. Instances are
-    /// independent — a handle cannot stop another server in the same process.
+    /// `true` stops this instance's accept loop. One atomic store, so a
+    /// signal handler may write it directly. Instances are independent — a
+    /// handle cannot stop another server in the same process.
+    ///
+    /// A bare store cannot wake a loop that is parked. A server that handed
+    /// out this handle therefore keeps its accept loop on a 10 ms idle poll,
+    /// the behavior every server had before IMP-004, and the other loops
+    /// end when that loop wakes them on its way out.
+    /// [`Self::shutdown_signal`] is the handle that wakes them all at once.
     pub fn shutdown_handle(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.shutdown)
+        self.legacy_poll.store(true, Ordering::Relaxed);
+        Arc::clone(self.shutdown.flag())
+    }
+
+    /// This server's shutdown request with its wake (IMP-004):
+    /// [`ShutdownSignal::request`] ends the accept loop, the cadence,
+    /// host-probe and git-badge workers at once, each where it is parked.
+    pub fn shutdown_signal(&self) -> ShutdownSignal {
+        self.shutdown.clone()
     }
 
     fn run_with_state_path(&self, state_path: Option<PathBuf>) -> LoopExit {
         // The loop must be able to NOTICE a shutdown request while idle,
         // but `accept` transparently retries EINTR, so a blocking accept
         // never returns on a signal (observed: the daemon ignored SIGTERM
-        // entirely). Nonblocking accept + a short idle sleep is the escape —
-        // this poll is on the ACCEPT path only; pane output remains pure
+        // entirely). Nonblocking accept is the escape: between connections
+        // the loop parks in `poll(2)` on the listener and on the wake pipe
+        // (`wait_for_work`), and a shutdown request writes to the pipe.
+        // This poll is on the ACCEPT path only; pane output remains pure
         // push, which is the property the module header states.
         use interprocess::local_socket::ListenerNonblockingMode;
         self.listener
@@ -421,13 +523,11 @@ impl MuxServer {
         // ARC-003: the persist worker owns serialization + fsync, off the
         // tree lock. Dispatch captures a PersistState under the lock (cheap
         // clones) and sends it here; bursts coalesce to the newest state.
-        let (persist_tx, persist_worker) = match state_path
-            .clone()
-            .map(|path| spawn_persist_worker(path, Arc::clone(&self.shutdown)))
-        {
-            Some((tx, join)) => (Some(tx), Some(join)),
-            None => (None, None),
-        };
+        let (persist_tx, persist_exit, persist_worker) =
+            match state_path.clone().map(spawn_persist_worker) {
+                Some((tx, exit, join)) => (Some(tx), Some(exit), Some(join)),
+                None => (None, None, None),
+            };
 
         // Linux + the shutdown-inhibit feature: hold a logind delay lock
         // and push a Shutdown save to the worker when the host announces
@@ -463,7 +563,7 @@ impl MuxServer {
         // the sweep already wrote.
         let probe_worker = crate::mux::host_probe::spawn_host_probe_worker(
             Arc::clone(&self.tree),
-            Arc::clone(&self.shutdown),
+            Arc::clone(self.shutdown.flag()),
             Arc::clone(&self.clients),
         );
 
@@ -473,7 +573,7 @@ impl MuxServer {
         // Same reasoning as the probe worker above.
         let badge_worker = crate::mux::git_status::spawn_badge_refresher(
             Arc::clone(&self.tree),
-            Arc::clone(&self.shutdown),
+            Arc::clone(self.shutdown.flag()),
             self.config.clone(),
         );
 
@@ -494,26 +594,33 @@ impl MuxServer {
         // call between accepts froze every cadence duty at once — a labeled
         // pane went unscraped for ~50 minutes while control commands stayed
         // instant (observed 2026-10-26). The loop below accepts and
-        // dispatches; this thread ticks.
+        // dispatches; this thread keeps the cadence.
         let exit_request: Arc<Mutex<Option<LoopExit>>> = Arc::new(Mutex::new(None));
         let cadence_worker = {
             let handles = CadenceHandles {
                 tree: Arc::clone(&self.tree),
                 clients: Arc::clone(&self.clients),
                 engine: Arc::clone(&engine),
-                shutdown: Arc::clone(&self.shutdown),
+                shutdown: self.shutdown.clone(),
                 config: self.config.clone(),
                 persist_tx: persist_tx.clone(),
                 output_epoch: Arc::clone(&self.output_epoch),
                 exit_request: Arc::clone(&exit_request),
                 persisting: state_path.is_some(),
+                reap_interval: self.reap_interval,
+                clock: crate::mux::background::clock(),
+                #[cfg(test)]
+                idle: Arc::clone(&self.idle),
             };
-            std::thread::spawn(move || run_cadence_loop(&handles))
+            std::thread::Builder::new()
+                .name("par-mux-cadence".into())
+                .spawn(move || run_cadence_loop(&handles))
+                .expect("spawning the cadence thread")
         };
         let mut exit = LoopExit::Requested;
 
         loop {
-            if self.shutdown.load(Ordering::Relaxed) {
+            if self.shutdown.requested() {
                 // Tell the clients the daemon is ending deliberately, so
                 // they do not have to infer death from a dropped socket.
                 broadcast_notification(&self.clients, &TmuxNotification::Exit);
@@ -529,7 +636,7 @@ impl MuxServer {
                     let tree = Arc::clone(&self.tree);
                     let clients = Arc::clone(&self.clients);
                     let persist = persist_tx.clone();
-                    let shutdown = Arc::clone(&self.shutdown);
+                    let shutdown = Some(self.shutdown.clone());
                     let config = self.config.clone();
                     let output_epoch = Arc::clone(&self.output_epoch);
                     let layouts_dir = layouts_dir.clone();
@@ -539,7 +646,7 @@ impl MuxServer {
                             tree,
                             clients,
                             persist,
-                            Some(shutdown),
+                            shutdown,
                             abort,
                             config,
                             output_epoch,
@@ -559,7 +666,7 @@ impl MuxServer {
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    self.wait_for_work();
                     // ENH-039: drain and serve the pane endpoints' accepted
                     // connections. Each gets its own thread so one parked
                     // pane client cannot stall the accept loop; a hook
@@ -601,25 +708,31 @@ impl MuxServer {
                 Err(err) => {
                     log::error!("par-mux: listener fault ({err}) — saving state and exiting");
                     // A fault ends the server exactly like a shutdown
-                    // request, so the flag goes up here too: the persist
+                    // request, so the request is raised here too: the persist
                     // worker's channel cannot close while connected clients
                     // hold sender clones (a silent one holds its forever),
-                    // and the flag — not the sender count — is what bounds
-                    // the fault-exit join below.
-                    self.shutdown.store(true, Ordering::Relaxed);
+                    // and the request — not the sender count — is what ends
+                    // the worker below.
+                    self.shutdown.request();
                     exit = LoopExit::Fault;
                     break;
                 }
             }
         }
 
+        // A shutdown stored through the plain flag (`shutdown_handle`) woke
+        // nobody: the background workers sleep until a wake or their own
+        // deadline, which can be far off. The accept loop was the one loop
+        // polling for that flag, so it wakes them on its way out.
+        crate::mux::background::wake();
+
         // The cadence worker holds a persist-sender clone and its
-        // exit-when-empty duty may be what raised the shutdown flag, so it
+        // exit-when-empty duty may be what requested the shutdown, so it
         // joins BEFORE the persist worker drains: its final reap send still
         // lands, and the ARC-003 ordering (worker drained before the final
         // save) holds. At most CADENCE_JOIN_BOUND, then detached (SEC-133) —
-        // the worker exits within one tick of the flag, so the bound covers
-        // a tick plus whatever duty it is mid-flight in.
+        // the wake ends its sleep, so the bound covers one pass plus
+        // whatever duty it is mid-flight in.
         if !join_bounded(cadence_worker, CADENCE_JOIN_BOUND) {
             par_term_emu_core::debug_error!(
                 "MUX",
@@ -642,21 +755,26 @@ impl MuxServer {
         // fault, or exit-when-empty) and every exit takes the final save,
         // so the worker is always drained first.
         drop(persist_tx);
-        if self.shutdown.load(Ordering::Relaxed) {
+        if self.shutdown.requested() {
             if let Some(worker) = persist_worker {
+                // A connected client holds a sender, so the inbox alone
+                // would never close under it: the exit signal ends the wait.
+                if let Some(exit) = persist_exit {
+                    let _ = exit.send(());
+                }
                 let _ = worker.join();
             }
-            // At most PROBE_JOIN_BOUND, then detached (SEC-133): the worker
-            // normally exits within one poll, but a probe blocked on a
-            // wedged filesystem must not hold the daemon's exit.
+            // At most PROBE_JOIN_BOUND, then detached (SEC-133): the wake
+            // normally ends the worker's sleep at once, but a probe blocked
+            // on a wedged filesystem must not hold the daemon's exit.
             if !join_bounded(probe_worker, PROBE_JOIN_BOUND) {
                 par_term_emu_core::debug_error!(
                     "MUX",
                     "host probe still running at shutdown; detached"
                 );
             }
-            // At most BADGE_JOIN_BOUND, then detached: the refresher wakes
-            // on a 2 s tick, so the bound covers one wake plus slack.
+            // At most BADGE_JOIN_BOUND, then detached: the refresher is woken
+            // off its 2 s tick, so the bound covers the wake plus slack.
             if !join_bounded(badge_worker, BADGE_JOIN_BOUND) {
                 par_term_emu_core::debug_error!(
                     "MUX",
@@ -669,6 +787,76 @@ impl MuxServer {
         // order is load-bearing for --stop/--restart).
         exit
     }
+
+    /// Block the accept loop until there may be something to accept (IMP-004).
+    /// On Unix that is `poll(2)` on the listener and on the wake pipe: a
+    /// connection, a queued pane-endpoint connection and a shutdown request
+    /// each end the wait at once, where the loop used to sleep 10 ms between
+    /// looks. The wait is still bounded — by [`Self::accept_recheck`], or by
+    /// one [`CADENCE_TICK`] once a plain shutdown flag was handed out — so a
+    /// listener that went bad without a wake (its descriptor replaced under
+    /// it) is noticed on the next look. Where there is no descriptor to poll
+    /// (Windows named pipes), the short sleep stays.
+    fn wait_for_work(&self) {
+        #[cfg(unix)]
+        {
+            let listener = listener_fd(&self.listener);
+            let pipe = self.shutdown.pipe();
+            let bounded = if self.legacy_poll.load(Ordering::Relaxed) {
+                CADENCE_TICK
+            } else {
+                self.accept_recheck
+            };
+            let by_deadline = wait_readable(&[listener, pipe.poll_fd()], bounded);
+            pipe.drain();
+            #[cfg(not(test))]
+            let _ = by_deadline;
+            #[cfg(test)]
+            if by_deadline {
+                self.idle.accept_rechecks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        #[cfg(not(unix))]
+        std::thread::sleep(CADENCE_TICK);
+    }
+}
+
+/// The listener's descriptor. `bind` names a filesystem path, which on Unix
+/// is the enum's ud-socket variant; the enum itself has no `AsFd`, only that
+/// variant does.
+#[cfg(unix)]
+fn listener_fd(listener: &LocalListener) -> std::os::fd::BorrowedFd<'_> {
+    use std::os::fd::AsFd as _;
+
+    match listener {
+        interprocess::local_socket::Listener::UdSocket(inner) => inner.as_fd(),
+    }
+}
+
+/// How many pane exits have been noted in this process. Every pane's exit
+/// callback bumps it ([`note_pane_exit`]); each cadence worker compares it
+/// with what it saw on its last pass. A count, not a flag: in a process with
+/// several servers (the test binary) one worker cannot take a note that
+/// another worker still needs.
+static PANE_EXITS: AtomicU64 = AtomicU64::new(0);
+
+/// Note that a pane's child is gone: the callback every pane's PTY session
+/// runs at its exit. It wakes the cadence worker, which then runs the
+/// reaper at once; without it the worker's backstop ([`REAP_INTERVAL`])
+/// would be what closes the pane.
+pub(crate) fn note_pane_exit() {
+    PANE_EXITS.fetch_add(1, Ordering::Relaxed);
+    crate::mux::background::wake();
+}
+
+/// Whether the tree is what exit-when-empty counts as empty: zero sessions
+/// (connected clients do not hold a daemon), or only dead panes with no
+/// client connected. The cadence worker's check reads it, and so does
+/// whatever can make it true — a dispatch, a client leaving — to know
+/// whether to wake that worker.
+pub(crate) fn idle_empty(tree: &Arc<Mutex<MuxTree>>, clients: &Clients) -> bool {
+    let guard = tree.lock();
+    guard.sessions().is_empty() || (guard.all_panes_dead() && clients.lock().is_empty())
 }
 
 /// Unlink the listener's socket file (on Windows, the marker file) so
@@ -703,18 +891,34 @@ struct CadenceHandles {
     tree: Arc<Mutex<MuxTree>>,
     clients: Clients,
     engine: Arc<crate::mux::scrape::ScrapeEngine>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: ShutdownSignal,
     config: Option<Arc<Mutex<EffectiveConfig>>>,
-    persist_tx: Option<Sender<(SaveOrigin, PersistState)>>,
+    persist_tx: Option<PersistTx>,
     output_epoch: OutputEpoch,
     exit_request: Arc<Mutex<Option<LoopExit>>>,
     persisting: bool,
+    /// The reaper's backstop ([`MuxServer::reap_interval`]).
+    reap_interval: Duration,
+    /// The clock the worker parks on: the daemon's, or a test's own.
+    clock: crate::mux::background::Clock,
+    #[cfg(test)]
+    idle: Arc<IdleCounters>,
 }
 
 /// The cadence worker's loop: scrape tick, dead-pane reap, plugin hook
-/// reaps, exit-when-empty. Exits within one [`CADENCE_TICK`] of the
-/// shutdown flag; the exit-when-empty verdict rides `exit_request` back to
-/// the accept loop, which only observes the flag.
+/// reaps, exit-when-empty.
+///
+/// It sleeps until the earliest of its deadlines instead of ticking
+/// (IMP-004: a 10 ms tick made this thread and the accept loop an idle
+/// daemon's two busiest, about 940 context switches per 10 s each). What
+/// should not wait for a deadline wakes it through
+/// [`crate::mux::background`]: a pane's exit ([`note_pane_exit`]), which
+/// runs the reaper at once; a dispatched command, which may empty the tree;
+/// a plugin hook, whose children need the short tick; and a shutdown
+/// request. A wake that lands while the worker is mid-pass still ends the
+/// sleep after it: the stamp is taken before the pass. The exit-when-empty
+/// verdict rides `exit_request` back to the accept loop, which only
+/// observes the request.
 fn run_cadence_loop(handles: &CadenceHandles) {
     let CadenceHandles {
         tree,
@@ -726,10 +930,14 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         output_epoch,
         exit_request,
         persisting,
+        reap_interval,
+        clock,
+        #[cfg(test)]
+        idle,
     } = handles;
-    let mut last_scrape = std::time::Instant::now();
-    let mut last_reap = std::time::Instant::now();
-    let mut last_progress = std::time::Instant::now();
+    let mut last_scrape = Instant::now();
+    let mut last_reap = Instant::now();
+    let mut last_progress = Instant::now();
     let mut trim = crate::mux::allocator::TrimSchedule::default();
     // When the daemon (persisting only) first observed an empty tree —
     // zero sessions (clients do not hold it), or only dead panes with no
@@ -737,12 +945,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
     // returns. Held past EXIT_EMPTY_GRACE it hands the loop an
     // [LoopExit::Empty] verdict (when `daemon.exit-empty` is on, the
     // default; off, it never fires).
-    let mut empty_since: Option<std::time::Instant> = None;
+    let mut empty_since: Option<Instant> = None;
+    let mut status_pending = false;
+    let mut exits_seen = PANE_EXITS.load(Ordering::Relaxed);
     loop {
-        if shutdown.load(Ordering::Relaxed) {
+        // Before anything is read below: a wake that lands during this pass
+        // then ends the sleep after it.
+        let stamp = clock.stamp();
+        if shutdown.requested() {
             return;
         }
-        std::thread::sleep(CADENCE_TICK);
+        // When to look again if nothing wakes the worker. The scrape tick
+        // keeps it under a second, so the sum below cannot overflow.
+        let mut next = Duration::MAX;
         crate::mux::plugins::reap_expired_hooks();
         if last_scrape.elapsed() >= SCRAPE_INTERVAL {
             for notification in crate::mux::scrape::scrape_tick(tree, engine) {
@@ -759,23 +974,30 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                     clients.lock().len() as i64,
                 );
             }
-            last_scrape = std::time::Instant::now();
+            last_scrape = Instant::now();
         }
-        if last_reap.elapsed() >= REAP_INTERVAL {
-            reap_dead_panes(
+        next = next.min(SCRAPE_INTERVAL.saturating_sub(last_scrape.elapsed()));
+        // The reaper runs when a pane's exit woke the worker, and otherwise
+        // on its backstop: for an exit that sends no note, and on Windows,
+        // where the reader never sees one.
+        let exits = PANE_EXITS.load(Ordering::Relaxed);
+        let reap_now = last_reap.elapsed() >= *reap_interval || exits != exits_seen;
+        exits_seen = exits;
+        if reap_now {
+            status_pending = reap_dead_panes(
                 tree,
                 clients,
                 config.as_ref(),
                 persist_tx.as_ref(),
                 output_epoch,
             );
-            last_reap = std::time::Instant::now();
+            last_reap = Instant::now();
             // Closed panes leave free pages inside the allocator's arenas
             // that it does not return by itself. Once half of at least
             // eight panes have closed since the last time, hand them back
             // on every pass while that keeps releasing memory.
             let panes = crate::mux::tree::with_tree(tree, |tree| tree.pane_count());
-            if let Some(pass) = trim.note_panes(panes, std::time::Instant::now()) {
+            if let Some(pass) = trim.note_panes(panes, Instant::now()) {
                 let before = crate::mux::allocator::resident_bytes();
                 if crate::mux::allocator::trim_memory() {
                     if pass.first {
@@ -790,11 +1012,17 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                         (Some(before), Some(after)) => before.saturating_sub(after),
                         _ => 0,
                     };
-                    trim.trimmed(released, std::time::Instant::now());
+                    trim.trimmed(released, Instant::now());
                 } else {
                     trim.stop();
                 }
             }
+        }
+        next = next.min(reap_interval.saturating_sub(last_reap.elapsed()));
+        // A pane whose output ended before its exit status was readable is
+        // asked again on the short tick until the status is there.
+        if status_pending {
+            next = next.min(CADENCE_TICK);
         }
         // Agent progress (transcript growth, process CPU): the liveness
         // signal for headless workers, on its own slower cadence — it
@@ -802,7 +1030,15 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         // urgent.
         if last_progress.elapsed() >= crate::mux::progress::PROGRESS_INTERVAL {
             crate::mux::progress::progress_tick(tree);
-            last_progress = std::time::Instant::now();
+            last_progress = Instant::now();
+        }
+        next = next
+            .min(crate::mux::progress::PROGRESS_INTERVAL.saturating_sub(last_progress.elapsed()));
+        // A plugin hook child can be killed at a deadline as short as 1 ms,
+        // and one that exits on its own is collected on the next pass: keep
+        // the short tick for as long as any is tracked.
+        if crate::mux::plugins::hooks_running() > 0 {
+            next = next.min(CADENCE_TICK);
         }
         // Exit-when-empty, the persisting daemon only: an embedded `run()`
         // server serves until stopped, whatever it holds. Clients do NOT
@@ -823,24 +1059,36 @@ fn run_cadence_loop(handles: &CadenceHandles) {
             // and respawns over, so a client holds them; with nobody
             // connected and nothing alive, the daemon collects itself
             // instead of lingering on frozen screens.
-            let idle_empty = tree.lock().sessions().is_empty()
-                || (tree.lock().all_panes_dead() && clients.lock().is_empty());
-            empty_since = match (idle_empty, empty_since) {
+            let tree_is_empty = idle_empty(tree, clients);
+            empty_since = match (tree_is_empty, empty_since) {
                 (true, Some(since)) => Some(since),
-                (true, None) => Some(std::time::Instant::now()),
+                (true, None) => Some(Instant::now()),
                 (false, _) => None,
             };
-            if empty_since.is_some_and(|since| since.elapsed() >= EXIT_EMPTY_GRACE) {
-                // Held empty past the grace: exit through the same %exit +
-                // final-save path every shutdown takes, recorded as Empty
-                // so the save's origin clears the last-good snapshot.
-                if shutdown.load(Ordering::Relaxed) {
+            if let Some(since) = empty_since {
+                if since.elapsed() >= EXIT_EMPTY_GRACE {
+                    // Held empty past the grace: exit through the same %exit +
+                    // final-save path every shutdown takes, recorded as Empty
+                    // so the save's origin clears the last-good snapshot.
+                    if shutdown.requested() {
+                        return;
+                    }
+                    exit_request.lock().replace(LoopExit::Empty);
+                    log::info!("par-mux: tree empty; daemon exiting (exit-when-empty)");
+                    shutdown.request();
                     return;
                 }
-                exit_request.lock().replace(LoopExit::Empty);
-                log::info!("par-mux: tree empty; daemon exiting (exit-when-empty)");
-                shutdown.store(true, Ordering::Relaxed);
+                // The grace's end is a deadline: the daemon does not wait
+                // for its next tick to notice it has passed.
+                next = next.min(EXIT_EMPTY_GRACE.saturating_sub(since.elapsed()));
             }
+        }
+        let by_deadline = clock.park_until(stamp, Instant::now() + next);
+        #[cfg(not(test))]
+        let _ = by_deadline;
+        #[cfg(test)]
+        if by_deadline {
+            idle.cadence_deadlines.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -848,38 +1096,43 @@ fn run_cadence_loop(handles: &CadenceHandles) {
 /// Spawn the persist worker (ARC-003): the one thread that serializes and
 /// fsyncs state, so no dispatch ever holds the tree lock across a write.
 /// Dispatch captures a [`PersistState`] under the lock and sends it here;
-/// the worker coalesces bursts to the newest state before writing.
+/// the worker coalesces bursts to the newest state before writing. Also
+/// returns the signal that ends the worker: a connected client holds an
+/// inbox sender, so the inbox closing is no exit signal.
 fn spawn_persist_worker(
     path: PathBuf,
-    shutdown: Arc<AtomicBool>,
-) -> (Sender<(SaveOrigin, PersistState)>, JoinHandle<()>) {
-    let (tx, rx) = channel::<(SaveOrigin, PersistState)>();
-    let join = std::thread::spawn(move || {
-        persist_worker_loop(rx, &path, &shutdown, write_job, || {
-            crate::mux::allocator::trim_memory();
-        });
-    });
-    (tx, join)
+) -> (PersistTx, crossbeam_channel::Sender<()>, JoinHandle<()>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
+    let join = std::thread::Builder::new()
+        .name("par-mux-persist".into())
+        .spawn(move || {
+            persist_worker_loop(rx, exit_rx, &path, write_job, || {
+                crate::mux::allocator::trim_memory();
+            });
+        })
+        .expect("spawning the persist worker's thread");
+    (tx, exit_tx, join)
 }
 
 /// The worker's loop, generic over the write op and the release that follows
 /// it, so the coalescing test can count writes through a delegating closure
 /// instead of the file.
 ///
-/// Never blocks indefinitely: `recv_timeout` returns at least every
-/// [`PERSIST_POLL`], and the exit conditions are the channel disconnecting
-/// (no senders remain) or the shutdown flag observed while idle.
+/// It waits on exactly two things: a save to write, and the exit signal. It
+/// is woken by a save and by nothing else (IMP-004: it used to wake every
+/// 200 ms to look at the shutdown flag). The exit conditions are that signal
+/// and the channel disconnecting (no senders remain).
 fn persist_worker_loop<W, R>(
-    rx: Receiver<(SaveOrigin, PersistState)>,
+    rx: PersistRx,
+    exit: crossbeam_channel::Receiver<()>,
     path: &Path,
-    shutdown: &AtomicBool,
     mut write: W,
-    release: R,
+    mut release: R,
 ) where
     W: FnMut(SaveOrigin, &PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
     R: FnMut(),
 {
-    let mut release = release;
     let mut write_newest = |mut newest: (SaveOrigin, PersistState)| {
         // Coalesce: everything queued behind the newest arrival is strictly
         // newer state; only the last needs writing.
@@ -893,19 +1146,19 @@ fn persist_worker_loop<W, R>(
         release();
     };
     loop {
-        match rx.recv_timeout(PERSIST_POLL) {
-            Ok(newest) => write_newest(newest),
-            Err(RecvTimeoutError::Timeout) => {
-                if shutdown.load(Ordering::Relaxed) {
-                    // A dispatch may have raced the timeout — drain once
-                    // more before exiting.
-                    if let Ok(newest) = rx.try_recv() {
-                        write_newest(newest);
-                    }
-                    break;
+        crossbeam_channel::select! {
+            recv(rx) -> newest => match newest {
+                Ok(newest) => write_newest(newest),
+                Err(_) => break,
+            },
+            recv(exit) -> _ => {
+                // A dispatch may have raced the exit: drain once more
+                // before leaving.
+                if let Ok(newest) = rx.try_recv() {
+                    write_newest(newest);
                 }
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
+                break;
+            },
         }
     }
 }
@@ -913,19 +1166,53 @@ fn persist_worker_loop<W, R>(
 // ---- ENH-039: per-pane hook-only endpoints (the opt-in `--pane-endpoints`
 // daemon mode) ----
 
+type PaneEndpointItem = (LocalStream, ConnectionAbort, PaneId);
+
 /// The factory half of the pane-endpoint channel: a bound endpoint hands
 /// each accepted connection here, and the server's accept loop serves it
-/// against the live tree on its next idle tick. A newtype so the public
+/// against the live tree once it wakes for it. A newtype so the public
 /// factory field need not name the crate-internal connection tuple.
 #[derive(Clone, Debug)]
 pub struct PaneEndpointTx {
-    inner: std::sync::mpsc::SyncSender<(LocalStream, ConnectionAbort, PaneId)>,
+    inner: std::sync::mpsc::SyncSender<PaneEndpointItem>,
+    /// The accept loop's wake pipe, shared with the receiving half: it is
+    /// set once a server has that half, and a queued connection pokes it.
+    #[cfg(unix)]
+    wake: Arc<Mutex<Option<Arc<WakePipe>>>>,
+}
+
+impl PaneEndpointTx {
+    /// Queue a connection for the accept loop and wake it (IMP-004). Blocks
+    /// only while the queue is full, which backpressures the caller as the
+    /// bare channel does.
+    pub(crate) fn send(
+        &self,
+        connection: PaneEndpointItem,
+    ) -> Result<(), std::sync::mpsc::SendError<PaneEndpointItem>> {
+        self.inner.send(connection)?;
+        #[cfg(unix)]
+        if let Some(pipe) = self.wake.lock().as_ref() {
+            pipe.wake();
+        }
+        Ok(())
+    }
 }
 
 /// The server half: drained by [`MuxServer`]'s accept loop.
 #[derive(Debug)]
 pub struct PaneEndpointRx {
-    inner: std::sync::mpsc::Receiver<(LocalStream, ConnectionAbort, PaneId)>,
+    inner: std::sync::mpsc::Receiver<PaneEndpointItem>,
+    #[cfg(unix)]
+    wake: Arc<Mutex<Option<Arc<WakePipe>>>>,
+}
+
+impl PaneEndpointRx {
+    /// Make a queued connection wake the accept loop through `pipe`
+    /// (IMP-004): the loop parks between connections instead of polling.
+    #[cfg(unix)]
+    fn set_wake(&mut self, pipe: Arc<WakePipe>) {
+        *self.wake.lock() = Some(pipe);
+    }
 }
 
 /// The pair a `--pane-endpoints` daemon wires between its pane factory and
@@ -934,7 +1221,20 @@ pub struct PaneEndpointRx {
 /// daemon without bound.
 pub fn pane_endpoint_channel() -> (PaneEndpointTx, PaneEndpointRx) {
     let (tx, rx) = std::sync::mpsc::sync_channel(64);
-    (PaneEndpointTx { inner: tx }, PaneEndpointRx { inner: rx })
+    #[cfg(unix)]
+    let wake = Arc::new(Mutex::new(None));
+    (
+        PaneEndpointTx {
+            inner: tx,
+            #[cfg(unix)]
+            wake: Arc::clone(&wake),
+        },
+        PaneEndpointRx {
+            inner: rx,
+            #[cfg(unix)]
+            wake,
+        },
+    )
 }
 
 /// Whether an accept error is a transient the accept loop should back off
@@ -1023,7 +1323,7 @@ fn dispatch_issued(
     command_number: u32,
     tree: &Arc<Mutex<MuxTree>>,
     clients: &Clients,
-    persist: Option<&Sender<(SaveOrigin, PersistState)>>,
+    persist: Option<&PersistTx>,
     issuer: Option<&ClientTx>,
 ) -> String {
     match parse_command(line) {
@@ -1053,7 +1353,7 @@ fn dispatch(
     command_number: u32,
     tree: &Arc<Mutex<MuxTree>>,
     clients: &Clients,
-    persist: Option<&Sender<(SaveOrigin, PersistState)>>,
+    persist: Option<&PersistTx>,
 ) -> String {
     dispatch_issued(line, command_number, tree, clients, persist, None)
 }

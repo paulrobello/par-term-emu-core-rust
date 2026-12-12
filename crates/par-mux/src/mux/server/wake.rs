@@ -1,0 +1,225 @@
+//! What lets the accept loop block instead of polling (IMP-004).
+//!
+//! The loop used to sleep 10 ms between looks at its listener, so an idle
+//! daemon's main thread woke 100 times a second. It now parks in `poll(2)`
+//! on two descriptors: the listener, and a [`WakePipe`] that anything can
+//! poke from outside. [`ShutdownSignal`] is what the rest of the daemon
+//! holds: the flag every loop checks, and the wake that reaches each one
+//! where it is parked.
+//!
+//! Unix only. A Windows named-pipe listener has no descriptor to poll, so
+//! that accept loop keeps the short idle sleep.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::time::Duration;
+
+/// What a wake writes to the pipe: any byte would do.
+#[cfg(unix)]
+const WAKE_BYTE: u8 = b'x';
+
+/// A non-blocking pipe. One byte in it means "wake"; any number of wakes
+/// add up to that one byte, and the woken loop drains it.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(super) struct WakePipe {
+    read: std::os::fd::OwnedFd,
+    write: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl WakePipe {
+    pub(super) fn new() -> std::io::Result<Self> {
+        use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+
+        fn set(fd: RawFd, command: libc::c_int, argument: libc::c_int) -> std::io::Result<()> {
+            // SAFETY: `fd` is an open descriptor owned by the caller, and
+            // `fcntl` with F_SETFL or F_SETFD only reads `argument`.
+            if unsafe { libc::fcntl(fd, command, argument) } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        let mut fds = [0; 2];
+        // SAFETY: `fds` is a valid out-pointer for two descriptor ints.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: pipe(2) returned two new descriptors nobody else owns.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        set(fds[0], libc::F_SETFL, libc::O_NONBLOCK)?;
+        set(fds[0], libc::F_SETFD, libc::FD_CLOEXEC)?;
+        set(fds[1], libc::F_SETFL, libc::O_NONBLOCK)?;
+        set(fds[1], libc::F_SETFD, libc::FD_CLOEXEC)?;
+        Ok(Self { read, write })
+    }
+
+    /// Poke the read end once. A full pipe already holds a pending wake, so
+    /// nothing is waited for and no error is reported.
+    pub(super) fn wake(&self) {
+        use std::os::fd::AsRawFd as _;
+
+        let byte = WAKE_BYTE;
+        loop {
+            // SAFETY: the descriptor is open for as long as `self` lives, and
+            // the write reads the one byte of `byte`.
+            let written =
+                unsafe { libc::write(self.write.as_raw_fd(), std::ptr::addr_of!(byte).cast(), 1) };
+            if written >= 0 {
+                return;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return;
+            }
+        }
+    }
+
+    /// The write end's descriptor, for a signal handler: one `write(2)` of
+    /// one byte to it is async-signal-safe, where [`Self::wake`] retries on
+    /// `EINTR` and reads `errno`, which a handler must not rely on.
+    pub(super) fn write_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd as _;
+        self.write.as_raw_fd()
+    }
+
+    /// The read end, to poll for input.
+    pub(super) fn poll_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        use std::os::fd::AsFd as _;
+        self.read.as_fd()
+    }
+
+    /// Empty the pipe: the byte in it has done its work.
+    pub(super) fn drain(&self) {
+        use std::os::fd::AsRawFd as _;
+
+        let mut buffer = [0u8; 64];
+        loop {
+            // SAFETY: the descriptor is open for as long as `self` lives,
+            // and the write stays inside `buffer`.
+            let read = unsafe {
+                libc::read(
+                    self.read.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            // Empty (EAGAIN), interrupted, or closed: nothing more to do now.
+            if read > 0 {
+                continue;
+            }
+            return;
+        }
+    }
+}
+
+/// Block until one of `fds` can be read, or `timeout` passes. Returns
+/// whether the timeout ended the wait (false: something is readable). A
+/// signal ends the wait early, which counts as readable; the caller simply
+/// calls again.
+#[cfg(unix)]
+pub(super) fn wait_readable(fds: &[std::os::fd::BorrowedFd<'_>], timeout: Duration) -> bool {
+    use std::os::fd::AsRawFd as _;
+
+    let mut poll_fds: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|fd| libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let millis = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+    // SAFETY: `poll_fds` is valid for `poll_fds.len()` entries for the call,
+    // and poll(2) writes only into it.
+    let ready = unsafe {
+        libc::poll(
+            poll_fds.as_mut_ptr(),
+            poll_fds.len() as libc::nfds_t,
+            millis,
+        )
+    };
+    ready == 0
+}
+
+/// A server's shutdown request, and the wake that reaches every loop parked
+/// on it.
+///
+/// [`request`](Self::request) raises the flag the loops check and wakes
+/// them where each one waits: the accept loop, parked on its listener, and
+/// the cadence, host-probe and git-badge workers, each parked on its next
+/// deadline. A loop that only sees the flag, stored without a wake through
+/// the plain flag of [`super::MuxServer::shutdown_handle`], still ends: that
+/// server's accept loop keeps its short idle poll, and wakes the rest on its
+/// way out.
+///
+/// A signal handler cannot call `request`: it takes locks. It calls
+/// [`request_from_signal_handler`](Self::request_from_signal_handler)
+/// instead, which stores the flag and writes one byte to the pipe.
+#[derive(Clone)]
+pub struct ShutdownSignal {
+    flag: Arc<AtomicBool>,
+    #[cfg(unix)]
+    pipe: Arc<WakePipe>,
+}
+
+impl ShutdownSignal {
+    pub(super) fn new() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let pipe = Arc::new(WakePipe::new()?);
+        Ok(Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            #[cfg(unix)]
+            pipe,
+        })
+    }
+
+    /// Ask every loop of this server to end.
+    pub fn request(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        self.pipe.wake();
+        crate::mux::background::wake();
+    }
+
+    /// [`Self::request`] for a signal handler: the same flag store and the
+    /// same byte on the pipe, and nothing else. Async-signal-safe: it takes
+    /// no lock and reports no error, where `request` retries an interrupted
+    /// write and so reads `errno`. The background workers it does not wake
+    /// are woken by the accept loop on its way out.
+    pub fn request_from_signal_handler(&self) {
+        self.flag.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        {
+            let byte = WAKE_BYTE;
+            // SAFETY: `write` is async-signal-safe; it reads the one byte of
+            // `byte` and writes it to the pipe's open write descriptor.
+            unsafe {
+                libc::write(self.pipe.write_fd(), std::ptr::addr_of!(byte).cast(), 1);
+            }
+        }
+    }
+
+    /// Whether a shutdown has been requested.
+    pub fn requested(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn flag(&self) -> &Arc<AtomicBool> {
+        &self.flag
+    }
+
+    #[cfg(unix)]
+    pub(super) fn pipe(&self) -> &Arc<WakePipe> {
+        &self.pipe
+    }
+
+    /// The descriptor a signal handler writes one byte to after it stores
+    /// the flag: what wakes an accept loop that is parked on its listener.
+    #[cfg(unix)]
+    pub fn wake_fd(&self) -> std::os::fd::RawFd {
+        self.pipe.write_fd()
+    }
+}

@@ -34,7 +34,8 @@ MUX_REL = "crates/par-mux/src/mux"
 
 # The recorded ceiling. Lower it when sites convert to the scoped handle.
 # 132 at e9bc5af8 (pre-ARC-005); 23 sites converted in ARC-005.
-BASELINE = 109
+# 106 after IMP-004 (the cadence loop's two emptiness reads became one helper).
+BASELINE = 106
 
 # Raw tree/state lock sites. Matches `tree.lock()`, `ctx.tree.lock()`,
 # `h.tree.lock()`, `self.tree.lock()`, and a future `state.lock()`, but not

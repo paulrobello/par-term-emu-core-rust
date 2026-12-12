@@ -168,10 +168,7 @@ fn shell_word(word: &str) -> String {
 /// shutdown and the issuing client hanging up. Returns the error message
 /// when interrupted.
 fn interrupted(ctx: &Ctx<'_>, verb: &str) -> Option<String> {
-    if ctx
-        .shutdown
-        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-    {
+    if ctx.shutdown.is_some_and(ShutdownSignal::requested) {
         return Some(format!("{verb}: the daemon is shutting down"));
     }
     if ctx

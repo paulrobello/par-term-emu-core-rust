@@ -283,20 +283,38 @@ impl PluginEngine {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
-            match command.spawn() {
-                Ok(child) => running.push((
-                    child,
-                    std::time::Instant::now()
-                        + std::time::Duration::from_millis(hook.effective_timeout_ms()),
-                )),
-                Err(err) => log::warn!(
-                    "par-mux: plugin {} hook {:?} failed to spawn: {err}",
-                    plugin.manifest.name,
-                    hook.event
-                ),
+            let spawned = match command.spawn() {
+                Ok(child) => {
+                    running.push((
+                        child,
+                        std::time::Instant::now()
+                            + std::time::Duration::from_millis(hook.effective_timeout_ms()),
+                    ));
+                    true
+                }
+                Err(err) => {
+                    log::warn!(
+                        "par-mux: plugin {} hook {:?} failed to spawn: {err}",
+                        plugin.manifest.name,
+                        hook.event
+                    );
+                    false
+                }
+            };
+            // A tracked child needs the cadence worker's short tick, and
+            // the worker sleeps between passes: wake it (IMP-004).
+            if spawned {
+                crate::mux::background::wake();
             }
         }
         true
+    }
+
+    /// How many hook children are tracked. The cadence worker keeps its
+    /// short tick while any is: each has a kill deadline, and one that
+    /// exits on its own is collected on the next pass.
+    pub fn hooks_running(&self) -> usize {
+        self.running.lock().len()
     }
 
     /// Kill every hook past its deadline. Cheap; called from the accept
@@ -430,12 +448,20 @@ pub fn dispatch_notification(notification: &par_term_emu_core::tmux_control::Tmu
     }
 }
 
-/// Kill expired hooks across the loaded engine (the accept loop's idle
-/// tick calls this; cheap when nothing runs).
+/// Kill expired hooks across the loaded engine (the cadence worker calls
+/// this on every pass; cheap when nothing runs).
 pub fn reap_expired_hooks() {
     if let Some(engine) = engine_slot().read().clone() {
         engine.reap_expired();
     }
+}
+
+/// How many plugin hook children are tracked, 0 with no engine loaded.
+pub(crate) fn hooks_running() -> usize {
+    engine_slot()
+        .read()
+        .as_ref()
+        .map_or(0, |engine| engine.hooks_running())
 }
 
 /// Where the daemon's plugins live: `plugins/` beside the state file (the

@@ -109,7 +109,7 @@ impl PaneEndpoint {
             .spawn(move || loop {
                 match accept_connection(&listener) {
                     Ok((stream, abort)) => {
-                        if thread_sink.inner.send((stream, abort, pane_id)).is_err() {
+                        if thread_sink.send((stream, abort, pane_id)).is_err() {
                             break;
                         }
                     }

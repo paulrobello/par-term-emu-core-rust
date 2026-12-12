@@ -108,6 +108,7 @@ use io::InputWriterQueue;
 mod lifecycle;
 #[doc(hidden)]
 pub use lifecycle::dropped_by_name;
+pub use lifecycle::EXIT_STATUS_GRACE;
 mod query;
 mod updates;
 #[doc(hidden)]
@@ -145,6 +146,16 @@ pub type OutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
 /// changed", never "unknown" — the unknown case only exists for consumers
 /// (and chunks) without damage information.
 pub type OutputDamageCallback = Arc<dyn Fn(&[u8], u64, u64, &[(u32, u32)]) + Send + Sync>;
+
+/// Called when a session's child is gone. It runs on the PTY reader thread
+/// when the reader reaches EOF or a terminal read error (the output has
+/// ended, the first and usual sign), and on whatever thread observes the
+/// exit status through [`PtySession::try_wait`], [`PtySession::wait`] or
+/// [`PtySession::kill`]. It may run more than once per child and carries
+/// nothing: it only says "look now". A consumer that reaps on a schedule
+/// reaps at once through it instead; one that never calls
+/// [`PtySession::set_exit_callback`] is unaffected.
+pub type ExitCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// Wait-free geometry mirror (ENH-023). The reader thread and every resize
 /// path publish `(cols, rows, cursor)` here while already holding the
@@ -235,6 +246,12 @@ pub struct PtySession {
     /// an embedder can tell a quiet-but-alive pane from one whose output
     /// has stopped (the par-mux roster's staleness signal).
     last_output_at: Arc<std::sync::atomic::AtomicU64>,
+    /// When the PTY reader saw the end of the output, as wall-clock
+    /// milliseconds; 0 until then. Stamped before `running` flips, so a
+    /// reaper that sees the flag down also sees the stamp. It is how
+    /// [`PtySession::poll_running`] tells a child still tearing down from
+    /// one that closed its tty and lives.
+    exit_seen_at: Arc<std::sync::atomic::AtomicU64>,
     /// Signalled by the reader thread once applied content is visible (the
     /// post-write-guard generation bump) and on EOF — what
     /// [`PtySession::wait_for_update`] blocks on instead of sleep-polling.
@@ -250,6 +267,9 @@ pub struct PtySession {
     /// Optional damage-aware output callback (see [`OutputDamageCallback`]).
     /// When set, the reader calls it instead of `output_callback`.
     output_damage_callback: Arc<Mutex<Option<OutputDamageCallback>>>,
+    /// Optional callback for the child's exit (see [`ExitCallback`]).
+    /// Shared with the reader thread, which is usually the first to see it.
+    exit_callback: Arc<Mutex<Option<ExitCallback>>>,
     /// Coprocess manager for piping terminal output to external processes
     coprocess_manager: Arc<Mutex<CoprocessManager>>,
     /// PID of the spawned child process (shell or command), set after spawn
@@ -347,11 +367,13 @@ impl PtySession {
             cell_pixel_height: 20,
             update_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             last_output_at: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            exit_seen_at: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             update_signal: Arc::new((parking_lot::Mutex::new(()), parking_lot::Condvar::new())),
             reply_xtwinops: Arc::new(AtomicBool::new(reply_xtwinops)),
             geometry: Arc::new(GeometryMirror::default()),
             output_callback: Arc::new(Mutex::new(None)),
             output_damage_callback: Arc::new(Mutex::new(None)),
+            exit_callback: Arc::new(Mutex::new(None)),
             coprocess_manager: Arc::new(Mutex::new(CoprocessManager::new())),
             child_pid: None,
             reaped: Arc::new(Mutex::new(None)),

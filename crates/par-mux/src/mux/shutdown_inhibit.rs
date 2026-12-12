@@ -26,15 +26,12 @@ use crate::mux::tree::MuxTree;
 /// The tree plus the persist worker's inbox: what a save request needs.
 pub struct SaveOnShutdown {
     tree: Arc<Mutex<MuxTree>>,
-    persist_tx: std::sync::mpsc::Sender<(SaveOrigin, PersistState)>,
+    persist_tx: crate::mux::server::PersistTx,
 }
 
 impl SaveOnShutdown {
     /// Bundle the tree handle and the persist worker's inbox.
-    pub fn new(
-        tree: Arc<Mutex<MuxTree>>,
-        persist_tx: std::sync::mpsc::Sender<(SaveOrigin, PersistState)>,
-    ) -> Self {
+    pub fn new(tree: Arc<Mutex<MuxTree>>, persist_tx: crate::mux::server::PersistTx) -> Self {
         Self { tree, persist_tx }
     }
 

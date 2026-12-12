@@ -76,16 +76,33 @@ fn filter_xtwinops_replies(responses: &[u8]) -> Vec<u8> {
 /// notify is what a generation-poll observer (a frontend sleep-polling
 /// `update_generation()`) sees on its next poll: without it, a child that
 /// dies without producing output never advances the counter and such a
-/// poller never notices the death.
+/// poller never notices the death. Last, the exit callback: an embedder
+/// that reaps on a schedule wakes for it.
 fn reader_dead(
     running: &AtomicBool,
     update_signal: &(Mutex<()>, Condvar),
     update_generation: &AtomicU64,
+    exit_callback: &Mutex<Option<super::ExitCallback>>,
+    exit_seen_at: &AtomicU64,
 ) {
+    // Before the flag: a reaper that sees the flag down must also see the
+    // stamp, or it reads the moment as "the output ended long ago".
+    exit_seen_at.store(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+        Ordering::SeqCst,
+    );
     running.store(false, Ordering::SeqCst);
     update_signal.1.notify_all();
     let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
     debug::log_generation_change(old_gen, old_gen + 1, "reader EOF");
+    // The lock is released before the callback runs: it is embedder code.
+    let callback = exit_callback.lock().clone();
+    if let Some(callback) = callback {
+        callback();
+    }
 }
 
 impl PtySession {
@@ -105,6 +122,8 @@ impl PtySession {
         let geometry = Arc::clone(&self.geometry);
         let output_callback = Arc::clone(&self.output_callback);
         let output_damage_callback = Arc::clone(&self.output_damage_callback);
+        let exit_callback = Arc::clone(&self.exit_callback);
+        let exit_seen_at = Arc::clone(&self.exit_seen_at);
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
@@ -133,7 +152,13 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) => {
                         // EOF - process has exited
-                        reader_dead(&running, &update_signal, &update_generation);
+                        reader_dead(
+                            &running,
+                            &update_signal,
+                            &update_generation,
+                            &exit_callback,
+                            &exit_seen_at,
+                        );
                         break;
                     }
                     Ok(n) => {
@@ -373,7 +398,13 @@ impl PtySession {
                         // `read_error_is_terminal`), mean the pty is dead:
                         // exit like EOF rather than spinning on retries.
                         if read_error_is_terminal(&e) {
-                            reader_dead(&running, &update_signal, &update_generation);
+                            reader_dead(
+                                &running,
+                                &update_signal,
+                                &update_generation,
+                                &exit_callback,
+                                &exit_seen_at,
+                            );
                             break;
                         }
                     }

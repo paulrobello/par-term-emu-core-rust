@@ -121,7 +121,7 @@ fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: Stri
 pub(super) fn dispatch_contained(
     command: crate::mux::command::MuxCommand,
     ctx: &Ctx<'_>,
-    persist: Option<&Sender<(SaveOrigin, PersistState)>>,
+    persist: Option<&PersistTx>,
     issuer: Option<&ClientTx>,
 ) -> String {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -17,6 +17,8 @@ pub mod agent_resume;
 pub mod allocator;
 #[cfg(feature = "attach")]
 pub mod attach;
+/// The daemon's background alarm clock: what its idle workers park on.
+pub(crate) mod background;
 pub mod client;
 pub mod command;
 pub mod config;
