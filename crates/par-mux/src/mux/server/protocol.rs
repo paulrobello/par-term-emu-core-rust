@@ -24,28 +24,50 @@ pub(crate) fn fill_line_bounded<R: BufRead>(
     max: usize,
 ) -> std::io::Result<LineFill> {
     loop {
-        let chunk = match reader.fill_buf() {
-            Ok(chunk) => chunk,
-            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err),
-        };
-        if chunk.is_empty() {
-            return Ok(LineFill::Eof);
-        }
-        // max + 1 - len >= 1 while len <= max, and the Oversize return below
-        // stops the loop the moment len exceeds max.
-        let budget = max + 1 - buf.len();
-        let newline = chunk.iter().position(|&b| b == b'\n');
-        let take = newline.map_or(chunk.len(), |i| i + 1).min(budget);
-        buf.extend_from_slice(&chunk[..take]);
-        reader.consume(take);
-        if buf.len() > max {
-            return Ok(LineFill::Oversize);
-        }
-        if buf.last() == Some(&b'\n') {
-            return Ok(LineFill::Complete);
+        if let Some(fill) = fill_line_step(reader, buf, max)? {
+            return Ok(fill);
         }
     }
+}
+
+/// Take from `chunk` into `line` by the bounded rule: up to the newline, never
+/// past `max` bytes plus the one that proves it oversize. Returns how many
+/// bytes were taken and whether that settled the line.
+fn absorb(chunk: &[u8], line: &mut Vec<u8>, max: usize) -> (usize, Option<LineFill>) {
+    // max + 1 - len >= 1 while len <= max, and the Oversize return below
+    // stops a caller the moment len exceeds max.
+    let budget = max + 1 - line.len();
+    let newline = chunk.iter().position(|&b| b == b'\n');
+    let take = newline.map_or(chunk.len(), |i| i + 1).min(budget);
+    line.extend_from_slice(&chunk[..take]);
+    if line.len() > max {
+        return (take, Some(LineFill::Oversize));
+    }
+    if line.last() == Some(&b'\n') {
+        return (take, Some(LineFill::Complete));
+    }
+    (take, None)
+}
+
+/// One step of [`fill_line_bounded`]: take what `reader` has buffered or
+/// can read once. `Ok(None)` means the line needs more bytes, and the
+/// reader's buffer is empty, so the next `fill_buf` would block.
+fn fill_line_step<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> std::io::Result<Option<LineFill>> {
+    let chunk = match reader.fill_buf() {
+        Ok(chunk) => chunk,
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if chunk.is_empty() {
+        return Ok(Some(LineFill::Eof));
+    }
+    let (take, fill) = absorb(chunk, buf, max);
+    reader.consume(take);
+    Ok(fill)
 }
 
 /// What [`read_control_line`] produced for one line of a connection.
@@ -115,10 +137,7 @@ pub(super) fn read_control_line_waking<R: BufRead>(
             Err(_) => return ControlLine::Closed,
         }
     }
-    match String::from_utf8(buf) {
-        Ok(line) => ControlLine::Line(line),
-        Err(err) => ControlLine::Undecodable(err.as_bytes().len()),
-    }
+    decode(buf)
 }
 
 /// [`read_control_line`] with the partial-line stall bound injected.
@@ -128,6 +147,148 @@ pub(super) fn read_control_line_within<R: BufRead>(
     stall: Duration,
 ) -> ControlLine {
     read_control_line_waking(reader, evicted, stall, || {})
+}
+
+/// How a polled reader's wait ended.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Polled {
+    /// The socket can be read.
+    Readable,
+    /// The connection's wake pipe was poked (an eviction).
+    Woken,
+    /// Nothing happened for the whole wait.
+    TimedOut,
+}
+
+/// How much a polled reader takes from its socket at a time.
+#[cfg(unix)]
+const READ_CHUNK_BYTES: usize = 8 * 1024;
+
+/// The bytes a polled reader took from its socket and has not turned into
+/// lines yet: one read can carry several commands.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(super) struct PolledLines {
+    chunk: Vec<u8>,
+    start: usize,
+    end: usize,
+}
+
+#[cfg(unix)]
+impl PolledLines {
+    /// An empty accumulator with room for one socket read.
+    pub(super) fn new() -> Self {
+        Self {
+            chunk: vec![0; READ_CHUNK_BYTES],
+            start: 0,
+            end: 0,
+        }
+    }
+
+    /// The next control line from `src`, for a reader that parks in `poll(2)`
+    /// on its socket and a wake pipe instead of waking on a recv timeout, so
+    /// a connection with nothing to read has no timer at all (Unix).
+    ///
+    /// `wait` parks for at most the given time (`None`: no deadline) and
+    /// says how it ended; `tick` is a period at which `on_timeout` runs
+    /// anyway (a raw pane stream's watch keeps its cadence that way), and a
+    /// partly received line still ends the connection once `stall` passes
+    /// without new bytes. The socket is read only after `wait` reported it
+    /// readable, so the read never blocks; bytes already read are used
+    /// first.
+    pub(super) fn read_line<R: std::io::Read, W, T>(
+        &mut self,
+        src: &mut R,
+        evicted: &AtomicBool,
+        stall: Duration,
+        tick: Option<Duration>,
+        mut wait: W,
+        mut on_timeout: T,
+    ) -> ControlLine
+    where
+        W: FnMut(Option<Duration>) -> Polled,
+        T: FnMut(),
+    {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut last_progress = std::time::Instant::now();
+        loop {
+            if self.start < self.end {
+                let (take, fill) = absorb(
+                    &self.chunk[self.start..self.end],
+                    &mut buf,
+                    MAX_CONTROL_LINE_BYTES,
+                );
+                self.start += take;
+                last_progress = std::time::Instant::now();
+                match fill {
+                    Some(LineFill::Complete) => break,
+                    Some(LineFill::Oversize) => return ControlLine::Oversize,
+                    Some(LineFill::Eof) => {}
+                    None => continue,
+                }
+            }
+            // The deadline is the end of a partly received line's stall
+            // bound, and the tick when the caller has periodic work.
+            let stall_left =
+                (!buf.is_empty()).then(|| stall.saturating_sub(last_progress.elapsed()));
+            let timeout = match (stall_left, tick) {
+                (Some(stall_left), Some(tick)) => Some(stall_left.min(tick)),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            };
+            match wait(timeout) {
+                Polled::Readable => {}
+                Polled::Woken => {
+                    if evicted.load(Ordering::Relaxed) {
+                        return ControlLine::Closed;
+                    }
+                    continue;
+                }
+                Polled::TimedOut => {
+                    if evicted.load(Ordering::Relaxed) {
+                        return ControlLine::Closed;
+                    }
+                    on_timeout();
+                    if evicted.load(Ordering::Relaxed) {
+                        return ControlLine::Closed;
+                    }
+                    if !buf.is_empty() && last_progress.elapsed() >= stall {
+                        log::warn!(
+                            "par-mux: closing a client that left a {}-byte line unterminated for {}s",
+                            buf.len(),
+                            stall.as_secs()
+                        );
+                        return ControlLine::Closed;
+                    }
+                    continue;
+                }
+            }
+            let read = match src.read(&mut self.chunk) {
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return ControlLine::Closed,
+            };
+            if read == 0 {
+                // EOF: an unterminated final line is still a line.
+                return if buf.is_empty() {
+                    ControlLine::Closed
+                } else {
+                    decode(buf)
+                };
+            }
+            self.start = 0;
+            self.end = read;
+        }
+        decode(buf)
+    }
+}
+
+fn decode(buf: Vec<u8>) -> ControlLine {
+    match String::from_utf8(buf) {
+        Ok(line) => ControlLine::Line(line),
+        Err(err) => ControlLine::Undecodable(err.as_bytes().len()),
+    }
 }
 
 /// True when a dispatch reply block ends in `%error` — the daemon's

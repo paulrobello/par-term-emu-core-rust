@@ -219,7 +219,7 @@ mod client;
 mod endpoint;
 mod protocol;
 mod reap;
-mod wake;
+pub(crate) mod wake;
 use broadcast::*;
 pub(crate) use broadcast::{
     broadcast_layout_change, broadcast_notification, capture_range, layout_change_notification,
@@ -237,7 +237,7 @@ pub(crate) use protocol::{fill_line_bounded, is_poll_wake, LineFill};
 use reap::*;
 pub use wake::ShutdownSignal;
 #[cfg(unix)]
-use wake::{wait_readable, WakePipe};
+use wake::{wait_readable, Waited, WakePipe};
 
 /// Connected clients' broadcast senders, keyed by their monotonic id.
 /// One registered control client: its identity, its bounded queue sender
@@ -800,14 +800,17 @@ impl MuxServer {
     fn wait_for_work(&self) {
         #[cfg(unix)]
         {
-            let listener = listener_fd(&self.listener);
             let pipe = self.shutdown.pipe();
             let bounded = if self.legacy_poll.load(Ordering::Relaxed) {
                 CADENCE_TICK
             } else {
                 self.accept_recheck
             };
-            let by_deadline = wait_readable(&[listener, pipe.poll_fd()], bounded);
+            let waited = wait_readable(
+                [listener_raw_fd(&self.listener), pipe.read_raw_fd()],
+                bounded,
+            );
+            let by_deadline = waited == Waited::TimedOut;
             pipe.drain();
             #[cfg(not(test))]
             let _ = by_deadline;
@@ -831,6 +834,13 @@ fn listener_fd(listener: &LocalListener) -> std::os::fd::BorrowedFd<'_> {
     match listener {
         interprocess::local_socket::Listener::UdSocket(inner) => inner.as_fd(),
     }
+}
+
+/// The listener's raw descriptor, for `poll(2)`.
+#[cfg(unix)]
+fn listener_raw_fd(listener: &LocalListener) -> std::os::fd::RawFd {
+    use std::os::fd::AsRawFd as _;
+    listener_fd(listener).as_raw_fd()
 }
 
 /// How many pane exits have been noted in this process. Every pane's exit

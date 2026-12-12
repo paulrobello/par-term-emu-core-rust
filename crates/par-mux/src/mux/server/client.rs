@@ -211,16 +211,18 @@ pub(super) fn handle_client(
     // [`push_to_clients`] once its queue fills, rather than buffering every
     // `%output` line forever.
     let (tx, rx) = client_channel();
-    // Eviction's signal to this connection's threads (ENH-012). Both run
-    // with send/recv timeouts where the transport supports them (Unix): a
-    // wedged writer wakes every poll, sees the flag, and exits — dropping
-    // the queue; the reader does the same, and its exit closes the
-    // connection the client observes. Named pipes reject I/O timeouts, so
-    // on Windows the evictor aborts the blocked calls through
-    // [`ConnectionAbort::cancel_blocked_io`] instead — the flag stays the
-    // exit signal either way. Without one of the two, the writer stays
-    // blocked in a full socket buffer and the queued lines are retained
-    // forever (measured live).
+    // Eviction's signal to this connection's threads (ENH-012): the
+    // [`evicted`] flag, and a wake to each thread parked on it, delivered
+    // through the registry entry's abort handle. The writer parks on its
+    // queue and on the evict signal; the reader (Unix) parks in `poll(2)` on
+    // its socket and on a wake pipe, so a connection with nothing to do has
+    // no timer at all — it used to wake twice every 200 ms to look at the
+    // flag. A wedged writer still learns of the flag at its send timeout.
+    // Named pipes (Windows) reject I/O timeouts and have no descriptor to
+    // poll, so there the evictor also aborts the blocked calls through
+    // `cancel_blocked_io`. Without one of these the writer stays blocked in a
+    // full socket buffer and the queued lines are retained forever (measured
+    // live).
     let evicted = Arc::new(AtomicBool::new(false));
     // The queued-line counter (ARC-008): the fan-out increments it on every
     // successful push, the writer decrements it as lines drain. The fan-out
@@ -228,6 +230,21 @@ pub(super) fn handle_client(
     // removed from the registry stop counting, so a client that leaves with
     // lines still queued cannot leak its share into the sum.
     let queued = Arc::new(AtomicUsize::new(0));
+    // The writer's wake. One signal says everything a burst would; the
+    // evictor never waits for the writer to take it.
+    let (evict_tx, evict_rx) = crossbeam_channel::bounded(1);
+    // The reader's wake. A connection that could not get a pipe keeps the
+    // recv-timeout poll (a leaked pipe would cost two descriptors).
+    #[cfg(unix)]
+    let reader_wake = crate::mux::server::wake::WakePipe::new().ok().map(Arc::new);
+    #[cfg(unix)]
+    let poll_input = reader_wake
+        .clone()
+        .and_then(|pipe| socket_raw_fd(&stream).map(|socket| (socket, pipe)));
+    #[cfg(unix)]
+    let abort = abort.with_wakes(evict_tx, reader_wake);
+    #[cfg(windows)]
+    let abort = abort.with_evict(evict_tx);
     // The abort handle moves to the registry on first registration — hook
     // connections never register and drop theirs with the frame.
     let registration = Registration {
@@ -240,6 +257,7 @@ pub(super) fn handle_client(
     if spawn_writer(
         &stream,
         rx,
+        evict_rx,
         Arc::clone(&queued),
         Arc::clone(&evicted),
         (Arc::clone(&clients), client_id),
@@ -249,6 +267,14 @@ pub(super) fn handle_client(
         return;
     }
 
+    // A polled reader only reads after `poll(2)` says its socket can be
+    // read, so it needs no recv timeout; without a wake pipe the connection
+    // keeps the timeout poll.
+    #[cfg(unix)]
+    if poll_input.is_none() {
+        let _ = stream.set_recv_timeout(Some(EVICTION_POLL));
+    }
+    #[cfg(not(unix))]
     let _ = stream.set_recv_timeout(Some(EVICTION_POLL));
     let mut reader = BufReader::new(stream);
     let mut connection = Connection {
@@ -265,6 +291,8 @@ pub(super) fn handle_client(
         registration,
         command_number: 0,
         stream: None,
+        #[cfg(unix)]
+        poll_input,
         #[cfg(not(windows))]
         stream_ended_at: None,
         #[cfg(not(windows))]
@@ -273,8 +301,28 @@ pub(super) fn handle_client(
         output_epoch,
         peer,
     };
+    // A connection with a wake pipe reads its socket itself, through the
+    // buffer's handle on it; any other reads through the buffer.
+    #[cfg(unix)]
+    if let Some((socket, wake)) = connection.poll_input.take() {
+        let mut lines = PolledLines::new();
+        connection.serve_polled(reader.get_mut(), &mut lines, socket, &wake);
+    } else {
+        connection.serve(&mut reader);
+    }
+    #[cfg(not(unix))]
     connection.serve(&mut reader);
     connection.teardown();
+}
+
+/// The accepted socket's descriptor, for `poll(2)`.
+#[cfg(unix)]
+fn socket_raw_fd(stream: &LocalStream) -> Option<std::os::fd::RawFd> {
+    use std::os::fd::AsRawFd as _;
+
+    match stream {
+        interprocess::local_socket::Stream::UdSocket(inner) => Some(inner.inner().as_raw_fd()),
+    }
 }
 
 /// Spawn a connection's reader thread — the accept loop's one thread per
@@ -309,13 +357,13 @@ impl BuilderStackSize for std::thread::Builder {
 /// clone of the socket until the queue closes, a write fails, eviction is
 /// flagged, or it has written a [`final_item`] — after which it raises the
 /// eviction flag and aborts the connection's blocked I/O through its
-/// registry entry (`owner`), so a Windows reader parked in `ReadFile` wakes
-/// (and the Unix reader's poll sees the flag) and the connection tears down
-/// without waiting for the client to hang up. Fails only when the socket
-/// cannot be cloned.
+/// registry entry (`owner`), so the reader wakes and the connection tears
+/// down without waiting for the client to hang up. Fails only when the
+/// socket cannot be cloned.
 fn spawn_writer(
     stream: &LocalStream,
     rx: ClientRx,
+    evict: crossbeam_channel::Receiver<()>,
     queued: Arc<AtomicUsize>,
     evicted: Arc<AtomicBool>,
     owner: (Clients, u64),
@@ -324,87 +372,111 @@ fn spawn_writer(
 
     let mut writer = stream.try_clone()?;
     let _ = writer.set_send_timeout(Some(EVICTION_POLL));
+    std::thread::Builder::new()
+        .stack_size_opt(CLIENT_WRITER_STACK)
+        .name("par-mux-client-writer".into())
+        .spawn(move || write_client_queue(&mut writer, rx, evict, queued, evicted, owner))?;
+    Ok(())
+}
+
+/// A connection's writer loop: it drains the client's queue to `writer`
+/// until the queue closes, a write fails, the evict signal arrives, or it
+/// has written a [`final_item`] — after which it raises the eviction flag and
+/// aborts the connection's blocked I/O through its registry entry
+/// (`owner`), so the reader wakes and the connection tears down without
+/// waiting for the client to hang up.
+pub(super) fn write_client_queue(
+    writer: &mut LocalStream,
+    rx: ClientRx,
+    evict: crossbeam_channel::Receiver<()>,
+    queued: Arc<AtomicUsize>,
+    evicted: Arc<AtomicBool>,
+    owner: (Clients, u64),
+) {
     // The pane a raw stream narrowed this connection to — set by the
     // stream marker in queue order, so everything queued before the
     // stream's reply is delivered unfiltered and everything after it is
     // filtered.
     let mut stream_pane: Option<String> = None;
-    std::thread::Builder::new()
-        .stack_size_opt(CLIENT_WRITER_STACK)
-        .name("par-mux-client-writer".into())
-        .spawn(move || loop {
-            // Test-only scripted writer delay (card 01a1a5c2's regression):
-            // while armed, the writer holds BEFORE dequeuing, so a test can
-            // land the %exit teardown item in the queue and observe the
-            // eviction flag still down. Released by the test or the deadline
-            // in test_writer_delay_wait, so a panicked test cannot wedge the
-            // suite's writers for longer than the deadline.
-            #[cfg(test)]
-            test_writer_delay_wait();
-            match rx.recv_timeout(EVICTION_POLL) {
-                Ok(line) => {
-                    // Every line that leaves the queue passes here while the
-                    // entry is live; the counter is the fan-out's queued-byte
-                    // estimate (broadcast pushes add the line's bytes; replies
-                    // and replays are uncounted), so a drain subtracts only
-                    // what may have been counted — clamped at zero. The clamp
-                    // biases the stall counter low for draining clients, the
-                    // approximation the stall bound affords: a stalled client
-                    // never drains, so its counter climbs monotonically
-                    // toward eviction.
-                    let drained = line.len();
-                    let current = queued.load(Ordering::Relaxed);
-                    if current > 0 {
-                        if drained >= current {
-                            queued.store(0, Ordering::Relaxed);
-                        } else {
-                            queued.fetch_sub(drained, Ordering::Relaxed);
-                        }
-                    }
-                    let (last, line) = take_final_marker(line);
-                    let line = match take_stream_marker(line) {
-                        (Some(pane), rest) => {
-                            stream_pane = Some(pane);
-                            rest
-                        }
-                        (None, line) => line,
-                    };
-                    let passes = stream_pane
-                        .as_deref()
-                        .is_none_or(|pane| pane_stream_passes(&line, pane));
-                    let wrote = if passes {
-                        write_line(&mut writer, &line, &evicted)
+    loop {
+        // Test-only scripted writer delay (card 01a1a5c2's regression):
+        // while armed, the writer holds BEFORE dequeuing, so a test can
+        // land the %exit teardown item in the queue and observe the
+        // eviction flag still down. Released by the test or the deadline
+        // in test_writer_delay_wait, so a panicked test cannot wedge the
+        // suite's writers for longer than the deadline.
+        #[cfg(test)]
+        test_writer_delay_wait();
+        // The writer parks on its queue and on the evict signal together: it
+        // used to look at the eviction flag every 200 ms. An evictor raises
+        // the flag and sends the signal, so a parked writer wakes, and one
+        // still draining a backlog stops at its next item.
+        crossbeam_channel::select! {
+        recv(rx) -> next => match next {
+            Ok(line) => {
+                if evicted.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Every line that leaves the queue passes here while the
+                // entry is live; the counter is the fan-out's queued-byte
+                // estimate (broadcast pushes add the line's bytes; replies
+                // and replays are uncounted), so a drain subtracts only
+                // what may have been counted — clamped at zero. The clamp
+                // biases the stall counter low for draining clients, the
+                // approximation the stall bound affords: a stalled client
+                // never drains, so its counter climbs monotonically
+                // toward eviction.
+                let drained = line.len();
+                let current = queued.load(Ordering::Relaxed);
+                if current > 0 {
+                    if drained >= current {
+                        queued.store(0, Ordering::Relaxed);
                     } else {
-                        Ok(())
-                    };
-                    // The cancel waits until the final line is written: it
-                    // aborts every pending call on the pipe, the writer's own
-                    // `WriteFile` included. The eviction flag goes up HERE,
-                    // after the bytes are on the wire — `end_connection_with`
-                    // left it down while the line was only queued, so the
-                    // writer's poll boundaries (the recv Timeout below,
-                    // write_line's wake-abort on an earlier line) could not
-                    // abandon the queue and drop the %exit (card 01a1a5c2: the
-                    // flag going up at queue time lost the notification under
-                    // load).
-                    if last {
-                        evicted.store(true, Ordering::Relaxed);
-                        cancel_connection_io(&owner.0, owner.1);
-                        break;
-                    }
-                    if wrote.is_err() {
-                        break;
+                        queued.fetch_sub(drained, Ordering::Relaxed);
                     }
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    if evicted.load(Ordering::Relaxed) {
-                        break;
+                let (last, line) = take_final_marker(line);
+                let line = match take_stream_marker(line) {
+                    (Some(pane), rest) => {
+                        stream_pane = Some(pane);
+                        rest
                     }
+                    (None, line) => line,
+                };
+                let passes = stream_pane
+                    .as_deref()
+                    .is_none_or(|pane| pane_stream_passes(&line, pane));
+                let wrote = if passes {
+                    write_line(writer, &line, &evicted)
+                } else {
+                    Ok(())
+                };
+                // The cancel waits until the final line is written: it
+                // aborts every pending call on the pipe, the writer's own
+                // `WriteFile` included. The eviction flag goes up HERE,
+                // after the bytes are on the wire — `end_connection_with`
+                // left it down while the line was only queued, so the
+                // writer's poll boundaries (the eviction check at the top of
+                // the loop, write_line's wake-abort on an earlier line) could not
+                // abandon the queue and drop the %exit (card 01a1a5c2: the
+                // flag going up at queue time lost the notification under
+                // load).
+                if last {
+                    evicted.store(true, Ordering::Relaxed);
+                    cancel_connection_io(&owner.0, owner.1);
+                    break;
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                if wrote.is_err() {
+                    break;
+                }
             }
-        })?;
-    Ok(())
+            // Every sender is gone.
+            Err(crossbeam_channel::RecvError) => break,
+        },
+        // Evicted: the flag is up and the evictor signalled.
+        recv(evict) -> _ => break,
+        }
+    }
 }
 
 /// Whether the read loop keeps reading after a line was handled.
@@ -455,7 +527,7 @@ const FINAL_MARKER: char = '\u{1}';
 
 /// `line` as the connection's last item: the writer writes it, aborts the
 /// connection's blocked I/O, and exits.
-fn final_item(line: &str) -> String {
+pub(super) fn final_item(line: &str) -> String {
     format!("{FINAL_MARKER}{line}")
 }
 
@@ -643,6 +715,10 @@ struct Connection {
     registration: Registration,
     command_number: u32,
     stream: Option<PaneStreamMode>,
+    /// The socket and wake pipe the reader parks on (`poll(2)`) instead of
+    /// a recv timeout; `None` keeps the timeout poll.
+    #[cfg(unix)]
+    poll_input: Option<(std::os::fd::RawFd, Arc<crate::mux::server::wake::WakePipe>)>,
     /// When the streamed pane was found gone and `%exit` was queued: the
     /// grace after this bounds how long a client that never drains it stays
     /// registered. Unix only: Windows runs the watch from a thread
@@ -676,6 +752,54 @@ impl Connection {
             let flow = match read_control_line_waking(reader, &evicted, PARTIAL_LINE_STALL, || {
                 self.watch_stream()
             }) {
+                ControlLine::Line(line) => self.on_line(line),
+                ControlLine::Closed => Flow::Close,
+                ControlLine::Oversize => self.on_oversize(),
+                ControlLine::Undecodable(undecodable_len) => self.on_undecodable(undecodable_len),
+            };
+            if flow == Flow::Close {
+                break;
+            }
+        }
+    }
+
+    /// The read loop for a connection with a wake pipe: between lines the
+    /// thread parks in `poll(2)` on its socket and on the pipe, with no
+    /// timer unless a line is partly received or a raw pane stream's watch
+    /// is due. [`Self::serve`] is the path that wakes on the recv timeout.
+    #[cfg(unix)]
+    fn serve_polled<R: std::io::Read>(
+        &mut self,
+        socket: &mut R,
+        lines: &mut PolledLines,
+        socket_fd: std::os::fd::RawFd,
+        wake: &WakePipe,
+    ) {
+        loop {
+            self.watch_stream_if_due();
+            let evicted = Arc::clone(&self.evicted);
+            // A raw pane stream's watch keeps its cadence; any other
+            // connection has no timer at all.
+            let tick = self.stream.is_some().then_some(EVICTION_POLL);
+            let wake_fd = wake.read_raw_fd();
+            let flow = match lines.read_line(
+                socket,
+                &evicted,
+                PARTIAL_LINE_STALL,
+                tick,
+                |timeout| match wait_readable(
+                    [socket_fd, wake_fd],
+                    timeout.unwrap_or(Duration::MAX),
+                ) {
+                    Waited::Readable => Polled::Readable,
+                    Waited::Woken => {
+                        wake.drain();
+                        Polled::Woken
+                    }
+                    Waited::TimedOut => Polled::TimedOut,
+                },
+                || self.watch_stream(),
+            ) {
                 ControlLine::Line(line) => self.on_line(line),
                 ControlLine::Closed => Flow::Close,
                 ControlLine::Oversize => self.on_oversize(),
@@ -1458,6 +1582,8 @@ mod output_subscription_tests {
                 },
                 command_number: 0,
                 stream: None,
+                #[cfg(unix)]
+                poll_input: None,
                 #[cfg(not(windows))]
                 stream_ended_at: None,
                 #[cfg(not(windows))]

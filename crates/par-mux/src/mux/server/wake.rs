@@ -7,8 +7,14 @@
 //! holds: the flag every loop checks, and the wake that reaches each one
 //! where it is parked.
 //!
+//! Each connection's reader parks the same way, on its socket and a
+//! [`WakePipe`] of its own that an evictor pokes: a connected client that
+//! sends nothing used to wake twice every 200 ms to look at the eviction
+//! flag.
+//!
 //! Unix only. A Windows named-pipe listener has no descriptor to poll, so
-//! that accept loop keeps the short idle sleep.
+//! that accept loop keeps the short idle sleep and connection readers keep
+//! their timeouts.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,14 +29,14 @@ const WAKE_BYTE: u8 = b'x';
 /// add up to that one byte, and the woken loop drains it.
 #[cfg(unix)]
 #[derive(Debug)]
-pub(super) struct WakePipe {
+pub(crate) struct WakePipe {
     read: std::os::fd::OwnedFd,
     write: std::os::fd::OwnedFd,
 }
 
 #[cfg(unix)]
 impl WakePipe {
-    pub(super) fn new() -> std::io::Result<Self> {
+    pub(crate) fn new() -> std::io::Result<Self> {
         use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
         fn set(fd: RawFd, command: libc::c_int, argument: libc::c_int) -> std::io::Result<()> {
@@ -58,7 +64,7 @@ impl WakePipe {
 
     /// Poke the read end once. A full pipe already holds a pending wake, so
     /// nothing is waited for and no error is reported.
-    pub(super) fn wake(&self) {
+    pub(crate) fn wake(&self) {
         use std::os::fd::AsRawFd as _;
 
         let byte = WAKE_BYTE;
@@ -85,10 +91,10 @@ impl WakePipe {
         self.write.as_raw_fd()
     }
 
-    /// The read end, to poll for input.
-    pub(super) fn poll_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        use std::os::fd::AsFd as _;
-        self.read.as_fd()
+    /// The read end's descriptor, to poll for input.
+    pub(crate) fn read_raw_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd as _;
+        self.read.as_raw_fd()
     }
 
     /// Empty the pipe: the byte in it has done its work.
@@ -115,25 +121,39 @@ impl WakePipe {
     }
 }
 
-/// Block until one of `fds` can be read, or `timeout` passes. Returns
-/// whether the timeout ended the wait (false: something is readable). A
-/// signal ends the wait early, which counts as readable; the caller simply
-/// calls again.
+/// How a wait on a socket and a wake pipe ended.
 #[cfg(unix)]
-pub(super) fn wait_readable(fds: &[std::os::fd::BorrowedFd<'_>], timeout: Duration) -> bool {
-    use std::os::fd::AsRawFd as _;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Waited {
+    /// The socket can be read.
+    Readable,
+    /// The wake pipe was poked: its reader drains it and looks again.
+    Woken,
+    /// Nothing happened for the whole `timeout`.
+    TimedOut,
+}
 
-    let mut poll_fds: Vec<libc::pollfd> = fds
-        .iter()
-        .map(|fd| libc::pollfd {
-            fd: fd.as_raw_fd(),
+/// Block until the socket can be read or the wake pipe is poked, or
+/// `timeout` passes. A signal ends the wait early, which counts as a
+/// timeout; the caller simply calls again. When both are ready the socket
+/// is reported and the wake stays pending for the next wait.
+#[cfg(unix)]
+pub(super) fn wait_readable(fds: [std::os::fd::RawFd; 2], timeout: Duration) -> Waited {
+    let mut poll_fds = [
+        libc::pollfd {
+            fd: fds[0],
             events: libc::POLLIN,
             revents: 0,
-        })
-        .collect();
+        },
+        libc::pollfd {
+            fd: fds[1],
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
     let millis = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
-    // SAFETY: `poll_fds` is valid for `poll_fds.len()` entries for the call,
-    // and poll(2) writes only into it.
+    // SAFETY: `poll_fds` is valid for its two entries for the call, and
+    // poll(2) writes only into it.
     let ready = unsafe {
         libc::poll(
             poll_fds.as_mut_ptr(),
@@ -141,7 +161,14 @@ pub(super) fn wait_readable(fds: &[std::os::fd::BorrowedFd<'_>], timeout: Durati
             millis,
         )
     };
-    ready == 0
+    if ready <= 0 {
+        return Waited::TimedOut;
+    }
+    if poll_fds[0].revents != 0 {
+        Waited::Readable
+    } else {
+        Waited::Woken
+    }
 }
 
 /// A server's shutdown request, and the wake that reaches every loop parked
@@ -166,7 +193,7 @@ pub struct ShutdownSignal {
 }
 
 impl ShutdownSignal {
-    pub(super) fn new() -> std::io::Result<Self> {
+    pub(crate) fn new() -> std::io::Result<Self> {
         #[cfg(unix)]
         let pipe = Arc::new(WakePipe::new()?);
         Ok(Self {

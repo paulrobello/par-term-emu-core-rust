@@ -4743,3 +4743,404 @@ fn a_respawned_pane_reaped_at_its_exit_still_records_its_exit_code() {
         "panes reaped at their exit without the exit code: {without_code:?}"
     );
 }
+
+// ---- Idle connections: wake on an event, never on a timer ----
+
+/// How many times the process's thread named `comm` voluntarily gave up
+/// the CPU (procfs). Linux only; `comm` is cut at 15 bytes.
+#[cfg(target_os = "linux")]
+fn voluntary_switches(comm: &str) -> Option<u64> {
+    for entry in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+        let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        if name.trim() != comm {
+            continue;
+        }
+        let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+            continue;
+        };
+        let line = status
+            .lines()
+            .find(|line| line.starts_with("voluntary_ctxt_switches:"))?;
+        return line.split(':').nth(1)?.trim().parse().ok();
+    }
+    None
+}
+
+/// A connection's writer sleeps until something is queued. It used to wake
+/// every 200 ms to look at the eviction flag, which for an attached client
+/// that sends nothing was five of its ten wakeups a second.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_idle_writer_thread_does_not_wake() {
+    use crate::mux::ipc::{accept_connection, bind_local_listener, connect_local_stream};
+
+    let dir = temp_dir();
+    let path = dir.path().join("idle-writer.sock");
+    let listener = bind_local_listener(&path).expect("binds the test listener");
+    let _peer = connect_local_stream(&path).expect("connects");
+    let (mut sink, _abort) = accept_connection(&listener).expect("accepts");
+    let (tx, rx) = client_channel();
+    let (_evict_tx, evict_rx) = crossbeam_channel::bounded(1);
+    let evicted = Arc::new(AtomicBool::new(false));
+    let writer = std::thread::Builder::new()
+        .name("pm-idle-wprobe".into())
+        .spawn(move || {
+            write_client_queue(
+                &mut sink,
+                rx,
+                evict_rx,
+                Arc::default(),
+                evicted,
+                (Arc::default(), 0),
+            )
+        })
+        .expect("spawns the probe writer");
+
+    // Let it park on its empty queue before the first reading.
+    std::thread::sleep(Duration::from_millis(400));
+    let before = voluntary_switches("pm-idle-wprobe").expect("the probe is listed");
+    std::thread::sleep(Duration::from_secs(1));
+    let during = voluntary_switches("pm-idle-wprobe").expect("the probe is still listed");
+
+    // A final item ends it.
+    let _ = tx.send(final_item(""));
+    assert!(join_bounded(writer, Duration::from_secs(10)));
+    assert!(
+        during - before <= 2,
+        "an idle writer gave up the CPU {} times in 1 s",
+        during - before
+    );
+}
+
+/// `wait_readable`'s outcome as the line reader reports it.
+#[cfg(all(target_os = "linux", unix))]
+impl From<Waited> for Polled {
+    fn from(waited: Waited) -> Self {
+        match waited {
+            Waited::Readable => Polled::Readable,
+            Waited::Woken => Polled::Woken,
+            Waited::TimedOut => Polled::TimedOut,
+        }
+    }
+}
+
+/// A connection's reader parks on its socket and a wake pipe. It used to wake
+/// every 200 ms on a recv timeout to look at the eviction flag.
+#[cfg(all(target_os = "linux", unix))]
+#[test]
+fn an_idle_reader_thread_does_not_wake() {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::net::UnixStream;
+
+    let (mut daemon_side, _peer) = UnixStream::pair().expect("a socket pair");
+    let evicted = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(crate::mux::server::wake::WakePipe::new().expect("a wake pipe"));
+    let parked = Arc::clone(&evicted);
+    let parked_wake = Arc::clone(&wake);
+    let socket_fd = daemon_side.as_raw_fd();
+    let reader = std::thread::Builder::new()
+        .name("pm-idle-rprobe".into())
+        .spawn(move || {
+            let mut lines = PolledLines::new();
+            let _ = lines.read_line(
+                &mut daemon_side,
+                &parked,
+                PARTIAL_LINE_STALL,
+                None,
+                |timeout| {
+                    wait_readable(
+                        [socket_fd, parked_wake.read_raw_fd()],
+                        timeout.unwrap_or(Duration::MAX),
+                    )
+                    .into()
+                },
+                || {},
+            );
+        })
+        .expect("spawns the probe reader");
+
+    // Let it park before the first reading.
+    std::thread::sleep(Duration::from_millis(400));
+    let before = voluntary_switches("pm-idle-rprobe").expect("the probe is listed");
+    std::thread::sleep(Duration::from_secs(1));
+    let during = voluntary_switches("pm-idle-rprobe").expect("the probe is still listed");
+
+    // An eviction wakes it.
+    evicted.store(true, Ordering::Relaxed);
+    wake.wake();
+    assert!(join_bounded(reader, Duration::from_secs(10)));
+    assert!(
+        during - before <= 2,
+        "an idle reader gave up the CPU {} times in 1 s",
+        during - before
+    );
+}
+
+/// A helper for the polled reader over a socket pair: the daemon side is
+/// read through [`PolledLines`] with a real wake pipe, the peer side is
+/// returned to the test to write from.
+#[cfg(all(target_os = "linux", unix))]
+fn polled_pair() -> (
+    std::os::unix::net::UnixStream,
+    std::os::unix::net::UnixStream,
+    Arc<AtomicBool>,
+    Arc<crate::mux::server::wake::WakePipe>,
+) {
+    let (daemon_side, peer) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    let evicted = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(crate::mux::server::wake::WakePipe::new().expect("a wake pipe"));
+    (daemon_side, peer, evicted, wake)
+}
+
+/// One `PolledLines::read_line` on `socket`, parking on the socket and the
+/// wake pipe with no tick.
+#[cfg(all(target_os = "linux", unix))]
+fn polled_read_line(
+    socket: &mut std::os::unix::net::UnixStream,
+    lines: &mut PolledLines,
+    evicted: &AtomicBool,
+    wake: &crate::mux::server::wake::WakePipe,
+    stall: Duration,
+) -> ControlLine {
+    use std::os::fd::AsRawFd as _;
+
+    let socket_fd = socket.as_raw_fd();
+    lines.read_line(
+        socket,
+        evicted,
+        stall,
+        None,
+        |timeout| {
+            wait_readable(
+                [socket_fd, wake.read_raw_fd()],
+                timeout.unwrap_or(Duration::MAX),
+            )
+            .into()
+        },
+        || {},
+    )
+}
+
+/// The polled reader keeps a line whose bytes arrive in pieces, as long as
+/// each piece comes within the stall bound, and closes a line that stalls.
+#[cfg(all(target_os = "linux", unix))]
+#[test]
+fn a_polled_reader_keeps_a_trickled_line_and_closes_a_stalled_one() {
+    use std::io::Write as _;
+
+    let stall = Duration::from_millis(400);
+    let (mut socket, mut peer, evicted, wake) = polled_pair();
+    let mut lines = PolledLines::new();
+    let mut trickle_peer = peer.try_clone().expect("clones the peer");
+    let trickle = std::thread::spawn(move || {
+        for piece in ["list-", "ses", "sions", "\n"] {
+            let peer = &mut trickle_peer;
+            peer.write_all(piece.as_bytes()).expect("writes a piece");
+            std::thread::sleep(stall / 3);
+        }
+    });
+    let line = polled_read_line(&mut socket, &mut lines, &evicted, &wake, stall);
+    assert_eq!(
+        line,
+        ControlLine::Line("list-sessions\n".into()),
+        "{line:?}"
+    );
+    trickle.join().expect("the peer thread ends");
+
+    // A line that stops arriving is closed at the stall bound, not before.
+    peer.write_all(b"partial").expect("writes a partial line");
+    let started = std::time::Instant::now();
+    let line = polled_read_line(&mut socket, &mut lines, &evicted, &wake, stall);
+    assert_eq!(line, ControlLine::Closed, "{line:?}");
+    assert!(
+        started.elapsed() >= stall,
+        "closed before the stall bound: {:?}",
+        started.elapsed()
+    );
+}
+
+/// One socket read can carry several commands: the lines already read are
+/// used before the reader waits again, or a pipelined client would wait on
+/// itself.
+#[cfg(all(target_os = "linux", unix))]
+#[test]
+fn a_polled_reader_uses_the_bytes_it_already_has_before_waiting() {
+    use std::io::Write as _;
+
+    let (mut socket, mut peer, evicted, wake) = polled_pair();
+    peer.write_all(b"one\ntwo\nthree\n")
+        .expect("writes three lines at once");
+    let mut lines = PolledLines::new();
+    // The first read happens once the socket is readable; every later wait
+    // is a failure, since nothing more arrives.
+    let mut waits = 0;
+    {
+        use std::os::fd::AsRawFd as _;
+        let socket_fd = socket.as_raw_fd();
+        let mut read = |lines: &mut PolledLines| {
+            lines.read_line(
+                &mut socket,
+                &evicted,
+                PARTIAL_LINE_STALL,
+                None,
+                |timeout| {
+                    waits += 1;
+                    assert!(waits == 1, "waited {waits} times for buffered lines");
+                    wait_readable(
+                        [socket_fd, wake.read_raw_fd()],
+                        timeout.unwrap_or(Duration::MAX),
+                    )
+                    .into()
+                },
+                || {},
+            )
+        };
+        for expected in ["one\n", "two\n", "three\n"] {
+            assert_eq!(
+                read(&mut lines),
+                ControlLine::Line(expected.into()),
+                "{expected:?}"
+            );
+        }
+    }
+    assert_eq!(waits, 1);
+}
+
+/// The end of the output with a line left unterminated still yields that
+/// line, as the timeout-based reader does.
+#[cfg(all(target_os = "linux", unix))]
+#[test]
+fn a_polled_reader_returns_an_unterminated_last_line_at_eof() {
+    use std::io::Write as _;
+
+    let (mut socket, mut peer, evicted, wake) = polled_pair();
+    peer.write_all(b"tail")
+        .expect("writes an unterminated line");
+    drop(peer);
+    let mut lines = PolledLines::new();
+    assert_eq!(
+        polled_read_line(&mut socket, &mut lines, &evicted, &wake, PARTIAL_LINE_STALL),
+        ControlLine::Line("tail".into())
+    );
+    assert_eq!(
+        polled_read_line(&mut socket, &mut lines, &evicted, &wake, PARTIAL_LINE_STALL),
+        ControlLine::Closed
+    );
+}
+
+/// The stall bound holds for the connection's own eviction wake too: an
+/// eviction that lands while a line is partly received ends the connection
+/// at once, without waiting for the stall.
+#[cfg(all(target_os = "linux", unix))]
+#[test]
+fn an_eviction_ends_a_polled_reader_at_once() {
+    use std::io::Write as _;
+
+    let (mut socket, mut peer, evicted, wake) = polled_pair();
+    peer.write_all(b"partial").expect("writes a partial line");
+    let mut lines = PolledLines::new();
+    let parked = Arc::clone(&evicted);
+    let parked_wake = Arc::clone(&wake);
+    let reader = std::thread::spawn(move || {
+        polled_read_line(
+            &mut socket,
+            &mut lines,
+            &parked,
+            &parked_wake,
+            Duration::from_secs(60),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let evicted_at = std::time::Instant::now();
+    evicted.store(true, Ordering::Relaxed);
+    wake.wake();
+    assert_eq!(
+        reader.join().expect("the reader returns"),
+        ControlLine::Closed
+    );
+    assert!(
+        evicted_at.elapsed() < Duration::from_secs(2),
+        "the eviction took {:?} to reach the reader",
+        evicted_at.elapsed()
+    );
+}
+
+/// A registered client that reads nothing is evicted as soon as its queue
+/// crosses the byte budget, and learns of it at once: the evictor wakes its
+/// parked reader and writer instead of waiting for their polls.
+#[cfg(unix)]
+#[test]
+fn an_idle_client_is_evicted_within_two_seconds_of_overflowing_its_queue() {
+    use crate::mux::ipc::{bind_local_listener, connect_local_stream};
+    use std::io::{BufRead, BufReader, Write};
+
+    let dir = temp_dir();
+    let path = dir.path().join("evict-at-once.sock");
+    let listener = bind_local_listener(&path).expect("binds the test listener");
+    let (tree, clients) = harness();
+    let (tree, registry) = (Arc::clone(&tree), Arc::clone(&clients));
+    std::thread::spawn(move || {
+        if let Ok((stream, abort)) = crate::mux::ipc::accept_connection(&listener) {
+            handle_client(
+                stream,
+                tree,
+                registry,
+                None,
+                None,
+                abort,
+                None,
+                std::sync::Arc::default(),
+                None,
+            );
+        }
+    });
+
+    let mut client = connect_local_stream(&path).expect("connects");
+    let reader_half = client.try_clone().expect("clones the client stream");
+    client
+        .write_all(b"list-sessions\n")
+        .expect("sends a command");
+    let (eof_tx, eof_rx) = channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader_half);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        let _ = eof_tx.send(std::time::Instant::now());
+    });
+    let registered = std::time::Instant::now() + Duration::from_secs(30);
+    while clients.lock().is_empty() {
+        assert!(
+            std::time::Instant::now() < registered,
+            "the client never registered"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Let its threads park on an empty queue and a silent socket.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let overflowed_at = std::time::Instant::now();
+    let line = "x".repeat(64 * 1024);
+    while !clients.lock().is_empty() {
+        assert!(
+            overflowed_at.elapsed() < Duration::from_secs(10),
+            "the queue never crossed its budget"
+        );
+        push_to_clients(&clients, line.clone());
+    }
+
+    let eof = eof_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the evicted client's socket closes");
+    assert!(
+        eof - overflowed_at < Duration::from_secs(2),
+        "eviction to close took {:?}",
+        eof - overflowed_at
+    );
+}

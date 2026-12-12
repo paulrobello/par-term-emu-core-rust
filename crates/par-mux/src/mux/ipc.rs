@@ -18,6 +18,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::Arc;
 
 pub use interprocess::local_socket::Stream as LocalStream;
 
@@ -168,7 +170,7 @@ pub fn accept_connection(listener: &LocalListener) -> io::Result<(LocalStream, C
         loop {
             let stream = listener.accept()?;
             if peer_is_current_user(&stream) {
-                return Ok((stream, ConnectionAbort));
+                return Ok((stream, ConnectionAbort::none()));
             }
             log::warn!("par-mux: refused a socket connection from another user");
             // Bound the spin of a repeated offender; the sleep is inside the
@@ -327,30 +329,61 @@ fn token_user_buffer(token: windows_sys::Win32::Foundation::HANDLE) -> Option<Ve
 
 /// What an evictor needs to tear this connection down (ENH-012).
 ///
-/// Unix: the connection's threads run with send/recv timeouts, so setting
-/// the eviction flag is enough — they wake on their next poll and exit. This
-/// type is a no-op placeholder so callers share one shape.
+/// The caller raises the connection's eviction flag;
+/// [`ConnectionAbort::cancel_blocked_io`] delivers it to threads that no
+/// longer poll for it. An idle connection's threads park until something
+/// happens — the writer on its queue, the reader (Unix) in `poll(2)` on its
+/// socket — so each needs its own wake: the writer's signal channel, and the
+/// reader's wake pipe.
 ///
 /// Windows: named pipes reject I/O timeouts (interprocess 2.4 implements
 /// both setters as `Err(Unsupported)` stubs), so a flagged thread parked in
-/// `ReadFile`/`WriteFile` never wakes. [`ConnectionAbort::cancel_blocked_io`]
-/// aborts those calls through `CancelIoEx` on a duplicated pipe handle.
-/// Dropping every server-side handle — this duplicate included — is what
-/// the client observes as the disconnect, so the abort handle must not
-/// outlive the connection's registry entry.
+/// `ReadFile`/`WriteFile` never wakes. `cancel_blocked_io` also aborts those
+/// calls through `CancelIoEx` on a duplicated pipe handle. Dropping every
+/// server-side handle — this duplicate included — is what the client
+/// observes as the disconnect, so the abort handle must not outlive the
+/// connection's registry entry.
 #[cfg(unix)]
-pub struct ConnectionAbort;
+pub struct ConnectionAbort {
+    /// The writer's wake: it parks on its queue and on this signal together.
+    evict: Option<crossbeam_channel::Sender<()>>,
+    /// The reader's wake: it parks in `poll(2)` on its socket and on this pipe.
+    reader: Option<Arc<crate::mux::server::wake::WakePipe>>,
+}
 
 #[cfg(unix)]
 impl ConnectionAbort {
-    /// Synthetic registry entries (tests) have no connection to abort.
-    #[cfg(test)]
+    /// No wake routes: the handle the accept path hands out before the
+    /// connection has created any, and synthetic registry entries (tests).
     pub fn none() -> Self {
-        ConnectionAbort
+        Self {
+            evict: None,
+            reader: None,
+        }
     }
 
-    /// Unix sockets wake the flagged threads on their own timeouts.
-    pub fn cancel_blocked_io(&self) {}
+    /// The routes a live connection creates.
+    pub(crate) fn with_wakes(
+        self,
+        evict: crossbeam_channel::Sender<()>,
+        reader: Option<Arc<crate::mux::server::wake::WakePipe>>,
+    ) -> Self {
+        Self {
+            evict: Some(evict),
+            reader,
+        }
+    }
+
+    /// Wake both of the connection's parked threads so they see the flag.
+    /// Never blocks: a signal already waiting says the same thing.
+    pub fn cancel_blocked_io(&self) {
+        if let Some(evict) = &self.evict {
+            let _ = evict.try_send(());
+        }
+        if let Some(reader) = &self.reader {
+            reader.wake();
+        }
+    }
 }
 
 /// The Windows half of [`ConnectionAbort`]: holds a duplicate of the served
@@ -364,6 +397,9 @@ impl ConnectionAbort {
 /// reject I/O timeouts), per the contract documented on the unix twin.
 pub struct ConnectionAbort {
     handle: Option<std::os::windows::io::OwnedHandle>,
+    /// The writer's wake: it parks on its queue and on this signal together,
+    /// since a pipe write that is not blocked never wakes it for the flag.
+    evict: Option<crossbeam_channel::Sender<()>>,
 }
 
 #[cfg(windows)]
@@ -395,13 +431,25 @@ impl ConnectionAbort {
     pub(crate) fn new(handle: std::os::windows::io::OwnedHandle) -> Self {
         Self {
             handle: Some(handle),
+            evict: None,
         }
     }
 
-    /// Synthetic registry entries (tests) have no connection to abort.
+    /// No wake routes: synthetic registry entries (tests).
     #[cfg(test)]
     pub fn none() -> Self {
-        Self { handle: None }
+        Self {
+            handle: None,
+            evict: None,
+        }
+    }
+
+    /// Give the connection's writer its wake.
+    pub(crate) fn with_evict(self, evict: crossbeam_channel::Sender<()>) -> Self {
+        Self {
+            evict: Some(evict),
+            ..self
+        }
     }
 
     /// Abort this connection's blocked `ReadFile`/`WriteFile` calls so its
@@ -417,6 +465,9 @@ impl ConnectionAbort {
     pub fn cancel_blocked_io(&self) {
         use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
 
+        if let Some(evict) = &self.evict {
+            let _ = evict.try_send(());
+        }
         let Some(handle) = &self.handle else {
             return;
         };

@@ -81,6 +81,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classes do not grow (ARC-001).
 
 ### Changed
+- par-mux: an attached client costs the daemon nothing while idle.
+  Each connection's reader and writer threads woke on 200 ms timeouts to
+  look at the eviction flag, five times a second each. The reader now
+  parks in poll(2) on its socket and on a wake pipe and the writer on its
+  queue and on an evict signal; an eviction wakes both at once. With ten
+  clients that each ran one command and then sent nothing, the twenty
+  client threads went from about 970 voluntary and about 2,000 involuntary
+  context switches per 10 s to none (linux/arm64, release build). A raw
+  pane stream's reader keeps a 200 ms tick for its end-of-stream check.
+  Each Unix connection now owns a wake pipe (two descriptors); a
+  connection that cannot get one keeps the old timeouts. Windows readers
+  keep their timeouts. See "Idle cost" in `docs/MUX.md`.
+  Card 01a268f11eb173f0b9f1b91a8f58488c.
 - par-mux: an idle daemon no longer wakes on fixed timers. The accept loop
   parks on its listener and a wake pipe instead of sleeping 10 ms between
   looks; the cadence worker sleeps to its next deadline and a pane's exit
