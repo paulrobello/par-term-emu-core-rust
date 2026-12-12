@@ -2657,6 +2657,9 @@ fn concurrent_cold_starts_leave_one_daemon_that_stays_stopped() {
 /// A regular file at the `--socket` path is never removed: the start
 /// refuses, names the path, and leaves the file exactly as it was. The
 /// check runs before anything is forked, so no daemon appears either.
+/// Unix only: a Windows socket path is a marker file, which is a regular
+/// file by design.
+#[cfg(unix)]
 #[test]
 fn a_regular_file_at_the_socket_path_is_refused_not_removed() {
     let fixture = MuxFixture::new("clifilesock");

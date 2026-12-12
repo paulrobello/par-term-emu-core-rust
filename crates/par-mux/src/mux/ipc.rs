@@ -1530,6 +1530,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn prepare_refuses_a_path_that_is_not_a_socket() {
         // Only a socket can be this daemon's leftover. A regular file at
@@ -1568,6 +1569,7 @@ mod tests {
         refuse_non_socket_path(Path::new("/tmp/short.sock")).expect("a short path passes");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_socket_path_blocker_is_only_a_non_socket() {
         let socket = temp_socket("blocker-absent");
