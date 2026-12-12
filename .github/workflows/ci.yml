@@ -141,8 +141,12 @@ jobs:
         uv run pyright python/par_term_emu_core_rust/_native.pyi
 
     - name: Regenerate the stub and fail on drift (ARC-001)
+      # The generator writes unformatted code; the committed stub is what
+      # `ruff format` makes of it, so the same pass the Makefile's `stubs`
+      # target runs has to run here before the comparison.
       run: |
         uv run python scripts/generate_stubs.py
+        uv run ruff format python/par_term_emu_core_rust/_native.pyi
         git diff --exit-code -- python/par_term_emu_core_rust/_native.pyi
 
     - name: Run Rust tests

@@ -178,6 +178,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- ci: the stub-drift step in `.github/workflows/ci.yml` formats the
+  regenerated stub before comparing it, as `make stubs` does. Since the
+  step was added on 2026-12-04 it compared the generator's raw output
+  with the formatted committed stub and failed every pull request run.
+  Card 01a26b9d807070c088c1d1e8ac511709.
 - streaming: two dials to the same new mux pane at once no longer drop
   one of them. The dial that lost the race was answered "Session not
   found" and its socket closed right after the upgrade, because the
