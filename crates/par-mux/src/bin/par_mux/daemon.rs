@@ -221,11 +221,10 @@ pub(super) fn run_daemon(
         }
     }
     // The serving process sets its allocator before any thread exists, so
-    // the line reaches the daemon log in both the foreground and the
+    // the lines reach the daemon log in both the foreground and the
     // detached shape.
-    let tuning = par_mux::mux::allocator::tune_at_startup();
-    if let Some(line) = tuning.log_line() {
-        if tuning.is_warning() {
+    for (warning, line) in par_mux::mux::allocator::tune_at_startup().log_lines() {
+        if warning {
             log::warn!("{line}");
         } else {
             log::info!("{line}");

@@ -3955,19 +3955,16 @@ fn a_detached_start_without_keep_alive_exits_on_the_empty_grace() {
     );
 }
 
-/// The daemon fixes glibc's mmap and trim threshold when it starts, so the
-/// request buffers of disconnected clients go back to the system, and it
-/// leaves the allocator to the operator who set either variable.
+/// At start the daemon fixes glibc's mmap and trim threshold and caps its
+/// arena count, so the request buffers and freed memory of disconnected
+/// clients go back to the system. An operator who sets the variable for a
+/// setting keeps that one.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[test]
-fn the_daemon_fixes_its_glibc_thresholds_unless_the_operator_did() {
+fn the_daemon_tunes_its_glibc_allocator_unless_the_operator_did() {
     use std::process::Stdio;
 
-    fn start_and_read(
-        fixture: &MuxFixture,
-        extra_env: Option<(&str, &str)>,
-        needle: &str,
-    ) -> String {
+    fn start_and_read(fixture: &MuxFixture, extra_env: &[(&str, &str)]) -> String {
         let stderr = tempfile::NamedTempFile::new().expect("daemon stderr file");
         let stderr_path = stderr.path().to_path_buf();
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_par-mux"));
@@ -3979,10 +3976,18 @@ fn the_daemon_fixes_its_glibc_thresholds_unless_the_operator_did() {
             .args(["--foreground", "--keep-alive"])
             .env("PAR_MUX_DIE_WITH_PARENT", "1")
             .env("PAR_MUX_CONFIG", fixture.dir().join("none.toml"))
-            .env_remove("PAR_MUX_ENV")
-            .env_remove("MALLOC_MMAP_THRESHOLD_")
-            .env_remove("MALLOC_TRIM_THRESHOLD_");
-        if let Some((key, value)) = extra_env {
+            .env_remove("PAR_MUX_ENV");
+        for name in [
+            "MALLOC_MMAP_THRESHOLD_",
+            "MALLOC_MMAP_THRESHOLD",
+            "MALLOC_TRIM_THRESHOLD_",
+            "MALLOC_TRIM_THRESHOLD",
+            "MALLOC_ARENA_MAX_",
+            "MALLOC_ARENA_MAX",
+        ] {
+            command.env_remove(name);
+        }
+        for (key, value) in extra_env {
             command.env(key, value);
         }
         command
@@ -3992,6 +3997,9 @@ fn the_daemon_fixes_its_glibc_thresholds_unless_the_operator_did() {
                 stderr.reopen().expect("reopen the stderr file"),
             ));
         let mut daemon = command.spawn().expect("daemon binary spawns");
+        // The allocator lines come before the listener's, so the listening
+        // line means the log is complete.
+        let needle = "par-mux listening on";
         let deadline = Instant::now() + Duration::from_secs(15);
         let log = loop {
             match std::fs::read_to_string(&stderr_path) {
@@ -4016,15 +4024,34 @@ fn the_daemon_fixes_its_glibc_thresholds_unless_the_operator_did() {
         log
     }
 
-    let own = MuxFixture::new("allocfix");
-    let log = start_and_read(&own, None, "glibc allocator thresholds fixed");
+    const THRESHOLDS_FIXED: &str = "glibc allocator thresholds fixed at 256 KiB";
+    const THRESHOLDS_LEFT: &str = "allocator thresholds left to the operator";
+    const ARENAS_CAPPED: &str = "glibc allocator arenas capped at 2";
+    const ARENAS_LEFT: &str = "arena cap left to the operator";
+
+    let own = MuxFixture::new("allocown");
+    let log = start_and_read(&own, &[]);
+    assert!(
+        log.contains(THRESHOLDS_FIXED) && log.contains(ARENAS_CAPPED),
+        "{log}"
+    );
     assert!(!log.contains("left to the operator"), "{log}");
 
-    let set = MuxFixture::new("allocenv");
-    let log = start_and_read(
-        &set,
-        Some(("MALLOC_MMAP_THRESHOLD_", "1048576")),
-        "allocator thresholds left to the operator",
+    // The spelling without the trailing underscore, which glibc also
+    // reads, keeps the cap with the operator too.
+    let arenas = MuxFixture::new("allocar");
+    let log = start_and_read(&arenas, &[("MALLOC_ARENA_MAX", "8")]);
+    assert!(
+        log.contains(ARENAS_LEFT) && log.contains(THRESHOLDS_FIXED),
+        "{log}"
     );
-    assert!(!log.contains("glibc allocator thresholds fixed"), "{log}");
+    assert!(!log.contains(ARENAS_CAPPED), "{log}");
+
+    let trim = MuxFixture::new("alloctrim");
+    let log = start_and_read(&trim, &[("MALLOC_TRIM_THRESHOLD_", "131072")]);
+    assert!(
+        log.contains(THRESHOLDS_LEFT) && log.contains(ARENAS_CAPPED),
+        "{log}"
+    );
+    assert!(!log.contains(THRESHOLDS_FIXED), "{log}");
 }

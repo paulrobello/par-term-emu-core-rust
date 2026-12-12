@@ -1650,22 +1650,29 @@ scrollback-lines` shortens the panes spawned last, quiet or not. A restore
 keeps a budgeted pane at the depth its budget granted, not the deeper saved
 depth. Both settings are restart-required.
 
-For a host that runs many panes, lower `scrollback-lines` first. Setting
-`MALLOC_ARENA_MAX=2` in the daemon's environment also cuts resident memory
-(40 flooding panes peaked at 3.4 GB with default arenas and 1.6 GB with it),
-because glibc otherwise keeps freed pages in per-thread arenas after the
-panes die.
+For a host that runs many panes, lower `scrollback-lines` first. Arenas
+matter as well: 40 flooding panes peaked at 3.4 GB with glibc's default
+arenas and 1.6 GB with two (measured 2026-12-09, Linux sandbox), because
+glibc otherwise keeps freed pages spread over one heap per thread. On glibc
+Linux the daemon applies that cap itself; see the next paragraph.
 
-**Memory after clients disconnect.** On Linux with glibc the daemon fixes
-its allocator's mmap and trim threshold at 256 KiB when it starts. glibc's
-default threshold is dynamic: once a large block is freed it rises to that
-block's size, and later blocks of that size come from the heap, which is not
-returned. With the threshold fixed, the request buffers of disconnected
-clients go back to the system: after 200 clients each held an incomplete
-1 MB request, resident memory settled at 1.6 times its baseline, against 4 to
-7 times before. Setting `MALLOC_MMAP_THRESHOLD_` or `MALLOC_TRIM_THRESHOLD_`
-in the daemon's environment turns this off and leaves the allocator to the
-operator. The daemon log says which case applies.
+**Memory after clients disconnect.** On Linux with glibc the daemon sets two
+allocator parameters when it starts. It fixes the mmap and trim threshold at
+256 KiB, and it caps the number of malloc arenas at 2. glibc's default
+threshold is dynamic: once a large block is freed it rises to that block's
+size, and later blocks of that size come from the heap, which is not
+returned. With both settings the request buffers of disconnected clients go
+back to the system: after 200 clients each held an incomplete 1 MB request,
+resident memory settled at 14.5 to 14.9 MB against a baseline of 11.8 to
+12.9 MB (1.14 to 1.25 times it across four runs, measured 2026-12-11), where
+it stayed at 4 to 7 times the baseline before. Each setting stays with the
+operator who sets its variable in the
+daemon's environment: `MALLOC_ARENA_MAX` (or `MALLOC_ARENA_MAX_`) for the
+arena count, `MALLOC_MMAP_THRESHOLD` (or `MALLOC_MMAP_THRESHOLD_`) or
+`MALLOC_TRIM_THRESHOLD` (or `MALLOC_TRIM_THRESHOLD_`) for the thresholds. The
+two are independent, and the daemon log says which case applies. Two arenas
+can cost allocation throughput when dozens of threads allocate at once; none
+was measured on a 4-vCPU host.
 
 ## Named Layouts
 
