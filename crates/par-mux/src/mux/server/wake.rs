@@ -10,11 +10,12 @@
 //! Each connection's reader parks the same way, on its socket and a
 //! [`WakePipe`] of its own that an evictor pokes: a connected client that
 //! sends nothing used to wake twice every 200 ms to look at the eviction
-//! flag.
+//! flag. A pane endpoint's accept thread parks on its listener and a pipe
+//! of its own as well, which the endpoint's drop pokes.
 //!
 //! Unix only. A Windows named-pipe listener has no descriptor to poll, so
-//! that accept loop keeps the short idle sleep and connection readers keep
-//! their timeouts.
+//! that accept loop keeps the short idle sleep, connection readers keep
+//! their timeouts, and pane-endpoint accept threads keep their timed poll.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

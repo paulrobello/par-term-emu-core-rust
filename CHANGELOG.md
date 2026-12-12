@@ -81,6 +81,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classes do not grow (ARC-001).
 
 ### Changed
+- par-mux: a pane's hook-only endpoint costs the daemon nothing while
+  idle. In `--pane-endpoints` mode each pane's accept thread slept 100 ms
+  between looks at its listener, ten wakeups a second per pane, and a hook
+  report waited for the next look, up to 100 ms. The thread now parks in
+  poll(2) on its listener and on a wake pipe, and the pane's end wakes it
+  and joins it at once instead of within one poll interval. With 12 idle
+  panes and nothing connecting, the twelve accept threads went from 1,164
+  to 1,176 context switches per 10 s to none, a hook report's reply from a
+  median of 101 ms to 0.1 to 0.2 ms, and dropping an endpoint from a
+  median of 62 ms to 0.3 ms (linux/arm64, release build). Each endpoint
+  owns a wake pipe (two descriptors); a thread that cannot get one keeps
+  the 100 ms poll, and Windows keeps the poll because a named-pipe
+  listener has no descriptor to poll. See "Idle cost" in `docs/MUX.md`.
+  Card 01a268f121d776ac843371749adb3abf.
 - par-mux: an attached client costs the daemon nothing while idle.
   Each connection's reader and writer threads woke on 200 ms timeouts to
   look at the eviction flag, five times a second each. The reader now

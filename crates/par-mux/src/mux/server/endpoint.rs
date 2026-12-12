@@ -39,6 +39,90 @@ pub(super) fn is_pane_endpoint_name(control_socket: &Path, name: &str) -> bool {
     name.starts_with(&pane_endpoint_prefix(control_socket)) && name.ends_with(".sock")
 }
 
+/// How long an endpoint's accept thread sleeps between looks at its listener
+/// when it has no wake pipe to park on.
+const ENDPOINT_POLL: Duration = Duration::from_millis(100);
+
+/// What a pane endpoint's accept thread waits on between connections.
+pub(super) enum EndpointWait {
+    /// Parked in `poll(2)` on the listener and on a wake pipe, with no
+    /// timeout: a connection or the pipe's wake ends the wait at once.
+    #[cfg(unix)]
+    Parked(Arc<WakePipe>),
+    /// Nonblocking accepts on a timed poll: the thread sleeps
+    /// [`ENDPOINT_POLL`] between looks at its closed flag.
+    Poll,
+}
+
+/// The wait a pane endpoint's accept thread gets on this platform: a wake
+/// pipe on Unix, and the timed poll where a listener has no descriptor to
+/// poll (Windows named pipes) or when the pipe cannot be made.
+pub(super) fn endpoint_wait() -> EndpointWait {
+    #[cfg(unix)]
+    {
+        match WakePipe::new() {
+            Ok(pipe) => EndpointWait::Parked(Arc::new(pipe)),
+            Err(err) => {
+                log::warn!(
+                    "par-mux: pane endpoint has no wake pipe ({err}); its accept thread polls"
+                );
+                EndpointWait::Poll
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        EndpointWait::Poll
+    }
+}
+
+/// The accept thread's loop: each connection the endpoint accepts is
+/// forwarded to `sink` until the server half is gone, and the thread ends
+/// once `closed` is set.
+pub(super) fn accept_pane_connections(
+    listener: LocalListener,
+    pane_id: PaneId,
+    sink: PaneEndpointTx,
+    closed: Arc<AtomicBool>,
+    wait: EndpointWait,
+) {
+    loop {
+        match accept_connection(&listener) {
+            Ok((stream, abort)) => {
+                if sink.send((stream, abort, pane_id)).is_err() {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                match &wait {
+                    // No timeout: a connection, the drop's wake or a signal
+                    // are the only things that end this wait.
+                    #[cfg(unix)]
+                    EndpointWait::Parked(pipe) => {
+                        if wait_readable(
+                            [listener_raw_fd(&listener), pipe.read_raw_fd()],
+                            Duration::MAX,
+                        ) == Waited::Woken
+                        {
+                            pipe.drain();
+                        }
+                    }
+                    EndpointWait::Poll => std::thread::sleep(ENDPOINT_POLL),
+                }
+                if closed.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            // A signal may land mid-accept; that is not a fault.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => {
+                log::warn!("par-mux: pane endpoint accept failed: {err}");
+                break;
+            }
+        }
+    }
+}
+
 /// One pane's hook-only endpoint (ENH-039): a socket beside the control
 /// socket that accepts ONLY hook reports bound to its pane — a pane process
 /// handed this path as `PAR_MUX_SOCKET` can report its agent state but
@@ -52,12 +136,20 @@ pub(super) fn is_pane_endpoint_name(control_socket: &Path, name: &str) -> bool {
 /// server's accept loop. A pane owning an endpoint therefore cannot keep
 /// the tree — and with it the pane itself — alive; that reference cycle
 /// would leak.
+///
+/// The accept thread parks between connections (Unix): it has no timer, so
+/// a pane whose hooks report nothing costs no wakeups. `Drop` is what ends
+/// it, through its wake pipe.
 pub(crate) struct PaneEndpoint {
     pub(super) socket_path: PathBuf,
     accept_thread: Option<std::thread::JoinHandle<()>>,
-    /// Set on drop: the accept thread polls it between nonblocking accepts
-    /// and exits, so the join below is bounded by one poll interval.
+    /// Set on drop. The accept thread looks at it after each wait: a parked
+    /// wait is ended by the wake pipe below, and the timed poll sees the
+    /// flag within one [`ENDPOINT_POLL`].
     closed: Arc<AtomicBool>,
+    /// Poked on drop: what ends a parked accept thread's wait at once.
+    #[cfg(unix)]
+    wake: Option<Arc<WakePipe>>,
 }
 
 impl PaneEndpoint {
@@ -94,8 +186,8 @@ impl PaneEndpoint {
         prepare_socket_path(&socket_path)?;
         let listener = bind_local_listener(&socket_path)?;
 
-        // Nonblocking accept on a poll, so Drop can end the thread through
-        // `closed` instead of leaving it parked in accept() forever — one
+        // Nonblocking accept, so Drop can end the thread through `closed`
+        // and its wake instead of leaving it parked in accept() forever: one
         // thread leaks per spawned pane otherwise.
         use interprocess::local_socket::ListenerNonblockingMode;
         listener
@@ -103,34 +195,21 @@ impl PaneEndpoint {
             .expect("the listener was just bound");
         let closed = Arc::new(AtomicBool::new(false));
         let thread_closed = Arc::clone(&closed);
-        let thread_sink = sink;
+        let wait = endpoint_wait();
+        #[cfg(unix)]
+        let wake = match &wait {
+            EndpointWait::Parked(pipe) => Some(Arc::clone(pipe)),
+            EndpointWait::Poll => None,
+        };
         let accept_thread = std::thread::Builder::new()
             .name(format!("par-mux-pane-endpoint-{pane_id}"))
-            .spawn(move || loop {
-                match accept_connection(&listener) {
-                    Ok((stream, abort)) => {
-                        if thread_sink.send((stream, abort, pane_id)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        if thread_closed.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    // A signal may land mid-accept; that is not a fault.
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(err) => {
-                        log::warn!("par-mux: pane endpoint accept failed: {err}");
-                        break;
-                    }
-                }
-            })?;
+            .spawn(move || accept_pane_connections(listener, pane_id, sink, thread_closed, wait))?;
         Ok(Self {
             socket_path,
             accept_thread: Some(accept_thread),
             closed,
+            #[cfg(unix)]
+            wake,
         })
     }
 
@@ -143,6 +222,10 @@ impl PaneEndpoint {
 impl Drop for PaneEndpoint {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        if let Some(pipe) = &self.wake {
+            pipe.wake();
+        }
         if let Some(thread) = self.accept_thread.take() {
             let _ = thread.join();
         }

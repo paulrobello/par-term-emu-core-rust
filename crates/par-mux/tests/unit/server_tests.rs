@@ -4878,6 +4878,101 @@ fn an_idle_reader_thread_does_not_wake() {
     );
 }
 
+/// A pane endpoint's accept thread parks on its listener until a connection
+/// comes. It used to sleep 100 ms between nonblocking accepts: ten wakeups a
+/// second for every pane of a `--pane-endpoints` daemon, with nothing
+/// connecting. The probe thread is the test's own and runs the endpoint's
+/// loop with the wait the platform gives it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_idle_pane_endpoint_accept_thread_does_not_wake() {
+    use crate::mux::ipc::{bind_local_listener, connect_local_stream};
+    use interprocess::local_socket::ListenerNonblockingMode;
+    use std::str::FromStr as _;
+
+    let dir = temp_dir();
+    let path = dir.path().join("idle-endpoint.sock");
+    let listener = bind_local_listener(&path).expect("binds the endpoint");
+    listener
+        .set_nonblocking(ListenerNonblockingMode::Accept)
+        .expect("the listener was just bound");
+    let (tx, rx) = pane_endpoint_channel();
+    let closed = Arc::new(AtomicBool::new(false));
+    let parked_closed = Arc::clone(&closed);
+    let pane_id = PaneId::from_str("%0").expect("a pane id");
+    let wait = endpoint_wait();
+    let wake = match &wait {
+        EndpointWait::Parked(pipe) => Some(Arc::clone(pipe)),
+        EndpointWait::Poll => None,
+    };
+    let acceptor = std::thread::Builder::new()
+        .name("pm-idle-eprobe".into())
+        .spawn(move || accept_pane_connections(listener, pane_id, tx, parked_closed, wait))
+        .expect("spawns the probe acceptor");
+
+    // Let it park before the first reading.
+    std::thread::sleep(Duration::from_millis(400));
+    let before = voluntary_switches("pm-idle-eprobe").expect("the probe is listed");
+    std::thread::sleep(Duration::from_secs(1));
+    let during = voluntary_switches("pm-idle-eprobe").expect("the probe is still listed");
+
+    // A connection still reaches the server half.
+    let _client = connect_local_stream(&path).expect("connects");
+    let (_, _, forwarded) = rx
+        .inner
+        .recv_timeout(Duration::from_secs(5))
+        .expect("forwarded");
+    assert_eq!(forwarded, PaneId::from_str("%0").expect("a pane id"));
+
+    // A close request ends it, the way `PaneEndpoint`'s drop makes one.
+    closed.store(true, Ordering::Relaxed);
+    if let Some(pipe) = wake {
+        pipe.wake();
+    }
+    assert!(join_bounded(acceptor, Duration::from_secs(10)));
+    assert!(
+        during - before <= 2,
+        "an idle endpoint accept thread gave up the CPU {} times in 1 s",
+        during - before
+    );
+}
+
+/// Dropping a pane endpoint ends its accept thread: the drop sets the
+/// closed flag, wakes a parked thread and joins it. A drop that could not
+/// reach its parked thread shows here as a join that never returns.
+#[cfg(unix)]
+#[test]
+fn dropping_a_pane_endpoint_ends_its_accept_thread() {
+    use std::str::FromStr as _;
+
+    let dir = temp_dir();
+    let control = dir.path().join("endpoint-drop.sock");
+    let (tx, _rx) = pane_endpoint_channel();
+    let endpoints = (0..12)
+        .map(|n| {
+            let pane_id = PaneId::from_str(&format!("%{n}")).expect("a pane id");
+            PaneEndpoint::bind(&control, pane_id, tx.clone())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .expect("binds");
+    let paths: Vec<_> = endpoints
+        .iter()
+        .map(|endpoint| endpoint.socket_path.clone())
+        .collect();
+
+    // Let every accept thread park before the drops.
+    std::thread::sleep(Duration::from_millis(300));
+    let dropping = std::thread::spawn(move || drop(endpoints));
+    assert!(
+        join_bounded(dropping, Duration::from_secs(10)),
+        "dropping 12 endpoints returned: each parked accept thread was woken and joined"
+    );
+    assert!(
+        paths.iter().all(|path| !path.exists()),
+        "every endpoint socket is unlinked on drop"
+    );
+}
+
 /// A helper for the polled reader over a socket pair: the daemon side is
 /// read through [`PolledLines`] with a real wake pipe, the peer side is
 /// returned to the test to write from.
