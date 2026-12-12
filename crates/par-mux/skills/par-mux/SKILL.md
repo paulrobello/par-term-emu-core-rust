@@ -117,8 +117,9 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | --- | --- |
 | New workspace | `new-workspace [-n name]` → replies `+N`, becomes active, lands with its first session |
 | Switch workspace | `select-workspace -t +N` — resumes its active session |
-| New session | `new-session [-s name] [-e KEY=VALUE]… [-n window] [-c dir] [-x W -y H] [--] [command]` → replies `$N` (lands in the active workspace) |
-| New window | `new-window -t $N [-n name] [-c dir] [--] [command]` → replies `@N` |
+| New session | `new-session [-s name] [-e KEY=VALUE]… [-n window] [-c dir] [-x W -y H] [--] [command]` → replies `$N` (lands in the active workspace and becomes the displayed session, so attached viewers switch to it) |
+| New window | `new-window -t $N [-n name] [-c dir] [--] [command]` → replies `@N` (the displayed session stays where it is) |
+| Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
 | Split a pane | `split-window -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N` |
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
 | Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
@@ -148,6 +149,17 @@ most-recently-created session. Quoted values (names, titles, `-c` dirs, env
 values) may contain spaces; everything else is whitespace-split. A pane whose
 child exited on its own is HELD with its exit code (when `[daemon]
 remain-on-exit` is on) — `respawn-pane` restarts it in place.
+
+A create that lands a new session in a workspace moves the shared display
+to it: `new-session`, `new-workspace` and `worktree-create` each make
+attached viewers switch to what was created (verified 2026-12-11 on a
+private daemon, with a render client attached and without one).
+`new-window` and `split-window` do not move it. When the create is only a
+background helper, read `displayed:` from `par-mux status` (or the reply of a
+bare `switch-client`) first and put it back afterwards with
+`switch-client -t $N`. Restoring by workspace is not enough: `select-workspace`
+resumes the workspace's active session, which is the helper when the helper
+was created there.
 
 ## Git worktree workspaces
 
