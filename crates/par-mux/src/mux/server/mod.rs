@@ -57,18 +57,14 @@ const SCRAPE_BACKSTOP: Duration = Duration::from_secs(30);
 
 /// How often the cadence worker runs the pane reaper when nothing woke it.
 /// The reaper is the pass that closes panes whose child exited (tmux
-/// semantics: a pane dies with its process). On Unix a pane's exit wakes
-/// the worker at once ([`note_pane_exit`]), so this pass is only the
-/// backstop for an exit that sends no wake: a pane whose child left while
-/// one of its background jobs still holds the terminal open, so the reader
-/// never sees the end of its output. On Windows the ConPTY reader never
-/// sees EOF after an exit, so the poll is what notices it, at the interval
-/// it always had.
-#[cfg(not(windows))]
+/// semantics: a pane dies with its process). A pane's exit wakes the worker
+/// at once ([`note_pane_exit`]): on Unix through the reader seeing the end
+/// of its output, on Windows through a wait on the process handle, since
+/// the ConPTY reader never sees that end. So this pass is only the backstop
+/// for an exit that sends no wake: a pane whose child left while one of
+/// its background jobs still holds the terminal open, so the reader never
+/// sees the end of its output, or a pane whose wait could not be registered.
 const REAP_INTERVAL: Duration = Duration::from_secs(5);
-/// [`REAP_INTERVAL`] on Windows, where the poll is the only exit signal.
-#[cfg(windows)]
-const REAP_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The cadence worker's tick while plugin hook children are tracked: their
 /// deadlines can be as short as 1 ms, so it keeps this short cadence then.
@@ -201,6 +197,22 @@ const BADGE_JOIN_BOUND: Duration = Duration::from_secs(3);
 /// duty it is mid-flight in.
 const CADENCE_JOIN_BOUND: Duration = Duration::from_secs(3);
 
+/// How long the accept path backs off from a transient accept fault (a
+/// full descriptor table, a connection that vanished before acceptance)
+/// before it accepts again.
+const ACCEPT_FAULT_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The Windows accept thread's shutdown join bound: the loop's nudge
+/// connection ends its `accept` at once, unless the thread is in a backoff
+/// from a transient fault.
+#[cfg(windows)]
+const ACCEPTOR_JOIN_BOUND: Duration = Duration::from_secs(3);
+
+/// How long the connection that ends the Windows accept thread stays
+/// connected before it gives up on its own.
+#[cfg(windows)]
+const NUDGE_PATIENCE: Duration = Duration::from_secs(5);
+
 /// How often an evicted client's connection threads re-check the eviction
 /// flag. Both the writer and the reader of a connection run with
 /// send/recv timeouts of this length, so eviction tears a wedged client
@@ -215,7 +227,9 @@ static CLIENT_SEQ: AtomicU64 = AtomicU64::new(0);
 // Server seams (ARC-003): line protocol plumbing, the per-client thread,
 // broadcast/reply sinks, dead-pane reaping, and the hook-only pane endpoints.
 // The accept loop (`MuxServer`) stays here, on the wake primitives in
-// `wake` (IMP-004).
+// `wake` (IMP-004) and, on Windows, the accept thread in `accept`.
+#[cfg(windows)]
+mod accept;
 mod admission;
 mod broadcast;
 mod client;
@@ -223,6 +237,8 @@ mod endpoint;
 mod protocol;
 mod reap;
 pub(crate) mod wake;
+#[cfg(windows)]
+use accept::{AcceptFeed, Incoming};
 use broadcast::*;
 pub(crate) use broadcast::{
     broadcast_layout_change, broadcast_notification, capture_range, layout_change_notification,
@@ -276,9 +292,10 @@ enum LoopExit {
     Empty,
 }
 
-/// A control-mode multiplexer server listening on a Unix socket.
+/// A control-mode multiplexer server listening on a local socket.
 pub struct MuxServer {
-    listener: LocalListener,
+    /// Behind an `Arc` because the Windows accept thread accepts on it too.
+    listener: Arc<LocalListener>,
     path: PathBuf,
     tree: Arc<Mutex<MuxTree>>,
     clients: Clients,
@@ -313,6 +330,9 @@ pub struct MuxServer {
     /// rather than by a wake, and the passes the cadence worker ran.
     #[cfg(test)]
     idle: Arc<IdleCounters>,
+    /// Test seam (Windows): where a test sends the accept thread's reports.
+    #[cfg(all(test, windows))]
+    accept_faults: Arc<Mutex<Option<crossbeam_channel::Sender<accept::AcceptReport>>>>,
 }
 
 /// The idle loops' backstop timeouts, for the tests that pin that an idle
@@ -322,7 +342,6 @@ pub struct MuxServer {
 pub(crate) struct IdleCounters {
     /// Accept-loop waits that ran to their own deadline. There is none to
     /// run to any more: only a server on the legacy poll has one.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) accept_rechecks: AtomicU64,
     /// Cadence sleeps that ran to their deadline.
     pub(crate) cadence_deadlines: AtomicU64,
@@ -362,7 +381,7 @@ impl MuxServer {
         #[cfg(unix)]
         raise_nofile_soft_limit();
         prepare_socket_path(path)?;
-        let listener = bind_local_listener(path)?;
+        let listener = Arc::new(bind_local_listener(path)?);
 
         let clients: Clients = Arc::new(Mutex::new(Vec::new()));
         let tree = Arc::new(Mutex::new(tree));
@@ -384,6 +403,8 @@ impl MuxServer {
             scrape_backstop: SCRAPE_BACKSTOP,
             #[cfg(test)]
             idle: Arc::default(),
+            #[cfg(all(test, windows))]
+            accept_faults: Arc::default(),
         })
     }
 
@@ -440,6 +461,12 @@ impl MuxServer {
     #[cfg(test)]
     pub(crate) fn idle_counts(&self) -> Arc<IdleCounters> {
         Arc::clone(&self.idle)
+    }
+
+    /// A test's handle for making the accept loop take its fault path.
+    #[cfg(all(test, windows))]
+    fn accept_fault_injector(&self) -> accept::AcceptFaultInjector {
+        accept::AcceptFaultInjector::new(Arc::clone(&self.accept_faults))
     }
 
     /// Accept connections until the listener is closed or shutdown is
@@ -524,10 +551,35 @@ impl MuxServer {
         // (`wait_for_work`), and a shutdown request writes to the pipe.
         // This poll is on the ACCEPT path only; pane output remains pure
         // push, which is the property the module header states.
-        use interprocess::local_socket::ListenerNonblockingMode;
-        self.listener
-            .set_nonblocking(ListenerNonblockingMode::Accept)
-            .expect("the listener was just bound");
+        #[cfg(unix)]
+        {
+            use interprocess::local_socket::ListenerNonblockingMode;
+            self.listener
+                .set_nonblocking(ListenerNonblockingMode::Accept)
+                .expect("the listener was just bound");
+        }
+        // Windows has no descriptor to poll, so there the listener stays
+        // blocking and its accept runs on a thread that feeds this loop
+        // (`accept`).
+        #[cfg(windows)]
+        let accept_feed = {
+            let listener = Arc::clone(&self.listener);
+            let shutdown = Arc::clone(self.shutdown.flag());
+            #[cfg(test)]
+            let started = AcceptFeed::start(listener, shutdown, Arc::clone(&self.accept_faults));
+            #[cfg(not(test))]
+            let started = AcceptFeed::start(listener, shutdown);
+            match started {
+                Ok(feed) => feed,
+                Err(err) => {
+                    log::error!(
+                        "par-mux: cannot start the accept thread ({err}) — saving state and exiting"
+                    );
+                    self.shutdown.request();
+                    return LoopExit::Fault;
+                }
+            }
+        };
 
         // ARC-003: the persist worker owns serialization + fsync, off the
         // tree lock. Dispatch captures a PersistState under the lock (cheap
@@ -636,78 +688,23 @@ impl MuxServer {
                 broadcast_notification(&self.clients, &TmuxNotification::Exit);
                 break;
             }
-            match accept_connection(&self.listener) {
+            // What the loop waits on is the platform's: the listener itself
+            // on Unix, the accept thread's channel on Windows. Either way it
+            // serves what came in and names a listener fault, if there was
+            // one.
+            #[cfg(unix)]
+            let fault = match accept_connection(&self.listener) {
                 Ok((stream, abort)) => {
-                    // BSD/macOS accepted sockets inherit O_NONBLOCK from the
-                    // listening socket; the handler loop is written against
-                    // blocking reads, so flip the stream back.
-                    use interprocess::local_socket::traits::Stream as _;
-                    let _ = stream.set_nonblocking(false);
-                    let tree = Arc::clone(&self.tree);
-                    let clients = Arc::clone(&self.clients);
-                    let persist = persist_tx.clone();
-                    let shutdown = Some(self.shutdown.clone());
-                    let config = self.config.clone();
-                    let output_epoch = Arc::clone(&self.output_epoch);
-                    let layouts_dir = layouts_dir.clone();
-                    let Some(serve) = self.reader_admission.wrap(move || {
-                        handle_client(
-                            stream,
-                            tree,
-                            clients,
-                            persist,
-                            shutdown,
-                            abort,
-                            config,
-                            output_epoch,
-                            layouts_dir,
-                        );
-                    }) else {
-                        continue;
-                    };
-                    // A refused thread (EAGAIN under a pids or address-space
-                    // limit) drops the stream, closing that one connection:
-                    // `std::thread::spawn` would panic the accept thread
-                    // and take every session down with it.
-                    if let Err(err) = spawn_client_reader(serve) {
-                        log::warn!(
-                            "par-mux: refusing a connection, cannot spawn its thread ({err})"
-                        );
-                    }
+                    self.serve_connection(stream, abort, persist_tx.clone(), layouts_dir.clone());
+                    None
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     self.wait_for_work();
-                    // ENH-039: drain and serve the pane endpoints' accepted
-                    // connections. Each gets its own thread so one parked
-                    // pane client cannot stall the accept loop; a hook
-                    // exchange is one line in, one reply out. A queued
-                    // connection's wake is sent after it is queued, so one
-                    // that lands while a control connection is handled ends
-                    // the very next wait at once and is served here.
-                    if let Some(pane_connections) = &self.pane_connections {
-                        while let Ok((stream, abort, pane_id)) = pane_connections.inner.try_recv() {
-                            let tree = Arc::clone(&self.tree);
-                            let clients = Arc::clone(&self.clients);
-                            let Some(serve) = self.reader_admission.wrap(move || {
-                                let _ = abort;
-                                serve_pane_connection(stream, pane_id, &tree, &clients);
-                            }) else {
-                                continue;
-                            };
-                            if let Err(err) = std::thread::Builder::new()
-                                .name("par-mux-pane-endpoint".into())
-                                .spawn(serve)
-                            {
-                                log::warn!(
-                                    "par-mux: refusing a pane endpoint connection, cannot \
-                                     spawn its thread ({err})"
-                                );
-                            }
-                        }
-                    }
+                    self.drain_pane_connections();
+                    None
                 }
                 // A signal may land mid-accept; that is not a listener fault.
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => None,
                 // Transient accept faults back off instead of dying: a full
                 // descriptor table (EMFILE/ENFILE — a burst of clients, or
                 // a leak elsewhere) or a connection that vanished before
@@ -716,22 +713,55 @@ impl MuxServer {
                 // new clients retry.
                 Err(err) if is_transient_accept_fault(&err) => {
                     log::warn!("par-mux: accept backed off ({err}); still serving");
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::thread::sleep(ACCEPT_FAULT_BACKOFF);
+                    None
                 }
-                Err(err) => {
-                    log::error!("par-mux: listener fault ({err}) — saving state and exiting");
-                    // A fault ends the server exactly like a shutdown
-                    // request, so the request is raised here too: the persist
-                    // worker's channel cannot close while connected clients
-                    // hold sender clones (a silent one holds its forever),
-                    // and the request — not the sender count — is what ends
-                    // the worker below.
-                    self.shutdown.request();
-                    exit = LoopExit::Fault;
-                    break;
+                Err(err) => Some(err),
+            };
+            #[cfg(windows)]
+            let fault = match self.next_connection(&accept_feed) {
+                Incoming::Connection((stream, abort)) => {
+                    self.serve_connection(stream, abort, persist_tx.clone(), layouts_dir.clone());
+                    None
                 }
+                Incoming::Pane((stream, abort, pane_id)) => {
+                    self.serve_pane_connection(stream, abort, pane_id);
+                    self.drain_pane_connections();
+                    None
+                }
+                // The accept thread took the backoff itself.
+                Incoming::BackedOff(err) => {
+                    log::warn!("par-mux: accept backed off ({err}); still serving");
+                    None
+                }
+                Incoming::Fault(err) => Some(err),
+                // The loop's own check of the flag comes first.
+                Incoming::Woken => None,
+                Incoming::Tick => {
+                    #[cfg(test)]
+                    self.idle.accept_rechecks.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            };
+            if let Some(err) = fault {
+                log::error!("par-mux: listener fault ({err}) — saving state and exiting");
+                // A fault ends the server exactly like a shutdown
+                // request, so the request is raised here too: the persist
+                // worker's channel cannot close while connected clients
+                // hold sender clones (a silent one holds its forever),
+                // and the request — not the sender count — is what ends
+                // the worker below.
+                self.shutdown.request();
+                exit = LoopExit::Fault;
+                break;
             }
         }
+
+        // The accept thread's `accept` returns only for a connection, and
+        // every exit of the loop has the shutdown flag set: one connection
+        // ends the thread.
+        #[cfg(windows)]
+        accept_feed.stop(&self.path);
 
         // A shutdown stored through the plain flag (`shutdown_handle`) woke
         // nobody: the background workers sleep until a wake or their own
@@ -808,33 +838,118 @@ impl MuxServer {
     /// looks and then to look again by itself once a second. No recheck is
     /// kept: a listener that went bad without a wake fails its next `accept`
     /// and takes the fault path. The one timed wait is a server that handed
-    /// out the plain shutdown flag, which a bare store cannot wake. Where
-    /// there is no descriptor to poll (Windows named pipes), the short sleep
-    /// stays.
+    /// out the plain shutdown flag, which a bare store cannot wake.
+    #[cfg(unix)]
     fn wait_for_work(&self) {
-        #[cfg(unix)]
-        {
-            let pipe = self.shutdown.pipe();
-            let bounded = if self.legacy_poll.load(Ordering::Relaxed) {
-                CADENCE_TICK
-            } else {
-                Duration::MAX
-            };
-            let waited = wait_readable(
-                [listener_raw_fd(&self.listener), pipe.read_raw_fd()],
-                bounded,
-            );
-            let by_deadline = waited == Waited::TimedOut;
-            pipe.drain();
-            #[cfg(not(test))]
-            let _ = by_deadline;
-            #[cfg(test)]
-            if by_deadline {
-                self.idle.accept_rechecks.fetch_add(1, Ordering::Relaxed);
-            }
+        let pipe = self.shutdown.pipe();
+        let bounded = if self.legacy_poll.load(Ordering::Relaxed) {
+            CADENCE_TICK
+        } else {
+            Duration::MAX
+        };
+        let waited = wait_readable(
+            [listener_raw_fd(&self.listener), pipe.read_raw_fd()],
+            bounded,
+        );
+        let by_deadline = waited == Waited::TimedOut;
+        pipe.drain();
+        #[cfg(not(test))]
+        let _ = by_deadline;
+        #[cfg(test)]
+        if by_deadline {
+            self.idle.accept_rechecks.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(not(unix))]
-        std::thread::sleep(CADENCE_TICK);
+    }
+
+    /// What came in over the listener or the pane endpoints (Windows), or
+    /// a shutdown wake, or the end of a legacy poll's tick.
+    #[cfg(windows)]
+    fn next_connection(&self, feed: &AcceptFeed) -> Incoming {
+        let pane = self
+            .pane_connections
+            .as_ref()
+            .map(|connections| &connections.inner);
+        let tick = self
+            .legacy_poll
+            .load(Ordering::Relaxed)
+            .then_some(CADENCE_TICK);
+        feed.next(pane, self.shutdown.wake_receiver(), tick)
+    }
+
+    /// Serve one accepted control connection on a thread of its own.
+    fn serve_connection(
+        &self,
+        stream: LocalStream,
+        abort: ConnectionAbort,
+        persist: Option<PersistTx>,
+        layouts_dir: Option<PathBuf>,
+    ) {
+        // BSD/macOS accepted sockets inherit O_NONBLOCK from the
+        // listening socket; the handler loop is written against
+        // blocking reads, so flip the stream back.
+        use interprocess::local_socket::traits::Stream as _;
+        let _ = stream.set_nonblocking(false);
+        let tree = Arc::clone(&self.tree);
+        let clients = Arc::clone(&self.clients);
+        let shutdown = Some(self.shutdown.clone());
+        let config = self.config.clone();
+        let output_epoch = Arc::clone(&self.output_epoch);
+        let Some(serve) = self.reader_admission.wrap(move || {
+            handle_client(
+                stream,
+                tree,
+                clients,
+                persist,
+                shutdown,
+                abort,
+                config,
+                output_epoch,
+                layouts_dir,
+            );
+        }) else {
+            return;
+        };
+        // A refused thread (EAGAIN under a pids or address-space
+        // limit) drops the stream, closing that one connection:
+        // `std::thread::spawn` would panic the accept thread
+        // and take every session down with it.
+        if let Err(err) = spawn_client_reader(serve) {
+            log::warn!("par-mux: refusing a connection, cannot spawn its thread ({err})");
+        }
+    }
+
+    /// Serve the pane endpoints' queued connections: those already
+    /// queued, without waiting for any (ENH-039).
+    fn drain_pane_connections(&self) {
+        let Some(pane_connections) = &self.pane_connections else {
+            return;
+        };
+        while let Ok((stream, abort, pane_id)) = pane_connections.inner.try_recv() {
+            self.serve_pane_connection(stream, abort, pane_id);
+        }
+    }
+
+    /// Serve one pane-endpoint connection on a thread of its own, so one
+    /// parked pane client cannot stall the accept loop; a hook exchange is
+    /// one line in, one reply out.
+    fn serve_pane_connection(&self, stream: LocalStream, abort: ConnectionAbort, pane_id: PaneId) {
+        let tree = Arc::clone(&self.tree);
+        let clients = Arc::clone(&self.clients);
+        let Some(serve) = self.reader_admission.wrap(move || {
+            let _ = abort;
+            serve_pane_connection(stream, pane_id, &tree, &clients);
+        }) else {
+            return;
+        };
+        if let Err(err) = std::thread::Builder::new()
+            .name("par-mux-pane-endpoint".into())
+            .spawn(serve)
+        {
+            log::warn!(
+                "par-mux: refusing a pane endpoint connection, cannot \
+                 spawn its thread ({err})"
+            );
+        }
     }
 }
 
@@ -1261,10 +1376,12 @@ type PaneEndpointItem = (LocalStream, ConnectionAbort, PaneId);
 /// The factory half of the pane-endpoint channel: a bound endpoint hands
 /// each accepted connection here, and the server's accept loop serves it
 /// against the live tree once it wakes for it. A newtype so the public
-/// factory field need not name the crate-internal connection tuple.
+/// factory field need not name the crate-internal connection tuple. The
+/// queue is a crossbeam channel so that on Windows, where nothing polls
+/// it, the accept loop can wait on it beside its connections.
 #[derive(Clone, Debug)]
 pub struct PaneEndpointTx {
-    inner: std::sync::mpsc::SyncSender<PaneEndpointItem>,
+    inner: crossbeam_channel::Sender<PaneEndpointItem>,
     /// The accept loop's wake pipe, shared with the receiving half: it is
     /// set once a server has that half, and a queued connection pokes it.
     #[cfg(unix)]
@@ -1278,7 +1395,7 @@ impl PaneEndpointTx {
     pub(crate) fn send(
         &self,
         connection: PaneEndpointItem,
-    ) -> Result<(), std::sync::mpsc::SendError<PaneEndpointItem>> {
+    ) -> Result<(), crossbeam_channel::SendError<PaneEndpointItem>> {
         self.inner.send(connection)?;
         #[cfg(unix)]
         if let Some(pipe) = self.wake.lock().as_ref() {
@@ -1291,7 +1408,7 @@ impl PaneEndpointTx {
 /// The server half: drained by [`MuxServer`]'s accept loop.
 #[derive(Debug)]
 pub struct PaneEndpointRx {
-    inner: std::sync::mpsc::Receiver<PaneEndpointItem>,
+    inner: crossbeam_channel::Receiver<PaneEndpointItem>,
     #[cfg(unix)]
     wake: Arc<Mutex<Option<Arc<WakePipe>>>>,
 }
@@ -1310,7 +1427,7 @@ impl PaneEndpointRx {
 /// threads (the kernel accept queue then fills) instead of growing the
 /// daemon without bound.
 pub fn pane_endpoint_channel() -> (PaneEndpointTx, PaneEndpointRx) {
-    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    let (tx, rx) = crossbeam_channel::bounded(64);
     #[cfg(unix)]
     let wake = Arc::new(Mutex::new(None));
     (

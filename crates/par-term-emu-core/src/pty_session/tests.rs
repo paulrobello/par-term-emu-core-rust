@@ -2591,7 +2591,7 @@ fn the_exit_callback_fires_when_the_exit_is_observed() {
 /// grace has not passed, the pane is alive, and a reaper that keeps asking
 /// finds the status within that grace. A child that closed its tty and
 /// lives is dead to its pane once the grace has passed, as it was on the
-/// next pass of a 250 ms reaper.
+/// next pass of a periodic reaper.
 #[cfg(unix)]
 #[test]
 fn a_fresh_eof_flag_does_not_call_a_live_child_dead_until_the_grace_passes() {

@@ -502,8 +502,24 @@ impl ShellPaneFactory {
         // read only passes for a spec-named file under a temp root, and
         // the rendering client's delete re-checks the same gate.
         session.terminal().write().set_retain_kitty_temp_files(true);
+        // Windows: the reader never reports the exit, so a wait on the
+        // process does. A pane never spawned has no process to wait on.
+        #[cfg(windows)]
+        let exit_wait = match session.child_process_handle() {
+            None => None,
+            Some(handle) => crate::mux::pane::exit_wait::ExitWait::new(
+                handle,
+                Arc::new(crate::mux::server::note_pane_exit),
+            )
+            .or_else(|| {
+                log::warn!("par-mux: no exit wait for {id}; the reaper's backstop finds its exit");
+                None
+            }),
+        };
         MuxPane {
             id,
+            #[cfg(windows)]
+            exit_wait,
             session,
             spawn_command,
             spawn_cwd: None,

@@ -697,6 +697,13 @@ impl PtySession {
         }
     }
 
+    /// The child's process handle. It belongs to the session and closes
+    /// with it: a caller that needs it to outlive the child takes a copy.
+    #[cfg(windows)]
+    pub fn child_process_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        self.child.as_ref().and_then(|child| child.as_raw_handle())
+    }
+
     /// Try to get the exit status without blocking
     ///
     /// Returns None if the process hasn't exited yet. Once the exit has

@@ -9,6 +9,8 @@
 //! the historical `crate::mux::pane::` path is re-exported below.
 
 mod error;
+#[cfg(windows)]
+mod exit_wait;
 mod lifecycle;
 mod output;
 mod snapshot;
@@ -38,6 +40,13 @@ use std::sync::Arc;
 /// without changing this struct.
 pub struct MuxPane {
     id: PaneId,
+    /// Windows: the threadpool wait that reports the session's exit, which
+    /// the ConPTY reader never does. Declared before `session` so it is
+    /// released first: the wait needs its handle of the process open until
+    /// it is unregistered.
+    #[cfg(windows)]
+    #[expect(dead_code, reason = "held only for its Drop (releasing the wait)")]
+    exit_wait: Option<exit_wait::ExitWait>,
     session: PtySession,
     /// The command this pane's process was spawned with (`None` = default
     /// shell), recorded at spawn so a save/restore cycle (par-mux.md D3.5)

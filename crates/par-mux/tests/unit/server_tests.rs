@@ -973,7 +973,7 @@ fn a_listener_fault_still_performs_the_final_save() {
     // mutation rides the wire first so the accept loop is provably live
     // before anything breaks. The enum wraps the ud-socket listener,
     // whose AsFd is the one fd access interprocess exposes.
-    let listener_fd = match &server.listener {
+    let listener_fd = match server.listener.as_ref() {
         interprocess::local_socket::Listener::UdSocket(inner) => inner.as_fd().as_raw_fd(),
     };
     let fault_save_path = state_path.clone();
@@ -1058,7 +1058,7 @@ fn a_listener_fault_exits_even_with_a_silent_connected_client() {
     let server = MuxServer::bind(&path).expect("bind");
     let signal = server.shutdown_signal();
 
-    let listener_fd = match &server.listener {
+    let listener_fd = match server.listener.as_ref() {
         interprocess::local_socket::Listener::UdSocket(inner) => inner.as_fd().as_raw_fd(),
     };
     let fault_save_path = state_path.clone();
@@ -4480,6 +4480,234 @@ fn an_idle_accept_loop_parks_until_something_wakes_it() {
     );
 }
 
+/// How many times the thread `tid` of this process has been switched in or
+/// out, read from the kernel's process and thread table. Windows only: it
+/// is what the two `ctxt_switches` counters of procfs are on Linux. `None`
+/// when the table cannot be read or the thread is not in it.
+#[cfg(windows)]
+fn thread_context_switches(tid: u32) -> Option<u64> {
+    use windows_sys::Wdk::System::SystemInformation::{
+        NtQuerySystemInformation, SystemProcessInformation, SYSTEM_INFORMATION_CLASS,
+    };
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+    /// `SYSTEM_PROCESS_INFORMATION`. The thread records of a process
+    /// follow its record directly.
+    #[repr(C)]
+    struct ProcessInfo {
+        next_entry_offset: u32,
+        number_of_threads: u32,
+        working_set_private_size: i64,
+        hard_fault_count: i64,
+        number_of_threads_high_watermark: i64,
+        create_time: i64,
+        user_time: i64,
+        kernel_time: i64,
+        image_name: UnicodeString,
+        base_priority: i32,
+        _pad: u32,
+        unique_process_id: usize,
+        parent_process_id: usize,
+        handle_count: u32,
+        session_id: u32,
+        page_directory_base: usize,
+        peak_virtual_size: usize,
+        virtual_size: usize,
+        page_fault_count: u32,
+        _pad2: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_paged_pool_usage: usize,
+        quota_paged_pool_limit: usize,
+        quota_non_paged_pool_usage: usize,
+        quota_non_paged_pool_limit: usize,
+        pagefile_usage: usize,
+        pagefile_limit: usize,
+        private_page_count: usize,
+        read_operation_count: i64,
+        write_operation_count: i64,
+        other_operation_count: i64,
+        read_transfer_count: i64,
+        write_transfer_count: i64,
+        other_transfer_count: i64,
+    }
+    #[repr(C)]
+    struct ClientId {
+        process: usize,
+        thread: usize,
+    }
+    #[repr(C)]
+    struct ThreadInfo {
+        kernel_time: i64,
+        user_time: i64,
+        create_time: i64,
+        wait_time: usize,
+        start_address: *mut std::ffi::c_void,
+        client_id: ClientId,
+        priority: i32,
+        base_priority: i32,
+        context_switches: u32,
+        thread_state: u32,
+        wait_reason: u32,
+        _pad: u32,
+    }
+    const _: () = assert!(std::mem::size_of::<ProcessInfo>() == 256);
+    const _: () = assert!(std::mem::size_of::<ThreadInfo>() == 80);
+
+    const LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+    let class: SYSTEM_INFORMATION_CLASS = SystemProcessInformation;
+    // Backed by u64 so the records are 8-aligned.
+    let mut words: Vec<u64> = vec![0; 1 << 17];
+    let read = 'buffer: {
+        for _ in 0..8 {
+            let mut returned = 0u32;
+            // SAFETY: the buffer is as long as claimed, and 8-aligned.
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    class,
+                    words.as_mut_ptr().cast(),
+                    (words.len() * std::mem::size_of::<u64>()) as u32,
+                    &mut returned,
+                )
+            };
+            if status >= 0 {
+                break 'buffer true;
+            }
+            if status != LENGTH_MISMATCH {
+                break 'buffer false;
+            }
+            words.resize(words.len() * 2, 0);
+        }
+        false
+    };
+    if !read {
+        return None;
+    }
+
+    let base = words.as_ptr().cast::<u8>();
+    let mut offset = 0usize;
+    loop {
+        // SAFETY: each offset is a record start the kernel's own table
+        // reports, inside the buffer that was just filled.
+        let process = unsafe { &*(base.add(offset) as *const ProcessInfo) };
+        let threads =
+            unsafe { base.add(offset + std::mem::size_of::<ProcessInfo>()) as *const ThreadInfo };
+        for index in 0..process.number_of_threads as usize {
+            let thread = unsafe { &*threads.add(index) };
+            if thread.client_id.thread == tid as usize {
+                return Some(thread.context_switches as u64);
+            }
+        }
+        if process.next_entry_offset == 0 {
+            return None;
+        }
+        offset += process.next_entry_offset as usize;
+    }
+}
+
+/// IMP-004 on Windows: a named-pipe listener has no descriptor to poll, so
+/// the accept loop used to sleep 10 ms between looks at it, a hundred
+/// wakeups a second with nothing connected. The loop now waits for the
+/// listener's accept thread to hand it a connection, so the daemon's
+/// serving thread is never scheduled in while nothing happens. Counted
+/// with the kernel's per-thread context switches.
+#[cfg(windows)]
+#[test]
+fn an_idle_accept_loop_on_windows_is_not_woken_by_a_timer() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+    let dir = temp_dir();
+    let path = dir.path().join("idle-accept-win.sock");
+    let mut server = MuxServer::bind(&path).expect("bind");
+    server.set_idle_backstops(Duration::from_secs(3600), Duration::from_secs(3600));
+    let signal = server.shutdown_signal();
+    let (id_tx, id_rx) = channel();
+    let serving = std::thread::spawn(move || {
+        // SAFETY: reads the calling thread's own id.
+        id_tx
+            .send(unsafe { GetCurrentThreadId() })
+            .expect("the id reaches the test");
+        server.run();
+    });
+    let tid = id_rx.recv().expect("the serving thread's id");
+
+    // Let it settle into its wait before the first reading.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = thread_context_switches(tid).expect("the serving thread is listed");
+    std::thread::sleep(Duration::from_secs(10));
+    let during = thread_context_switches(tid).expect("the serving thread is still listed");
+
+    signal.request();
+    assert!(join_bounded(serving, Duration::from_secs(10)));
+    eprintln!(
+        "an idle Windows accept loop was switched {} times in 10 s",
+        during - before
+    );
+    assert!(
+        during - before < 10,
+        "an idle accept loop was switched {} times in 10 s",
+        during - before
+    );
+}
+
+/// A listener fault still ends the daemon with its final save (Windows).
+/// The accept thread reports the fault and the loop takes the fault path
+/// from that report. A real fault cannot be made from outside a named
+/// pipe, so the report is sent the way the thread sends it. Bounded like
+/// the Unix sibling: a regression that wedges the exit fails here instead
+/// of hanging.
+#[cfg(windows)]
+#[test]
+fn an_accept_fault_on_windows_still_performs_the_final_save() {
+    use crate::mux::persist::{load_or_quarantine, state_file_in, Loaded};
+
+    let dir = temp_dir();
+    let path = dir.path().join("fault-win.sock");
+    let state_path = state_file_in(&dir.path().join("state"), &path);
+    let server = MuxServer::bind(&path).expect("bind");
+    let injector = server.accept_fault_injector();
+    let fault_save_path = state_path.clone();
+    let serving = std::thread::spawn(move || server.run_persisting(fault_save_path));
+    let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+    client
+        .send_checked("new-session -s kept")
+        .expect("mutation lands");
+    drop(client);
+    std::thread::sleep(Duration::from_millis(200));
+
+    injector.inject(std::io::Error::other("injected listener fault"));
+
+    let (exited_tx, exited_rx) = channel();
+    let mut serving = Some(serving);
+    std::thread::spawn(move || {
+        if let Some(handle) = serving.take() {
+            let _ = handle.join();
+        }
+        let _ = exited_tx.send(());
+    });
+    let deadline = Duration::from_secs(10);
+    assert!(
+        exited_rx.recv_timeout(deadline).is_ok(),
+        "the fault exit is held open past {deadline:?}"
+    );
+    match load_or_quarantine(&state_path) {
+        Loaded::State(state) => assert_eq!(
+            state.sessions.len(),
+            1,
+            "the fault-exit save captured the session"
+        ),
+        Loaded::Fresh | Loaded::Quarantined { .. } => panic!(
+            "no state was saved on the listener fault at {}",
+            state_path.display()
+        ),
+    }
+}
+
 /// The cadence worker's handles for a test that drives the loop on a clock
 /// of its own, so no other server's output or command reaches it. Both
 /// backstops are an hour away: a loop that still reacts does so because
@@ -4777,8 +5005,8 @@ fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
 /// IMP-004: a pane whose process exits is reaped by the wake of its exit,
 /// not found by the periodic pass, which is an hour away here. An embedded
 /// server without a published config holds a dead pane, so what the wake
-/// did is mark the pane dead.
-#[cfg(unix)]
+/// did is mark the pane dead. On Windows the wake is the threadpool wait
+/// on the process handle: the ConPTY reader never reports the exit.
 #[test]
 fn a_pane_whose_process_exits_is_reaped_by_the_wake() {
     let dir = temp_dir();
@@ -4788,8 +5016,14 @@ fn a_pane_whose_process_exits_is_reaped_by_the_wake() {
     let signal = server.shutdown_signal();
     let serving = std::thread::spawn(move || server.run());
     let mut client = crate::mux::MuxClient::connect(&path).expect("client connects");
+    // A process that leaves on its own: a shell nap on Unix, and two pings
+    // on Windows, where cmd.exe has no sleep.
+    #[cfg(unix)]
+    let command = "/bin/sh -c 'sleep 0.2'";
+    #[cfg(windows)]
+    let command = "ping -n 2 127.0.0.1";
     client
-        .send_ok("new-session -s s -x 80 -y 24 -- /bin/sh -c 'sleep 0.2'")
+        .send_ok(&format!("new-session -s s -x 80 -y 24 -- {command}"))
         .expect("new-session");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);

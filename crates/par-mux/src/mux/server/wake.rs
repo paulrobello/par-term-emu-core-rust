@@ -13,9 +13,12 @@
 //! flag. A pane endpoint's accept thread parks on its listener and a pipe
 //! of its own as well, which the endpoint's drop pokes.
 //!
-//! Unix only. A Windows named-pipe listener has no descriptor to poll, so
-//! that accept loop keeps the short idle sleep, connection readers keep
-//! their timeouts, and pane-endpoint accept threads keep their timed poll.
+//! Unix only for the pipe. A Windows named-pipe listener has no descriptor
+//! to poll: there the accept loop waits on the channels its accept thread
+//! and the pane endpoints feed (`server::accept`), and a shutdown request
+//! reaches it through a small channel ([`ShutdownSignal`]) instead of the
+//! pipe. Connection readers keep their timeouts, and pane-endpoint accept
+//! threads keep their timed poll.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -191,6 +194,14 @@ pub struct ShutdownSignal {
     flag: Arc<AtomicBool>,
     #[cfg(unix)]
     pipe: Arc<WakePipe>,
+    /// Windows: a one-slot channel the accept loop waits on beside its
+    /// connections. A wake already waiting is as good as a new one, so a
+    /// second request needs nothing done.
+    #[cfg(windows)]
+    wake: Arc<(
+        crossbeam_channel::Sender<()>,
+        crossbeam_channel::Receiver<()>,
+    )>,
 }
 
 impl ShutdownSignal {
@@ -201,6 +212,8 @@ impl ShutdownSignal {
             flag: Arc::new(AtomicBool::new(false)),
             #[cfg(unix)]
             pipe,
+            #[cfg(windows)]
+            wake: Arc::new(crossbeam_channel::bounded(1)),
         })
     }
 
@@ -209,6 +222,8 @@ impl ShutdownSignal {
         self.flag.store(true, Ordering::Relaxed);
         #[cfg(unix)]
         self.pipe.wake();
+        #[cfg(windows)]
+        let _ = self.wake.0.try_send(());
         crate::mux::background::wake();
     }
 
@@ -249,6 +264,13 @@ impl ShutdownSignal {
     #[cfg(unix)]
     pub(super) fn pipe(&self) -> &Arc<WakePipe> {
         &self.pipe
+    }
+
+    /// The receiving end of the Windows wake: what the accept loop waits on
+    /// beside its connections.
+    #[cfg(windows)]
+    pub(super) fn wake_receiver(&self) -> &crossbeam_channel::Receiver<()> {
+        &self.wake.1
     }
 
     /// The descriptor a signal handler writes one byte to after it stores

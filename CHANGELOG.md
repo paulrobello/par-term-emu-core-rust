@@ -81,6 +81,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classes do not grow (ARC-001).
 
 ### Changed
+- par-mux: on Windows the daemon waits for connections and pane exits
+  instead of polling for them. A named-pipe listener has no descriptor to
+  poll, so the accept loop slept 10 ms between looks at it; the listener's
+  blocking accept now runs on a thread of its own (`par-mux-accept`) and
+  the loop waits on its channel, on the pane endpoints' queue and on the
+  shutdown request. The ConPTY reader never reports a pane's exit, so the
+  reaper polled for it every 250 ms; a wait on the process handle now
+  runs the exit callback at once, and the reaper's backstop on Windows is
+  the same 5 s as on Unix. On the Windows 11 ARM64 VM an idle server's
+  serving thread went from 1,277 context switches in 10 s to 0, and a
+  pane whose process exits is closed with the reaper's backstop an hour
+  away. What still polls on Windows: connection readers keep their 200 ms
+  timeouts, and pane-endpoint accept threads keep the 100 ms poll. Three
+  tests that only hold on Unix, where a socket path is a socket file, no
+  longer run on Windows. See "Idle cost" in `docs/MUX.md`.
+  Card 01a268f1253772ef8c42c90f2870dffc.
 - par-mux: an idle daemon keeps no timer it does not need. The accept
   loop parks until a connection, a queued hook report or a shutdown
   request instead of looking at its listener again every second. The
