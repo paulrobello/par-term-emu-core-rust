@@ -1,6 +1,6 @@
 //! The sidebar git badge's daemon-side resolver: one `git status -sb`
-//! read per displayed chain, refreshed by a daemon-wide background
-//! thread on the configured cadence and served into the
+//! read per displayed chain, kept fresh by a daemon-wide background thread
+//! that sleeps until the next badge expires, and served into the
 //! `client-snapshot` reply as `git` rows from the cache alone — a
 //! reply path never spawns git.
 //!
@@ -47,23 +47,18 @@ fn cache() -> &'static parking_lot::Mutex<HashMap<PathBuf, CacheEntry>> {
     CACHE.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
 }
 
-/// The refresher's wake cadence: each wake gathers the live badge dirs
-/// under a brief tree lock, then runs its bounded git reads outside any
-/// lock. A badge's worst-case age is `ttl` plus one wake.
-const REFRESH_TICK: Duration = Duration::from_secs(2);
-
 /// How long past its `ttl` a cache entry survives before the prune
 /// drops it (a workspace whose pane moved on stops costing map rows).
 const PRUNE_TTLS: u32 = 10;
 
 /// The badge for `dir` (the chain's chosen directory), served from the
 /// cache ALONE — stale entries included. The refresher thread
-/// ([`refresh_known_badges`]) keeps entries fresh on the configured
-/// cadence, so a snapshot reply never runs git (the freeze contract:
-/// the bounded reads a reply path used to pay serially now run where
-/// nothing waits on them). `None` when the directory is `None` or has
-/// never been refreshed — the sidebar shows nothing for it until the
-/// refresher's next tick.
+/// ([`refresh_due`]) keeps entries fresh on the configured cadence, so
+/// a snapshot reply never runs git (the freeze contract: the bounded
+/// reads a reply path used to pay serially now run where nothing waits
+/// on them). `None` when the directory is `None` or has never been
+/// refreshed — the sidebar shows nothing for it until the refresher's
+/// next pass.
 pub(crate) fn cached(dir: Option<&Path>) -> Option<GitBadge> {
     cache().lock().get(dir?).and_then(|e| e.badge.clone())
 }
@@ -74,38 +69,63 @@ pub(crate) fn reset_cache() {
     cache().lock().clear();
 }
 
-/// The refresher tick's work: gather the live badge dirs from `tree`
-/// (a brief lock) and run the bounded git reads for every entry older
-/// than `ttl` — the configured poll minus one second, the freshness
-/// the inline path used to give — then prune entries the workspaces
-/// have left behind. Runs on the refresher thread and in the tests;
-/// never on a reply path.
+/// One refresher pass over the live badge dirs of `tree`: [`refresh_due`]
+/// without its wait, for the tests that drive the pass directly.
+#[cfg(test)]
 pub(crate) fn refresh_known_badges(tree: &crate::mux::tree::MuxTree, ttl: Duration) {
+    let _ = refresh_due(tree, ttl);
+}
+
+/// The refresher's pass: [`refresh_dirs`] over the live badge dirs of
+/// `tree` (a brief lock) — the workspace's displayed chain, one badge for
+/// what is on screen.
+pub(crate) fn refresh_due(tree: &crate::mux::tree::MuxTree, ttl: Duration) -> Option<Duration> {
     let dirs: Vec<PathBuf> = badge_sources(tree)
         .into_iter()
         .filter_map(|(_, cwd, launch)| {
             badge_dir(cwd.as_deref(), launch.as_deref()).map(|dir| dir.to_path_buf())
         })
         .collect();
-    for dir in &dirs {
-        let fresh = cache()
+    refresh_dirs(&dirs, ttl)
+}
+
+/// Run the bounded git reads for every dir whose entry is older than `ttl`
+/// — the configured poll minus one second, the freshness the inline path
+/// used to give — and return how long until one of them expires again.
+/// `None` when there is no dir, so the refresher has nothing to wait for. A
+/// dir with no entry yet, or an expired one, is refreshed now and expires
+/// `ttl` from now; a fresh one is left alone and keeps its own expiry. The
+/// refresher sleeps until the earliest of those, so a daemon whose panes
+/// are not in a repository never wakes for badges, and one that shows
+/// badges wakes once per `ttl`, not on a tick. Runs on the refresher
+/// thread and in the tests; never on a reply path.
+pub(crate) fn refresh_dirs(dirs: &[PathBuf], ttl: Duration) -> Option<Duration> {
+    let mut next: Option<Duration> = None;
+    for dir in dirs {
+        let fresh_at = cache()
             .lock()
             .get(dir)
-            .is_some_and(|e| e.at.elapsed() < ttl);
-        if fresh {
-            continue;
-        }
-        let badge = resolve(dir);
-        cache().lock().insert(
-            dir.clone(),
-            CacheEntry {
-                at: Instant::now(),
-                badge,
-            },
-        );
+            .filter(|entry| entry.at.elapsed() < ttl)
+            .map(|entry| entry.at);
+        let left = match fresh_at {
+            Some(at) => ttl.saturating_sub(at.elapsed()),
+            None => {
+                // The git read runs with no lock held.
+                let badge = resolve(dir);
+                cache().lock().insert(
+                    dir.clone(),
+                    CacheEntry {
+                        at: Instant::now(),
+                        badge,
+                    },
+                );
+                ttl
+            }
+        };
+        next = next.map_or(Some(left), |sooner| Some(sooner.min(left)));
     }
-    let max_age = ttl.saturating_mul(PRUNE_TTLS);
-    prune(max_age);
+    prune(ttl.saturating_mul(PRUNE_TTLS));
+    next
 }
 
 /// Drop cache entries older than `max_age` — a workspace whose pane
@@ -117,12 +137,13 @@ fn prune(max_age: Duration) {
 
 /// The daemon-wide badge refresher: the one thread that runs the
 /// bounded `git status` reads behind the sidebar badges, so no reply
-/// path ever spawns git. Follows the host-probe worker's lifecycle: it
-/// wakes every [`REFRESH_TICK`] on the daemon's background clock (the one
-/// idle cadence this daemon keeps: a badge's worst-case age is `ttl` plus
-/// one wake), and a shutdown request ends it at once. The daemon-side
-/// `[client] git-status` gate and `git-poll-secs` clock are read fresh
-/// each wake (live on reload).
+/// path ever spawns git. Follows the host-probe worker's lifecycle. It
+/// sleeps until the next live badge expires ([`refresh_due`]) on the
+/// daemon's background clock, and until a wake when no badge is live: a
+/// daemon with nothing to refresh never wakes for badges. A badge's
+/// worst-case age is `ttl`. A shutdown request ends the thread at once.
+/// The daemon-side `[client] git-status` gate and `git-poll-secs` clock
+/// are read fresh each pass (live on reload).
 pub(crate) fn spawn_badge_refresher(
     tree: std::sync::Arc<parking_lot::Mutex<crate::mux::tree::MuxTree>>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -137,18 +158,20 @@ pub(crate) fn spawn_badge_refresher(
             if shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
-            let Some((enabled, ttl)) = config.as_ref().map(|config| {
+            // With no published config, or with badges off, there is
+            // nothing to refresh: the thread waits for a wake, which a
+            // reload or a shutdown brings.
+            let settings = config.as_ref().map(|config| {
                 let cfg = config.lock();
                 (cfg.git_status, badge_ttl(cfg.git_poll_secs))
-            }) else {
-                continue;
+            });
+            let wait = match settings {
+                Some((true, ttl)) => {
+                    refresh_due(&tree.lock(), ttl).unwrap_or(crate::mux::background::PARKED)
+                }
+                _ => crate::mux::background::PARKED,
             };
-            if !enabled {
-                crate::mux::background::park_until(stamp, std::time::Instant::now() + REFRESH_TICK);
-                continue;
-            }
-            refresh_known_badges(&tree.lock(), ttl);
-            crate::mux::background::park_until(stamp, std::time::Instant::now() + REFRESH_TICK);
+            crate::mux::background::park_until(stamp, std::time::Instant::now() + wait);
         })
         .expect("spawning the git badge thread")
 }
@@ -347,6 +370,9 @@ mod tests {
     /// The tests' stand-in for the dispatch-passed poll-minus-one TTL.
     const TEST_TTL: Duration = Duration::from_secs(3);
 
+    /// The cache is process-wide, so the tests that write it take turns.
+    static CACHE_TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     /// The header shapes the badge parses, including the unborn-branch
     /// and detached forms `git status -sb` really emits.
     #[test]
@@ -397,6 +423,7 @@ mod tests {
     /// git-dependent integration suites already require it.)
     #[test]
     fn resolve_reads_a_real_repo_and_none_outside_one() {
+        let _turn = CACHE_TURN.lock();
         let ok = std::process::Command::new("git")
             .arg("--version")
             .output()
@@ -458,6 +485,7 @@ mod tests {
     /// prune drops what nothing refreshes any more.
     #[test]
     fn cache_serves_stale_entries_and_prunes_expired_ones() {
+        let _turn = CACHE_TURN.lock();
         let key: PathBuf = std::env::temp_dir().join("par-mux-gitbadge-stale");
         {
             let mut entries = cache().lock();
@@ -508,5 +536,124 @@ mod tests {
         prune(Duration::ZERO);
         assert_eq!(cached(Some(&key)), None, "past the bound the entry drops");
         let _ = std::fs::remove_file(&key);
+    }
+
+    /// A directory that is not a repository: resolving it gives no badge.
+    fn plain_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("par-mux-gitbadge-due-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn entry(branch: &str, age: Duration) -> CacheEntry {
+        CacheEntry {
+            at: Instant::now() - age,
+            badge: Some(GitBadge {
+                branch: branch.to_string(),
+                ahead: 0,
+                behind: 0,
+            }),
+        }
+    }
+
+    const DUE_TTL: Duration = Duration::from_secs(60);
+    /// How far a measured wait may sit below the ideal one on a slow host.
+    const SLACK: Duration = Duration::from_secs(5);
+
+    /// The refresher has no tick: with no live badge dir there is nothing
+    /// to wait for, in a bare tree as in an empty list.
+    #[test]
+    fn the_refresher_has_no_deadline_without_a_live_badge_dir() {
+        let empty: Vec<PathBuf> = Vec::new();
+        assert_eq!(refresh_dirs(&empty, DUE_TTL), None);
+        let tree =
+            crate::mux::tree::MuxTree::new(Box::new(crate::mux::pane::ShellPaneFactory::default()));
+        assert_eq!(refresh_due(&tree, DUE_TTL), None);
+    }
+
+    /// A live badge dir with no entry, or an expired one, is read now and
+    /// expires one `ttl` later.
+    #[test]
+    fn a_new_or_expired_badge_is_read_now_and_expires_one_ttl_later() {
+        let _turn = CACHE_TURN.lock();
+        let dir = plain_dir("new");
+        reset_cache();
+
+        let first = refresh_dirs(std::slice::from_ref(&dir), DUE_TTL);
+        assert_eq!(first, Some(DUE_TTL), "a new entry expires one ttl from now");
+        assert_eq!(
+            cached(Some(&dir)),
+            None,
+            "a directory that is not a repository has no badge"
+        );
+
+        // An entry older than the ttl is read again.
+        cache().lock().insert(
+            dir.clone(),
+            entry("stale", DUE_TTL + Duration::from_secs(1)),
+        );
+        let again = refresh_dirs(std::slice::from_ref(&dir), DUE_TTL);
+        assert_eq!(again, Some(DUE_TTL));
+        assert_eq!(
+            cached(Some(&dir)),
+            None,
+            "the expired entry was replaced by a fresh read"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        reset_cache();
+    }
+
+    /// A fresh entry is left alone until it expires: no git read runs, and
+    /// the wait is the time it has left.
+    #[test]
+    fn a_fresh_badge_keeps_its_entry_and_its_own_expiry() {
+        let _turn = CACHE_TURN.lock();
+        let dir = plain_dir("fresh");
+        reset_cache();
+        let half = DUE_TTL / 2;
+        cache().lock().insert(dir.clone(), entry("kept", half));
+
+        let next = refresh_dirs(std::slice::from_ref(&dir), DUE_TTL);
+
+        assert_eq!(
+            cached(Some(&dir)).map(|badge| badge.branch),
+            Some("kept".to_string()),
+            "no git read ran for a fresh entry"
+        );
+        assert!(
+            matches!(next, Some(left) if left <= half && left + SLACK >= half),
+            "the wait is about the entry's remaining lifetime, got {next:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        reset_cache();
+    }
+
+    /// Of several live dirs, the one that expires first sets the wait.
+    #[test]
+    fn the_next_deadline_is_the_earliest_expiry_among_live_badges() {
+        let _turn = CACHE_TURN.lock();
+        let sooner = plain_dir("sooner");
+        let later = plain_dir("later");
+        reset_cache();
+        let quarter = DUE_TTL / 4;
+        cache()
+            .lock()
+            .insert(sooner.clone(), entry("a", DUE_TTL * 3 / 4));
+        cache().lock().insert(later.clone(), entry("b", quarter));
+
+        let next = refresh_dirs(&[sooner.clone(), later.clone()], DUE_TTL);
+
+        assert!(
+            matches!(next, Some(left) if left <= quarter && left + SLACK >= quarter),
+            "the earliest expiry sets the wait, got {next:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&sooner);
+        let _ = std::fs::remove_dir_all(&later);
+        reset_cache();
     }
 }

@@ -4,7 +4,8 @@
 //! sleeps to look for work; an idle daemon paid about 1,900 context switches
 //! per 10 s for it. Each now sleeps until its own next deadline on this one
 //! process-wide signal, and whatever may change what a worker should do next
-//! wakes it: a dispatched command, a pane's exit, a plugin hook, a shutdown
+//! wakes it: a command that changed the tree, a pane's exit, a pane's output
+//! (the wake of its server's `OutputTally`), a plugin hook, a shutdown
 //! request.
 //!
 //! A wake carries nothing. It only says "look again": every worker re-derives
@@ -17,7 +18,11 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long a worker parks that has no deadline of its own: until something
+/// wakes it. A day, so that nothing can depend on it being endless.
+pub(crate) const PARKED: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A handle on a clock: the daemon's ([`clock`]), or one a test owns so
 /// that no other server's events can reach what it measures.

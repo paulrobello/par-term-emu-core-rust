@@ -218,6 +218,10 @@ pub(super) fn dispatch_command(
         panic!("injected dispatcher panic (QA-113)");
     }
     let mutates = command.mutates();
+    let reloads_settings = matches!(
+        command,
+        MuxCommand::ReloadConfig | MuxCommand::SetOption { .. }
+    );
     let outcome = route_command(command, ctx, issuer);
     emit_outcome(&outcome, ctx, issuer);
     let seen = crate::mux::hooks::mark_viewed_done_seen(&mut ctx.tree.lock());
@@ -229,10 +233,12 @@ pub(super) fn dispatch_command(
         persist_state(ctx, persist);
     }
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
-    // A command that emptied the tree is what starts exit-when-empty. The
-    // cadence worker sleeps between its passes now (IMP-004), so it is woken
-    // to run that check instead of finding the empty tree on its next one.
-    if changed && crate::mux::server::idle_empty(ctx.tree, ctx.clients) {
+    // The cadence worker sleeps between its passes (IMP-004), so whatever a
+    // command changed reaches it through a wake rather than its next
+    // deadline: a mutated tree may have a pane to scrape, or be empty and
+    // start exit-when-empty; a reloaded setting is read fresh by the
+    // workers that park on it (badges, exit-when-empty).
+    if changed || reloads_settings {
         crate::mux::background::wake();
     }
     outcome.reply

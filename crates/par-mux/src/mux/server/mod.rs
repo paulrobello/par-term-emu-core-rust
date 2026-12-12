@@ -42,20 +42,30 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// How often the cadence worker runs the scrape tier — the fallback state
-/// pass over panes whose agent reports no state hook (par-mux.md Phase 5
-/// scrape tier).
+/// The least time between two scrapes — the fallback state pass over panes
+/// whose agent reports no state hook (par-mux.md Phase 5 scrape tier). A
+/// scrape runs when something changed (a pane's output, a command) and
+/// this long has passed since the last one, so a pane that floods costs
+/// one scrape a second. It used to run on this interval whether or not
+/// anything had changed.
 const SCRAPE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long the cadence worker waits before it scrapes with nothing having
+/// asked for it: the backstop for a change that sends no wake, where the
+/// scrape used to run every second.
+const SCRAPE_BACKSTOP: Duration = Duration::from_secs(30);
 
 /// How often the cadence worker runs the pane reaper when nothing woke it.
 /// The reaper is the pass that closes panes whose child exited (tmux
 /// semantics: a pane dies with its process). On Unix a pane's exit wakes
 /// the worker at once ([`note_pane_exit`]), so this pass is only the
-/// backstop for an exit that sends no wake. On Windows the ConPTY reader
-/// never sees EOF after an exit, so the poll is what notices it, at the
-/// interval it always had.
+/// backstop for an exit that sends no wake: a pane whose child left while
+/// one of its background jobs still holds the terminal open, so the reader
+/// never sees the end of its output. On Windows the ConPTY reader never
+/// sees EOF after an exit, so the poll is what notices it, at the interval
+/// it always had.
 #[cfg(not(windows))]
-const REAP_INTERVAL: Duration = Duration::from_secs(1);
+const REAP_INTERVAL: Duration = Duration::from_secs(5);
 /// [`REAP_INTERVAL`] on Windows, where the poll is the only exit signal.
 #[cfg(windows)]
 const REAP_INTERVAL: Duration = Duration::from_millis(250);
@@ -182,21 +192,14 @@ const PARTIAL_LINE_STALL: Duration = Duration::from_secs(10);
 /// (SEC-133).
 const PROBE_JOIN_BOUND: Duration = Duration::from_secs(1);
 
-/// The badge refresher's shutdown join bound: one `REFRESH_TICK` (2 s)
-/// plus slack.
+/// The badge refresher's shutdown join bound: a `git status` read may be
+/// in flight (bounded at 2 s), plus slack.
 const BADGE_JOIN_BOUND: Duration = Duration::from_secs(3);
 
 /// The cadence worker's shutdown join bound (SEC-133): the worker is woken
 /// with the shutdown request, so the bound covers one pass plus whatever
 /// duty it is mid-flight in.
 const CADENCE_JOIN_BOUND: Duration = Duration::from_secs(3);
-
-/// How often the accept loop looks at its listener again when nothing woke
-/// it. A wake is what makes a connection, a queued pane-endpoint connection
-/// or a shutdown prompt; the recheck is the backstop for a listener that
-/// went bad without one, as when its descriptor is replaced under it.
-#[cfg(unix)]
-const ACCEPT_RECHECK: Duration = Duration::from_secs(1);
 
 /// How often an evicted client's connection threads re-check the eviction
 /// flag. Both the writer and the reader of a connection run with
@@ -289,8 +292,8 @@ pub struct MuxServer {
     legacy_poll: AtomicBool,
     /// ENH-039: connections accepted by the tree's pane endpoints (the
     /// opt-in `--pane-endpoints` mode), forwarded by their accept threads
-    /// through [`pane_endpoint_channel`]; drained and served on the accept
-    /// loop's idle tick. `None` = the mode is off.
+    /// through [`pane_endpoint_channel`]; drained and served by the accept
+    /// loop after each of its waits. `None` = the mode is off.
     pane_connections: Option<PaneEndpointRx>,
     reader_admission: admission::ReaderAdmission,
     /// The daemon's applied settings (`reload-config` diffs against and
@@ -301,14 +304,13 @@ pub struct MuxServer {
     /// The daemon-wide output epoch (see `pane_output_sink`): bumped by
     /// every `%output` fan-out, read by the pane-stream seed's race check.
     output_epoch: OutputEpoch,
-    /// How long the accept loop waits for a wake before it looks at its
-    /// listener again ([`ACCEPT_RECHECK`]; tests lengthen it).
-    #[cfg(unix)]
-    accept_recheck: Duration,
     /// The cadence worker's reap backstop ([`REAP_INTERVAL`]; tests lengthen it).
     reap_interval: Duration,
+    /// The cadence worker's scrape backstop ([`SCRAPE_BACKSTOP`]; tests
+    /// lengthen it).
+    scrape_backstop: Duration,
     /// Test seam: how many times each idle loop was ended by its backstop
-    /// rather than by a wake.
+    /// rather than by a wake, and the passes the cadence worker ran.
     #[cfg(test)]
     idle: Arc<IdleCounters>,
 }
@@ -318,12 +320,21 @@ pub struct MuxServer {
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct IdleCounters {
-    /// Accept-loop waits that ran to [`MuxServer::accept_recheck`].
+    /// Accept-loop waits that ran to their own deadline. There is none to
+    /// run to any more: only a server on the legacy poll has one.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) accept_rechecks: AtomicU64,
-    /// Cadence sleeps that ran to their deadline. An idle daemon still has
-    /// its one-second scrape.
+    /// Cadence sleeps that ran to their deadline.
     pub(crate) cadence_deadlines: AtomicU64,
+    /// Passes the cadence worker ran, woken or by deadline.
+    pub(crate) passes: AtomicU64,
+    /// Scrape passes the cadence worker ran.
+    pub(crate) scrapes: AtomicU64,
+    /// Passes in which the cadence worker parked on a scrape deadline:
+    /// output or a wake waiting behind [`SCRAPE_INTERVAL`], or the backstop.
+    pub(crate) scrape_deadlines: AtomicU64,
+    /// Passes in which the cadence worker parked on the progress interval.
+    pub(crate) progress_deadlines: AtomicU64,
 }
 
 impl MuxServer {
@@ -369,9 +380,8 @@ impl MuxServer {
             reader_admission: admission::ReaderAdmission::default(),
             config: None,
             output_epoch,
-            #[cfg(unix)]
-            accept_recheck: ACCEPT_RECHECK,
             reap_interval: REAP_INTERVAL,
+            scrape_backstop: SCRAPE_BACKSTOP,
             #[cfg(test)]
             idle: Arc::default(),
         })
@@ -412,18 +422,17 @@ impl MuxServer {
     }
 
     /// Lengthen what the idle loops wait for before they look on their own
-    /// (tests): the accept loop's listener recheck and the cadence worker's
-    /// reap backstop. With both far away, a loop that still reacts does so
+    /// (tests): the cadence worker's reap backstop and its scrape
+    /// backstop. With both far away, a loop that still reacts does so
     /// because something woke it.
     #[cfg(test)]
-    pub(crate) fn set_idle_backstops(&mut self, accept_recheck: Duration, reap_interval: Duration) {
-        #[cfg(unix)]
-        {
-            self.accept_recheck = accept_recheck;
-        }
-        #[cfg(not(unix))]
-        let _ = accept_recheck;
+    pub(crate) fn set_idle_backstops(
+        &mut self,
+        reap_interval: Duration,
+        scrape_backstop: Duration,
+    ) {
         self.reap_interval = reap_interval;
+        self.scrape_backstop = scrape_backstop;
     }
 
     /// The idle loops' backstop counts ([`IdleCounters`]), readable while
@@ -608,6 +617,7 @@ impl MuxServer {
                 exit_request: Arc::clone(&exit_request),
                 persisting: state_path.is_some(),
                 reap_interval: self.reap_interval,
+                scrape_backstop: self.scrape_backstop,
                 clock: crate::mux::background::clock(),
                 #[cfg(test)]
                 idle: Arc::clone(&self.idle),
@@ -670,7 +680,10 @@ impl MuxServer {
                     // ENH-039: drain and serve the pane endpoints' accepted
                     // connections. Each gets its own thread so one parked
                     // pane client cannot stall the accept loop; a hook
-                    // exchange is one line in, one reply out.
+                    // exchange is one line in, one reply out. A queued
+                    // connection's wake is sent after it is queued, so one
+                    // that lands while a control connection is handled ends
+                    // the very next wait at once and is served here.
                     if let Some(pane_connections) = &self.pane_connections {
                         while let Ok((stream, abort, pane_id)) = pane_connections.inner.try_recv() {
                             let tree = Arc::clone(&self.tree);
@@ -788,15 +801,16 @@ impl MuxServer {
         exit
     }
 
-    /// Block the accept loop until there may be something to accept (IMP-004).
-    /// On Unix that is `poll(2)` on the listener and on the wake pipe: a
+    /// Park the accept loop until something happens (IMP-004). On Unix that
+    /// is `poll(2)` on the listener and on the wake pipe, with no timeout: a
     /// connection, a queued pane-endpoint connection and a shutdown request
     /// each end the wait at once, where the loop used to sleep 10 ms between
-    /// looks. The wait is still bounded — by [`Self::accept_recheck`], or by
-    /// one [`CADENCE_TICK`] once a plain shutdown flag was handed out — so a
-    /// listener that went bad without a wake (its descriptor replaced under
-    /// it) is noticed on the next look. Where there is no descriptor to poll
-    /// (Windows named pipes), the short sleep stays.
+    /// looks and then to look again by itself once a second. No recheck is
+    /// kept: a listener that went bad without a wake fails its next `accept`
+    /// and takes the fault path. The one timed wait is a server that handed
+    /// out the plain shutdown flag, which a bare store cannot wake. Where
+    /// there is no descriptor to poll (Windows named pipes), the short sleep
+    /// stays.
     fn wait_for_work(&self) {
         #[cfg(unix)]
         {
@@ -804,7 +818,7 @@ impl MuxServer {
             let bounded = if self.legacy_poll.load(Ordering::Relaxed) {
                 CADENCE_TICK
             } else {
-                self.accept_recheck
+                Duration::MAX
             };
             let waited = wait_readable(
                 [listener_raw_fd(&self.listener), pipe.read_raw_fd()],
@@ -909,26 +923,43 @@ struct CadenceHandles {
     persisting: bool,
     /// The reaper's backstop ([`MuxServer::reap_interval`]).
     reap_interval: Duration,
+    /// The scrape backstop ([`MuxServer::scrape_backstop`]).
+    scrape_backstop: Duration,
     /// The clock the worker parks on: the daemon's, or a test's own.
     clock: crate::mux::background::Clock,
     #[cfg(test)]
     idle: Arc<IdleCounters>,
 }
 
-/// The cadence worker's loop: scrape tick, dead-pane reap, plugin hook
-/// reaps, exit-when-empty.
+/// The cadence worker's loop: the scrape pass, dead-pane reap, plugin hook
+/// reaps, agent progress, exit-when-empty.
 ///
 /// It sleeps until the earliest of its deadlines instead of ticking
 /// (IMP-004: a 10 ms tick made this thread and the accept loop an idle
 /// daemon's two busiest, about 940 context switches per 10 s each). What
 /// should not wait for a deadline wakes it through
 /// [`crate::mux::background`]: a pane's exit ([`note_pane_exit`]), which
-/// runs the reaper at once; a dispatched command, which may empty the tree;
-/// a plugin hook, whose children need the short tick; and a shutdown
-/// request. A wake that lands while the worker is mid-pass still ends the
-/// sleep after it: the stamp is taken before the pass. The exit-when-empty
-/// verdict rides `exit_request` back to the accept loop, which only
-/// observes the request.
+/// runs the reaper at once; a pane's output (`OutputTally::note_output`),
+/// which is what the scrape pass
+/// reads; a command that changed the tree; a plugin hook, whose children
+/// need the short tick; and a shutdown request. A wake that lands while the
+/// worker is mid-pass still ends the sleep after it: the stamp is taken
+/// before the pass.
+///
+/// The scrape pass is the one duty that used to keep a one-second tick of
+/// its own. It runs when something asked for it — output since the last
+/// scrape, or a wake — once [`SCRAPE_INTERVAL`] has passed since the last
+/// one, so a pane that floods costs one scrape a second and an idle daemon
+/// none. Two deadlines stay around it, each armed only while it has
+/// something to wait for: a claim the liveness sweep found gone once waits
+/// for the scrape that confirms it
+/// ([`crate::mux::scrape::liveness_confirm_pending`]), and
+/// [`SCRAPE_BACKSTOP`] is the pass for a change that sent no wake. The
+/// progress tick keeps its interval only while a claimed pane is running
+/// ([`crate::mux::progress::tracks_any`]).
+///
+/// The exit-when-empty verdict rides `exit_request` back to the accept
+/// loop, which only observes the request.
 fn run_cadence_loop(handles: &CadenceHandles) {
     let CadenceHandles {
         tree,
@@ -941,11 +972,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         exit_request,
         persisting,
         reap_interval,
+        scrape_backstop,
         clock,
         #[cfg(test)]
         idle,
     } = handles;
-    let mut last_scrape = Instant::now();
+    // The first pass scrapes at once, before any pane has had time to
+    // print: a daemon reads the panes it restored on no timer.
+    let mut last_scrape: Option<Instant> = None;
+    let since_scrape =
+        |last_scrape: Option<Instant>| last_scrape.map_or(Duration::MAX, |at| at.elapsed());
+    let mut scrape_owed = false;
+    let mut confirm_pending = false;
+    let mut scraped_output = output_epoch.get();
     let mut last_reap = Instant::now();
     let mut last_progress = Instant::now();
     let mut trim = crate::mux::allocator::TrimSchedule::default();
@@ -965,28 +1004,61 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         if shutdown.requested() {
             return;
         }
-        // When to look again if nothing wakes the worker. The scrape tick
-        // keeps it under a second, so the sum below cannot overflow.
+        #[cfg(test)]
+        idle.passes.fetch_add(1, Ordering::Relaxed);
+        // When to look again if nothing wakes the worker.
         let mut next = Duration::MAX;
         crate::mux::plugins::reap_expired_hooks();
-        if last_scrape.elapsed() >= SCRAPE_INTERVAL {
-            for notification in crate::mux::scrape::scrape_tick(tree, engine) {
-                record_and_broadcast(tree, clients, &notification);
-            }
-            // Kanban 01a18d2606: fold the live counts into the OTLP gauges
-            // on the same one-second leg (a no-op unless the otel feature
-            // is built and enabled — the stub instruments do nothing).
-            {
-                let t = tree.lock();
-                crate::mux::metrics::Metrics::global().sync_gauges(
-                    t.sessions().len() as i64,
-                    t.pane_count() as i64,
-                    clients.lock().len() as i64,
-                );
-            }
-            last_scrape = Instant::now();
+        // Kanban 01a18d2606: fold the live counts into the OTLP gauges (a
+        // no-op unless the otel feature is built and enabled — the stub
+        // instruments do nothing). Every pass, not only a scrape: a client
+        // that connected or left wakes the worker and is counted at once.
+        {
+            let t = tree.lock();
+            crate::mux::metrics::Metrics::global().sync_gauges(
+                t.sessions().len() as i64,
+                t.pane_count() as i64,
+                clients.lock().len() as i64,
+            );
         }
-        next = next.min(SCRAPE_INTERVAL.saturating_sub(last_scrape.elapsed()));
+
+        // Output since the last scrape asks for the next one. So does a
+        // claim waiting on its confirm once a full interval has passed:
+        // scrapes never come closer together than that, which is what makes
+        // the second mismatch proof.
+        scrape_owed |= output_epoch.get() != scraped_output;
+        let elapsed = since_scrape(last_scrape);
+        scrape_owed |= confirm_pending && elapsed >= SCRAPE_INTERVAL;
+        let scrape_armed = scrape_owed || elapsed >= *scrape_backstop;
+        if scrape_armed {
+            if elapsed >= SCRAPE_INTERVAL {
+                // The next chunk must be able to wake the worker again
+                // before the count is read: output that lands from here on
+                // is not in this scrape and has to ask for the next one.
+                scraped_output = output_epoch.scraping();
+                for notification in crate::mux::scrape::scrape_tick(tree, engine) {
+                    record_and_broadcast(tree, clients, &notification);
+                }
+                last_scrape = Some(Instant::now());
+                scrape_owed = false;
+                confirm_pending = crate::mux::scrape::liveness_confirm_pending(tree);
+                #[cfg(test)]
+                idle.scrapes.fetch_add(1, Ordering::Relaxed);
+            } else {
+                // Owed, but too soon after the last one.
+                next = next.min(SCRAPE_INTERVAL.saturating_sub(elapsed));
+                #[cfg(test)]
+                idle.scrape_deadlines.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        // A claim one mismatch from being cleared: its confirming scrape is
+        // a deadline, because a dead agent sends no output and no command.
+        if confirm_pending {
+            next = next.min(SCRAPE_INTERVAL.saturating_sub(since_scrape(last_scrape)));
+            #[cfg(test)]
+            idle.scrape_deadlines.fetch_add(1, Ordering::Relaxed);
+        }
+        next = next.min(scrape_backstop.saturating_sub(since_scrape(last_scrape)));
         // The reaper runs when a pane's exit woke the worker, and otherwise
         // on its backstop: for an exit that sends no note, and on Windows,
         // where the reader never sees one.
@@ -1037,13 +1109,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         // Agent progress (transcript growth, process CPU): the liveness
         // signal for headless workers, on its own slower cadence — it
         // reads the process table and sysinfo, and nothing it finds is
-        // urgent.
-        if last_progress.elapsed() >= crate::mux::progress::PROGRESS_INTERVAL {
-            crate::mux::progress::progress_tick(tree);
-            last_progress = Instant::now();
+        // urgent. Only a claimed pane that is running is sampled, so only
+        // then is the interval a deadline.
+        if crate::mux::progress::tracks_any(tree) {
+            if last_progress.elapsed() >= crate::mux::progress::PROGRESS_INTERVAL {
+                crate::mux::progress::progress_tick(tree);
+                last_progress = Instant::now();
+            }
+            next = next.min(
+                crate::mux::progress::PROGRESS_INTERVAL.saturating_sub(last_progress.elapsed()),
+            );
+            #[cfg(test)]
+            idle.progress_deadlines.fetch_add(1, Ordering::Relaxed);
         }
-        next = next
-            .min(crate::mux::progress::PROGRESS_INTERVAL.saturating_sub(last_progress.elapsed()));
         // A plugin hook child can be killed at a deadline as short as 1 ms,
         // and one that exits on its own is collected on the next pass: keep
         // the short tick for as long as any is tracked.
@@ -1100,6 +1178,8 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         if by_deadline {
             idle.cadence_deadlines.fetch_add(1, Ordering::Relaxed);
         }
+        // Whatever a wake changed, the next scrape reads it.
+        scrape_owed |= !by_deadline;
     }
 }
 

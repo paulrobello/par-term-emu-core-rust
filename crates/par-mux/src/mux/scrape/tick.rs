@@ -40,11 +40,33 @@ const HOOK_DEMOTE_RULES: &[&str] = &["conversation_interrupted"];
 pub fn scrape_tick(tree: &Arc<Mutex<MuxTree>>, engine: &ScrapeEngine) -> Vec<TmuxNotification> {
     // The snapshot reads the whole OS process table; a tree with no panes
     // has nothing to classify, and in-process servers (tests, embedders)
-    // multiply this per-second cost by their instance count.
+    // multiply this cost by their instance count.
     if tree.lock().pane_count() == 0 {
         return Vec::new();
     }
     scrape_tick_with(tree, engine, ProcessTable::snapshot().as_ref())
+}
+
+/// Whether a claim waits for the scrape that confirms its agent is gone:
+/// the liveness sweep found the agent absent once, and only a second
+/// mismatch clears it ([`LIVENESS_MISSES_TO_CLEAR`]). A dead agent produces
+/// no output, so the cadence worker keeps a deadline for that second scrape
+/// while this holds, and none otherwise.
+pub(crate) fn liveness_confirm_pending(tree: &Arc<Mutex<MuxTree>>) -> bool {
+    crate::mux::tree::with_tree(tree, |guard| {
+        guard
+            .sessions()
+            .iter()
+            .filter_map(|session| guard.session(*session))
+            .flat_map(|session| session.windows.clone())
+            .filter_map(|window| guard.window(window))
+            .flat_map(|window| window.panes())
+            .filter_map(|pane_id| guard.pane(pane_id))
+            .any(|pane| {
+                pane.agent_claim()
+                    .is_some_and(|claim| claim.liveness_misses.is_some_and(|misses| misses > 0))
+            })
+    })
 }
 
 /// One labeled pane's classification (the tick's evaluate-or-fallback
@@ -71,11 +93,11 @@ pub(crate) fn evaluate_pane(
         .map(|(state, rule)| (state.to_string(), rule.to_string()))
 }
 
-/// Mismatching ticks (not interrupted by a proven match) before a hook
+/// Mismatching scrapes (not interrupted by a proven match) before a hook
 /// claim is cleared. One never clears: the probe runs while a pane's
 /// process tree is in ordinary flux (a shell pipeline between execs, an
 /// agent restarting itself), and provable absence held across two
-/// 1-second ticks is the death signal.
+/// scrapes at least a second apart is the death signal.
 const LIVENESS_MISSES_TO_CLEAR: u8 = 2;
 
 /// A tick that saw the agent alive drops the miss count: only unbroken

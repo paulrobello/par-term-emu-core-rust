@@ -178,11 +178,67 @@ pub(crate) fn record_and_broadcast(
     broadcast_notification(clients, notification);
 }
 
-/// The daemon-wide output epoch: bumped once per `%output` fan-out
-/// BEFORE the push, so the pane-stream seed's race check can tell that a
-/// quiet pane stayed quiet (a bumped epoch means some pane produced
-/// output, and the seed re-exports under the lock instead).
-pub(crate) type OutputEpoch = std::sync::Arc<std::sync::atomic::AtomicU64>;
+/// One server's record of its panes' output. The epoch is bumped once per
+/// `%output` fan-out BEFORE the push, so the pane-stream seed's race check
+/// can tell that a quiet pane stayed quiet (a bumped epoch means some pane
+/// produced output, and the seed re-exports under the lock instead).
+///
+/// The cadence worker reads the same count to know that a pane produced
+/// output ([`Self::note_output`]): the scrape tier reads the screen, so it
+/// runs after output changes it.
+pub(crate) struct OutputTally {
+    epoch: std::sync::atomic::AtomicU64,
+    /// Whether an output wake is already waiting for the cadence worker.
+    woke: std::sync::atomic::AtomicBool,
+    /// The clock an output wake goes to: the daemon's, or a test's own.
+    clock: crate::mux::background::Clock,
+}
+
+impl OutputTally {
+    /// A tally whose output wakes `clock`.
+    pub(crate) fn on(clock: crate::mux::background::Clock) -> Self {
+        Self {
+            epoch: std::sync::atomic::AtomicU64::new(0),
+            woke: std::sync::atomic::AtomicBool::new(false),
+            clock,
+        }
+    }
+
+    /// The epoch: how many output chunks the panes have produced.
+    pub(crate) fn get(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Count one output chunk and wake the cadence worker for it. The
+    /// first chunk after a scrape wakes; the chunks that follow before the
+    /// worker scrapes only count, so a pane that floods costs one wake per
+    /// scrape and not one per chunk.
+    pub(crate) fn note_output(&self) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if !self.woke.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.clock.wake();
+        }
+    }
+
+    /// The cadence worker is starting a scrape: the next chunk must be
+    /// able to wake it again. Returns the epoch as of now, which is what
+    /// that scrape covers.
+    pub(crate) fn scraping(&self) -> u64 {
+        self.woke.store(false, std::sync::atomic::Ordering::Release);
+        self.get()
+    }
+}
+
+impl Default for OutputTally {
+    fn default() -> Self {
+        Self::on(crate::mux::background::clock())
+    }
+}
+
+/// A server's [`OutputTally`], shared by its panes' sinks, its connections
+/// and its cadence worker.
+pub(crate) type OutputEpoch = std::sync::Arc<OutputTally>;
 
 /// The per-pane output sink: PTY bytes become `%output` lines pushed to every
 /// connected client as they are produced, and — when the chunk carries damage
@@ -207,7 +263,7 @@ pub(crate) fn pane_output_sink(
     // chunks sees a present generation and scans nothing stale.
     let last_generation = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
     move |bytes: &[u8], generation: u64, stamp: u64, ranges: &[(u32, u32)]| {
-        epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+        epoch.note_output();
         let last = last_generation.swap(generation, std::sync::atomic::Ordering::AcqRel);
         let advanced = generation != last;
         let pane = pane_id.to_string();

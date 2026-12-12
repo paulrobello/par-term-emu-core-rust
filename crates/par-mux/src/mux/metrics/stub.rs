@@ -25,7 +25,7 @@ impl Metrics {
     }
 
     /// Fold the current live counts into the up/down gauges. The daemon's
-    /// cadence loop calls this once a second; the facade adds only the delta,
+    /// cadence loop calls this on each of its passes; the facade adds only the delta,
     /// so a value synced twice is exported once. Sync instead of
     /// transactional ±1 keeps the gauges restore-proof: after a restart, the
     /// first sync corrects the whole series in one step.

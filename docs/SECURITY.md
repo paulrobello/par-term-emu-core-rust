@@ -1585,12 +1585,12 @@ sections; the numbers live here.
 | `MAX_PERSISTED_SCROLLBACK_CELLS` | 100,000 | `crates/par-mux/src/mux/persist/format.rs:50` | Scrollback cells restored per pane from an untrusted on-disk state file. |
 | `MAX_RESTORED_COLS` | 1,000 | `crates/par-mux/src/mux/persist/format.rs:60` | Columns one restored window may claim from an untrusted state file. |
 | `MAX_RESTORED_ROWS` | 500 | `crates/par-mux/src/mux/persist/format.rs:62` | Rows one restored window may claim from an untrusted state file. |
-| `CLIENT_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/server/mod.rs:102` | Bytes of broadcast lines queued per control-socket client before the daemon evicts it. |
-| `CLIENT_QUEUE_AGGREGATE_BYTES` | `CLIENT_QUEUE_BYTES * 2` | `crates/par-mux/src/mux/server/mod.rs:114` | Bytes of broadcast lines queued across all control-socket clients before the daemon evicts the deepest queue. |
-| `CLIENT_QUEUE_MAX_ITEMS` | `CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES` | `crates/par-mux/src/mux/server/mod.rs:131` | Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget). |
-| `HOOK_QUEUE_BYTES` | 64 KiB | `crates/par-mux/src/mux/server/mod.rs:139` | Bytes of undelivered replies queued for one hook connection before the daemon closes it. |
-| `MAX_CONTROL_LINE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/mod.rs:169` | Bytes accumulated from one control-socket client line before the daemon closes it. |
-| `PARTIAL_LINE_STALL` | `Duration::from_secs(10)` | `crates/par-mux/src/mux/server/mod.rs:178` | Seconds a control-socket line may stay partly received with no new bytes before the daemon closes the connection. |
+| `CLIENT_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/server/mod.rs:112` | Bytes of broadcast lines queued per control-socket client before the daemon evicts it. |
+| `CLIENT_QUEUE_AGGREGATE_BYTES` | `CLIENT_QUEUE_BYTES * 2` | `crates/par-mux/src/mux/server/mod.rs:124` | Bytes of broadcast lines queued across all control-socket clients before the daemon evicts the deepest queue. |
+| `CLIENT_QUEUE_MAX_ITEMS` | `CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES` | `crates/par-mux/src/mux/server/mod.rs:141` | Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget). |
+| `HOOK_QUEUE_BYTES` | 64 KiB | `crates/par-mux/src/mux/server/mod.rs:149` | Bytes of undelivered replies queued for one hook connection before the daemon closes it. |
+| `MAX_CONTROL_LINE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/mod.rs:179` | Bytes accumulated from one control-socket client line before the daemon closes it. |
+| `PARTIAL_LINE_STALL` | `Duration::from_secs(10)` | `crates/par-mux/src/mux/server/mod.rs:188` | Seconds a control-socket line may stay partly received with no new bytes before the daemon closes the connection. |
 | `MAX_UPLOAD_CHUNK_BYTES` | 64 KiB | `crates/par-mux/src/mux/uploads.rs:33` | Base64-decoded bytes accepted for one `upload-chunk`. |
 | `MAX_UPLOAD_TOTAL_BYTES` | 100 MiB | `crates/par-mux/src/mux/uploads.rs:36` | Total bytes one upload may stage. |
 | `MAX_UPLOAD_CHUNKS` | 4,096 | `crates/par-mux/src/mux/uploads.rs:39` | Chunks one upload may accept (bounds a tiny-chunk flood below the |

@@ -91,6 +91,9 @@ impl Registration {
             }
         }
         self.done = true;
+        // The connected-client count is a gauge the cadence worker reads on
+        // each of its passes, and it sleeps between them.
+        crate::mux::background::wake();
     }
 
     /// Announce the connection once it holds a reported view. The push goes
@@ -680,7 +683,7 @@ fn stabilize_seed_export<'a, T>(
     let mut retries = MAX_SEED_EXPORT_RETRIES;
     loop {
         let guard = clients.lock();
-        let raced = epoch.load(std::sync::atomic::Ordering::Acquire) != before;
+        let raced = epoch.get() != before;
         if !raced {
             return (value, guard);
         }
@@ -692,7 +695,7 @@ fn stabilize_seed_export<'a, T>(
             return (reexport(), guard);
         }
         retries -= 1;
-        before = epoch.load(std::sync::atomic::Ordering::Acquire);
+        before = epoch.get();
         value = reexport();
     }
 }
@@ -967,6 +970,10 @@ impl Connection {
         if let Some(notification) = broadcast {
             record_and_broadcast(&self.tree, &self.clients, &notification);
         }
+        // A report is not a command, so the cadence worker is not woken for
+        // it by dispatch: the claim it wrote is what the liveness sweep and
+        // the progress tick read, and the worker sleeps between its passes.
+        crate::mux::background::wake();
         // Counted before the send, so the writer's drain subtraction never
         // runs ahead of the count; only a connection that stopped reading
         // accumulates past the budget.
@@ -1139,7 +1146,7 @@ impl Connection {
             // seed_export_racing_output_stays_ordered failure on the
             // macos runner: a load-slowed export lost markers that raced
             // it while the check compared two equal post-export loads.)
-            let before = self.output_epoch.load(std::sync::atomic::Ordering::Acquire);
+            let before = self.output_epoch.get();
             // The export-time apply stamp rides the seed (the pane-stream
             // consumer's fence anchor, card 01a205ba); captured in the SAME
             // terminal read as the export so the pair cannot split across a
@@ -1246,7 +1253,7 @@ impl Connection {
         // seed's lesson: sampling after only covers the lock-acquisition
         // gap — a load-slowed export loses markers that raced it while the
         // check compared two equal post-export loads).
-        let before = self.output_epoch.load(std::sync::atomic::Ordering::Acquire);
+        let before = self.output_epoch.get();
         let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
         // Resolve the re-export handle off the clients lock (tree lock
         // released before the clients lock is taken). A pane that resolved
@@ -1332,11 +1339,10 @@ impl Connection {
         let client_id = self.client_id;
         self.clients.lock().retain(|(id, ..)| *id != client_id);
         // A client leaving is what can leave only dead panes with nobody
-        // connected: the exit-when-empty shape. The cadence worker sleeps
-        // between its passes (IMP-004), so it is woken for that check.
-        if idle_empty(&self.tree, &self.clients) {
-            crate::mux::background::wake();
-        }
+        // connected: the exit-when-empty shape. It also changes the
+        // connected-client gauge. The cadence worker sleeps between its
+        // passes (IMP-004), so it is woken for both.
+        crate::mux::background::wake();
         // The disconnect drops the connection's sizing contribution; the
         // windows it constrained may grow to the remaining viewers'
         // minimum, and the grown windows broadcast `%layout-change` to the
@@ -1642,7 +1648,7 @@ mod seed_export_tests {
         let counter = Arc::clone(&calls);
         let (value, _guard) = stabilize_seed_export(
             "v0".to_string(),
-            epoch.load(Ordering::Acquire),
+            epoch.get(),
             move || {
                 counter.fetch_add(1, Ordering::Relaxed);
                 "v1".to_string()
@@ -1660,10 +1666,10 @@ mod seed_export_tests {
         let clients: Clients = Arc::default();
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&calls);
-        let before = epoch.load(Ordering::Acquire);
+        let before = epoch.get();
         // The racing output lands during the caller's first export.
         let first = {
-            epoch.fetch_add(1, Ordering::Release);
+            epoch.note_output();
             "v0".to_string()
         };
         let (value, _guard) = stabilize_seed_export(
@@ -1687,9 +1693,9 @@ mod seed_export_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&calls);
         let racing = Arc::clone(&epoch);
-        let before = epoch.load(Ordering::Acquire);
+        let before = epoch.get();
         let first = {
-            epoch.fetch_add(1, Ordering::Release);
+            epoch.note_output();
             "v0".to_string()
         };
         let (value, _guard) = stabilize_seed_export(
@@ -1698,7 +1704,7 @@ mod seed_export_tests {
             move || {
                 let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
                 // Every re-export races fresh output, the sustained-flood shape.
-                racing.fetch_add(1, Ordering::Release);
+                racing.note_output();
                 format!("v{n}")
             },
             &epoch,

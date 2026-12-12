@@ -230,6 +230,13 @@ impl ShutdownSignal {
         }
     }
 
+    /// Wake every parked loop without asking anything of it. A test's
+    /// seam: what makes a parked accept loop look at its listener again.
+    #[cfg(all(test, unix))]
+    pub(crate) fn poke(&self) {
+        self.pipe.wake();
+    }
+
     /// Whether a shutdown has been requested.
     pub fn requested(&self) -> bool {
         self.flag.load(Ordering::Relaxed)

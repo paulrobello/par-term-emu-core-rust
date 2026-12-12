@@ -81,6 +81,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classes do not grow (ARC-001).
 
 ### Changed
+- par-mux: an idle daemon keeps no timer it does not need. The accept
+  loop parks until a connection, a queued hook report or a shutdown
+  request instead of looking at its listener again every second. The
+  scrape pass runs when a pane has produced output, or a command, a hook
+  report or a client changed something, at most once a second, instead of
+  once a second whatever was happening; a pane that floods costs one wake
+  per scrape. The git badge refresher sleeps until the next live badge
+  expires instead of waking every 2 seconds, and the progress tick keeps
+  its interval only while a claimed pane is running. An idle daemon with
+  12 panes and no clients went from 28 to 35 context switches per 10 s to
+  5 to 6 (linux/arm64, release build, three 10 s windows, two rounds).
+  Three timers remain: the reaper's backstop, now every 5 s on Unix
+  instead of once a second (a pane whose child exited while a background
+  job keeps its terminal open is closed within 5 s), a 30 s scrape
+  backstop and the 30 s host probe, beside each badge's own poll. A claim
+  whose agent is gone is still cleared by a second scrape at least a
+  second after the first. See "Idle cost" in `docs/MUX.md`.
+  Card 01a268f1282771fabf6e10f3e3b38acc.
 - par-mux: a pane's hook-only endpoint costs the daemon nothing while
   idle. In `--pane-endpoints` mode each pane's accept thread slept 100 ms
   between looks at its listener, ten wakeups a second per pane, and a hook

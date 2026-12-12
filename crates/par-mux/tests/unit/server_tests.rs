@@ -967,6 +967,7 @@ fn a_listener_fault_still_performs_the_final_save() {
     let path = dir.path().join("fault.sock");
     let state_path = state_file_in(&dir.path().join("state"), &path);
     let server = MuxServer::bind(&path).expect("bind");
+    let signal = server.shutdown_signal();
 
     // The fd is captured before the move into the serving thread; the
     // mutation rides the wire first so the accept loop is provably live
@@ -1001,6 +1002,13 @@ fn a_listener_fault_still_performs_the_final_save() {
         std::io::Error::last_os_error()
     );
     unsafe { libc::close(null) };
+
+    // The accept loop parks until something wakes it, and a descriptor
+    // replaced under a parked poll(2) wakes nothing: the loop looks when
+    // something next happens, a connection or a wake. The wake is sent for
+    // it here; with the flag unset it asks nothing, so the next accept is
+    // what finds the listener bad.
+    signal.poke();
 
     // The accept loop sees a non-socket and breaks; the fault exit must
     // still save. Bounded like the silent-client sibling below: a
@@ -1048,6 +1056,7 @@ fn a_listener_fault_exits_even_with_a_silent_connected_client() {
     let path = dir.path().join("fault-silent.sock");
     let state_path = state_file_in(&dir.path().join("state"), &path);
     let server = MuxServer::bind(&path).expect("bind");
+    let signal = server.shutdown_signal();
 
     let listener_fd = match &server.listener {
         interprocess::local_socket::Listener::UdSocket(inner) => inner.as_fd().as_raw_fd(),
@@ -1077,6 +1086,13 @@ fn a_listener_fault_exits_even_with_a_silent_connected_client() {
         std::io::Error::last_os_error()
     );
     unsafe { libc::close(null) };
+
+    // The accept loop parks until something wakes it, and a descriptor
+    // replaced under a parked poll(2) wakes nothing: the loop looks when
+    // something next happens, a connection or a wake. The wake is sent for
+    // it here; with the flag unset it asks nothing, so the next accept is
+    // what finds the listener bad.
+    signal.poke();
 
     let (exited_tx, exited_rx) = std::sync::mpsc::channel();
     let mut serving = Some(serving);
@@ -2627,6 +2643,7 @@ fn exit_when_empty_clock_does_not_run_under_a_stalled_read() {
         exit_request: Arc::clone(&exit_request),
         persisting: true,
         reap_interval: REAP_INTERVAL,
+        scrape_backstop: SCRAPE_BACKSTOP,
         clock: crate::mux::background::clock(),
         idle: Arc::default(),
     };
@@ -4300,7 +4317,7 @@ fn workspace_commands_dispatch_and_broadcast() {
 #[test]
 fn pane_output_sink_emits_the_damage_line_adjacent_and_suppresses_when_unchanged() {
     let clients: Clients = Arc::new(Mutex::new(Vec::new()));
-    let epoch: OutputEpoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let epoch: OutputEpoch = Arc::default();
     let sink = pane_output_sink(&clients, PaneId(3), &epoch);
 
     let (tx, rx) = client_channel();
@@ -4463,61 +4480,297 @@ fn an_idle_accept_loop_parks_until_something_wakes_it() {
     );
 }
 
-/// IMP-004: an idle cadence worker sleeps until its scrape tick, a second
-/// away, and to nothing shorter. Before, a 10 ms tick ended its sleep a
-/// hundred times a second. The worker runs on its own clock here, so no
-/// other test's daemon can wake it, and the waits only bound a failure: a
-/// slow host delays the ticks, it cannot make them come sooner.
-#[test]
-fn an_idle_cadence_worker_keeps_only_its_scrape_tick() {
-    let (tree, clients) = quiet_harness();
-    let clock = Arc::new(crate::mux::background::Signal::new());
-    let shutdown = ShutdownSignal::new().expect("a wake pipe");
-    let idle = Arc::default();
-    let handles = CadenceHandles {
-        tree: Arc::clone(&tree),
-        clients,
+/// The cadence worker's handles for a test that drives the loop on a clock
+/// of its own, so no other server's output or command reaches it. Both
+/// backstops are an hour away: a loop that still reacts does so because
+/// something woke it.
+fn parked_cadence(
+    tree: &Arc<Mutex<MuxTree>>,
+    clients: &Clients,
+    output_epoch: OutputEpoch,
+    shutdown: ShutdownSignal,
+    clock: crate::mux::background::Clock,
+    idle: Arc<IdleCounters>,
+) -> CadenceHandles {
+    CadenceHandles {
+        tree: Arc::clone(tree),
+        clients: Arc::clone(clients),
         engine: crate::mux::scrape::ScrapeEngine::bundled(),
-        shutdown: shutdown.clone(),
+        shutdown,
         config: None,
         persist_tx: None,
-        output_epoch: Arc::default(),
+        output_epoch,
         exit_request: Arc::default(),
         persisting: false,
         reap_interval: Duration::from_secs(3600),
-        clock: Arc::clone(&clock),
-        idle: Arc::clone(&idle),
-    };
-    let started = std::time::Instant::now();
+        scrape_backstop: Duration::from_secs(3600),
+        clock,
+        idle,
+    }
+}
+
+/// A tally on `clock`, so a pane's output wakes only a worker parked on
+/// that clock.
+#[cfg(unix)]
+fn tally_on(clock: &crate::mux::background::Clock) -> OutputEpoch {
+    Arc::new(crate::mux::server::broadcast::OutputTally::on(Arc::clone(
+        clock,
+    )))
+}
+
+/// Give `pane` the output sink a running server gives it, on `epoch`.
+#[cfg(unix)]
+fn wire_pane_output(
+    tree: &Arc<Mutex<MuxTree>>,
+    clients: &Clients,
+    pane: PaneId,
+    epoch: &OutputEpoch,
+) {
+    let sink = pane_output_sink(clients, pane, epoch);
+    tree.lock()
+        .pane_mut(pane)
+        .expect("the pane")
+        .on_output_sink(OutputSink(Arc::new(sink)));
+}
+
+/// IMP-004: with nothing to do, the cadence worker has no deadline at all.
+/// It used to keep a one-second scrape tick and a five-second progress tick
+/// whether or not anything had changed, and those were most of what an idle
+/// daemon paid. One scrape runs at startup; after it, with no output and no
+/// command, nothing ends its sleep.
+#[test]
+fn an_idle_cadence_worker_parks_until_something_wakes_it() {
+    let (tree, clients) = quiet_harness();
+    let clock = Arc::new(crate::mux::background::Signal::new());
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
+    let idle: Arc<IdleCounters> = Arc::default();
+    let handles = parked_cadence(
+        &tree,
+        &clients,
+        Arc::default(),
+        shutdown.clone(),
+        clock.clone(),
+        Arc::clone(&idle),
+    );
     let worker = std::thread::spawn(move || run_cadence_loop(&handles));
 
-    // The first sleep that ends by its own deadline is the scrape tick.
-    let deadline = started + Duration::from_secs(30);
-    while idle.cadence_deadlines.load(Ordering::Relaxed) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no deadline ended the worker's sleep in 30 s"
-        );
+    std::thread::sleep(Duration::from_millis(2500));
+    let deadlines = idle.cadence_deadlines.load(Ordering::Relaxed);
+    let scrapes = idle.scrapes.load(Ordering::Relaxed);
+    let progress = idle.progress_deadlines.load(Ordering::Relaxed);
+
+    shutdown.request();
+    clock.wake();
+    assert!(join_bounded(worker, Duration::from_secs(10)));
+
+    assert_eq!(
+        deadlines, 0,
+        "a deadline ended the worker's sleep with nothing to do"
+    );
+    assert_eq!(
+        scrapes, 1,
+        "one scrape at startup, then none without output or a command"
+    );
+    assert_eq!(
+        progress, 0,
+        "the progress interval was armed with no claimed pane running"
+    );
+}
+
+/// Output is what the scrape pass reads. A pane that prints wakes the
+/// cadence worker, which scrapes once the interval allows; before it prints
+/// and after it stops, the worker is parked. The worker and the pane's
+/// output share a clock of their own, so the output is the only thing that
+/// reaches the worker.
+#[cfg(unix)]
+#[test]
+fn pane_output_wakes_the_cadence_worker_for_a_scrape() {
+    use std::str::FromStr as _;
+
+    let (tree, clients) = harness();
+    dispatch(
+        "new-session -s s -x 80 -y 24 -- /bin/sh -c 'sleep 2; echo hi'",
+        1,
+        &tree,
+        &clients,
+        None,
+    );
+    let clock = Arc::new(crate::mux::background::Signal::new());
+    let epoch = tally_on(&clock);
+    wire_pane_output(
+        &tree,
+        &clients,
+        PaneId::from_str("%0").expect("a pane id"),
+        &epoch,
+    );
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
+    let idle: Arc<IdleCounters> = Arc::default();
+    let handles = parked_cadence(
+        &tree,
+        &clients,
+        Arc::clone(&epoch),
+        shutdown.clone(),
+        clock.clone(),
+        Arc::clone(&idle),
+    );
+    let worker = std::thread::spawn(move || run_cadence_loop(&handles));
+
+    // The startup scrape has run, and the pane has printed nothing.
+    std::thread::sleep(Duration::from_millis(1200));
+    let before = idle.scrapes.load(Ordering::Relaxed);
+    // The pane prints at two seconds.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while idle.scrapes.load(Ordering::Relaxed) == before && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let first_tick = started.elapsed();
-    let at_first_tick = idle.cadence_deadlines.load(Ordering::Relaxed);
+    let at_print = idle.scrapes.load(Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(1500));
-    let later = idle.cadence_deadlines.load(Ordering::Relaxed);
+    let after = idle.scrapes.load(Ordering::Relaxed);
+
+    shutdown.request();
+    clock.wake();
+    assert!(join_bounded(worker, Duration::from_secs(10)));
+
+    assert_eq!(
+        before, 1,
+        "the startup scrape, and no other before the pane printed"
+    );
+    assert_eq!(
+        at_print, 2,
+        "the pane's output woke the worker for one scrape"
+    );
+    assert_eq!(
+        after, 2,
+        "a pane that has stopped printing is not scraped again"
+    );
+}
+
+/// A pane that floods costs the cadence worker one scrape per interval and
+/// one pass per scrape. The output wake is coalesced: the first chunk after
+/// a scrape wakes the worker and the rest only count, where one wake per
+/// chunk would run a pass for each of them.
+#[cfg(unix)]
+#[test]
+fn a_flooding_pane_costs_one_scrape_per_interval() {
+    use std::str::FromStr as _;
+
+    let (tree, clients) = harness();
+    dispatch(
+        "new-session -s s -x 80 -y 24 -- /bin/sh -c 'yes & sleep 4; kill $!'",
+        1,
+        &tree,
+        &clients,
+        None,
+    );
+    let clock = Arc::new(crate::mux::background::Signal::new());
+    let epoch = tally_on(&clock);
+    wire_pane_output(
+        &tree,
+        &clients,
+        PaneId::from_str("%0").expect("a pane id"),
+        &epoch,
+    );
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
+    let idle: Arc<IdleCounters> = Arc::default();
+    let handles = parked_cadence(
+        &tree,
+        &clients,
+        Arc::clone(&epoch),
+        shutdown.clone(),
+        clock.clone(),
+        Arc::clone(&idle),
+    );
+    let worker = std::thread::spawn(move || run_cadence_loop(&handles));
+
+    // Four seconds of output, then a pane that has exited.
+    std::thread::sleep(Duration::from_millis(4500));
+    let scrapes = idle.scrapes.load(Ordering::Relaxed);
+    let passes = idle.passes.load(Ordering::Relaxed);
 
     shutdown.request();
     clock.wake();
     assert!(join_bounded(worker, Duration::from_secs(10)));
 
     assert!(
-        first_tick >= Duration::from_millis(900),
-        "a sleep ended by its own deadline after {first_tick:?}: something \
-         shorter than the scrape tick is ticking"
+        (3..=8).contains(&scrapes),
+        "about one scrape per second of output, got {scrapes}"
     );
     assert!(
-        later <= at_first_tick + 4,
-        "about one scrape tick per second, got {} more in 1.5 s",
-        later - at_first_tick
+        passes <= scrapes * 3 + 8,
+        "one pass per scrape under a flood, got {passes} passes for {scrapes} scrapes"
+    );
+}
+
+/// A claim whose agent is gone is cleared by the scrapes alone. The first
+/// finds the agent absent; a second, one interval later, confirms it. That
+/// second scrape is a deadline, because a dead agent sends no output and
+/// no command, and the deadline stays armed only while a claim waits on
+/// it. The progress interval is armed meanwhile: a claimed pane is running.
+#[cfg(unix)]
+#[test]
+fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
+    use crate::mux::hooks::handle_report;
+    use std::str::FromStr as _;
+
+    let (tree, clients) = harness();
+    dispatch(
+        "new-session -s s -x 80 -y 24 -- /bin/sleep 60",
+        1,
+        &tree,
+        &clients,
+        None,
+    );
+    let pane_id = PaneId::from_str("%0").expect("a pane id");
+    let report = r#"{"id":1,"method":"pane.report_agent","params":{"pane_id":"%0","agent":"kimi","state":"working","seq":1,"source":"par-mux:test"}}"#;
+    let (reply, _) = handle_report(report, &tree);
+    assert!(reply.contains("\"result\":\"ok\""), "{reply}");
+
+    let clock = Arc::new(crate::mux::background::Signal::new());
+    let shutdown = ShutdownSignal::new().expect("a wake pipe");
+    let idle: Arc<IdleCounters> = Arc::default();
+    let handles = parked_cadence(
+        &tree,
+        &clients,
+        Arc::default(),
+        shutdown.clone(),
+        clock.clone(),
+        Arc::clone(&idle),
+    );
+    let worker = std::thread::spawn(move || run_cadence_loop(&handles));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut cleared = false;
+    while Instant::now() < deadline {
+        cleared = tree
+            .lock()
+            .pane(pane_id)
+            .is_some_and(|pane| pane.agent_claim().is_none());
+        if cleared {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The claim is cleared inside the scrape; the worker counts the scrape
+    // once the pass is done.
+    std::thread::sleep(Duration::from_millis(100));
+    let progress = idle.progress_deadlines.load(Ordering::Relaxed);
+    let scrapes = idle.scrapes.load(Ordering::Relaxed);
+
+    shutdown.request();
+    clock.wake();
+    assert!(join_bounded(worker, Duration::from_secs(10)));
+
+    assert!(
+        cleared,
+        "the claim outlived its agent: no second scrape confirmed the mismatch"
+    );
+    assert_eq!(
+        scrapes, 2,
+        "one scrape found the agent gone and one confirmed it"
+    );
+    assert!(
+        progress >= 1,
+        "the progress interval was not armed while a claimed pane was running"
     );
 }
 

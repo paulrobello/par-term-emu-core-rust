@@ -22,7 +22,7 @@
 //!
 //! Three seams, each carrying the tests for its own code: `source` (where
 //! pattern sets come from), `matcher` (a pattern file's grammar and its
-//! evaluation against a pane snapshot), and `tick` (the heartbeat pass that
+//! evaluation against a pane snapshot), and `tick` (the pass that
 //! writes transitions into pane metadata and returns the notifications).
 //! Every item the rest of the crate reaches at the historical
 //! `crate::mux::scrape::` path is re-exported below.
@@ -36,4 +36,4 @@ pub use source::ScrapeEngine;
 pub use tick::scrape_tick;
 #[cfg(all(test, unix))]
 pub(crate) use tick::scrape_tick_with;
-pub(crate) use tick::{classify_claimed_pane, evaluate_pane};
+pub(crate) use tick::{classify_claimed_pane, evaluate_pane, liveness_confirm_pending};

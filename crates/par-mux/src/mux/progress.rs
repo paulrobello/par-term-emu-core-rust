@@ -8,10 +8,11 @@
 //! derivation, and the agent's own argv marks the pane print-mode.
 //!
 //! Cadence and cost: the daemon's cadence loop runs this every
-//! [`PROGRESS_INTERVAL`], not on the per-second scrape tick, because it
-//! reads the OS process table (the `sysctl` snapshot the scrape tick takes)
-//! plus one sysinfo pass over each claimed pane's process tree — all off
-//! the tree lock, the discipline every process-table read here keeps. The
+//! [`PROGRESS_INTERVAL`] while a claimed pane is running, and keeps no
+//! interval otherwise, because it reads the OS process table (the `sysctl`
+//! snapshot the scrape pass takes) plus one sysinfo pass over each claimed
+//! pane's process tree — all off the tree lock, the discipline every
+//! process-table read here keeps. The
 //! first observation of each signal is a baseline, never progress.
 
 use crate::mux::foreground::ProcessTable;
@@ -296,6 +297,14 @@ fn apply(tree: &Arc<Mutex<MuxTree>>, measured: Vec<(PaneId, ProgressSample)>) {
             }
         }
     });
+}
+
+/// Whether any claimed pane is running, and so whether [`progress_tick`]
+/// has anything to sample. The cadence worker keeps its progress deadline
+/// only while this holds: a daemon whose panes carry no claim never wakes
+/// for progress.
+pub(crate) fn tracks_any(tree: &Arc<Mutex<MuxTree>>) -> bool {
+    !collect(tree).is_empty()
 }
 
 /// One progress tick over the real process table and sysinfo's CPU clock.

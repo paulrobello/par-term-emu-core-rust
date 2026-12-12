@@ -304,6 +304,9 @@ pub(super) fn serve_pane_connection(
                 if let Some(notification) = broadcast {
                     record_and_broadcast(tree, clients, &notification);
                 }
+                // A report through an endpoint is not a command, so dispatch
+                // does not wake the cadence worker for the claim it wrote.
+                crate::mux::background::wake();
                 if write_line(&mut writer, &reply, &never_evicted).is_err() {
                     break;
                 }

@@ -72,7 +72,7 @@ impl Metrics {
 
 impl Metrics {
     /// Fold the current live counts into the up/down gauges. The daemon's
-    /// cadence loop calls this once a second; only the delta since the last
+    /// cadence loop calls this on each of its passes; only the delta since the last
     /// sync is added, so the cumulative sum always reads the live count.
     /// Sync instead of transactional ±1 keeps the gauges restore-proof:
     /// after a daemon restart the first sync corrects each series in one
