@@ -3217,6 +3217,355 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
     drop(client);
 }
 
+/// Linux only. The size (kB) of the stack mapping of every live thread of
+/// this process whose `comm` is `name`. Thread stacks carry no name in
+/// `maps`, so the stack pointer procfs reports for a parked thread picks
+/// the mapping; a thread that is running, or exits between the two reads,
+/// is skipped.
+#[cfg(target_os = "linux")]
+fn thread_stack_sizes(name: &str) -> Vec<u64> {
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("this process's maps");
+    let ranges: Vec<(u64, u64)> = maps
+        .lines()
+        .filter_map(|line| {
+            let (first, last) = line.split_once(' ')?.0.split_once('-')?;
+            Some((
+                u64::from_str_radix(first, 16).ok()?,
+                u64::from_str_radix(last, 16).ok()? + 1,
+            ))
+        })
+        .collect();
+    let mut sizes = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/task").expect("this process's tasks") {
+        let task = entry.expect("task entry").path();
+        let Ok(comm) = std::fs::read_to_string(task.join("comm")) else {
+            continue;
+        };
+        if comm.trim() != name {
+            continue;
+        }
+        let Ok(syscall) = std::fs::read_to_string(task.join("syscall")) else {
+            continue;
+        };
+        let mut fields = syscall.split_whitespace();
+        let _pc = fields.next_back();
+        let Some(sp) = fields
+            .next_back()
+            .and_then(|value| u64::from_str_radix(value.strip_prefix("0x")?, 16).ok())
+        else {
+            continue;
+        };
+        if let Some((first, last)) = ranges
+            .iter()
+            .find(|(first, last)| *first <= sp && sp < *last)
+        {
+            sizes.push((last - first) / 1024);
+        }
+    }
+    sizes
+}
+
+/// How many live threads of this process carry `comm` `name` (Linux).
+#[cfg(target_os = "linux")]
+fn thread_count(name: &str) -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .expect("this process's tasks")
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|comm| comm.trim() == name)
+        })
+        .count()
+}
+
+/// One connection served by a raw accept loop on a process-free tree, so
+/// the tests below can drive a client at `handle_client` with no daemon:
+/// the tree, the registry, the socket path to connect to, and the
+/// directory that holds the socket (dropped by the test when it ends).
+fn one_connection_listener(
+    tag: &str,
+) -> (Arc<Mutex<MuxTree>>, Clients, PathBuf, tempfile::TempDir) {
+    let dir = temp_dir();
+    let socket_path = dir.path().join(format!("{tag}.sock"));
+    let listener = bind_local_listener(&socket_path).expect("binds the test listener");
+    let (tree, clients) = harness();
+    let (serve_tree, registry) = (Arc::clone(&tree), Arc::clone(&clients));
+    // The daemon's own reader-thread spawn, so the thread this hands
+    // `handle_client` carries the production name and stack.
+    spawn_client_reader(move || {
+        if let Ok((stream, abort)) = crate::mux::ipc::accept_connection(&listener) {
+            handle_client(
+                stream,
+                serve_tree,
+                registry,
+                None,
+                None,
+                abort,
+                None,
+                std::sync::Arc::default(),
+                None,
+            );
+        }
+    })
+    .expect("spawns the test's reader thread");
+    (tree, clients, socket_path, dir)
+}
+
+/// PM-036: a connection's reader and writer threads are the cost that grows
+/// with every observer. A release daemon spawns both on small explicit
+/// stacks; a debug build keeps the platform default (see
+/// `CLIENT_READER_STACK`). Linux only: the sizes are read from procfs, so
+/// this pins what was really mapped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connections_threads_run_on_the_profiles_stack_sizes() {
+    use crate::mux::ipc::connect_local_stream;
+    use std::io::Write;
+
+    let (_tree, clients, socket_path, _dir) = one_connection_listener("thread-stacks");
+    let mut client = connect_local_stream(&socket_path).expect("connects");
+    client
+        .write_all(b"list-sessions\n")
+        .expect("sends a command");
+    // Registration happens on the first command, after the writer spawned.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while clients.lock().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the connection never registered"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // procfs names a thread by its first 15 characters, which cuts the
+    // writer's name one character short.
+    for (thread, stack) in [
+        ("par-mux-client", CLIENT_READER_STACK),
+        ("par-mux-client-", CLIENT_WRITER_STACK),
+    ] {
+        let mut sizes = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while sizes.is_empty() && std::time::Instant::now() < deadline {
+            sizes = thread_stack_sizes(thread);
+            if sizes.is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(!sizes.is_empty(), "no live {thread} thread to measure");
+        for kb in sizes {
+            match stack {
+                Some(bytes) => assert!(
+                    kb as usize <= bytes / 1024 + 64,
+                    "{thread}: a {kb} kB stack exceeds its {} KiB budget",
+                    bytes / 1024
+                ),
+                None => assert!(
+                    kb >= 1024,
+                    "{thread}: a {kb} kB stack is trimmed in a debug build, where a panic \
+                     needs the platform default"
+                ),
+            }
+        }
+    }
+}
+
+/// PM-036: a raw pane stream costs its connection two threads, not three.
+/// The stream's end check used to own one thread per observer, polling at
+/// the eviction cadence; the connection's reader thread, which already
+/// wakes at that cadence, now runs the check, and the stream still ends
+/// with its pane. Linux only: threads are counted by name through procfs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pane_stream_adds_no_watch_thread() {
+    use crate::mux::dispatch::{dispatch_command, Ctx};
+    use crate::mux::ipc::connect_local_stream;
+    use std::io::{BufRead, BufReader, Write};
+
+    let (tree, clients, socket_path, _dir) = one_connection_listener("stream-threads");
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let created = dispatch_command(
+        parse_command("new-session -s s").expect("parses"),
+        &Ctx {
+            layouts_dir: None,
+            output_epoch: &__output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+        },
+        None,
+        None,
+    );
+    assert!(!reply_is_error(&created), "new-session failed: {created}");
+
+    let mut client = connect_local_stream(&socket_path).expect("connects");
+    let reader_half = client.try_clone().expect("clones the client stream");
+    client
+        .write_all(b"observe-pane -t %0\n")
+        .expect("sends observe-pane");
+    let mut reader = BufReader::new(reader_half);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).expect("reads a line");
+        if line.starts_with("%end") {
+            break;
+        }
+        assert!(
+            !line.starts_with("%error"),
+            "observe-pane refused: {line:?}"
+        );
+    }
+    // One poll interval is when the per-observer thread used to appear.
+    let mut watchers = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        watchers = watchers.max(thread_count("par-mux-stream-"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        watchers, 0,
+        "a raw pane stream spawned a watch thread per observer"
+    );
+
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let killed = dispatch_command(
+        parse_command("kill-pane -t %0").expect("parses"),
+        &Ctx {
+            layouts_dir: None,
+            output_epoch: &__output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 2,
+            shutdown: None,
+            config: None,
+            client_id: None,
+        },
+        None,
+        None,
+    );
+    assert!(!reply_is_error(&killed), "kill-pane failed: {killed}");
+    let mut timeline = Vec::new();
+    let mut saw_exit = false;
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line == "%exit\n" {
+                    saw_exit = true;
+                }
+                timeline.push(line.clone());
+            }
+        }
+    }
+    assert!(
+        saw_exit,
+        "%exit still ends the stream; timeline: {timeline:#?}"
+    );
+}
+
+/// A raw observer that stops reading is evicted once its pane is gone. Its
+/// `%exit` cannot be delivered, so the connection is flagged and torn down
+/// after the stream-end grace (5 s) instead of pinning its queue for as
+/// long as the client holds the socket. Not load-sensitive: every wait only bounds a
+/// failure.
+#[test]
+fn a_wedged_observer_is_evicted_after_its_stream_ends() {
+    use crate::mux::dispatch::{dispatch_command, Ctx};
+    use crate::mux::ipc::connect_local_stream;
+    use std::io::Write;
+
+    let (tree, clients, socket_path, _dir) = one_connection_listener("stream-wedged");
+    fn ctx<'a>(
+        tree: &'a Arc<Mutex<MuxTree>>,
+        clients: &'a Clients,
+        output_epoch: &'a crate::mux::server::OutputEpoch,
+        command_number: u32,
+    ) -> Ctx<'a> {
+        Ctx {
+            layouts_dir: None,
+            output_epoch,
+            tree,
+            clients,
+            command_number,
+            shutdown: None,
+            config: None,
+            client_id: None,
+        }
+    }
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let created = dispatch_command(
+        parse_command("new-session -s s").expect("parses"),
+        &ctx(&tree, &clients, &__output_epoch, 1),
+        None,
+        None,
+    );
+    assert!(!reply_is_error(&created), "new-session failed: {created}");
+
+    // The client sends its one command and never reads again.
+    let mut client = connect_local_stream(&socket_path).expect("connects");
+    client
+        .write_all(b"observe-pane -t %0\n")
+        .expect("sends observe-pane");
+    let registered = std::time::Instant::now() + Duration::from_secs(30);
+    while clients.lock().is_empty() {
+        assert!(
+            std::time::Instant::now() < registered,
+            "the stream never registered"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Far more than the socket buffers hold, under the client's queue
+    // budget (8 MiB): the writer drains what the buffers take and parks.
+    for _ in 0..112 {
+        push_to_clients(&clients, format!("%output %0 {}\n", "x".repeat(64 * 1024)));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let client_id = clients.lock()[0].0;
+    // The flag outlives the registry entry: the teardown that follows the
+    // eviction removes the entry at once, so reading the flag through the
+    // registry could miss it.
+    let evicted = clients
+        .lock()
+        .iter()
+        .find(|(id, ..)| *id == client_id)
+        .map(|(_, _, queued, evicted, ..)| (queued.load(Ordering::Relaxed), Arc::clone(evicted)))
+        .expect("the observer stays registered");
+    assert!(
+        evicted.0 > 4 * 1024 * 1024,
+        "the observer is not wedged: only {} bytes stayed queued",
+        evicted.0
+    );
+    let evicted = evicted.1;
+
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let killed = dispatch_command(
+        parse_command("kill-pane -t %0").expect("parses"),
+        &ctx(&tree, &clients, &__output_epoch, 2),
+        None,
+        None,
+    );
+    assert!(!reply_is_error(&killed), "kill-pane failed: {killed}");
+
+    let flagged_by = std::time::Instant::now() + Duration::from_secs(30);
+    while !evicted.load(Ordering::Relaxed) {
+        assert!(
+            std::time::Instant::now() < flagged_by,
+            "the wedged observer was never flagged after its stream ended"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let gone_by = std::time::Instant::now() + Duration::from_secs(30);
+    while clients.lock().iter().any(|(id, ..)| *id == client_id) {
+        assert!(
+            std::time::Instant::now() < gone_by,
+            "the wedged observer never left the registry"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Card 01a1a5c2's deterministic regression: the `%exit` teardown item can
 /// sit in the client's queue while the writer is slow (here: held by the
 /// test-only writer delay), and the connection's eviction flag must stay

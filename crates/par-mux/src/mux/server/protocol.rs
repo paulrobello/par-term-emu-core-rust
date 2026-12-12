@@ -74,14 +74,17 @@ pub(super) fn read_control_line<R: BufRead>(reader: &mut R, evicted: &AtomicBool
     read_control_line_within(reader, evicted, PARTIAL_LINE_STALL)
 }
 
-/// [`read_control_line`] with the partial-line stall bound injected: a
-/// poll wake that finds a partly received line unchanged for `stall` ends
-/// the connection ([`PARTIAL_LINE_STALL`]), and a wake that finds new bytes
-/// restarts the clock.
-pub(super) fn read_control_line_within<R: BufRead>(
+/// [`read_control_line`] with the partial-line stall bound injected, and
+/// `on_wake` run at each recv-timeout wake: a poll wake that finds a partly
+/// received line unchanged for `stall` ends the connection
+/// ([`PARTIAL_LINE_STALL`]), and a wake that finds new bytes restarts the
+/// clock. The wake already exists for eviction and the stall bound; a raw
+/// pane stream's watch rides it instead of a thread of its own.
+pub(super) fn read_control_line_waking<R: BufRead>(
     reader: &mut R,
     evicted: &AtomicBool,
     stall: Duration,
+    mut on_wake: impl FnMut(),
 ) -> ControlLine {
     let mut buf: Vec<u8> = Vec::new();
     let mut last_len = 0;
@@ -93,6 +96,7 @@ pub(super) fn read_control_line_within<R: BufRead>(
             Ok(LineFill::Oversize) => return ControlLine::Oversize,
             Ok(LineFill::Complete) => break,
             Err(err) if is_poll_wake(&err) => {
+                on_wake();
                 if evicted.load(Ordering::Relaxed) {
                     return ControlLine::Closed;
                 }
@@ -115,6 +119,15 @@ pub(super) fn read_control_line_within<R: BufRead>(
         Ok(line) => ControlLine::Line(line),
         Err(err) => ControlLine::Undecodable(err.as_bytes().len()),
     }
+}
+
+/// [`read_control_line`] with the partial-line stall bound injected.
+pub(super) fn read_control_line_within<R: BufRead>(
+    reader: &mut R,
+    evicted: &AtomicBool,
+    stall: Duration,
+) -> ControlLine {
+    read_control_line_waking(reader, evicted, stall, || {})
 }
 
 /// True when a dispatch reply block ends in `%error` — the daemon's

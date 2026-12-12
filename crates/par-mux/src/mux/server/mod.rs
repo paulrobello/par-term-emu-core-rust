@@ -552,10 +552,7 @@ impl MuxServer {
                     // limit) drops the stream, closing that one connection:
                     // `std::thread::spawn` would panic the accept thread
                     // and take every session down with it.
-                    if let Err(err) = std::thread::Builder::new()
-                        .name("par-mux-client".into())
-                        .spawn(serve)
-                    {
+                    if let Err(err) = spawn_client_reader(serve) {
                         log::warn!(
                             "par-mux: refusing a connection, cannot spawn its thread ({err})"
                         );

@@ -71,6 +71,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a257347293.
 
 ### Changed
+- par-mux: a control client or observer costs the daemon less. Each
+  connection's reader and writer threads run on 384 KiB and 128 KiB stacks
+  in a release build (the platform default is 2 MiB), and a raw pane
+  stream (`observe-pane`/`control-pane`) no longer has a thread of its own
+  on Unix: its end-of-stream check runs on the connection's reader thread.
+  One more observer adds two threads and 0.7 MiB of address space on Linux
+  or 0.9 MiB on macOS, where it added two threads and 4.2 to 4.4 MiB, or
+  three threads and 6.3 to 6.6 MiB for a raw pane stream (arm64 release
+  builds, 100 observers). Debug builds keep the default stacks. See "What a
+  connection costs" in `docs/MUX.md`. Card 01a2614bf221752b90dcdc1faf498c55.
 - par-mux attach: the border style once named `herdr` is named `boxes` (a
   full box around every pane; still the default). The settings dialog, the
   help panel, the status flash and this manual use the new name; the old
