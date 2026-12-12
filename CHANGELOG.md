@@ -130,6 +130,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- streaming: two dials to the same new mux pane at once no longer drop
+  one of them. The dial that lost the race was answered "Session not
+  found" and its socket closed right after the upgrade, because the
+  winning dial registers its session only after its handshake. That dial
+  now waits up to 2 s for the registration and joins the session. A
+  session the registry then refuses (the session cap was reached in
+  between) is torn back down in the factory, where it used to stay and
+  make every later dial to that id fail. Refused connections are still
+  decided after the upgrade and close without a close frame; this is now
+  documented in `docs/STREAMING.md` ("Refused connections").
+  Card 01a269caa8c8755489827ee69bd404cf.
 - par-mux: the Medium and Low findings of the 0.98.0 adversarial test
   report (card 01a25bb7c95774758602b064c53c58b1), one commit each.
   Client: `machine list` prints its documented column order and `machine

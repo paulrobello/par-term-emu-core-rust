@@ -1933,6 +1933,57 @@ fn dead_upstream_closes_the_mirror_off_the_runtime() {
     });
 }
 
+/// Two dials to the same new pane at once are both admitted (card
+/// 01a269ca). The factory answers the second dial `SessionExists` as soon
+/// as the first dial's handshake is done, and the first registers its
+/// session only after that, so the second used to fail with
+/// `SessionNotFound`, which the client saw as a close right after its
+/// upgrade. One round per fresh pane: the window is the gap between one
+/// dial's handshake and its registration.
+#[test]
+fn two_dials_to_the_same_new_pane_are_both_admitted() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let mut last = pane;
+
+    for round in 0..6 {
+        let fresh = control
+            .send(&format!("split-window -h -t {last}"))
+            .expect("split")
+            .join("")
+            .trim()
+            .to_string();
+        last = fresh.clone();
+        let params = || ConnectionParams {
+            session_id: format!("pane-{}", fresh.trim_start_matches('%')),
+            readonly: true,
+            preset: None,
+            metadata: false,
+        };
+        let dial = || {
+            let server = Arc::clone(&server);
+            let params = params();
+            rt.spawn_blocking(move || {
+                server
+                    .resolve_session(&params)
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            })
+        };
+        let first = dial();
+        let second = dial();
+        let (first, second) = rt.block_on(async { (first.await.unwrap(), second.await.unwrap()) });
+        assert_eq!(first, Ok(()), "round {round}: the first dial is admitted");
+        assert_eq!(
+            second,
+            Ok(()),
+            "round {round}: the second dial joins the first dial's session"
+        );
+    }
+}
+
 /// PaneCreateRequest's daemon leg: `pane_create` runs `new-window -t` on
 /// the daemon and resolves the new window's single pane. The window and
 /// pane exist in the target session afterwards, verified through a

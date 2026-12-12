@@ -213,6 +213,158 @@ async fn max_clients_reached_rejects_before_session_spawn() {
     assert_eq!(spawns.load(Ordering::Relaxed), 1);
 }
 
+/// A factory shaped like the par-mux one (card 01a269ca): it registers a
+/// session in its own map while its handshake runs, and a second create for
+/// the same id answers `SessionExists`. The first create holds until the
+/// test releases it, which is after the second dial has already been told
+/// the session exists and before the first dial has registered anything.
+struct RacingFactory {
+    known: Mutex<Vec<String>>,
+    release: std::sync::Barrier,
+}
+
+impl SessionFactory for RacingFactory {
+    fn create_session(
+        &self,
+        session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        _shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        let mut known = self.known.lock();
+        if known.iter().any(|id| id == session_id) {
+            return Err(StreamingError::SessionExists(session_id.to_string()));
+        }
+        known.push(session_id.to_string());
+        drop(known);
+        self.release.wait();
+        Ok(SessionFactoryResult {
+            terminal: Arc::new(RwLock::new(Terminal::new(80, 24))),
+            pty_writer: None,
+        })
+    }
+    fn setup_session(
+        &self,
+        _session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        Ok(())
+    }
+    fn teardown_session(&self, _session_id: &str) {}
+}
+
+fn params_for(session_id: &str) -> ConnectionParams {
+    ConnectionParams::from_uri_query(Some(&format!("session={session_id}")))
+}
+
+/// Two dials to the same new session id at once: the second is told by the
+/// factory that the session exists while the first has not registered it
+/// yet. It used to answer `SessionNotFound` and the client saw a socket
+/// close right after its upgrade; it now waits for the first dial's
+/// registration and joins it.
+#[tokio::test]
+async fn a_second_dial_joins_the_session_the_first_dial_is_still_registering() {
+    let factory = Arc::new(RacingFactory {
+        known: Mutex::new(Vec::new()),
+        release: std::sync::Barrier::new(2),
+    });
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig::default(),
+        factory.clone(),
+    ));
+
+    let first = {
+        let server = Arc::clone(&server);
+        tokio::task::spawn_blocking(move || server.resolve_session(&params_for("pane-0")))
+    };
+    // The first dial is inside the factory's handshake now.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = {
+        let server = Arc::clone(&server);
+        tokio::task::spawn_blocking(move || server.resolve_session(&params_for("pane-0")))
+    };
+    // The second dial has its `SessionExists` by now and nothing is registered.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        server.get_session("pane-0").is_none(),
+        "the first dial must still be inside its handshake"
+    );
+
+    factory.release.wait();
+
+    let first = first.await.unwrap().expect("the first dial registers");
+    let second = second.await.unwrap().expect("the second dial joins it");
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "both dials reach the same session"
+    );
+}
+
+/// A factory that answers every create and records its teardowns.
+struct RecordingFactory {
+    torn_down: Mutex<Vec<String>>,
+}
+
+impl SessionFactory for RecordingFactory {
+    fn create_session(
+        &self,
+        _session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        _shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        Ok(SessionFactoryResult {
+            terminal: Arc::new(RwLock::new(Terminal::new(80, 24))),
+            pty_writer: None,
+        })
+    }
+    fn setup_session(
+        &self,
+        _session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        Ok(())
+    }
+    fn teardown_session(&self, session_id: &str) {
+        self.torn_down.lock().push(session_id.to_string());
+    }
+}
+
+/// A session the factory created but the registry then refused (the
+/// session cap was reached meanwhile) is torn back down. Left in place, the
+/// factory keeps answering `SessionExists` for an id that is registered
+/// nowhere, and every later dial to it fails.
+#[tokio::test]
+async fn a_session_the_registry_refuses_is_torn_back_down() {
+    let factory = Arc::new(RecordingFactory {
+        torn_down: Mutex::new(Vec::new()),
+    });
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig {
+            max_sessions: 1,
+            ..StreamingConfig::default()
+        },
+        factory.clone(),
+    ));
+    server
+        .resolve_session(&params_for("the-only-seat"))
+        .expect("takes the only seat");
+
+    let refused = server.resolve_session(&params_for("over-capacity"));
+    assert!(
+        matches!(refused, Err(StreamingError::MaxSessionsReached)),
+        "{refused:?}"
+    );
+    let torn_down = factory.torn_down.lock();
+    assert_eq!(
+        torn_down.as_slice(),
+        ["over-capacity"],
+        "the factory forgets the session the registry refused"
+    );
+}
+
 #[tokio::test]
 async fn test_default_session_exists() {
     let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));

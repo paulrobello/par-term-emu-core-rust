@@ -2,6 +2,15 @@
 //! lookup/resolution, the idle reaper, and broadcaster health.
 
 use super::*;
+use std::time::{Duration, Instant};
+
+/// How long a dial that the factory answered `SessionExists` waits for the
+/// other dial's registration. That dial registers as soon as its handshake
+/// returns, so the bound only matters when it fails in between.
+const SESSION_JOIN_WAIT: Duration = Duration::from_secs(2);
+
+/// How often that dial looks at the registry while it waits.
+const SESSION_JOIN_POLL: Duration = Duration::from_millis(2);
 
 impl StreamingServer {
     /// Check if the server can accept more clients
@@ -195,12 +204,9 @@ impl StreamingServer {
                 Err(StreamingError::SessionExists(_)) => {
                     // A concurrent admission created this session while
                     // this handshake waited on the factory's handshake
-                    // lock (ARC-003): join the registered session.
-                    let _lifecycle = self.session_lifecycle.lock();
-                    return self
-                        .sessions
-                        .get(session_id)
-                        .ok_or_else(|| StreamingError::SessionNotFound(session_id.clone()));
+                    // lock (ARC-003): join the session it registers, which
+                    // happens right after that handshake.
+                    return self.join_registered(session_id, Instant::now() + SESSION_JOIN_WAIT);
                 }
                 other => other?,
             };
@@ -228,10 +234,18 @@ impl StreamingServer {
             // the registry insert and the factory bookkeeping below — the
             // daemon handshake above ran without it.
             let _lifecycle = self.session_lifecycle.lock();
-
-            // Insert into registry
-            self.sessions
-                .insert(session_id.clone(), Arc::clone(&session))?;
+            if let Err(error) = self
+                .sessions
+                .insert(session_id.clone(), Arc::clone(&session))
+            {
+                drop(_lifecycle);
+                // The factory already holds this session (the par-mux
+                // factory registers its mirror during its handshake). Left
+                // there, it answers `SessionExists` for an id that is
+                // registered nowhere, and every later dial to it fails.
+                factory.teardown_session(session_id);
+                return Err(error);
+            }
             crate::streaming::metrics::Metrics::global().session_opened();
 
             // Spawn broadcaster loop BEFORE setup_session: the factory's
@@ -254,6 +268,33 @@ impl StreamingServer {
         }
 
         Err(StreamingError::SessionNotFound(session_id.clone()))
+    }
+
+    /// Wait for the session a concurrent dial is registering and return it.
+    ///
+    /// A factory answers `SessionExists` once the other dial's handshake is
+    /// done, but that dial registers the session only afterwards, and it
+    /// needs the admission lock for that: so each look takes the lock only
+    /// for the registry read. It answers `SessionNotFound` when the session
+    /// is still not registered at `deadline`, which means the other dial
+    /// failed in between.
+    fn join_registered(
+        self: &Arc<Self>,
+        session_id: &str,
+        deadline: Instant,
+    ) -> Result<Arc<StreamSessionState>> {
+        loop {
+            {
+                let _lifecycle = self.session_lifecycle.lock();
+                if let Some(session) = self.sessions.get(session_id) {
+                    return Ok(session);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(StreamingError::SessionNotFound(session_id.to_string()));
+            }
+            std::thread::sleep(SESSION_JOIN_POLL);
+        }
     }
 
     /// Resolve a session and reserve its viewer slot off the async runtime.

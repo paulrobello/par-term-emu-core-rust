@@ -1555,6 +1555,8 @@ const ws = new WebSocket('ws://localhost:8081/ws?preset=zsh');
 const ws = new WebSocket('ws://localhost:8081/ws?api_key=your-key');
 ```
 
+**Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors. Everything decided when a session is resolved comes after the `101 Switching Protocols`: the server's client cap (`max_clients`), a session id that no session factory can create, the session cap (`max_sessions`), the per-session viewer cap (`max_clients_per_session`), and a mux handshake that fails. The server logs the reason and drops the socket without sending a close frame, so the client sees a connection that opens and then closes at once (close code 1006) instead of an HTTP error. A client that needs the reason finds it in the server log.
+
 ### Sessions Endpoint (`/sessions`)
 
 Returns JSON with active sessions info:
@@ -2180,6 +2182,13 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 - Check firewall rules allow port access
 - Ensure correct protocol (ws:// for HTTP, wss:// for HTTPS)
 - Verify URL matches server address
+
+**Problem:** The socket opens and closes at once, with no close frame (code 1006)
+
+**Solutions:**
+- Admission is decided after the upgrade (see [Terminal WebSocket](#terminal-websocket-ws)), so this is a refused connection, not a transport failure. The reason is in the server log.
+- `Session not found: <id>`: the id names no pane the mux factory can mirror, or a dial was told the session already exists and it never registered. The second case is a lost race between two dials to one new pane: the later dial now waits up to 2 s for the first one's registration, so if it still happens the first dial failed in between and its own reason is logged just above.
+- `Maximum number of sessions reached` or `Maximum number of clients reached`: raise `--max-sessions` or `--max-clients`, or close viewers.
 
 **Problem:** Client connects but no output
 
