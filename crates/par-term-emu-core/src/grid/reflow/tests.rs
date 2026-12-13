@@ -1,7 +1,8 @@
 //! The tests xterm.js has for its buffer resize, ported (`Buffer.test.ts` "resize" and
 //! "buffer marked to have no scrollback", `BufferReflow.test.ts`; MIT, Copyright (c) 2017-2019
 //! The xterm.js authors), then the grid and terminal around the port. Left out: the Windows
-//! ConPTY cases and `reflowCursorLine` (neither is ported).
+//! ConPTY cases (not ported). `reflowCursorLine` is ON here: the cursor's line rewraps
+//! with every other line, with its position restored (PM-017).
 
 // The resize and reflow tests in this file are ported from xterm.js
 // (https://github.com/xtermjs/xterm.js), which is under the MIT License:
@@ -297,7 +298,9 @@ fn reflow_wraps_and_unwraps_lines() {
 }
 
 #[test]
-fn reflow_leaves_the_wrapped_line_holding_the_cursor_alone() {
+fn the_wrapped_line_holding_the_cursor_reflows_and_restores() {
+    // PM-017: the cursor's wrapped line rewraps on shrink and grows back
+    // whole, with the cursor restored to its cell offset inside the line.
     let mut buffer = buffer();
     fill_viewport_rows(&mut buffer);
     buffer.resize(5, 10);
@@ -305,7 +308,8 @@ fn reflow_leaves_the_wrapped_line_holding_the_cursor_alone() {
     buffer.resize(1, 10);
     buffer.y = 2;
     buffer.resize(5, 10);
-    assert_ne!(line(&buffer, 0), "abcde");
+    assert_eq!(line(&buffer, 0), "abcde");
+    assert_eq!((buffer.x, buffer.y), (2, 0), "the cursor follows its text");
 }
 
 #[test]
@@ -565,22 +569,27 @@ fn reflow_larger_wraps_wide_characters_correctly() {
 }
 
 #[test]
-fn reflow_larger_after_a_wide_character_was_cut_from_the_cursor_line() {
+fn the_cursor_line_keeps_its_wide_characters_through_a_shrink_and_grow() {
+    // PM-017: the cursor's wrapped line rewraps on shrink (no cut), so
+    // the wide characters are kept and growing back restores the line.
     let mut buffer = buffer();
     wide_wrapped(&mut buffer);
     buffer.y = 1;
-    // The cursor's line is not reflowed, so shrinking cuts the last wide character of each row.
     buffer.resize(11, 10);
-    assert_eq!(line(&buffer, 0), "汉语汉语汉 ");
-    assert_eq!(line(&buffer, 1), "汉语汉语汉 ");
-    assert_eq!(buffer.lines[1].trimmed_len(), 10);
-    // The cursor moves off the wrapped line, then the terminal grows by one column.
-    buffer.y = 2;
+    // No content lost: the wrapped line still holds all 12 wide chars.
+    let joined0: String = (0..buffer.lines.len())
+        .map(|index| trimmed(&buffer, index))
+        .fold(String::new(), |mut acc, text| {
+            acc.push_str(&text);
+            acc
+        });
+    assert_eq!(
+        joined0.matches('汉').count() + joined0.matches('语').count(),
+        12
+    );
     buffer.resize(12, 10);
-    assert_eq!(trimmed(&buffer, 0), "汉语汉语汉汉");
-    assert_eq!(trimmed(&buffer, 1), "语汉语汉");
-    assert!(buffer.lines[1].wrapped);
-    assert!(!buffer.lines[2].wrapped);
+    assert_eq!(trimmed(&buffer, 0), "汉语汉语汉语");
+    assert_eq!(trimmed(&buffer, 1), "汉语汉语汉语");
 }
 
 #[test]
@@ -926,16 +935,12 @@ fn wrapped_chars(chars: &str) -> XtermBuffer {
 }
 
 #[test]
-fn lines_to_remove_skips_the_wrapped_line_holding_the_cursor() {
-    assert!(wrapped_chars("abcde")
-        .reflow_larger_lines_to_remove(5, 2)
-        .is_empty());
-}
-
-#[test]
-fn lines_to_remove_reflows_wrapped_lines_when_the_cursor_is_outside() {
+fn the_wrapped_line_holding_the_cursor_reflows_too() {
+    // PM-017: reflowCursorLine is on — the cursor's wrapped line joins
+    // like any other wrapped line (its cursor position is restored from
+    // the content offset afterwards).
     assert!(!wrapped_chars("abcde")
-        .reflow_larger_lines_to_remove(5, 10)
+        .reflow_larger_lines_to_remove(5)
         .is_empty());
 }
 
@@ -1192,5 +1197,52 @@ fn a_line_of_wide_characters_survives_a_shrink_to_one_column() {
     assert!(
         lines.contains(&"next".to_string()),
         "'next' lost: {lines:?}"
+    );
+}
+
+/// PM-017: the cursor's unwrapped line used to be truncated to the new
+/// width on shrink and never restored on grow (its rows were skipped by
+/// the reflow and then cut by the post-reflow truncation). The cursor
+/// line rewraps now, and growing back restores the full line.
+#[test]
+fn the_cursor_line_reflows_instead_of_being_truncated() {
+    let mut grid = grid_with(80, 12, 1000);
+    let mut text = String::from("L1\n");
+    text.push_str(&"abcdefghij".repeat(6));
+    // The cursor sits at the end of the 65-char line (no newline).
+    let (col, row) = feed(&mut grid, &text);
+    let mut at = positions(col, row, grid.scrollback_len());
+    grid.resize_xterm(7, 12, true, &mut at);
+    // The line survives the narrow shrink, wrapped across rows.
+    let seen: String = (0..grid.scrollback_len())
+        .filter_map(|index| grid.scrollback_line(index))
+        .map(|cells| {
+            cells
+                .iter()
+                .filter(|c| !c.flags.wide_char_spacer())
+                .map(|c| c.c)
+                .collect::<String>()
+        })
+        .chain((0..grid.rows()).map(|row| grid.row_text(row)))
+        .collect();
+    assert!(
+        seen.contains("abcdefghij".repeat(3).as_str()),
+        "cursor line lost at 7 columns: {seen:?}"
+    );
+    grid.resize_xterm(70, 12, true, &mut at);
+    let lines: Vec<String> = (0..grid.scrollback_len())
+        .filter_map(|index| grid.scrollback_line(index))
+        .map(|cells| {
+            cells
+                .iter()
+                .filter(|c| !c.flags.wide_char_spacer())
+                .map(|c| c.c)
+                .collect::<String>()
+        })
+        .chain((0..grid.rows()).map(|row| grid.row_text(row).trim_end().to_string()))
+        .collect();
+    assert!(
+        lines.iter().any(|text| *text == "abcdefghij".repeat(6)),
+        "the full 65-char cursor line did not come back at 70 columns: {lines:?}"
     );
 }

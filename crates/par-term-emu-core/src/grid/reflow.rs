@@ -639,6 +639,54 @@ impl XtermBuffer {
             self.saved_x = self.saved_x.min(new_cols - 1);
         }
 
+        // PM-017: the cursor's logical line reflows with every other line
+        // now (reflowCursorLine on), so remember where the cursor sits
+        // inside it — content cells counted from the run's first row —
+        // and restore the position after the reflow. A run that will not
+        // rewrap (a single short row) keeps the plain clamp behavior.
+        let cursor_offset = if self.has_scrollback {
+            let cursor_abs = self.ybase + self.y;
+            let mut run_start = cursor_abs;
+            while run_start > 0 && self.lines.get(run_start).is_some_and(|line| line.wrapped) {
+                run_start -= 1;
+            }
+            let will_reflow = if new_cols < self.cols {
+                cursor_abs != run_start || self.lines[cursor_abs].trimmed_len() > new_cols
+            } else {
+                cursor_abs != run_start
+            };
+            let run_origin = self.lines.get(run_start).and_then(|line| line.origin);
+            if !will_reflow {
+                None
+            } else {
+                let run_len = cursor_abs - run_start + 1;
+                let mut offset = 0usize;
+                for index in 0..run_len {
+                    let line = &self.lines[run_start + index];
+                    let row_len = wrapped_line_trimmed_len(
+                        &self.lines[run_start..=cursor_abs],
+                        index,
+                        self.cols,
+                    );
+                    let cells = if index + 1 == run_len {
+                        // The cursor's own row: the cursor can sit past the
+                        // last written cell (trailing blanks, pending wrap).
+                        self.x.min(row_len)
+                    } else {
+                        row_len
+                    };
+                    for cell_index in 0..cells {
+                        if !line.cell(cell_index).flags.wide_char_spacer() {
+                            offset += 1;
+                        }
+                    }
+                }
+                Some((run_origin, offset))
+            }
+        } else {
+            None
+        };
+
         if self.has_scrollback {
             self.reflow(new_cols, new_rows);
         }
@@ -647,6 +695,35 @@ impl XtermBuffer {
         if self.cols > new_cols {
             for line in &mut self.lines {
                 line.resize(new_cols);
+            }
+        }
+
+        // PM-017: put the cursor back at its cell offset inside the
+        // rewrapped run: its first row carries the origin the reflow
+        // preserves; walk the run's content cells to the offset.
+        if let Some((run_origin, mut offset)) = cursor_offset {
+            if let Some(new_start) = self.lines.iter().position(|line| line.origin == run_origin) {
+                let mut index = new_start;
+                let mut placed_x = 0usize;
+                loop {
+                    let line = &self.lines[index];
+                    let row_content = (0..line.len)
+                        .filter(|i| !line.cell(*i).flags.wide_char_spacer())
+                        .count();
+                    if offset < row_content {
+                        placed_x = offset;
+                        break;
+                    }
+                    offset -= row_content;
+                    // The run continues only while the next row is wrapped.
+                    if !self.lines.get(index + 1).is_some_and(|line| line.wrapped) {
+                        break;
+                    }
+                    index += 1;
+                }
+                let cursor_row = index.saturating_sub(self.ybase);
+                self.y = cursor_row.min(new_rows.saturating_sub(1));
+                self.x = placed_x.min(new_cols.saturating_sub(1));
             }
         }
 
@@ -674,7 +751,7 @@ impl XtermBuffer {
 
     /// `_reflowLarger`.
     fn reflow_larger(&mut self, new_cols: usize, new_rows: usize) {
-        let to_remove = self.reflow_larger_lines_to_remove(new_cols, self.ybase + self.y);
+        let to_remove = self.reflow_larger_lines_to_remove(new_cols);
         if to_remove.is_empty() {
             return;
         }
@@ -701,14 +778,10 @@ impl XtermBuffer {
         self.reflow_larger_adjust_viewport(new_cols, new_rows, removed);
     }
 
-    /// `reflowLargerGetLinesToRemove` (with `reflowCursorLine` off): joins every wrapped line
-    /// but the cursor's at the new width, and returns the `(index, count)` runs of rows that are
+    /// `reflowLargerGetLinesToRemove` (with `reflowCursorLine` on): joins every wrapped line
+    /// at the new width, and returns the `(index, count)` runs of rows that are
     /// left empty.
-    fn reflow_larger_lines_to_remove(
-        &mut self,
-        new_cols: usize,
-        cursor_line: usize,
-    ) -> Vec<(usize, usize)> {
+    fn reflow_larger_lines_to_remove(&mut self, new_cols: usize) -> Vec<(usize, usize)> {
         let old_cols = self.cols;
         let mut to_remove = Vec::new();
         let mut y = 0;
@@ -723,12 +796,6 @@ impl XtermBuffer {
                 next += 1;
             }
             let count = next - y;
-
-            // The program fixes up the wrapped line the cursor is on.
-            if cursor_line >= y && cursor_line < next {
-                y += count;
-                continue;
-            }
 
             let mut group: Vec<Line> = self.lines[y..next].iter_mut().map(std::mem::take).collect();
             // Copy the cells to their new places.
@@ -841,12 +908,6 @@ impl XtermBuffer {
             }
             y = start as isize - 1;
             let count = last + 1 - start;
-
-            // The program fixes up the wrapped line the cursor is on.
-            let cursor_line = self.ybase + self.y;
-            if cursor_line >= start && cursor_line < start + count {
-                continue;
-            }
 
             let last_line_length = self.lines[last].trimmed_len();
             // PM-002: at one column the generic rewrap drops a wide
