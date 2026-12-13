@@ -1679,6 +1679,14 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
         .next()
         .expect("a pane")
         .to_string();
+    // A title in the ring above the pane, as a shell's own title sequence
+    // leaves one on most hosts: the comparison at the end must hold on
+    // the pane's rows wherever the shell sets a title or not.
+    common::send(
+        &mut client,
+        &format!("select-pane -t {pane} -T 'user@host: ~'"),
+    )
+    .expect("pane title");
 
     // The emitter: 300 lines of exactly 90 visible chars (4-char marker
     // + 85 padded digits), one every ~5ms, then the end anchor. At 100
@@ -1849,8 +1857,13 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
     }
     let (grid, _ever) = reconstructed_screen(&all_host, 30, 100);
     // The reconstructor mangles multibyte glyphs (one byte per cell), so
-    // compare ASCII-graphic text only; chrome rows and prompt glyphs
-    // normalize to empty and drop. Row ORDER is preserved on both sides.
+    // compare ASCII-graphic text only; prompt glyphs normalize to empty
+    // and drop. Row ORDER is preserved on both sides.
+    //
+    // The pane's own rows only (2..=27). The border ring above it carries
+    // the pane's title when one is set, which a shell's title sequence
+    // leaves on most hosts (Debian's and Ubuntu's bash do), and that text
+    // is not on the daemon's grid.
     let norm = |rows: Vec<String>| -> Vec<String> {
         rows.into_iter()
             .map(|row| {
@@ -1864,7 +1877,7 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
             .collect()
     };
     let painted = norm(
-        grid[1..grid.len() - 1]
+        grid[2..grid.len() - 2]
             .iter()
             .map(|row| row.trim_end().to_string())
             .collect::<Vec<_>>(),
