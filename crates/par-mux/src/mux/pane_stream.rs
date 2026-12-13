@@ -620,6 +620,7 @@ mod tests {
     /// prelude shares the client's reply budget and exits 2.
     #[test]
     fn a_daemon_that_never_seeds_does_not_park_observe_forever() {
+        #[cfg(unix)]
         use interprocess::local_socket::traits::Listener as _;
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join("silent.sock");
