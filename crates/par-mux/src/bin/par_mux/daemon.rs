@@ -20,7 +20,18 @@ const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running.
 fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
+    stop_daemon_within(path, STOP_DEADLINE)
+}
+
+/// [`stop_daemon`] with an explicit deadline, so the reply-read bound and
+/// the exit poll share one budget in tests.
+fn stop_daemon_within(
+    path: &std::path::Path,
+    deadline_in: std::time::Duration,
+) -> std::io::Result<bool> {
+    use interprocess::local_socket::traits::Stream as _;
     use std::io::{BufRead, BufReader, Write};
+    let deadline = std::time::Instant::now() + deadline_in;
     let stream = match par_mux::mux::connect_local_stream(path) {
         Ok(stream) => stream,
         Err(_) => return Ok(false),
@@ -29,13 +40,37 @@ fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
     writeln!(writer, "kill-server")?;
     writer.flush()?;
     // Read through the reply block so a refusal surfaces as an error
-    // instead of a silent wait for a daemon that will never exit.
+    // instead of a silent wait for a daemon that will never exit. The
+    // read itself is bounded by the same deadline (PM-003): a daemon that
+    // accepts but never replies must not wedge the recovery verb, so the
+    // stream polls in non-blocking mode until the block completes or the
+    // deadline expires.
+    stream.set_recv_timeout(Some(std::time::Duration::from_millis(250)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "the daemon on {} did not exit within {}s (no reply to \
+                             kill-server)",
+                            path.display(),
+                            deadline_in.as_secs()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            Err(err) => return Err(err),
         }
         if line.starts_with("%error") {
             return Err(std::io::Error::other("the daemon refused kill-server"));
@@ -46,7 +81,8 @@ fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
     }
     drop(reader);
     drop(writer);
-    let deadline = std::time::Instant::now() + STOP_DEADLINE;
+    // The exit poll shares the deadline (PM-003): expiry here names the
+    // connect, expiry above names the reply read.
     while par_mux::mux::connect_local_stream(path).is_ok() {
         if std::time::Instant::now() >= deadline {
             return Err(std::io::Error::new(
@@ -54,7 +90,7 @@ fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
                 format!(
                     "the daemon on {} did not exit within {}s",
                     path.display(),
-                    STOP_DEADLINE.as_secs()
+                    deadline_in.as_secs()
                 ),
             ));
         }
@@ -1520,5 +1556,38 @@ mod log_dir_tests {
             let mode = std::fs::metadata(&level).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", level.display());
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod stop_daemon_tests {
+    use super::stop_daemon_within;
+
+    /// PM-003: a daemon that accepts the connection but never replies
+    /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
+    /// reply read shares the STOP_DEADLINE budget and expires with the
+    /// canonical message instead of blocking forever.
+    #[test]
+    fn a_daemon_that_never_answers_does_not_wedge_the_stop() {
+        use interprocess::local_socket::traits::Listener as _;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("wedged.sock");
+        let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+        // Hold the connection open (never reply) for the duration.
+        let held = std::thread::spawn(move || {
+            let _conn = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        });
+        let started = std::time::Instant::now();
+        let err = stop_daemon_within(&path, std::time::Duration::from_millis(700))
+            .expect_err("a wedged daemon must time out");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("did not exit within"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "expiry took {:?}, the deadline is not shared with the reply read",
+            started.elapsed()
+        );
+        held.join().unwrap();
     }
 }
