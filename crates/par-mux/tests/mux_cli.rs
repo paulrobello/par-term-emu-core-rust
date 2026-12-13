@@ -2460,8 +2460,10 @@ fn machine_relay_builds_the_ssh_invocation() {
     );
     assert_eq!(run.code, Some(7), "ssh's exit code relays: {}", run.stderr);
     let relayed = std::fs::read_to_string(&args_file).unwrap();
+    // PM-011: one-shot relays also carry the connect/liveness timeouts.
     assert_eq!(
-        relayed, "-o\nBatchMode=yes\npaul@10.0.0.4\npar-mux --cmd 'send-keys -t %0 hello world'\n",
+        relayed,
+        "-o\nBatchMode=yes\n-o\nConnectTimeout=10\n-o\nServerAliveInterval=5\n-o\nServerAliveCountMax=2\npaul@10.0.0.4\npar-mux --cmd 'send-keys -t %0 hello world'\n",
         "the exact ssh argv"
     );
 

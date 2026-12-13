@@ -142,8 +142,15 @@ pub fn ssh_relay_command(target: &str, relayed_args: &[String], interactive: boo
     } else {
         // A scripted relay must fail fast rather than hang on a prompt:
         // credentials live with the user's ssh agent/config, and a
-        // missing key is an error, not a password question.
+        // missing key is an error, not a password question. PM-011: a
+        // host that accepts TCP but never speaks would otherwise hang the
+        // one-shot relay forever — bound the connect and the liveness
+        // probes (attach keeps ssh's own defaults: an interactive session
+        // may legitimately wait).
         command.extend(["-o".to_string(), "BatchMode=yes".to_string()]);
+        command.extend(["-o".to_string(), "ConnectTimeout=10".to_string()]);
+        command.extend(["-o".to_string(), "ServerAliveInterval=5".to_string()]);
+        command.extend(["-o".to_string(), "ServerAliveCountMax=2".to_string()]);
     }
     command.push(target.to_string());
     let mut remote = String::from("par-mux");
@@ -239,6 +246,31 @@ mod tests {
         .is_err());
     }
 
+    /// PM-011: a one-shot relay bounds the connect (ConnectTimeout) and
+    /// the host's liveness (ServerAlive*), so a TCP-accepting but silent
+    /// host fails the relay inside ~15 s instead of hanging forever;
+    /// attach stays on ssh's own defaults.
+    #[test]
+    fn one_shot_relays_carry_connect_and_liveness_timeouts() {
+        let argv = ssh_relay_command("paul@host", &["--cmd".into(), "version".into()], false);
+        for flag in [
+            "BatchMode=yes",
+            "ConnectTimeout=10",
+            "ServerAliveInterval=5",
+            "ServerAliveCountMax=2",
+        ] {
+            assert!(
+                argv.windows(2).any(|w| w[0] == "-o" && w[1] == flag),
+                "missing -o {flag} in {argv:?}"
+            );
+        }
+        let attach_argv = ssh_relay_command("lab", &["attach".into()], true);
+        assert!(
+            !attach_argv.contains(&"ConnectTimeout=10".to_string()),
+            "attach keeps ssh's own connect defaults"
+        );
+    }
+
     #[test]
     fn relay_commands_quote_for_the_remote_shell() {
         assert_eq!(
@@ -251,6 +283,12 @@ mod tests {
                 "ssh".to_string(),
                 "-o".to_string(),
                 "BatchMode=yes".to_string(),
+                "-o".to_string(),
+                "ConnectTimeout=10".to_string(),
+                "-o".to_string(),
+                "ServerAliveInterval=5".to_string(),
+                "-o".to_string(),
+                "ServerAliveCountMax=2".to_string(),
                 "paul@host".to_string(),
                 "par-mux --cmd 'send-keys -t %0 hi there'".to_string(),
             ]
