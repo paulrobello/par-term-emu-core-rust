@@ -415,10 +415,10 @@ fn a_target_with_a_space_is_quoted_on_the_wire() {
 #[test]
 fn a_target_with_control_bytes_or_empty_is_refused_before_the_wire() {
     for (bad, want) in [
-        ("x\nkill-session -t canary", "invalid target"),
-        ("x\r", "invalid target"),
-        ("x\0", "invalid target"),
-        ("", "empty target"),
+        ("x\nkill-session -t canary", "invalid pane target"),
+        ("x\r", "invalid pane target"),
+        ("x\0", "invalid pane target"),
+        ("", "empty"),
     ] {
         let (rx, mut conn) = recording_daemon("target-control");
         let err = resolve_target(&mut conn, Some(bad)).expect_err("refused");

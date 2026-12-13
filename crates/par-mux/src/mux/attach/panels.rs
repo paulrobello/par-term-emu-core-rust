@@ -396,12 +396,12 @@ pub(crate) const PROMPT_WORKSPACE_OVERLAY_TITLE: &str = " rename workspace ";
 pub(crate) const PROMPT_NEW_WORKSPACE_OVERLAY_TITLE: &str = " new workspace ";
 pub(crate) const PROMPT_SETTING_OVERLAY_TITLE: &str = " setting ";
 
-/// Spell a NAME for the control wire: unconditional single quotes, the
-/// embedded-quote `'\''` idiom — the same bounded quoting grammar the
-/// daemon's parser (`shell_split`) and `agent_resume::render_argv` use,
-/// so a name with spaces or quotes survives as one word.
+/// Spell a NAME for the control wire: the shared wire grammar
+/// ([`crate::mux::ipc::wire_quote`]) — unconditional single quotes, the
+/// embedded-quote `'\''` idiom, the bounded quoting grammar the daemon's
+/// parser (`shell_split`) unquotes.
 pub(crate) fn wire_quote(name: &str) -> String {
-    format!("'{}'", name.replace('\'', "'\\''"))
+    crate::mux::ipc::wire_quote(name)
 }
 
 /// The new-window prompt's editable default: the shown session's next

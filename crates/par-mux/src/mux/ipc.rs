@@ -1223,8 +1223,54 @@ fn windows_socket_marker() -> String {
     format!("{}:{now}", std::process::id())
 }
 
+/// Spell a NAME for the control wire: unconditional single quotes, the
+/// embedded-quote `'\''` idiom — the bounded quoting grammar the daemon's
+/// parser (`shell_split`) unquotes, so a value with spaces or quotes
+/// travels as one protocol-line word.
+pub fn wire_quote(name: &str) -> String {
+    format!("'{}'", name.replace('\'', "'\\''"))
+}
+
+/// Validate a `-t` target and spell it as one protocol-line word. The wire
+/// is line-based and the daemon re-parses each line with the command
+/// grammar, so an unquoted space splits a name in two and a newline (or
+/// any control byte) pastes a second command line (PM-001, PM-029): the
+/// empty string and every control character are refused; a value with
+/// whitespace or quote characters travels quoted ([`wire_quote`]); every
+/// other value (`%5`, `@1`, `work`) stays bare.
+pub fn wire_target(target: &str) -> Result<String, String> {
+    if target.is_empty() {
+        return Err("invalid pane target: empty".to_string());
+    }
+    if target.chars().any(char::is_control) {
+        return Err(format!(
+            "invalid pane target {target:?}: control characters"
+        ));
+    }
+    if target
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+    {
+        return Ok(wire_quote(target));
+    }
+    Ok(target.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    /// PM-001: the shared target grammar — empty and control bytes refused
+    /// (a newline pastes a second command line), whitespace/quote values
+    /// travel quoted, ids stay bare.
+    #[test]
+    fn wire_target_refuses_empty_and_controls_and_quotes_the_rest() {
+        assert!(crate::mux::ipc::wire_target("").is_err());
+        assert!(crate::mux::ipc::wire_target("%0\nkill-server").is_err());
+        assert!(crate::mux::ipc::wire_target("x\r").is_err());
+        assert!(crate::mux::ipc::wire_target("x\0").is_err());
+        assert_eq!(crate::mux::ipc::wire_target("%0"), Ok("%0".to_string()));
+        assert_eq!(crate::mux::ipc::wire_target("a b"), Ok("'a b'".to_string()));
+    }
+
     use super::*;
     use std::io::{Read, Write};
 

@@ -494,26 +494,10 @@ pub(crate) fn workspace_switch_target(
     Ok(Some(ws_id))
 }
 
-/// The `-t` value as one protocol-line word. The wire is line-based and the
-/// daemon re-parses it, so an unquoted space split a name in two and a
-/// newline started a second command. Control bytes and the empty string are
-/// refused; a value with whitespace or quote characters travels in the
-/// bounded quoting grammar the daemon unquotes, and every other value
-/// (`%5`, `@1`, `work`) stays bare.
+/// The `-t` value as one protocol-line word: the shared wire grammar
+/// ([`crate::mux::ipc::wire_target`]) that `observe`/`control` use too.
 pub(crate) fn wire_target(target: &str) -> Result<String, String> {
-    if target.is_empty() {
-        return Err("empty target".to_string());
-    }
-    if target.chars().any(char::is_control) {
-        return Err(format!("invalid target {target:?}: control characters"));
-    }
-    if target
-        .chars()
-        .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
-    {
-        return Ok(wire_quote(target));
-    }
-    Ok(target.to_string())
+    crate::mux::ipc::wire_target(target)
 }
 
 /// Resolve the attach target to a pane id. A pane target (`%N` or a pane
