@@ -96,7 +96,25 @@ fn stop_daemon_within(
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    // PM-018: the daemon's final save may have failed after its reply
+    // was already sent; a marker next to the socket carries the reason.
+    if let Some(reason) = final_save_failure(path) {
+        return Err(std::io::Error::other(format!(
+            "the daemon on {} stopped, but its final state save failed: {}",
+            path.display(),
+            reason
+        )));
+    }
     Ok(true)
+}
+
+/// PM-018: the save-failed marker the daemon wrote next to its socket,
+/// if present (read and consumed).
+fn final_save_failure(path: &std::path::Path) -> Option<String> {
+    let marker = par_mux::mux::server::save_failed_marker(path);
+    let reason = std::fs::read_to_string(&marker).ok()?;
+    let _ = std::fs::remove_file(&marker);
+    Some(reason.trim().to_string())
 }
 
 /// The inside-a-pane stop guard (card 01a18000): `par-mux --stop` typed
@@ -1561,7 +1579,7 @@ mod log_dir_tests {
 
 #[cfg(all(test, unix))]
 mod stop_daemon_tests {
-    use super::stop_daemon_within;
+    use super::{final_save_failure, stop_daemon_within};
 
     /// PM-003: a daemon that accepts the connection but never replies
     /// (SIGSTOPped, wedged) must not wedge `--stop`/`--restart` — the
@@ -1589,5 +1607,24 @@ mod stop_daemon_tests {
             started.elapsed()
         );
         held.join().unwrap();
+    }
+
+    /// PM-018: a failed final save is carried to the stopper through the
+    /// marker next to the socket; the stopper consumes it and the daemon's
+    /// next bind clears a stale one.
+    #[test]
+    fn a_save_failed_marker_reaches_the_stopper() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("d.sock");
+        let marker = par_mux::mux::server::save_failed_marker(&path);
+        std::fs::write(
+            &marker,
+            "state file I/O failed: Permission denied (os error 13)\n",
+        )
+        .unwrap();
+        let reason = final_save_failure(&path).expect("the marker names the save error");
+        assert!(reason.contains("Permission denied"), "{reason}");
+        assert!(!marker.exists(), "the marker is consumed once read");
+        assert!(final_save_failure(&path).is_none(), "gone is gone");
     }
 }

@@ -382,6 +382,9 @@ impl MuxServer {
         raise_nofile_soft_limit();
         prepare_socket_path(path)?;
         let listener = Arc::new(bind_local_listener(path)?);
+        // PM-018: a save-failed marker left by a previous daemon on this
+        // socket describes THAT daemon's exit, not this one's — drop it.
+        let _ = std::fs::remove_file(save_failed_marker(path));
 
         let clients: Clients = Arc::new(Mutex::new(Vec::new()));
         let tree = Arc::new(Mutex::new(tree));
@@ -510,6 +513,11 @@ impl MuxServer {
         };
         if let Err(err) = crate::mux::persist::save_off_lock(&self.tree, &state_path, origin) {
             log::error!("par-mux: final state save failed: {err}");
+            // PM-018: carry the failure to the stopping client — the
+            // reply was already sent before this save ran, so a marker
+            // next to the socket is what `--stop`/`--restart` reads when
+            // the daemon is gone.
+            let _ = std::fs::write(save_failed_marker(&self.path), err.to_string());
         }
         // The socket path is released only AFTER the final save is on disk.
         // `par-mux --stop`/`--restart` waits for the socket to stop
@@ -1004,6 +1012,15 @@ pub(crate) fn idle_empty(tree: &Arc<Mutex<MuxTree>>, clients: &Clients) -> bool 
 /// this; the next bind reclaims the stale remnant (`prepare_socket_path`).
 fn release_socket_path(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
+}
+
+/// PM-018: the final save's failure marker, next to the socket: the
+/// daemon writes the save error there when the last save before exit
+/// fails, `--stop`/`--restart` reads it once the socket stops accepting
+/// and reports the reason with a non-zero exit. The next daemon on this
+/// socket removes it at bind (a failed save must not haunt the next run).
+pub fn save_failed_marker(socket: &std::path::Path) -> std::path::PathBuf {
+    socket.with_extension("save-failed")
 }
 
 /// Join `handle` if it finishes within `bound`, else drop it (detaching the
