@@ -1467,6 +1467,29 @@ impl LeadingFlags<'_> {
 /// `"…"` literal, `\` escapes the next char, unquoted Unicode whitespace
 /// separates). `None` when only whitespace remains. Every index comes from
 /// `char_indices`, so the range always lies on char boundaries.
+/// PM-034: whether the line's quotes balance under the shared grammar
+/// (`'…'` / `"…"`, `\` escaping the next character outside quotes, the
+/// `'\''` idiom). `Some(quote)` while inside that quote's region.
+fn shell_quotes_balanced(line: &str) -> Result<(), String> {
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote.is_none() => {
+                chars.next();
+            }
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            c if quote == Some(c) => quote = None,
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        Err("unterminated quote".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 fn next_shell_word(s: &str, from: usize) -> Option<(usize, usize, String)> {
     let mut chars = s[from..]
         .char_indices()
@@ -1846,6 +1869,11 @@ pub const COMMAND_SCHEMA_JSON: &str = include_str!("../../../schema/par-mux-comm
 /// `split_leading_flags`). `rename-window` joins the words after `-t`'s
 /// value (and an optional `--`) with single spaces.
 pub fn parse_command(line: &str) -> Result<MuxCommand, String> {
+    // PM-034: a quoting slip must not silently close at end of line — an
+    // open quote used to swallow the following flags into the name (a
+    // name 'proj -c /tmp' at rc 0 instead of a cwd). The grammar closes
+    // every quote it opens.
+    shell_quotes_balanced(line)?;
     let parts: Vec<&str> = line.split_whitespace().collect();
     let Some((name, args)) = parts.split_first() else {
         return Err("empty command".to_string());

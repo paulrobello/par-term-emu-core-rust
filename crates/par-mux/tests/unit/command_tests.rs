@@ -4181,3 +4181,16 @@ fn worktree_create_refuses_a_valueless_base() {
     let err = parse_command("worktree-create -c /tmp/r -b nb --base").unwrap_err();
     assert!(err.contains("--base requires a value"), "{err}");
 }
+
+/// PM-034: an unterminated quote is a usage error, not a silent
+/// end-of-line close that swallows the following flags into the name.
+#[test]
+fn an_unterminated_quote_is_refused() {
+    let err = parse_command("new-session -d -s 'proj -c /tmp").unwrap_err();
+    assert!(err.contains("unterminated quote"), "{err}");
+    // The embedded-quote idiom still parses: the quotes balance.
+    assert!(parse_command("new-session -d -s 'it'\\''s'").is_ok());
+    // Double quotes balance the same way, and a backslash escapes a quote.
+    assert!(parse_command("rename-session -t s1 \"x\"").is_ok());
+    assert!(parse_command("send-keys -t %0 -H 61 62").is_ok());
+}
