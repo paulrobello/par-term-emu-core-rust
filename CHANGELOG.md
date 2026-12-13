@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-12
+
 ### Added
 - par-mux: `[daemon] scrollback-lines` (default 10 000, restart-required) sets
   each new pane's live scrollback, and `scrollback-budget-cells` (default 0,
@@ -14,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the budget is spent get what is left, never under 200 lines. A
   flooding 80-column pane at the default holds about 94 MB; the budget is
   opt-in, so a default daemon is unchanged. A restore keeps a budgeted
-  pane at its granted depth. See Scrollback memory in `docs/MUX.md`.
+  pane at its granted depth. See Scrollback memory in `docs/MUX.md`. (`bd36376`)
 - par-mux attach: border colors can be changed at runtime. The settings
   dialog's `focus color` and `border color` rows open a color palette
   (the named colors as a grid; the panes preview as the selection moves;
@@ -27,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prefix m` (`[client] pane-color`) picks it from the palette for the
   focused pane, `#{pane_border_color}` reports it, `%pane-border-color`
   announces each change and the client snapshot carries it as `panecolor`
-  rows. Card 01a2583bde9f763c8e5df0d0a9df8bd1.
+  rows. Card 01a2583bde9f763c8e5df0d0a9df8bd1. (`24cbb14`)
 - par-mux attach: a scrollbar thumb color setting. `[client]
   scrollbar-thumb-color` (`#rrggbb`) recolors every scrollbar the
   render-mode TUI paints: the side panel's area thumbs, the modal
@@ -36,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apart from the border, which is that accent bold. The key has a
   `scrollbar thumb` row in the settings dialog's borders tab (a hex
   prompt; an empty commit clears it) and applies live on reload. Card
-  01a2534d57ed.
+  01a2534d57ed. (`e2370bc`, `6fcd782`)
 - par-mux attach: promoting a pane to a new tab names the tab. The
   break-pane chord (default `prefix !`) now reads `promote pane to tab`
   in the palette, the keybinds panel, and the settings dialog. The new
@@ -47,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   break under the typed name. `list-panes -F` gains `#{pane_user_title}`
   for the lookup; against a daemon without it the prompt path is used.
   The config key `break-pane`, the wire command, the new tab's placement,
-  and passthrough mode's unnamed tab are unchanged. Card 01a2534d5e0b.
+  and passthrough mode's unnamed tab are unchanged. Card 01a2534d5e0b. (`b856472`)
 - par-mux attach: the TUI no longer gives two tabs of one session the
   same name. Promoting a pane whose name a tab of the shown session
   already shows opens the `promote to tab` prompt prefilled with that
@@ -57,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pane that is its tab's only pane frees that tab's name, because the
   break closes the tab. The daemon and the wire are unchanged: window
   names are still not unique there, so the CLI can still create
-  same-named tabs. Card 01a2568bd522.
+  same-named tabs. Card 01a2568bd522. (`8287be0`)
 - fleet: `make fleet-par-mux-update` tells the director before it restarts
   anything (`scripts/fleet_update_par_mux.sh`). The update sends the
   director one message naming every host the run restarts and the minute
@@ -68,8 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FLEET_DIRECTOR` (default `director@macdaddy:par-director`); the
   controlling machine needs the par-mesh CLI. A run that cannot wait five
   minutes is done by hand, as the script's header describes. Card
-  01a257347293.
-
+  01a257347293. (`6d2207e`)
 - par-term-emu-core: `PtySession::set_exit_callback` registers a callback
   that runs when a pane's child is gone (the PTY reader's EOF, or `try_wait`,
   `wait` or `kill` observing the exit), so a Rust embedder that reaps on a
@@ -79,6 +80,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that asks at once reads the pane as still alive instead of recording a
   death with no code. No Python bindings for either: the flat Python
   classes do not grow (ARC-001).
+- par-mux: an opt-in `[daemon] max-active-readers` bounds how many
+  connections may be mid-request at once, shared across the full-control
+  socket and every pane endpoint (PM-021). At capacity a new connection is
+  closed before its reader starts, without a protocol reply and without
+  evicting anyone; a slot survives exit, panic and a refused thread spawn,
+  and is released with the reader's closure. Omitted or 0 keeps unlimited
+  admission, which is the default, and reload-config reports the setting as
+  restart-required. With 200 concurrent clients each holding an incomplete
+  1,000,000-byte request, a limit of 32 admits exactly 32 (peak RSS 51 to 90
+  MB against 224 to 287 MB unlimited). (`5743dbd`)
+- ffi: `TermModeState` carries `drop_target` at offset 20 (LP64 size 24),
+  filled from `Terminal::drop_target_reporting()` by
+  `ptec_terminal_get_modes`, so a C embedder can gate file-drop handling on
+  the pane's DECSET 2032 opt-in. Header, layout asserts and the FFI guide's
+  field list follow. (`d1bd0cf`)
 
 ### Changed
 - par-mux: on Windows the daemon waits for connections and pane exits
@@ -185,7 +201,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trailing panes (stable session iteration order), so pane %50's project
   vanished for hours after one loaded sweep on 2026-12-12. The memo now
   ages out after 10 minutes and the target list rotates one position per
-  sweep, so every pane leads a sweep within one full cycle.
+  sweep, so every pane leads a sweep within one full cycle. (`c317c8a`)
 - core: a width change in the default resize mode keeps the cursor on its
   own text. The visible screen was rewrapped while the cursor kept its
   old row, so a shell that redraws its prompt in place after the resize
@@ -199,12 +215,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alternate-screen resizes are unchanged, and so is the xterm.js mode.
   `Grid::resize_with_cursor` is the grid-side API. Found while making
   the par-mux attach suite shell-independent.
-  Card 01a26bee41397732bb74242aa57f93ae.
+  Card 01a26bee41397732bb74242aa57f93ae. (`744d49f`)
 - ci: the stub-drift step in `.github/workflows/ci.yml` formats the
   regenerated stub before comparing it, as `make stubs` does. Since the
   step was added on 2026-12-04 it compared the generator's raw output
   with the formatted committed stub and failed every pull request run.
-  Card 01a26b9d807070c088c1d1e8ac511709.
+  Card 01a26b9d807070c088c1d1e8ac511709. (`b9bc2f2`)
 - streaming: two dials to the same new mux pane at once no longer drop
   one of them. The dial that lost the race was answered "Session not
   found" and its socket closed right after the upgrade, because the
@@ -215,9 +231,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   make every later dial to that id fail. Refused connections are still
   decided after the upgrade and close without a close frame; this is now
   documented in `docs/STREAMING.md` ("Refused connections").
-  Card 01a269caa8c8755489827ee69bd404cf.
+  Card 01a269caa8c8755489827ee69bd404cf. (`41dd68f`)
 - par-mux: the Medium and Low findings of the 0.98.0 adversarial test
   report (card 01a25bb7c95774758602b064c53c58b1), one commit each.
+  Commits: `6ff4038` `13025b1` `61700ef` `6a5a52b` `866fbd3` `c487680`
+  `1943da4` `6b6356a` `483c5d6` `ff5f5b3` `3078e8d` `7d34da0` `d1d01e8`
+  `b3dbdfc` `8a5b67d` `114e2ac` `1b4a03d` `c07ca58` `c30d394` `d51b5d7`
+  `2115175` `e7e0adb` `6bc9120` `f770dce` `8b363d9` `7eb8690` `435b684`
+  `adf1f03` `6fab7b4` `7c6c120` `7a23edf`
   Client: `machine list` prints its documented column order and `machine
   add` refuses an option-like target (PM-070); layout verbs unquote their
   name (PM-063); argument-free verbs refuse strays without start-command
@@ -255,7 +276,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserving a 16 MiB queue, a refused thread spawn closes one connection,
   and a control line stalled part-way for 10 s is closed (PM-021, PM-036).
 - par-mux security (reviewed and approved by the owner, card
-  01a25df1ab4073359c22c335d5fe782f): a positional daemon NAME accepts a plain
+  01a25df1ab4073359c22c335d5fe782f): a positional
+  Commits: `1a8a99a` `c12abbb` `4403717` `04dac15` `479a57c` `fc1002c`
+  `61ac76d` `c6cae30` `d90d86b` `b0fc187` daemon NAME accepts a plain
   ASCII label or an absolute socket path (PM-013); `attach -t` is one quoted
   argument and control bytes in it are refused (PM-029); session, window
   and workspace names spelled like ids are refused (PM-016); state uses
@@ -270,7 +293,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against accident, not a security boundary (PM-027).
 - core: captured text (`Terminal::content()`, scrollback and logical-line
   exports) no longer adds a space after every wide character (PM-030). The
-  HTML exports keep the column-aligned padding.
+  HTML exports keep the column-aligned padding. (`27cabe7`)
 - fleet: `make fleet-par-mux-update` no longer takes a lenny's named
   par-mux daemons down (`scripts/fleet_update_par_mux.sh`). The Linux step
   ran `pkill -f /usr/local/bin/par-mux`, which matched every daemon run
@@ -279,20 +302,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rename and restarts the default daemon alone. A default daemon that still
   reports the old version after the restart fails the run naming the host.
   The self-test runs the swap against a fake named daemon. Card
-  01a2575144ec74768478df42b6192910.
+  01a2575144ec74768478df42b6192910. (`57b92ad`)
 - par-mux restore: one agent conversation resumes in one pane. A state file
   that carried the same live session on two panes (a conversation resumed
   into a worktree pane while the original pane kept its older claim)
   resumed it twice, and the two agents wrote one transcript without seeing
   each other's turns. The first pane in state-file order resumes it; later
   ones restore as a plain shell in their own cwd with their saved screen and
-  a note naming the pane that kept the session.
+  a note naming the pane that kept the session. (`efba7a8`)
 - par-mux attach: a fresh render attach focuses the pane it resolved. The
   seed reported the targeted pane's size but never gave it to the renderer,
   which fell back to the window's first pane, so `attach -t %N` started with
   the wrong pane focused and promote, split, kill and rename acted on it. A
   window or session target now focuses the daemon's `*`-marked active pane,
-  the rule a re-seed already followed.
+  the rule a re-seed already followed. (`1f82f09`)
 - par-mux: a launchd job whose program is the par-mux binary itself looped
   while no daemon was running (macOS). `scripts/fleet_update_par_mux.sh`
   deploys the binary into the Par-mux.app bundle, and launchd then starts
@@ -306,7 +329,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of kickstarting itself. When launchd started the process as a job whose
   label is namespaced under `com.paulrobello.par-mux`, that job is the one
   consulted, which lets the new `mux_launchd_job` suite load a throwaway
-  job without touching the installed one. Card 01a2592cd8c2779fa616dc30d8202f66.
+  job without touching the installed one. Card 01a2592cd8c2779fa616dc30d8202f66. (`1fa66ef`)
 - par-mux: `par-mux list` silently started a daemon named `list`. A bare
   word is a daemon name, and the bare-NAME collision guard refused only
   words that spell a control command or a subcommand, so the tmux
@@ -317,9 +340,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the par-mux spelling that does what the caller meant (`par-mux ls`,
   `par-mux attach`) and names `par-mux start <name>` as the way to a daemon
   that really has that name. `par-mux start list` and an explicit
-  `--socket` still start one. Card 01a25bb0ba09742681100b6271025336.
+  `--socket` still start one. Card 01a25bb0ba09742681100b6271025336. (`a17de94`)
 - par-mux: defects from the 2026-12-09 adversarial test of 0.98.0 (card
   01a25bb7c95774758602b064c53c58b1), each with a regression test.
+  Commits: `0452fd2` `4f94e85` `96acaa8` `ee7e756` `78387c0` `73a3e90`
+  `f5ee306` `a242d86` `8586d61`
   - PM-001: a daemon start removed whatever sat at the `--socket` path.
     Only a socket file is reclaimed now. Anything else is refused by name
     before anything is forked, and the bare autostart logs it and exits 0
@@ -364,7 +389,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   absolute, so a pane that changes directory still reaches its daemon.
   Upload verbs work on a daemon whose per-user socket directory did not
   exist yet, and an `upload-commit` that arrives early is refused with the
-  upload left open for the remaining chunks instead of deleting it.
+  upload left open for the remaining chunks instead of deleting it. (`84125d0`)
 - par-mux: one `par-mux --cmd new-window …` could run its command
   twice. When the daemon's reply outlasted the client's 10 s budget on a
   loaded host, the client's hook-only check re-sent the whole command
@@ -386,7 +411,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version after the restart fails the run instead of printing it.
   `FLEET_DRY_RUN=1` stages and checks every host without replacing or
   restarting anything, and a `self-test` mode covers the arch and
-  version helpers.
+  version helpers. (`545b423`)
 - par-mux attach: `-t <window name>` failed in render mode with
   `no %layout-change for <name> — the daemon predates layout broadcast`,
   against a current daemon and a unique name. The client kept the name as
@@ -394,7 +419,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window name now resolves to its id first, in both attach modes. A name
   two windows hold refuses the attach naming both
   (`ambiguous window target: <name> (matching: ...)`) instead of the bare
-  `no such target`. Card 01a2564329cc.
+  `no such target`. Card 01a2564329cc. (`1af5c91`)
 - par-mux agy hook: an agy pane came back on the first conversation agy
   started in it after every daemon restart, not the conversation it was on.
   The hook reported the resume command once, at session start, and a
@@ -405,7 +430,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the hooks to pick it up (`par-mux --install-agent-hooks`), with no daemon
   restart. The agy hook asset is version 2, so `par-mux
   --integration-status` reports an installed v1 as outdated. Card
-  01a25721789c.
+  01a25721789c. (`87af431`)
 - release pipeline: a cut that would cross PyPI's project storage cap
   now fails before anything is published. `deployment.yml`'s version
   check estimates the release from the newest releases already on PyPI
@@ -416,7 +441,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   self-tests it). Found cutting 0.98.0: the project sat at 9.998 GiB,
   PyPI stored 4 of 16 files and refused the fifth, after the GitHub
   Release and crates.io had published; the 84 releases older than 0.60.0
-  were deleted from PyPI to finish that publish. Card 01a25301be.
+  were deleted from PyPI to finish that publish. Card 01a25301be. (`6f76487`)
+- par-mux: closed panes return their memory to the OS. glibc keeps fully free
+  pages in its arenas, and after 200 flooding panes were killed the daemon
+  held 1.3 GiB with no pane open; the cadence loop now trims while a trim
+  still releases memory for one to ten seconds after half of at least eight
+  panes have closed, and the save worker trims after each write. Three
+  flood-and-kill cycles on Linux ended at 16.5 MB from a 1.6 GiB peak.
+  (`e01d599`)
+- par-mux: on glibc Linux the daemon sets the mmap and trim thresholds to 256
+  KiB and caps the arena count at 2 before any thread exists, so memory freed
+  by disconnected clients is returned instead of staying resident (200
+  clients each holding an incomplete 1 MB request: four to seven times
+  baseline down to 1.15 times; throughput unchanged on a 4-vCPU host). An
+  operator's `MALLOC_*` variables still win. (`4114ad1`, `4d99e10`)
+- par-mux: a failed scrollback allocation degrades the pane's depth instead
+  of corrupting the grid: the grid reports the shortfall, and persist tests
+  cover a restore at reduced depth. (`d60bcea`)
+- par-mux: a client whose only traffic is one `--cmd` command registers
+  without joining the panes' live output broadcast; lifecycle pushes still
+  arrive. (`dc22c8b`)
+- par-mux: the hook-report and client pane-existence reads use the session
+  tree's scoped handle, back at the lock-site baseline. (`be4b79f`)
+- par-mux: prompt reclassification takes the agent lock in scopes instead of
+  holding it across the reclassification. (`a48147e`)
+- par-mux: fresh terminal evidence reclassifies a fast prompt turn while the
+  scrape-backed prompt wait runs (PM-032), and a return to the pane's own
+  shell is reported before startup detection completes without mistaking a
+  child shell for the pane shell (IMP-007). (`01c1d4d`)
+- par-mux attach: passthrough attach reports the session's exit: when the
+  status refresh confirms no sessions remain, the pump ends the attach with
+  the session's last exit code. (`e8f4e70`)
+- par-mux attach: cell-border painting re-anchors its frame output after a
+  variation selector (VS16), keeping the border column fixed when a rendered
+  grapheme carries VS16. (`b2fbb35`)
+- par-mux: a detached start reuses the daemon already serving the requested
+  state instead of refusing or forking a second daemon; explicit `--restart`
+  keeps its own path. (`70b5965`)
+- par-mux: a detached start claims the state file before it forks (PM-026).
+  Two starts racing on a cold socket each forked a child and the loser took
+  the state over once the winner was stopped; a start that finds the claim
+  held now attaches to the other daemon's socket, or takes over only when a
+  stopping daemon releases the claim inside the window. (`f0281f6`)
+- par-mux: worktree-create rolls back the checkout it created when the
+  workspace fails to open (PM-033), without force and keeping the branch, so
+  the same command can be retried; linked, branch-changed or dirty checkouts
+  are left alone and pointed at `worktree-open`. (`4473149`)
+- pty: a failed pane worker start returns the startup error and cleans up the
+  partially started session instead of leaving a half-open session
+  registered. (`98c9c90`)
+- par-mux: piped subprocess reads end when the child exits. On macOS a pipe
+  made for one subprocess can be inherited by a process another thread forks
+  at that instant, and a leaked write end keeps a read-to-EOF waiting forever
+  (measured: 133 of 12,000 children). `mux::subprocess` reads piped stdout
+  and stderr in daemon-owned code that ends at child exit while draining what
+  was written, so git badges, the host probe, worktree git calls, the
+  codesign probe, the par-mesh calls and the launchctl probe keep their
+  deadlines. (`21b1b57`)
+- par-mux: layout persistence types and tests build clean under rustdoc and
+  the Windows cross-target check. (`9df5313`)
 
 ## [0.98.0] - 2026-12-07
 
@@ -3588,7 +3671,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...HEAD
+[0.99.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...v0.99.0
 [0.98.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...v0.98.0
 [0.97.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...v0.97.0
 [0.96.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.95.0...v0.96.0
