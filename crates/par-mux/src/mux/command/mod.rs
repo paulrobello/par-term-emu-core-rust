@@ -1352,8 +1352,19 @@ impl<'a> Args<'a> {
             }
             pos = end;
             if value_flags.contains(&word.as_str()) {
-                if let Some((_, value_end, _)) = next_shell_word(self.line, pos) {
-                    pos = value_end;
+                match next_shell_word(self.line, pos) {
+                    Some((_, value_end, _)) => pos = value_end,
+                    // PM-019: a value-taking flag at end of line is a
+                    // usage error, not a silent default (an empty $VAR in
+                    // `-s $NAME` used to create an auto-named session and
+                    // the flag read as absent).
+                    None => {
+                        return Err(format!(
+                            "{}: {flag} requires a value",
+                            self.name,
+                            flag = word
+                        ));
+                    }
                 }
             }
         }

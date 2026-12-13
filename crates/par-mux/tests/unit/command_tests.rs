@@ -318,20 +318,9 @@ fn new_session_flat_names_are_unchanged() {
             command: None,
         }
     );
-    assert_eq!(
-        parse_command("new-session -s").expect("parses"),
-        MuxCommand::NewSession {
-            restore_start_command: false,
-            name: None,
-            env: vec![],
-            workspace: None,
-            window_name: None,
-            start_dir: None,
-            cols: None,
-            rows: None,
-            command: None,
-        }
-    );
+    // PM-019: a bare value flag is a usage error, not a silent default.
+    let err = parse_command("new-session -s").unwrap_err();
+    assert!(err.contains("-s requires a value"), "{err}");
     // An unquoted value keeps the flat scan's verbatim bytes: a bare
     // backslash is part of the name, not an escape.
     assert_eq!(
@@ -4193,4 +4182,31 @@ fn an_unterminated_quote_is_refused() {
     // Double quotes balance the same way, and a backslash escapes a quote.
     assert!(parse_command("rename-session -t s1 \"x\"").is_ok());
     assert!(parse_command("send-keys -t %0 -H 61 62").is_ok());
+}
+
+/// PM-019: a value-taking flag at end of line is a usage error, not a
+/// silently-dropped flag that still creates the object.
+#[test]
+fn a_value_flag_at_end_of_line_requires_a_value() {
+    for line in [
+        "new-session -d -s",
+        "new-session -d -x",
+        "new-session -d -y",
+        "new-session -d -c",
+        "new-session -d -n",
+        "split-window -d -t %0 -p",
+        "new-window -d -t %0 -n",
+        "new-session -d -e",
+    ] {
+        let err = parse_command(line).unwrap_err();
+        let flag = line.split_whitespace().last().unwrap();
+        assert!(
+            err.contains("requires a value") && err.contains(flag),
+            "{line}: {err}"
+        );
+    }
+    // A value present still parses.
+    assert!(parse_command("new-session -d -s work").is_ok());
+    // A value flag after `--` belongs to the tail and is not a flag.
+    assert!(parse_command("new-session -d -- -s").is_ok());
 }
