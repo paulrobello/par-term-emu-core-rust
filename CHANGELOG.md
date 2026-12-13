@@ -178,6 +178,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   01a25749e9607680913c7d11dcff6877.
 
 ### Fixed
+- par-mux: one loaded host-probe sweep could permanently strip a roster
+  row's project. A probe that outran its 6-second budget was memoized
+  against re-probing "until its cwd changes" — which a live agent pane
+  never does — and the sweep's 10-second deadline always cut the same
+  trailing panes (stable session iteration order), so pane %50's project
+  vanished for hours after one loaded sweep on 2026-12-12. The memo now
+  ages out after 10 minutes and the target list rotates one position per
+  sweep, so every pane leads a sweep within one full cycle.
 - core: a width change in the default resize mode keeps the cursor on its
   own text. The visible screen was rewrapped while the cursor kept its
   old row, so a shell that redraws its prompt in place after the resize
