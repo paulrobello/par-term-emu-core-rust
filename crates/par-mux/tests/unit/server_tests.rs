@@ -74,6 +74,7 @@ fn held_state_replay_reports_held_panes_and_zoomed_windows() {
         shutdown: None,
         config: None,
         client_id: None,
+        in_flight: None,
     };
     let run = |line: &str| {
         dispatch_command(
@@ -145,6 +146,7 @@ fn registration_after_a_death_delivers_the_held_exit_once() {
         shutdown: None,
         config: None,
         client_id: None,
+        in_flight: None,
     };
     let created = dispatch_command(
         crate::mux::command::parse_command("new-session -s main").unwrap(),
@@ -3000,6 +3002,7 @@ fn an_evicted_clients_connection_closes() {
                 None,
                 std::sync::Arc::default(),
                 None,
+                None,
             ),
             Err(err) => panic!("accept_connection failed: {err}"),
         },
@@ -3107,6 +3110,7 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3125,6 +3129,7 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
                 abort,
                 None,
                 std::sync::Arc::default(),
+                None,
                 None,
             ),
             Err(err) => panic!("accept_connection failed: {err}"),
@@ -3201,6 +3206,7 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3322,6 +3328,7 @@ fn one_connection_listener(
                 None,
                 std::sync::Arc::default(),
                 None,
+                None,
             );
         }
     })
@@ -3410,6 +3417,7 @@ fn a_pane_stream_adds_no_watch_thread() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3458,6 +3466,7 @@ fn a_pane_stream_adds_no_watch_thread() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3510,6 +3519,8 @@ fn a_wedged_observer_is_evicted_after_its_stream_ends() {
             shutdown: None,
             config: None,
             client_id: None,
+
+            in_flight: None,
         }
     }
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
@@ -3627,6 +3638,7 @@ fn exit_flush_survives_scripted_writer_delay() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3645,6 +3657,7 @@ fn exit_flush_survives_scripted_writer_delay() {
                 abort,
                 None,
                 std::sync::Arc::default(),
+                None,
                 None,
             ),
             Err(err) => panic!("accept_connection failed: {err}"),
@@ -3734,6 +3747,7 @@ fn exit_flush_survives_scripted_writer_delay() {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         },
         None,
         None,
@@ -3798,6 +3812,7 @@ fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
         shutdown: None,
         config: None,
         client_id: None,
+        in_flight: None,
     };
     let poisoned = parse_command("list-sessions").expect("parses");
     let reply = dispatch_contained(poisoned, &ctx, None, None);
@@ -3819,6 +3834,7 @@ fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
         shutdown: None,
         config: None,
         client_id: None,
+        in_flight: None,
     };
     let healthy = parse_command("list-sessions").expect("parses");
     let reply = dispatch_contained(healthy, &ctx, None, None);
@@ -5675,6 +5691,7 @@ fn an_idle_client_is_evicted_within_two_seconds_of_overflowing_its_queue() {
                 None,
                 std::sync::Arc::default(),
                 None,
+                None,
             );
         }
     });
@@ -5725,4 +5742,45 @@ fn an_idle_client_is_evicted_within_two_seconds_of_overflowing_its_queue() {
         "eviction to close took {:?}",
         eof - overflowed_at
     );
+}
+
+/// PM-013: once a shutdown is requested, a mutating command is refused
+/// ("server shutting down") instead of executing after the shutdown save
+/// snapshot — an acknowledged creation the save never captured.
+#[test]
+fn a_mutating_command_after_the_shutdown_is_refused() {
+    let (tree, _clients) = harness();
+    let clients: Clients = Arc::new(Mutex::new(Vec::new()));
+    let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let shutdown = crate::mux::server::ShutdownSignal::new().expect("shutdown signal");
+    shutdown.request();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &__output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: Some(&shutdown),
+        config: None,
+        client_id: None,
+        in_flight: None,
+    };
+    let reply = dispatch_command(
+        crate::mux::command::parse_command("new-session -d -s late").unwrap(),
+        &ctx,
+        None,
+        None,
+    );
+    assert!(
+        reply.contains("server shutting down"),
+        "a mutating command during teardown is refused: {reply}"
+    );
+    // Read-only commands keep working during teardown.
+    let reply = dispatch_command(
+        crate::mux::command::parse_command("list-sessions").unwrap(),
+        &ctx,
+        None,
+        None,
+    );
+    assert!(!reply.contains("server shutting down"), "{reply}");
 }

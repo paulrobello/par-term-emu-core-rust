@@ -326,6 +326,11 @@ pub struct MuxServer {
     /// The cadence worker's scrape backstop ([`SCRAPE_BACKSTOP`]; tests
     /// lengthen it).
     scrape_backstop: Duration,
+    /// The in-flight dispatch counter (PM-013): every command execution
+    /// raises it, so the shutdown save can order itself after every
+    /// acknowledged command and mutating commands are fenced once the
+    /// shutdown is requested.
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
     /// Test seam: how many times each idle loop was ended by its backstop
     /// rather than by a wake, and the passes the cadence worker ran.
     #[cfg(test)]
@@ -404,6 +409,7 @@ impl MuxServer {
             output_epoch,
             reap_interval: REAP_INTERVAL,
             scrape_backstop: SCRAPE_BACKSTOP,
+            in_flight: Arc::default(),
             #[cfg(test)]
             idle: Arc::default(),
             #[cfg(all(test, windows))]
@@ -511,6 +517,17 @@ impl MuxServer {
             LoopExit::Empty => SaveOrigin::ShutdownEmpty,
             LoopExit::Fault | LoopExit::Requested => SaveOrigin::Shutdown,
         };
+        // PM-013: the save must snapshot everything the daemon ever
+        // acknowledged — wait (bounded) for every in-flight dispatch to
+        // finish before capturing. Mutating commands are fenced once the
+        // shutdown is requested, so this window only drains work that
+        // started before it.
+        let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.in_flight.load(Ordering::Relaxed) > 0
+            && std::time::Instant::now() < drain_deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if let Err(err) = crate::mux::persist::save_off_lock(&self.tree, &state_path, origin) {
             log::error!("par-mux: final state save failed: {err}");
             // PM-018: carry the failure to the stopping client — the
@@ -902,6 +919,7 @@ impl MuxServer {
         let shutdown = Some(self.shutdown.clone());
         let config = self.config.clone();
         let output_epoch = Arc::clone(&self.output_epoch);
+        let in_flight = Some(Arc::clone(&self.in_flight));
         let Some(serve) = self.reader_admission.wrap(move || {
             handle_client(
                 stream,
@@ -913,6 +931,7 @@ impl MuxServer {
                 config,
                 output_epoch,
                 layouts_dir,
+                in_flight,
             );
         }) else {
             return;
@@ -1562,6 +1581,7 @@ fn dispatch_issued(
                 client_id: None,
                 layouts_dir: None,
                 output_epoch: &output_epoch,
+                in_flight: None,
             };
             dispatch_command(command, &ctx, persist, issuer)
         }

@@ -257,6 +257,11 @@ impl ShutdownSignal {
         self.flag.load(Ordering::Relaxed)
     }
 
+    /// Whether a shutdown has been requested (PM-013's fence reads it).
+    pub(crate) fn is_raised(&self) -> bool {
+        self.flag.load(Ordering::Relaxed)
+    }
+
     pub(super) fn flag(&self) -> &Arc<AtomicBool> {
         &self.flag
     }

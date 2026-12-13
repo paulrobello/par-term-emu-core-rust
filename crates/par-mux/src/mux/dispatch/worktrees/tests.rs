@@ -86,6 +86,7 @@ impl Harness {
             shutdown: None,
             config: None,
             client_id: None,
+            in_flight: None,
         };
         let reply = dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
         let ok = !reply.contains("%error");

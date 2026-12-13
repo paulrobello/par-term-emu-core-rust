@@ -248,6 +248,7 @@ pub(super) fn reap_dead_panes(
             config: config.map(|config| &**config),
             layouts_dir: None,
             output_epoch: epoch,
+            in_flight: None,
         };
         // The reply has no reader; the command broadcasts
         // `%pane-respawned` and saves the state itself.

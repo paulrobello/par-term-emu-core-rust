@@ -204,6 +204,7 @@ pub(super) fn handle_client(
     config: Option<Arc<Mutex<EffectiveConfig>>>,
     output_epoch: OutputEpoch,
     layouts_dir: Option<PathBuf>,
+    in_flight: Option<Arc<AtomicUsize>>,
 ) {
     use interprocess::local_socket::traits::Stream as _;
 
@@ -281,6 +282,7 @@ pub(super) fn handle_client(
     let _ = stream.set_recv_timeout(Some(EVICTION_POLL));
     let mut reader = BufReader::new(stream);
     let mut connection = Connection {
+        in_flight,
         client_id,
         tree,
         clients,
@@ -741,6 +743,10 @@ struct Connection {
     output_epoch: OutputEpoch,
     /// What the transport said about the peer at accept (card 01a1b228).
     peer: Option<PeerAttribution>,
+    /// The daemon's in-flight dispatch counter (PM-013): raised around
+    /// each command this connection dispatches, read by the shutdown
+    /// save's ordering and the mutating-command fence.
+    in_flight: Option<Arc<AtomicUsize>>,
 }
 
 impl Connection {
@@ -1048,6 +1054,7 @@ impl Connection {
             client_id: Some(client_id),
             layouts_dir: self.layouts_dir.as_deref(),
             output_epoch: &self.output_epoch,
+            in_flight: self.in_flight.as_deref(),
         };
         let dispatch_started = std::time::Instant::now();
         let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
@@ -1248,6 +1255,7 @@ impl Connection {
             client_id: Some(self.client_id),
             layouts_dir: self.layouts_dir.as_deref(),
             output_epoch: &self.output_epoch,
+            in_flight: self.in_flight.as_deref(),
         };
         // The epoch baseline is sampled BEFORE the export (the observe-pane
         // seed's lesson: sampling after only covers the lock-acquisition
@@ -1597,6 +1605,8 @@ mod output_subscription_tests {
                 hook_only: false,
                 output_epoch: Arc::clone(&epoch),
                 peer: None,
+
+                in_flight: None,
             };
             (connection, rx)
         };

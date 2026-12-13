@@ -31,6 +31,7 @@ use base64::Engine as _;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// Default pane size for sessions and windows created without an explicit
@@ -115,6 +116,11 @@ pub(super) struct Ctx<'a> {
     /// The daemon-wide output epoch — the pane-stream seed's race check
     /// (see [`crate::mux::server`]'s `pane_output_sink`).
     pub(super) output_epoch: &'a OutputEpoch,
+    /// The daemon's in-flight dispatch counter (PM-013): raised while a
+    /// command executes so the shutdown save can order itself after every
+    /// acknowledged command, and read to refuse new mutating commands once
+    /// the shutdown is requested. `None` for embedders and tests.
+    pub(super) in_flight: Option<&'a std::sync::atomic::AtomicUsize>,
 }
 
 /// What one handler produced: the reply block plus everything the shared
@@ -218,10 +224,29 @@ pub(super) fn dispatch_command(
         panic!("injected dispatcher panic (QA-113)");
     }
     let mutates = command.mutates();
+    // PM-013: once a shutdown is requested, no new mutating command
+    // executes — a reply that says "created" after the shutdown save
+    // snapshot is a lie the client cannot discover. Read-only commands
+    // keep working during teardown.
+    if mutates && ctx.shutdown.is_some_and(|shutdown| shutdown.is_raised()) {
+        return emit_block(ctx.command_number, "server shutting down", false);
+    }
     let reloads_settings = matches!(
         command,
         MuxCommand::ReloadConfig | MuxCommand::SetOption { .. }
     );
+    // Count the dispatch as in-flight for the shutdown save's ordering
+    // (PM-013); the guard also covers the containment path.
+    struct InFlightGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+    impl Drop for InFlightGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _guard = ctx.in_flight.map(|counter| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        InFlightGuard(counter)
+    });
     let outcome = route_command(command, ctx, issuer);
     emit_outcome(&outcome, ctx, issuer);
     let seen = crate::mux::hooks::mark_viewed_done_seen(&mut ctx.tree.lock());
