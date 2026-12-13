@@ -952,13 +952,21 @@ impl XtermBuffer {
             if let Some(content) = one_col_content {
                 // PM-002: place each surviving cell on its own row; the
                 // rows past the content are blanked so stale cells from a
-                // wider layout cannot ride along.
+                // wider layout cannot ride along. The reused rows drop
+                // their wider cells here: resize_xterm's trailing
+                // truncation would read a lone wide character at index 0
+                // of a still-long row as cut in half and null it.
                 let placed = content.len();
                 for (row_index, cell) in content.into_iter().enumerate() {
-                    group[row_index].set_cell(0, cell);
+                    let line = &mut group[row_index];
+                    line.cells.truncate(1);
+                    line.len = 1;
+                    line.set_cell(0, cell);
                 }
                 for line in group.iter_mut().skip(placed) {
                     line.set_cell(0, Cell::default());
+                    line.len = 1;
+                    line.cells.clear();
                 }
             } else {
                 // Copy the cells to their new places, backwards so it can be done in place.
