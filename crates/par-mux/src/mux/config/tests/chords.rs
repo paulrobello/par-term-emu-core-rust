@@ -214,13 +214,13 @@ fn change_cursor_shape_renamed_key_and_merge() {
             .change_cursor_shape,
         "an explicit false beats the on default"
     );
-    let legacy: ConfigFile = toml::from_str("[client]\ndrag-cursor-shape = false\n").unwrap();
-    assert!(
-        reload_client_chords(&legacy, &defaults)
-            .unwrap()
-            .change_cursor_shape,
-        "the pre-rename key is an unknown key: the default applies"
-    );
+    // PM-012: the pre-rename key is an unknown key now — the file-level
+    // loader warns and drops it (the default applies); a bare from_str
+    // refuses it (deny_unknown_fields).
+    let legacy: Result<ConfigFile, _> = toml::from_str("[client]\ndrag-cursor-shape = false\n");
+    assert!(legacy.is_err(), "deny_unknown_fields: from_str refuses it");
+    let dropped = crate::mux::config::load_str("[client]\ndrag-cursor-shape = false\n");
+    assert!(dropped.is_ok(), "the loader warns and keeps the rest");
 }
 
 #[test]

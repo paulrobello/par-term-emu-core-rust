@@ -381,7 +381,13 @@ pub fn reload_report(applied: &mut EffectiveConfig, file: Option<&ConfigFile>) -
     // flipped, so the derived value is recomputed here rather than merged.
     let exit_action_line = match file.daemon.exit_action.as_deref() {
         Some(v) => {
-            let parsed = ExitAction::parse(v).unwrap_or(ExitAction::Remove);
+            let parsed = ExitAction::parse(v).unwrap_or_else(|| {
+                log::warn!(
+                    "par-mux: config daemon.exit-action = {v:?} is not one of remove|hold|shell; \
+                     the default (remove) applies"
+                );
+                ExitAction::Remove
+            });
             if parsed != applied.exit_action {
                 applied.exit_action = parsed;
                 "applied: daemon.exit-action"

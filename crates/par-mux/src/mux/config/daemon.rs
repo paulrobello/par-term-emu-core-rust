@@ -72,6 +72,7 @@ fn deserialize_update_interval<'de, D: serde::Deserializer<'de>>(
 
 /// `[daemon]`: what the daemon reads at startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonSection {
     /// Automatically apply stable releases. Off unless explicitly enabled.
     #[serde(default, rename = "auto-update")]

@@ -239,7 +239,14 @@ pub fn resolve(file: &ConfigFile, o: &Overrides) -> EffectiveConfig {
     // to `hold`, and an unknown spelling keeps `remove` (the
     // split-start-dir rule).
     eff.exit_action = match file.daemon.exit_action.as_deref() {
-        Some(v) => ExitAction::parse(v).unwrap_or(ExitAction::Remove),
+        Some(v) => ExitAction::parse(v).unwrap_or_else(|| {
+            // PM-012: an invalid enum value must at least name itself.
+            log::warn!(
+                "par-mux: config daemon.exit-action = {v:?} is not one of remove|hold|shell; \
+                 the default (remove) applies"
+            );
+            ExitAction::Remove
+        }),
         None if eff.remain_on_exit => ExitAction::Hold,
         None => ExitAction::Remove,
     };

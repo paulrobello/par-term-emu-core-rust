@@ -38,11 +38,13 @@ remain-on-exit = true
 /// forward-compatible and partially spellable.
 #[test]
 fn partial_and_unknown_keys_parse_to_defaults() {
-    let file: ConfigFile =
-        toml::from_str("[client]\nprefix = 'C-a'\nsome-future-key = 3").expect("parse");
+    // PM-012: an unknown key warns and is dropped at the file level;
+    // every known key still applies. A bare from_str refuses unknown
+    // keys (deny_unknown_fields).
+    let file = load_str("[client]\nprefix = 'C-a'\nsome-future-key = 3").expect("parses");
     assert_eq!(file.client.prefix.as_deref(), Some("C-a"));
     assert_eq!(file.daemon, DaemonSection::default());
-    let empty: ConfigFile = toml::from_str("").expect("parse");
+    let empty = load_str("").expect("parses");
     assert_eq!(empty, ConfigFile::default());
 }
 
@@ -187,23 +189,27 @@ fn load_file_survives_hostile_files() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = |name: &str| dir.path().join(name);
 
-    // Wrong-typed values: a string field given an integer / bool.
+    // Wrong-typed values cost that key (warned, dropped, defaults apply),
+    // not the file — the IMP-001/PM-012 rule.
     std::fs::write(path("wrong_type.toml"), "[client]\nprefix = 5\n").expect("write");
     assert!(
-        load_file(&path("wrong_type.toml")).is_err(),
-        "int for a string field is a parse error"
+        load_file(&path("wrong_type.toml")).is_ok(),
+        "a wrong-typed value costs that key, not the file"
     );
     std::fs::write(
         path("wrong_type2.toml"),
         "[daemon]\npane-endpoints = 'yes'\n",
     )
     .expect("write");
-    assert!(
-        load_file(&path("wrong_type2.toml")).is_err(),
-        "string for a bool field is a parse error"
+    let wrong2 = load_file(&path("wrong_type2.toml"))
+        .expect("no io error")
+        .expect("parses");
+    assert_eq!(
+        wrong2.daemon.pane_endpoints, None,
+        "the wrong-typed key fell back to its default"
     );
 
-    // Unknown keys are forward-compat ignored and resolve to defaults.
+    // Unknown keys warn and resolve to defaults.
     std::fs::write(
         path("unknown.toml"),
         "[client]\nbogus = 'x'\n[daemon]\nnope = 1\n",
@@ -271,4 +277,44 @@ fn gen_config_round_trips_through_load_and_resolve() {
         .expect("no io error")
         .expect("written file parses");
     assert_eq!(resolve(&loaded, &Overrides::default()), mutated);
+}
+
+/// PM-012: a wrong-typed value costs that key alone; unknown keys and
+/// sections warn by name; everything valid keeps applying.
+#[test]
+fn pm012_per_key_config_tolerance() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[client]\nprefix = 'C-a'\n\n[daemon]\npane-endpoints = true\nremain-on-exit = true\nexit-empty = \"maybe\"\n",
+    )
+    .unwrap();
+    let parsed = load_file(&path).unwrap().unwrap();
+    // Case 2: the valid keys survive the wrong-typed one.
+    assert_eq!(
+        parsed.daemon.pane_endpoints,
+        Some(true),
+        "pane-endpoints lost"
+    );
+    assert_eq!(
+        parsed.daemon.remain_on_exit,
+        Some(true),
+        "remain-on-exit lost"
+    );
+    // prefix applied from the client section.
+    assert_eq!(parsed.client.prefix.as_deref(), Some("C-a"), "prefix lost");
+
+    let path2 = dir.path().join("unknown.toml");
+    std::fs::write(
+        &path2,
+        "[daemon]\nremain-on-exit = true\n[nosuchsection]\nx = 2\n",
+    )
+    .unwrap();
+    let parsed2 = load_file(&path2).unwrap().unwrap();
+    assert_eq!(
+        parsed2.daemon.remain_on_exit,
+        Some(true),
+        "valid key lost to an unknown section"
+    );
 }

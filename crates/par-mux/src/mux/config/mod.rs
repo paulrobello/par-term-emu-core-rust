@@ -42,6 +42,8 @@ pub use daemon::{
     daemon_agent_append, daemon_agent_resume_prompt, daemon_remain_on_exit, AgentAppend,
     AgentAppendFile, DaemonSection, ExitAction, RestorePolicy, AGENT_APPEND_KINDS,
 };
+#[cfg(test)]
+pub(crate) use file::load_str;
 pub use file::{
     config_file_path, load_canonical, load_canonical_checked, load_file, render,
     socket_value_to_path, write_file,

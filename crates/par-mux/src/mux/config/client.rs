@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// `[client]`: what the attach client reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClientSection {
     /// The detach prefix, tmux spelling (e.g. `C-b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
