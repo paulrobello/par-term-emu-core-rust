@@ -293,6 +293,9 @@ pub struct StreamOptions {
     pub size: Option<(u16, u16)>,
     /// Write no seed: stdout carries only the output that follows.
     pub no_seed: bool,
+    /// Bound the wait for the seed reply (PM-007); the client's normal
+    /// reply budget applies when `None`. Test seam.
+    pub seed_timeout: Option<Duration>,
 }
 
 /// Refuse a `--size` the daemon's `refresh-client -C` would refuse, so the
@@ -362,8 +365,27 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
     loop {
         let received = if draining {
             wake.recv_timeout(DRAIN_TIMEOUT).map_err(|_| ())
-        } else {
+        } else if seeded {
             wake.recv().map_err(|_| ())
+        } else {
+            // PM-007: a daemon that accepts but never sends the seed reply
+            // must not park the observe/control client forever — the
+            // prelude shares the client's 10s reply budget (exit 2).
+            let budget = options
+                .seed_timeout
+                .unwrap_or(crate::mux::client::REPLY_TIMEOUT);
+            match wake.recv_timeout(budget) {
+                Ok(wake) => Ok(wake),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    eprintln!(
+                        "par-mux: no stream reply from {} within {:?}",
+                        socket.display(),
+                        budget
+                    );
+                    return 2;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(()),
+            }
         };
         let event = match received {
             Ok(Wake::Event(Ok(Some(event)))) => event,
@@ -591,6 +613,39 @@ mod tests {
             Ok(_) => panic!("empty target not refused"),
         };
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// PM-007: a daemon that accepts the connection but never sends the
+    /// seed reply must not park the observe/control client forever — the
+    /// prelude shares the client's reply budget and exits 2.
+    #[test]
+    fn a_daemon_that_never_seeds_does_not_park_observe_forever() {
+        use interprocess::local_socket::traits::Listener as _;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("silent.sock");
+        let listener = crate::mux::bind_local_listener(&path).unwrap();
+        let held = std::thread::spawn(move || {
+            let _conn = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        });
+        let started = std::time::Instant::now();
+        let code = run(
+            &path,
+            "%0",
+            &StreamOptions {
+                control: false,
+                size: None,
+                no_seed: false,
+                seed_timeout: Some(std::time::Duration::from_millis(400)),
+            },
+        );
+        assert_eq!(code, 2);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the seed wait outlived its budget ({:?})",
+            started.elapsed()
+        );
+        held.join().unwrap();
     }
 
     fn feed(decoder: &mut StreamDecoder, lines: &[&str]) -> Vec<StreamEvent> {

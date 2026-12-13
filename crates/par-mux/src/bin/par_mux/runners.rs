@@ -42,6 +42,7 @@ pub(super) fn run_pane_stream(
         control,
         size,
         no_seed,
+        seed_timeout: None,
     };
     let code = par_mux::mux::pane_stream::run(&path, &target, &options);
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(2))
