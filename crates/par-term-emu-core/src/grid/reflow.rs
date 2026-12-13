@@ -478,6 +478,24 @@ pub(crate) fn reflow_smaller_new_line_lengths(
     lengths
 }
 
+/// The cells a wrapped group's rows carry within their trimmed lengths,
+/// widest-row rule applied, with the wide characters' spacer halves
+/// skipped (they are padding; everything else, including a program-written
+/// space, is content). This is the one-column rewrap's cell order.
+fn each_non_spacer_cell(lines: &[Line], cols: usize) -> Vec<Cell> {
+    let mut content = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let row_len = wrapped_line_trimmed_len(lines, index, cols);
+        for cell_index in 0..row_len {
+            let cell = line.cell(cell_index);
+            if !cell.flags.wide_char_spacer() {
+                content.push(cell);
+            }
+        }
+    }
+    content
+}
+
 /// xterm.js's `Buffer` as far as a resize touches it.
 #[derive(Debug, Clone)]
 pub(crate) struct XtermBuffer {
@@ -713,7 +731,6 @@ impl XtermBuffer {
             }
 
             let mut group: Vec<Line> = self.lines[y..next].iter_mut().map(std::mem::take).collect();
-
             // Copy the cells to their new places.
             let mut dest = 0;
             let mut dest_col = wrapped_line_trimmed_len(&group, 0, old_cols);
@@ -832,8 +849,28 @@ impl XtermBuffer {
             }
 
             let last_line_length = self.lines[last].trimmed_len();
-            let lengths =
-                reflow_smaller_new_line_lengths(&self.lines[start..=last], old_cols, new_cols);
+            // PM-002: at one column the generic rewrap drops a wide
+            // character (xterm.js breaks out of its length computation
+            // there) or, patched naively, double-counts its spacer half
+            // against the grow-back join. For a group that carries a wide
+            // character, place the content directly: one row per cell
+            // (spacer halves are padding and are dropped; nothing else is),
+            // so nothing is lost and every character grows back.
+            let one_col_content: Option<Vec<Cell>> = if new_cols == 1
+                && self.lines[start..=last]
+                    .iter()
+                    .any(|line| (0..line.len).any(|index| line.width(index) == 2))
+            {
+                Some(each_non_spacer_cell(&self.lines[start..=last], old_cols))
+            } else {
+                None
+            };
+            let lengths = match &one_col_content {
+                Some(content) => vec![1; content.len().max(1)],
+                None => {
+                    reflow_smaller_new_line_lengths(&self.lines[start..=last], old_cols, new_cols)
+                }
+            };
             if lengths.is_empty() {
                 continue;
             }
@@ -851,51 +888,64 @@ impl XtermBuffer {
                 .collect();
             group.extend((0..lines_to_add).map(|_| Line::new(new_cols, true)));
 
-            // Copy the cells to their new places, backwards so it can be done in place.
-            let mut dest = lengths.len() as isize - 1;
-            let mut dest_col = lengths[dest as usize];
-            if dest_col == 0 {
-                dest -= 1;
-                dest_col = if dest >= 0 { lengths[dest as usize] } else { 0 };
-            }
-            let mut src = count as isize - 1;
-            let mut src_col = last_line_length;
-            while src >= 0 {
-                // xterm.js checks the row exists (it has been known not to).
-                if dest < 0 || dest as usize >= group.len() {
-                    break;
+            if let Some(content) = one_col_content {
+                // PM-002: place each surviving cell on its own row; the
+                // rows past the content are blanked so stale cells from a
+                // wider layout cannot ride along.
+                let placed = content.len();
+                for (row_index, cell) in content.into_iter().enumerate() {
+                    group[row_index].set_cell(0, cell);
                 }
-                let cells = src_col.min(dest_col);
-                copy_cells(
-                    &mut group,
-                    src as usize,
-                    src_col - cells,
-                    dest as usize,
-                    dest_col - cells,
-                    cells,
-                );
-                dest_col -= cells;
+                for line in group.iter_mut().skip(placed) {
+                    line.set_cell(0, Cell::default());
+                }
+            } else {
+                // Copy the cells to their new places, backwards so it can be done in place.
+                let mut dest = lengths.len() as isize - 1;
+                let mut dest_col = lengths[dest as usize];
                 if dest_col == 0 {
                     dest -= 1;
-                    dest_col = if dest >= 0 {
-                        lengths.get(dest as usize).copied().unwrap_or(0)
-                    } else {
-                        0
-                    };
+                    dest_col = if dest >= 0 { lengths[dest as usize] } else { 0 };
                 }
-                src_col -= cells;
-                if src_col == 0 {
-                    src -= 1;
-                    let index = src.max(0) as usize;
-                    src_col = wrapped_line_trimmed_len(&group, index, old_cols);
+                let mut src = count as isize - 1;
+                let mut src_col = last_line_length;
+                while src >= 0 {
+                    // xterm.js checks the row exists (it has been known not to).
+                    if dest < 0 || dest as usize >= group.len() {
+                        break;
+                    }
+                    let cells = src_col.min(dest_col);
+                    copy_cells(
+                        &mut group,
+                        src as usize,
+                        src_col - cells,
+                        dest as usize,
+                        dest_col - cells,
+                        cells,
+                    );
+                    dest_col -= cells;
+                    if dest_col == 0 {
+                        dest -= 1;
+                        dest_col = if dest >= 0 {
+                            lengths.get(dest as usize).copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
+                    }
+                    src_col -= cells;
+                    if src_col == 0 {
+                        src -= 1;
+                        let index = src.max(0) as usize;
+                        src_col = wrapped_line_trimmed_len(&group, index, old_cols);
+                    }
                 }
-            }
 
-            // Null out the ends of the rows a wide character wrapped away from.
-            for (index, line) in group.iter_mut().enumerate() {
-                if let Some(&length) = lengths.get(index) {
-                    if length < new_cols {
-                        line.set_cell(length, Cell::default());
+                // Null out the ends of the rows a wide character wrapped away from.
+                for (index, line) in group.iter_mut().enumerate() {
+                    if let Some(&length) = lengths.get(index) {
+                        if length < new_cols {
+                            line.set_cell(length, Cell::default());
+                        }
                     }
                 }
             }

@@ -28,6 +28,7 @@
 
 use super::*;
 use crate::grid::Grid;
+use unicode_width::UnicodeWidthChar as _;
 
 const INIT_COLS: usize = 80;
 const INIT_ROWS: usize = 24;
@@ -1109,4 +1110,87 @@ fn zones_follow_their_lines_through_a_reflow() {
     grid.resize_xterm(8, 3, true, &mut at);
     let zone = &grid.zones()[0];
     assert_eq!((zone.abs_row_start, zone.abs_row_end), (1, 2));
+}
+
+/// Write `text` like [`feed`], but 2-cell characters land as a wide cell
+/// plus its spacer so the reflow sees real wide-pair structure.
+fn feed_with_wide(grid: &mut Grid, text: &str) -> (usize, usize) {
+    fn advance_row(grid: &mut Grid, row: usize) -> usize {
+        if row + 1 == grid.rows() {
+            grid.scroll_up(1);
+            row
+        } else {
+            row + 1
+        }
+    }
+    let (mut col, mut row) = (0, 0);
+    for c in text.chars() {
+        if c == '\n' {
+            col = 0;
+            row = advance_row(grid, row);
+            continue;
+        }
+        let width = if c.width() == Some(2) { 2 } else { 1 };
+        if width == 2 && col + 2 > grid.cols() {
+            grid.set_line_wrapped(row, true);
+            col = 0;
+            row = advance_row(grid, row);
+        }
+        let mut cell = Cell::new(c);
+        if width == 2 {
+            cell.width = 2;
+            cell.flags.set_wide_char(true);
+        }
+        grid.set(col, row, cell);
+        col += 1;
+        if width == 2 {
+            let mut spacer = Cell::default();
+            spacer.flags.set_wide_char_spacer(true);
+            grid.set(col, row, spacer);
+            col += 1;
+        }
+    }
+    (col, row)
+}
+
+/// PM-002: shrinking a pane that holds wide characters to one column must
+/// not delete the line — xterm.js breaks out of its rewrap-length
+/// computation there (a lock-up guard the port kept) and dropped the tail
+/// from grid and scrollback. The wide characters now take their rows
+/// alone and grow back whole.
+#[test]
+fn a_line_of_wide_characters_survives_a_shrink_to_one_column() {
+    let mut grid = grid_with(80, 4, 100);
+    // "tail-" + 30 wide chars (65 cells), then "next" on its own line.
+    let mut text = String::from("tail-");
+    text.extend(std::iter::repeat_n('汉', 30));
+    let (col, row) = feed_with_wide(&mut grid, &text);
+    feed_with_wide(&mut grid, "\nnext");
+    // The cursor parks on the empty row below "next" so this test pins
+    // PM-002 alone; the cursor line's own truncation is PM-017.
+    let _ = (col, row);
+    let mut at = positions(0, 2, grid.scrollback_len());
+
+    grid.resize_xterm(1, 4, true, &mut at);
+    // At one column every cell survives, spread one character per row: the
+    // flat concatenation carries every character in order.
+    let lines = buffer_lines(&grid);
+    let flat: String = lines.iter().flat_map(|l| l.chars()).collect();
+    let mut wanted = String::from("tail-");
+    wanted.extend(std::iter::repeat_n('汉', 30));
+    assert!(
+        flat.starts_with(&wanted) && flat[wanted.len()..].starts_with("next"),
+        "cells lost at one column: {lines:?}"
+    );
+
+    grid.resize_xterm(70, 4, true, &mut at);
+    let lines = buffer_lines(&grid);
+    assert!(
+        lines.contains(&wanted),
+        "the line did not rejoin at 70 columns: {lines:?}"
+    );
+    assert!(
+        lines.contains(&"next".to_string()),
+        "'next' lost: {lines:?}"
+    );
 }
