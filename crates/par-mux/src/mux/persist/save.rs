@@ -455,12 +455,19 @@ impl MuxTree {
             panes: window
                 .panes()
                 .into_iter()
-                .map(|pane_id| {
-                    let pane = self
-                        .panes
-                        .get(&pane_id)
-                        .expect("layout leaf ids are always live panes");
-                    PaneCapture {
+                .filter_map(|pane_id| {
+                    // PM-008: a broken invariant must not turn every save
+                    // into a client-thread panic; skip the pane with a
+                    // warning (the restore-side validation keeps new
+                    // trees honest).
+                    let Some(pane) = self.panes.get(&pane_id) else {
+                        log::warn!(
+                            "par-mux: save skipped pane {} — its window layout                              names a pane that is not live",
+                            pane_id.0
+                        );
+                        return None;
+                    };
+                    Some(PaneCapture {
                         id: pane_id,
                         parts: pane.snapshot_capture_parts(),
                         spawn_command: pane.spawn_command().map(str::to_string),
@@ -473,7 +480,7 @@ impl MuxTree {
                         dead: pane.dead(),
                         exit_code: pane.exit_code(),
                         restore_start_command: pane.restore_start_command(),
-                    }
+                    })
                 })
                 .collect(),
         }

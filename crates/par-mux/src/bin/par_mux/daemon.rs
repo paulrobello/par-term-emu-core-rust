@@ -739,8 +739,33 @@ impl DaemonLaunch {
                 ) {
                     Ok(tree) => Some(tree),
                     Err(err) => {
-                        log::warn!("par-mux: state restore failed ({err}); starting fresh");
-                        None
+                        log::warn!(
+                            "par-mux: state restore failed ({err}); quarantining and taking \
+                             the recovery tiers"
+                        );
+                        match par_mux::mux::persist::quarantine_and_recover(
+                            &state_path,
+                            err.to_string(),
+                        ) {
+                            par_mux::mux::persist::Loaded::State(recovered) => {
+                                match par_mux::mux::tree::MuxTree::from_persist_state_with_policy(
+                                    &recovered,
+                                    Box::new(factory()),
+                                    par_mux::mux::config::daemon_remain_on_exit(),
+                                    &par_mux::mux::config::daemon_agent_append(),
+                                    &par_mux::mux::config::daemon_agent_resume_prompt(),
+                                ) {
+                                    Ok(tree) => Some(tree),
+                                    Err(retry_err) => {
+                                        log::warn!(
+                                            "par-mux: recovery-tier restore failed                                              ({retry_err}); starting fresh"
+                                        );
+                                        None
+                                    }
+                                }
+                            }
+                            _ => None,
+                        }
                     }
                 }
             }

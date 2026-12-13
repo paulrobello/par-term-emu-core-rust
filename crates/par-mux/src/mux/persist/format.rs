@@ -119,6 +119,14 @@ pub enum PersistError {
         /// The rejected name.
         name: String,
     },
+    /// The state file violates tree invariants a rebuild cannot honor
+    /// (PM-008): a window layout's pane leaf is missing from `panes[]` (or
+    /// a pane never appears as a leaf, or an id is duplicated). The file
+    /// quarantines and the recovery tiers answer, like a parse failure.
+    CorruptTreeState {
+        /// What the validation found.
+        detail: String,
+    },
     /// Capturing a pane's bounded scrollback could not reserve its buffers.
     /// The capture is abandoned whole, so nothing reaches the state file and
     /// the previous good state stays as it was.
@@ -152,6 +160,9 @@ impl std::fmt::Display for PersistError {
                     f,
                     "invalid layout name {name:?} (allowed: A-Z a-z 0-9 . _ -, up to 200 characters, not starting with . or -)"
                 )
+            }
+            PersistError::CorruptTreeState { detail } => {
+                write!(f, "state file violates tree invariants: {detail}")
             }
         }
     }

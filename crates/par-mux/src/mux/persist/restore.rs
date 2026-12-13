@@ -67,6 +67,47 @@ impl MuxTree {
                 supported: FORMAT_VERSION,
             });
         }
+        // PM-008: a window layout naming a pane absent from `panes[]` (or
+        // the reverse) used to restore fine and then panic every post-
+        // command save (`layout leaf ids are always live panes`), silently
+        // disabling persistence for the daemon's lifetime. Validate the
+        // invariants before anything spawns; a violation quarantines the
+        // file like a parse failure.
+        for window in state
+            .sessions
+            .iter()
+            .flat_map(|session| session.windows.iter())
+        {
+            let leaves = window.layout.pane_ids();
+            let panes: std::collections::HashSet<u32> =
+                window.panes.iter().map(|pane| pane.id).collect();
+            let mut leaf_seen = std::collections::HashSet::new();
+            for id in &leaves {
+                if !panes.contains(&id.0) {
+                    return Err(PersistError::CorruptTreeState {
+                        detail: format!(
+                            "window {} layout names pane {} absent from panes[]",
+                            window.id, id.0
+                        ),
+                    });
+                }
+                if !leaf_seen.insert(id.0) {
+                    return Err(PersistError::CorruptTreeState {
+                        detail: format!("window {} layout duplicates pane {}", window.id, id.0),
+                    });
+                }
+            }
+            for id in &panes {
+                if !leaves.iter().any(|leaf| leaf.0 == *id) {
+                    return Err(PersistError::CorruptTreeState {
+                        detail: format!(
+                            "window {} pane {} is not in the layout tree",
+                            window.id, id
+                        ),
+                    });
+                }
+            }
+        }
 
         let mut panes = HashMap::new();
         // Each session with its windows in order; linked into the tree
@@ -169,7 +210,32 @@ impl MuxTree {
         for batch in note_batches {
             tree.defer_observer_batch(batch);
         }
-        tree.ids = IdAllocator::resume(state.next_ids);
+        // PM-009: a saved counter at or below a restored id would hand a
+        // live id to the next new object — a new session resuming `$0`
+        // while `$0` was live silently overwrote it, orphaned its pane
+        // process, and persisted the duplicate. Clamp every counter above
+        // every restored id of its kind.
+        let max_workspace_id = state.workspaces.iter().map(|w| w.id).max().unwrap_or(0);
+        let max_session_id = state.sessions.iter().map(|s| s.id).max().unwrap_or(0);
+        let max_window_id = state
+            .sessions
+            .iter()
+            .flat_map(|s| s.windows.iter().map(|w| w.id))
+            .max()
+            .unwrap_or(0);
+        let max_pane_id = state
+            .sessions
+            .iter()
+            .flat_map(|s| s.windows.iter().flat_map(|w| w.panes.iter().map(|p| p.id)))
+            .max()
+            .unwrap_or(0);
+        let saved = state.next_ids;
+        tree.ids = IdAllocator::resume((
+            saved.0.max(max_workspace_id.saturating_add(1)),
+            saved.1.max(max_session_id.saturating_add(1)),
+            saved.2.max(max_window_id.saturating_add(1)),
+            saved.3.max(max_pane_id.saturating_add(1)),
+        ));
         tree.panes = panes;
         tree.buffers = state.buffers.clone();
         for (session, windows) in sessions {
@@ -814,6 +880,14 @@ pub fn load_or_quarantine(target: &Path) -> Loaded {
 
 /// Move the unusable state file at `target` aside under a
 /// `.quarantine-<ms>` name and answer from the recovery tiers below it.
+/// PM-008: quarantine the state file whose CONTENT parsed but whose tree
+/// a rebuild could not honor, and answer from the recovery tiers below it
+/// (`.lastgood`, then the newest snapshot), exactly like an unparsable
+/// file.
+pub fn quarantine_and_recover(target: &Path, reason: impl std::fmt::Display) -> Loaded {
+    quarantine(target, reason)
+}
+
 fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
     let mut name = target.as_os_str().to_os_string();
     name.push(format!(".quarantine-{}", unix_ms()));

@@ -231,9 +231,84 @@ pub(crate) fn attach_env_sidecars(state: &mut PersistState, target: &Path) {
     }
 }
 
-/// Read and parse one sidecar; `None` on any read or parse failure (the
-/// store is a derived cache, not evidence).
+/// Read and parse one sidecar; `None` on any read or parse failure. A
+/// sidecar that EXISTS but cannot be read or parsed is evidence (PM-010):
+/// it is warned about by name and renamed aside `.quarantine-<ts>` — a
+/// name the gc's `*.json` filter never deletes — instead of being
+/// silently ignored and then destroyed by the next save.
 fn read_sidecar<T: for<'de> serde::Deserialize<'de>>(path: &Path) -> Option<T> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            log::warn!(
+                "par-mux: env sidecar {} could not be read ({err}); quarantined, the \
+                 session's environment is lost",
+                path.display()
+            );
+            quarantine_sidecar(path);
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            log::warn!(
+                "par-mux: env sidecar {} is not valid JSON ({err}); quarantined, the \
+                 session's environment is lost",
+                path.display()
+            );
+            quarantine_sidecar(path);
+            None
+        }
+    }
+}
+
+/// Rename a corrupt sidecar aside so the gc cannot destroy the evidence.
+fn quarantine_sidecar(path: &Path) {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(
+        ".quarantine-{}",
+        crate::mux::persist::format::unix_ms()
+    ));
+    if let Err(err) = fs::rename(path, Path::new(&name)) {
+        log::warn!(
+            "par-mux: env sidecar {} could not be quarantined: {err}",
+            path.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod sidecar_quarantine_tests {
+    use super::*;
+
+    /// PM-010: a sidecar that exists but is not valid JSON is warned
+    /// about by name and quarantined (renamed aside where the gc's
+    /// `*.json` filter cannot reach it) instead of being silently
+    /// ignored and then destroyed by the next save.
+    #[test]
+    fn a_corrupt_sidecar_is_quarantined_not_destroyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-0.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        let parsed: Option<serde_json::Value> = read_sidecar(&path);
+        assert!(parsed.is_none(), "a corrupt sidecar yields nothing");
+        assert!(!path.exists(), "the corrupt file moved aside");
+        let quarantined: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            quarantined
+                .iter()
+                .any(|name| name.starts_with("session-0.json.quarantine-")),
+            "the evidence survives under a quarantine name: {quarantined:?}"
+        );
+        // A missing sidecar stays a quiet None (no quarantine).
+        let absent: Option<serde_json::Value> = read_sidecar(&dir.path().join("session-9.json"));
+        assert!(absent.is_none());
+        assert_eq!(quarantined.len(), 1, "an absent file is not quarantined");
+    }
 }
