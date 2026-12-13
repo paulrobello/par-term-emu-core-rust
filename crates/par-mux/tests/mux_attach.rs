@@ -1179,6 +1179,60 @@ fn wait_pane_echo(client: &mut par_mux::mux::MuxClient, pane: &str, marker: &str
     }
 }
 
+/// The `rows cols` that `stty size` printed after `marker` in a pane
+/// capture, or `None` while the reply has not landed. The reply follows
+/// the marker on its line, but an interactive bash can print a line
+/// between the two (`child setpgid: Operation not permitted`, under
+/// load), and its pid pair is not the size: only a line that is two
+/// numbers and nothing else is the reply.
+#[cfg(unix)]
+fn stty_size_after(marker: &str, capture: &str) -> Option<(u16, u16)> {
+    let after = capture.split_once(marker)?.1;
+    let mut lines = after.lines();
+    lines
+        .next()
+        .into_iter()
+        .chain(&mut lines)
+        .find_map(size_pair)
+}
+
+/// `rows cols` as one line carries it, and nothing else on the line.
+#[cfg(unix)]
+fn size_pair(line: &str) -> Option<(u16, u16)> {
+    let mut fields = line.split_whitespace();
+    let rows = fields.next()?.parse().ok()?;
+    let cols = fields.next()?.parse().ok()?;
+    fields.next().is_none().then_some((rows, cols))
+}
+
+/// The reply is read past a line the pane's shell printed between the
+/// marker and it, and not before it has arrived.
+#[cfg(unix)]
+#[test]
+fn stty_size_after_reads_the_reply_past_a_shell_line() {
+    let typed = "sh-3.2$ printf \"SIZE%sIS \" -; stty size\n";
+    let prompt = "sh-3.2$ ";
+    // The gate log of 2026-12-12: bash's `child setpgid` line landed
+    // between the marker and stty's reply.
+    let interleaved = format!(
+        "{typed}SIZE-IS sh: child setpgid (44341 to 44341): Operation not permitted\n\
+         20 78\n{prompt}"
+    );
+    assert_eq!(stty_size_after("SIZE-IS", &interleaved), Some((20, 78)));
+    assert_eq!(
+        stty_size_after("SIZE-IS", &format!("{typed}SIZE-IS 20 78\n{prompt}")),
+        Some((20, 78))
+    );
+    // Captured between the marker and the reply: keep waiting.
+    assert_eq!(
+        stty_size_after("SIZE-IS", &format!("{typed}SIZE-IS ")),
+        None
+    );
+    // The command typed, nothing executed yet: the `%s` split keeps the
+    // echoed line from carrying the marker.
+    assert_eq!(stty_size_after("SIZE-IS", typed), None);
+}
+
 /// The shown pane and a background window's pane of a fresh session —
 /// the two-window shape the notify-delivery tests drive.
 #[cfg(unix)]

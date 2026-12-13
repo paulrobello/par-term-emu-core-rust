@@ -352,8 +352,11 @@ fn write_fixture_config(fixture: &MuxFixture, remain_on_exit: bool) {
 /// login shell prints its own startup output into the pane, and bash on
 /// macOS prints an intermittent `child setpgid: Operation not permitted`
 /// there. `/bin/sh` there is bash in POSIX mode and reads no startup
-/// file. `PAR_TEST_PANE_SHELL` replaces the pin on any platform, to run
-/// the suite against another shell; elsewhere the fixture keeps the
+/// file. The pinned bash prints that line too, about once in 370 typed
+/// commands (with job control on or off), so a test reads a command's
+/// reply by what it says, never by its place after another line.
+/// `PAR_TEST_PANE_SHELL` replaces the pin on any platform, to run the
+/// suite against another shell; elsewhere the fixture keeps the
 /// environment's shell, as CI has it.
 #[cfg(unix)]
 fn fixture_pane_shell() -> Option<PathBuf> {

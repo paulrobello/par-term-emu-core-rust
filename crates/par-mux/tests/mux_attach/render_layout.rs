@@ -2154,6 +2154,8 @@ fn render_mode_border_ring_keeps_the_tui_last_row_visible() {
 
     // The PTY's own idea of its size: the ring's interior. The `%s`
     // printf split keeps the shell's echo of the typed line from matching.
+    // The wait is for stty's reply, which the pane's shell can put a line
+    // below the marker ([`stty_size_after`]).
     client
         .send(&format!(
             "send-keys -t {pane} -l 'printf \"SIZE%sIS \" -; stty size'"
@@ -2168,7 +2170,7 @@ fn render_mode_border_ring_keeps_the_tui_last_row_visible() {
             .send(&format!("capture-pane -t {pane}"))
             .expect("capture")
             .join("\n");
-        if body.contains("SIZE-IS ") || Instant::now() >= deadline {
+        if stty_size_after("SIZE-IS", &body).is_some() || Instant::now() >= deadline {
             break body;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -2207,8 +2209,9 @@ fn render_mode_border_ring_keeps_the_tui_last_row_visible() {
         Some(1),
         "column 1 is the interior's first column:\n{shown}"
     );
-    assert!(
-        size_body.contains("SIZE-IS 20 78"),
+    assert_eq!(
+        stty_size_after("SIZE-IS", &size_body),
+        Some((20, 78)),
         "the pane's PTY must be the border ring's interior (20 rows x 78 cols): {size_body:?}"
     );
     host.killer.kill().ok();
