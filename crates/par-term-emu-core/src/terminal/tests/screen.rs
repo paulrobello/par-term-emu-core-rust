@@ -796,3 +796,38 @@ fn content_and_exports_skip_wide_character_spacer_cells() {
         .lines()
         .any(|l| l.trim_end() == line));
 }
+
+/// PM-016: a wide character that wrapped at the right margin leaves a pad
+/// cell at the row's end; the logical-line join must not surface it as a
+/// phantom space between the row's text and the continuation.
+#[test]
+fn the_logical_join_drops_the_wide_wrap_pad_cell() {
+    let mut term = Terminal::with_scrollback(80, 5, 100);
+    // 79 x's then a wide char: the wide char wraps, leaving a pad at 79.
+    term.process(format!("{}中\r\nEND\r\n", "x".repeat(79)).as_bytes());
+    assert_eq!(
+        term.get_logical_lines()[0].chars().count(),
+        80,
+        "phantom pad space in the join: {:?}",
+        term.get_logical_lines()[0]
+    );
+    assert_eq!(term.get_logical_lines()[0], format!("{}中", "x".repeat(79)));
+}
+
+/// PM-033: a narrowing reflow writes explicit blank cells into the kept
+/// rows; the plain scrollback export trims them ("plain text trims them").
+#[test]
+fn plain_scrollback_export_trims_trailing_blanks() {
+    let mut term = Terminal::with_scrollback(10, 4, 100);
+    term.process(b"hello\r\n");
+    term.process(b"push0\r\npush1\r\npush2\r\npush3\r\npush4\r\n");
+    assert!(term.grid().scrollback_len() > 0);
+    let plain = term.export_scrollback(crate::terminal::ExportFormat::Plain, None);
+    for line in plain.lines() {
+        assert_eq!(
+            line.trim_end(),
+            line,
+            "untrimmed plain history row: {line:?}"
+        );
+    }
+}

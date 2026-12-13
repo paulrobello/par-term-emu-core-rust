@@ -252,14 +252,28 @@ impl Terminal {
         // Collect the first line
         {
             let line = grid.row(current_row)?;
-            lines.push(crate::text_utils::cells_to_plain_text(line));
+            let mut text = crate::text_utils::cells_to_plain_text(line);
+            if grid.is_line_wrapped(current_row) {
+                // PM-016: a row that continues below drops the pad cell(s)
+                // the terminal left at its end (the gap a wide character
+                // wrapped away from) — tmux capture-pane -J parity: the
+                // program never wrote them, so they must not surface as
+                // spaces in the middle of the joined line.
+                text = text.trim_end().to_string();
+            }
+            lines.push(text);
         }
 
         // Follow wrapped lines
         while current_row < grid.rows() - 1 && grid.is_line_wrapped(current_row) {
             current_row += 1;
             if let Some(line) = grid.row(current_row) {
-                lines.push(crate::text_utils::cells_to_plain_text(line));
+                let mut text = crate::text_utils::cells_to_plain_text(line);
+                if grid.is_line_wrapped(current_row) {
+                    // PM-016: same pad drop for every row that continues.
+                    text = text.trim_end().to_string();
+                }
+                lines.push(text);
             } else {
                 break;
             }

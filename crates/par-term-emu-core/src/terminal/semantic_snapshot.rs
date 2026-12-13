@@ -703,8 +703,12 @@ impl Terminal {
                 let mut output = String::new();
                 for i in newest.rev() {
                     if let Some(line) = self.grid.scrollback_line(i) {
-                        output.push_str(&crate::text_utils::cells_to_plain_text(line));
+                        // PM-033: plain export trims the trailing blanks a
+                        // rewrap wrote explicitly into the row; the styled
+                        // export keeps them ("plain text trims them").
+                        output.push_str(crate::text_utils::cells_to_plain_text(line).trim_end());
                         output.push('\n');
+                        continue;
                     }
                 }
                 output
