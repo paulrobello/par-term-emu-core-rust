@@ -191,10 +191,16 @@ impl TlsConfig {
 
     /// Build a rustls ServerConfig from this TLS configuration
     pub(crate) fn build_rustls_config(&self) -> Result<RustlsServerConfig> {
-        RustlsServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(self.certs.clone(), self.key.clone_key())
-            .map_err(|e| StreamingError::ServerError(format!("Failed to build TLS config: {}", e)))
+        RustlsServerConfig::builder_with_provider(std::sync::Arc::new(
+            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| {
+            StreamingError::ServerError(format!("Failed to select TLS protocol versions: {}", e))
+        })?
+        .with_no_client_auth()
+        .with_single_cert(self.certs.clone(), self.key.clone_key())
+        .map_err(|e| StreamingError::ServerError(format!("Failed to build TLS config: {}", e)))
     }
 }
 
