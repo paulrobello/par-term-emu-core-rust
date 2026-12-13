@@ -121,6 +121,11 @@ pub(super) struct Ctx<'a> {
     /// acknowledged command, and read to refuse new mutating commands once
     /// the shutdown is requested. `None` for embedders and tests.
     pub(super) in_flight: Option<&'a std::sync::atomic::AtomicUsize>,
+    /// The issuing client's socket fd, when the transport has one (PM-015):
+    /// a parked wait-output probes it for a hang-up the registry-based
+    /// check cannot see (a one-shot client never receives a push). `None`
+    /// for embedders, tests, and fd-less transports.
+    pub(super) client_fd: Option<i32>,
 }
 
 /// What one handler produced: the reply block plus everything the shared

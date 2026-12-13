@@ -2640,6 +2640,7 @@ fn layout_resize_observer_events_arrive_after_the_tree_lock_drops() {
         shutdown: None,
         config: None,
         in_flight: None,
+        client_fd: None,
     };
     let command =
         crate::mux::command::parse_command(&format!("split-window -t {quiet} -h")).unwrap();
@@ -2789,6 +2790,7 @@ fn start_dir_note_observer_events_arrive_after_the_tree_lock_drops() {
         shutdown: None,
         config: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| {
         let command = crate::mux::command::parse_command(line).unwrap();

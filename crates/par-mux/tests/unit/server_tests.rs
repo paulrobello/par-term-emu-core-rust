@@ -75,6 +75,7 @@ fn held_state_replay_reports_held_panes_and_zoomed_windows() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| {
         dispatch_command(
@@ -147,6 +148,7 @@ fn registration_after_a_death_delivers_the_held_exit_once() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let created = dispatch_command(
         crate::mux::command::parse_command("new-session -s main").unwrap(),
@@ -3111,6 +3113,7 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3207,6 +3210,7 @@ fn a_pane_streams_exit_closes_the_connection_while_the_client_stays_silent() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3418,6 +3422,7 @@ fn a_pane_stream_adds_no_watch_thread() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3467,6 +3472,7 @@ fn a_pane_stream_adds_no_watch_thread() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3521,6 +3527,8 @@ fn a_wedged_observer_is_evicted_after_its_stream_ends() {
             client_id: None,
 
             in_flight: None,
+
+            client_fd: None,
         }
     }
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
@@ -3639,6 +3647,7 @@ fn exit_flush_survives_scripted_writer_delay() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3748,6 +3757,7 @@ fn exit_flush_survives_scripted_writer_delay() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         },
         None,
         None,
@@ -3813,6 +3823,7 @@ fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let poisoned = parse_command("list-sessions").expect("parses");
     let reply = dispatch_contained(poisoned, &ctx, None, None);
@@ -3835,6 +3846,7 @@ fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let healthy = parse_command("list-sessions").expect("parses");
     let reply = dispatch_contained(healthy, &ctx, None, None);
@@ -5764,6 +5776,7 @@ fn a_mutating_command_after_the_shutdown_is_refused() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(
         crate::mux::command::parse_command("new-session -d -s late").unwrap(),

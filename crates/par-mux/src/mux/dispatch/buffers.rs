@@ -262,6 +262,15 @@ pub(super) fn cmd_wait_output(
         {
             return Outcome::err(ctx, "wait-output: client disconnected");
         }
+        // PM-015: a one-shot --cmd waiter never receives a push, so the
+        // registry never prunes it — probe the client socket itself for
+        // the hang-up (a zero-byte peek) on every slice wake-up.
+        #[cfg(unix)]
+        if let Some(fd) = ctx.client_fd {
+            if client_socket_hung_up(fd) {
+                return Outcome::err(ctx, "wait-output: client disconnected");
+            }
+        }
         let until_deadline =
             deadline.map_or(WAIT_OUTPUT_SLICE, |d| d.saturating_duration_since(now));
         let park = WAIT_OUTPUT_SLICE.min(until_deadline);
@@ -534,5 +543,43 @@ mod capture_safety_tests {
     #[test]
     fn the_control_check_catches_the_raw_payload() {
         assert!(String::from_utf8_lossy(PAYLOAD).chars().any(is_control));
+    }
+}
+
+/// PM-015: whether the client socket at `fd` has seen its peer hang up: a
+/// zero-byte non-destructive peek. `false` for data pending or no data
+/// (the connection is alive); the peek never consumes.
+#[cfg(unix)]
+fn client_socket_hung_up(fd: i32) -> bool {
+    let mut byte = [0u8; 1];
+    let received = unsafe {
+        // One byte MSG_PEEK: reads without consuming, non-blocking. Only
+        // a zero return means the peer closed; EAGAIN means no data yet.
+        libc::recv(
+            fd,
+            byte.as_mut_ptr().cast(),
+            byte.len(),
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    received == 0
+}
+
+#[cfg(all(test, unix))]
+mod hangup_probe_tests {
+    use super::client_socket_hung_up;
+    use std::os::unix::net::UnixStream;
+
+    /// PM-015: the wait-output hang-up probe — a zero-byte peek reports
+    /// the peer's close, and reports nothing while the peer is alive.
+    #[test]
+    fn the_probe_sees_a_closed_peer_and_nothing_else() {
+        let (mine, theirs) = UnixStream::pair().expect("socketpair");
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&mine);
+        assert!(!client_socket_hung_up(fd), "an open peer is not a hang-up");
+        // No data queued: a plain close is what a killed --cmd client
+        // leaves behind (its command line was already consumed).
+        drop(theirs);
+        assert!(client_socket_hung_up(fd), "a closed peer is detected");
     }
 }

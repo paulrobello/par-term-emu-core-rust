@@ -28,6 +28,7 @@ fn clear_history_wipes_scrollback_and_screen() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -94,6 +95,7 @@ fn target_less_refresh_client_sizes_the_newest_active_window() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     // Two sessions: newest = second. Its active window is what -C hits.
@@ -212,6 +214,7 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
             config: None,
             client_id: Some(client_id),
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(issuer))
     };
@@ -325,6 +328,7 @@ fn target_less_refresh_client_with_no_sessions_errors_cleanly() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(
         parse_command("refresh-client -C 100x40").unwrap(),
@@ -358,6 +362,7 @@ fn target_less_refresh_client_never_replays_a_screen() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -400,6 +405,7 @@ fn refresh_client_seed_with_graphics_carries_a_placement_manifest() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -476,6 +482,7 @@ fn replay_reply_flags_carry_reflow_only_for_an_xterm_reflow_pane() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
         run("new-session -s main");
@@ -562,6 +569,7 @@ fn a_failed_respawn_keeps_the_live_panes_output_forwarding() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -751,6 +759,7 @@ fn reload_config_reports_restart_required_per_changed_setting() {
         shutdown: None,
         config: Some(&applied),
         in_flight: None,
+        client_fd: None,
     };
     // The dispatch re-reads the stamped path (above: absent), so the
     // reply is the all-unchanged shape no matter what the host's real
@@ -839,6 +848,7 @@ fn set_exit_action_queries_replies_and_persists() {
         shutdown: None,
         config: Some(&applied),
         in_flight: None,
+        client_fd: None,
     };
     dispatch_command(parse_command("new-workspace").unwrap(), &ctx, None, None);
     let reply = dispatch_command(
@@ -915,6 +925,7 @@ fn reload_config_reads_the_applied_copys_stamped_path() {
         shutdown: None,
         config: Some(&applied),
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
     assert!(
@@ -956,6 +967,7 @@ fn reload_config_without_an_applied_copy_errors() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
     assert!(
@@ -982,6 +994,7 @@ fn reload_config_broadcasts_config_changed_only_on_success() {
         shutdown: None,
         config: Some(&applied),
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
     assert!(!reply.contains("%error"), "{reply}");
@@ -1047,6 +1060,7 @@ fn unknown_typed_ids_are_rejected_as_missing_not_misreported() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -1160,6 +1174,7 @@ impl Harness {
             config: None,
             client_id,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     }
@@ -2129,6 +2144,7 @@ fn snapshot_with_gate(
         client_id: None,
         config: Some(&config),
         in_flight: None,
+        client_fd: None,
     };
     let reply = dispatch_command(
         parse_command(&format!("client-snapshot -t {window}")).unwrap(),
@@ -2361,6 +2377,7 @@ fn split_window_start_dir_previous_pane_dir_and_explicit_c_wins() {
             config: Some(&config),
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
@@ -2435,6 +2452,7 @@ fn split_window_start_dir_workspace_dir_and_unknown_value_fall_back() {
             config: Some(&config),
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
@@ -2476,6 +2494,7 @@ fn split_window_start_dir_workspace_dir_and_unknown_value_fall_back() {
             config: Some(&config),
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
@@ -2540,6 +2559,7 @@ fn set_option_and_show_options_round_trip_the_live_booleans() {
             config: Some(&config),
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
@@ -3546,6 +3566,7 @@ fn wait_output_times_out_on_a_live_pane_and_rejects_unknown_targets() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -3593,6 +3614,7 @@ fn wait_output_holds_no_lock_and_ends_when_the_pane_closes() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run =
         |n: u32, line: &str| dispatch_command(parse_command(line).unwrap(), &ctx(n), None, None);
@@ -3643,6 +3665,7 @@ fn wait_output_ends_when_its_client_disconnects() {
             config: None,
             client_id,
             in_flight: None,
+            client_fd: None,
         };
         dispatch_command(parse_command(line).unwrap(), &ctx, None, None)
     };
@@ -3723,6 +3746,7 @@ fn layout_verbs_serve_the_dispatch_layouts_dir() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
 
@@ -3845,6 +3869,7 @@ fn send_keys_stamps_last_input_and_pane_info_and_roster_report_it() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -3917,6 +3942,7 @@ fn paste_buffer_stamps_last_input_too() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");
@@ -3962,6 +3988,7 @@ fn pane_info_advertises_the_xterm_resize_reflow_mode() {
             config: None,
             client_id: None,
             in_flight: None,
+            client_fd: None,
         };
         let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
         run("new-session -s main");
@@ -4008,6 +4035,7 @@ fn pane_info_reports_viewer_count_and_last_viewed_at() {
         config: None,
         client_id: None,
         in_flight: None,
+        client_fd: None,
     };
     let run = |line: &str| dispatch_command(parse_command(line).unwrap(), &ctx, None, None);
     run("new-session -s main");

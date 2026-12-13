@@ -1582,6 +1582,7 @@ fn dispatch_issued(
                 layouts_dir: None,
                 output_epoch: &output_epoch,
                 in_flight: None,
+                client_fd: None,
             };
             dispatch_command(command, &ctx, persist, issuer)
         }
