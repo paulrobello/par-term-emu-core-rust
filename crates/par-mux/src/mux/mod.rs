@@ -42,6 +42,7 @@ pub mod ids;
 #[cfg(feature = "mux-bin")]
 pub mod integrations;
 pub mod ipc;
+pub mod json_strict;
 pub mod layout;
 #[cfg(feature = "mux-bin")]
 #[path = "agent/machine_config.rs"]

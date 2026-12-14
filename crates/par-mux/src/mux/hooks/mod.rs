@@ -37,6 +37,7 @@ use report::{handle_session_report, handle_session_report_cwd, handle_state_repo
 use telemetry::handle_telemetry_report;
 
 use crate::mux::ids::PaneId;
+use crate::mux::json_strict::StrictJsonError;
 use crate::mux::pane::MuxPane;
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -69,9 +70,18 @@ type ReplyId = Option<Box<serde_json::value::RawValue>>;
 /// error reply. A line that is not JSON has no id to echo, and an id that
 /// is not a string, integer, or `null` is refused without being echoed.
 fn parse_envelope(line: &str) -> Result<(ReplyId, serde_json::Value), String> {
-    let report: serde_json::Value = match serde_json::from_str(line) {
+    let report: serde_json::Value = match crate::mux::json_strict::parse_value(line) {
         Ok(value) => value,
-        Err(err) => {
+        Err(StrictJsonError::DuplicateKey(key)) => {
+            // IMP-002: last-key-wins is a parser-differential surface — a
+            // duplicated pane_id must not let the door and the dispatcher
+            // bind different values. Nothing here can be echoed: the id
+            // itself may be the duplicated key.
+            let reply = error_reply(None, &format!("duplicate key: {key}"));
+            log_report_outcome("?", "duplicate-key", &reply);
+            return Err(reply);
+        }
+        Err(StrictJsonError::Syntax(err)) => {
             let reply = error_reply(None, &format!("invalid JSON: {err}"));
             log_report_outcome("?", "invalid-json", &reply);
             return Err(reply);

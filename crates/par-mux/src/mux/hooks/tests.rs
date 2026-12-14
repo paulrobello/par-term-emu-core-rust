@@ -709,6 +709,30 @@ fn telemetry_older_than_the_stored_sample_is_dropped() {
     );
 }
 
+/// IMP-002: a frame that repeats a key error-replies `duplicate key: <name>`
+/// instead of silently keeping the last value — the repro's duplicated
+/// pane_id must not leave the door and the dispatcher free to bind
+/// different panes.
+#[test]
+fn duplicate_keys_refuse_instead_of_last_key_wins() {
+    let (tree, pane_id) = tree_with_pane();
+    let frame = format!(
+        r#"{{"id":1,"method":"pane.report_agent","params":{{"pane_id":"%1","pane_id":"{pane_id}","agent":"claude","seq":1,"state":"blocked","message":"AAA"}}}}"#
+    );
+    let (reply, notification) = handle_report(&frame, &tree);
+    assert!(
+        reply.contains("\"error\":\"duplicate key: pane_id\""),
+        "dup-key reply: {reply}"
+    );
+    assert!(notification.is_none(), "a refused frame broadcasts nothing");
+    let guard = tree.lock();
+    let pane = guard.pane(pane_id).expect("pane exists");
+    assert!(
+        !pane.metadata().contains_key("agent"),
+        "the refused frame filed nothing"
+    );
+}
+
 #[test]
 fn malformed_telemetry_is_error_replied_and_writes_nothing() {
     let (tree, pane_id) = tree_with_pane();
