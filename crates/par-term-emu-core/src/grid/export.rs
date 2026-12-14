@@ -133,6 +133,7 @@ fn push_sgr_flags(result: &mut String, flags: &crate::cell::CellFlags) {
 /// SGR 0, which clears the pen, so `pen` is [`BorderSet::EMPTY`] after every
 /// [`SgrState::push_style`]; a border-aware export re-sends the next bordered
 /// cell's pen from there.
+#[derive(Clone, PartialEq, Eq)]
 struct SgrState {
     fg: Color,
     bg: Color,
@@ -196,8 +197,17 @@ fn push_styled_cells_inner(
         }
         let cell_fg = cell.fg();
         let cell_bg = cell.bg();
-        if cell_fg != state.fg || cell_bg != state.bg || cell.flags != state.flags {
-            state.push_style(result, &cell_fg, &cell_bg, &cell.flags);
+        // PM-032: the wide-character shape bits are cell metadata, not
+        // styling — a wide cluster among default-styled cells must not
+        // fire an SGR run (and its trailing reset).
+        let cell_style_flags = {
+            let mut flags = cell.flags;
+            flags.set_wide_char(false);
+            flags.set_wide_char_spacer(false);
+            flags
+        };
+        if cell_fg != state.fg || cell_bg != state.bg || cell_style_flags != state.flags {
+            state.push_style(result, &cell_fg, &cell_bg, &cell_style_flags);
             emitted_sgr = true;
         }
         if let Some(borders) = borders {
@@ -413,7 +423,8 @@ impl Grid {
         for i in 0..self.scrollback_lines {
             if let Some(line) = self.scrollback_line(i) {
                 let last_sig = self.find_last_significant(line);
-                push_styled_cells_inner(
+                let carried = state != SgrState::reset();
+                let emitted = push_styled_cells_inner(
                     &mut result,
                     line,
                     last_sig,
@@ -422,8 +433,15 @@ impl Grid {
                     self.cols,
                 );
                 if !self.is_scrollback_wrapped(i) {
-                    end_border_pen(&mut result, &mut state);
-                    result.push_str("\x1b[0m\n");
+                    let pen_carried = end_border_pen(&mut result, &mut state);
+                    // PM-032: a row the program never styled is plain text —
+                    // the reset only exists to end an SGR run (this row's,
+                    // or a pen carried across wrapped rows).
+                    if emitted || carried || pen_carried {
+                        result.push_str("\x1b[0m\n");
+                    } else {
+                        result.push('\n');
+                    }
                     state = SgrState::reset();
                 }
             }
@@ -432,7 +450,8 @@ impl Grid {
         for row in 0..self.rows {
             if let Some(line) = self.row(row) {
                 let last_sig = self.find_last_significant(line);
-                push_styled_cells_inner(
+                let carried = state != SgrState::reset();
+                let emitted = push_styled_cells_inner(
                     &mut result,
                     line,
                     last_sig,
@@ -442,13 +461,21 @@ impl Grid {
                 );
                 if row < self.rows - 1 {
                     if !self.is_line_wrapped(row) {
-                        end_border_pen(&mut result, &mut state);
-                        result.push_str("\x1b[0m\n");
+                        let pen_carried = end_border_pen(&mut result, &mut state);
+                        if emitted || carried || pen_carried {
+                            result.push_str("\x1b[0m\n");
+                        } else {
+                            result.push('\n');
+                        }
                         state = SgrState::reset();
                     }
                 } else if last_sig > 0 {
-                    end_border_pen(&mut result, &mut state);
-                    result.push_str("\x1b[0m\n");
+                    let pen_carried = end_border_pen(&mut result, &mut state);
+                    if emitted || carried || pen_carried {
+                        result.push_str("\x1b[0m\n");
+                    } else {
+                        result.push('\n');
+                    }
                 }
             }
         }

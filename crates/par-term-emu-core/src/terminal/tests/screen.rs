@@ -831,3 +831,17 @@ fn plain_scrollback_export_trims_trailing_blanks() {
         );
     }
 }
+
+/// PM-032: a row the program never styled exports as plain text — no
+/// SGR reset before or after a wide cluster on it.
+#[test]
+fn an_unstyled_row_exports_without_escape_bytes() {
+    let mut term = Terminal::with_scrollback(20, 4, 10);
+    term.process("中 plain\r\n".as_bytes());
+    let styled = term.export_visible_screen_styled_lines();
+    assert!(
+        !styled.contains('\x1b'),
+        "an unstyled row carries no escape bytes: {styled:?}"
+    );
+    assert!(styled.contains("中 plain"), "{styled:?}");
+}

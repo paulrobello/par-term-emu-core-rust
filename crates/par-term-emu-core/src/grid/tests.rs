@@ -1074,9 +1074,11 @@ fn test_styled_exports_golden_bytes() {
     grid.set(1, 0, green_bg);
     grid.set(0, 2, Cell::new('z'));
 
+    // PM-032: rows the program never styled are plain text — no reset on
+    // the blank row, none after 'z'.
     assert_eq!(
         grid.export_styled_buffer(),
-        "\x1b[0;31;1mA\x1b[0mb\x1b[0;31;1mC\x1b[0m\n \x1b[0;42mx\x1b[0m\n\x1b[0m\nz\x1b[0m\n"
+        "\x1b[0;31;1mA\x1b[0mb\x1b[0;31;1mC\x1b[0m\n \x1b[0;42mx\x1b[0m\n\nz\n"
     );
     assert_eq!(
         grid.export_scrollback_styled(None),
@@ -2199,11 +2201,12 @@ fn border_aware_row_export_joins_a_wide_characters_pen() {
     let spacer_cell = wide.spacer_after(spacer);
     grid.set(0, 0, wide);
     grid.set(1, 0, spacer_cell);
+    // PM-032: the wide-character shape bit is not styling — no leading
+    // SGR 0 before the cell-border pens.
     assert_eq!(
         grid.export_row_styled_with_borders(grid.row(0).unwrap(), &store),
         format!(
-            "{}{}{}日{}{}{}",
-            sgr0(),
+            "{}{}日{}{}{}",
             dcs("pen;255;16;fg;1;1"),
             dcs("pen-round;15"),
             dcs("pen-clear;4095"),
