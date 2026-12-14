@@ -921,7 +921,9 @@ pub(crate) fn border_free_terminal() -> Terminal {
     let mut term = Terminal::with_scrollback(8, 3, 20);
     term.process(b"\x1b[1;4:3;38;5;196mred\x1b[0m p\x1b[58;2;10;20;30;48;2;1;2;3mst\x1b[0m");
     term.process(b"\x1b]0;T\x07\x1b[?1000h\x1b]8;id=3;https://e.x\x07lnk\x1b]8;;\x07");
-    term.process("e\u{0301}\u{4E2D}\u{6587} w\r\n".as_bytes());
+    // Precomposed é: the fixture predates verbatim storage (PM-026), and
+    // this pin is about the serialization FORMAT, not normalization.
+    term.process("é\u{4E2D}\u{6587} w\r\n".as_bytes());
     term.process(b"\x1b7\x1b[1;31msv\r\n");
     for i in 0..3 {
         term.process(format!("l{i}\r\n").as_bytes());

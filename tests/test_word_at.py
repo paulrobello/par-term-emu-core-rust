@@ -44,9 +44,10 @@ def test_get_word_at_emoji_zwj_line():
 
 
 def test_get_word_at_combining_mark_stays_in_word():
-    # Decomposed e + combining acute; the terminal NFC-normalizes on write.
-    term = make_term("café au")
-    assert term.get_word_at(3, 0) == "café"
+    # Decomposed e + combining acute; storage is verbatim (PM-026), so the
+    # word comes back exactly as written, combining mark included.
+    term = make_term("cafe\u0301 au")
+    assert term.get_word_at(3, 0) == "cafe\u0301"
 
 
 def test_get_word_at_default_word_chars():

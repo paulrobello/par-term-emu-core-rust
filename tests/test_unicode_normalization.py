@@ -28,11 +28,17 @@ def test_normalization_form_repr():
     assert "Disabled" in repr(NormalizationForm.Disabled)
 
 
-def test_default_normalization_is_nfc():
-    """Test that Terminal defaults to NFC normalization."""
+def test_default_normalization_is_disabled():
+    """Test that Terminal defaults to no normalization (PM-026: verbatim).
+
+    A capture is a faithful transcript: it returns the code points the
+    program wrote, so agents can grep and diff captures reliably.
+    """
     term = Terminal(80, 24)
     form = term.normalization_form()
-    assert form == NormalizationForm.NFC
+    assert form == NormalizationForm.Disabled
+    term.process_str("e\u0301")
+    assert term.get_char(0, 0) == "e\u0301"
 
 
 def test_set_normalization_form():

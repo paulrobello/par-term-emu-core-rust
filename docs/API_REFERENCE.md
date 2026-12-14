@@ -910,15 +910,15 @@ VT compliance testing:
 
 ### Unicode Normalization
 
-- `normalization_form() -> NormalizationForm`: Get the current Unicode normalization form (default: NFC)
+- `normalization_form() -> NormalizationForm`: Get the current Unicode normalization form (default: Disabled — cells store the code points the program wrote, so captures are faithful transcripts)
 - `set_normalization_form(form: NormalizationForm)`: Set the Unicode normalization form for text stored in cells
 
 **Normalization forms:**
-- `NormalizationForm.NFC` - Canonical Composition (default): composes base + combining into precomposed form
+- `NormalizationForm.Disabled` - No normalization (default): store text verbatim as received from PTY
+- `NormalizationForm.NFC` - Canonical Composition: composes base + combining into precomposed form
 - `NormalizationForm.NFD` - Canonical Decomposition: decomposes precomposed into base + combining marks
 - `NormalizationForm.NFKC` - Compatibility Composition: NFC + replaces compatibility characters
 - `NormalizationForm.NFKD` - Compatibility Decomposition: NFD + replaces compatibility characters
-- `NormalizationForm.Disabled` - No normalization, store text as received from PTY
 
 ### Character Width Configuration
 

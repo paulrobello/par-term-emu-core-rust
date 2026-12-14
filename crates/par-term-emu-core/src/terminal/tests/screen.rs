@@ -633,11 +633,15 @@ fn test_get_word_at_emoji_zwj_line() {
 
 #[test]
 fn test_get_word_at_combining_mark_stays_in_word() {
-    // é is one cell: base 'e' + combining acute.
+    // é is one cell: base 'e' + combining acute. Storage is verbatim
+    // (PM-026): the word comes back decomposed, exactly as written.
     let mut term = Terminal::new(80, 24);
     term.process("cafe\u{0301} au".as_bytes());
 
-    assert_eq!(term.get_word_at(3, 0, None), Some("café".to_string()));
+    assert_eq!(
+        term.get_word_at(3, 0, None),
+        Some("cafe\u{0301}".to_string())
+    );
 }
 
 #[test]

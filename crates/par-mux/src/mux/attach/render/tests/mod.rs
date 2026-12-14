@@ -529,8 +529,8 @@ fn empty_layout_asserts() {
     renderer.apply_layout(Vec::new());
 }
 
-/// Combining marks ride the symbol: the core terminal normalizes
-/// e + U+0301 to the precomposed é, which lands as one cell.
+/// Combining marks ride the symbol: e + U+0301 lands as ONE cell carrying
+/// the decomposed grapheme verbatim (PM-026: storage never composes).
 #[test]
 fn combining_marks_join_the_symbol() {
     let layout = parse_layout(TWO_PANE_LAYOUT).expect("parses");
@@ -538,7 +538,7 @@ fn combining_marks_join_the_symbol() {
     renderer.apply_layout(layout);
     renderer.feed_output(1, "e\u{0301}x\r\n".as_bytes());
     renderer.render_frame();
-    assert_eq!(renderer.frames.buffer[(0, 0)].symbol(), "\u{e9}");
+    assert_eq!(renderer.frames.buffer[(0, 0)].symbol(), "e\u{0301}");
     assert_eq!(renderer.frames.buffer[(1, 0)].symbol(), "x");
 }
 

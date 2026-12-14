@@ -1,8 +1,11 @@
 //! Configurable Unicode normalization for terminal text
 //!
-//! This module provides configurable Unicode normalization forms for text
-//! received from the PTY before storing in cells. Normalization ensures
-//! consistent storage for search, comparison, and cursor movement.
+//! This module provides opt-in Unicode normalization forms for text
+//! received from the PTY before storing in cells. The default is NO
+//! normalization: a capture is a faithful transcript and returns the code
+//! points the program wrote (PM-026: agents grep and diff captures against
+//! the exact strings they produced, macOS NFD file names are common, and
+//! NFC rewrote `e` + U+0301 to U+00E9 while dropping conjoining jamo).
 //!
 //! # Normalization Forms
 //!
@@ -12,19 +15,22 @@
 //! - **Decomposed** (NFD): U+0065 + U+0301 (base + combining mark)
 //!
 //! Without normalization, string comparison, search, and cursor positioning
-//! can produce unexpected results.
+//! can produce unexpected results — that trade-off belongs to the embedder
+//! to choose, not the terminal to impose.
 //!
 //! # Example
 //!
 //! ```
 //! use par_term_emu_core::unicode_normalization_config::NormalizationForm;
 //!
-//! let form = NormalizationForm::default();
-//! assert_eq!(form, NormalizationForm::NFC);
+//! // The default stores text verbatim.
+//! assert_eq!(NormalizationForm::default(), NormalizationForm::None);
+//! let verbatim = NormalizationForm::default().normalize("e\u{0301}");
+//! assert_eq!(verbatim, "e\u{0301}");
 //!
-//! let nfc = "e\u{0301}"; // decomposed é
-//! let normalized = form.normalize(nfc);
-//! assert_eq!(normalized, "\u{00E9}"); // precomposed é
+//! // An opted-in form composes as usual.
+//! let nfc = NormalizationForm::NFC.normalize("e\u{0301}");
+//! assert_eq!(nfc, "\u{00E9}"); // precomposed é
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -33,17 +39,20 @@ use unicode_normalization::UnicodeNormalization;
 /// Unicode normalization form for terminal text.
 ///
 /// Controls how Unicode text is normalized before being stored in terminal cells.
-/// Normalization ensures consistent representation for search and comparison.
+/// The default is no normalization: cells store the code points the
+/// program wrote, so captures are faithful transcripts (PM-026). Opting
+/// into a form trades fidelity for canonical representation (search and
+/// comparison consistency).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum NormalizationForm {
-    /// No normalization - store text as received
+    /// No normalization - store text as received (the default; PM-026)
     #[serde(rename = "none")]
+    #[default]
     None,
-    /// Canonical Decomposition, followed by Canonical Composition (default)
+    /// Canonical Decomposition, followed by Canonical Composition
     ///
     /// Combines characters where possible (`e` + `́` → `é`).
     /// This is the most common form, used by most systems.
-    #[default]
     NFC,
     /// Canonical Decomposition
     ///
@@ -132,8 +141,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_is_nfc() {
-        assert_eq!(NormalizationForm::default(), NormalizationForm::NFC);
+    fn test_default_is_none() {
+        assert_eq!(NormalizationForm::default(), NormalizationForm::None);
     }
 
     #[test]

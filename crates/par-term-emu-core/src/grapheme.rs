@@ -78,6 +78,21 @@ pub fn is_combining_mark(c: char) -> bool {
     )
 }
 
+/// Check if a character is a conjoining Hangul jamo (medial vowel or final
+/// consonant, U+1160-U+11FF and the extended jamo block U+D7B0-U+D7FF).
+///
+/// Conjoining jamo have zero width and no canonical combining class, so
+/// they are not combining marks — but a Hangul syllable written as jamo
+/// (`가` = U+1100 CHOSEONG KIYEOK + U+1161 JUNGSEONG A) only holds
+/// together if the medial/final code points attach to the preceding
+/// choseong cell. Treated as standalone, a zero-width cell like U+1161
+/// vanished from captures entirely (PM-026).
+#[inline]
+pub fn is_conjoining_jamo(c: char) -> bool {
+    let code = c as u32;
+    matches!(code, 0x1160..=0x11FF | 0xD7B0..=0xD7FF)
+}
+
 /// Check if a grapheme cluster should be rendered with width 2 (wide character)
 ///
 /// Wide emoji include:

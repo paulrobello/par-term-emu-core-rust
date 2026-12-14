@@ -1411,10 +1411,11 @@ fn rep_does_nothing_without_a_character_right_before_it() {
         term.process(input);
         assert_eq!(rep_row(&term, 0), expected, "{input:?}");
     }
-    // A zero-width character is not repeated.
+    // A zero-width character is not repeated. Storage is verbatim
+    // (PM-026): the cell keeps the decomposed grapheme as written.
     let mut term = Terminal::new(10, 4);
     term.process("e\u{301}\x1b[3b".as_bytes());
-    assert_eq!(rep_row(&term, 0), "\u{e9}");
+    assert_eq!(rep_row(&term, 0), "e\u{301}");
     // A private-marker or intermediate variant is not REP.
     let mut term = Terminal::new(10, 4);
     term.process(b"a\x1b[?3b");

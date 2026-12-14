@@ -60,6 +60,7 @@ fn attach_role(c: char, codepoint_widths: bool) -> AttachRole {
         || grapheme::is_zwj(c)
         || grapheme::is_skin_tone_modifier(c)
         || grapheme::is_combining_mark(c)
+        || grapheme::is_conjoining_jamo(c)
     {
         return AttachRole::Mark;
     }
@@ -937,6 +938,33 @@ mod tests {
         assert_eq!(attach_role('\u{2764}', false), AttachRole::ZwjContinuation);
         assert_eq!(attach_role('a', false), AttachRole::Standalone);
         assert_eq!(attach_role('\u{4E2D}', false), AttachRole::Standalone);
+        // PM-026: conjoining jamo are zero-width and CCC-0, but a Hangul
+        // syllable written as jamo only holds together if the medial/final
+        // code points attach to the preceding choseong cell.
+        assert_eq!(attach_role('\u{1161}', false), AttachRole::Mark); // jungseong A
+        assert_eq!(attach_role('\u{11A8}', false), AttachRole::Mark); // jongseong KIYEOK
+        assert_eq!(attach_role('\u{D7B0}', false), AttachRole::Mark); // extended jamo
+        assert_eq!(attach_role('\u{1100}', false), AttachRole::Standalone); // choseong: wide
+    }
+
+    /// PM-026: with the default (no normalization), a decomposed é stays
+    /// decomposed in the cell, and a jamo syllable keeps its medial in the
+    /// choseong's cell — nothing is composed away, nothing vanishes.
+    #[test]
+    fn verbatim_storage_keeps_decomposed_and_jamo_graphemes() {
+        let mut term = crate::terminal::Terminal::new(80, 24);
+        term.process("e\u{0301}\u{1100}\u{1161}".as_bytes());
+        let grid = term.active_grid();
+        let e_cell = grid.get(0, 0).expect("cell exists");
+        assert_eq!(e_cell.c, 'e');
+        assert!(e_cell.combining_has('\u{0301}'), "acute stays a combining");
+        let ga_cell = grid.get(1, 0).expect("cell exists");
+        assert_eq!(ga_cell.c, '\u{1100}');
+        assert!(
+            ga_cell.combining_has('\u{1161}'),
+            "jungseong rides the choseong cell"
+        );
+        assert_eq!(ga_cell.width(), 2, "the choseong keeps its wide width");
     }
 
     #[test]
@@ -1154,11 +1182,11 @@ mod tests {
         assert_eq!(term.cursor.col, 5);
 
         // A combining mark still attaches, and a flag is still one
-        // two-column cell.
+        // two-column cell. Storage is verbatim (PM-026).
         let mut term = terminal();
         term.process("e\u{301}\u{1F1FA}\u{1F1F8}x".as_bytes());
         let grid = term.active_grid();
-        assert_eq!(grid.get(0, 0).unwrap().get_grapheme(), "\u{e9}");
+        assert_eq!(grid.get(0, 0).unwrap().get_grapheme(), "e\u{301}");
         assert_eq!(grid.get(1, 0).unwrap().get_grapheme(), "\u{1F1FA}\u{1F1F8}");
         assert_eq!(grid.get(3, 0).unwrap().c, 'x');
     }
@@ -1426,7 +1454,7 @@ mod tests {
         term.process("abc\u{301}".as_bytes());
         let grid = term.active_grid();
         assert_eq!(grid.get(1, 0).unwrap().get_grapheme(), "b");
-        assert_eq!(grid.get(2, 0).unwrap().get_grapheme(), "\u{107}"); // c + acute, composed
+        assert_eq!(grid.get(2, 0).unwrap().get_grapheme(), "c\u{301}"); // c + acute, verbatim
         assert!(term.pending_wrap);
 
         // A wide character in the last column takes the mark, not its spacer.
