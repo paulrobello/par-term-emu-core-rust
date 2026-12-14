@@ -2952,6 +2952,53 @@ fn parses_show_notification() {
         .any(|l| l == "show-notification"));
 }
 
+/// IMP-004: the cap cut sits at a grapheme-cluster boundary. The report's
+/// title (78 A's, then a ZWJ family emoji straddling the 80th code point)
+/// dropped the partial cluster whole instead of ending in a dangling
+/// U+200D every toast renders.
+#[test]
+fn show_notification_truncates_at_a_grapheme_boundary() {
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    let MuxCommand::ShowNotification { title, .. } = parse_command(&format!(
+        "show-notification {}{family}{family}",
+        "A".repeat(78)
+    ))
+    .expect("parsed") else {
+        panic!("variant");
+    };
+    assert!(
+        title.chars().count() <= NOTIFICATION_TITLE_MAX,
+        "cap holds: {}",
+        title.chars().count()
+    );
+    assert!(
+        !title.ends_with('\u{200d}'),
+        "no dangling joiner: {title:?}"
+    );
+    assert!(title.ends_with('A'), "partial cluster dropped whole");
+
+    let MuxCommand::ShowNotification { body, .. } =
+        parse_command(&format!("show-notification -b {} t", family.repeat(50))).expect("parsed")
+    else {
+        panic!("variant");
+    };
+    assert_eq!(
+        body.chars().count(),
+        34 * family.chars().count(),
+        "whole clusters at or before the 240 cap"
+    );
+    assert!(!body.ends_with('\u{200d}'));
+
+    // One cluster longer than the cap rides whole rather than emptying
+    // the field into a spurious "requires a title".
+    let MuxCommand::ShowNotification { title, .. } =
+        parse_command(&format!("show-notification A{}", "\u{200d}".repeat(100))).expect("parsed")
+    else {
+        panic!("variant");
+    };
+    assert_eq!(title.chars().count(), 101);
+}
+
 #[test]
 fn parses_the_pane_stream_verbs() {
     assert_eq!(

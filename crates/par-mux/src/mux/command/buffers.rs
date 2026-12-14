@@ -1,6 +1,7 @@
 //! Buffer, capture, color, and daemon-info command parsers.
 
 use super::*;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 pub(super) fn parse_capture_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-t", "-S", "-E"]);
@@ -254,16 +255,24 @@ pub(super) fn parse_show_notification(a: &Args<'_>) -> Result<MuxCommand, String
     use LeadingFlag::Valued;
     let lead = split_leading_flags(a.line, a.name, &[Valued("-b")])?;
     let raw = unquote_lone_quoted_word(lead.tail);
+    // IMP-004: the cut is at a grapheme-cluster boundary at or before the
+    // cap — `chars().take(cap)` split the 80th code point out of a ZWJ
+    // family emoji and rendered a dangling joiner in every toast. One
+    // cluster longer than the cap itself rides whole rather than emptying
+    // the field.
     let clean = |text: &str, max: usize| -> String {
-        text.chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect::<String>()
-            .trim()
+        let folded: String = text
             .chars()
-            .take(max)
-            .collect::<String>()
-            .trim_end()
-            .to_string()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let mut out = String::new();
+        for cluster in folded.trim().graphemes(true) {
+            if !out.is_empty() && out.chars().count() + cluster.chars().count() > max {
+                break;
+            }
+            out.push_str(cluster);
+        }
+        out.trim_end().to_string()
     };
     let title = clean(&raw, NOTIFICATION_TITLE_MAX);
     if title.is_empty() {
