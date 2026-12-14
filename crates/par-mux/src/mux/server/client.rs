@@ -1902,6 +1902,12 @@ mod writer_queue_tests {
             drop(evict_tx);
             let evicted = Arc::new(AtomicBool::new(false));
 
+            // The read timeout installs BEFORE the writer spawns: the
+            // writer can flush and tear the socket down mid-round under
+            // load, and a setsockopt on a hung-up peer returns EINVAL.
+            client
+                .set_recv_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("timeout installs");
             let evicted_for_writer = Arc::clone(&evicted);
             let writer = std::thread::spawn(move || {
                 write_client_queue(
@@ -1914,9 +1920,6 @@ mod writer_queue_tests {
                 );
             });
 
-            client
-                .set_recv_timeout(Some(std::time::Duration::from_secs(5)))
-                .expect("timeout installs");
             let mut got = String::new();
             {
                 use std::io::Read as _;
