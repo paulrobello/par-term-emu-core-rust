@@ -2152,7 +2152,7 @@ mod completion_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod non_utf8_argv_tests {
     use super::*;
 
