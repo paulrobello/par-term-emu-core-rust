@@ -287,6 +287,8 @@ pub(super) fn handle_client(
         in_flight,
         #[cfg(unix)]
         client_fd,
+        #[cfg(not(unix))]
+        client_fd: None,
         client_id,
         tree,
         clients,
@@ -752,7 +754,9 @@ struct Connection {
     /// save's ordering and the mutating-command fence.
     in_flight: Option<Arc<AtomicUsize>>,
     /// The client socket's raw fd (PM-015): a parked wait-output probes
-    /// it for the client's hang-up. `None` on fd-less transports.
+    /// it for the client's hang-up. `None` on fd-less transports. Unread
+    /// on Windows, where the probe has no fd to peek.
+    #[cfg_attr(not(unix), allow(dead_code))]
     client_fd: Option<i32>,
 }
 

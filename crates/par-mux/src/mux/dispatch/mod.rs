@@ -124,7 +124,9 @@ pub(super) struct Ctx<'a> {
     /// The issuing client's socket fd, when the transport has one (PM-015):
     /// a parked wait-output probes it for a hang-up the registry-based
     /// check cannot see (a one-shot client never receives a push). `None`
-    /// for embedders, tests, and fd-less transports.
+    /// for embedders, tests, and fd-less transports. Unread on Windows,
+    /// where the probe has no fd to peek.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) client_fd: Option<i32>,
 }
 
