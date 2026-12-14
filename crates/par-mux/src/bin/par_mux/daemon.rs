@@ -17,6 +17,22 @@ const STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(unix)]
 const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// PM-037: a daemon start whose state directory cannot be prepared used
+/// to die with a bare `Permission denied (os error 13)` — indistinguishable
+/// from a socket, config, or log failure. Name the directory, the state
+/// file it would hold, and the flag that fixes it.
+fn state_prepare_error(state_path: &std::path::Path, err: std::io::Error) -> std::io::Error {
+    let dir = state_path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| state_path.display().to_string());
+    std::io::Error::other(format!(
+        "cannot prepare the state directory {dir} (the state file would be {}): {err} — \
+         pass a writable --state-dir",
+        state_path.display()
+    ))
+}
+
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running. The
 /// reply-read bound and the exit poll share one budget in tests; the
@@ -378,7 +394,8 @@ pub(super) fn run_daemon(
             lock.record_current_pid()?;
             Ok(lock)
         }
-        None => par_mux::mux::persist::acquire_state_lock(&launch.state_path),
+        None => par_mux::mux::persist::acquire_state_lock(&launch.state_path)
+            .map_err(|err| state_prepare_error(&launch.state_path, err)),
     };
     let _state_lock = match state_lock {
         Ok(lock) => lock,
@@ -1325,7 +1342,9 @@ fn claim_for_detached_start(
     loop {
         match par_mux::mux::persist::try_acquire_state_lock(state_path) {
             Ok(lock) => return Ok(Some(lock)),
-            Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => return Err(err),
+            Err(err) if err.kind() != std::io::ErrorKind::WouldBlock => {
+                return Err(state_prepare_error(state_path, err));
+            }
             Err(_) if socket_is_live() => return Ok(None),
             Err(_) if std::time::Instant::now() >= deadline => {
                 return Err(par_mux::mux::persist::state_lock_refusal(state_path));
@@ -1670,6 +1689,23 @@ mod signal_tests {
 #[cfg(all(test, unix))]
 mod log_dir_tests {
     use super::create_log_dir;
+
+    /// PM-037: the state-prepare failure names the directory, the state
+    /// file, and the flag — never a bare OS error.
+    #[test]
+    fn a_state_prepare_failure_names_the_directory_and_the_flag() {
+        use super::state_prepare_error;
+        let base = tempfile::tempdir().unwrap();
+        let state = base.path().join("ro").join("st").join("par-mux.state.json");
+        let err = state_prepare_error(&state, std::io::Error::from_raw_os_error(13));
+        let text = err.to_string();
+        assert!(
+            text.contains(base.path().join("ro").join("st").to_str().unwrap()),
+            "{text}"
+        );
+        assert!(text.contains("--state-dir"), "{text}");
+        assert!(text.contains("the state file would be"), "{text}");
+    }
     use std::os::unix::fs::PermissionsExt;
 
     /// PM-018: the first creator of the state tree makes every new
