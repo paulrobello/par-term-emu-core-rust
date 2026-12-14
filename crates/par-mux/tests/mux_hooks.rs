@@ -403,6 +403,25 @@ fn session_report_with_resume(pane: &str, session_path: &str, seq: u64) -> Strin
     )
 }
 
+/// PM-039: a UTF-8 BOM before the frame still answers in JSON — verbatim,
+/// the frame classified as the control error
+/// 'unknown command: \u{feff}{...}' and the report was lost.
+#[test]
+fn a_bom_prefixed_hook_frame_still_answers_in_json() {
+    let mut stage = stage("hooks-bom");
+    let report = format!("\u{feff}{}", report(&stage.pane, "working", 900));
+    let reply = hook_round_trip(&stage.path, &report);
+    assert!(reply.contains(r#""result":"ok""#), "accepted: {reply}");
+    assert!(
+        !reply.contains("unknown command"),
+        "the BOM must not reach control classification: {reply}"
+    );
+    stage.control.line_until(
+        |line| line.starts_with("%agent-state-changed"),
+        "the roster broadcast proves the report landed",
+    );
+}
+
 #[test]
 fn a_blocked_reason_rides_the_roster_line_and_leaves_with_the_state() {
     let mut stage = stage("reason");

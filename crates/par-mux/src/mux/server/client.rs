@@ -976,6 +976,13 @@ impl Connection {
         while line.ends_with('\n') || line.ends_with('\r') {
             line.pop();
         }
+        // PM-039: reporters prepend a UTF-8 BOM (U+FEFF) surprisingly
+        // often; classified verbatim, the frame became the control error
+        // 'unknown command: \u{feff}{...}' and the report was lost. Strip
+        // ONE leading BOM before grammar classification.
+        if let Some(stripped) = line.strip_prefix('\u{feff}') {
+            line = stripped.to_string();
+        }
         if !line.trim_start().starts_with('{') {
             if self.hook_only {
                 let _ = self.enqueue(HOOK_ONLY_LINE.to_string());
