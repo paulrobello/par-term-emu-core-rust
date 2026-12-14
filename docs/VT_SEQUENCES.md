@@ -318,7 +318,8 @@ Progressive enhancement for keyboard handling with flags for disambiguation and 
 VT100/VT220 device information requests.
 
 - `CSI 5 n` - Device Status Report (DSR) - Response: `CSI 0 n` (ready)
-- `CSI 6 n` - Cursor Position Report (CPR) - Response: `CSI row ; col R` (1-indexed)
+- `CSI 6 n` - Cursor Position Report (CPR) - Response: `CSI row ; col R` (1-indexed; the row is scroll-region-relative when DECOM is set)
+- `CSI ? 6 n` - DECXCPR - Response: `CSI ? row ; col ; page R` (page 1; scroll-region-relative row under DECOM)
 - `CSI c` / `CSI 0 c` - Primary Device Attributes - Response: `CSI ? id ; features c`
 - `CSI > c` - Secondary Device Attributes - Response: `CSI > 82 ; 10000 ; 0 c`
 - `CSI > q` - XTVERSION - Response: DCS with version info

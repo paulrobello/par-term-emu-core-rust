@@ -153,22 +153,24 @@ fn report_dsr(
             response.extend_from_slice(b"\x1b[0n");
         }
         6 => {
-            // Cursor position report (CPR)
-            // Response: CSI r ; c R
-            let (col, row) = if private {
-                // Private mode CPR (some terminals use this)
-                (cursor.col, cursor.row)
-            } else if modes.origin_mode {
-                // Respect origin mode: report relative to scroll region
-                (
-                    cursor.col,
-                    cursor.row.saturating_sub(margins.scroll_region_top),
-                )
+            // Cursor position report. Plain CPR (`CSI 6 n`) answers
+            // CSI Pl ; Pc R; DECXCPR (`CSI ? 6 n`) answers
+            // CSI ? Pl ; Pc ; Pp R — the '?' prefix and page field
+            // DECXCPR waiters parse for (IMP-006). With DECOM (origin
+            // mode) set, both arms report the row relative to the
+            // scroll region top.
+            let row = if modes.origin_mode {
+                cursor.row.saturating_sub(margins.scroll_region_top)
             } else {
-                (cursor.col, cursor.row)
+                cursor.row
             };
-            let reply = format!("\x1b[{};{}R", row + 1, col + 1);
-            response.extend_from_slice(reply.as_bytes());
+            if private {
+                let reply = format!("\x1b[?{};{};1R", row + 1, cursor.col + 1);
+                response.extend_from_slice(reply.as_bytes());
+            } else {
+                let reply = format!("\x1b[{};{}R", row + 1, cursor.col + 1);
+                response.extend_from_slice(reply.as_bytes());
+            }
         }
         _ => {}
     }

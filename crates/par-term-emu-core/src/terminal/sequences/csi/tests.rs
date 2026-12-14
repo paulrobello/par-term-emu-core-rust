@@ -486,6 +486,33 @@ fn test_device_status_report() {
     assert_eq!(response, b"\x1b[10;20R"); // 1-indexed
 }
 
+/// IMP-006: DECXCPR (`CSI ? 6 n`) answers with the '?' prefix and the
+/// page field — `CSI ? Pl ; Pc ; Pp R` — the shape DECXCPR waiters parse
+/// for; the plain CPR shape (no '?', no page) can stall them. With DECOM
+/// set both CPR forms report the row relative to the scroll region top.
+#[test]
+fn decxcpr_answers_with_the_private_prefix_and_page_field() {
+    let mut term = Terminal::new(80, 24);
+
+    // The card's query: DECOM on, scroll region 5;10, cursor home.
+    term.process(b"\x1b[?6h\x1b[5;10r\x1b[H\x1b[?6n");
+    assert_eq!(
+        term.drain_responses(),
+        b"\x1b[?1;1;1R",
+        "DECXCPR answers CSI ? row ; col ; page R, origin-relative under DECOM"
+    );
+
+    // The same state through the plain arm keeps its shape, origin-relative.
+    term.process(b"\x1b[?6n\x1b[6n");
+    let response = term.drain_responses();
+    assert_eq!(response, b"\x1b[?1;1;1R\x1b[1;1R");
+
+    // Outside origin mode the row is absolute again (DECOM off homes the
+    // cursor, so park it explicitly).
+    term.process(b"\x1b[?6l\x1b[10;20H\x1b[?6n");
+    assert_eq!(term.drain_responses(), b"\x1b[?10;20;1R");
+}
+
 #[test]
 fn test_device_attributes() {
     let mut term = Terminal::new(80, 24);
