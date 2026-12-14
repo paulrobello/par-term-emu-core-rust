@@ -396,6 +396,70 @@ fn spawn_writer(
 /// aborts the connection's blocked I/O through its registry entry
 /// (`owner`), so the reader wakes and the connection tears down without
 /// waiting for the client to hang up.
+/// Write one queued item to the client: the counter arithmetic, the
+/// stream marker, the final marker, and the write itself. Returns whether
+/// the writer loop keeps going — false where it would have broken (an
+/// eviction flag raised under it, a failed write, or the final item
+/// written).
+fn write_queued_item(
+    writer: &mut LocalStream,
+    line: String,
+    evicted: &AtomicBool,
+    queued: &AtomicUsize,
+    stream_pane: &mut Option<String>,
+    owner: &(Clients, u64),
+) -> bool {
+    if evicted.load(Ordering::Relaxed) {
+        return false;
+    }
+    // Every line that leaves the queue passes here while the entry is
+    // live; the counter is the fan-out's queued-byte estimate (broadcast
+    // pushes add the line's bytes; replies and replays are uncounted), so
+    // a drain subtracts only what may have been counted — clamped at
+    // zero. The clamp biases the stall counter low for draining clients,
+    // the approximation the stall bound affords: a stalled client never
+    // drains, so its counter climbs monotonically toward eviction.
+    let drained = line.len();
+    let current = queued.load(Ordering::Relaxed);
+    if current > 0 {
+        if drained >= current {
+            queued.store(0, Ordering::Relaxed);
+        } else {
+            queued.fetch_sub(drained, Ordering::Relaxed);
+        }
+    }
+    let (last, line) = take_final_marker(line);
+    let line = match take_stream_marker(line) {
+        (Some(pane), rest) => {
+            *stream_pane = Some(pane);
+            rest
+        }
+        (None, line) => line,
+    };
+    let passes = stream_pane
+        .as_deref()
+        .is_none_or(|pane| pane_stream_passes(&line, pane));
+    let wrote = if passes {
+        write_line(writer, &line, evicted)
+    } else {
+        Ok(())
+    };
+    // The cancel waits until the final line is written: it aborts every
+    // pending call on the pipe, the writer's own `WriteFile` included.
+    // The eviction flag goes up HERE, after the bytes are on the wire —
+    // `end_connection_with` left it down while the line was only queued,
+    // so the writer's poll boundaries (the eviction check at the top of
+    // the loop, write_line's wake-abort on an earlier line) could not
+    // abandon the queue and drop the %exit (card 01a1a5c2: the flag going
+    // up at queue time lost the notification under load).
+    if last {
+        evicted.store(true, Ordering::Relaxed);
+        cancel_connection_io(&owner.0, owner.1);
+        return false;
+    }
+    wrote.is_ok()
+}
+
 pub(super) fn write_client_queue(
     writer: &mut LocalStream,
     rx: ClientRx,
@@ -425,67 +489,49 @@ pub(super) fn write_client_queue(
         crossbeam_channel::select! {
         recv(rx) -> next => match next {
             Ok(line) => {
-                if evicted.load(Ordering::Relaxed) {
-                    break;
-                }
-                // Every line that leaves the queue passes here while the
-                // entry is live; the counter is the fan-out's queued-byte
-                // estimate (broadcast pushes add the line's bytes; replies
-                // and replays are uncounted), so a drain subtracts only
-                // what may have been counted — clamped at zero. The clamp
-                // biases the stall counter low for draining clients, the
-                // approximation the stall bound affords: a stalled client
-                // never drains, so its counter climbs monotonically
-                // toward eviction.
-                let drained = line.len();
-                let current = queued.load(Ordering::Relaxed);
-                if current > 0 {
-                    if drained >= current {
-                        queued.store(0, Ordering::Relaxed);
-                    } else {
-                        queued.fetch_sub(drained, Ordering::Relaxed);
-                    }
-                }
-                let (last, line) = take_final_marker(line);
-                let line = match take_stream_marker(line) {
-                    (Some(pane), rest) => {
-                        stream_pane = Some(pane);
-                        rest
-                    }
-                    (None, line) => line,
-                };
-                let passes = stream_pane
-                    .as_deref()
-                    .is_none_or(|pane| pane_stream_passes(&line, pane));
-                let wrote = if passes {
-                    write_line(writer, &line, &evicted)
-                } else {
-                    Ok(())
-                };
-                // The cancel waits until the final line is written: it
-                // aborts every pending call on the pipe, the writer's own
-                // `WriteFile` included. The eviction flag goes up HERE,
-                // after the bytes are on the wire — `end_connection_with`
-                // left it down while the line was only queued, so the
-                // writer's poll boundaries (the eviction check at the top of
-                // the loop, write_line's wake-abort on an earlier line) could not
-                // abandon the queue and drop the %exit (card 01a1a5c2: the
-                // flag going up at queue time lost the notification under
-                // load).
-                if last {
-                    evicted.store(true, Ordering::Relaxed);
-                    cancel_connection_io(&owner.0, owner.1);
-                    break;
-                }
-                if wrote.is_err() {
+                if !write_queued_item(
+                    writer,
+                    line,
+                    &evicted,
+                    &queued,
+                    &mut stream_pane,
+                    &owner,
+                ) {
                     break;
                 }
             }
-            // Every sender is gone.
+            // Every sender is gone (crossbeam delivers the lines still
+            // buffered before this error).
             Err(crossbeam_channel::RecvError) => break,
         },
-        // Evicted: the flag is up and the evictor signalled.
-        recv(evict) -> _ => break,
+        recv(evict) -> signalled => match signalled {
+            // Evicted: the flag is up and the evictor signalled — queued
+            // lines are dropped on purpose.
+            Ok(()) => break,
+            // The evict SENDER was dropped without a signal: an
+            // unregistered connection's frame ended (a hook reporter never
+            // registers, so its abort handle — holding this sender — drops
+            // with the frame). This is the connection ending, not an
+            // eviction, so the queue must still drain: the latch contract
+            // ends the connection once its refusal has been SENT, and a
+            // random arm pick here could drop the queued refusal the frame
+            // is still owed. Deliver what is queued, then exit.
+            Err(crossbeam_channel::RecvError) => {
+                while let Ok(line) = rx.try_recv() {
+                    if !write_queued_item(
+                        writer,
+                        line,
+                        &evicted,
+                        &queued,
+                        &mut stream_pane,
+                        &owner,
+                    ) {
+                        break;
+                    }
+                }
+                break;
+            }
+        },
         }
     }
 }
@@ -1774,5 +1820,79 @@ mod seed_export_tests {
             "three off-lock retries then the lock-held fallback"
         );
         assert_eq!(value, format!("v{}", MAX_SEED_EXPORT_RETRIES + 1));
+    }
+}
+
+/// The writer must drain a connection's queue when the connection ends by
+/// sender-drop rather than an eviction signal: a hook reporter never
+/// registers, so its abort handle — holding the evict channel's sender —
+/// drops with the frame, and a writer that picked the ready evict arm over
+/// the ready queue arm dropped the queued refusal the client was still
+/// owed (the split-frame suite test flaked on exactly this). The loop
+/// compounds one dice roll per iteration: any dropped refusal fails the
+/// test, so a regressed writer cannot pass 25 rounds by luck.
+#[cfg(all(test, unix))]
+mod writer_queue_tests {
+    use super::*;
+
+    #[test]
+    fn the_writer_drains_a_refusal_whose_evict_sender_dropped() {
+        use crate::mux::ipc::{accept_connection, bind_local_listener, connect_local_stream};
+        use interprocess::local_socket::traits::Stream as _;
+        const ROUNDS: usize = 25;
+        for round in 0..ROUNDS {
+            let dir = tempfile::Builder::new()
+                .prefix("par-mux-writer-drain-")
+                .tempdir()
+                .expect("tempdir");
+            let path = dir.path().join("w.sock");
+            let listener = bind_local_listener(&path).expect("bind");
+            let client = connect_local_stream(&path).expect("connect");
+            let (mut server, _abort) = accept_connection(&listener).expect("accept");
+            drop(listener);
+
+            let refusal = "{\"error\":\"invalid JSON: EOF while parsing\"}\n".to_string();
+            let (tx, rx) = crossbeam_channel::unbounded::<String>();
+            tx.send(refusal.clone()).expect("queue the refusal");
+            // The hook-connection-end shape: the queue's sender and the
+            // evict sender both drop before the writer starts, so its
+            // first select sees both arms ready.
+            drop(tx);
+            let (evict_tx, evict_rx) = crossbeam_channel::bounded::<()>(1);
+            drop(evict_tx);
+            let evicted = Arc::new(AtomicBool::new(false));
+
+            let evicted_for_writer = Arc::clone(&evicted);
+            let writer = std::thread::spawn(move || {
+                write_client_queue(
+                    &mut server,
+                    rx,
+                    evict_rx,
+                    Arc::new(AtomicUsize::new(0)),
+                    evicted_for_writer,
+                    (Arc::default(), 1),
+                );
+            });
+
+            client
+                .set_recv_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("timeout installs");
+            let mut got = String::new();
+            {
+                use std::io::Read as _;
+                (&client)
+                    .read_to_string(&mut got)
+                    .expect("read to the writer's end");
+            }
+            assert_eq!(
+                got, refusal,
+                "round {round}: the queued refusal must reach the client before the socket closes"
+            );
+            writer.join().expect("the writer exits");
+            assert!(
+                !evicted.load(Ordering::Relaxed),
+                "round {round}: a drain is not an eviction — the flag stays down"
+            );
+        }
     }
 }
