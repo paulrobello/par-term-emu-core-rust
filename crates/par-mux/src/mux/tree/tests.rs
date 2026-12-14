@@ -3341,3 +3341,21 @@ fn cell_border_reports_gate_queries_and_survive_viewer_changes() {
     assert!(reply(&tree, other_pane).starts_with("\x1b[?"));
     assert!(reply(&tree, first).starts_with("\x1b[?"));
 }
+
+/// PM-027: the name sanitizer drops bidi/invisible format characters the
+/// way it drops C0/C1 — a session named `safe\u{202E}txt.exe` reads as
+/// 'safeexe.txt' in a terminal (the override reorders everything after
+/// it) and must not survive into list-sessions.
+#[test]
+fn session_names_drop_bidi_and_invisible_format_characters() {
+    use crate::mux::strip_controls;
+    for (dirty, clean) in [
+        ("safe\u{202E}txt.exe", "safetxt.exe"),
+        ("a\u{200B}b", "ab"),
+        ("x\u{FEFF}y", "xy"),
+        ("\u{2066}iso\u{2069}", "iso"),
+        ("plain", "plain"),
+    ] {
+        assert_eq!(strip_controls(dirty).as_ref(), clean, "{dirty:?}");
+    }
+}
