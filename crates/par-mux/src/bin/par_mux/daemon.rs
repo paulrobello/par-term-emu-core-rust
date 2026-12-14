@@ -18,16 +18,14 @@ const STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
-/// the socket stops accepting. `Ok(false)` means nothing was running.
-fn stop_daemon(path: &std::path::Path) -> std::io::Result<bool> {
-    stop_daemon_within(path, STOP_DEADLINE)
-}
-
-/// [`stop_daemon`] with an explicit deadline, so the reply-read bound and
-/// the exit poll share one budget in tests.
+/// the socket stops accepting. `Ok(false)` means nothing was running. The
+/// reply-read bound and the exit poll share one budget in tests; the
+/// at-capacity fallback (PM-029) signals the registry pid when the stop's
+/// reply names the reader limit.
 fn stop_daemon_within(
     path: &std::path::Path,
     deadline_in: std::time::Duration,
+    at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<bool> {
     use interprocess::local_socket::traits::Stream as _;
     use std::io::{BufRead, BufReader, Write};
@@ -37,8 +35,15 @@ fn stop_daemon_within(
         Err(_) => return Ok(false),
     };
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
-    writeln!(writer, "kill-server")?;
-    writer.flush()?;
+    // PM-029: a daemon at the reader limit accepts and closes without
+    // serving kill-server; the refusal line (if it wrote one) is read
+    // below and routed to the signal fallback. The write error itself is
+    // carried until the read shows the daemon closed WITHOUT naming
+    // capacity, so a handshake death keeps its old error surface.
+    let mut write_err = None;
+    if let Err(err) = writeln!(writer, "kill-server").and_then(|()| writer.flush()) {
+        write_err = Some(err);
+    }
     // Read through the reply block so a refusal surfaces as an error
     // instead of a silent wait for a daemon that will never exit. The
     // read itself is bounded by the same deadline (PM-003): a daemon that
@@ -52,6 +57,9 @@ fn stop_daemon_within(
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) => break,
+            Ok(_) if line.contains("max-active-readers") => {
+                return stop_by_signal(path, deadline, deadline_in, at_capacity);
+            }
             Ok(_) => {}
             Err(err)
                 if err.kind() == std::io::ErrorKind::WouldBlock
@@ -81,6 +89,9 @@ fn stop_daemon_within(
     }
     drop(reader);
     drop(writer);
+    if let Some(err) = write_err {
+        return Err(err);
+    }
     // The exit poll shares the deadline (PM-003): expiry here names the
     // connect, expiry above names the reply read.
     while par_mux::mux::connect_local_stream(path).is_ok() {
@@ -106,6 +117,72 @@ fn stop_daemon_within(
         )));
     }
     Ok(true)
+}
+
+/// PM-029: `--stop` against a daemon at the reader limit — kill-server
+/// cannot be served, so signal the registry pid instead. SIGTERM reaches
+/// the daemon's clean-shutdown handler (final save, registry out), and the
+/// exit poll shares the stop deadline like the served stop's does.
+#[cfg(unix)]
+fn stop_by_signal(
+    path: &std::path::Path,
+    deadline: std::time::Instant,
+    deadline_in: std::time::Duration,
+    at_capacity: &dyn Fn() -> Option<u32>,
+) -> std::io::Result<bool> {
+    let Some(pid) = at_capacity() else {
+        return Err(std::io::Error::other(format!(
+            "the daemon on {} is at max-active-readers; kill-server cannot be served \
+             and no registry pid is available to signal",
+            path.display()
+        )));
+    };
+    eprintln!(
+        "par-mux: the daemon on {} is at max-active-readers; stopping it by signal \
+         (pid {pid})",
+        path.display()
+    );
+    // SAFETY: kill(2) with a positive registered daemon pid.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    while par_mux::mux::connect_local_stream(path).is_ok() {
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "the daemon on {} did not exit within {}s",
+                    path.display(),
+                    deadline_in.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // The signal shutdown's final save can fail like any other (PM-018).
+    if let Some(reason) = final_save_failure(path) {
+        return Err(std::io::Error::other(format!(
+            "the daemon on {} stopped, but its final state save failed: {}",
+            path.display(),
+            reason
+        )));
+    }
+    Ok(true)
+}
+
+/// The unix-gated signal fallback's Windows shape: kill-server cannot be
+/// served and there is no portable signal, so the stop fails naming both.
+#[cfg(not(unix))]
+fn stop_by_signal(
+    path: &std::path::Path,
+    deadline: std::time::Instant,
+    deadline_in: std::time::Duration,
+    at_capacity: &dyn Fn() -> Option<u32>,
+) -> std::io::Result<bool> {
+    let _ = (path, deadline, deadline_in, at_capacity);
+    Err(std::io::Error::other(
+        "the daemon is at max-active-readers; the signal fallback is unix-only",
+    ))
 }
 
 /// PM-018: the save-failed marker the daemon wrote next to its socket,
@@ -381,7 +458,15 @@ impl DaemonLaunch {
                 return Err(std::io::Error::other(reason));
             }
         }
-        if stop_daemon(&self.path)? {
+        // PM-029: the fallback pid source for a stop refused at the reader
+        // limit — the registry entry this daemon keeps beside its state.
+        let registry_base = match self.eff.state_dir.as_str() {
+            "" => par_mux::mux::discovery::default_registry_base(),
+            dir => std::path::PathBuf::from(dir),
+        };
+        let socket = self.path.clone();
+        let at_capacity = || par_mux::mux::discovery::registered_pid(&registry_base, &socket);
+        if stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity)? {
             eprintln!("par-mux: stopped the daemon on {}", self.path.display());
         } else {
             eprintln!("par-mux: no daemon running on {}", self.path.display());
@@ -1622,7 +1707,7 @@ mod stop_daemon_tests {
             std::thread::sleep(std::time::Duration::from_millis(2500));
         });
         let started = std::time::Instant::now();
-        let err = stop_daemon_within(&path, std::time::Duration::from_millis(700))
+        let err = stop_daemon_within(&path, std::time::Duration::from_millis(700), &|| None)
             .expect_err("a wedged daemon must time out");
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("did not exit within"));
@@ -1651,5 +1736,48 @@ mod stop_daemon_tests {
         assert!(reason.contains("Permission denied"), "{reason}");
         assert!(!marker.exists(), "the marker is consumed once read");
         assert!(final_save_failure(&path).is_none(), "gone is gone");
+    }
+
+    /// PM-029: a stop whose kill-server is answered with the reader-limit
+    /// refusal falls back to SIGTERM of the supplied pid, then reports the
+    /// daemon stopped once the socket releases.
+    #[test]
+    fn a_stop_refused_at_capacity_falls_back_to_the_signal() {
+        use interprocess::local_socket::traits::Listener as _;
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("cap.sock");
+        let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+        let holder = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            writeln!(
+                stream,
+                "{{\"error\":\"daemon at max-active-readers (2); connection closed\"}}"
+            )
+            .unwrap();
+            drop(stream);
+            // The stand-in daemon releases its socket a beat later, so the
+            // post-signal exit poll observes the release inside the window.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(listener);
+        });
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn the stand-in daemon pid");
+        let pid = child.id();
+        let stopped = stop_daemon_within(&path, std::time::Duration::from_secs(6), &|| Some(pid))
+            .expect("the stop reaches the signal fallback and succeeds");
+        assert!(stopped);
+        let status = child.wait().expect("reap the stand-in");
+        assert!(
+            !status.success() && status.code().is_none(),
+            "SIGTERM killed the stand-in ({status})"
+        );
+        holder.join().unwrap();
     }
 }

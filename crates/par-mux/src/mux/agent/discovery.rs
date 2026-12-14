@@ -218,6 +218,16 @@ pub fn unregister(base: &Path, socket: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The registered pid for the server on `socket` under state base `base`,
+/// when the entry names that exact socket. `None` on a missing, unparsable,
+/// or mismatched entry. Liveness is the caller's question — the stop path's
+/// at-capacity fallback (PM-029) probes the socket itself.
+pub fn registered_pid(base: &Path, socket: &Path) -> Option<u32> {
+    let bytes = std::fs::read(registry_file(base, socket)).ok()?;
+    let entry: RegistryEntry = serde_json::from_slice(&bytes).ok()?;
+    (entry.socket == socket.to_string_lossy()).then_some(entry.pid)
+}
+
 /// The directory named-default sockets live in (the parent of
 /// `default_socket_path`): `$XDG_RUNTIME_DIR` or the per-UID temp dir on
 /// unix, the per-user temp dir on Windows.
@@ -516,6 +526,28 @@ mod tests {
             "2d5h"
         );
         assert_eq!(format_up_duration(10 * minute, 0), "0m");
+    }
+
+    /// PM-029: the stop path's fallback reads the registry entry's pid,
+    /// only for the exact socket — a mismatched stem-collision entry is
+    /// not ours to signal.
+    #[test]
+    fn a_registered_pid_is_read_back_only_for_the_matching_socket() {
+        let base = tempfile::tempdir().unwrap();
+        let socket = base.path().join("d.sock");
+        register(base.path(), &socket).unwrap();
+        assert_eq!(
+            registered_pid(base.path(), &socket),
+            Some(std::process::id())
+        );
+        // The stem-collision shape: another socket sharing the file stem.
+        let other = base.path().join("other").join("d.sock");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        assert_eq!(
+            registered_pid(base.path(), &other),
+            None,
+            "mismatch refused"
+        );
     }
 
     fn temp_base(_tag: &str) -> tempfile::TempDir {

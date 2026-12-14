@@ -119,15 +119,34 @@ fn run_command_budgeted(
             return ExitCode::from(1);
         }
         Err(err) => {
-            // Hook-only endpoints close with an unframed JSON diagnostic.
-            if err.kind() == std::io::ErrorKind::ConnectionAborted
-                && pane_endpoint_refusal(path, remaining())
-            {
-                eprintln!(
-                    "par-mux: this pane has hook-only access; start the daemon with \
-                     --expose-control-socket"
-                );
-                return ExitCode::from(1);
+            // A close without a framed reply names itself: the probe
+            // reconnects, asks `version`, and classifies the one-line
+            // answer — a hook-only pane endpoint, or (PM-029) a daemon at
+            // the reader limit, whose rc 2 would read as a reply-budget
+            // timeout to agents.
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+            ) {
+                match prelude_refusal(path, remaining()) {
+                    Some(PreludeRefusal::HookOnly) => {
+                        eprintln!(
+                            "par-mux: this pane has hook-only access; start the daemon with \
+                             --expose-control-socket"
+                        );
+                        return ExitCode::from(1);
+                    }
+                    Some(PreludeRefusal::Capacity(line)) => {
+                        let text = line.trim();
+                        let text = text.strip_prefix("{\"error\":\"").unwrap_or(text);
+                        let text = text.strip_suffix("\"}").unwrap_or(text);
+                        eprintln!("par-mux: {text}");
+                        return ExitCode::from(1);
+                    }
+                    None => {}
+                }
             }
             eprintln!("par-mux: command prelude failed: {err}; command not sent");
             return ExitCode::from(2);
@@ -230,44 +249,62 @@ fn discovery_base(cli: &Cli) -> std::path::PathBuf {
     }
 }
 
-/// Whether `path` is a pane endpoint that refuses control commands
-/// (ENH-039): reconnect, send the read-only `version` query and look for
-/// the endpoint's hook-only error — the one-JSON-line reply a `MuxClient`
-/// cannot parse into a reply block.
-///
-/// The probe reads just one line: a control daemon answers `version` and
-/// keeps the connection open. It runs only before the user command is sent.
-fn pane_endpoint_refusal(path: &std::path::Path, budget: std::time::Duration) -> bool {
+/// What the prelude-failure probe concluded about the peer.
+#[derive(Debug, PartialEq)]
+enum PreludeRefusal {
+    /// The peer named the hook-only grammar (ENH-039): a pane endpoint.
+    HookOnly,
+    /// The peer named the reader limit (PM-029); the line carries it.
+    Capacity(String),
+}
+
+/// Reconnect and ask the read-only `version` query, then classify the
+/// FIRST line of the answer: a hook-only pane endpoint names the hook-only
+/// grammar (ENH-039), a daemon at the reader limit names
+/// max-active-readers (PM-029), a healthy control daemon answers a reply
+/// block (no match). The write is allowed to fail — a capacity refusal is
+/// written before the daemon reads anything, so the refusal line can sit
+/// in the socket buffer ahead of a closed write side — and the read takes
+/// its own thread (the stream's read timeout is not portable). It runs
+/// only before the user command is sent.
+fn prelude_refusal(path: &std::path::Path, budget: std::time::Duration) -> Option<PreludeRefusal> {
     if budget.is_zero() {
-        return false;
+        return None;
     }
     let deadline = std::time::Instant::now() + budget;
     use interprocess::TryClone as _;
     use std::io::{BufRead, BufReader, Write as _};
     use std::sync::mpsc;
 
-    let Ok(stream) = par_mux::mux::connect_local_stream(path) else {
-        return false;
-    };
+    let stream = par_mux::mux::connect_local_stream(path).ok()?;
     let Ok(mut writer) = stream.try_clone() else {
-        return false;
+        return None;
     };
-    if writeln!(writer, "version")
-        .and_then(|()| writer.flush())
-        .is_err()
-    {
-        return false;
-    }
+    let _ = writeln!(writer, "version");
+    let _ = writer.flush();
+    drop(writer);
     // The read takes its own thread: a control daemon that answered holds
     // the socket open, and the stream's read timeout is not portable.
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
         let read = BufReader::new(stream).read_line(&mut line);
-        let _ = tx.send(read.is_ok_and(|n| n > 0) && line.contains("hook-only endpoint"));
+        if !read.is_ok_and(|n| n > 0) {
+            let _ = tx.send(None);
+            return;
+        }
+        let named = line.trim().to_string();
+        let verdict = if named.contains("hook-only endpoint") {
+            Some(PreludeRefusal::HookOnly)
+        } else if named.contains("max-active-readers") {
+            Some(PreludeRefusal::Capacity(named))
+        } else {
+            None
+        };
+        let _ = tx.send(verdict);
     });
     rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .unwrap_or(false)
+        .unwrap_or(None)
 }
 
 /// The reserved daemon name "server" (`par-mux server stop` reads as
@@ -874,5 +911,52 @@ mod run_command_tests {
             [PRELUDE, "version"],
             "the failed prelude, then the read-only probe"
         );
+    }
+
+    /// PM-029: the prelude probe classifies a peer that writes the
+    /// reader-limit refusal (its write side closed) as Capacity, reading
+    /// the line despite the failed version write.
+    #[test]
+    fn the_prelude_probe_names_the_capacity_refusal() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("cap.sock");
+        let listener = bind_local_listener(&path).unwrap();
+        let holder = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            writeln!(
+                stream,
+                "{{\"error\":\"daemon at max-active-readers (2); connection closed\"}}"
+            )
+            .unwrap();
+        });
+        match prelude_refusal(&path, Duration::from_secs(3)) {
+            Some(PreludeRefusal::Capacity(line)) => {
+                assert!(line.contains("max-active-readers (2)"), "{line}");
+            }
+            other => panic!("expected the capacity refusal, got {other:?}"),
+        }
+        holder.join().unwrap();
+    }
+
+    /// A peer that accepts and stays silent yields nothing within the
+    /// budget — a control daemon that answered and holds the socket open
+    /// must not hang the probe.
+    #[test]
+    fn the_prelude_probe_times_out_on_a_silent_peer() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("silent.sock");
+        let listener = bind_local_listener(&path).unwrap();
+        let (release, wait) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _stream = listener.accept().unwrap();
+            let _ = wait.recv();
+        });
+        assert_eq!(
+            prelude_refusal(&path, Duration::from_millis(300)),
+            None,
+            "silence is not a refusal"
+        );
+        release.send(()).unwrap();
+        holder.join().unwrap();
     }
 }

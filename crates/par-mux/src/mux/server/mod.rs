@@ -920,6 +920,15 @@ impl MuxServer {
         let config = self.config.clone();
         let output_epoch = Arc::clone(&self.output_epoch);
         let in_flight = Some(Arc::clone(&self.in_flight));
+        // PM-029: at capacity the daemon used to close the new connection
+        // silently (the documented shape); the client then saw a raw EPIPE
+        // and agents read rc 2 as a reply-budget timeout. One unframed JSON
+        // line names the configured limit before the close.
+        if let Some(limit) = self.reader_admission.refused_at_limit() {
+            let mut refused = stream;
+            admission::write_capacity_refusal(&mut refused, limit);
+            return;
+        }
         let Some(serve) = self.reader_admission.wrap(move || {
             handle_client(
                 stream,
