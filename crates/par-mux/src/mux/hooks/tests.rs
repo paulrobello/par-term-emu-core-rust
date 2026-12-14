@@ -801,10 +801,12 @@ fn malformed_telemetry_is_error_replied_and_writes_nothing() {
                 "claude",
                 1_000,
                 // The wire form of a control-carried source: the JSON
-                // escape parses to a real newline at the door.
+                // escape parses to a real newline at the door. PM-040
+                // renamed the refusal (control or invisible format
+                // characters) but must keep refusing controls.
                 r#"{"version":1,"source":"claude\ncode","sampled_at_unix_ms":1}"#,
             ),
-            "must not contain control characters",
+            "must not contain control or invisible format characters",
         ),
         (
             // No telemetry object at all.

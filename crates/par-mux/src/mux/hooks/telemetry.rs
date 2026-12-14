@@ -272,7 +272,8 @@ fn telemetry_source(object: &serde_json::Map<String, serde_json::Value>) -> Resu
 /// variation selectors, and Unicode tag characters `char::is_control`
 /// misses.
 fn is_display_adversarial_char(c: char) -> bool {
-    c == '\u{00AD}'
+    char::is_control(c)
+        || c == '\u{00AD}'
         || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
         || crate::mux::is_spoofing_format_char(c)
 }
@@ -414,11 +415,20 @@ mod tests {
         assert!(err.contains("invisible format characters"), "{err}");
         // Variation selectors and tag characters refuse too; a tag char
         // cannot sit in a JSON string literal, so exercise the predicate
-        // directly.
+        // directly. The predicate must stay a SUPERSET of the old
+        // `char::is_control` check: a plain Cc control (newline) refused.
         assert!(is_display_adversarial_char('\u{fe0f}'));
         assert!(is_display_adversarial_char('\u{e0030}'));
         assert!(is_display_adversarial_char('\u{061c}'));
         assert!(is_display_adversarial_char('\u{202b}'));
+        assert!(is_display_adversarial_char('\u{01}'));
+        assert!(is_display_adversarial_char('\u{7f}'));
+        // The predicate must stay a SUPERSET of the old `char::is_control`
+        // check: a plain Cc control (here via its JSON escape, the wire
+        // form) still refuses at the door.
+        let ctrl = parse_telemetry_object(&object(r#"claude-x\u0001"#, "high"))
+            .expect_err("Cc control refused");
+        assert!(ctrl.contains("invisible format characters"), "{ctrl}");
         // Ordinary model/effort/source values stay legal.
         let ok = object("claude-opus-4-6", "high");
         parse_telemetry_object(&ok).expect("plain telemetry accepted");
