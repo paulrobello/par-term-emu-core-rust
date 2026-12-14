@@ -1041,11 +1041,19 @@ fn usage_exit_code(args: &[&str], err: &clap::Error) -> i32 {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    let mut cli = match Cli::try_parse_from(&args) {
+    // PM-020: argv is bytes, not text — `std::env::args()` panics (exit
+    // 101) on a non-UTF-8 argument, and legal Unix --socket/--state-dir
+    // paths are bytes. Read OsStrings; anything that is not UTF-8 becomes
+    // a usage error at the documented exit code instead of a panic.
+    let args_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let lossy: Vec<String> = args_os
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let mut cli = match Cli::try_parse_from(&args_os) {
         Ok(cli) => cli,
         Err(err) => {
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let refs: Vec<&str> = lossy.iter().map(String::as_str).collect();
             let code = usage_exit_code(&refs, &err);
             let _ = err.print();
             return std::process::ExitCode::from(u8::try_from(code).unwrap_or(2));
@@ -2139,6 +2147,34 @@ mod completion_tests {
                 committed == completion_script(shell),
                 "{} is stale against the clap surface — run `make completions`",
                 path.display()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod non_utf8_argv_tests {
+    use super::*;
+
+    /// PM-020: non-UTF-8 argv is a usage error at the documented exit
+    /// code, never the args() panic (exit 101). Clap reports invalid
+    /// UTF-8 for a String-typed value; OsString collection is what keeps
+    /// main alive to report it.
+    #[test]
+    fn non_utf8_argv_is_a_usage_error_not_a_panic() {
+        // A byte-honest OsString argv is refused at clap (invalid UTF-8
+        // for the String-typed values) — and main survives to report it
+        // because it collects args_os(), never args().
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let cmd = std::ffi::OsString::from_vec(vec![
+                b'-', b'c', b' ', b'n', b'e', b'w', b'-', b's', b'e', b's', b's', b'i', b'o', b'n',
+                b' ', 0xff,
+            ]);
+            assert!(
+                Cli::try_parse_from(["par-mux".into(), cmd]).is_err(),
+                "a raw 0xFF byte in the -c value is a usage error"
             );
         }
     }

@@ -26,7 +26,11 @@ pub(super) fn run_plugin_command(args: PluginArgs) -> ExitCode {
 /// The plugins directory this CLI's `--state-dir` (else the platform
 /// default) resolves — the same base the daemon reads.
 fn plugins_dir() -> Result<std::path::PathBuf, String> {
-    let mut args = std::env::args().peekable();
+    // PM-020: argv is bytes; a non-UTF-8 argument elsewhere on the line
+    // must not panic this scan (main already made UTF-8 a usage error).
+    let mut args = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .peekable();
     let base = loop {
         match args.next() {
             Some(arg) if arg == "--state-dir" => match args.next() {

@@ -194,7 +194,11 @@ pub(super) fn run_machine_relay(label: &str) -> ExitCode {
 fn machine_relay(label: &str) -> Result<std::process::Child, String> {
     // The local-only verbs have no remote meaning; refuse them up front
     // with the reason instead of a confusing remote error.
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // PM-020: lossy argv — see main's args_os note.
+    let raw: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     for arg in &raw {
         if arg == "update" {
             return Err("update manages the machine it runs on; ssh in and run it there".into());
