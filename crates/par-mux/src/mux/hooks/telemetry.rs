@@ -256,11 +256,25 @@ fn telemetry_source(object: &serde_json::Map<String, serde_json::Value>) -> Resu
     if source.is_empty() {
         return Err("telemetry source must not be empty".to_string());
     }
-    if source.chars().any(char::is_control) {
-        return Err("telemetry source must not contain control characters".to_string());
+    if source.chars().any(is_display_adversarial_char) {
+        return Err(
+            "telemetry source must not contain control or invisible format characters".to_string(),
+        );
     }
     check_value_len("telemetry source", source)?;
     Ok(source.to_string())
+}
+
+/// PM-040: telemetry display strings ride the TUI sidebar and roster
+/// consumers, so beyond the Cc controls they refuse the format characters
+/// that reorder or hide text — the bidi/isolate/mark set the label door
+/// refuses ([`crate::mux::is_spoofing_format_char`]) plus the soft hyphen,
+/// variation selectors, and Unicode tag characters `char::is_control`
+/// misses.
+fn is_display_adversarial_char(c: char) -> bool {
+    c == '\u{00AD}'
+        || matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
+        || crate::mux::is_spoofing_format_char(c)
 }
 
 /// One optional boolean field.
@@ -305,9 +319,9 @@ fn bounded_string(
     if value.is_empty() {
         return Err(format!("telemetry {field} must not be empty"));
     }
-    if value.chars().any(char::is_control) {
+    if value.chars().any(is_display_adversarial_char) {
         return Err(format!(
-            "telemetry {field} must not contain control characters"
+            "telemetry {field} must not contain control or invisible format characters"
         ));
     }
     if value.chars().count() > max_chars {
@@ -370,4 +384,43 @@ pub(crate) fn fresh_telemetry_b64(stored: Option<&StoredTelemetry>) -> Option<&s
         return None;
     }
     Some(&stored.canonical_b64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PM-040: telemetry display strings refuse the bidi/isolate/mark set,
+    /// the soft hyphen, variation selectors, and tag characters that
+    /// `char::is_control` misses — they ride the TUI sidebar and roster
+    /// consumers, and a model field is a spoofing surface like a label.
+    #[test]
+    fn telemetry_display_strings_refuse_invisible_format_characters() {
+        // The repro's exact payloads.
+        let hostile_model = "\u{202e}evil\u{2066}\u{200b}";
+        let hostile_effort = "\u{00ad}hi\u{fe0f}";
+        let object = |model: &str, effort: &str| {
+            let inner = format!(
+                r#"{{"version":1,"source":"x","sampled_at_unix_ms":1,"model":"{model}","effort":"{effort}"}}"#
+            );
+            let json = format!(r#"{{"telemetry":{inner}}}"#);
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()
+        };
+        let err =
+            parse_telemetry_object(&object(hostile_model, "high")).expect_err("bidi model refused");
+        assert!(err.contains("invisible format characters"), "{err}");
+        let err = parse_telemetry_object(&object("claude-x", hostile_effort))
+            .expect_err("soft-hyphen effort refused");
+        assert!(err.contains("invisible format characters"), "{err}");
+        // Variation selectors and tag characters refuse too; a tag char
+        // cannot sit in a JSON string literal, so exercise the predicate
+        // directly.
+        assert!(is_display_adversarial_char('\u{fe0f}'));
+        assert!(is_display_adversarial_char('\u{e0030}'));
+        assert!(is_display_adversarial_char('\u{061c}'));
+        assert!(is_display_adversarial_char('\u{202b}'));
+        // Ordinary model/effort/source values stay legal.
+        let ok = object("claude-opus-4-6", "high");
+        parse_telemetry_object(&ok).expect("plain telemetry accepted");
+    }
 }
