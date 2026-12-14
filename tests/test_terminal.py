@@ -2525,14 +2525,18 @@ def test_kitty_virtual_placement_does_not_advance_cursor():
 
 def test_decsdm_scrolling_mode_places_at_cursor():
     """Default (DECSDM reset): sixel paints at the cursor and the cursor
-    advances below the image — the long-standing behavior"""
+    rests ON the image's last occupied row — the program's next newline
+    completes the move below it (PM-006 last-row semantics)"""
     term = Terminal(40, 10)
     term.process_str("\x1b[6;11H")
     term.process_str("\x1bPq????\x1b\\")
     assert term.graphics_count() == 1
     g = term.graphics_at_row(5)[0]
     assert g.position == (10, 5), f"expected cursor placement, got {g.position}"
-    assert term.cursor_position() == (0, 6), "cursor advances below the image"
+    assert term.cursor_position() == (0, 5), "cursor parks on the image's last row"
+    # The next newline completes the move below the image.
+    term.process_str("\n")
+    assert term.cursor_position() == (0, 6), "the newline moves below the image"
 
 
 def test_decsdm_display_mode_places_at_home():
