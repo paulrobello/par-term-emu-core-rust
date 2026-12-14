@@ -733,6 +733,28 @@ fn duplicate_keys_refuse_instead_of_last_key_wins() {
     );
 }
 
+/// IMP-009: the report's exact triggers answer with the real problem — a
+/// duplicated envelope key refuses as `duplicate key: id` (no echoed id:
+/// the id itself was duplicated), and the report's lone-surrogate frame
+/// names the surrogate instead of "unexpected end of hex escape".
+#[test]
+fn a_dup_key_envelope_and_a_lone_surrogate_name_the_problem() {
+    let (tree, _pane_id) = tree_with_pane();
+    let (reply, _) = handle_report(
+        r#"{"id":1,"id":2,"method":"version","method":"x","params":{}}"#,
+        &tree,
+    );
+    assert_eq!(reply, "{\"error\":\"duplicate key: id\"}\n");
+    let (reply, _) = handle_report(
+        r#"{"id":7,"method":"pane.report_agent","params":{"pane_id":"%0","agent":"claude","seq":1,"state":"working"},"note":"\ud800"}"#,
+        &tree,
+    );
+    assert!(
+        reply.contains(r#"lone surrogate in \\u escape"#),
+        "named the surrogate: {reply}"
+    );
+}
+
 #[test]
 fn malformed_telemetry_is_error_replied_and_writes_nothing() {
     let (tree, pane_id) = tree_with_pane();

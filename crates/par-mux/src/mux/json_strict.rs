@@ -49,8 +49,34 @@ pub fn parse_value(line: &str) -> Result<Value, StrictJsonError> {
             }
             // serde_json appends " at line L column C" to syntax errors;
             // the door's replies have always carried that suffix.
-            Err(StrictJsonError::Syntax(text))
+            Err(StrictJsonError::Syntax(name_surrogate_problem(line, &text)))
         }
+    }
+}
+
+/// serde_json reports a lone surrogate as "unexpected end of hex escape"
+/// (IMP-009: the mislabeled message sent reporters hunting a truncation
+/// that never happened). When the line actually carries a surrogate
+/// escape, name the real problem; a genuinely truncated `\u` with no
+/// surrogate keeps serde_json's accurate message.
+fn name_surrogate_problem(line: &str, text: &str) -> String {
+    if !text.contains("hex escape") {
+        return text.to_string();
+    }
+    let bytes = line.as_bytes();
+    let has_surrogate_escape = bytes.windows(6).any(|w| {
+        w[0] == b'\\'
+            && w[1] == b'u'
+            && u16::from_str_radix(std::str::from_utf8(&w[2..6]).unwrap_or("zz"), 16)
+                .map(|cp| (0xD800..=0xDFFF).contains(&cp))
+                .unwrap_or(false)
+    });
+    if !has_surrogate_escape {
+        return text.to_string();
+    }
+    match text.split_once(" at ") {
+        Some((_, position)) => format!("lone surrogate in \\u escape at {position}"),
+        None => "lone surrogate in \\u escape".to_string(),
     }
 }
 
@@ -159,5 +185,36 @@ mod tests {
         let strict = parse_value(line).expect("no duplicate keys");
         let default: Value = serde_json::from_str(line).expect("default parse");
         assert_eq!(strict, default);
+    }
+
+    /// IMP-009: a lone surrogate names the real problem; a genuinely
+    /// truncated `\u` keeps serde_json's accurate message.
+    #[test]
+    fn lone_surrogates_name_the_escape_problem() {
+        for line in [
+            r#"{"note":"\ud800"}"#,
+            r#"{"note":"x\udc00"}"#,
+            r#"{"note":"\ud800A"}"#,
+        ] {
+            let err = parse_value(line).expect_err("lone surrogate refused");
+            let StrictJsonError::Syntax(text) = err else {
+                panic!("expected a syntax error for {line}");
+            };
+            assert!(
+                text.starts_with("lone surrogate in \\u escape"),
+                "named the problem: {text}"
+            );
+        }
+        // No surrogate anywhere: the truncated-hex message stays
+        // serde_json's own ("invalid escape" on serde_json 1.0.157) and is
+        // not relabeled.
+        let err = parse_value(r#"{"note":"\u12"}"#).expect_err("truncated hex refused");
+        let StrictJsonError::Syntax(text) = err else {
+            panic!("expected a syntax error for truncated hex");
+        };
+        assert!(
+            !text.starts_with("lone surrogate") && text.contains("escape"),
+            "kept serde's own message: {text}"
+        );
     }
 }
