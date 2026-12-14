@@ -534,6 +534,11 @@ pub struct MuxTree {
     /// window rule ([`ClientView`]). Never persisted: a reconnecting
     /// client re-reports through the attach handshake.
     pub(crate) client_views: HashMap<u64, ClientView>,
+    /// The extent each window held while nobody viewed it, snapshotted the
+    /// moment its first viewer lands — what a last-viewer exit restores
+    /// (IMP-005), so a transient controller's `control --size` cannot pin
+    /// a window nobody displays. Removed on restore; never persisted.
+    pub(crate) pre_viewer_extents: HashMap<WindowId, (u16, u16, PaneChrome)>,
     /// Control connections representing streaming mirrors, each keyed to
     /// the pane it mirrors (`pane-info -t <pane> -M`): a mirror shows that
     /// one pane, never its window's active pane.
@@ -598,6 +603,7 @@ impl MuxTree {
                 std::process::id()
             ),
             client_views: HashMap::new(),
+            pre_viewer_extents: HashMap::new(),
             streaming_mirrors: HashMap::new(),
             attach_tuis: std::collections::HashSet::new(),
             client_focus: HashMap::new(),

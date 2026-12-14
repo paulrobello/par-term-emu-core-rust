@@ -708,6 +708,13 @@ impl MuxTree {
             Some(previous) => (Some(previous.window), *previous == view),
             None => (None, false),
         };
+        // IMP-005: the window's viewer count is about to go 0 -> 1 — no
+        // view names it yet (a switching client's old view names the other
+        // window) — so remember the resting extent a last-viewer exit
+        // restores.
+        if !self.client_views.values().any(|view| view.window == window) {
+            self.note_pre_viewer_extent(window);
+        }
         self.client_views.insert(client_id, view);
         if updated {
             return Vec::new();
@@ -907,6 +914,12 @@ impl MuxTree {
                 *id
             })
             .collect();
+        // IMP-005: capture the target's resting extent before the first
+        // moved viewer lands on it (the moved views still name their old
+        // windows here, so this is the true 0 -> 1 check).
+        if !self.client_views.values().any(|view| view.window == window) {
+            self.note_pre_viewer_extent(window);
+        }
         for id in ids {
             if let Some(view) = self.client_views.get_mut(&id) {
                 view.window = window;
@@ -951,6 +964,9 @@ impl MuxTree {
     /// stored report (the follow paths size the target window from ALL
     /// moved contributions at once, not client by client).
     fn set_client_view_keep_size(&mut self, client_id: u64, window: WindowId) -> Vec<WindowId> {
+        if !self.client_views.values().any(|view| view.window == window) {
+            self.note_pre_viewer_extent(window);
+        }
         match self.client_views.get_mut(&client_id) {
             Some(view) => {
                 view.window = window;
@@ -959,6 +975,17 @@ impl MuxTree {
         }
         self.follow_client_focus(client_id, window);
         Vec::new()
+    }
+
+    /// Record `window`'s current extent the moment its viewer count is
+    /// about to go 0 -> 1: the extent a last-viewer exit restores
+    /// (IMP-005). Callers check that no client view names the window yet.
+    fn note_pre_viewer_extent(&mut self, window: WindowId) {
+        if let Some(win) = self.windows.get(&window) {
+            self.pre_viewer_extents
+                .entry(window)
+                .or_insert((win.cols, win.rows, win.chrome));
+        }
     }
 
     /// Re-fit every window in `candidates` to the componentwise minimum of
@@ -985,6 +1012,24 @@ impl MuxTree {
                 }
             }
             let (Some(cols), Some(rows)) = (cols, rows) else {
+                // IMP-005: the viewer set emptied — the last viewer
+                // withdrew, or a follow moved every viewer off. Restore the
+                // extent the window had before any viewer constrained it, so
+                // a transient controller's `--size` cannot pin a window
+                // nobody displays. A window never viewed keeps the
+                // leave-as-is rule (it re-fits when next displayed).
+                if let Some((cols, rows, chrome)) = self.pre_viewer_extents.remove(window_id) {
+                    let changed = self.window(*window_id).is_some_and(|win| {
+                        win.cols != cols || win.rows != rows || win.chrome != chrome
+                    });
+                    if changed {
+                        if let Some(window) = self.windows.get_mut(window_id) {
+                            window.chrome = chrome;
+                        }
+                        let _ = self.resize_window(*window_id, cols, rows);
+                        resized.push(*window_id);
+                    }
+                }
                 continue;
             };
             let changed = self

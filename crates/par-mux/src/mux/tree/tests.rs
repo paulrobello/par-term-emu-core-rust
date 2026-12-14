@@ -2468,10 +2468,11 @@ fn disconnect_removes_a_contribution_and_the_window_grows() {
     assert_eq!(extent(&tree, window), (100, 30));
     // Clearing an unknown connection is a no-op.
     assert!(tree.clear_client_view(2).is_empty());
-    // The last viewer leaving leaves the extent where it is (it re-fits
-    // when next displayed).
-    assert!(tree.clear_client_view(1).is_empty());
-    assert_eq!(extent(&tree, window), (100, 30));
+    // The last viewer leaving restores the extent the window held before
+    // any viewer constrained it (IMP-005): a transient controller cannot
+    // pin a window nobody displays.
+    assert_eq!(tree.clear_client_view(1), vec![window]);
+    assert_eq!(extent(&tree, window), (80, 24));
 }
 
 #[test]
@@ -2511,15 +2512,15 @@ fn a_selection_follow_moves_every_viewer_of_the_session() {
 
     // The shared selection lands the session on w2: both viewers follow,
     // and the target window re-fits to the moved minimum. The left window
-    // has no viewer left, so it keeps its extent (it re-fits when next
-    // displayed) — neither client constrains it anymore.
+    // has no viewer left, so it restores the extent it held before anyone
+    // constrained it (IMP-005).
     let resized = tree.follow_session_window(session, w2);
     assert!(resized.contains(&w2), "the target re-fits: {resized:?}");
     assert_eq!(extent(&tree, w2), (60, 20));
     assert_eq!(
         extent(&tree, w1),
-        (60, 20),
-        "kept, not grown: nobody views it"
+        (80, 24),
+        "restored: nobody views it anymore"
     );
 }
 
@@ -2533,6 +2534,51 @@ fn a_window_without_viewers_keeps_its_extent() {
     // w2 has no viewer: the rule does not touch it.
     assert!(tree.follow_session_window(session, w1).is_empty());
     assert_eq!(extent(&tree, w2), (100, 30));
+}
+
+/// IMP-005: a transient controller's `control --size` must not pin a
+/// window nobody displays — when the last viewer withdraws, the window
+/// restores the extent it held before any viewer constrained it. An
+/// explicit resize while nobody views is the new resting extent.
+#[test]
+fn a_transient_controller_size_restores_when_the_last_viewer_exits() {
+    let mut tree = tree();
+    let session = tree.new_session("imp5", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+
+    // A one-shot controller reports 200x60 and disconnects: the window
+    // comes back to its resting extent.
+    assert_eq!(
+        tree.set_client_view(1, window, 200, 60, Default::default()),
+        vec![window]
+    );
+    assert_eq!(extent(&tree, window), (200, 60));
+    assert_eq!(tree.clear_client_view(1), vec![window]);
+    assert_eq!(extent(&tree, window), (80, 24));
+
+    // A second transient cycle restores again (the snapshot is consumed).
+    tree.set_client_view(2, window, 300, 40, Default::default());
+    assert_eq!(extent(&tree, window), (300, 40));
+    tree.clear_client_view(2);
+    assert_eq!(extent(&tree, window), (80, 24));
+
+    // Two viewers, constraining one leaves: the window re-fits to the
+    // remaining minimum — the restore only fires when the set empties.
+    tree.set_client_view(3, window, 100, 30, Default::default());
+    tree.set_client_view(4, window, 60, 20, Default::default());
+    assert_eq!(extent(&tree, window), (60, 20));
+    assert_eq!(tree.clear_client_view(4), vec![window]);
+    assert_eq!(extent(&tree, window), (100, 30));
+    assert_eq!(tree.clear_client_view(3), vec![window]);
+    assert_eq!(extent(&tree, window), (80, 24));
+
+    // An explicit resize while nobody views is the new resting extent the
+    // next restore returns to.
+    tree.resize_window(window, 120, 40).unwrap();
+    tree.set_client_view(5, window, 200, 60, Default::default());
+    assert_eq!(extent(&tree, window), (200, 60));
+    tree.clear_client_view(5);
+    assert_eq!(extent(&tree, window), (120, 40));
 }
 
 /// Records whether a zone eviction reached the observer and whether the
