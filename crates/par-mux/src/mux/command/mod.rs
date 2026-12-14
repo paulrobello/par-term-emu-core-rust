@@ -1901,9 +1901,28 @@ pub fn parse_command(line: &str) -> Result<MuxCommand, String> {
         .iter()
         .find(|(known, _, _)| known == name)
         .ok_or_else(|| {
-            format!("unknown command: {name} — see `par-mux --cmd help` for valid verbs")
+            format!(
+                "unknown command: {} — see `par-mux --cmd help` for valid verbs",
+                bounded_echo(name)
+            )
         })?;
     parse(&a)
+}
+
+/// The unknown verb echoed for the error body, bounded (PM-038): a misfed
+/// line used to be echoed whole, so a 1 MiB request cost a 1 MiB reply in
+/// whatever agent context captured it. The first 120 bytes (char-aligned)
+/// plus the full byte length name the bad value without a megabyte dump.
+fn bounded_echo(name: &str) -> String {
+    const LIMIT: usize = 120;
+    if name.len() <= LIMIT {
+        return name.to_string();
+    }
+    let mut end = LIMIT;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes total)", &name[..end], name.len())
 }
 
 // Unit tests live outside the src tree (QA-003); `#[path]` keeps them in

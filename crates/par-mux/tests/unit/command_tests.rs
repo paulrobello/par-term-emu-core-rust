@@ -2111,6 +2111,30 @@ fn parse_line_routes_hook_reports_and_control_commands() {
     );
 }
 
+/// PM-038: the echoed verb is bounded — a misfed 1 MiB line cost a 1 MiB
+/// error reply in whatever agent context captured it. The truncation keeps
+/// the head of the value and names its full byte length.
+#[test]
+fn an_unknown_command_echo_is_bounded() {
+    let meg = "[".repeat(1_000_000);
+    let Err(err) = parse_line(&meg) else {
+        panic!("an unknown command is a parse error");
+    };
+    assert!(
+        err.len() < 400,
+        "a 1 MiB line must not echo megabytes: {} bytes",
+        err.len()
+    );
+    assert!(err.contains("(1000000 bytes total)"), "{err}");
+    assert!(err.starts_with("unknown command: [[[["), "{err}");
+    // A multibyte verb truncates on a char boundary.
+    let wide = "日".repeat(100);
+    let Err(err) = parse_line(&wide) else {
+        panic!("an unknown command is a parse error");
+    };
+    assert!(err.contains("bytes total"), "{err}");
+}
+
 // --- Workspaces ---
 
 #[test]
