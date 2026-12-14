@@ -15,9 +15,11 @@ use super::*;
 ///   resolve to a key event that dispatch encodes against the pane's
 ///   DECCKM/kitty state, as tmux does (`input-keys.c`).
 ///
-/// Unknown tokens are NOT errors: they are written literally, so
-/// passthrough text works without quoting every word (a deliberate,
-/// narrower contract than tmux's, which rejects unknown key names).
+/// Unknown tokens are written literally, so passthrough text works without
+/// quoting every word — except tokens carrying key-name grammar
+/// ([`key_name_shaped`]), which are refused: a typo'd key name typed into
+/// the pane is how agents send garbage. Ordinary words stay literal;
+/// arbitrary text belongs in a quoted run or behind `-l`.
 pub(super) fn key_part(name: &str) -> Option<SendKeysPart> {
     let key = |key: TermKey| Some(SendKeysPart::Key(TermKeyEvent::functional(key, 0)));
     let byte = |b: u8| Some(SendKeysPart::Bytes(vec![b]));
@@ -92,6 +94,19 @@ pub(super) fn hex_byte_token(token: &str) -> Option<u8> {
 ///   it" form (`send-keys -t %0 -l 'make check' --enter`). A `--enter`
 ///   anywhere else is payload text, not the flag.
 ///
+/// IMP-007: a token that names no key but carries key-name grammar — a
+/// `C-`/`M-`/`S-` prefix or an `F` number — is refused instead of typed
+/// literally: it is a typo'd key name, and typing it into the pane is how
+/// agents send garbage (`NoSuchKey`, `F99`, `C-xyz`, lone `C-`). Ordinary
+/// words stay literal; text belongs in a quoted run or behind `-l`.
+pub(super) fn key_name_shaped(token: &str) -> bool {
+    if token.starts_with("C-") || token.starts_with("M-") || token.starts_with("S-") {
+        return true;
+    }
+    let digits = token.strip_prefix('F').unwrap_or("");
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// No terminator is appended in any mode (beyond an explicit `--enter`).
 pub(super) fn parse_send_keys_payload(raw: &str) -> Result<SendKeysPayload, String> {
     let raw = raw.trim();
@@ -148,6 +163,8 @@ pub(super) fn parse_send_keys_payload(raw: &str) -> Result<SendKeysPayload, Stri
         for token in tokens {
             if let Some(part) = key_part(&token) {
                 out.push(part);
+            } else if key_name_shaped(&token) {
+                return Err(format!("unknown key: {token}"));
             } else if let Some(byte) = hex_byte_token(&token) {
                 out.push_bytes(&[byte]);
             } else {

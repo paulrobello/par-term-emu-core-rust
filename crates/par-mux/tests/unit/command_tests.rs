@@ -4315,3 +4315,31 @@ fn set_environment_names_use_the_portable_grammar() {
         );
     }
 }
+
+/// IMP-007: a token that carries key-name grammar but names no key is an
+/// error, not literal typing — a typo'd `C-xyz`/`F99` used to be typed
+/// into the pane verbatim with rc 0. Valid key names and ordinary words
+/// are unchanged; `-l` still types anything.
+#[test]
+fn send_keys_refuses_key_name_shaped_tokens_that_name_no_key() {
+    let bad = |token: &str| {
+        let err = parse_command(&format!("send-keys -t %0 {token}"))
+            .expect_err("key-name-shaped garbage must refuse");
+        assert!(
+            err.starts_with("unknown key: "),
+            "the refusal names the token: {err}"
+        );
+    };
+    bad("C-xyz");
+    bad("C-");
+    bad("M-C-x");
+    bad("F99");
+    // `NoSuchKey` and `Entr` carry no key-name grammar: ordinary words
+    // stay literal (the card's refusal set is the C-/M-/S-/F<number>
+    // shapes only).
+    assert!(parse_command("send-keys -t %0 NoSuchKey").is_ok());
+    // Valid names, ordinary words, and literals are unchanged.
+    assert!(parse_command("send-keys -t %0 C-c").is_ok());
+    assert!(parse_command("send-keys -t %0 Entr hello").is_ok());
+    assert!(parse_command("send-keys -t %0 -l 'C-xyz F99'").is_ok());
+}
