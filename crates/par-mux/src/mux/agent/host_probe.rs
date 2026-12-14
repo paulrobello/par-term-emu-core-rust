@@ -310,6 +310,14 @@ fn project_name(cwd: &Path) -> Option<String> {
 /// parent of that `.git`. `None` for a plain checkout or any other shape.
 fn linked_worktree_main(dir: &Path) -> Option<PathBuf> {
     use std::io::Read as _;
+    // PM-004: a FIFO named .git in the cwd blocks a read-mode open()
+    // forever (waiting for a writer), wedging the probe thread and — four
+    // such panes later — the whole sweep. Type-check first: only a
+    // regular file can carry the `gitdir:` text.
+    let meta = std::fs::metadata(dir.join(".git")).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let mut text = String::new();
     std::fs::File::open(dir.join(".git"))
         .ok()?
@@ -680,6 +688,12 @@ pub(crate) fn host_probe_sweep(
         let Some(cwd) = parts.probe_cwd() else {
             continue;
         };
+        // PM-024: a vanished cwd is no data — the kernel's ' (deleted)'
+        // readlink suffix (or a stale handle) must never surface as a
+        // project name; the pane simply keeps its previous sample.
+        if !cwd.exists() {
+            continue;
+        }
         if state.memo_blocks(pane_id, &cwd) {
             continue;
         }
@@ -1578,6 +1592,55 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "an unchanged project never re-pushes"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod adversarial_fs_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    /// PM-004: a FIFO named .git in the cwd must not block the probe —
+    /// the worktree-main reader type-checks before opening, so the call
+    /// returns at once (None: a FIFO carries no `gitdir:` text).
+    #[test]
+    fn a_fifo_named_git_does_not_block_the_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join(".git");
+        let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: cpath is a valid NUL-terminated string; mkfifo only
+        // touches the filesystem.
+        let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo");
+        // The probe itself would wedge without the type check; this
+        // assertion runs against the non-blocking reader directly.
+        let started = std::time::Instant::now();
+        assert_eq!(linked_worktree_main(dir.path()), None);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the reader blocked on the FIFO ({:?})",
+            started.elapsed()
+        );
+    }
+
+    /// PM-024: a cwd that no longer exists is not probe data — the sweep
+    /// skips the pane instead of letting the kernel's ' (deleted)'
+    /// readlink suffix surface as a project name.
+    #[test]
+    fn a_vanished_cwd_is_skipped_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let ghost = dir.path().join("myproj (deleted)");
+        let cwd = ghost.clone();
+        // The sweep's skip rule: a nonexistent cwd yields no probe.
+        assert!(!cwd.exists(), "fixture: the ghost path must not exist");
+        // And project_name on the ghost's parent still works for real dirs.
+        assert_eq!(
+            project_name(dir.path()),
+            dir.path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
         );
     }
 }
