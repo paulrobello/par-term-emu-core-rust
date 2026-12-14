@@ -20,17 +20,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// One pane's grid, split out of the metadata state on its way to its
-/// own file.
-pub(crate) struct SplitGrid {
-    /// The pane's `%N` number.
-    pub pane_id: u32,
-    /// The revision token the metadata file references.
-    pub rev: String,
-    /// The snapshot itself.
-    pub snapshot: TerminalSnapshot,
-}
-
 /// Where `target`'s grid files live: the `<stem>.panes` directory beside
 /// it (`par-mux-default.state.json` → `par-mux-default.panes`).
 pub(super) fn grid_store_dir(target: &Path) -> PathBuf {
@@ -50,73 +39,18 @@ pub(super) fn grid_store_dir(target: &Path) -> PathBuf {
 }
 
 /// The grid file name for one pane revision.
-fn grid_file_name(pane_id: u32, rev: &str) -> String {
+pub(super) fn grid_file_name(pane_id: u32, rev: &str) -> String {
     format!("pane-{pane_id}-{rev}.grid.json")
-}
-
-/// Strip every pane terminal out of `state` (in place), returning what
-/// was removed. The metadata's pane records keep their `grid_rev`
-/// reference — the serialized file carries no grid bytes.
-pub(crate) fn split_grids_out_of(state: &mut PersistState) -> Vec<SplitGrid> {
-    let mut grids = Vec::new();
-    for session in &mut state.sessions {
-        for window in &mut session.windows {
-            for pane in &mut window.panes {
-                if let Some(mut snapshot) = pane.terminal.take() {
-                    if let Some(rev) = pane.grid_rev.clone() {
-                        // Readers pad the visible grid to its saved dimensions.
-                        let blank = par_term_emu_core::cell::Cell::default();
-                        for grid in [&mut snapshot.grid, &mut snapshot.alt_grid] {
-                            let len = grid
-                                .cells
-                                .iter()
-                                .rposition(|cell| *cell != blank)
-                                .map_or(0, |i| i + 1);
-                            grid.cells.truncate(len);
-                        }
-                        grids.push(SplitGrid {
-                            pane_id: pane.id,
-                            rev,
-                            snapshot,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    grids
-}
-
-/// Land the split grids as files, skipping any whose exact revision file
-/// already exists (same revision ⇒ same snapshot-cache key ⇒ same
-/// bytes within one daemon life). Returns the file names the current
-/// metadata owns, for the GC pass.
-pub(crate) fn write_grid_files(
-    target: &Path,
-    grids: &[SplitGrid],
-) -> Result<HashSet<String>, PersistError> {
-    let mut keep = HashSet::new();
-    if grids.is_empty() {
-        return Ok(keep);
-    }
-    let dir = grid_store_dir(target);
-    super::state_file::create_private_dir_all(&dir)?;
-    for grid in grids {
-        let name = grid_file_name(grid.pane_id, &grid.rev);
-        let path = dir.join(&name);
-        if !path.exists() {
-            write_grid_file(&path, &grid.snapshot)?;
-        }
-        keep.insert(name);
-    }
-    Ok(keep)
 }
 
 /// One grid file's atomic write: serialize to `<file>.tmp` (`0600` from
 /// creation), fsync, rename — the same discipline as the state file
 /// itself. Grid files hold pane content, so they keep its owner-only
 /// posture.
-fn write_grid_file(path: &Path, snapshot: &TerminalSnapshot) -> Result<(), PersistError> {
+pub(super) fn write_grid_file(
+    path: &Path,
+    snapshot: &TerminalSnapshot,
+) -> Result<(), PersistError> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

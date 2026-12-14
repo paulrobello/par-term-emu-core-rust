@@ -219,6 +219,12 @@ pub struct PersistState {
     pub active_workspace: Option<u32>,
     /// Named paste buffers (`set-buffer`/`show-buffer`).
     pub buffers: HashMap<String, String>,
+    /// The tree's per-boot nonce (`grid_store` mixes it into every grid
+    /// revision), riding the in-memory capture so the write can name a
+    /// revision for a pane whose snapshot is materialized at write time
+    /// (PM-014). `None` on a loaded state and never serialized.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) persist_nonce: Option<String>,
 }
 
 /// One persisted workspace: the level above sessions.
@@ -391,6 +397,20 @@ pub struct PersistPane {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub grid_rev: Option<String>,
+    /// The under-lock capture handle (ARC-032, PM-014): the save worker
+    /// materializes this pane's bounded snapshot from it at write time,
+    /// one pane at a time, so a flooded tree's save peaks at one
+    /// materialized grid instead of every pane's at once. `Some` only
+    /// between `collect_persist_capture` and the write that consumes it —
+    /// never serialized and never set on a load. While it is set,
+    /// `terminal` is `None` and `grid_rev` is filled by that write from
+    /// the capture's snapshot key. The name can lag the write-time
+    /// screen by one save when output lands between capture and write;
+    /// the name is still a valid cache key, because a pane's generation
+    /// only advances when its content does — the same name always
+    /// implies the same bytes.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) snapshot_parts: Option<crate::mux::pane::PaneSnapshotParts>,
     /// The command the pane ran (`None` = the default shell).
     pub spawn_command: Option<String>,
     /// The pane's user title (`select-pane -T`), when set. Skipped when

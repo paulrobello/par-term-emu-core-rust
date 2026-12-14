@@ -194,18 +194,28 @@ impl PersistCapture {
     }
 
     /// [`Self::try_capture`] for tests, where the bounded reservation of a
-    /// small fixture cannot fail.
+    /// small fixture cannot fail. Unlike the production path, the returned
+    /// state has every pane's snapshot materialized: the save-path
+    /// laziness (PM-014) is exercised through `save_capture`/`write_job`
+    /// on a capture that kept its handles, while assertions that read
+    /// pane content in memory get the shape a LOAD produces.
     #[cfg(test)]
     pub fn capture(self) -> PersistState {
-        self.try_capture().expect("test capture reserves")
+        let mut state = self.try_capture().expect("test capture reserves");
+        materialize_snapshots_for_test(&mut state);
+        state
     }
 
     /// [`Self::try_capture_with_table`] for tests whose fixture cannot fail
-    /// the bounded reservation.
+    /// the bounded reservation, with the same test-side materialization as
+    /// [`Self::capture`].
     #[cfg(test)]
     pub(crate) fn capture_with_table(self, table: Option<ProcessTable>) -> PersistState {
-        self.try_capture_with_table(table)
-            .expect("test capture reserves")
+        let mut state = self
+            .try_capture_with_table(table)
+            .expect("test capture reserves");
+        materialize_snapshots_for_test(&mut state);
+        state
     }
 
     /// [`Self::capture`] with an explicit process table — the test seam
@@ -317,46 +327,38 @@ impl PersistCapture {
                                                 &pane.agent_env,
                                             );
                                         }
-                                        // The scrollback is bounded while it is copied
-                                        // out of the terminal, so the full history is
-                                        // never flattened. A refused reservation
-                                        // abandons the whole capture: persisting this
-                                        // pane without its screen would let the save
-                                        // replace the last good state with a missing
-                                        // grid reference.
-                                        let terminal = capped_snapshot_from_parts(
-                                            &pane.parts,
-                                            MAX_PERSISTED_SCROLLBACK_CELLS,
-                                        )
-                                        .map_err(|source| PersistError::CaptureAlloc {
-                                            pane: pane.id.0,
-                                            source,
-                                        })?;
+                                        // The scrollback is NOT copied here any more
+                                        // (PM-014): the pane's capture handle rides
+                                        // the in-memory state and the write
+                                        // materializes its bounded snapshot one
+                                        // pane at a time, so a flooded tree's save
+                                        // peaks at one materialized grid instead
+                                        // of every pane's. cwd stays a capture-time
+                                        // read (before the handle moves) so a pane
+                                        // that moves between capture and write
+                                        // keeps the cwd it was captured with.
+                                        let cwd = pane
+                                            .parts
+                                            .cwd()
+                                            .map(|dir| dir.to_string_lossy().into_owned());
+                                        let cwd_host = pane.parts.cwd_host();
                                         Ok(PersistPane {
                                             id: pane.id.0,
-                                            // The grid revision rides beside the
-                                            // snapshot: the snapshot cache's own
-                                            // validity key under the tree nonce.
-                                            // write_job strips the snapshot into
-                                            // its content-addressed grid file and
-                                            // keeps only this reference in the
-                                            // metadata (card 01a1fa94ce7a).
-                                            grid_rev: {
-                                                let (generation, cols, rows) =
-                                                    pane.parts.snapshot_key();
-                                                Some(format!("{nonce}-{generation}x{cols}x{rows}"))
-                                            },
-                                            terminal: Some(terminal),
+                                            // The grid revision is filled by the
+                                            // write from the same snapshot key the
+                                            // snapshot is taken under, so a
+                                            // revision name always matches its
+                                            // file's bytes (card 01a1fa94ce7a).
+                                            grid_rev: None,
+                                            terminal: None,
+                                            snapshot_parts: Some(pane.parts),
                                             spawn_command: pane.spawn_command,
                                             user_title: pane.user_title,
                                             border_color: pane.border_color,
                                             agent_session: pane.agent_session,
                                             agent_launch_argv: pane.agent_launch_argv,
-                                            cwd: pane
-                                                .parts
-                                                .cwd()
-                                                .map(|dir| dir.to_string_lossy().into_owned()),
-                                            cwd_host: pane.parts.cwd_host(),
+                                            cwd,
+                                            cwd_host,
                                             dead: pane.dead,
                                             exit_code: pane.exit_code,
                                             restore_start_command: pane.restore_start_command,
@@ -379,6 +381,7 @@ impl PersistCapture {
             active_workspace: self.active_workspace.map(|id| id.0),
             sessions,
             buffers: self.buffers,
+            persist_nonce: Some(nonce),
         })
     }
 }
@@ -395,7 +398,9 @@ impl MuxTree {
     /// reservation of a small fixture cannot fail.
     #[cfg(test)]
     pub fn to_persist_state(&self) -> PersistState {
-        self.try_to_persist_state().expect("test capture reserves")
+        let mut state = self.try_to_persist_state().expect("test capture reserves");
+        materialize_snapshots_for_test(&mut state);
+        state
     }
 
     /// The under-lock half of a save (ARC-032): structure and capture
@@ -643,7 +648,9 @@ pub fn write_state(state: &PersistState, target: &Path) -> Result<(), PersistErr
 /// Serialize and atomically land one already-captured state (D3.3): write to
 /// `<target>.tmp`, fsync, then rename over the target, then maintain the
 /// last-good snapshot per `origin`. No tree access — callable from a thread
-/// that holds no locks.
+/// that holds no locks. Clones `state` and defers to
+/// `save_owned_state`; the daemon's persist worker calls the owned form
+/// directly, so the hot path never pays the clone (PM-014).
 ///
 /// Env never rides the file (card 01a1fa94a26c): every env map is first
 /// split out and landed in the sidecar store beside `target`, and the
@@ -653,6 +660,24 @@ pub fn write_state(state: &PersistState, target: &Path) -> Result<(), PersistErr
 pub fn write_job(
     origin: SaveOrigin,
     state: &PersistState,
+    target: &Path,
+) -> Result<(), PersistError> {
+    save_owned_state(origin, state.clone(), target)
+}
+
+/// Consume one captured state and land it (PM-014): the same write
+/// [`write_job`] documents, without the full-state copy. Env sidecars and
+/// grid files stream out of `state` in place, and each pane's bounded
+/// snapshot is materialized from its capture handle one pane at a time —
+/// a flooded tree's save peaks at one materialized grid instead of every
+/// pane's at once. A failure after grid files have landed leaves the
+/// state file, last-good copy, history and env sidecars untouched; at
+/// most orphan grid files remain, each named exactly as a retry names
+/// it, so the retry skips rewriting them and the next successful save's
+/// GC reclaims them.
+pub(crate) fn save_owned_state(
+    origin: SaveOrigin,
+    mut state: PersistState,
     target: &Path,
 ) -> Result<(), PersistError> {
     if let Some(parent) = target.parent() {
@@ -675,19 +700,16 @@ pub fn write_job(
         }
         super::state_file::create_private_dir_all(parent)?;
     }
-    // The env and grid splits need a mutable copy — `state` is borrowed,
-    // and the in-memory capture (whose env the restore-side cache reads)
-    // must not be mutated by the write. The clone is a memcpy next to the
-    // serialization it precedes.
-    let mut stripped = state.clone();
-    let extracted = super::env_store::split_env_out_of(&mut stripped);
+    // Env first (card 01a1fa94a26c): the strip is in place, so no copy of
+    // the captured payloads is ever made on this path.
+    let extracted = super::env_store::split_env_out_of(&mut state);
     let keep = super::env_store::write_env_records(target, &extracted)?;
-    // Grids follow the same rule (card 01a1fa94ce7a): the metadata file
-    // carries references only. Grid files land before the main rename —
-    // like the env sidecars, the new file is the commit point of what it
-    // references — and unchanged revisions are skipped by name.
-    let grids = super::grid_store::split_grids_out_of(&mut stripped);
-    let keep_grids = super::grid_store::write_grid_files(target, &grids)?;
+    // Grids stream one pane at a time (card 01a1fa94ce7a, PM-014): the
+    // metadata file carries references only. Grid files land before the
+    // main rename — like the env sidecars, the new file is the commit
+    // point of what it references — and unchanged revisions are skipped
+    // by name.
+    let keep_grids = write_grids_streaming(target, &mut state)?;
     let mut tmp = target.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -711,7 +733,7 @@ pub fn write_job(
     // thousands of cells) spends minutes in those syscalls — measured
     // 2026-09-22 as the whole of a 122 s final save of a 136 MB state.
     let mut writer = std::io::BufWriter::new(file);
-    serde_json::to_writer(&mut writer, &stripped)?;
+    serde_json::to_writer(&mut writer, &state)?;
     let file = writer
         .into_inner()
         .map_err(|err| PersistError::Io(err.into_error()))?;
@@ -724,8 +746,8 @@ pub fn write_job(
     drop(file);
 
     fs::rename(&tmp, target)?;
-    maintain_lastgood(origin, state, target);
-    maintain_snapshot_history(origin, state, target);
+    maintain_lastgood(origin, &state, target);
+    maintain_snapshot_history(origin, &state, target);
     // Sidecar GC runs AFTER the recovery tiers update, so it sees what
     // they now reference: a revision the new lastgood superseded is
     // collectable this pass, one it still names is not.
@@ -734,6 +756,93 @@ pub fn write_job(
     Ok(())
 }
 
+/// Test-only counterpart of the write-side streaming: materialize every
+/// deferred handle into `terminal` + `grid_rev`, so assertions can read
+/// pane content from an in-memory capture the way a load would present
+/// it. The production path never calls this (PM-014 keeps the write lazy).
+#[cfg(test)]
+fn materialize_snapshots_for_test(state: &mut PersistState) {
+    let nonce = state.persist_nonce.clone().unwrap_or_default();
+    for session in &mut state.sessions {
+        for window in &mut session.windows {
+            for pane in &mut window.panes {
+                if let Some(parts) = pane.snapshot_parts.take() {
+                    let (generation, cols, rows) = parts.snapshot_key();
+                    pane.grid_rev = Some(format!("{nonce}-{generation}x{cols}x{rows}"));
+                    pane.terminal = Some(
+                        capped_snapshot_from_parts(&parts, MAX_PERSISTED_SCROLLBACK_CELLS)
+                            .expect("test capture reserves"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Materialize and land every pane's grid file, one pane at a time
+/// (PM-014). A pane whose capture carries a live handle snapshots from it
+/// at write time, under the revision the capture's key names; a pane
+/// already carrying a materialized snapshot (a borrowed `write_job`
+/// clone) uses it with its captured revision. A pane's generation only
+/// advances when its content does, so the same revision name always
+/// implies the same bytes. Trailing blank
+/// cells are truncated exactly as `split_grids_out_of` truncated them.
+fn write_grids_streaming(
+    target: &Path,
+    state: &mut PersistState,
+) -> Result<std::collections::HashSet<String>, PersistError> {
+    let mut keep = std::collections::HashSet::new();
+    let dir = super::grid_store::grid_store_dir(target);
+    super::state_file::create_private_dir_all(&dir)?;
+    // The nonce outlives the loop borrow: cloned once, read per pane.
+    let nonce = state
+        .persist_nonce
+        .clone()
+        .expect("a capture carrying snapshot handles carries its nonce");
+    for session in &mut state.sessions {
+        for window in &mut session.windows {
+            for pane in &mut window.panes {
+                let (rev, mut snapshot) = match pane.snapshot_parts.take() {
+                    Some(parts) => {
+                        let (generation, cols, rows) = parts.snapshot_key();
+                        let snapshot =
+                            capped_snapshot_from_parts(&parts, MAX_PERSISTED_SCROLLBACK_CELLS)
+                                .map_err(|source| PersistError::CaptureAlloc {
+                                    pane: pane.id,
+                                    source,
+                                })?;
+                        (
+                            Some(format!("{nonce}-{generation}x{cols}x{rows}")),
+                            snapshot,
+                        )
+                    }
+                    None => match pane.terminal.take() {
+                        Some(snapshot) => (pane.grid_rev.clone(), snapshot),
+                        None => continue,
+                    },
+                };
+                let rev = rev.expect("a materialized pane names its revision");
+                let blank = par_term_emu_core::cell::Cell::default();
+                for grid in [&mut snapshot.grid, &mut snapshot.alt_grid] {
+                    let len = grid
+                        .cells
+                        .iter()
+                        .rposition(|cell| *cell != blank)
+                        .map_or(0, |i| i + 1);
+                    grid.cells.truncate(len);
+                }
+                let name = super::grid_store::grid_file_name(pane.id, &rev);
+                let path = dir.join(&name);
+                if !path.exists() {
+                    super::grid_store::write_grid_file(&path, &snapshot)?;
+                }
+                keep.insert(name);
+                pane.grid_rev = Some(rev);
+            }
+        }
+    }
+    Ok(keep)
+}
 /// The snapshot sibling a pane-bearing save keeps beside the state file.
 pub(super) fn lastgood_path(target: &Path) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();

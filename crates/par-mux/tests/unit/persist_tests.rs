@@ -230,7 +230,14 @@ fn layout_save_load_round_trip() {
         "the layout file carries no grid bytes"
     );
     let mut stripped = loaded.clone();
-    super::grid_store::split_grids_out_of(&mut stripped);
+    for pane in stripped
+        .sessions
+        .iter_mut()
+        .flat_map(|s| &mut s.windows)
+        .flat_map(|w| &mut w.panes)
+    {
+        pane.terminal = None;
+    }
     assert_eq!(serde_json::to_value(&stripped).unwrap(), on_disk);
     assert_eq!(loaded.format_version, FORMAT_VERSION);
     let names: Vec<&str> = loaded.sessions.iter().map(|s| s.name.as_str()).collect();
@@ -2816,6 +2823,105 @@ fn a_failed_scrollback_reserve_leaves_the_last_good_state_unchanged() {
         ),
         other => panic!("the last good state loaded as {other:?}"),
     }
+}
+
+#[test]
+fn a_captured_state_defers_pane_snapshots_to_the_write() {
+    // PM-014: the capture carries live handles, not grids — the write
+    // materializes one pane at a time so a flooded tree's save peaks at
+    // one materialized grid. The deferred write still lands a complete
+    // file: every pane keeps a screen and a revision name.
+    let tree = populated_tree();
+    let state = tree.try_to_persist_state().expect("capture reserves");
+    assert!(
+        !state.sessions.is_empty() && !state.sessions[0].windows[0].panes.is_empty(),
+        "positive control: the fixture has panes"
+    );
+    for pane in state
+        .sessions
+        .iter()
+        .flat_map(|s| &s.windows)
+        .flat_map(|w| &w.panes)
+    {
+        assert!(
+            pane.terminal.is_none(),
+            "the capture materializes no grid (pane {})",
+            pane.id
+        );
+        assert!(
+            pane.snapshot_parts.is_some(),
+            "pane {} keeps its capture handle",
+            pane.id
+        );
+        assert!(
+            pane.grid_rev.is_none(),
+            "pane {}'s revision is a write-time fact",
+            pane.id
+        );
+    }
+    let (_dir, target) = temp_target("deferred-snapshots");
+    write_job(SaveOrigin::Command, &state, &target).unwrap();
+    let loaded = match load_or_quarantine(&target) {
+        Loaded::State(state) => state,
+        other => panic!("the save loaded as {other:?}"),
+    };
+    for pane in loaded
+        .sessions
+        .iter()
+        .flat_map(|s| &s.windows)
+        .flat_map(|w| &w.panes)
+    {
+        assert!(
+            pane.grid_rev.is_some() && pane.terminal.is_some(),
+            "pane {} landed a screen and a revision",
+            pane.id
+        );
+    }
+}
+
+#[test]
+fn a_deferred_snapshot_carries_post_capture_output_and_a_stable_quiet_revision() {
+    // The write snapshots the pane as it stands at write time: output
+    // that lands between capture and write rides the save. The revision
+    // is the capture's key — valid because a pane's generation only
+    // advances when its content does — and a second save of the
+    // now-quiet pane keeps that exact revision file instead of writing
+    // a new one.
+    let tree = populated_tree();
+    let state = tree.try_to_persist_state().expect("capture reserves");
+    let pane_id = PaneId(state.sessions[0].windows[0].panes[0].id);
+    let terminal = tree.pane(pane_id).unwrap().terminal();
+    terminal.write().process(b"AFTER-CAPTURE\r\n");
+    let (_dir, target) = temp_target("deferred-rev");
+    write_job(SaveOrigin::Command, &state, &target).unwrap();
+    let load_at = |target: &Path| match load_or_quarantine(target) {
+        Loaded::State(state) => state,
+        other => panic!("the save loaded as {other:?}"),
+    };
+    let saved = &load_at(&target).sessions[0].windows[0].panes[0];
+    let text: String = saved
+        .terminal
+        .as_ref()
+        .expect("the pane landed a screen")
+        .grid
+        .cells
+        .iter()
+        .map(|c| c.c())
+        .collect();
+    assert!(
+        text.contains("AFTER-CAPTURE"),
+        "the write-time snapshot carries post-capture output; screen: {text:?}"
+    );
+    let rev1 = saved.grid_rev.clone().expect("the pane names a revision");
+    // A quiet second save keeps the same revision file on disk.
+    let quiet = tree.try_to_persist_state().expect("capture reserves");
+    write_job(SaveOrigin::Command, &quiet, &target).unwrap();
+    let saved2 = &load_at(&target).sessions[0].windows[0].panes[0];
+    assert_eq!(
+        saved2.grid_rev.as_deref(),
+        Some(rev1.as_str()),
+        "a quiet pane's revision is stable across saves"
+    );
 }
 
 #[test]

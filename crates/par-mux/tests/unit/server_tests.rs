@@ -2467,7 +2467,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
             rx,
             exit_rx,
             Path::new("/nonexistent-par-mux-coalescing-test"),
-            |_origin: SaveOrigin, state: &PersistState, _path| {
+            |_origin: SaveOrigin, state: PersistState, _path| {
                 write_count.fetch_add(1, Ordering::Relaxed);
                 *seen.lock() = Some(state.saved_at_unix_ms);
                 Ok(())
@@ -2488,6 +2488,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
             next_ids: (0, 0, 0, 0),
             sessions: Vec::new(),
             buffers: std::collections::HashMap::new(),
+            persist_nonce: None,
         };
         tx.send((SaveOrigin::Command, state))
             .expect("worker owns the receiver");
@@ -2524,7 +2525,7 @@ fn persist_worker_releases_each_state_after_its_write() {
             rx,
             exit_rx,
             Path::new("/nonexistent-par-mux-release-test"),
-            |_origin: SaveOrigin, _state: &PersistState, _path| {
+            |_origin: SaveOrigin, _state: PersistState, _path| {
                 write_count.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             },
@@ -2543,6 +2544,7 @@ fn persist_worker_releases_each_state_after_its_write() {
             next_ids: (0, 0, 0, 0),
             sessions: Vec::new(),
             buffers: std::collections::HashMap::new(),
+            persist_nonce: None,
         };
         tx.send((SaveOrigin::Command, state))
             .expect("worker owns the receiver");
@@ -2574,7 +2576,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
             rx,
             exit_rx,
             Path::new("/nonexistent-par-mux-worker-test"),
-            move |_origin: SaveOrigin, state: &PersistState, _path| {
+            move |_origin: SaveOrigin, state: PersistState, _path| {
                 let attempt = attempts_cell.fetch_add(1, Ordering::Relaxed);
                 if attempt == 0 {
                     return Err(crate::mux::persist::PersistError::Io(
@@ -2599,6 +2601,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
         next_ids: (0, 0, 0, 0),
         sessions: Vec::new(),
         buffers: std::collections::HashMap::new(),
+        persist_nonce: None,
     };
     tx.send((SaveOrigin::Command, state(1)))
         .expect("worker owns the receiver");
@@ -5123,7 +5126,7 @@ fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
             rx,
             exit_rx,
             Path::new("/nonexistent-par-mux-exit-signal-test"),
-            move |_origin: SaveOrigin, _state: &PersistState, _path| {
+            move |_origin: SaveOrigin, _state: PersistState, _path| {
                 counted.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             },
@@ -5138,6 +5141,7 @@ fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
         next_ids: (0, 0, 0, 0),
         sessions: Vec::new(),
         buffers: std::collections::HashMap::new(),
+        persist_nonce: None,
     };
     tx.send((SaveOrigin::Command, state))
         .expect("worker owns the receiver");

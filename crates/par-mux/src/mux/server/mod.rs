@@ -22,7 +22,7 @@ use crate::mux::ipc::{
     LocalStream,
 };
 use crate::mux::pane::{OutputSink, ShellPaneFactory};
-use crate::mux::persist::{write_job, PersistState, SaveOrigin};
+use crate::mux::persist::{save_owned_state, PersistState, SaveOrigin};
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
 // The Windows LocalListener wrapper exposes accept/set_nonblocking as
@@ -1357,7 +1357,7 @@ fn spawn_persist_worker(
     let join = std::thread::Builder::new()
         .name("par-mux-persist".into())
         .spawn(move || {
-            persist_worker_loop(rx, exit_rx, &path, write_job, || {
+            persist_worker_loop(rx, exit_rx, &path, save_owned_state, || {
                 crate::mux::allocator::trim_memory();
             });
         })
@@ -1380,7 +1380,7 @@ fn persist_worker_loop<W, R>(
     mut write: W,
     mut release: R,
 ) where
-    W: FnMut(SaveOrigin, &PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
+    W: FnMut(SaveOrigin, PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
     R: FnMut(),
 {
     let mut write_newest = |mut newest: (SaveOrigin, PersistState)| {
@@ -1389,10 +1389,9 @@ fn persist_worker_loop<W, R>(
         while let Ok(later) = rx.try_recv() {
             newest = later;
         }
-        if let Err(err) = write(newest.0, &newest.1, path) {
+        if let Err(err) = write(newest.0, newest.1, path) {
             log::error!("par-mux: state save to {} failed: {err}", path.display());
         }
-        drop(newest);
         release();
     };
     loop {

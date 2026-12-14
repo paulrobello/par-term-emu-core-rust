@@ -25,7 +25,10 @@ pub(super) struct SnapshotCacheEntry {
 /// Everything [`MuxPane::persisted_snapshot`] needs, without the pane —
 /// collected under the tree lock in cheap field reads (ARC-032), so the
 /// expensive half (the grid walk on a cache miss, the cwd syscalls) can
-/// run after the lock drops, from [`snapshot_from_parts`].
+/// run after the lock drops, from [`snapshot_from_parts`]. `Clone` shares
+/// the terminal handle, so a cloned capture defers its snapshot to the
+/// same live terminal (PM-014's write-time materialization).
+#[derive(Clone)]
 pub(crate) struct PaneSnapshotParts {
     terminal: Arc<RwLock<Terminal>>,
     generation: u64,
@@ -38,6 +41,17 @@ pub(crate) struct PaneSnapshotParts {
     /// for this pane.
     #[cfg(test)]
     pub(crate) inject_reserve_failure: bool,
+}
+
+impl std::fmt::Debug for PaneSnapshotParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the terminal itself: a debug print must not walk a grid.
+        f.debug_struct("PaneSnapshotParts")
+            .field("generation", &self.generation)
+            .field("child_pid", &self.child_pid)
+            .field("spawn_cwd", &self.spawn_cwd)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PaneSnapshotParts {

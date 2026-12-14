@@ -33,6 +33,7 @@ pub use layouts::{
     save_layout_in, save_layout_state_in, save_layout_state_in_dir, valid_layout_name,
 };
 pub use restore::{load_or_quarantine, peek_state, quarantine_and_recover, Loaded, StatePeek};
+pub(crate) use save::save_owned_state;
 #[allow(deprecated)]
 pub use save::save_to_with_origin;
 pub use save::{save_off_lock, save_to, write_job, write_state, PersistCapture, SaveOrigin};
