@@ -1570,8 +1570,8 @@ sections; the numbers live here.
 | `CLIENT_NOTIFICATION_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/client.rs:48` | Bytes of parsed daemon notifications queued for a client's consumer before the reader closes the connection. |
 | `MIN_NOTIFICATION_BYTES` | 16 | `crates/par-mux/src/mux/client.rs:56` | Smallest per-item size credited by the client notification queue's byte ledger (daemon `MIN_BROADCAST_LINE_BYTES` parity). |
 | `CLIENT_NOTIFICATION_QUEUE_MAX_ITEMS` | `CLIENT_NOTIFICATION_QUEUE_BYTES / MIN_NOTIFICATION_BYTES` | `crates/par-mux/src/mux/client.rs:68` | Parsed notification items queued per client before the reader closes the connection (backstop to the CLIENT_NOTIFICATION_QUEUE_BYTES budget). |
-| `NOTIFICATION_TITLE_MAX` | 80 | `crates/par-mux/src/mux/command/buffers.rs:243` | Characters of a `show-notification` title (herdr's 80); longer is truncated. |
-| `NOTIFICATION_BODY_MAX` | 240 | `crates/par-mux/src/mux/command/buffers.rs:246` | Characters of a `show-notification` body (herdr's 240); longer is truncated. |
+| `NOTIFICATION_TITLE_MAX` | 80 | `crates/par-mux/src/mux/command/buffers.rs:244` | Characters of a `show-notification` title (herdr's 80); longer is truncated. |
+| `NOTIFICATION_BODY_MAX` | 240 | `crates/par-mux/src/mux/command/buffers.rs:247` | Characters of a `show-notification` body (herdr's 240); longer is truncated. |
 | `MAX_CLIENT_COLS` | 1,000 | `crates/par-mux/src/mux/command/mod.rs:1043` | Columns a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -x`, `resize-pane -x`). |
 | `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1045` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
 | `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1047` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
