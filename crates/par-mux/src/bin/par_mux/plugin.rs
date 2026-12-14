@@ -113,6 +113,9 @@ fn preview(source: &str, manifest: &par_mux::mux::plugins::PluginManifest) -> St
     if !manifest.description.is_empty() {
         out.push_str(&format!("  {}\n", manifest.description));
     }
+    if !manifest.env.is_empty() {
+        out.push_str(&format!("  env request: {}\n", manifest.env.join(", ")));
+    }
     for hook in &manifest.hooks {
         out.push_str(&format!(
             "  on {} ({} ms): {}\n",
@@ -233,4 +236,32 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// IMP-001: the trust preview shows a manifest's environment request —
+    /// the variables the user is about to let the plugin read, names only.
+    #[test]
+    fn the_trust_preview_shows_the_env_request() {
+        let manifest = par_mux::mux::plugins::parse_manifest(
+            "name = \"p\"\nversion = \"1\"\ndescription = \"d\"\nenv = [\"MY_TOOL_TOKEN\", \"CI\"]\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+        )
+        .expect("valid manifest");
+        let text = preview("src", &manifest);
+        assert!(
+            text.contains("env request: MY_TOOL_TOKEN, CI"),
+            "preview shows the request: {text}"
+        );
+        let silent = par_mux::mux::plugins::parse_manifest(
+            "name = \"p\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+        )
+        .expect("valid manifest");
+        assert!(
+            !preview("src", &silent).contains("env request"),
+            "no request, no preview line"
+        );
+    }
 }
