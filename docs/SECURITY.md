@@ -1578,7 +1578,7 @@ sections; the numbers live here.
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:108` | Scrollback lines one pane may be configured to keep. |
 | `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:357` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
-| `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:187` | Bytes accepted for one hook or agent report value sent from a pane. |
+| `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `DEFAULT_SCROLLBACK_BUDGET_CELLS` | 0 | `crates/par-mux/src/mux/pane/lifecycle.rs:19` | Scrollback cells the daemon reserves across all live panes before new panes shrink (0 = no budget). |
 | `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:29` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
 | `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:34` | Stdin bytes a control-pane client forwards per send-keys line. |
