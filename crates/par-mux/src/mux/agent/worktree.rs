@@ -185,9 +185,11 @@ pub(crate) fn current_branch(checkout: &Path) -> Option<String> {
 
 /// Refuse a branch name git would not create. The leading-`-` check comes
 /// first: such a value would read as an option to the commands it is
-/// later passed to.
+/// later passed to. A lone `@` joins them: git revision syntax reads it
+/// as HEAD, so the name `git check-ref-format` happily accepts is one
+/// every revision command misreads (IMP-003).
 pub(crate) fn validate_branch(repo: &Path, branch: &str) -> Result<(), String> {
-    if branch.starts_with('-') {
+    if branch.starts_with('-') || branch == "@" {
         return Err(format!("invalid branch name: {branch}"));
     }
     run_str(repo, &["check-ref-format", "--branch", branch])
@@ -396,6 +398,13 @@ pub(crate) mod tests {
         validate_branch(&repo, "topic").unwrap();
         assert!(validate_branch(&repo, "-x").is_err());
         assert!(validate_branch(&repo, "bad..name").is_err());
+        // IMP-003: '@' is git's HEAD alias — reserved like HEAD itself,
+        // though `git check-ref-format` accepts it.
+        assert_eq!(
+            validate_branch(&repo, "@").unwrap_err(),
+            "invalid branch name: @"
+        );
+        assert!(validate_branch(&repo, "feature/@fix").is_ok());
 
         let checkout = default_checkout_path(&repo, "topic");
         add(&repo, &checkout, "topic", "HEAD").unwrap();
