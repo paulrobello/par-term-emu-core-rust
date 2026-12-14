@@ -1434,7 +1434,12 @@ fn attach_to_ready_daemon(
             .exec();
         Err(err)
     }
-    #[cfg(not(all(unix, feature = "attach")))]
+    #[cfg(all(unix, not(feature = "attach")))]
+    {
+        eprintln!("par-mux: {}", crate::dispatch::attach_unavailable_message());
+        Ok(std::process::ExitCode::from(2))
+    }
+    #[cfg(not(unix))]
     {
         eprintln!(
             "par-mux: daemon running on {} (auto-attach unavailable here)",

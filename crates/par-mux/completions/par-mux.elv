@@ -20,7 +20,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         &'par-mux'= {
             cand --socket 'Bind an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (D3.4) that persisted session trees are written under, instead of the OS-standard state/data dir'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --otel-enabled 'Export OpenTelemetry metrics over OTLP (default off; zero OTLP calls when off — kanban 01a18d2606). Daemon-only: a --cmd client or attach invocation ignores these flags. `--otel-enabled[=BOOL]` and the env tier take true/false, yes/no, on/off, 1/0'
             cand --otel-endpoint 'OTLP collector endpoint for the metrics exporter'
             cand --otel-protocol 'OTLP exporter transport: `grpc` (default) or `http` (protobuf POSTed to the full endpoint URL — the transport CF-Access-fronted collectors like par-obs''s obs-ingest expose)'
@@ -59,7 +59,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand --help 'Print help'
             cand -V 'Print version'
             cand --version 'Print version'
-            cand start 'Start the daemon (the default action): detached, auto-attaching this terminal unless --no-attach. Same as bare `par-mux [NAME]`'
+            cand start 'Start the daemon (the default action): detached. Same as bare `par-mux [NAME]`. Auto-attaches this terminal unless --no-attach'
             cand stop 'Stop the daemon serving the resolved socket cleanly. Same as `--stop`'
             cand restart 'Stop, then start a fresh daemon that restores the saved tree. Same as `--restart`'
             cand status 'One-shot orientation: the daemon''s build stamp, its workspaces and sessions, the displayed session, and the pane count — the orient step in one invocation (R2)'
@@ -67,7 +67,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand attach 'Attach a client to a running daemon; never starts one. The feature-gated interactive client'
             cand config 'Write the config file with the current effective settings. Same as `--gen-config` (add `--force` to overwrite)'
             cand observe 'Stream one pane''s raw output to stdout, read-only (`observe-pane`): the screen seed, then live PTY bytes until the pane closes. Any number of observers may watch the same pane'
-            cand control 'Drive one pane (`control-pane`): stream its output to stdout like `observe`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts; interactive use is `attach -t %N`), and report this terminal''s size (polled) or `--size` as a viewer of the pane''s window'
+            cand control 'Drive one pane (`control-pane`): stream its output to stdout like `observe`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts), and report this terminal''s size (polled) or `--size` as a viewer of the pane''s window. Interactive use is `attach -t %N`'
             cand completion 'Print the shell-completion script for SHELL, herdr''s spelling of `--print-completions`. Never contacts a daemon'
             cand machine 'Manage saved machines (`[machines.<label>]` in the config): SSH thin-client profiles for `--machine`. Never contacts a daemon'
             cand plugin 'Manage plugins: manifests under the state dir''s `plugins/` whose hooks run on daemon events. Install previews every command; nothing runs until `--trust`. Never contacts a daemon'
@@ -77,7 +77,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         &'par-mux;start'= {
             cand --socket 'Bind an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --foreground 'Serve in this process instead of detaching'
             cand --no-attach 'Skip the auto-attach of the invoking terminal'
             cand --keep-alive 'Keep serving after the tree empties (the `--keep-alive` spelling)'
@@ -90,28 +90,28 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         &'par-mux;stop'= {
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;restart'= {
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;status'= {
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;ls'= {
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -120,12 +120,12 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand --prefix 'Detach prefix key, tmux spelling (e.g. `C-b`); Phase A routes it'
             cand --mode 'Render pipeline: `render` (the default — the Phase B pane renderer with the input router: mode-aware key re-encode, mouse routing, wheel scrollback) or `passthrough` (pane bytes to the host terminal verbatim, Phase A). Absent = the `[client] mode` from the config file, else render'
             cand --socket 'Connect to an explicit socket path instead of the named default. The top-level `par-mux --socket PATH attach` spelling reaches here too: run_attach copies the global flag in when this one is absent'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;config'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --force 'Overwrite an existing config file'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -135,7 +135,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand --size '`control` only: report this fixed size (`WxH`) instead of following the terminal''s'
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --no-seed 'Skip the screen seed: stdout carries only output that follows'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -145,18 +145,18 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand --size '`control` only: report this fixed size (`WxH`) instead of following the terminal''s'
             cand --socket 'Connect to an explicit socket path instead of the named default'
             cand --state-dir 'Override the platform state directory (the registry base for discovery-flavored reads)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --no-seed 'Skip the screen seed: stdout carries only output that follows'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;completion'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
             cand add 'Save `[machines.<LABEL>]` (or replace it): the ssh target, an optional default remote session, enabled by default. Nothing is contacted — the first attach relays whenever ssh is ready'
@@ -169,34 +169,34 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         }
         &'par-mux;machine;add'= {
             cand --label 'The machine''s label (defaults to the target''s host part)'
-            cand --session 'The remote session `--machine <LABEL> attach` lands on'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --session 'The remote session the machine-relayed interactive client lands on. That is `--machine <LABEL> attach`'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine;list'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine;remove'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine;rename'= {
             cand --to 'to'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine;enable'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;machine;disable'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
@@ -224,7 +224,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         &'par-mux;machine;help;help'= {
         }
         &'par-mux;plugin'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
             cand install 'Resolve a plugin source (a directory or git URL) and PREVIEW it: the source, its identity, and every command an event would run. Installs only with `--trust`'
@@ -234,23 +234,23 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'par-mux;plugin;install'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --trust 'Trust the previewed commands and install'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;plugin;list'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;plugin;remove'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand -h 'Print help'
             cand --help 'Print help'
         }
         &'par-mux;plugin;update'= {
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --trust 'trust'
             cand -h 'Print help'
             cand --help 'Print help'
@@ -274,13 +274,13 @@ set edit:completion:arg-completer[par-mux] = {|@words|
         }
         &'par-mux;update'= {
             cand --channel 'The release channel: `stable` (latest release, the default) or `preview` (newest prerelease)'
-            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively; `attach` forces passthrough under a pty — the thin client'
+            cand --machine 'Relay this invocation to a saved machine over SSH (the machine''s profile in `[machines.<label>]` names the ssh target; credentials stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`, `observe`, `control`, `--stop`) run non-interactively. `attach` forces passthrough under a pty — the thin client'
             cand --check 'Report what would install, touch nothing'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
         }
         &'par-mux;help'= {
-            cand start 'Start the daemon (the default action): detached, auto-attaching this terminal unless --no-attach. Same as bare `par-mux [NAME]`'
+            cand start 'Start the daemon (the default action): detached. Same as bare `par-mux [NAME]`. Auto-attaches this terminal unless --no-attach'
             cand stop 'Stop the daemon serving the resolved socket cleanly. Same as `--stop`'
             cand restart 'Stop, then start a fresh daemon that restores the saved tree. Same as `--restart`'
             cand status 'One-shot orientation: the daemon''s build stamp, its workspaces and sessions, the displayed session, and the pane count — the orient step in one invocation (R2)'
@@ -288,7 +288,7 @@ set edit:completion:arg-completer[par-mux] = {|@words|
             cand attach 'Attach a client to a running daemon; never starts one. The feature-gated interactive client'
             cand config 'Write the config file with the current effective settings. Same as `--gen-config` (add `--force` to overwrite)'
             cand observe 'Stream one pane''s raw output to stdout, read-only (`observe-pane`): the screen seed, then live PTY bytes until the pane closes. Any number of observers may watch the same pane'
-            cand control 'Drive one pane (`control-pane`): stream its output to stdout like `observe`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts; interactive use is `attach -t %N`), and report this terminal''s size (polled) or `--size` as a viewer of the pane''s window'
+            cand control 'Drive one pane (`control-pane`): stream its output to stdout like `observe`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts), and report this terminal''s size (polled) or `--size` as a viewer of the pane''s window. Interactive use is `attach -t %N`'
             cand completion 'Print the shell-completion script for SHELL, herdr''s spelling of `--print-completions`. Never contacts a daemon'
             cand machine 'Manage saved machines (`[machines.<label>]` in the config): SSH thin-client profiles for `--machine`. Never contacts a daemon'
             cand plugin 'Manage plugins: manifests under the state dir''s `plugins/` whose hooks run on daemon events. Install previews every command; nothing runs until `--trust`. Never contacts a daemon'

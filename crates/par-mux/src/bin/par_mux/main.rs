@@ -118,8 +118,11 @@ struct Cli {
     /// Relay this invocation to a saved machine over SSH (the machine's
     /// profile in `[machines.<label>]` names the ssh target; credentials
     /// stay with ssh itself). One-shot commands (`--cmd`, `status`, `ls`,
-    /// `observe`, `control`, `--stop`) run non-interactively; `attach`
-    /// forces passthrough under a pty — the thin client.
+    /// `observe`, `control`, `--stop`) run non-interactively.
+    #[cfg_attr(
+        feature = "attach",
+        doc = "`attach` forces passthrough under a pty — the thin client."
+    )]
     #[arg(long, value_name = "LABEL", global = true)]
     machine: Option<String>,
 
@@ -391,8 +394,10 @@ enum AttachCommand {
     Attach(AttachArgs),
 }
 
-/// The `par-mux attach` argument set.
-#[cfg(feature = "attach")]
+/// The `par-mux attach` argument set. Compiled in both feature
+/// configurations: with `attach` the interactive client parses it; without,
+/// the stub subcommand refuses the invocation with the rebuild spelling
+/// (PM-005) instead of the name being misread as a daemon NAME.
 #[derive(clap::Args, Debug)]
 struct AttachArgs {
     /// Initial session, window, or pane target (tmux-style).
@@ -474,8 +479,16 @@ fn parse_mode(value: &str) -> Result<par_mux::mux::attach::AttachMode, String> {
 /// read.
 #[derive(clap::Subcommand, Debug)]
 enum Sub {
-    /// Start the daemon (the default action): detached, auto-attaching
-    /// this terminal unless --no-attach. Same as bare `par-mux [NAME]`.
+    /// Start the daemon (the default action): detached. Same as bare
+    /// `par-mux [NAME]`.
+    #[cfg_attr(
+        feature = "attach",
+        doc = "Auto-attaches this terminal unless --no-attach."
+    )]
+    #[cfg_attr(
+        not(feature = "attach"),
+        doc = "Auto-attach needs the `attach` feature: a tty start exits non-zero after the daemon is up unless --no-attach."
+    )]
     Start(StartArgs),
     /// Stop the daemon serving the resolved socket cleanly. Same as
     /// `--stop`.
@@ -494,6 +507,15 @@ enum Sub {
     /// feature-gated interactive client.
     #[cfg(feature = "attach")]
     Attach(AttachArgs),
+    /// This build was compiled without the `attach` feature, so the verb
+    /// exists only to refuse the invocation loudly with the rebuild
+    /// spelling (PM-005). Before the stub, an attach-less build misread
+    /// `attach` as a daemon NAME — the collision guard suggested the very
+    /// verb that was missing, `--socket S attach` reported
+    /// "auto-attach unavailable here" and exited 0, and a tty start
+    /// claimed success without attaching.
+    #[cfg(not(feature = "attach"))]
+    Attach(AttachArgs),
     /// Write the config file with the current effective settings. Same
     /// as `--gen-config` (add `--force` to overwrite).
     Config(ConfigArgs),
@@ -503,9 +525,9 @@ enum Sub {
     Observe(StreamArgs),
     /// Drive one pane (`control-pane`): stream its output to stdout like
     /// `observe`, forward stdin bytes to it until EOF (no raw mode — for
-    /// pipes and scripts; interactive use is `attach -t %N`), and report
-    /// this terminal's size (polled) or `--size` as a viewer of the
-    /// pane's window.
+    /// pipes and scripts), and report this terminal's size (polled) or
+    /// `--size` as a viewer of the pane's window.
+    #[cfg_attr(feature = "attach", doc = "Interactive use is `attach -t %N`.")]
     Control(StreamArgs),
     /// Print the shell-completion script for SHELL, herdr's spelling of
     /// `--print-completions`. Never contacts a daemon.
@@ -583,7 +605,8 @@ enum MachineCommand {
         /// The machine's label (defaults to the target's host part).
         #[arg(long)]
         label: Option<String>,
-        /// The remote session `--machine <LABEL> attach` lands on.
+        /// The remote session the machine-relayed interactive client lands on.
+        #[cfg_attr(feature = "attach", doc = "That is `--machine <LABEL> attach`.")]
         #[arg(long)]
         session: Option<String>,
     },
@@ -1835,6 +1858,17 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
         );
         assert_eq!(command_word_form("work"), None);
         assert_eq!(command_word_form("lss"), None);
+    }
+
+    /// PM-005: the attach-less refusal names the missing feature and the
+    /// rebuild spelling — every attach surface prints this one line, so
+    /// the acceptance wording ('attach' and 'feature') stays pinned.
+    #[test]
+    fn attach_unavailable_message_names_the_feature_and_the_rebuild() {
+        let msg = crate::dispatch::attach_unavailable_message();
+        assert!(msg.contains("attach"));
+        assert!(msg.contains("feature"));
+        assert!(msg.contains("--features attach"));
     }
 
     /// The tmux table stays honest: no entry repeats a word the guard

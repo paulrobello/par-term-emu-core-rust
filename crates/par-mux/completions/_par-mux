@@ -17,7 +17,7 @@ _par-mux() {
     _arguments "${_arguments_options[@]}" : \
 '--socket=[Bind an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (D3.4) that persisted session trees are written under, instead of the OS-standard state/data dir]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--otel-enabled=[Export OpenTelemetry metrics over OTLP (default off; zero OTLP calls when off — kanban 01a18d2606). Daemon-only\: a --cmd client or attach invocation ignores these flags. \`--otel-enabled\[=BOOL\]\` and the env tier take true/false, yes/no, on/off, 1/0]::OTEL_ENABLED:_default' \
 '--otel-endpoint=[OTLP collector endpoint for the metrics exporter]:OTEL_ENDPOINT:_default' \
 '--otel-protocol=[OTLP exporter transport\: \`grpc\` (default) or \`http\` (protobuf POSTed to the full endpoint URL — the transport CF-Access-fronted collectors like par-obs'\''s obs-ingest expose)]:OTEL_PROTOCOL:_default' \
@@ -70,7 +70,7 @@ _par-mux() {
 _arguments "${_arguments_options[@]}" : \
 '--socket=[Bind an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--foreground[Serve in this process instead of detaching]' \
 '--no-attach[Skip the auto-attach of the invoking terminal]' \
 '--keep-alive[Keep serving after the tree empties (the \`--keep-alive\` spelling)]' \
@@ -86,7 +86,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::name -- Named default socket path:_default' \
@@ -96,7 +96,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::name -- Named default socket path:_default' \
@@ -106,7 +106,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::name -- Named default socket path:_default' \
@@ -116,7 +116,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::name -- Named default socket path:_default' \
@@ -128,7 +128,7 @@ _arguments "${_arguments_options[@]}" : \
 '--prefix=[Detach prefix key, tmux spelling (e.g. \`C-b\`); Phase A routes it]:KEY:_default' \
 '--mode=[Render pipeline\: \`render\` (the default — the Phase B pane renderer with the input router\: mode-aware key re-encode, mouse routing, wheel scrollback) or \`passthrough\` (pane bytes to the host terminal verbatim, Phase A). Absent = the \`\[client\] mode\` from the config file, else render]:MODE:_default' \
 '--socket=[Connect to an explicit socket path instead of the named default. The top-level \`par-mux --socket PATH attach\` spelling reaches here too\: run_attach copies the global flag in when this one is absent]:PATH:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 '::name -- Named default socket path. Only STARTING a daemon named "attach" needs --socket (the subcommand shadows the NAME form there); attaching by this NAME form works, including for "attach":_default' \
@@ -136,7 +136,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (config)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--force[Overwrite an existing config file]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -148,7 +148,7 @@ _arguments "${_arguments_options[@]}" : \
 '--size=[\`control\` only\: report this fixed size (\`WxH\`) instead of following the terminal'\''s]:WxH:_default' \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--no-seed[Skip the screen seed\: stdout carries only output that follows]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -161,7 +161,7 @@ _arguments "${_arguments_options[@]}" : \
 '--size=[\`control\` only\: report this fixed size (\`WxH\`) instead of following the terminal'\''s]:WxH:_default' \
 '--socket=[Connect to an explicit socket path instead of the named default]:PATH:_files' \
 '--state-dir=[Override the platform state directory (the registry base for discovery-flavored reads)]:DIR:_files' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--no-seed[Skip the screen seed\: stdout carries only output that follows]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -170,7 +170,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (completion)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':shell -- The shell to print for (bash, zsh, fish, powershell, elvish):(bash elvish fish powershell zsh)' \
@@ -178,7 +178,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (machine)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_par-mux__subcmd__machine_commands" \
@@ -194,8 +194,8 @@ _arguments "${_arguments_options[@]}" : \
             (add)
 _arguments "${_arguments_options[@]}" : \
 '--label=[The machine'\''s label (defaults to the target'\''s host part)]:LABEL:_default' \
-'--session=[The remote session \`--machine <LABEL> attach\` lands on]:SESSION:_default' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--session=[The remote session the machine-relayed interactive client lands on. That is \`--machine <LABEL> attach\`]:SESSION:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':target -- The ssh target as openssh spells it (`user@host`, a config alias, `host\:port`):_default' \
@@ -203,14 +203,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (list)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':label:_default' \
@@ -219,7 +219,7 @@ _arguments "${_arguments_options[@]}" : \
 (rename)
 _arguments "${_arguments_options[@]}" : \
 '--to=[]:TO:_default' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':label:_default' \
@@ -227,7 +227,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (enable)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':label:_default' \
@@ -235,7 +235,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (disable)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':label:_default' \
@@ -291,7 +291,7 @@ esac
 ;;
 (plugin)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_par-mux__subcmd__plugin_commands" \
@@ -306,7 +306,7 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (install)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--trust[Trust the previewed commands and install]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -315,14 +315,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (list)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
 ':name:_default' \
@@ -330,7 +330,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (update)
 _arguments "${_arguments_options[@]}" : \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--trust[]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -381,7 +381,7 @@ esac
 _arguments "${_arguments_options[@]}" : \
 '--channel=[The release channel\: \`stable\` (latest release, the default) or \`preview\` (newest prerelease)]:CHANNEL:((stable\:"Latest non-prerelease release"
 preview\:"Newest prerelease, falling back to stable when none exists"))' \
-'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively; \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
+'--machine=[Relay this invocation to a saved machine over SSH (the machine'\''s profile in \`\[machines.<label>\]\` names the ssh target; credentials stay with ssh itself). One-shot commands (\`--cmd\`, \`status\`, \`ls\`, \`observe\`, \`control\`, \`--stop\`) run non-interactively. \`attach\` forces passthrough under a pty — the thin client]:LABEL:_default' \
 '--check[Report what would install, touch nothing]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \
@@ -531,7 +531,7 @@ esac
 (( $+functions[_par-mux_commands] )) ||
 _par-mux_commands() {
     local commands; commands=(
-'start:Start the daemon (the default action)\: detached, auto-attaching this terminal unless --no-attach. Same as bare \`par-mux \[NAME\]\`' \
+'start:Start the daemon (the default action)\: detached. Same as bare \`par-mux \[NAME\]\`. Auto-attaches this terminal unless --no-attach' \
 'stop:Stop the daemon serving the resolved socket cleanly. Same as \`--stop\`' \
 'restart:Stop, then start a fresh daemon that restores the saved tree. Same as \`--restart\`' \
 'status:One-shot orientation\: the daemon'\''s build stamp, its workspaces and sessions, the displayed session, and the pane count — the orient step in one invocation (R2)' \
@@ -539,7 +539,7 @@ _par-mux_commands() {
 'attach:Attach a client to a running daemon; never starts one. The feature-gated interactive client' \
 'config:Write the config file with the current effective settings. Same as \`--gen-config\` (add \`--force\` to overwrite)' \
 'observe:Stream one pane'\''s raw output to stdout, read-only (\`observe-pane\`)\: the screen seed, then live PTY bytes until the pane closes. Any number of observers may watch the same pane' \
-'control:Drive one pane (\`control-pane\`)\: stream its output to stdout like \`observe\`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts; interactive use is \`attach -t %N\`), and report this terminal'\''s size (polled) or \`--size\` as a viewer of the pane'\''s window' \
+'control:Drive one pane (\`control-pane\`)\: stream its output to stdout like \`observe\`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts), and report this terminal'\''s size (polled) or \`--size\` as a viewer of the pane'\''s window. Interactive use is \`attach -t %N\`' \
 'completion:Print the shell-completion script for SHELL, herdr'\''s spelling of \`--print-completions\`. Never contacts a daemon' \
 'machine:Manage saved machines (\`\[machines.<label>\]\` in the config)\: SSH thin-client profiles for \`--machine\`. Never contacts a daemon' \
 'plugin:Manage plugins\: manifests under the state dir'\''s \`plugins/\` whose hooks run on daemon events. Install previews every command; nothing runs until \`--trust\`. Never contacts a daemon' \
@@ -571,7 +571,7 @@ _par-mux__subcmd__control_commands() {
 (( $+functions[_par-mux__subcmd__help_commands] )) ||
 _par-mux__subcmd__help_commands() {
     local commands; commands=(
-'start:Start the daemon (the default action)\: detached, auto-attaching this terminal unless --no-attach. Same as bare \`par-mux \[NAME\]\`' \
+'start:Start the daemon (the default action)\: detached. Same as bare \`par-mux \[NAME\]\`. Auto-attaches this terminal unless --no-attach' \
 'stop:Stop the daemon serving the resolved socket cleanly. Same as \`--stop\`' \
 'restart:Stop, then start a fresh daemon that restores the saved tree. Same as \`--restart\`' \
 'status:One-shot orientation\: the daemon'\''s build stamp, its workspaces and sessions, the displayed session, and the pane count — the orient step in one invocation (R2)' \
@@ -579,7 +579,7 @@ _par-mux__subcmd__help_commands() {
 'attach:Attach a client to a running daemon; never starts one. The feature-gated interactive client' \
 'config:Write the config file with the current effective settings. Same as \`--gen-config\` (add \`--force\` to overwrite)' \
 'observe:Stream one pane'\''s raw output to stdout, read-only (\`observe-pane\`)\: the screen seed, then live PTY bytes until the pane closes. Any number of observers may watch the same pane' \
-'control:Drive one pane (\`control-pane\`)\: stream its output to stdout like \`observe\`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts; interactive use is \`attach -t %N\`), and report this terminal'\''s size (polled) or \`--size\` as a viewer of the pane'\''s window' \
+'control:Drive one pane (\`control-pane\`)\: stream its output to stdout like \`observe\`, forward stdin bytes to it until EOF (no raw mode — for pipes and scripts), and report this terminal'\''s size (polled) or \`--size\` as a viewer of the pane'\''s window. Interactive use is \`attach -t %N\`' \
 'completion:Print the shell-completion script for SHELL, herdr'\''s spelling of \`--print-completions\`. Never contacts a daemon' \
 'machine:Manage saved machines (\`\[machines.<label>\]\` in the config)\: SSH thin-client profiles for \`--machine\`. Never contacts a daemon' \
 'plugin:Manage plugins\: manifests under the state dir'\''s \`plugins/\` whose hooks run on daemon events. Install previews every command; nothing runs until \`--trust\`. Never contacts a daemon' \

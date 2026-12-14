@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux: an attach-less build (feature set `mux-bin` without `attach`) now
+  refuses every attach surface loudly: the `attach` verb parses as a stub
+  that exits 2 with "this build has no attach client (rebuild with
+  --features attach)", and a tty start exits non-zero after the daemon is
+  up instead of printing "auto-attach unavailable here" and exiting 0.
+  `--help` stops advertising `attach -t %N` on attach-less builds. The
+  release workflow has built standalone binaries with `mux-bin,attach`
+  since 2026-10-05, so shipped binaries are unaffected. (PM-005)
+
 ## [0.99.0] - 2026-12-12
 
 ### Added

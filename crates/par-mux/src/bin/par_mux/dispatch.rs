@@ -232,11 +232,23 @@ pub(super) fn resolve(cli: &mut Cli) -> Result<Mode, ExitCode> {
 /// invocation that does what the caller meant. Every other command word
 /// keeps its own spelling behind `--cmd`.
 pub(crate) const TMUX_SPELLINGS: &[(&str, &str)] = &[
-    #[cfg(feature = "attach")]
     ("attach-session", "par-mux attach"),
     ("list", "par-mux ls"),
     ("ls-sessions", "par-mux ls"),
 ];
+
+/// The form the caller meant when a bare NAME spells a command word: a
+/// tmux spelling, a control command, or a subcommand verb. `None` for a
+/// plain daemon name.
+/// What an attach-less build answers every attach surface with (PM-005):
+/// one line naming the missing feature and the rebuild spelling. Without
+/// the `par-mux: ` prefix; printers add it. Unused in the shipped
+/// attach-capable build — kept unconditional so the unit test pins the
+/// wording there.
+#[cfg_attr(feature = "attach", allow(dead_code))]
+pub(crate) fn attach_unavailable_message() -> &'static str {
+    "this build has no attach client (rebuild with --features attach)"
+}
 
 /// The form the caller meant when a bare NAME spells a command word: a
 /// tmux spelling, a control command, or a subcommand verb. `None` for a
@@ -334,6 +346,11 @@ fn merge_verb(cli: &mut Cli, sub: Sub) -> Result<Verb, ExitCode> {
         }
         #[cfg(feature = "attach")]
         Sub::Attach(args) => return Ok(Verb::Attach(AttachCommand::Attach(args))),
+        #[cfg(not(feature = "attach"))]
+        Sub::Attach(_) => {
+            eprintln!("par-mux: {}", attach_unavailable_message());
+            return Err(std::process::ExitCode::from(2));
+        }
         Sub::Machine(args) => return Ok(Verb::Run(Mode::Machine(args))),
         Sub::Plugin(args) => return Ok(Verb::Run(Mode::Plugin(args))),
         Sub::Update(args) => {
