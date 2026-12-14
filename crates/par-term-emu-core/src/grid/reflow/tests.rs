@@ -1246,3 +1246,16 @@ fn the_cursor_line_reflows_instead_of_being_truncated() {
         "the full 65-char cursor line did not come back at 70 columns: {lines:?}"
     );
 }
+
+#[test]
+fn repeated_shrink_keeps_the_ascii_cursor_line() {
+    let mut grid = grid_with(80, 12, 1000);
+    let text = format!("tail-{}", "abcdefghij".repeat(6));
+    let (col, row) = feed(&mut grid, &format!("L1\n{text}"));
+    let mut at = positions(col, row, grid.scrollback_len());
+    for cols in [7, 1, 70] {
+        grid.resize_xterm(cols, 12, true, &mut at);
+    }
+    let lines = buffer_lines(&grid);
+    assert_eq!(&lines[..2], &["L1".to_string(), text]);
+}

@@ -1033,7 +1033,14 @@ impl XtermBuffer {
             while adjustments > 0 {
                 adjustments -= 1;
                 if self.ybase == 0 {
-                    if self.y + 1 < new_rows {
+                    // Groups are visited bottom-up. Once the trailing rows
+                    // are gone, popping would discard a pending group's
+                    // original rows rather than make room for its inserts.
+                    if self.y + 1 < new_rows
+                        && to_insert
+                            .first()
+                            .is_none_or(|(last, _)| self.lines.len() > last + 1)
+                    {
                         self.y += 1;
                         self.lines.pop();
                     } else {
