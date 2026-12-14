@@ -777,14 +777,11 @@ impl DaemonLaunch {
         // the stub's None and nothing changes. The guard rides Serving so
         // the final export window is shut down explicitly after the serve
         // loop returns — the drop path can lose it.
+        // The CLI's value parser already rejected anything OtelProtocol
+        // cannot spell (IMP-008); the fallback covers direct struct
+        // construction in tests only.
         let otel_protocol = par_mux::mux::metrics::OtelProtocol::parse(&cli.otel_protocol)
-            .unwrap_or_else(|| {
-                eprintln!(
-                    "par-mux: invalid --otel-protocol '{}' (expected grpc|http); using grpc",
-                    cli.otel_protocol
-                );
-                par_mux::mux::metrics::OtelProtocol::Grpc
-            });
+            .unwrap_or(par_mux::mux::metrics::OtelProtocol::Grpc);
         let otel_guard = par_mux::mux::metrics::init(
             cli.otel_enabled,
             otel_protocol,

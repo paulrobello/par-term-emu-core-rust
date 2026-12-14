@@ -215,14 +215,21 @@ struct Cli {
     #[arg(
         long,
         default_value = "http://127.0.0.1:4317",
-        env = "PAR_MUX_OTEL_ENDPOINT"
+        env = "PAR_MUX_OTEL_ENDPOINT",
+        value_parser = parse_otel_endpoint
     )]
     otel_endpoint: String,
 
-    /// OTLP exporter transport: `grpc` (default) or `http` (protobuf POSTed
-    /// to the full endpoint URL — the transport CF-Access-fronted collectors
-    /// like par-obs's obs-ingest expose)
-    #[arg(long, default_value = "grpc", env = "PAR_MUX_OTEL_PROTOCOL")]
+    /// OTLP exporter transport: `grpc` (default), `http`, or the OTel
+    /// standard's `http/protobuf`/`http/json` spellings (all HTTP forms run
+    /// the protobuf-over-HTTP transport — CF-Access-fronted collectors like
+    /// par-obs's obs-ingest expose it)
+    #[arg(
+        long,
+        default_value = "grpc",
+        env = "PAR_MUX_OTEL_PROTOCOL",
+        value_parser = parse_otel_protocol
+    )]
     otel_protocol: String,
 
     /// Newline-separated `Key: Value` headers attached to HTTP OTLP exports
@@ -1005,6 +1012,50 @@ fn parse_otel_enabled(value: &str) -> Result<bool, String> {
     }
 }
 
+/// IMP-008: the OTLP protocol accepts the OTel-standard spellings —
+/// `grpc`, `http`, and the standard's `http/protobuf`/`http/json` (both
+/// HTTP forms run this exporter's protobuf-over-HTTP transport). Anything
+/// else is a clap usage error naming the value, not a log-only fallback
+/// that silently exported via grpc.
+fn parse_otel_protocol(value: &str) -> Result<String, String> {
+    if par_mux::mux::metrics::OtelProtocol::parse(value).is_some() {
+        Ok(value.to_string())
+    } else {
+        Err(format!(
+            "invalid --otel-protocol {value:?}: expected grpc, http, http/protobuf, or http/json"
+        ))
+    }
+}
+
+/// IMP-008: an OTLP endpoint must parse as an http(s) URL — an explicit
+/// scheme, a host, and balanced brackets for the IPv6 literal form — so a
+/// misconfigured telemetry setup fails loudly at startup instead of
+/// exporting to nowhere for the daemon's whole life.
+fn parse_otel_endpoint(value: &str) -> Result<String, String> {
+    if value.matches('[').count() != value.matches(']').count() {
+        return Err(format!(
+            "invalid --otel-endpoint {value:?}: unbalanced IPv6 brackets"
+        ));
+    }
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err(format!(
+            "invalid --otel-endpoint {value:?}: expected http:// or https://"
+        ));
+    };
+    if !matches!(scheme, "http" | "https") {
+        return Err(format!(
+            "invalid --otel-endpoint {value:?}: expected http:// or https://"
+        ));
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        return Err(format!(
+            "invalid --otel-endpoint {value:?}: the URL names no host"
+        ));
+    }
+    Ok(value.to_string())
+}
+
 /// A daemon NAME is a label joined into `par-mux-<NAME>.sock` under the
 /// private socket directory, so a separator or dot-segment would escape it.
 /// An absolute path stays valid: `attach <name|path>` addresses a socket
@@ -1641,6 +1692,44 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
             Cli::try_parse_from(["par-mux", "--otel-enabled=maybe"]).is_err(),
             "an unknown spelling is still a usage error"
         );
+    }
+
+    /// IMP-008: `--otel-endpoint` validates the URL shape at startup and
+    /// `--otel-protocol` accepts the OTel-standard spellings — both as clap
+    /// usage errors naming the value, not silent log-only fallbacks.
+    #[test]
+    fn otel_endpoint_and_protocol_validate_as_usage_errors() {
+        for good in [
+            "http://127.0.0.1:4317",
+            "https://collector.example:443/path",
+            "http://[::1]:4317",
+        ] {
+            let cli = Cli::try_parse_from(["par-mux", "--otel-endpoint", good]).unwrap();
+            assert_eq!(cli.otel_endpoint, good, "endpoint {good:?} rides");
+        }
+        for bad in ["", "garbage", "http://[::1", "ftp://x", "http://"] {
+            let err = Cli::try_parse_from(["par-mux", "--otel-endpoint", bad])
+                .expect_err("a non-URL endpoint is a usage error");
+            assert!(
+                err.to_string().contains(bad),
+                "the usage error names the value: {err}"
+            );
+            assert_eq!(err.exit_code(), 2, "a usage error exits 2");
+        }
+        for protocol in ["grpc", "http", "http/protobuf", "http/json", "HTTP/JSON"] {
+            let cli = Cli::try_parse_from(["par-mux", "--otel-protocol", protocol]).unwrap();
+            assert_eq!(
+                cli.otel_protocol, protocol,
+                "the standard spelling {protocol:?} rides"
+            );
+        }
+        let err = Cli::try_parse_from(["par-mux", "--otel-protocol", "nonsense"])
+            .expect_err("an unknown protocol is a usage error");
+        assert!(
+            err.to_string().contains("nonsense"),
+            "the usage error names the value: {err}"
+        );
+        assert_eq!(err.exit_code(), 2);
     }
 
     #[test]

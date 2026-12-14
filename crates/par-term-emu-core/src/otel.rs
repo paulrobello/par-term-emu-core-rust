@@ -49,11 +49,16 @@ pub enum OtelProtocol {
 }
 
 impl OtelProtocol {
-    /// Parse the user-facing spelling (`grpc` | `http`, case-insensitive).
+    /// Parse the user-facing spelling (`grpc` | `http`, case-insensitive)
+    /// plus the OTel-standard protocol values the standard's
+    /// `OTEL_EXPORTER_OTLP_PROTOCOL` documents (`http/protobuf`,
+    /// `http/json`) — both HTTP forms map to this exporter's
+    /// protobuf-over-HTTP transport (IMP-008: users copying the standard's
+    /// value used to fall back to grpc from a log line only).
     pub fn parse(raw: &str) -> Option<OtelProtocol> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "grpc" => Some(OtelProtocol::Grpc),
-            "http" => Some(OtelProtocol::Http),
+            "http" | "http/protobuf" | "http/json" => Some(OtelProtocol::Http),
             _ => None,
         }
     }
@@ -81,6 +86,23 @@ pub fn parse_otlp_headers(raw: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IMP-008: the protocol spellings accept the OTel standard's values —
+    /// `http/protobuf` and `http/json` map to the HTTP transport instead of
+    /// falling back to grpc from a log line.
+    #[test]
+    fn otel_protocol_parses_the_standard_spellings() {
+        for (raw, want) in [
+            ("grpc", OtelProtocol::Grpc),
+            ("http", OtelProtocol::Http),
+            ("http/protobuf", OtelProtocol::Http),
+            ("http/json", OtelProtocol::Http),
+            (" HTTP/JSON ", OtelProtocol::Http),
+        ] {
+            assert_eq!(OtelProtocol::parse(raw), Some(want), "spelling {raw:?}");
+        }
+        assert_eq!(OtelProtocol::parse("nonsense"), None);
+    }
 
     #[test]
     fn parse_otlp_headers_skips_blanks_and_bare_lines() {
