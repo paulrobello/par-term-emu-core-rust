@@ -209,10 +209,19 @@ pub(super) fn parse_set_option(a: &Args<'_>) -> Result<MuxCommand, String> {
     })
 }
 
-/// Reject a variable name no environment can hold: empty, or containing
-/// `=` or NUL.
+/// Reject a variable name no environment can hold (PM-031): empty,
+/// containing `=` or NUL, outside the portable grammar
+/// `[A-Za-z_][A-Za-z0-9_]*`, or carrying a control character. A name the
+/// portable grammar cannot address is useless anyway, and control bytes
+/// in a name reach terminals through the child's `env`.
 pub(super) fn validate_env_name(name: &str, command: &str) -> Result<(), String> {
-    if name.is_empty() || name.contains('=') || name.contains('\0') {
+    let portable = !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !portable || name.contains('\0') || name.chars().any(char::is_control) {
         return Err(format!(
             "{command}: invalid environment variable name: {name:?}"
         ));

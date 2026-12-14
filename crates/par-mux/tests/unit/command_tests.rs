@@ -3713,15 +3713,16 @@ fn flag_spelled_value_is_read_once() {
     );
 }
 
-/// `split_leading_flags` compares raw words: a quoted `'-u'` NAME is the
-/// name, not `set-environment`'s unset flag.
+/// `split_leading_flags` compares raw words: a quoted `'_u'` NAME is the
+/// name, not a flag value — and PM-031's portable grammar accepts it
+/// (underscore first).
 #[test]
 fn leading_flags_read_a_quoted_flag_word_as_the_tail() {
     assert_eq!(
-        parse_command("set-environment -t $1 '-u' v").unwrap(),
+        parse_command("set-environment -t $1 '_u' v").unwrap(),
         MuxCommand::SetEnvironment {
             session: Target::Id(SessionId(1)),
-            name: "-u".into(),
+            name: "_u".into(),
             value: Some("v".into()),
         }
     );
@@ -4209,4 +4210,37 @@ fn a_value_flag_at_end_of_line_requires_a_value() {
     assert!(parse_command("new-session -d -s work").is_ok());
     // A value flag after `--` belongs to the tail and is not a flag.
     assert!(parse_command("new-session -d -- -s").is_ok());
+}
+
+/// PM-031: set-environment names outside the portable grammar
+/// `[A-Za-z_][A-Za-z0-9_]*` are refused — a name no shell can address is
+/// useless, and control bytes in a name reach terminals through the
+/// child's `env`.
+#[test]
+fn set_environment_names_use_the_portable_grammar() {
+    for name in [
+        "A B",
+        "1ABC",
+        "-x",
+        "a$(id)",
+        "a\x1b]0;PWN\x07b",
+        "",
+        "A=B",
+        "a\nb",
+    ] {
+        let err = parse_command(&format!("set-environment -t $0 {name:?} v"))
+            .err()
+            .unwrap_or_else(|| panic!("{name:?} must be refused"));
+        assert!(
+            err.contains("invalid environment variable name"),
+            "{name:?}: {err}"
+        );
+    }
+    // The portable grammar accepts the everyday shapes.
+    for name in ["LC_ALL", "_private", "a1", "PATH"] {
+        assert!(
+            parse_command(&format!("set-environment -t $0 {name} v")).is_ok(),
+            "{name} is a portable name"
+        );
+    }
 }
