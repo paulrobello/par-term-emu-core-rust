@@ -362,7 +362,7 @@ pub(super) fn serve_pane_connection(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod shutdown_sweep_tests {
     use super::*;
 
