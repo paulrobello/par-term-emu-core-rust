@@ -1,13 +1,16 @@
-//! The half-close close path over the wire (PM-022): a client that writes
-//! its line(s) and immediately half-closes (`shutdown(SHUT_WR)`, the
+//! The connection-close paths over the wire (PM-022, PM-023): a client that
+//! writes its line(s) and immediately half-closes (`shutdown(SHUT_WR)`, the
 //! `nc -N` shape) must still receive every reply queued for it before the
-//! socket closes. Card 01a27052ec9a7214a47c6d38d7b98afc (half-close
-//! replies lost to the teardown race).
+//! socket closes, and a close the daemon itself orders after a protocol
+//! violation must deliver the queued replies plus the explaining error.
+//! Cards 01a27052ec9a7214a47c6d38d7b98afc (half-close replies lost to the
+//! teardown race) and 01a27052ef78736483fec9574c83156b (protocol-error
+//! close dropped the error reply).
 //!
 //! Each scenario runs a tight loop of fresh connections: on the pre-fix
-//! writer the queued reply raced the teardown and was dropped, so one loop
-//! of 20 fails on the old code with near-certainty while the fixed close
-//! path delivers every iteration deterministically.
+//! writer the queued reply raced the teardown and was dropped about half
+//! the time, so one loop of 20 fails on the old code with near-certainty
+//! while the fixed drain delivers every iteration deterministically.
 //!
 //! Unix-only: the half-close is a stream shutdown, and the clients here are
 //! plain `std` Unix streams (not [`par_mux::mux::connect_local_stream`])
@@ -133,6 +136,80 @@ fn a_hook_frame_before_a_half_close_is_answered_before_eof() {
             reply.starts_with(b"{") && text.contains(&format!("\"probe-{round}\"")),
             "round {round}: the half-closed hook client got {} bytes, \
              not the reply echoing its id: {text}",
+            reply.len()
+        );
+    }
+}
+
+#[test]
+fn a_malformed_json_line_closes_with_its_error_reply_delivered() {
+    let fixture = MuxFixture::new("pm23m");
+    let path = fixture.socket();
+    start_server(path);
+    for round in 0..RACE_ROUNDS {
+        // The client keeps its write side open: the close this pins is the
+        // daemon's own, after the violation, not a peer half-close.
+        let reply = write_then_read_to_eof(path, b"{bad json\n", false);
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            reply.starts_with(b"{\"error\":") && text.contains("invalid JSON"),
+            "round {round}: the violating client got {} bytes, \
+             not the invalid-JSON error: {text}",
+            reply.len()
+        );
+    }
+}
+
+#[test]
+fn a_valid_frame_then_a_violation_delivers_both_replies_before_eof() {
+    let fixture = MuxFixture::new("pm23v");
+    let path = fixture.socket();
+    start_server(path);
+    create_session(path, "hook23");
+    for round in 0..RACE_ROUNDS {
+        // A valid agent-state frame, then a control line: the hook-only
+        // latch makes that line the violation, answered with the refusal
+        // below, and the daemon closes. Neither side half-closes.
+        let mut payload = hook_frame("%0", 2000 + round as u64, &format!("good-{round}"));
+        payload.push_str("list-sessions\n");
+        let reply = write_then_read_to_eof(path, payload.as_bytes(), false);
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            text.contains(&format!("\"good-{round}\"")),
+            "round {round}: the first frame's reply was dropped: {text}"
+        );
+        assert!(
+            text.contains("carries JSON lines only"),
+            "round {round}: the violation's error reply was dropped: {text}"
+        );
+        let first = text.find('\n').unwrap_or(0);
+        assert!(
+            text[..first].contains(&format!("\"good-{round}\""))
+                && text[first..].contains("carries JSON lines only"),
+            "round {round}: replies out of order (first reply must precede \
+             the error): {text}"
+        );
+    }
+}
+
+#[test]
+fn an_oversize_line_still_gets_its_error_reply_before_eof() {
+    let fixture = MuxFixture::new("pm23o");
+    let path = fixture.socket();
+    start_server(path);
+    // Exactly one byte past the 1 MiB budget, terminated: the daemon reads
+    // the whole line, trips the budget, and closes with its error reply.
+    // The client keeps its write side open — the oversize close path must
+    // keep delivering without any half-close.
+    let mut payload = vec![b'x'; 1024 * 1024];
+    payload.push(b'\n');
+    for round in 0..5 {
+        let reply = write_then_read_to_eof(path, &payload, false);
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            text.contains("%error ") && text.contains("1 MiB"),
+            "round {round}: the oversize client got {} bytes, \
+             not the budget error: {text}",
             reply.len()
         );
     }

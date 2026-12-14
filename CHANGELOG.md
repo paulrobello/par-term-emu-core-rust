@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads them, then EOF; past the join bound (a peer too wedged to read)
   the writer is flagged and its blocked I/O cancelled, so it abandons the
   queue and exits instead of lingering. Card 01a27052ec9a7214a47c6d38d7b98afc.
+- par-mux: a connection the daemon closes after a protocol violation (a
+  malformed JSON hook frame, or a control line after a hook frame) now
+  delivers the violation's error reply — and every reply queued ahead of
+  it — before the socket closes; the client reads the replies, then EOF.
+  The same close race dropped them: the writer exited on the queue's
+  disconnect with the error undelivered (2/20 got the error in the
+  probes), taking the reply to a valid frame that preceded the violation
+  along with it. The violation's reply is now queued as the writer's
+  final item, so the PM-022 close-time flush delivers it through the
+  writer's own exit path; the 1 MiB oversize close, which already
+  delivered, keeps its reply. Card 01a27052ef78736483fec9574c83156b.
 
 ## [0.99.0] - 2026-12-12
 
