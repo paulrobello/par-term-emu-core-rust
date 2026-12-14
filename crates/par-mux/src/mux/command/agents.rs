@@ -20,7 +20,7 @@ const PROMPT_UNTIL_STATES: &[&str] = &["working", "blocked", "done", "idle"];
 
 /// Whether `kind` is a usable agent label: it rides the space-split roster
 /// and `%agent-state-changed` lines, so it is one lowercase word.
-fn valid_agent_kind(kind: &str) -> bool {
+pub(crate) fn valid_agent_kind(kind: &str) -> bool {
     let mut chars = kind.chars();
     matches!(chars.next(), Some('a'..='z' | '0'..='9'))
         && kind.len() <= 64

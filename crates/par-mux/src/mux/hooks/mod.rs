@@ -197,62 +197,33 @@ fn check_value_len(field: &str, value: &str) -> Result<(), String> {
     }
 }
 
-/// Characters that render as nothing or reorder text: General_Category Cf
-/// plus the Default_Ignorable_Code_Point fillers (Hangul fillers, variation
-/// selectors, tag characters). A label made of them looks identical to the
-/// real one in the roster. Unlike [`crate::mux::is_spoofing_format_char`]
-/// this includes ZWJ and ZWNJ, which an agent label has no use for.
-fn is_invisible_format_char(c: char) -> bool {
-    crate::mux::is_spoofing_format_char(c)
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{200C}'..='\u{200D}'
-                | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0F}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFF8}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E0FFF}'
-        )
-}
-
 fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
     let pane_id = params
         .get("pane_id")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "missing pane_id".to_string())
         .and_then(|raw| PaneId::from_str(raw).map_err(|err| format!("bad pane_id: {err}")))?;
-    let agent = params
+    // PM-025: one label grammar for every entry point — adopt-pane's
+    // allow-list, applied WITHOUT trimming: a label with surrounding
+    // whitespace is refused, not silently rewritten into a different
+    // agent, and 'CLAUDE' is not a different agent from 'claude'. The
+    // allow-list also refuses every control, invisible-format, and sigil
+    // character the deny-list covered: the label is interpolated verbatim
+    // into the space-split `%agent-state-changed` and roster lines, and
+    // any process in any pane can reach this endpoint.
+    let agent_raw = params
         .get("agent")
         .and_then(serde_json::Value::as_str)
-        .map(str::trim)
         .filter(|label| !label.is_empty())
-        .ok_or_else(|| "missing agent".to_string())?
-        .to_string();
-    // The label is interpolated verbatim into the space-split
-    // `%agent-state-changed` and roster lines: inner whitespace breaks the
-    // shape every consumer parses, and a control character (a newline
-    // above all) forges a control-mode line delivered to every client.
-    // Any process in any pane can reach this endpoint, so the door is here.
-    if agent
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || is_invisible_format_char(c))
-        || agent.starts_with(['%', '$', '@', '+'])
-    {
-        return Err(
-            "agent label must not contain whitespace, control, or bidi/invisible format characters, \
-             or start with a %, $, @, or + id sigil"
-                .to_string(),
-        );
+        .ok_or_else(|| "missing agent".to_string())?;
+    let agent = agent_raw.trim();
+    check_value_len("agent label", agent)?;
+    if agent != agent_raw || !crate::mux::command::valid_agent_kind(agent) {
+        return Err(format!(
+            "invalid agent label {agent_raw:?} (lowercase letters, digits, '-', '_', '.')"
+        ));
     }
-    check_value_len("agent label", &agent)?;
+    let agent = agent.to_string();
     let seq = match params.get("seq") {
         None => return Err("missing seq".to_string()),
         Some(value) => value.as_u64().ok_or_else(|| {

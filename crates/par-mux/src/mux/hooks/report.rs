@@ -468,16 +468,28 @@ pub(super) fn handle_session_report_cwd(
     if let Err(message) = check_value_len("cwd", cwd) {
         return (error_reply(id, &message), None);
     }
-    let Some(agent) = params
+    let Some(agent_raw) = params
         .get("agent")
         .and_then(serde_json::Value::as_str)
-        .map(str::trim)
         .filter(|agent| !agent.is_empty())
     else {
         return (error_reply(id, "missing agent"), None);
     };
+    // PM-025: the shared label grammar, untrimmed — see parse_header.
+    let agent = agent_raw.trim();
     if let Err(message) = check_value_len("agent label", agent) {
         return (error_reply(id, &message), None);
+    }
+    if agent != agent_raw || !crate::mux::command::valid_agent_kind(agent) {
+        return (
+            error_reply(
+                id,
+                &format!(
+                    "invalid agent label {agent_raw:?} (lowercase letters, digits, '-', '_', '.')"
+                ),
+            ),
+            None,
+        );
     }
 
     let resolved = {

@@ -1102,7 +1102,7 @@ fn reports_with_an_invalid_state_or_label_are_rejected_without_broadcast() {
         &tree,
     );
     assert!(
-        reply.contains("whitespace") && reply.contains("error"),
+        reply.contains("invalid agent label") && reply.contains("error"),
         "a label with inner whitespace is an error: {reply}"
     );
     assert_eq!(notification, None);
@@ -1114,7 +1114,7 @@ fn reports_with_an_invalid_state_or_label_are_rejected_without_broadcast() {
         &tree,
     );
     assert!(
-        reply.contains("error") && reply.contains("bidi"),
+        reply.contains("error") && reply.contains("invalid agent label"),
         "a label with a bidi override is an error: {reply}"
     );
     assert_eq!(notification, None);
@@ -1169,7 +1169,7 @@ fn reports_with_an_invalid_state_or_label_are_rejected_without_broadcast() {
         &tree,
     );
     assert!(
-        reply.contains("agent label must not contain"),
+        reply.contains("invalid agent label"),
         "a ZWJ label is refused: {reply}"
     );
     assert_eq!(notification, None, "a ZWJ label is not broadcast");
@@ -1430,7 +1430,7 @@ fn an_agent_label_with_invisible_or_id_like_text_is_refused() {
         let (reply, notification) =
             handle_report(&state_report(pane_id, &label, "working", 1_000), &tree);
         assert!(
-            reply.contains("agent label must not contain"),
+            reply.contains("invalid agent label"),
             "U+{:04X} must be refused: {reply}",
             cp as u32
         );
@@ -1448,8 +1448,9 @@ fn an_agent_label_with_invisible_or_id_like_text_is_refused() {
             .is_none(),
         "no refused label wrote a claim"
     );
-    // Ordinary labels, including a mid-string sigil, still land.
-    for label in ["claude", "claude-code", "a%1"] {
+    // Ordinary labels still land. PM-025's shared allow-list refuses a
+    // sigil anywhere in the label (a%1), not just at the start.
+    for label in ["claude", "claude-code"] {
         let (reply, _) = handle_report(&state_report(pane_id, label, "working", 2_000), &tree);
         assert!(
             reply.contains(r#""result""#) && !reply.contains("error"),
@@ -2214,4 +2215,36 @@ fn a_state_report_that_rekeys_identity_clears_the_stamp() {
         claim.agent_pid, None,
         "the stamp cleared with the identity it belonged to"
     );
+}
+
+/// PM-025: one label grammar for every entry point — the hook refuses
+/// 'CLAUDE' (not a different agent from 'claude') and refuses
+/// 'claude\n' instead of silently trimming it into a different label.
+#[test]
+fn hook_agent_labels_use_adopt_panes_grammar() {
+    let (tree, pane_id) = tree_with_pane();
+    for label in ["CLAUDE", " claude", "claude "] {
+        let (reply, notification) =
+            handle_report(&state_report(pane_id, label, "working", 3_000), &tree);
+        assert!(
+            reply.contains("invalid agent label"),
+            "{label:?} must be refused by the grammar: {reply}"
+        );
+        assert_eq!(notification, None, "{label:?} is not broadcast");
+    }
+    // A trailing newline arrives JSON-escaped from a real hook; decoded,
+    // it is refused rather than trimmed into a different label.
+    {
+        let label = "claude\\n";
+        let (reply, notification) =
+            handle_report(&state_report(pane_id, label, "working", 3_000), &tree);
+        assert!(
+            reply.contains("invalid agent label"),
+            "{label:?} must be refused by the grammar: {reply}"
+        );
+        assert_eq!(notification, None, "{label:?} is not broadcast");
+    }
+    // The canonical spelling still works.
+    let (reply, _) = handle_report(&state_report(pane_id, "claude", "working", 3_001), &tree);
+    assert!(reply.contains(r#""result""#), "{reply}");
 }

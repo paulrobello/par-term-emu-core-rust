@@ -1059,6 +1059,7 @@ mod streams;
 mod uploads;
 mod windows;
 mod worktrees;
+pub(crate) use agents::valid_agent_kind;
 use agents::*;
 pub use agents::{AGENT_START_DEFAULT_TIMEOUT_MS, AGENT_START_MAX_TIMEOUT_MS};
 use buffers::*;

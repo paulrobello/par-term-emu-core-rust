@@ -121,6 +121,7 @@ pub(crate) fn strip_controls(s: &str) -> std::borrow::Cow<'_, str> {
 /// BOM. A pane can put them in a title or agent label so chrome reads
 /// as another pane (SEC-212). ZWJ/ZWNJ (U+200D/U+200C) are NOT here:
 /// emoji sequences and Persian/Indic text need them.
+#[cfg(feature = "attach")]
 pub(crate) fn is_spoofing_format_char(c: char) -> bool {
     matches!(
         c,
