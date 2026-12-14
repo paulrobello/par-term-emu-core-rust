@@ -222,20 +222,10 @@ fn update(dir: &std::path::Path, name: &str, trust: bool) -> Result<String, Stri
 }
 
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|err| format!("{}: {err}", to.display()))?;
-    for entry in std::fs::read_dir(from)
-        .map_err(|err| format!("{}: {err}", from.display()))?
-        .flatten()
-    {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target)
-                .map_err(|err| format!("{}: {err}", target.display()))?;
-        }
-    }
-    Ok(())
+    // PM-028: the state tree's owner-only posture applies to plugin
+    // installs too — the shared helper makes directories 0700 and files
+    // 0600 whatever the umask.
+    par_mux::mux::plugins::copy_tree_private(from, to)
 }
 
 fn now_unix_ms() -> u64 {

@@ -509,20 +509,86 @@ pub fn read_installations(plugins_dir: &Path) -> Result<Vec<InstallationRecord>,
     serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// Write `installed.json` (the installer owns every write).
+/// Write `installed.json` (the installer owns every write). The state
+/// tree's owner-only posture (PM-028): directories 0700 whatever the
+/// umask, the record file 0600 — it carries hook commands and trust pins.
 pub fn write_installations(
     plugins_dir: &Path,
     records: &[InstallationRecord],
 ) -> Result<(), String> {
-    std::fs::create_dir_all(plugins_dir)
+    crate::mux::persist::create_private_dir_all(plugins_dir)
         .map_err(|err| format!("{}: {err}", plugins_dir.display()))?;
     let path = plugins_dir.join("installed.json");
     let mut temp = path.clone().into_os_string();
     temp.push(format!(".tmp-{}", std::process::id()));
     let temp = PathBuf::from(temp);
     let body = serde_json::to_string_pretty(records).expect("installation records serialize");
-    std::fs::write(&temp, body).map_err(|err| format!("{}: {err}", temp.display()))?;
+    {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temp)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temp)
+        }
+    }
+    .and_then(|mut file| std::io::Write::write_all(&mut file, body.as_bytes()))
+    .map_err(|err| format!("{}: {err}", temp.display()))?;
     std::fs::rename(&temp, &path).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// Copy a plugin source tree into the state tree with the owner-only
+/// posture (PM-028): directories 0700 whatever the umask, files 0600 —
+/// a plain `fs::copy` preserves the source's mode instead.
+pub fn copy_tree_private(from: &Path, to: &Path) -> Result<(), String> {
+    crate::mux::persist::create_private_dir_all(to)
+        .map_err(|err| format!("{}: {err}", to.display()))?;
+    for entry in std::fs::read_dir(from)
+        .map_err(|err| format!("{}: {err}", from.display()))?
+        .flatten()
+    {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree_private(&entry.path(), &target)?;
+        } else {
+            let body = std::fs::read(entry.path())
+                .map_err(|err| format!("{}: {err}", entry.path().display()))?;
+            {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&target)
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(&target)
+                }
+            }
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &body))
+            .map_err(|err| format!("{}: {err}", target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -790,5 +856,67 @@ mod tests {
             None
         );
         assert_eq!(PluginEngine::load(dir.path()).plugins().len(), 1);
+    }
+
+    /// PM-028: the installer's writes carry the state tree's owner-only
+    /// posture whatever the umask — directories 0700, `installed.json`
+    /// 0600.
+    #[cfg(unix)]
+    #[test]
+    fn installer_writes_are_owner_only_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // The plugin dir does not exist yet; the umask would otherwise
+        // decide the modes.
+        // SAFETY: umask(2) with a valid mask; the old mask is restored.
+        let old = unsafe { libc::umask(0o022) };
+        let result = write_installations(&dir.path().join("par-mux/plugins"), &[]);
+        // SAFETY: restores the saved mask.
+        unsafe { libc::umask(old) };
+        result.unwrap();
+        let plugins = dir.path().join("par-mux/plugins");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.path().join("par-mux")), 0o700, "state root");
+        assert_eq!(mode(&plugins), 0o700, "plugins dir");
+        assert_eq!(mode(&plugins.join("installed.json")), 0o600, "record");
+    }
+
+    /// PM-028: a copied plugin tree lands owner-only whatever the umask —
+    /// `fs::copy` preserved the source's modes instead.
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_plugin_tree_is_owner_only_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source");
+        let nested = source.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(source.join("top.txt"), b"top").unwrap();
+        std::fs::write(nested.join("deep.txt"), b"deep").unwrap();
+        // Generous source modes: the copy must NOT inherit them.
+        std::fs::set_permissions(
+            source.join("top.txt"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        // SAFETY: umask(2) with a valid mask; the old mask is restored.
+        let old = unsafe { libc::umask(0o000) };
+        let result = copy_tree_private(&source, &base.path().join("target"));
+        // SAFETY: restores the saved mask.
+        unsafe { libc::umask(old) };
+        result.unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&base.path().join("target")), 0o700, "target root");
+        assert_eq!(mode(&base.path().join("target/sub")), 0o700, "nested dir");
+        assert_eq!(
+            mode(&base.path().join("target/top.txt")),
+            0o600,
+            "copied file"
+        );
+        assert_eq!(
+            mode(&base.path().join("target/sub/deep.txt")),
+            0o600,
+            "nested file"
+        );
     }
 }

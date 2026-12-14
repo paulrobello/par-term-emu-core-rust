@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// existing directory keeps its mode (it may be a path the user chose). On
 /// Windows the directories inherit the user-profile ACL, as the state file
 /// already does.
-pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
