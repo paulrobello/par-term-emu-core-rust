@@ -296,7 +296,6 @@ fn test_dcs_unhook_sixel_advances_cursor() {
     let mut term = create_test_terminal();
     let params = create_empty_params();
 
-    let start_col = term.cursor.col;
     let start_row = term.cursor.row;
 
     dcs_hook(
@@ -316,11 +315,15 @@ fn test_dcs_unhook_sixel_advances_cursor() {
 
     term.dcs_unhook();
 
-    // Cursor should have moved (graphic occupies space)
-    // At minimum, row should advance or col should change
-    assert!(
-        term.cursor.row > start_row || term.cursor.col != start_col,
-        "Cursor should move after Sixel graphic"
+    // PM-006 last-row semantics: the cursor rests ON the image's last
+    // occupied row. This 2-px-tall graphic spans one cell row, so the row
+    // does not move; the column resets so following text starts at the
+    // left edge. A taller graphic advances ceil(height/cell) - 1 rows
+    // (pinned by pm006_probe_sixel_height_advances_by_cell_height).
+    assert_eq!(term.cursor.col, 0, "following text starts at the left edge");
+    assert_eq!(
+        term.cursor.row, start_row,
+        "a sub-cell graphic parks the cursor on its own row"
     );
 }
 
@@ -988,4 +991,24 @@ fn test_dcs_put_cell_border_caps_at_256_bytes() {
         dcs_put(&mut term.dcs_state, b'a');
     }
     assert!(!term.dcs_state.dcs_overflow);
+}
+
+/// PM-006 probe: a 120-px sixel with the pane's 10x20 cells must advance
+/// the cursor 6 rows (END lands on 1-indexed row 10), not 8.
+#[test]
+fn pm006_probe_sixel_height_advances_by_cell_height() {
+    let mut term = Terminal::new(80, 24);
+    term.set_cell_dimensions(10, 20);
+    let mut payload = String::from("L1\nL2\nL3\n\x1bPq#0;2;100;0;0#0");
+    let bands: Vec<&str> = vec!["!10~"; 20];
+    payload.push_str(&bands.join("-"));
+    payload.push_str("\x1b\\\nEND");
+    term.process(payload.as_bytes());
+    // L1-L3 take rows 0-2; the image occupies rows 3-8 (120 px / 20 px
+    // cells = 6 rows) and the cursor rests ON row 8; the payload's own
+    // newline then moves below, landing END on 1-indexed row 10.
+    assert_eq!(
+        term.cursor.row, 9,
+        "the image parks the cursor on its last row; the payload's newline completes the move"
+    );
 }
