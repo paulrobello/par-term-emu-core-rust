@@ -256,6 +256,29 @@ pub fn sweep_pane_endpoint_remnants(control_socket: &Path) {
     }
 }
 
+/// PM-041: unlink every pane-endpoint socket file beside `control_socket`
+/// on the daemon's clean-shutdown path. A connected endpoint client can
+/// hold a `PaneEndpoint` clone past the tree's drop window, so process
+/// exit then skips its `Drop`'s unlink and dead `daemon.pane-%N.sock`
+/// files survive a clean `--stop`. After kill-server no endpoint of this
+/// daemon can be legitimately live (the control socket path is
+/// exclusive), so every endpoint-named file in the directory is ours to
+/// remove.
+pub fn sweep_pane_endpoints_at_shutdown(control_socket: &Path) {
+    let Some(dir) = control_socket.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_pane_endpoint_name(control_socket, &name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Serve one pane-endpoint connection (ENH-039): hook reports for the
 /// endpoint's pane only, answered in place; any control-command line is
 /// refused with the hook-only error and the connection closed. Reuses the
@@ -324,5 +347,34 @@ pub(super) fn serve_pane_connection(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_sweep_tests {
+    use super::*;
+
+    /// PM-041: the shutdown sweep unlinks every endpoint-named file beside
+    /// the control socket — including ones a held clone's Drop missed —
+    /// and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn the_shutdown_sweep_unlinks_endpoint_files_and_nothing_else() {
+        let base = tempfile::tempdir().unwrap();
+        let control = base.path().join("daemon.sock");
+        std::fs::write(&control, b"").unwrap();
+        // Two endpoint remnants (as a held clone leaves behind) plus a
+        // stranger the sweep must not touch.
+        let pane0 = base.path().join("daemon.pane-%0.sock");
+        let pane1 = base.path().join("daemon.pane-%1.sock");
+        let stranger = base.path().join("daemon.sock.save-failed");
+        std::fs::write(&pane0, b"").unwrap();
+        std::fs::write(&pane1, b"").unwrap();
+        std::fs::write(&stranger, b"reason").unwrap();
+        sweep_pane_endpoints_at_shutdown(&control);
+        assert!(!pane0.exists(), "endpoint remnant unlinked");
+        assert!(!pane1.exists(), "endpoint remnant unlinked");
+        assert!(stranger.exists(), "non-endpoint files stay");
+        assert!(control.exists(), "the control socket stays");
     }
 }

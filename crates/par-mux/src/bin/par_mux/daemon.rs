@@ -995,6 +995,13 @@ impl Serving {
 
         update_cli::start_auto_update(&path);
         server.run_persisting(state_path);
+        // PM-041: a clean stop leaves no endpoint sockets behind — a
+        // connected endpoint client can hold a PaneEndpoint clone past the
+        // tree's drop window, skipping its Drop's unlink before process
+        // exit. After kill-server served, every endpoint-named file beside
+        // the control socket is this daemon's remnant; with none bound the
+        // sweep is a no-op.
+        par_mux::mux::server::sweep_pane_endpoints_at_shutdown(&path);
         // Registry entry out only AFTER the serve loop returns (the final save
         // has landed): a list-servers racing the shutdown must not see the
         // entry vanish while the socket can still answer. Best-effort — a

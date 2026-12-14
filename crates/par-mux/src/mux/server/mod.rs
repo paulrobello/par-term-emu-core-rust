@@ -246,9 +246,9 @@ pub(crate) use broadcast::{
     window_add_notification, OutputEpoch,
 };
 use client::*;
-pub use endpoint::sweep_pane_endpoint_remnants;
 pub(crate) use endpoint::PaneEndpoint;
 use endpoint::*;
+pub use endpoint::{sweep_pane_endpoint_remnants, sweep_pane_endpoints_at_shutdown};
 use protocol::*;
 // The attach client's reader reuses the daemon's bounded-line helper
 // (ENH-058): one definition, two sides of the socket.
