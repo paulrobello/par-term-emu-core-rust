@@ -775,7 +775,9 @@ impl Connection {
                 ControlLine::Line(line) => self.on_line(line),
                 ControlLine::Closed => Flow::Close,
                 ControlLine::Oversize => self.on_oversize(),
-                ControlLine::Undecodable(undecodable_len) => self.on_undecodable(undecodable_len),
+                ControlLine::Undecodable(undecodable_len, first) => {
+                    self.on_undecodable(undecodable_len, first)
+                }
             };
             if flow == Flow::Close {
                 break;
@@ -823,7 +825,9 @@ impl Connection {
                 ControlLine::Line(line) => self.on_line(line),
                 ControlLine::Closed => Flow::Close,
                 ControlLine::Oversize => self.on_oversize(),
-                ControlLine::Undecodable(undecodable_len) => self.on_undecodable(undecodable_len),
+                ControlLine::Undecodable(undecodable_len, first) => {
+                    self.on_undecodable(undecodable_len, first)
+                }
             };
             if flow == Flow::Close {
                 break;
@@ -908,6 +912,13 @@ impl Connection {
     /// command and the connection is closed, whether the line is complete
     /// or still unterminated.
     fn on_oversize(&mut self) -> Flow {
+        // PM-021: a JSON-latched connection reads its refusal as one JSON
+        // line — a hook reporter parses its one reply — and the latch
+        // contract closes on refused lines.
+        if self.hook_only {
+            let _ = self.enqueue("{\"error\":\"line exceeds 1 MiB budget\"}\n".to_string());
+            return Flow::Close;
+        }
         let command_number = self.next_command();
         let _ = self.enqueue(emit_block(
             command_number,
@@ -920,8 +931,10 @@ impl Connection {
     /// A non-UTF-8 line (e.g. send-keys -l carrying Latin-1 bytes) was read
     /// through its newline, so the stream stays line-framed, but its
     /// contents are unusable. Answer it like a parse error — a numbered
-    /// %error block — instead of dropping the whole client.
-    fn on_undecodable(&mut self, undecodable_len: usize) -> Flow {
+    /// %error block — instead of dropping the whole client. A JSON-latched
+    /// connection gets the refusal as one JSON line instead (PM-021) and
+    /// is closed like any other refused line.
+    fn on_undecodable(&mut self, undecodable_len: usize, first_byte: Option<u8>) -> Flow {
         let command_number = self.next_command();
         par_term_emu_core::debug_error!(
             "MUX",
@@ -930,6 +943,19 @@ impl Connection {
             self.client_id,
             undecodable_len
         );
+        if self.hook_only {
+            let _ = self.enqueue("{\"error\":\"line is not valid UTF-8\"}\n".to_string());
+            return Flow::Close;
+        }
+        // PM-021: a first frame that looked like JSON ({ ... }) is a hook
+        // reporter too — its refusal reads as one JSON line, and the
+        // connection stays open (it has not latched yet).
+        if first_byte == Some(b'{') {
+            return Flow::after_send(
+                self.tx
+                    .send("{\"error\":\"line is not valid UTF-8\"}\n".to_string()),
+            );
+        }
         Flow::after_send(
             self.tx
                 .send(emit_block(command_number, "line is not valid UTF-8", false)),

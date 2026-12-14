@@ -80,7 +80,7 @@ pub(super) enum ControlLine {
     Oversize,
     /// A line that is not UTF-8, read through its newline so framing
     /// survives; carries its byte length.
-    Undecodable(usize),
+    Undecodable(usize, Option<u8>),
     /// EOF with nothing pending, a read fault, or eviction: stop serving.
     Closed,
 }
@@ -285,9 +285,12 @@ impl PolledLines {
 }
 
 fn decode(buf: Vec<u8>) -> ControlLine {
+    // PM-021: whether the frame looked like JSON ({ ... }) — a hook
+    // reporter's first frame — so the refusal speaks JSON.
+    let first = buf.first().copied();
     match String::from_utf8(buf) {
         Ok(line) => ControlLine::Line(line),
-        Err(err) => ControlLine::Undecodable(err.as_bytes().len()),
+        Err(err) => ControlLine::Undecodable(err.as_bytes().len(), first),
     }
 }
 

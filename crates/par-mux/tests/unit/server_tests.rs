@@ -466,7 +466,7 @@ fn read_control_line_flags_invalid_utf8() {
     let mut reader = std::io::Cursor::new(b"\xff\nok\n".to_vec());
     assert_eq!(
         read_control_line(&mut reader, &evicted),
-        ControlLine::Undecodable(2)
+        ControlLine::Undecodable(2, Some(b'\xff'))
     );
     assert_eq!(
         read_control_line(&mut reader, &evicted),

@@ -283,7 +283,7 @@ pub(super) fn serve_pane_connection(
             // Over-budget or non-UTF-8 input is refused and the connection
             // closed — a pane endpoint carries one well-formed report per
             // exchange, never a stream of malformed frames.
-            ControlLine::Oversize | ControlLine::Undecodable(_) => {
+            ControlLine::Oversize | ControlLine::Undecodable(_, _) => {
                 let _ = write_line(
                     &mut writer,
                     "{\"error\":\"hook-only endpoint\"}",
