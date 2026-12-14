@@ -295,26 +295,38 @@ pub(super) fn serve_pane_connection(
         Ok(writer) => writer,
         Err(_) => return,
     };
+    // PM-042: an idle endpoint connection must not pin its thread past its
+    // pane's death. The recv timeout turns each blocking read into a
+    // two-second cycle of wakes, and the wake checks the pane: gone means
+    // the connection closes, and with it the thread and descriptors.
+    use interprocess::local_socket::traits::Stream as _;
+    let _ = stream.set_recv_timeout(Some(std::time::Duration::from_secs(2)));
     // A pane connection is never in the broadcast set, so nothing ever
-    // evicts it; the reader's flag exists for the shared line reader only.
+    // evicts it; the reader's flag doubles as the pane-gone latch below.
     let never_evicted = AtomicBool::new(false);
     let mut reader = BufReader::new(stream);
     loop {
-        let mut line = match read_control_line(&mut reader, &never_evicted) {
-            ControlLine::Line(line) => line,
-            ControlLine::Closed => break,
-            // Over-budget or non-UTF-8 input is refused and the connection
-            // closed — a pane endpoint carries one well-formed report per
-            // exchange, never a stream of malformed frames.
-            ControlLine::Oversize | ControlLine::Undecodable(_, _) => {
-                let _ = write_line(
-                    &mut writer,
-                    "{\"error\":\"hook-only endpoint\"}",
-                    &never_evicted,
-                );
-                break;
-            }
-        };
+        let pane_gone = AtomicBool::new(false);
+        let mut line =
+            match read_control_line_waking(&mut reader, &pane_gone, PARTIAL_LINE_STALL, || {
+                if crate::mux::tree::with_tree(tree, |tree| tree.pane(bound).is_none()) {
+                    pane_gone.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }) {
+                ControlLine::Line(line) => line,
+                ControlLine::Closed => break,
+                // Over-budget or non-UTF-8 input is refused and the connection
+                // closed — a pane endpoint carries one well-formed report per
+                // exchange, never a stream of malformed frames.
+                ControlLine::Oversize | ControlLine::Undecodable(_, _) => {
+                    let _ = write_line(
+                        &mut writer,
+                        "{\"error\":\"hook-only endpoint\"}",
+                        &never_evicted,
+                    );
+                    break;
+                }
+            };
         while line.ends_with('\n') || line.ends_with('\r') {
             line.pop();
         }

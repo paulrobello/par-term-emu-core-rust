@@ -1392,3 +1392,50 @@ fn restart_relaunch_writes_the_default_daemon_log_with_hook_debug_lines() {
         log_path.display()
     );
 }
+
+/// PM-042: idle connections to a killed pane's endpoint are closed by the
+/// daemon — they used to pin their serving thread and descriptors until
+/// the client closed, and a report on one still processed against the
+/// dead pane.
+#[test]
+fn killing_a_pane_closes_its_endpoint_connections() {
+    use std::io::Read as _;
+    let mut stage = stage_with("endpoint-kill", &["--pane-endpoints"]);
+    let pane = stage.pane.clone();
+    let endpoint = pane_endpoint_of(&mut stage, &pane);
+
+    // Ten idle connections: connected, nothing sent.
+    let mut conns = Vec::new();
+    for _ in 0..10 {
+        let conn =
+            std::os::unix::net::UnixStream::connect(&endpoint).expect("the endpoint accepts");
+        conns.push(conn);
+    }
+
+    // The pane (and with it the endpoint) goes away.
+    stage.control.command(&format!("kill-pane -t {pane}"));
+
+    // Every connection sees EOF inside the wake cadence (2 s) plus slack;
+    // before the fix they stayed open indefinitely.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut open = 0;
+        for conn in conns.iter_mut() {
+            conn.set_nonblocking(true).expect("nonblocking");
+            let mut byte = [0u8; 1];
+            if matches!(conn.read(&mut byte), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            {
+                open += 1;
+            }
+        }
+        if open == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{open} of {} connections stayed open after the pane died",
+            conns.len()
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
