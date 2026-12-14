@@ -151,6 +151,36 @@ impl MuxTree {
             if no_restore.contains(&session.id) {
                 continue;
             }
+            // PM-030: the saved environment re-validates with the
+            // set-environment name rule; a name the live door would
+            // refuse (X=Y, control bytes, non-portable grammar) is
+            // dropped with a WARN instead of reaching the pane child.
+            let mut dropped_env = 0usize;
+            let (env, dropped) = {
+                let mut clean = session.env.clone();
+                clean.retain(|name, _| {
+                    let keep = crate::mux::command::validate_env_name(name, "restore").is_ok();
+                    if !keep {
+                        dropped_env += 1;
+                    }
+                    keep
+                });
+                (clean, dropped_env)
+            };
+            if dropped > 0 {
+                log::warn!(
+                    "par-mux: session {} had {dropped} invalid environment name(s); \
+                     they are dropped (the live door would have refused them)",
+                    session.id
+                );
+            }
+            // The cleaned copy shadows the file's session for everything
+            // below (MuxSession env, pane spawn env).
+            let session = &{
+                let mut cleaned = session.clone();
+                cleaned.env = env;
+                cleaned
+            };
             let mut session_windows = Vec::with_capacity(session.windows.len());
             for window in &session.windows {
                 // The state file is untrusted input: the window size feeds
@@ -567,7 +597,18 @@ fn spawn_restored_pane(
         created.set_user_title(title);
     }
     if let Some(color) = &pane.border_color {
-        created.set_border_color(color);
+        // PM-030: the save is untrusted input — re-validate with the
+        // select-pane -b rule so an ESC/OSC payload cannot ride
+        // `#{pane_border_color}` back to a client's terminal.
+        if crate::mux::config::parse_hex_color(color).is_some() {
+            created.set_border_color(color);
+        } else {
+            log::warn!(
+                "par-mux: restored pane {} had an invalid border_color {color:?}; \
+                 it is dropped (the live door would have refused it)",
+                pane.id
+            );
+        }
     }
     // The persisted launch words ride back onto the pane's metadata, so the
     // next save re-persists them and composition survives a second restart

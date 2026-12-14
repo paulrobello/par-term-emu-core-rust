@@ -1067,6 +1067,7 @@ pub use buffers::{NOTIFICATION_BODY_MAX, NOTIFICATION_TITLE_MAX};
 use keys::*;
 use layouts::*;
 use panes::*;
+pub(crate) use sessions::validate_env_name;
 use sessions::*;
 use streams::*;
 use uploads::*;

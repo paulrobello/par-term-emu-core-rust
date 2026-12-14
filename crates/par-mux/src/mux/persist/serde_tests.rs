@@ -388,3 +388,53 @@ fn a_dangling_layout_leaf_refuses_to_restore() {
         Ok(_) => panic!("a dangling layout leaf must refuse to restore"),
     }
 }
+
+/// PM-030: restore re-validates the saved fields with the live doors'
+/// rules — a border_color that is not #rrggbb and an env name the
+/// set-environment door would refuse are dropped with a WARN, never
+/// surfaced raw.
+#[test]
+fn restore_revalidates_border_color_and_env_names() {
+    let original = populated_tree();
+    let mut state = original.to_persist_state();
+    let pane = state
+        .sessions
+        .iter_mut()
+        .flat_map(|s| s.windows.iter_mut())
+        .flat_map(|w| w.panes.iter_mut())
+        .next()
+        .expect("fixture has a pane");
+    pane.border_color = Some("\x1b]0;pwned\x07\x1b[31m".to_string());
+    state.sessions[0]
+        .env
+        .insert("X=Y".to_string(), "z".to_string());
+    state.sessions[0]
+        .env
+        .insert("GOOD_NAME".to_string(), "keepme".to_string());
+
+    let tree = MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default()))
+        .expect("restores");
+    // The bad color is gone: no pane carries it.
+    for pane in tree.panes.values() {
+        assert!(
+            pane.border_color().is_none(),
+            "the injected border_color must be dropped"
+        );
+    }
+    // The bad env name is gone; the good one survives.
+    for session in tree.sessions.values() {
+        assert!(
+            !session.env.contains_key("X=Y"),
+            "the injected name must be dropped"
+        );
+    }
+    let carried = tree
+        .sessions
+        .values()
+        .find(|s| s.env.contains_key("GOOD_NAME"))
+        .expect("the good name survives");
+    assert_eq!(
+        carried.env.get("GOOD_NAME").map(String::as_str),
+        Some("keepme")
+    );
+}

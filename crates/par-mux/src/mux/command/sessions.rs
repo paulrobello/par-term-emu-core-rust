@@ -214,7 +214,7 @@ pub(super) fn parse_set_option(a: &Args<'_>) -> Result<MuxCommand, String> {
 /// `[A-Za-z_][A-Za-z0-9_]*`, or carrying a control character. A name the
 /// portable grammar cannot address is useless anyway, and control bytes
 /// in a name reach terminals through the child's `env`.
-pub(super) fn validate_env_name(name: &str, command: &str) -> Result<(), String> {
+pub(crate) fn validate_env_name(name: &str, command: &str) -> Result<(), String> {
     let portable = !name.is_empty()
         && name
             .chars()
