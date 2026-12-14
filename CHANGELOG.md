@@ -16,6 +16,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--help` stops advertising `attach -t %N` on attach-less builds. The
   release workflow has built standalone binaries with `mux-bin,attach`
   since 2026-10-05, so shipped binaries are unaffected. (PM-005)
+- par-mux: a control client that half-closes its socket right after sending
+  one command or hook frame (`nc -N`'s half-close shape) gets its reply
+  before the daemon closes the connection. The reply raced the teardown:
+  the connection's writer woke on the reply queue's disconnect — which the
+  teardown's removal of the registry entry produces, by dropping the abort
+  whose evict sender the writer also parks on — as if it were an eviction,
+  and exited with the reply undelivered (9/20 `list-sessions` replies and
+  2/20 hook replies arrived in the adversarial probes; a 0.2 s pause
+  before the half-close delivered every reply, pinning the race). The
+  close path now queues a sentinel final item and joins the writer,
+  bounded, before the teardown removes the registry entry, so the writer
+  flushes every queued reply through its own exit path and the client
+  reads them, then EOF; past the join bound (a peer too wedged to read)
+  the writer is flagged and its blocked I/O cancelled, so it abandons the
+  queue and exits instead of lingering. Card 01a27052ec9a7214a47c6d38d7b98afc.
 
 ## [0.99.0] - 2026-12-12
 

@@ -258,18 +258,16 @@ pub(super) fn handle_client(
         live_pane_output: true,
     };
 
-    if spawn_writer(
+    let Ok(writer_join) = spawn_writer(
         &stream,
         rx,
         evict_rx,
         Arc::clone(&queued),
         Arc::clone(&evicted),
         (Arc::clone(&clients), client_id),
-    )
-    .is_err()
-    {
+    ) else {
         return;
-    }
+    };
 
     // A polled reader only reads after `poll(2)` says its socket can be
     // read, so it needs no recv timeout; without a wake pipe the connection
@@ -315,16 +313,30 @@ pub(super) fn handle_client(
     // A connection with a wake pipe reads its socket itself, through the
     // buffer's handle on it; any other reads through the buffer.
     #[cfg(unix)]
-    if let Some((socket, wake)) = connection.poll_input.take() {
+    let flow = if let Some((socket, wake)) = connection.poll_input.take() {
         let mut lines = PolledLines::new();
-        connection.serve_polled(reader.get_mut(), &mut lines, socket, &wake);
+        connection.serve_polled(reader.get_mut(), &mut lines, socket, &wake)
     } else {
-        connection.serve(&mut reader);
-    }
+        connection.serve(&mut reader)
+    };
     #[cfg(not(unix))]
-    connection.serve(&mut reader);
+    let flow = connection.serve(&mut reader);
+    connection.drain_writer(writer_join, flow);
     connection.teardown();
 }
+
+/// The content of the sentinel item [`Connection::drain_writer`] queues at
+/// close: an empty line. The writer's final-item branch ignores the write
+/// result, so the sentinel writes no bytes — the client sees only what was
+/// queued ahead of it — and just ends the writer.
+const CLOSE_SENTINEL: &str = "";
+
+/// How long [`Connection::drain_writer`] waits for the writer to flush the
+/// queue before the teardown proceeds without it. A healthy peer drains in
+/// microseconds; the bound is for a peer that half-closed and never reads,
+/// whose writes never complete (the writer's own send timeout is
+/// [`EVICTION_POLL`]).
+const CLOSE_JOIN_BOUND: Duration = Duration::from_secs(2);
 
 /// The accepted socket's descriptor, for `poll(2)`.
 #[cfg(unix)]
@@ -370,7 +382,9 @@ impl BuilderStackSize for std::thread::Builder {
 /// eviction flag and aborts the connection's blocked I/O through its
 /// registry entry (`owner`), so the reader wakes and the connection tears
 /// down without waiting for the client to hang up. Fails only when the
-/// socket cannot be cloned.
+/// socket cannot be cloned. The handle returns so the close path can join
+/// the writer ([`Connection::drain_writer`]) before the teardown removes
+/// the registry entry the writer's exit paths read.
 fn spawn_writer(
     stream: &LocalStream,
     rx: ClientRx,
@@ -378,7 +392,7 @@ fn spawn_writer(
     queued: Arc<AtomicUsize>,
     evicted: Arc<AtomicBool>,
     owner: (Clients, u64),
-) -> std::io::Result<()> {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     use interprocess::local_socket::traits::Stream as _;
 
     let mut writer = stream.try_clone()?;
@@ -386,8 +400,7 @@ fn spawn_writer(
     std::thread::Builder::new()
         .stack_size_opt(CLIENT_WRITER_STACK)
         .name("par-mux-client-writer".into())
-        .spawn(move || write_client_queue(&mut writer, rx, evict, queued, evicted, owner))?;
-    Ok(())
+        .spawn(move || write_client_queue(&mut writer, rx, evict, queued, evicted, owner))
 }
 
 /// A connection's writer loop: it drains the client's queue to `writer`
@@ -541,6 +554,7 @@ pub(super) fn write_client_queue(
 enum Flow {
     Continue,
     Close,
+    FinalQueued,
 }
 
 impl Flow {
@@ -809,7 +823,7 @@ struct Connection {
 impl Connection {
     /// The read loop: classify each line read and hand it to its handler
     /// until the connection closes or a handler ends it.
-    fn serve<R: BufRead>(&mut self, reader: &mut R) {
+    fn serve<R: BufRead>(&mut self, reader: &mut R) -> Flow {
         loop {
             self.watch_stream_if_due();
             // A fresh handle: the wake callback borrows the rest of this
@@ -825,8 +839,8 @@ impl Connection {
                     self.on_undecodable(undecodable_len, first)
                 }
             };
-            if flow == Flow::Close {
-                break;
+            if flow != Flow::Continue {
+                return flow;
             }
         }
     }
@@ -842,7 +856,7 @@ impl Connection {
         lines: &mut PolledLines,
         socket_fd: std::os::fd::RawFd,
         wake: &WakePipe,
-    ) {
+    ) -> Flow {
         loop {
             self.watch_stream_if_due();
             let evicted = Arc::clone(&self.evicted);
@@ -875,8 +889,8 @@ impl Connection {
                     self.on_undecodable(undecodable_len, first)
                 }
             };
-            if flow == Flow::Close {
-                break;
+            if flow != Flow::Continue {
+                return flow;
             }
         }
     }
@@ -966,12 +980,11 @@ impl Connection {
             return Flow::Close;
         }
         let command_number = self.next_command();
-        let _ = self.enqueue(emit_block(
+        self.enqueue_final(&emit_block(
             command_number,
             "line exceeds 1 MiB budget, closing connection",
             false,
-        ));
-        Flow::Close
+        ))
     }
 
     /// A non-UTF-8 line (e.g. send-keys -l carrying Latin-1 bytes) was read
@@ -1031,36 +1044,42 @@ impl Connection {
         }
         if !line.trim_start().starts_with('{') {
             if self.hook_only {
-                let _ = self.enqueue(HOOK_ONLY_LINE.to_string());
-                return Flow::Close;
+                return self.enqueue_final(HOOK_ONLY_LINE);
             }
             return match parse_line(&line) {
-                Ok(Line::Hook(report)) => self.on_hook(&report),
+                Ok(Line::Hook(report)) => self.on_hook(&report, false),
                 Ok(Line::Control(command)) => self.on_control(command, &line),
                 Err(err) => self.on_parse_error(&err, &line),
             };
         }
         self.hook_only = true;
-        let whole = serde_json::from_str::<serde_json::Value>(&line).is_ok();
-        let flow = self.on_hook(&line);
-        if whole {
-            flow
-        } else {
-            Flow::Close
+        let malformed = serde_json::from_str::<serde_json::Value>(&line).is_err();
+        self.on_hook(&line, malformed)
+    }
+
+    fn enqueue_final(&self, reply: &str) -> Flow {
+        match self.enqueue(final_item(reply)) {
+            Ok(()) => Flow::FinalQueued,
+            Err(()) => Flow::Close,
         }
     }
 
-    fn on_hook(&mut self, report: &str) -> Flow {
+    fn on_hook(&mut self, report: &str, malformed: bool) -> Flow {
         // A hook frame is a command like any other: a read-only stream
         // refuses it, as a numbered block so the stream filter delivers
         // the refusal.
         if self.stream.is_some_and(|mode| !mode.control) {
             let command_number = self.next_command();
-            return Flow::after_send(self.tx.send(emit_block(
+            let reply = emit_block(
                 command_number,
                 "observe-pane: this connection is a read-only pane stream",
                 false,
-            )));
+            );
+            return if malformed {
+                self.enqueue_final(&reply)
+            } else {
+                Flow::after_send(self.tx.send(reply))
+            };
         }
         let (reply, broadcast) = crate::mux::hooks::handle_report(report, &self.tree);
         if let Some(notification) = broadcast {
@@ -1075,8 +1094,13 @@ impl Connection {
         // accumulates past the budget.
         let reply_bytes = reply.len();
         let queued = self.queued.fetch_add(reply_bytes, Ordering::Relaxed) + reply_bytes;
-        if self.enqueue(reply).is_err() {
-            return Flow::Close;
+        let flow = if malformed {
+            self.enqueue_final(&reply)
+        } else {
+            Flow::after_send(self.enqueue(reply))
+        };
+        if flow == Flow::Close {
+            return flow;
         }
         if queued >= HOOK_QUEUE_BYTES {
             log::warn!(
@@ -1087,7 +1111,7 @@ impl Connection {
             self.evicted.store(true, Ordering::Relaxed);
             return Flow::Close;
         }
-        Flow::Continue
+        flow
     }
 
     fn on_control(&mut self, command: crate::mux::command::MuxCommand, line: &str) -> Flow {
@@ -1427,6 +1451,22 @@ impl Connection {
             err
         );
         Flow::after_send(self.enqueue(emit_block(command_number, err, false)))
+    }
+
+    /// Keep the abort sender alive until the writer consumes the final item.
+    /// Dropping it first can wake the writer's evict arm ahead of queued replies.
+    fn drain_writer(&self, writer: std::thread::JoinHandle<()>, flow: Flow) {
+        if flow != Flow::FinalQueued && !self.evicted.load(Ordering::Relaxed) {
+            let _ = self.tx.send(final_item(CLOSE_SENTINEL));
+        }
+        if !join_bounded(writer, CLOSE_JOIN_BOUND) {
+            self.evicted.store(true, Ordering::Relaxed);
+            if let Some(abort) = &self.registration.abort {
+                abort.cancel_blocked_io();
+            } else {
+                cancel_connection_io(&self.clients, self.client_id);
+            }
+        }
     }
 
     /// Every registered connection ends here — a clean disconnect, a socket
