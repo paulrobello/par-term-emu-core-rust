@@ -51,24 +51,35 @@ fn stop_daemon_within(
         Err(_) => return Ok(false),
     };
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
-    // PM-029: a daemon at the reader limit accepts and closes without
-    // serving kill-server; the refusal line (if it wrote one) is read
-    // below and routed to the signal fallback. The write error itself is
-    // carried until the read shows the daemon closed WITHOUT naming
-    // capacity, so a handshake death keeps its old error surface.
-    let mut write_err = None;
-    if let Err(err) = writeln!(writer, "kill-server").and_then(|()| writer.flush()) {
-        write_err = Some(err);
-    }
-    // Read through the reply block so a refusal surfaces as an error
-    // instead of a silent wait for a daemon that will never exit. The
-    // read itself is bounded by the same deadline (PM-003): a daemon that
-    // accepts but never replies must not wedge the recovery verb, so the
-    // stream polls in non-blocking mode until the block completes or the
-    // deadline expires.
+    // PM-029: a daemon at the reader limit writes its refusal AT ACCEPT,
+    // before any command — so read FIRST, before kill-server goes out. A
+    // healthy daemon sends nothing until asked, which shows up here as a
+    // read timeout after 250 ms; writing first raced the refusal's close
+    // (the RST that follows a write to a closed peer can discard the
+    // buffered line entirely). The read bound (PM-003) is installed before
+    // any I/O on the fresh connection, where it cannot fail.
     stream.set_recv_timeout(Some(std::time::Duration::from_millis(250)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(_) if line.contains("max-active-readers") => {
+            return stop_by_signal(path, deadline, deadline_in, at_capacity);
+        }
+        Ok(_) => {}
+        Err(err)
+            if err.kind() == std::io::ErrorKind::WouldBlock
+                || err.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            // Silence: a live daemon waiting for its command.
+        }
+        Err(err) => return Err(err),
+    }
+    line.clear();
+    // Read through the reply block so a refusal surfaces as an error
+    // instead of a silent wait for a daemon that will never exit. The
+    // read stays bounded by the shared deadline (PM-003).
+    writeln!(writer, "kill-server")?;
+    writer.flush()?;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -105,9 +116,6 @@ fn stop_daemon_within(
     }
     drop(reader);
     drop(writer);
-    if let Some(err) = write_err {
-        return Err(err);
-    }
     // The exit poll shares the deadline (PM-003): expiry here names the
     // connect, expiry above names the reply read.
     while par_mux::mux::connect_local_stream(path).is_ok() {
