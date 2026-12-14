@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-14
+
 ### Fixed
+- Adversarial round-2 remediation: a second sandboxed campaign against
+  par-mux 0.99.0 found 42 defects (0 Critical, 3 High, 20 Medium, 19 Low)
+  and 9 improvements; this release fixes them, re-fixes the two round-1
+  regressions with pinning tests, and confirms 22 of 26 round-1 spot
+  checks still fixed. Full report:
+  https://artifacts.pardev.net/a/01a2704a24c575f7826deb0731f030bb
 - par-mux: an attach-less build (feature set `mux-bin` without `attach`) now
   refuses every attach surface loudly: the `attach` verb parses as a stub
   that exits 2 with "this build has no attach client (rebuild with
@@ -15,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up instead of printing "auto-attach unavailable here" and exiting 0.
   `--help` stops advertising `attach -t %N` on attach-less builds. The
   release workflow has built standalone binaries with `mux-bin,attach`
-  since 2026-10-05, so shipped binaries are unaffected. (PM-005)
+  since 2026-10-05, so shipped binaries are unaffected. (PM-005, `d615e9c`)
 - par-mux: a control client that half-closes its socket right after sending
   one command or hook frame (`nc -N`'s half-close shape) gets its reply
   before the daemon closes the connection. The reply raced the teardown:
@@ -31,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads them, then EOF; past the join bound (a peer too wedged to read)
   the writer is flagged and its blocked I/O cancelled, so it abandons the
   queue and exits instead of lingering. Card 01a27052ec9a7214a47c6d38d7b98afc.
+  (`a26b1a3`)
 - par-mux: a connection the daemon closes after a protocol violation (a
   malformed JSON hook frame, or a control line after a hook frame) now
   delivers the violation's error reply — and every reply queued ahead of
@@ -42,6 +51,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   final item, so the PM-022 close-time flush delivers it through the
   writer's own exit path; the 1 MiB oversize close, which already
   delivered, keeps its reply. Card 01a27052ef78736483fec9574c83156b.
+  (`a2d1a64`)
+- par-mux: control and observe `-t` targets carrying a newline, carriage
+  return, or other control character are refused client-side instead of
+  being pasted raw into a protocol line — a target like
+  `control -t $'0\nkill-server'` injected a second control-mode command and
+  stopped the daemon, exiting 0. (PM-001, `db6a824`)
+- par-mux: one shared client reply deadline bounds `--stop`/`--restart`
+  against a stopped or wedged daemon, the observe/control seed wait, and
+  `--machine` ssh relays' connect and liveness windows — all three paths
+  read replies with no timeout and could wait forever. (PM-003, PM-007,
+  PM-011, `e4c3073`, `e30202b`, `34b2513`)
+- par-mux: `--stop` reports a failed final state save with a non-zero exit
+  (regression of 0.98.0 PM-025), and the shutdown save waits for in-flight
+  commands and fences new ones, so `new-session` racing `--stop` can no
+  longer return success for sessions that are never saved. (PM-018,
+  PM-013, `572a124`, `42c208b`)
+- par-mux: one wrong-typed config value now costs that key, not the whole
+  config file; surviving keys load with a warning naming the bad key.
+  (regression of 0.98.0 IMP-001; PM-012, `2d86adc`)
+- par-mux `--xterm-resize-reflow` keeps every cell: reflow at one column no
+  longer deletes lines that hold wide characters from the grid or the
+  scrollback (`c094813`), the cursor's line wraps below instead of
+  truncating its overflow (`4adb6ad`), a shrink no longer discards
+  cursor-line rows a later group still needs (`486231d`), and a one-column
+  rewrap no longer nulls cells it has already placed (`1cc6cbc`). Core:
+  capture drops the wide-char wrap pad and trims plain history rows
+  (PM-016, PM-033, `43a3d5f`), and `capture -e` keeps unstyled rows plain
+  (PM-032, `e14019a`). (PM-002, PM-017 chain)
+- par-mux: a FIFO named `.git` in a pane's cwd can no longer wedge the
+  host-probe sweep for every pane — non-regular files are skipped and
+  abandoned probes no longer end the sweep. (PM-004, `9f88f51`)
+- par-mux: restore re-validates the state file instead of trusting it —
+  tree invariants checked, id counters clamped above every restored id,
+  dead sidecars quarantined, saved border colors and env names validated.
+  (PM-008, PM-009, PM-010, PM-030, `17dfec5`, `b4ae48e`)
+- par-mux: the persist save streams pane grids to their per-pane snapshot
+  files so a flooded tree's write peaks at one grid instead of holding the
+  whole tree; `--stop` and the kill-path cap refusals name the reader
+  limit, and the at-capacity stop reads its refusal before sending
+  kill-server. (PM-014, PM-029, `5e904bb`, `eb2d0da`, `559f044`)
+- par-mux: killing a pane closes its endpoint connections, and a clean stop
+  unlinks every pane endpoint socket. (PM-041, PM-042, `38d71b2`,
+  `0913ba1`)
+- par-mux: an orphaned wait-output ends when its client hangs up. (PM-015,
+  `74c0dba`; the hang-up fields build on Windows, `303f145`)
+- par-mux: test modules exercising unix-only APIs — the shutdown sweep,
+  non-UTF-8 argv, the PM-007 listener probe — are gated to unix so the
+  Windows cross-target check stays green. (`c04e83f`, `0b2f48b`, `dcc8e73`)
+- par-mux: names and titles drop bidi and invisible format characters; the
+  telemetry predicate keeps refusing plain control characters; one agent
+  label grammar governs hook reports and adopt-pane. (PM-027, PM-040,
+  PM-025, `80c0cc9`, `f9deb53`, `74ef9c4`, `20e02c0`)
+- par-mux: plugin installs carry the state tree's owner-only posture
+  regardless of umask — directories 0700, files 0600 — matching the
+  documented daemon state-tree mode discipline. Closes tracker card
+  01a274d385177781a4ea5fdbd4f1f567. (PM-028, `2b89edc`)
+- par-mux: plugin hooks read an allow-list environment, not the daemon's.
+  (IMP-001, `faa59e5`)
+- par-mux: hook frames with duplicate keys refuse at the door; a lone
+  surrogate in a hook frame names the real problem instead of a generic
+  failure; a BOM before a JSON hook frame no longer becomes a control
+  error; and a hook refusal is drained, not dropped, when the frame ends
+  the connection (a writer teardown race). (IMP-002, IMP-009, PM-039,
+  `5bf301c`, `2a9f080`, `e0ab8a9`, `f5f74ca`)
+- par-mux: non-UTF-8 argv is a usage error, not a client panic, and
+  undecodable and oversize refusals speak the connection's grammar. Also
+  fixed: unknown-command errors bound the echoed verb, a value-taking flag
+  at end of line requires a value, an unterminated quote in a command line
+  is a usage error, machine add refuses targets with whitespace or control
+  characters, machine targets split the documented host:port shape into
+  `ssh -p`, set-environment names use the portable grammar, a failed
+  state-dir preparation names the directory and the flag, and worktree
+  names reserve `@` (git's HEAD alias). (PM-019, PM-020, PM-021, PM-034,
+  PM-035, PM-036, PM-037, PM-038, PM-031, IMP-003, `d46f1ef`, `0ec6e03`,
+  `182dcf2`, `4b87b1d`, `4f28a3a`, `ee6327a`, `f3dfe62`, `ff00d80`,
+  `e01dccf`, `c33007a`)
+- par-mux: the last viewer's exit restores the window's pre-viewer extent,
+  and show-notification truncates at a grapheme boundary. (IMP-004,
+  IMP-005, `384cc43`, `8b80821`)
+- par-mux: send-keys refuses key-name-shaped tokens that name no key, and
+  the OTel flags validate at startup and speak the standard protocol
+  spellings. (IMP-007, IMP-008, `b57b96f`, `99aa0e8`)
+- par-term-emu-core: cells store text verbatim and conjoining jamo attach
+  to their base. A sixel image parks the cursor on its last occupied row,
+  and pane terminals seed the PTY's 10x20 cell-pixel default. DECXCPR
+  answers with the `?` prefix, page field, and DECOM-relative rows.
+  (PM-026, PM-006, IMP-006, `ca946d7`, `3f3e17b`, `efb35b3`, `0afdd1f`)
 
 ## [0.99.0] - 2026-12-12
 
@@ -3707,7 +3803,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...HEAD
+[0.100.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...v0.100.0
 [0.99.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...v0.99.0
 [0.98.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...v0.98.0
 [0.97.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.96.0...v0.97.0
