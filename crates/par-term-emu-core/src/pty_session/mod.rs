@@ -348,6 +348,14 @@ impl PtySession {
             rows,
             max_scrollback,
         )));
+        // PM-006: the image cell-span math (how many rows the cursor
+        // advances after a Sixel/OSC 1337 image) reads the core's cell
+        // dimensions, whose construction default (1, 2) disagrees with
+        // the PTY winsize pixel extent this session derives at 10x20 —
+        // a 120-px sixel scrolled ~60 rows instead of 6. Seed the same
+        // default the PTY advertises until a client reports
+        // `refresh-client -p` cell pixels.
+        terminal.write().set_cell_dimensions(10, 20);
         let recording_flag = terminal.read().recording_flag();
         let session = Self {
             terminal,
@@ -549,3 +557,24 @@ impl UpdateWaiter {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cell_dimension_seed_tests {
+    use super::*;
+
+    /// PM-006: the pane terminal's cell dimensions match the PTY winsize's
+    /// 10x20-pixel default, so the image cell-span math advances the
+    /// cursor the way the pane program and a host terminal lay out (a
+    /// 120-px sixel advances 6 rows, not ~60) until a client reports
+    /// `refresh-client -p` cell pixels.
+    #[test]
+    fn the_pane_terminal_seeds_the_ptys_cell_pixel_default() {
+        let session = PtySession::new(80, 24, 1000);
+        let (w, h) = session.terminal().read().cell_dimensions();
+        assert_eq!(
+            (w, h),
+            (10, 20),
+            "image cell-span math agrees with the winsize"
+        );
+    }
+}
