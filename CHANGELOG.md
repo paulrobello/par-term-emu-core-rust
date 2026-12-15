@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux: a raw rest-of-line argument keeps its apostrophe — the PM-034
+  quote-balance gate judged whole lines, so `rename-window -t @N it's docs`
+  was refused as "unterminated quote", and respawn-pane's shell line and
+  show-notification's title carried the same exposure. The gate now stops
+  where each raw tail begins (a name, a command line, a title are data,
+  not grammar) while flags and quoted-grammar payloads stay gated.
+  Found by par-term's 0.100.0 pin bump; carrying this in 0.100.1 unblocks
+  it. (card 01a277207652713589e21e35f76d0ec6)
+
 ## [0.100.0] - 2026-12-14
 
 ### Fixed

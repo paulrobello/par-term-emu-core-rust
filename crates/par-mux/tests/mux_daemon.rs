@@ -2587,6 +2587,42 @@ fn pane_exited_replay_with_no_held_panes_is_empty() {
 /// loss par-term's adoption starves on. `window-add-replay -t` rebuilds
 /// the same line from the live tree instead, so adoption is deterministic
 /// under eviction.
+/// rename-window's name is raw rest-of-line: an ordinary apostrophe is
+/// data, not a quote error (the 0.100.0 PM-034 gap par-term's pin bump
+/// found). The daemon round-trips the raw name — the attach rename modal
+/// sends raw too.
+#[test]
+fn a_window_rename_keeps_an_apostrophe_in_the_raw_name() {
+    let fixture = MuxFixture::new("apostrophe");
+    let path = fixture.socket();
+    let server = MuxServer::bind(path).expect("bind");
+    let _handle = std::thread::spawn(move || server.run());
+
+    let mut client = par_mux::mux::MuxClient::connect(path).expect("connect");
+    client
+        .send_checked("new-session -s apostrophe")
+        .expect("new-session");
+    let reply = client
+        .send_checked("list-windows -t apostrophe")
+        .expect("list-windows");
+    let win = reply.body[0]
+        .split_whitespace()
+        .next()
+        .expect("window id")
+        .to_string();
+    client
+        .send_checked(&format!("rename-window -t {win} it's docs"))
+        .expect("rename with apostrophe");
+    let reply = client
+        .send_checked("list-windows -t apostrophe")
+        .expect("list-windows");
+    assert!(
+        reply.body.iter().any(|l| l.contains("it's docs")),
+        "the raw name with its apostrophe round-trips: {:?}",
+        reply.body
+    );
+}
+
 #[test]
 fn window_add_replay_recovers_a_session_lost_to_ring_eviction() {
     use par_term_emu_core::tmux_control::TmuxNotification;

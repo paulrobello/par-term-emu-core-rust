@@ -4256,6 +4256,50 @@ fn an_unterminated_quote_is_refused() {
     assert!(parse_command("send-keys -t %0 -H 61 62").is_ok());
 }
 
+/// The raw rest-of-line tails are data, not grammar: their quotes are
+/// literal, so an ordinary apostrophe parses. Found as a 0.100.0
+/// regression by par-term's pin bump (rename-window "it's docs" refused
+/// as "unterminated quote"); respawn-pane's shell line and
+/// show-notification's title carry the same exposure, and the
+/// quoted-grammar payloads (set-buffer's shell_split, rename-session's
+/// single quoted word) keep the gate — there a quote is escapable
+/// syntax, so an unbalanced one is a real error.
+#[test]
+fn a_raw_tail_apostrophe_is_data_not_a_quote_error() {
+    // rename-window's name is raw: the apostrophe stays literal.
+    let cmd = parse_command("rename-window -t @5 it's docs").unwrap();
+    assert!(
+        matches!(&cmd, MuxCommand::RenameWindow { name, .. } if name == "it's docs"),
+        "the name keeps its apostrophe: {cmd:?}"
+    );
+    // respawn-pane's command line is raw (flags still gated).
+    let cmd = parse_command("respawn-pane -k -t %3 echo it's done").unwrap();
+    assert!(
+        matches!(&cmd, MuxCommand::RespawnPane { command: Some(c), .. } if c == "echo it's done"),
+        "the respawn command keeps its apostrophe: {cmd:?}"
+    );
+    // show-notification's title is raw.
+    let cmd = parse_command("show-notification it's done").unwrap();
+    assert!(
+        matches!(&cmd, MuxCommand::ShowNotification { title, .. } if title == "it's done"),
+        "the title keeps its apostrophe: {cmd:?}"
+    );
+    // The gate still judges the grammar head: an unclosed quote among the
+    // flags refuses on every raw-tail command.
+    let err = parse_command("rename-window -t 'proj docs").unwrap_err();
+    assert!(err.contains("unterminated quote"), "{err}");
+    let err = parse_command("respawn-pane -c 'unclosed -t %3 echo hi").unwrap_err();
+    assert!(err.contains("unterminated quote"), "{err}");
+    let err = parse_command("show-notification -b 'body over").unwrap_err();
+    assert!(err.contains("unterminated quote"), "{err}");
+    // Quoted-grammar payloads keep the gate: a bare unbalanced apostrophe
+    // in set-buffer's positional payload is still a grammar error, while
+    // the balanced form parses.
+    let err = parse_command("set-buffer don't").unwrap_err();
+    assert!(err.contains("unterminated quote"), "{err}");
+    assert!(parse_command("set-buffer \"don't\"").is_ok());
+}
+
 /// PM-019: a value-taking flag at end of line is a usage error, not a
 /// silently-dropped flag that still creates the object.
 #[test]

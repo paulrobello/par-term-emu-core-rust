@@ -417,7 +417,22 @@ impl PaneFactory for RecordingFactory {
 /// Two sessions: the first with a split window plus a second window, the
 /// second plain — enough shape that a round trip has something to lose.
 pub(super) fn populated_tree() -> MuxTree {
-    let mut tree = tree();
+    populated_tree_on(tree())
+}
+
+/// [`populated_tree`] over a caller-supplied factory: the quiet variant
+/// pins `sleep` panes so their generation advances only when a test
+/// writes into the terminal (the factory's documented test-quiet child).
+fn quiet_tree() -> MuxTree {
+    MuxTree::new(Box::new(ShellPaneFactory {
+        default_command: Some("sleep 300".to_string()),
+        ..Default::default()
+    }))
+}
+
+/// The multi-pane, multi-window shape the persist assertions build on,
+/// over any factory.
+pub(super) fn populated_tree_on(mut tree: MuxTree) -> MuxTree {
     let main = tree.new_session("main", 80, 24).unwrap();
     let main_window = tree.session(main).unwrap().windows[0];
     let first = tree.window(main_window).unwrap().panes()[0];
@@ -2887,7 +2902,7 @@ fn a_deferred_snapshot_carries_post_capture_output_and_a_stable_quiet_revision()
     // advances when its content does — and a second save of the
     // now-quiet pane keeps that exact revision file instead of writing
     // a new one.
-    let tree = populated_tree();
+    let tree = populated_tree_on(quiet_tree());
     let state = tree.try_to_persist_state().expect("capture reserves");
     let pane_id = PaneId(state.sessions[0].windows[0].panes[0].id);
     let terminal = tree.pane(pane_id).unwrap().terminal();

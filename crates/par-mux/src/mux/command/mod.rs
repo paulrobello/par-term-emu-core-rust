@@ -1503,6 +1503,53 @@ fn shell_quotes_balanced(line: &str) -> Result<(), String> {
     }
 }
 
+/// The byte offset where a command's raw rest-of-line tail begins, or
+/// None when the command has no raw tail (the whole line is grammar).
+/// Raw tails are data, not grammar — their quotes are literal (a window
+/// name `it's docs`, a respawn shell line, a notification title) — so the
+/// PM-034 balance gate judges only the head. The walks mirror the three
+/// raw-tail parsers exactly: rename-window's all-words `-t`-value scan
+/// and `split_leading_flags`'s `--`/flag walk for the other two. A tail
+/// the parser would not find (no `-t`, flags running to end of line)
+/// leaves the whole line gated, same as before.
+fn raw_tail_start(name: &str, line: &str) -> Option<usize> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix(name)?;
+    let mut pos = line.len() - rest.len();
+    match name {
+        "rename-window" => {
+            while let Some((_, end, word)) = next_shell_word(line, pos) {
+                pos = end;
+                if word == "-t" {
+                    return next_shell_word(line, pos).map(|(_, value_end, _)| value_end);
+                }
+            }
+            None
+        }
+        "respawn-pane" | "show-notification" => {
+            let (valued, bare): (&[&str], &[&str]) = if name == "respawn-pane" {
+                (&["-t", "-c"], &["-k"])
+            } else {
+                (&["-b"], &[])
+            };
+            while let Some((start, end, word)) = next_shell_word(line, pos) {
+                if word == "--" {
+                    return Some(end);
+                }
+                if valued.contains(&word.as_str()) {
+                    pos = next_shell_word(line, end).map_or(end, |(_, value_end, _)| value_end);
+                } else if bare.contains(&word.as_str()) {
+                    pos = end;
+                } else {
+                    return Some(start);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn next_shell_word(s: &str, from: usize) -> Option<(usize, usize, String)> {
     let mut chars = s[from..]
         .char_indices()
@@ -1882,15 +1929,24 @@ pub const COMMAND_SCHEMA_JSON: &str = include_str!("../../../schema/par-mux-comm
 /// `split_leading_flags`). `rename-window` joins the words after `-t`'s
 /// value (and an optional `--`) with single spaces.
 pub fn parse_command(line: &str) -> Result<MuxCommand, String> {
-    // PM-034: a quoting slip must not silently close at end of line — an
-    // open quote used to swallow the following flags into the name (a
-    // name 'proj -c /tmp' at rc 0 instead of a cwd). The grammar closes
-    // every quote it opens.
-    shell_quotes_balanced(line)?;
     let parts: Vec<&str> = line.split_whitespace().collect();
     let Some((name, args)) = parts.split_first() else {
         return Err("empty command".to_string());
     };
+    // PM-034: a quoting slip must not silently close at end of line — an
+    // open quote used to swallow the following flags into the name (a
+    // name 'proj -c /tmp' at rc 0 instead of a cwd). The grammar closes
+    // every quote it opens — but only where quotes ARE grammar. The raw
+    // rest-of-line tails (rename-window's name, respawn-pane's shell
+    // line, show-notification's title) are data: their clients send raw
+    // text and their quotes are literal, so a name like `it's docs` is
+    // ordinary (the 0.100.0 gap par-term's pin bump found; PM-034's gate
+    // refused every one of them as "unterminated quote"). The gate
+    // judges the grammar head only, where the raw-tail parsers stop
+    // reading flags — an unclosed quote there still refuses, and the
+    // exotic `-t`-after-name shape stays gated exactly as before.
+    let gate = raw_tail_start(name, line).map_or(line, |end| &line[..end]);
+    shell_quotes_balanced(gate)?;
     let a = Args {
         name,
         args,
