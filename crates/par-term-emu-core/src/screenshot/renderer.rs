@@ -2830,10 +2830,18 @@ mod tests {
         let plain = r
             .render_grid_with_borders(&grid, None, &[], &BorderStore::new(), WHITE)
             .unwrap();
-        // With a system CJK font the glyph spans both its cells; without one
-        // it is the main font's tofu, inside the first. Either way the two
-        // orders agree above.
-        if r.font_cache.cjk_font_data().is_some() {
+        // A font that draws the glyph spans both its cells; without one it
+        // is the main font's tofu, inside the first. Either way the two
+        // orders agree above. The condition is coverage of the code point,
+        // not a font having loaded: on a Linux host with no CJK font the
+        // cache's first entries are DejaVu and Liberation, which load and
+        // hand back their tofu.
+        let cjk = r.font_cache.cjk_font_data();
+        let draws_the_glyph = cjk
+            .as_deref()
+            .and_then(|data| swash::FontRef::from_index(data, 0))
+            .is_some_and(|font| font.charmap().map('世') > 0);
+        if draws_the_glyph {
             assert!(
                 ink(&plain, &r, 0, 0, cw..2 * cw) > 0,
                 "the wide glyph reaches into its spacer"
