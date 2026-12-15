@@ -75,6 +75,30 @@ jobs:
             --version "${{ steps.check.outputs.version }}" \
             --limit-gb "${{ vars.PYPI_PROJECT_LIMIT_GB || '10' }}"
 
+  # Release-commit test gate (card 01a27709be7476968a262778ff0db43a): the
+  # three suites a release's crates.io job gates on run HERE, ahead of the
+  # GitHub Release, so a red test fails the cut before anything publishes
+  # instead of leaving a half-published release. publish-crates keeps its
+  # own copies (skip_tests defaults false) so the ordered publish path
+  # stays self-contained.
+  rust-tests:
+    name: Rust tests (release gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [version-check]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Run release-gate Rust tests
+        run: |
+          cargo test --locked --lib --no-default-features
+          cargo test --locked -p par-term-emu-core --lib --no-default-features
+          cargo test --locked -p par-mux --lib --no-default-features --features mux
+
   # Publish to crates.io (after GitHub release) - the reusable workflow is
   # the single copy of the ordered publish sequence (ARC-004: the deployment
   # copy had drifted from publish-crates.yml, swallowing real derive-publish

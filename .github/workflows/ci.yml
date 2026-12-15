@@ -166,6 +166,13 @@ jobs:
         cargo test --locked -p par-term-emu-core --features ffi
         cargo test --locked -p par-term-emu-core --lib --features python,pty_session,screenshot,macro-yaml
 
+    - name: Run par-mux member tests (mux)
+      # The release-crate gate suite: before this line, the only CI run of
+      # the mux lib suite lived inside the crates.io publish job, so a
+      # flake there failed the cut after GitHub Release and PyPI had
+      # already landed (card 01a27709be7476968a262778ff0db43a).
+      run: cargo test --locked -p par-mux --lib --no-default-features --features mux
+
     # The --ignore entries are the only CI guard for the PTY test family:
     # since QA-111 removed the module-level skips, these files run in every
     # local `make test`/`make test-pty`, but GitHub runners hang on PTY I/O.
