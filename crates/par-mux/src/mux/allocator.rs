@@ -181,6 +181,18 @@ pub struct TrimPass {
 }
 
 impl TrimSchedule {
+    /// Note how many panes are open, outside a reap pass. The count is
+    /// judged when the reaper runs, and the reaper runs when panes exit
+    /// and otherwise on its backstop, so a burst that opens and closes
+    /// between two of those passes would leave the high-water mark where
+    /// the last pass set it. Nine panes held for a second and then
+    /// closed went uncounted once the backstop moved from 250 ms to 5 s.
+    pub fn note_open_panes(&mut self, panes_now: usize) {
+        if panes_now > self.most_panes {
+            self.most_panes = panes_now;
+        }
+    }
+
     /// Note the pane count of this pass. Returns the pass to trim on, when
     /// this is one.
     pub fn note_panes(&mut self, panes_now: usize, now: std::time::Instant) -> Option<TrimPass> {
@@ -336,6 +348,41 @@ mod tests {
         assert!(!panes_halved_since_trim(0, 7));
         assert!(!panes_halved_since_trim(0, 0));
         assert!(!panes_halved_since_trim(10, 10));
+    }
+
+    /// A burst that opens and closes between two reap passes counts as
+    /// having been open: the worker notes the count on its other passes,
+    /// and the reaper judges what it noted. Without those notes the
+    /// reaper's own count is the only one, and it reads zero.
+    #[test]
+    fn panes_opened_and_closed_between_two_reap_passes_still_count() {
+        let t0 = std::time::Instant::now();
+        let mut schedule = TrimSchedule::default();
+        for open in 0..=9 {
+            schedule.note_open_panes(open);
+        }
+        schedule.note_open_panes(0);
+        assert_eq!(
+            schedule.note_panes(0, t0),
+            Some(TrimPass {
+                most_panes: 9,
+                panes: 0,
+                first: true
+            })
+        );
+
+        // Fewer than eight never trigger a trim, noted or not.
+        let mut schedule = TrimSchedule::default();
+        for open in 0..=7 {
+            schedule.note_open_panes(open);
+        }
+        schedule.note_open_panes(0);
+        assert_eq!(schedule.note_panes(0, t0), None);
+
+        // The control: with no note between the passes the reaper sees a
+        // tree that never held a pane.
+        let mut schedule = TrimSchedule::default();
+        assert_eq!(schedule.note_panes(0, t0), None);
     }
 
     #[test]

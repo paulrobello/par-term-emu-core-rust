@@ -1685,9 +1685,10 @@ state save, because the saved snapshot is the largest thing it holds in
 between. Without it, 200 flooding panes at the opt-in budget left the daemon
 holding 1.3 GiB with no pane open; with it the daemon went from 1.7 GiB to
 16 MB within a second of the kill (measured 2026-12-11, Linux sandbox). The
-daemon notes the pane count each time its reaper runs, which is whenever
-panes exit and otherwise once a second, so a burst of panes that opens and
-closes between two of those passes is not counted.
+daemon notes how many panes are open on every pass of its cadence worker and
+judges that count when its reaper runs, which is whenever panes exit and
+otherwise once every five seconds, so a burst of panes that opens and closes
+between two reaps is still counted at the next one.
 
 ## Idle cost
 

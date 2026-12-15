@@ -1175,11 +1175,16 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         // that connected or left wakes the worker and is counted at once.
         {
             let t = tree.lock();
+            let open_panes = t.pane_count();
             crate::mux::metrics::Metrics::global().sync_gauges(
                 t.sessions().len() as i64,
-                t.pane_count() as i64,
+                open_panes as i64,
                 clients.lock().len() as i64,
             );
+            // The reaper judges this count; every pass records it, so a
+            // burst that opens and closes between two reap passes still
+            // counts as having been open.
+            trim.note_open_panes(open_panes);
         }
 
         // Output since the last scrape asks for the next one. So does a

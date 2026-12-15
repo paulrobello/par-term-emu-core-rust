@@ -4168,8 +4168,11 @@ fn the_daemon_trims_its_allocator_once_most_panes_have_closed() {
     for i in 1..=9 {
         client(&format!("new-session -s many{i} -- sleep 600"));
     }
-    // The daemon samples the pane count four times a second, so the nine
-    // have to be open that long for it to see them.
+    // Each spawn wakes the worker, whose pass notes how many panes are
+    // open. The hold keeps the nine open past the last of those passes
+    // before the kills have the reaper judge the count; the reaper itself
+    // runs on exits and otherwise only every five seconds, so it must not
+    // be the only pass that reads it.
     std::thread::sleep(Duration::from_millis(1000));
     kill_every_workspace();
     let text = wait_for_log(&stderr_path, "trimmed the allocator");

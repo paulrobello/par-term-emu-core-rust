@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux: the daemon trims its allocator again after a burst of panes
+  that opens and closes inside one reaper backstop. Since 0.99.0 moved
+  that backstop from 250 ms to 5 s, the pane count was read only when the
+  reaper ran, so the high-water mark missed any burst that no reap pass
+  happened to overlap, and the trim-after-close schedule (with its log
+  line) never started for one; the trim after each state save still ran.
+  The cadence worker now notes the open count on every pass and the
+  reaper judges what it noted. Card 6dda64c5.
+- Tests: the wide-glyph border screenshot test asserts the glyph's span
+  only when the font cache's first font really covers the code point. On
+  a Linux host with no CJK font the first loaded entries are DejaVu and
+  Liberation, which drew their tofu, so the old "a font loaded" guard
+  failed the test on every stock-Ubuntu CI runner. Card 811b6621.
+
 ## [0.100.1] - 2026-12-14
 
 Patch release: one regression from the 0.100.0 train, plus release-process
