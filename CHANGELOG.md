@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.1] - 2026-12-14
+
+Patch release: one regression from the 0.100.0 train, plus release-process
+hardening. No API, protocol, or FFI change against 0.100.0.
+
 ### Fixed
 - par-mux: a raw rest-of-line argument keeps its apostrophe — the PM-034
   quote-balance gate judged whole lines, so `rename-window -t @N it's docs`
@@ -15,7 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where each raw tail begins (a name, a command line, a title are data,
   not grammar) while flags and quoted-grammar payloads stay gated.
   Found by par-term's 0.100.0 pin bump; carrying this in 0.100.1 unblocks
-  it. (card 01a277207652713589e21e35f76d0ec6)
+  it. (card 01a277207652713589e21e35f76d0ec6, `78d8d2e6`)
+
+### Changed
+- Release process: the release workflow runs the three Rust suites the
+  crates.io publish gates on (the root lib, the core member lib, and the
+  par-mux lib under `mux`) in their own job ahead of the GitHub Release,
+  which needs it, so a red test fails a cut before anything publishes. At
+  the 0.100.0 cut that gate ran only inside the crates.io job: one
+  timing-dependent test failed there after the GitHub Release and PyPI
+  had already landed, and the rerun of that one job completed the
+  publish. (`8055b9c2`)
+- Tests: the persist quiet-revision test's panes are pinned to a quiet
+  child, so a spawned shell's startup output can no longer advance the
+  pane between its two saves. That was the flake behind the 0.100.0
+  crates.io rerun; the first fix only waited for the shell to go quiet
+  and failed again on a macOS CI runner. (`b603ad93`, `78d8d2e6`)
 
 ## [0.100.0] - 2026-12-14
 
@@ -3813,7 +3833,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...HEAD
+[0.100.1]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...v0.100.1
 [0.100.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...v0.100.0
 [0.99.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...v0.99.0
 [0.98.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.97.0...v0.98.0
