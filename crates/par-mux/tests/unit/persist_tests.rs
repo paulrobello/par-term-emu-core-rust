@@ -2913,8 +2913,31 @@ fn a_deferred_snapshot_carries_post_capture_output_and_a_stable_quiet_revision()
         "the write-time snapshot carries post-capture output; screen: {text:?}"
     );
     let rev1 = saved.grid_rev.clone().expect("the pane names a revision");
-    // A quiet second save keeps the same revision file on disk.
-    let quiet = tree.try_to_persist_state().expect("capture reserves");
+    // A quiet second save keeps the same revision file on disk. The
+    // fixture's panes run real shells whose startup output can still be
+    // landing (measured on a hosted runner during the 0.100.0 cut: two
+    // lines of shell noise advanced the generation between the saves),
+    // so wait for the generation to hold still before capturing and keep
+    // the capture only if it held — the same rule
+    // `two_phase_capture_matches_one_shot` applies to its captures.
+    let generation = || tree.pane(pane_id).unwrap().update_generation();
+    let mut quiet = None;
+    let mut gen = generation();
+    for _ in 0..120 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = generation();
+        if now != gen {
+            gen = now;
+            continue;
+        }
+        let candidate = tree.try_to_persist_state().expect("capture reserves");
+        if generation() == gen {
+            quiet = Some(candidate);
+            break;
+        }
+        gen = generation();
+    }
+    let quiet = quiet.expect("the pane's generation held still within the wait window");
     write_job(SaveOrigin::Command, &quiet, &target).unwrap();
     let saved2 = &load_at(&target).sessions[0].windows[0].panes[0];
     assert_eq!(
