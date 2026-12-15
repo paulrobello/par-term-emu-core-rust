@@ -75,12 +75,18 @@ jobs:
             --version "${{ steps.check.outputs.version }}" \
             --limit-gb "${{ vars.PYPI_PROJECT_LIMIT_GB || '10' }}"
 
+      # A red Rust test must not be able to publish, and a push to main
+      # starts no CI here, so the release run checks its own gate wiring
+      # before any build starts (card 01a2777b3cbc75cba3a237ff689ef5e2).
+      - name: Check release gate wiring
+        run: python3 scripts/check_release_gate_wiring.py
+
   # Release-commit test gate (card 01a27709be7476968a262778ff0db43a): the
-  # three suites a release's crates.io job gates on run HERE, ahead of the
-  # GitHub Release, so a red test fails the cut before anything publishes
-  # instead of leaving a half-published release. publish-crates keeps its
-  # own copies (skip_tests defaults false) so the ordered publish path
-  # stays self-contained.
+  # three suites a release's crates.io job gates on run HERE, and
+  # github-release names this job in its needs list, so a red test fails
+  # the cut before anything publishes instead of leaving a half-published
+  # release. publish-crates keeps its own copies (skip_tests defaults
+  # false) so the ordered publish path stays self-contained.
   rust-tests:
     name: Rust tests (release gate)
     runs-on: ubuntu-latest
@@ -659,12 +665,15 @@ jobs:
           path: release-web/*
           retention-days: 1
 
-  # Create GitHub release (before crates.io and PyPI)
+  # Create GitHub release (before crates.io and PyPI). rust-tests is in
+  # the needs list on purpose: without it the gate below is a leaf job
+  # that merely runs in parallel (card 01a2777b3cbc75cba3a237ff689ef5e2).
+  # scripts/check_release_gate_wiring.py pins this.
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [build-streaming-binaries, build-mux-binaries, linux, macos, windows, sdist, package-web-frontend, ios-xcframework]
+    needs: [rust-tests, build-streaming-binaries, build-mux-binaries, linux, macos, windows, sdist, package-web-frontend, ios-xcframework]
     environment: release
     permissions:
       contents: write

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Release process: `Create GitHub Release` now needs the release-gate Rust
+  test job. The 0.100.1 notes below say it did; the job's `needs` list had
+  not been edited, so the test only ran in parallel and happened to finish
+  first, and a red test would not have stopped the release.
+  `scripts/check_release_gate_wiring.py` pins the wiring (the release job
+  needs the gate, both publish jobs need the release job, and the gate
+  runs the suites the crates.io publish gates on); the release workflow
+  runs it in its own version check before any build, and CI runs it too.
+  Card 01a2777b3cbc75cba3a237ff689ef5e2.
 - par-mux: the daemon trims its allocator again after a burst of panes
   that opens and closes inside one reaper backstop. Since 0.99.0 moved
   that backstop from 250 ms to 5 s, the pane count was read only when the

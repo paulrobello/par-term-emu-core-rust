@@ -71,6 +71,13 @@ jobs:
       - name: Check core member lockstep version (ARC-007)
         run: python3 scripts/check_core_version.py
 
+      # github-release has to need the release-gate test job; it was a
+      # leaf job once (card 01a2777b3cbc75cba3a237ff689ef5e2).
+      - name: Check release gate wiring
+        run: |
+          python3 scripts/check_release_gate_wiring.py --self-test
+          python3 scripts/check_release_gate_wiring.py
+
       - name: Resolve os scope
         id: os-scope
         run: |
