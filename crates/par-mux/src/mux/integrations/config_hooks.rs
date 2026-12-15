@@ -1593,12 +1593,21 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("runs the hook");
-        child
+        // A hook that refuses its action exits before it reads, so the
+        // payload can meet a closed pipe. That is the refusal the accept
+        // loop below reports; any other write error is the test's own.
+        if let Err(err) = child
             .stdin
             .take()
             .expect("stdin")
             .write_all(payload.as_bytes())
-            .expect("feeds the payload");
+        {
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::BrokenPipe,
+                "feeds the payload: {err}"
+            );
+        }
 
         listener.set_nonblocking(true).expect("nonblocking accept");
         let started = Instant::now();
