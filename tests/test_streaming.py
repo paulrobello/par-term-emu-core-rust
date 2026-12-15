@@ -594,9 +594,13 @@ async def test_declaring_viewer_receives_border_rows_with_its_refresh(
         await websocket.send(
             encode_client_message("cell_border_support", features=BORDER_FEATURES)
         )
-        # A top edge on row 2, columns 2-5, painted by the shell.
+        # A top edge on row 2, columns 2-5, painted by the shell. The move
+        # that follows parks the cursor on an empty row: a shell prints its
+        # next prompt wherever the cursor is, and bash would print it over
+        # the painted cells (zsh starts a new line instead).
         pty_terminal.write_str(
-            "printf '\\033[2;2H\\033P1+bcell-border;set;3;16;fg;0;0;1;4\\033\\\\'\n"
+            "printf "
+            "'\\033[2;2H\\033P1+bcell-border;set;3;16;fg;0;0;1;4\\033\\\\\\033[20;1H'\n"
         )
         border_rows = None
         deadline = asyncio.get_running_loop().time() + 10.0
@@ -612,7 +616,9 @@ async def test_declaring_viewer_receives_border_rows_with_its_refresh(
                 except TimeoutError:
                     continue
                 decoded = decode_server_message(message)
-                if decoded["type"] == "cell_borders" and decoded["rows"]:
+                # A snapshot taken before the shell drew anything has no
+                # bordered rows, and the dict then carries no `rows` key.
+                if decoded["type"] == "cell_borders" and decoded.get("rows"):
                     border_rows = decoded
                     break
         assert border_rows is not None, (
