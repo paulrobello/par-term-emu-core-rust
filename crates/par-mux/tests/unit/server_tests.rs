@@ -4984,6 +4984,33 @@ fn a_dead_agent_is_cleared_by_the_confirm_scrape_without_further_output() {
     let (reply, _) = handle_report(report, &tree);
     assert!(reply.contains("\"result\":\"ok\""), "{reply}");
 
+    // Scrape 1 must not answer Unknown: a first scrape that cannot prove
+    // anything (the sleep's argv unreadable mid-exec, the fresh-spawn
+    // window) records no liveness miss, so no confirm deadline is armed
+    // and the claim waits for the hour backstop — the mechanism the
+    // unknown-first-scrape tick test pins, and the only way this test
+    // can fail its first assert. Start the worker only once the real
+    // table names the sleep, the wait
+    // the_real_table_keeps_a_claim_for_a_process_in_the_pane_tree uses.
+    let child = tree
+        .lock()
+        .pane(pane_id)
+        .expect("pane exists")
+        .child_pid()
+        .expect("the pane spawned a child");
+    let settled_by = Instant::now() + Duration::from_secs(10);
+    loop {
+        match crate::mux::foreground::ProcessTable::snapshot()
+            .map(|table| table.agent_alive(child, "sleep"))
+        {
+            Some(crate::mux::foreground::Liveness::Matches) => break,
+            _ if Instant::now() >= settled_by => {
+                panic!("the sleep stand-in never became visible to the real process table")
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+
     let clock = Arc::new(crate::mux::background::Signal::new());
     let shutdown = ShutdownSignal::new().expect("a wake pipe");
     let idle: Arc<IdleCounters> = Arc::default();

@@ -1159,6 +1159,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_unknown_first_scrape_records_no_miss_and_arms_no_confirm_deadline() {
+        // The CI flake of the confirm-scrape test (card 01a277ff), forced:
+        // the FIRST scrape answering Unknown records no liveness miss, so
+        // liveness_confirm_pending stays false and the cadence worker arms
+        // no confirm deadline — the claim then waits for the scrape
+        // backstop instead of clearing one interval later. Both probe
+        // paths that answer Unknown are forced through the fixed-argv
+        // seam: the child's argv unreadable (the fresh-spawn mid-exec
+        // state) and the child absent from the table.
+        let (tree, pane_id) = tree_with_pane();
+        hook_claim(&tree, pane_id, "pi");
+        let engine = ScrapeEngine::load(None);
+        let child = fixture_child(&tree, pane_id);
+
+        // Cause 1: present in the table, argv unreadable (mid-exec).
+        let blind_child = ProcessTable::with_fixed_argv(&[(child as i32, 1, None)]);
+        assert!(scrape_tick_with(&tree, &engine, Some(&blind_child)).is_empty());
+        {
+            let guard = tree.lock();
+            let claim = guard
+                .pane(pane_id)
+                .expect("pane exists")
+                .agent_claim()
+                .expect("Unknown keeps the claim");
+            assert_eq!(claim.liveness_misses, None, "Unknown records no miss");
+        }
+        assert!(
+            !liveness_confirm_pending(&tree),
+            "no miss anywhere, so the worker arms no confirm deadline"
+        );
+
+        // Cause 2: the child missing from the table entirely.
+        let absent_child = ProcessTable::with_fixed_argv(&[]);
+        assert!(scrape_tick_with(&tree, &engine, Some(&absent_child)).is_empty());
+        {
+            let guard = tree.lock();
+            let claim = guard
+                .pane(pane_id)
+                .expect("pane exists")
+                .agent_claim()
+                .expect("Unknown keeps the claim");
+            assert_eq!(claim.liveness_misses, None, "still no miss recorded");
+        }
+        assert!(
+            !liveness_confirm_pending(&tree),
+            "still no deadline input after the absent-child tick"
+        );
+
+        // The contrast that makes the deadline: one readable, proving
+        // tick records the first miss and turns the flag on, and the
+        // next readable tick confirms and clears.
+        let dead = ProcessTable::with_fixed_argv(&[(child as i32, 1, argv(&["-bash"]))]);
+        assert!(scrape_tick_with(&tree, &engine, Some(&dead)).is_empty());
+        assert!(
+            liveness_confirm_pending(&tree),
+            "a recorded miss is the confirm deadline's input"
+        );
+        assert_eq!(
+            scrape_tick_with(&tree, &engine, Some(&dead)),
+            vec![TmuxNotification::AgentReleased {
+                pane_id: pane_id.to_string(),
+                agent: "pi".to_string(),
+            }],
+            "two proving scrapes clear the claim exactly as without the blind ticks"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_real_table_clears_a_claim_no_process_can_match() {
