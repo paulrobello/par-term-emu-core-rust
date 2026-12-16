@@ -371,6 +371,17 @@ fn fixture_pane_shell() -> Option<PathBuf> {
 
 /// The spawn the two policy helpers share: `--socket`, `--state-dir`,
 /// `PAR_MUX_CONFIG` when given, null stdio.
+/// The platform's empty file, for a hermetic config default.
+#[cfg(windows)]
+fn empty_config_path() -> &'static str {
+    "NUL"
+}
+
+#[cfg(not(windows))]
+fn empty_config_path() -> &'static str {
+    "/dev/null"
+}
+
 fn spawn_daemon_on(
     socket: &Path,
     config: Option<&Path>,
@@ -403,7 +414,12 @@ fn spawn_daemon_on(
     if let Some(config) = config {
         command.env("PAR_MUX_CONFIG", config);
     } else {
-        command.env_remove("PAR_MUX_CONFIG");
+        // Hermetic default: an empty config file, not the env-var removal
+        // that sends the daemon down its default discovery path — which
+        // lands on the host's personal ~/.config/par-mux/config.toml and
+        // leaks user settings (roster columns, notification delivery, …)
+        // into tests that assume the shipped defaults.
+        command.env("PAR_MUX_CONFIG", empty_config_path());
     }
     for (key, value) in env {
         command.env(key, value);
