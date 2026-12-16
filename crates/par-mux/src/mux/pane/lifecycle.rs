@@ -416,6 +416,12 @@ impl ShellPaneFactory {
             session.set_env(name, value);
         }
         session.set_env("PAR_MUX_PANE_ID", &id.to_string());
+        // The contract marker is unconditional: it only names this process a
+        // par-mux pane (hooks and host shell profiles key on it) and carries
+        // no privilege — every pane a factory spawns is marked, fixture
+        // panes included. Only the socket variables below are gated on the
+        // factory's socket path.
+        session.set_env("PAR_MUX_ENV", "1");
         if let Some(control) = &self.socket_path {
             match pane_socket {
                 // Endpoint mode, endpoint bound: PAR_MUX_SOCKET names the
@@ -424,24 +430,19 @@ impl ShellPaneFactory {
                 // the factory flag, or PAR_MUX_CONTROL=1 in the session env.
                 Some(pane_sock) => {
                     session.set_env("PAR_MUX_SOCKET", pane_sock);
-                    session.set_env("PAR_MUX_ENV", "1");
                     if self.expose_control_socket || session_granted {
                         session.set_env("PAR_MUX_CONTROL_SOCKET", control);
                     }
                 }
                 // Endpoint mode but no endpoint bound for this pane (the
                 // per-daemon cap, or the path over the platform
-                // socket-address limit): the contract marker still names
-                // this a pane, but NO socket is exported — least privilege
-                // does not fall back to the full control socket.
-                None if self.pane_endpoint_tx.is_some() => {
-                    session.set_env("PAR_MUX_ENV", "1");
-                }
+                // socket-address limit): NO socket is exported — least
+                // privilege does not fall back to the full control socket.
+                None if self.pane_endpoint_tx.is_some() => {}
                 // Endpoints off: the full-socket contract, byte-identical
                 // to the pre-ENH-039 behavior.
                 None => {
                     session.set_env("PAR_MUX_SOCKET", control);
-                    session.set_env("PAR_MUX_ENV", "1");
                 }
             }
         }

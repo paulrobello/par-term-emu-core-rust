@@ -4864,7 +4864,7 @@ fn pane_output_wakes_the_cadence_worker_for_a_scrape() {
     ));
     dispatch(
         &format!(
-            "new-session -s s -x 80 -y 24 -- /bin/sh -c 'while [ ! -f \"$0\" ]; do sleep 0.05; done; echo hi' {}",
+            "new-session -s s -x 80 -y 24 -- /bin/sh -c 'while [ ! -f \"$0\" ]; do sleep 0.05; done; echo hi; sleep 300' {}",
             print_flag.display()
         ),
         1,
