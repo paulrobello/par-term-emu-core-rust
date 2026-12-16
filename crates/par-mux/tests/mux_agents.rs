@@ -716,6 +716,35 @@ fn client_snapshot_matches_the_individual_queries() {
         "the claim broadcast",
     );
 
+    // The split pane's shell titles itself at its first prompt (a Debian
+    // bashrc PROMPT_COMMAND), and the emission is asynchronous: a snapshot
+    // taken before it lands disagrees with the pane-title read after it
+    // (measured on e2b Linux: "user@e2b: ~" arrived between the two reads).
+    // Settle the split pane's title before capturing — poll until two
+    // consecutive reads agree or the bound expires; a shell that never
+    // titles keeps both reads empty.
+    let split_pane = control
+        .body_lines(&format!("list-panes -t {window}"))
+        .iter()
+        .map(|l| l.split_whitespace().next().unwrap().to_string())
+        .find(|p| *p != first_pane)
+        .expect("the split pane");
+    let mut title_of = |pane: &str| -> String {
+        control
+            .body_lines(&format!("pane-title -t {pane}"))
+            .join(" ")
+    };
+    let settle_deadline = Instant::now() + Duration::from_secs(3);
+    let mut prev = title_of(&split_pane);
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = title_of(&split_pane);
+        if now == prev || Instant::now() > settle_deadline {
+            break;
+        }
+        prev = now;
+    }
+
     let snapshot = control.body_lines(&format!("client-snapshot -t {window}"));
     // Position-independent header lookup: %output/%pane-damage pushes from
     // the live panes can race the reply and land ahead of the header, and
