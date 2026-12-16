@@ -23,6 +23,13 @@ struct Fixture {
     tree: Arc<Mutex<MuxTree>>,
     clients: crate::mux::server::Clients,
     config: Option<Arc<Mutex<crate::mux::config::EffectiveConfig>>>,
+    /// Holds the fixture's temp socket dir for the fixture's lifetime: the
+    /// pane env contract (PAR_MUX_PANE_ID/PAR_MUX_ENV/PAR_MUX_SOCKET) is
+    /// only exported when the factory carries a socket path, and the
+    /// contract is what keeps a host whose interactive shell startup
+    /// prompts (an ssh-add passphrase) from wedging the pane shell before
+    /// the test's typed commands run.
+    _socket_dir: tempfile::TempDir,
 }
 
 const PANE: PaneId = PaneId(0);
@@ -55,12 +62,16 @@ impl Fixture {
     }
 
     fn bare(eff: crate::mux::config::EffectiveConfig) -> Self {
+        let socket_dir = tempfile::tempdir().expect("the fixture socket temp dir");
+        let socket = socket_dir.path().join("socket").display().to_string();
         Self {
-            tree: Arc::new(Mutex::new(MuxTree::new(Box::new(
-                ShellPaneFactory::default(),
-            )))),
+            tree: Arc::new(Mutex::new(MuxTree::new(Box::new(ShellPaneFactory {
+                socket_path: Some(socket),
+                ..Default::default()
+            })))),
             clients: Arc::new(Mutex::new(Vec::new())),
             config: Some(Arc::new(Mutex::new(eff))),
+            _socket_dir: socket_dir,
         }
     }
 
