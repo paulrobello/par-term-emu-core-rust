@@ -292,7 +292,7 @@ fn the_agent_arc_lives_and_dies_with_the_daemon() {
     let mut first = spawn_daemon(&fixture);
     wait_listening(path);
     let mut control = Control::connect(path);
-    control.command("new-session -s agents -- /bin/sh -c 'exec -a kimi sleep 300'");
+    control.command("new-session -s agents -- /bin/bash -c 'exec -a kimi sleep 300'");
     let pane = control
         .body_lines("list-panes")
         .first()

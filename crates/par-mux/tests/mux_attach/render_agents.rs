@@ -1095,9 +1095,7 @@ fn render_mode_settings_keys_tab_lists_the_respawn_chord() {
 /// race rides (the landing's own `%client-session-changed` broadcast can
 /// beat its `switch-client` reply; the scripted twin in
 /// render/tests/session.rs pins that ordering deterministically).
-/// Alternating clicks across the two workspaces give the race several
-/// windows per run; every landing is read back through a keystroke probe
-/// (the bytes a click routes the focused pane to receive).
+/// A keystroke probe verifies focus after the landing.
 #[cfg(unix)]
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
@@ -1125,11 +1123,23 @@ fn render_mode_cross_workspace_roster_click_lands_the_clicked_agents_pane() {
         .next()
         .expect("the lab pane")
         .to_string();
-    let pane_lab_agent = common::send(&mut client, &format!("split-window -h -t {pane_lab_first}"))
-        .expect("split")
-        .join("")
-        .trim()
-        .to_string();
+    // The liveness sweep drops hook claims whose agent is absent from the pane tree.
+    // cat keeps the claimed argv[0] and echoes the focus probe without a shell prompt.
+    common::send(
+        &mut client,
+        &format!("respawn-pane -k -t {pane_main} -- /bin/bash -c 'exec -a maingent /bin/cat'"),
+    )
+    .expect("main agent");
+    let pane_lab_agent = common::send(
+        &mut client,
+        &format!(
+            "split-window -h -t {pane_lab_first} -- /bin/bash -c 'exec -a crossagent /bin/cat'"
+        ),
+    )
+    .expect("split")
+    .join("")
+    .trim()
+    .to_string();
     assert!(
         pane_lab_agent.starts_with('%') && pane_lab_agent != pane_lab_first,
         "the split returned a second pane: {pane_lab_agent:?}"
@@ -1294,10 +1304,7 @@ fn render_mode_cross_workspace_roster_click_lands_the_clicked_agents_pane() {
 
     // The inbound cross-workspace landing, probe-verified: the clicked
     // pane (the window's SECOND pane) receives the keystrokes, the first
-    // pane and the left-behind main pane receive nothing. One leg only:
-    // the hook-report test claims are released by the agent liveness
-    // sweep within seconds, so a return leg would race the roster rows
-    // rather than the landing.
+    // pane and the left-behind main pane receive nothing.
     let took = click_and_land(
         &mut host,
         &mut all,

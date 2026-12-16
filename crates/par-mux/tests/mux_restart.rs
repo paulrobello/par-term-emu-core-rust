@@ -842,6 +842,7 @@ fn run_restart_cli(fixture: &MuxFixture) -> std::process::Child {
         .arg("--state-dir")
         .arg(fixture.state_dir())
         .arg("--restart")
+        .env("PAR_MUX_CONFIG", fixture.config_path())
         .env_remove("PAR_MUX_ENV")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1281,7 +1282,7 @@ fn a_restart_reruns_a_flagged_panes_start_command_with_the_resume_session_id() {
             // hook claim only when the process table finds the claimed
             // agent in the pane's tree, and the restart below asserts the
             // identity reaches the wrapper.
-            "printf 'wrapper resume=%s\\n' \"${{PAR_MUX_RESUME_SESSION_ID:-unset}}\" >> {}; exec -a claude sleep 300",
+            "printf 'wrapper resume=%s\\n' \"${{PAR_MUX_RESUME_SESSION_ID:-unset}}\" >> {}; exec /bin/bash -c 'exec -a claude sleep 300'",
             marker.display()
         );
         command(

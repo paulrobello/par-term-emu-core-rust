@@ -3475,6 +3475,9 @@ fn daemon_exits_log_their_reason() {
         .expect("tempdir");
     let bin = env!("CARGO_BIN_EXE_par-mux");
 
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").expect("empty daemon config");
+
     // `--stop`: the exit reason rides the daemon's stderr.
     let socket = dir.path().join("reasons.sock");
     let state_dir = dir.path().join("state");
@@ -3489,6 +3492,7 @@ fn daemon_exits_log_their_reason() {
         ])
         .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
         .stdout(std::process::Stdio::null())
+        .env("PAR_MUX_CONFIG", &config)
         .env_remove("PAR_MUX_ENV")
         .spawn()
         .expect("the daemon spawns");
@@ -3523,6 +3527,7 @@ fn daemon_exits_log_their_reason() {
         ])
         .stderr(std::fs::File::create(&stderr_path).expect("stderr file"))
         .stdout(std::process::Stdio::null())
+        .env("PAR_MUX_CONFIG", &config)
         .env_remove("PAR_MUX_ENV")
         .spawn()
         .expect("the empty daemon spawns");
