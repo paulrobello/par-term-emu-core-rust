@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.2] - 2026-12-16
+
+Patch release: two par-mux daemon fixes, one pane-env contract widening,
+release-process hardening, and a test-fixture hardening pass against the
+Ubuntu-runner flake class. No API, protocol, or FFI change against 0.100.1.
+
 ### Fixed
 - Release process: `Create GitHub Release` now needs the release-gate Rust
   test job. The 0.100.1 notes below say it did; the job's `needs` list had
@@ -16,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needs the gate, both publish jobs need the release job, and the gate
   runs the suites the crates.io publish gates on); the release workflow
   runs it in its own version check before any build, and CI runs it too.
-  Card 01a2777b3cbc75cba3a237ff689ef5e2.
+  Card 01a2777b3cbc75cba3a237ff689ef5e2. (`064b4112`)
 - par-mux: the daemon trims its allocator again after a burst of panes
   that opens and closes inside one reaper backstop. Since 0.99.0 moved
   that backstop from 250 ms to 5 s, the pane count was read only when the
@@ -24,12 +30,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   happened to overlap, and the trim-after-close schedule (with its log
   line) never started for one; the trim after each state save still ran.
   The cadence worker now notes the open count on every pass and the
-  reaper judges what it noted. Card 6dda64c5.
+  reaper judges what it noted. Card 6dda64c5. (`fa147899`)
+- par-mux: every pane now carries the `PAR_MUX_ENV` identity marker
+  regardless of socket gating. The marker shipped only under the factory's
+  socket-path gate, so panes from a socket-less factory — every fixture
+  tree and any library embedder without a control socket — carried no pane
+  identity at all, while a real daemon's panes always did. The marker
+  carries no privilege (it names the process a pane; hooks and host shell
+  profiles key on it), the socket variables stay gated on the socket path,
+  and the least-privilege comment stays with them. (`8d223e00`)
+- Tests: the mux integration fixtures no longer inherit the host's daemon
+  config, keep agent-fixture identities alive across Linux shells, settle
+  pane titles before asserting, park diagnostic prints behind a flag gate,
+  and a refused hook action no longer panics the asset helper on a closed
+  pipe — the flake class behind the intermittent Ubuntu-runner failures on
+  main. (`0b05f155`, `be1d513a`, `2a09f868`, `ebd7d989`)
 - Tests: the wide-glyph border screenshot test asserts the glyph's span
   only when the font cache's first font really covers the code point. On
   a Linux host with no CJK font the first loaded entries are DejaVu and
   Liberation, which drew their tofu, so the old "a font loaded" guard
-  failed the test on every stock-Ubuntu CI runner. Card 811b6621.
+  failed the test on every stock-Ubuntu CI runner. Card 811b6621. (`0abb9c53`)
 
 ## [0.100.1] - 2026-12-14
 
@@ -3857,7 +3877,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...HEAD
+[0.100.2]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...v0.100.2
 [0.100.1]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...v0.100.1
 [0.100.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...v0.100.0
 [0.99.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.98.0...v0.99.0
