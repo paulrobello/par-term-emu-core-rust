@@ -1654,6 +1654,11 @@ struct FakeScript {
     close_on: Option<String>,
 }
 
+/// Windows pipe names cannot be rebound while a prior instance's handles
+/// survive, and the daemon's bind contract is first-instance-only, so every
+/// fake daemon in one test process gets its own name.
+static FAKE_DAEMON_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn fake_daemon(
     tag: &str,
     script: FakeScript,
@@ -1671,7 +1676,11 @@ fn fake_daemon(
         close_on,
     } = script;
     let mut path = std::env::temp_dir();
-    path.push(format!("par-mux-render-{tag}-{}.sock", std::process::id()));
+    path.push(format!(
+        "par-mux-render-{tag}-{}-{}.sock",
+        std::process::id(),
+        FAKE_DAEMON_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
     let _ = std::fs::remove_file(&path);
     let listener = crate::mux::bind_local_listener(&path).expect("bind");
     let (tx, rx) = std::sync::mpsc::channel();

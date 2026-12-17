@@ -409,6 +409,7 @@ fn hook_env_allowed(name: &str) -> bool {
         "PATHEXT",
         "APPDATA",
         "LOCALAPPDATA",
+        "TERM",
     ];
     name.starts_with("LC_") || SHELL_ENV.contains(&name)
 }
