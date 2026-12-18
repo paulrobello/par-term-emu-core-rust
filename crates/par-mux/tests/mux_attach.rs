@@ -29,6 +29,8 @@ mod render_input;
 mod render_latency;
 #[path = "mux_attach/render_layout.rs"]
 mod render_layout;
+#[path = "mux_attach/render_layout_wave.rs"]
+mod render_layout_wave;
 #[cfg(unix)]
 #[path = "mux_attach/render_reflow.rs"]
 mod render_reflow;
