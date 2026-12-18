@@ -7,7 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.3] - 2026-12-17
+
+Patch release: the crates.io publish is gated on packaged forms and the
+registry graph, and the two windows-latest mux CI legs are fixed. par-mux
+moves to 0.100.3 with the rest of the train because its packaged form
+changed after 0.100.2 (the Windows fixes), which the new gate reports as
+STALE under the old version. No API, protocol, or FFI change against 0.100.2.
+
 ### Fixed
+- par-mux: both windows-latest mux CI legs pass again. The attach render
+  fixture's fake-daemon socket name carried only a tag and the pid, so the
+  one test that binds two fake daemons in sequence met the daemon bind
+  contract's first-instance-only rule on Windows while the first listener's
+  handle was still releasing; every call now appends a sequence number
+  (macOS and Linux path shape unchanged). The hook-env allow-list for
+  Windows now carries `TERM`, as the Unix list already did, so a seeded
+  `TERM` survives into a plugin hook's environment. Card
+  01a282ffda1174f7b3cbfaad9982aa3a. (`6ceb2910`)
 - Release process: the release run now checks what it publishes against
   crates.io. Each member was published only when its version was missing
   from the registry, so a member whose packaged files or inherited
@@ -26,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_release_gate_wiring.py` pins where each check sits. `make
   check-published` and `make check-publish-graph` run them locally; their
   offline self-tests run in `make checkall` and `make release-check`.
-  Card 01a28736d8ad71dba29610a8cf5dfbaa.
+  Card 01a28736d8ad71dba29610a8cf5dfbaa. (`9b4d02ec`)
 
 ## [0.100.2] - 2026-12-16
 
@@ -3898,7 +3915,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...HEAD
+[0.100.3]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...v0.100.3
 [0.100.2]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...v0.100.2
 [0.100.1]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...v0.100.1
 [0.100.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.99.0...v0.100.0
