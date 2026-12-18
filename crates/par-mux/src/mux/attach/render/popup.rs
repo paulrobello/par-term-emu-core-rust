@@ -14,6 +14,7 @@
 //! the scratch window.
 
 use super::cell_borders::BorderRef;
+use super::hyperlinks::LinkRef;
 use super::paint::{map_color, map_flags};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
@@ -263,6 +264,9 @@ impl PaneRenderer {
                             id: core.border_id(),
                         },
                     );
+                }
+                if let (Some(pane), Some(id)) = (popup_pane, core.flags().hyperlink_id) {
+                    self.frames.set_link(x, y, LinkRef { pane, id: id.get() });
                 }
                 if core.width() == 2 && col + 1 < cols && x + 1 < width {
                     self.frames.buffer[(x + 1, y)].set_diff_option(CellDiffOption::Skip);

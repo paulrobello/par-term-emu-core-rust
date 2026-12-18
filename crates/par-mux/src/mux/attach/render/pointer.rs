@@ -93,6 +93,7 @@ mod tests {
             &mut self,
             _diff: &[(u16, u16, RtCell)],
             _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+            _links: &[(u32, crate::mux::attach::render::CellLink)],
         ) {
         }
         fn repaint_all(&mut self) {}

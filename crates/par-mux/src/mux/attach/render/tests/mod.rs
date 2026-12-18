@@ -26,6 +26,7 @@ mod border_colors;
 mod cell_borders;
 mod chords;
 mod copy_mode_tests;
+mod hyperlinks;
 mod kitty;
 mod popup;
 mod replay_retry;
@@ -1273,6 +1274,7 @@ impl FlushSink for CursorSink {
         &mut self,
         _diff: &[(u16, u16, RtCell)],
         _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
     ) {
     }
     fn repaint_all(&mut self) {}
@@ -1429,6 +1431,7 @@ impl FlushSink for AnchorSink {
         &mut self,
         _diff: &[(u16, u16, RtCell)],
         _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
     ) {
     }
     fn repaint_all(&mut self) {}
@@ -1813,6 +1816,7 @@ impl FlushSink for RecordingSink {
         &mut self,
         diff: &[(u16, u16, RtCell)],
         _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
     ) {
         self.cells.extend_from_slice(diff);
     }
@@ -1859,6 +1863,7 @@ impl FlushSink for CellSink {
         &mut self,
         diff: &[(u16, u16, RtCell)],
         _borders: &[(u32, crate::mux::attach::render::CellBorder)],
+        _links: &[(u32, crate::mux::attach::render::CellLink)],
     ) {
         self.cells.extend(diff.iter().cloned());
     }

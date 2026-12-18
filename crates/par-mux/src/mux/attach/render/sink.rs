@@ -1,6 +1,7 @@
 //! The stdout flush sink: run-length frame encoding and the host cursor's DECSCUSR placement.
 
 use super::cell_borders::{encode_frame, CellBorder};
+use super::hyperlinks::CellLink;
 use super::FlushSink;
 use par_term_emu_core::cursor::CursorStyle;
 use ratatui::buffer::Cell as RtCell;
@@ -14,8 +15,13 @@ use std::io::Write as _;
 pub(super) struct StdoutSink;
 
 impl FlushSink for StdoutSink {
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBorder)]) {
-        let out = encode_frame(diff, borders);
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, CellLink)],
+    ) {
+        let out = encode_frame(diff, borders, links);
         super::trace_input(format_args!(
             "frame flush {} cells {} bytes",
             diff.len(),
@@ -198,7 +204,7 @@ mod tests {
             (0, 4, cell("e", RtColor::Indexed(2))), // row change + style
             (1, 4, cell("f", RtColor::Indexed(2))),
         ];
-        let out = encode_frame(&diff, &[]);
+        let out = encode_frame(&diff, &[], &[]);
         assert_eq!(
             out,
             concat!(
@@ -227,7 +233,7 @@ mod tests {
             (4, 7, trailing),
             (5, 7, cell("y", RtColor::Reset)),
         ];
-        let out = encode_frame(&diff, &[]);
+        let out = encode_frame(&diff, &[], &[]);
         assert_eq!(
             out,
             concat!(

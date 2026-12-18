@@ -17,6 +17,7 @@
 //! own SGR 0 clears the pen anyway) ever runs with a pen set, and later
 //! host output never picks one up.
 
+use super::hyperlinks::{push_link, CellLink};
 use par_term_emu_core::cell_borders::{
     encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen, pen_transition_is_lossy,
     BorderOutside, BorderSet, CellBorderFeatures,
@@ -210,8 +211,17 @@ impl super::WindowSession {
 /// a bordered one gets a pen-clear; the frame ends with a pen reset when
 /// the last pen was set. Without `borders` the output is the plain
 /// frame's, byte for byte.
-pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBorder)]) -> String {
+pub(super) fn encode_frame(
+    diff: &[(u16, u16, RtCell)],
+    borders: &[(u32, CellBorder)],
+    links: &[(u32, CellLink)],
+) -> String {
     let mut out = String::with_capacity(diff.len() * 8);
+    // The OSC 8 link open on the host, and the next unread entry of
+    // `links`. OSC 8 state is independent of SGR, so a style run neither
+    // closes nor reopens it.
+    let mut open_link: Option<&CellLink> = None;
+    let mut next_link = 0;
     // Where the terminal cursor sits after the last emitted cell, in
     // 0-based ratatui coordinates.
     let mut cursor: Option<(u16, u16)> = None;
@@ -254,6 +264,17 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
             out.push_str(&encode_pen_transition(pen, target));
             pen = target;
         }
+        let link = links
+            .get(next_link)
+            .filter(|(at, _)| *at as usize == index)
+            .map(|(_, link)| link);
+        if link.is_some() {
+            next_link += 1;
+        }
+        if open_link != link {
+            push_link(&mut out, link);
+            open_link = link;
+        }
         out.push_str(cell.symbol());
         cursor = Some((x + symbol_width(cell.symbol()), y));
         if let Some((base, spacer)) = border.and_then(|border| border.repaint) {
@@ -274,6 +295,9 @@ pub(super) fn encode_frame(diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBor
         if border.is_some() {
             next_border += 1;
         }
+    }
+    if open_link.is_some() {
+        push_link(&mut out, None);
     }
     if !pen.is_empty() {
         out.push_str(&encode_pen_reset(pen));
@@ -381,7 +405,7 @@ mod tests {
             (0, CellBorder::printed(outline()).unwrap()),
             (1, CellBorder::printed(outline()).unwrap()),
         ];
-        let out = encode_frame(&diff, &borders);
+        let out = encode_frame(&diff, &borders, &[]);
         assert_eq!(
             out,
             format!(
@@ -412,7 +436,7 @@ mod tests {
             (0, CellBorder::printed(outline()).unwrap()),
             (1, CellBorder::printed(outline()).unwrap()),
         ];
-        let out = encode_frame(&diff, &borders);
+        let out = encode_frame(&diff, &borders, &[]);
         assert_eq!(
             out,
             format!(
@@ -437,10 +461,10 @@ mod tests {
             (0, 4, cell("e", RtColor::Indexed(2))),
         ];
         assert_eq!(
-            encode_frame(&diff, &[]),
+            encode_frame(&diff, &[], &[]),
             "\x1b[4;6H\x1b[0mab\x1b[4;10Hd\x1b[5;1H\x1b[0m\x1b[38;5;2me"
         );
-        assert!(!encode_frame(&diff, &[]).contains("cell-border"));
+        assert!(!encode_frame(&diff, &[], &[]).contains("cell-border"));
     }
 
     #[test]
@@ -450,7 +474,7 @@ mod tests {
             (1, 0, cell("a", RtColor::Reset)),
             (2, 0, cell("b", RtColor::Reset)),
         ];
-        let out = encode_frame(&diff, &[]);
+        let out = encode_frame(&diff, &[], &[]);
 
         // The frame has a one-column symbol, but a grapheme-width host
         // advances two columns before it receives the following cells.
@@ -482,7 +506,7 @@ mod tests {
             (1, CellBorder::printed(outline()).unwrap()),
         ];
         assert!(pen_transition_is_lossy(rounded(), outline()));
-        let out = encode_frame(&diff, &borders);
+        let out = encode_frame(&diff, &borders, &[]);
         let expected = format!(
             concat!(
                 "\x1b[1;1H\x1b[0m",
@@ -542,7 +566,7 @@ mod tests {
         let printed = CellBorder::wide(outline(), top).unwrap();
         assert_eq!(printed.pen, pen);
         assert!(printed.repaint.is_none());
-        let out = encode_frame(&diff, &[(0, printed)]);
+        let out = encode_frame(&diff, &[(0, printed)], &[]);
         assert_eq!(
             out,
             format!(
@@ -567,7 +591,11 @@ mod tests {
         let [_, base, right_half] = par_term_emu_core::cell_borders::wide_variants(pen);
         assert!(exact_wide_pen(base, right_half).is_some());
         let diff = vec![(0, 0, cell("漢", RtColor::Reset)), (1, 0, spacer.clone())];
-        let out = encode_frame(&diff, &[(0, CellBorder::wide(base, right_half).unwrap())]);
+        let out = encode_frame(
+            &diff,
+            &[(0, CellBorder::wide(base, right_half).unwrap())],
+            &[],
+        );
         let (_, sets) = replay(&out);
         assert_eq!(sets[at(0, 0)], base);
         assert_eq!(sets[at(1, 0)], right_half);
@@ -581,7 +609,7 @@ mod tests {
             (1, 0, spacer),
             (2, 0, cell("x", RtColor::Reset)),
         ];
-        let out = encode_frame(&diff, &[(0, inexact)]);
+        let out = encode_frame(&diff, &[(0, inexact)], &[]);
         let (pen, sets) = replay(&out);
         assert_eq!(sets[at(0, 0)], base_set);
         assert_eq!(sets[at(1, 0)], spacer_set);
@@ -669,7 +697,7 @@ mod tests {
                 t.content()
             };
             let old = screen(&old_encode(&diff));
-            let new = screen(&encode_frame(&diff, &[]));
+            let new = screen(&encode_frame(&diff, &[], &[]));
             assert_eq!(old, new, "case {case} diverged; first differing row above");
         }
     }
@@ -727,7 +755,7 @@ mod tests {
         // The attach frame's rectangles for the same pair: identical
         // command bytes, at absolute addresses.
         let diff = vec![(0u16, 0u16, base_cell), (1u16, 0u16, spacer_cell)];
-        let out = encode_frame(&diff, &[(0, CellBorder::wide(base, spacer).unwrap())]);
+        let out = encode_frame(&diff, &[(0, CellBorder::wide(base, spacer).unwrap())], &[]);
         assert!(
             out.contains(&format!("\x1b[1;1H{core_base}"))
                 && out.contains(&format!("\x1b[1;2H{core_spacer}")),

@@ -18,9 +18,15 @@ struct EncodingSink {
 }
 
 impl FlushSink for EncodingSink {
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBorder)]) {
-        self.out
-            .push_str(&super::super::cell_borders::encode_frame(diff, borders));
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, super::super::hyperlinks::CellLink)],
+    ) {
+        self.out.push_str(&super::super::cell_borders::encode_frame(
+            diff, borders, links,
+        ));
         self.frames += 1;
     }
     fn repaint_all(&mut self) {}

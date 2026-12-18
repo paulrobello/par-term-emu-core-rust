@@ -1313,7 +1313,7 @@ impl WindowSession {
             .into_iter()
             .map(|(x, _y, cell)| (x, bottom, cell))
             .collect();
-        sink.flush(&rebased, &[]);
+        sink.flush(&rebased, &[], &[]);
         true
     }
 
@@ -1405,12 +1405,13 @@ impl WindowSession {
                 // Resolved before the rebase: the borders read the frame
                 // buffers' own coordinates.
                 let borders = self.renderer.frame_borders(&diff);
+                let links = self.renderer.frame_links(&diff);
                 // Rebase the owned diff in place: no second vector, no
                 // cell clones (ARC-132).
                 for (x, y, _) in &mut diff {
                     (*x, *y) = geometry.frame_to_host(*x, *y);
                 }
-                sink.flush(&diff, &borders);
+                sink.flush(&diff, &borders, &links);
                 trace_input(format_args!(
                     "frame painted cells={} borders={}",
                     diff.len(),
@@ -1619,7 +1620,7 @@ impl WindowSession {
         if diff.is_empty() {
             return false;
         }
-        sink.flush(&diff, &[]);
+        sink.flush(&diff, &[], &[]);
         true
     }
 
@@ -1637,7 +1638,7 @@ impl WindowSession {
             .into_iter()
             .map(|(x, y, cell)| (x, y + session_rows, cell))
             .collect::<Vec<_>>();
-        sink.flush(&diff, &[]);
+        sink.flush(&diff, &[], &[]);
         true
     }
 }

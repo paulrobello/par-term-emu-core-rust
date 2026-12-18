@@ -15,6 +15,7 @@
 //! pane's borders.
 
 use super::cell_borders::BorderRef;
+use super::hyperlinks::LinkRef;
 use ratatui::buffer::{Buffer, Cell as RtCell};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
@@ -30,6 +31,14 @@ pub(super) struct FrameBuffers {
     borders: Vec<BorderRef>,
     /// The border of each cell in `prev_buffer`.
     prev_borders: Vec<BorderRef>,
+    /// The OSC 8 link of each cell in `buffer`, row-major beside it.
+    links: Vec<LinkRef>,
+    /// The OSC 8 link of each cell in `prev_buffer`.
+    prev_links: Vec<LinkRef>,
+    /// Whether `links` / `prev_links` hold any link: the diff skips the
+    /// per-cell link scan while neither does.
+    any_links: bool,
+    prev_any_links: bool,
     /// The composite is stale — the next frame repaints it.
     pub(super) dirty: bool,
 }
@@ -44,6 +53,10 @@ impl FrameBuffers {
             prev_buffer: Buffer::empty(area),
             borders: vec![BorderRef::default(); usize::from(width) * usize::from(height)],
             prev_borders: vec![BorderRef::default(); usize::from(width) * usize::from(height)],
+            links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
+            prev_links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
+            any_links: false,
+            prev_any_links: false,
             dirty: true,
         }
     }
@@ -69,6 +82,10 @@ impl FrameBuffers {
         self.prev_buffer = Buffer::empty(area);
         self.borders.fill(BorderRef::default());
         self.prev_borders.fill(BorderRef::default());
+        self.links.fill(LinkRef::default());
+        self.prev_links.fill(LinkRef::default());
+        self.any_links = false;
+        self.prev_any_links = false;
         self.dirty = true;
     }
 
@@ -94,6 +111,10 @@ impl FrameBuffers {
         std::mem::swap(&mut self.buffer, &mut self.prev_buffer);
         std::mem::swap(&mut self.borders, &mut self.prev_borders);
         self.borders.fill(BorderRef::default());
+        std::mem::swap(&mut self.links, &mut self.prev_links);
+        std::mem::swap(&mut self.any_links, &mut self.prev_any_links);
+        self.links.fill(LinkRef::default());
+        self.any_links = false;
         self.buffer.reset();
         if let Some(bg) = bg {
             let bg_style = RtStyle::default().bg(bg);
@@ -112,6 +133,25 @@ impl FrameBuffers {
         }
     }
 
+    /// Record the OSC 8 link of the pane cell painted into frame cell
+    /// `(x, y)`. Out of range: nothing.
+    pub(super) fn set_link(&mut self, x: u16, y: u16, link: LinkRef) {
+        if x < self.width && y < self.height {
+            self.links[Self::index(x, y, self.width)] = link;
+            self.any_links |= link.id != 0;
+        }
+    }
+
+    /// The link recorded for frame cell `(x, y)` (the default when none
+    /// was, or out of range).
+    pub(super) fn link_at(&self, x: u16, y: u16) -> LinkRef {
+        if x < self.width && y < self.height {
+            self.links[Self::index(x, y, self.width)]
+        } else {
+            LinkRef::default()
+        }
+    }
+
     /// The border recorded for frame cell `(x, y)` (the default when
     /// none was, or out of range).
     pub(super) fn border_at(&self, x: u16, y: u16) -> BorderRef {
@@ -126,7 +166,9 @@ impl FrameBuffers {
     /// dropped: whatever pane cell was there no longer shows. Panics out
     /// of range exactly as indexing the buffer does.
     pub(super) fn chrome_cell(&mut self, x: u16, y: u16) -> &mut RtCell {
-        self.borders[Self::index(x, y, self.width)] = BorderRef::default();
+        let index = Self::index(x, y, self.width);
+        self.borders[index] = BorderRef::default();
+        self.links[index] = LinkRef::default();
         &mut self.buffer[(x, y)]
     }
 
@@ -146,10 +188,40 @@ impl FrameBuffers {
         } else {
             positions
         };
+        let positions = self.with_link_changes(positions);
         positions
             .into_iter()
             .map(|(x, y)| (x, y, self.buffer[(x, y)].clone()))
             .collect()
+    }
+
+    /// `positions` plus every cell whose OSC 8 link changed since the
+    /// baseline: ratatui's cell diff cannot see a link on an otherwise
+    /// equal cell. A spacer maps to its wide glyph's cell, which carries
+    /// the link.
+    fn with_link_changes(&self, mut positions: Vec<(u16, u16)>) -> Vec<(u16, u16)> {
+        if !self.any_links && !self.prev_any_links {
+            return positions;
+        }
+        let width = usize::from(self.width);
+        let changed = self
+            .links
+            .iter()
+            .zip(&self.prev_links)
+            .enumerate()
+            .filter(|(_, (now, old))| now != old)
+            .map(|(index, _)| {
+                let (mut x, y) = ((index % width) as u16, (index / width) as u16);
+                if self.buffer[(x, y)].diff_option == ratatui::buffer::CellDiffOption::Skip && x > 0
+                {
+                    x -= 1;
+                }
+                (x, y)
+            });
+        positions.extend(changed);
+        positions.sort_unstable_by_key(|&(x, y)| (y, x));
+        positions.dedup();
+        positions
     }
 
     /// `positions` plus every cell whose border changed since the

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- par-mux: the attach TUI re-emits OSC 8 hyperlinks. Each pane emulator
+  already stored the links its pane wrote, but the painter dropped them,
+  so a labeled link (text differing from the URI) was unclickable in the
+  host terminal while URL-shaped text still worked through the host's
+  regex detection. The frame now keeps a link reference beside every cell,
+  a link-only change joins the cell diff, and the flush brackets each
+  linked run with OSC 8 open and close sequences (the `id` parameter is
+  per pane and link, so a link wrapped across rows highlights as one). A
+  URI with a control character or over 4096 bytes is painted unlinked.
+  Links already on screen when a client attaches, or after a re-seed, are
+  not restored yet: the replay seed carries no OSC 8. Card
+  01a28a821b59714c9248963095e5ef71.
+
 ## [0.100.3] - 2026-12-17
 
 Patch release: the crates.io publish is gated on packaged forms and the

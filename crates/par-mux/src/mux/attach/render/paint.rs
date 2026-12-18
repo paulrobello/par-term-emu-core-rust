@@ -1,6 +1,7 @@
 //! Cell painting: a pane's live/scrollback grid into its content view, and the modal overlay.
 
 use super::cell_borders::BorderRef;
+use super::hyperlinks::LinkRef;
 use super::{PaneRect, PaneRenderer};
 use par_term_emu_core::cell::CellFlags;
 use par_term_emu_core::color::{Color as CoreColor, NamedColor};
@@ -144,6 +145,16 @@ impl PaneRenderer {
                 // it would clear the mark (reset() clears diff_option).
                 if core_cell.flags().wide_char_spacer() {
                     continue;
+                }
+                if let Some(id) = core_cell.flags().hyperlink_id {
+                    self.frames.set_link(
+                        x,
+                        y,
+                        LinkRef {
+                            pane: rect.pane,
+                            id: id.get(),
+                        },
+                    );
                 }
                 let cell = &mut self.frames.buffer[(x, y)];
                 cell.reset();

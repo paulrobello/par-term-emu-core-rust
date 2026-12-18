@@ -35,6 +35,7 @@ mod entry;
 mod frame;
 mod geometry;
 mod glyphs;
+mod hyperlinks;
 mod input_route;
 mod kitty;
 mod modal;
@@ -75,6 +76,7 @@ pub(crate) use entry::run_render_session;
 #[cfg(test)]
 use entry::{screen_guard_drops, RenderScreenGuard};
 pub use glyphs::Glyphs;
+use hyperlinks::CellLink;
 use selection::{normalize_span, DragState, Selection, TextDrag};
 use sidebar_state::SidebarState;
 use status_inflight::{SnapshotFlight, StatusInflight};
@@ -300,8 +302,14 @@ pub struct PaneRenderer {
 pub(crate) trait FlushSink {
     /// Write one frame's diff. `borders` lists the bordered cells by
     /// index into `diff` (empty for the chrome rows); a sink that cannot
-    /// draw them ignores the list.
-    fn flush(&mut self, diff: &[(u16, u16, RtCell)], borders: &[(u32, CellBorder)]);
+    /// draw them ignores the list. `links` lists the OSC 8 linked cells
+    /// the same way (empty for the chrome rows).
+    fn flush(
+        &mut self,
+        diff: &[(u16, u16, RtCell)],
+        borders: &[(u32, CellBorder)],
+        links: &[(u32, CellLink)],
+    );
     /// Bracket a full repaint (first frame, resize re-fit): the real sink
     /// clears the screen and hides the cursor here.
     fn repaint_all(&mut self);
