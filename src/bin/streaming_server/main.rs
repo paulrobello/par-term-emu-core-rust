@@ -249,6 +249,23 @@ mod bind_security_tests {
     }
 
     #[test]
+    fn preflight_bind_refuses_a_busy_port_and_names_it() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("hold a port");
+        let addr = held.local_addr().expect("local addr").to_string();
+        let err = preflight_bind(&addr).expect_err("busy port must fail");
+        let msg = format!("{err:#}").to_lowercase();
+        assert!(msg.contains(&addr), "names host:port: {msg}");
+        assert!(msg.contains("in use"), "names the cause: {msg}");
+        drop(held);
+        preflight_bind(&addr).expect("a freed port binds");
+    }
+
+    #[test]
+    fn preflight_bind_refuses_an_unresolvable_host() {
+        assert!(preflight_bind("localhost :18112").is_err());
+    }
+
+    #[test]
     fn loopback_default_needs_no_acknowledgment() {
         let args = Args::try_parse_from(["par-term-streamer"]).expect("args parse");
         enforce_bind_security(&args, "127.0.0.1:8099", false, false)
@@ -430,6 +447,7 @@ async fn main() -> Result<()> {
     info!("Creating streaming server on {}", addr);
 
     enforce_bind_security(&args, &addr, http_basic_auth.is_some(), use_tls)?;
+    preflight_bind(&addr)?;
     if args.enable_system_stats {
         info!(
             "System stats enabled (interval: {}s)",
@@ -711,6 +729,16 @@ fn build_config(
         // gate defaults to closed, so the CLI opt-in drives the config flag.
         allow_legacy_password_hashes: args.allow_legacy_hash,
     }
+}
+
+/// Fail startup when the listen address cannot be bound. The server task binds
+/// after the session and the ready banner exist, so without this check a busy
+/// port, a privileged port or an unresolvable host leaves a running process
+/// with a shell and no listener (ST-021).
+fn preflight_bind(addr: &str) -> Result<()> {
+    std::net::TcpListener::bind(addr)
+        .map(drop)
+        .with_context(|| format!("failed to bind {addr}"))
 }
 
 /// Startup gate for the two ways a non-loopback bind goes wrong:
