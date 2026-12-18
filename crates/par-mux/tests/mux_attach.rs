@@ -34,6 +34,9 @@ mod render_layout;
 mod render_reflow;
 // Every test in this suite is unix-only.
 #[cfg(unix)]
+#[path = "mux_attach/render_compaction_wave.rs"]
+mod render_compaction_wave;
+#[cfg(unix)]
 #[path = "mux_attach/render_sessions.rs"]
 mod render_sessions;
 #[cfg(unix)]
