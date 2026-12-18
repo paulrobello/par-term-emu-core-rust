@@ -1259,7 +1259,10 @@ impl StreamSessionState {
         // server's writer-detached guard (dropped, logged, counted) instead
         // of queueing bytes for a process that is gone.
         self.pty_writer.write().take();
-        self.shutdown.notify_waiters();
+        // The broadcaster loop is the only waiter. `notify_one` stores a
+        // permit, so a shutdown that lands before the loop first parks
+        // still ends it instead of pinning the session (ST-001).
+        self.shutdown.notify_one();
     }
 
     /// Get the number of clients connected to this session
@@ -1591,6 +1594,35 @@ mod tests {
 
         session.shutdown("done".to_string());
         broadcaster.await.expect("broadcaster task");
+    }
+
+    /// ST-001: a shutdown that lands before the broadcaster loop is parked in
+    /// its `select!` must still end the loop. `notify_waiters` stores no
+    /// permit, so a loop that had not yet polled `notified()` slept forever
+    /// holding an `Arc` to the session, its terminal and its scrollback.
+    #[tokio::test]
+    async fn shutdown_before_the_broadcaster_parks_still_ends_the_loop() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "early-shutdown".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let broadcaster_session = Arc::clone(&session);
+        let broadcaster =
+            tokio::spawn(async move { broadcaster_session.output_broadcaster_loop().await });
+        // The spawned task has not been polled yet: shut down first.
+        session.shutdown("closed before the loop first polled".to_string());
+        tokio::time::timeout(Duration::from_secs(2), broadcaster)
+            .await
+            .expect("the broadcaster loop must end after a shutdown that preceded its first poll")
+            .expect("broadcaster task");
+        assert_eq!(
+            Arc::strong_count(&session),
+            1,
+            "the loop released the session"
+        );
     }
 
     /// One drained broadcaster `Output` frame as a test tuple: (data,
