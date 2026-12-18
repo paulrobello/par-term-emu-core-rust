@@ -677,6 +677,27 @@ package-exclude-check:
 	python3 scripts/check_package_exclude.py
 	python3 scripts/check_package_exclude.py --self-test
 
+# Card 01a28736: the release run publishes each crate only when its version
+# is missing from crates.io, so a member whose packaged form drifted (a root
+# [workspace.dependencies] bump changes both members' manifests with no file
+# change under crates/) kept its version and was skipped. The two scripts
+# below run in the release workflow (version-check and publish-crates); the
+# offline self-tests ride in checkall and release-check. The live targets are
+# NOT in either gate: they need the network, and check-published fails by
+# design whenever a member's source moved since its published version.
+publish-gates-selftest:
+	python3 scripts/check_published_crates.py --self-test
+	python3 scripts/check_publish_graph.py --self-test
+
+# Packaged form of every member vs crates.io (STALE members need a bump).
+check-published:
+	python3 scripts/check_published_crates.py
+
+# The root crate as a registry consumer; add --patch-missing to patch members
+# crates.io lacks (a local run before the members are published).
+check-publish-graph:
+	python3 scripts/check_publish_graph.py
+
 # Card 01a1f77c: the 0.84.1 deploy run burned on maturin-action pins left at
 # 1.99.0 after rust-version rose to 1.100 — a divergence local gates never see.
 workflow-toolchain-check:
@@ -835,7 +856,7 @@ doc-paths-check:
 # the top CHANGELOG section is legitimately incomplete. Run before tagging.
 # audit-deps joins it (SEC-002): a cut cannot leave with the advisory gate
 # red (needs network, like the rest of this target's inputs).
-release-check: derive-version-check core-version-check package-exclude-check audit-deps
+release-check: derive-version-check core-version-check package-exclude-check publish-gates-selftest audit-deps
 	python3 scripts/check_release_notes.py && python3 scripts/check_release_notes.py --self-test
 
 # SEC-001: verify a cut's built assets all carry minisign signatures that
@@ -871,7 +892,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check publish-gates-selftest workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"

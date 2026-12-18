@@ -22,6 +22,8 @@ make ffi-header          # Regenerate include/terminal_core.h with cbindgen (aft
 make stubs               # Regenerate python/par_term_emu_core_rust/_native.pyi (after Rust-side binding changes; run after make dev)
 make completions         # Regenerate crates/par-mux/completions/ shell scripts (after any clap flag/subcommand/doc change in crates/par-mux/src/bin/par_mux/main.rs; completions-check in checkall fails otherwise)
 make release-check       # Pre-release gates: version-lockstep checks + release-notes presence
+make check-published     # Live: every workspace member's packaged form vs crates.io (STALE = bump first; needs network; fails by design after a source change until the next bump)
+make check-publish-graph # Live: the packaged root as a registry-only consumer (add --patch-missing before the members are published)
 make bench               # Criterion VTE throughput benchmarks
 make fuzz-all            # All eleven cargo-fuzz targets (fuzz-terminal_process, fuzz-sixel, fuzz-kitty, fuzz-apc_filter, fuzz-tmux_control, fuzz-mux_parse_command, fuzz-mux_hook_report, fuzz-attach_input, fuzz-ipc_rows, fuzz-iterm_transfer, fuzz-cell_border)
 ```

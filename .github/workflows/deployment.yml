@@ -23,7 +23,7 @@ jobs:
   version-check:
     name: Verify Version Consistency
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
@@ -80,6 +80,21 @@ jobs:
       # before any build starts (card 01a2777b3cbc75cba3a237ff689ef5e2).
       - name: Check release gate wiring
         run: python3 scripts/check_release_gate_wiring.py
+
+      # A push to main starts no CI here, so the version-train gates that
+      # ci.yml runs on pull requests never ran for a commit pushed straight
+      # to main. The release run checks them itself, plus the packaged form
+      # of every member against crates.io (card 01a28736): a member whose
+      # files or inherited dependency versions changed under an unchanged
+      # version is skipped by the publish steps and stays stale on crates.io.
+      - name: Check workspace version train
+        run: |
+          python3 scripts/check_derive_version.py
+          python3 scripts/check_core_version.py
+          python3 scripts/check_package_exclude.py
+
+      - name: Check packaged crates against crates.io
+        run: python3 scripts/check_published_crates.py
 
   # Release-commit test gate (card 01a27709be7476968a262778ff0db43a): the
   # three suites a release's crates.io job gates on run HERE, and

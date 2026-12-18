@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Release process: the release run now checks what it publishes against
+  crates.io. Each member was published only when its version was missing
+  from the registry, so a member whose packaged files or inherited
+  `[workspace.dependencies]` versions changed under an unchanged version
+  was skipped and stayed stale there, and nothing type-checked what a
+  consumer resolves. `scripts/check_published_crates.py` packages every
+  workspace member without building and compares it with the crate of the
+  same version on crates.io (NEW, IDENTICAL or STALE); the release run's
+  `version-check` job runs it together with the derive, lockstep and
+  package-exclude gates that previously ran only on pull requests, and
+  `publish-crates.yml` repeats them ahead of its first publish.
+  `scripts/check_publish_graph.py` resolves and type-checks the packaged
+  root crate as a registry consumer (members from crates.io, Python off)
+  after the par-mux publish and before the root publish, so a `=X.Y.Z`
+  pin on a version crates.io lacks fails before the root is published.
+  `check_release_gate_wiring.py` pins where each check sits. `make
+  check-published` and `make check-publish-graph` run them locally; their
+  offline self-tests run in `make checkall` and `make release-check`.
+  Card 01a28736d8ad71dba29610a8cf5dfbaa.
+
 ## [0.100.2] - 2026-12-16
 
 Patch release: two par-mux daemon fixes, one pane-env contract widening,

@@ -114,7 +114,8 @@ The gates:
 
 - `make core-version-check` fails when either member's version or any of the three pins drifts from the root version.
 - `make derive-version-check` fails when the root's `par-term-emu-derive` spec drifts from `derive/Cargo.toml`.
-- Both run in `make checkall` and `make release-check`. Agreement among the root's three files (`Cargo.toml`, `pyproject.toml`, `__init__.py`) is enforced in CI by the `version-check` job, not by a local target.
+- `make check-published` packages every workspace member and compares it with the crate of the same version on crates.io, and `make check-publish-graph` type-checks the packaged root as a registry consumer. Both need the network. The release workflow runs them (`version-check` and `publish-crates.yml`); locally, run them before a release cut. A STALE member needs a version bump. Only their offline self-tests (`make publish-gates-selftest`) run in `make checkall` and `make release-check`.
+- The version gates run in `make checkall` and `make release-check`. Agreement among the root's three files (`Cargo.toml`, `pyproject.toml`, `__init__.py`) is enforced in CI by the `version-check` job, not by a local target.
 
 Crates publish in dependency order: `par-term-emu-derive` (if bumped), then `par-term-emu-core`, then `par-mux`, then the root.
 
