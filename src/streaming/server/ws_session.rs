@@ -170,7 +170,7 @@ impl StreamingServer {
         // Send initial connection message. The pane-create signal mirrors
         // the `handle_pane_create` refusal ladder's first two rungs: the
         // allow flag AND the writable requirement (read-only forces false).
-        let connect_msg = session.build_connect_message(
+        let (connect_msg, mut output_rx, mut output_cut) = session.join_output(
             &client_id.to_string(),
             read_only,
             self.config.allow_pane_create,
@@ -198,8 +198,6 @@ impl StreamingServer {
             self.client_count()
         );
 
-        // Subscribe to session broadcasts
-        let mut output_rx = session.broadcast_tx.subscribe();
         if let Some(status) = session.pane_size_status() {
             client.send(status).await?;
         }
@@ -295,6 +293,7 @@ impl StreamingServer {
                     let msg = match output_msg {
                         Ok(msg) => msg,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            output_cut.reset();
                             // Dropped frames may include pane output, and a
                             // lost output frame is the bare-ESC corruption:
                             // an escape byte riding the dropped chunk never
@@ -340,6 +339,9 @@ impl StreamingServer {
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    let Some(msg) = output_cut.apply(msg) else {
+                        continue;
                     };
                     if should_send(&msg, &subscriptions)
                         // Border frames go only to viewers that can draw

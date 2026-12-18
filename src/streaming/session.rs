@@ -211,6 +211,49 @@ impl OutputChunk {
 /// chunk carried damage.
 type DamageBatch = Option<Option<(u64, Vec<(u32, u32)>)>>;
 
+/// The output text a joining viewer's snapshot already holds, still to
+/// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
+/// [`OutputCut::apply`] drops it from the head of the stream so the first
+/// streamed byte follows the snapshot's last byte exactly.
+#[derive(Debug, Default)]
+pub(crate) struct OutputCut {
+    skip: u64,
+}
+
+impl OutputCut {
+    /// Pass `msg` through, minus the covered head of an `Output` frame. A
+    /// trimmed frame loses its damage fields (the client full-scans); a
+    /// frame the snapshot covers whole is dropped.
+    pub(crate) fn apply(&mut self, msg: ServerMessage) -> Option<ServerMessage> {
+        if self.skip == 0 {
+            return Some(msg);
+        }
+        let ServerMessage::Output { data, .. } = &msg else {
+            return Some(msg);
+        };
+        let skip = usize::try_from(self.skip).unwrap_or(usize::MAX);
+        if data.len() <= skip {
+            self.skip -= data.len() as u64;
+            return None;
+        }
+        let mut at = skip;
+        while !data.is_char_boundary(at) {
+            at += 1;
+        }
+        self.skip = 0;
+        Some(ServerMessage::output_with_damage(
+            data[at..].to_string(),
+            None,
+            Vec::new(),
+        ))
+    }
+
+    /// A lag resync replaces the screen outright: nothing is left to cut.
+    pub(crate) fn reset(&mut self) {
+        self.skip = 0;
+    }
+}
+
 /// Per-session state extracted from StreamingServer for multi-session support
 pub struct StreamSessionState {
     /// Unique session identifier
@@ -293,6 +336,15 @@ pub struct StreamSessionState {
     /// sessions and mux sessions whose daemon predates the pane-info cwd
     /// tokens.
     pub(crate) mux_cwd: Mutex<Option<(String, Option<String>)>>,
+    /// Cumulative output text the producer has applied to `terminal`,
+    /// advanced under the terminal's write lock so a snapshot read under
+    /// that lock sees it exact. `None` for sessions whose producer does not
+    /// keep it (direct-PTY): their joiners get no cut.
+    pub(crate) output_applied: RwLock<Option<Arc<AtomicU64>>>,
+    /// Cumulative output text the broadcaster has put on `broadcast_tx`.
+    /// Held across the send, so a subscriber that locks it learns the
+    /// stream offset its first frame starts at.
+    output_sent: Mutex<u64>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
 }
@@ -341,6 +393,8 @@ impl StreamSessionState {
             graphics_panes: RwLock::new(None),
             connected_pane: RwLock::new(None),
             mux_cwd: Mutex::new(None),
+            output_applied: RwLock::new(None),
+            output_sent: Mutex::new(0),
             metrics: SessionMetrics::new(),
         }
     }
@@ -627,7 +681,24 @@ impl StreamSessionState {
         readonly: bool,
         allow_pane_create: bool,
     ) -> ServerMessage {
+        self.connect_message_at(client_id, readonly, allow_pane_create)
+            .0
+    }
+
+    /// [`Self::build_connect_message`] plus the producer's applied-output
+    /// offset read under the same terminal lock as the snapshot.
+    fn connect_message_at(
+        &self,
+        client_id: &str,
+        readonly: bool,
+        allow_pane_create: bool,
+    ) -> (ServerMessage, Option<u64>) {
         let terminal = self.terminal.write();
+        let applied = self
+            .output_applied
+            .read()
+            .as_ref()
+            .map(|applied| applied.load(Ordering::Acquire));
         let (cols, rows) = terminal.size();
 
         let initial_screen = if self.send_initial_screen {
@@ -696,7 +767,7 @@ impl StreamSessionState {
             None => self.id.clone(),
         };
 
-        ServerMessage::connected_builder(cols as u16, rows as u16, handshake_id)
+        let message = ServerMessage::connected_builder(cols as u16, rows as u16, handshake_id)
             .initial_screen(initial_screen)
             .theme(self.theme.clone())
             .badge(badge)
@@ -717,7 +788,29 @@ impl StreamSessionState {
             // The borders of `initial_screen`, read under the same lock
             // as the screen; absent when the session holds none.
             .cell_borders(Self::border_snapshot_locked(&terminal))
-            .build()
+            .build();
+        (message, applied)
+    }
+
+    /// Open a viewer's view of the session: subscribe to the broadcast, then
+    /// snapshot the terminal. The snapshot runs ahead of the broadcast (the
+    /// producer applies a chunk to the terminal before the broadcaster
+    /// batches and sends it), so the returned [`OutputCut`] drops the first
+    /// frames' text the snapshot already holds. Subscribing first means
+    /// nothing applied after the snapshot can be missing from the stream.
+    pub(crate) fn join_output(
+        &self,
+        client_id: &str,
+        readonly: bool,
+        allow_pane_create: bool,
+    ) -> (ServerMessage, broadcast::Receiver<ServerMessage>, OutputCut) {
+        let (rx, sent) = {
+            let sent = self.output_sent.lock();
+            (self.broadcast_tx.subscribe(), *sent)
+        };
+        let (connect, applied) = self.connect_message_at(client_id, readonly, allow_pane_create);
+        let skip = applied.map_or(0, |applied| applied.saturating_sub(sent));
+        (connect, rx, OutputCut { skip })
     }
 
     /// The full-screen resync frame a client that lost broadcast frames
@@ -1157,7 +1250,12 @@ impl StreamSessionState {
                                     if !buffer.is_empty() {
                                         self.flush_output_batch(&mut buffer, &mut batch);
                                     }
-                                    self.broadcast(ServerMessage::output_with_damage(chunk.data, None, Vec::new()));
+                                    let ris_len = chunk.data.len() as u64;
+                                    {
+                                        let mut sent = self.output_sent.lock();
+                                        self.broadcast(ServerMessage::output_with_damage(chunk.data, None, Vec::new()));
+                                        *sent += ris_len;
+                                    }
                                     // RIS invalidates the old border table and rows even when
                                     // the replacement screen has no borders.
                                     let CellBorderUpdate { sets, rows } = self
@@ -1231,7 +1329,11 @@ impl StreamSessionState {
             _ => (None, Vec::new()),
         };
         let msg = ServerMessage::output_with_damage(std::mem::take(buffer), generation, ranges);
-        self.broadcast(msg);
+        {
+            let mut sent = self.output_sent.lock();
+            self.broadcast(msg);
+            *sent += data_len as u64;
+        }
         if let Some(msg) = self.border_update_message() {
             self.broadcast(msg);
         }
@@ -1594,6 +1696,156 @@ mod tests {
 
         session.shutdown("done".to_string());
         broadcaster.await.expect("broadcaster task");
+    }
+
+    /// Highest and lowest `L<n>` counter in `text`, plus whether the
+    /// counters it holds run consecutively.
+    fn counter_span(text: &str) -> Option<(u64, u64, bool)> {
+        let mut nums = Vec::new();
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'L' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+                let end = text[i + 1..]
+                    .find(|c: char| !c.is_ascii_digit())
+                    .map_or(text.len(), |e| i + 1 + e);
+                nums.push(text[i + 1..end].parse::<u64>().expect("digits"));
+                i = end;
+            } else {
+                i += 1;
+            }
+        }
+        let first = *nums.first()?;
+        let last = *nums.last()?;
+        let consecutive = nums.windows(2).all(|w| w[1] == w[0] + 1);
+        Some((first, last, consecutive))
+    }
+
+    /// ST-022: a viewer joining a session whose producer is mid-flood must
+    /// see the first streamed line directly after the snapshot's last line:
+    /// no line lost in the gap between the snapshot and the subscription,
+    /// none replayed from output the snapshot already holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_joining_viewer_streams_on_from_exactly_where_its_snapshot_ends() {
+        const LINES: u64 = 60_000;
+        let terminal = Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 200_000)));
+        let session = Arc::new(StreamSessionState::new(
+            "st022".into(),
+            Arc::clone(&terminal),
+            None,
+            true,
+        ));
+        let applied = Arc::new(AtomicU64::new(0));
+        *session.output_applied.write() = Some(Arc::clone(&applied));
+        let broadcaster = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.output_broadcaster_loop().await })
+        };
+
+        // The producer is the mirror drain's shape: apply, count and cut the
+        // chunk under the terminal lock, send it after releasing the lock.
+        let producer = {
+            let tx = session.get_output_sender();
+            let terminal = Arc::clone(&terminal);
+            let applied = Arc::clone(&applied);
+            tokio::task::spawn_blocking(move || {
+                for n in 1..=LINES {
+                    let text = format!("L{n}\r\n");
+                    let chunk = {
+                        let mut term = terminal.write();
+                        term.process(text.as_bytes());
+                        applied.fetch_add(text.len() as u64, Ordering::Release);
+                        OutputChunk::plain(text)
+                    };
+                    tx.blocking_send(chunk).expect("broadcaster consumes");
+                    if n % 97 == 0 {
+                        std::thread::yield_now();
+                    }
+                }
+            })
+        };
+
+        let mut joiners = Vec::new();
+        for delay_ms in [1u64, 3, 6, 10, 15, 22, 30, 40] {
+            let session = Arc::clone(&session);
+            joiners.push(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                let (connect, mut rx, mut cut) = session.join_output("viewer", false, false);
+                let ServerMessage::Connected { initial_screen, .. } = connect else {
+                    panic!("connect message");
+                };
+                let snapshot = initial_screen.expect("initial screen");
+                let mut streamed = String::new();
+                while let Ok(Ok(msg)) =
+                    tokio::time::timeout(Duration::from_millis(400), rx.recv()).await
+                {
+                    if let Some(ServerMessage::Output { data, .. }) = cut.apply(msg) {
+                        streamed.push_str(&data);
+                    }
+                }
+                (counter_span(&snapshot), counter_span(&streamed))
+            }));
+        }
+        producer.await.expect("producer");
+
+        let mut judged = 0;
+        for joiner in joiners {
+            let (snapshot, streamed) = joiner.await.expect("joiner");
+            let (Some((_, snapshot_last, _)), Some((streamed_first, streamed_last, consecutive))) =
+                (snapshot, streamed)
+            else {
+                // Joined after the flood ended: nothing left to stream.
+                continue;
+            };
+            judged += 1;
+            assert_eq!(
+                streamed_first,
+                snapshot_last + 1,
+                "snapshot ends at L{snapshot_last}, the stream resumes at L{streamed_first}"
+            );
+            assert!(consecutive, "the streamed lines run consecutively");
+            assert_eq!(streamed_last, LINES, "the stream reaches the last line");
+        }
+        assert!(judged >= 3, "joins landed mid-flood: {judged}");
+
+        session.shutdown("done".to_string());
+        broadcaster.await.expect("broadcaster task");
+    }
+
+    /// `OutputCut` drops exactly the covered head of the stream: whole frames
+    /// first, then the head of the straddling frame, on a character boundary.
+    #[test]
+    fn an_output_cut_drops_the_covered_head_and_nothing_else() {
+        let frame = |data: &str| ServerMessage::output(data.to_string());
+        let data_of = |msg: Option<ServerMessage>| match msg {
+            Some(ServerMessage::Output { data, .. }) => Some(data),
+            Some(_) => panic!("not an output frame"),
+            None => None,
+        };
+
+        let mut cut = OutputCut { skip: 7 };
+        assert_eq!(data_of(cut.apply(frame("abc"))), None, "whole frame");
+        assert!(
+            cut.apply(ServerMessage::title("t".into())).is_some(),
+            "non-output frames pass and keep the cut pending"
+        );
+        assert_eq!(
+            data_of(cut.apply(frame("defgh"))).as_deref(),
+            Some("h"),
+            "the straddling frame keeps its tail"
+        );
+        assert_eq!(data_of(cut.apply(frame("ij"))).as_deref(), Some("ij"));
+
+        let mut cut = OutputCut { skip: 1 };
+        assert_eq!(
+            data_of(cut.apply(frame("éa"))).as_deref(),
+            Some("a"),
+            "a cut inside a character moves to the next boundary"
+        );
+
+        let mut cut = OutputCut { skip: 9 };
+        cut.reset();
+        assert_eq!(data_of(cut.apply(frame("kept"))).as_deref(), Some("kept"));
     }
 
     /// ST-001: a shutdown that lands before the broadcaster loop is parked in

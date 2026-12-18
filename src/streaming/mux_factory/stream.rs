@@ -20,6 +20,8 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
@@ -414,17 +416,22 @@ impl Drain {
         let damage = take_adjacent_damage(&mut self.parser, queue, id, |timeout| {
             rx.recv_timeout(timeout)
         });
-        let (dispatch_batch, events) = {
+        let (dispatch_batch, events, chunk) = {
             let mut term = self.link.terminal.write();
             let batch = term.process_deferred(data);
             term.drain_responses();
+            // The chunk is cut and counted under the same lock that
+            // applied it, so a viewer's snapshot read under the lock sees
+            // an exact offset into the stream (ST-022). The send itself
+            // stays outside: a full channel parks it.
+            let chunk = chunk_for(&self.link, data, damage);
             // The events the batch raised drain under the same
             // lock: a GraphicsAdded fetches its pixels here,
             // once, never per subscriber.
-            (batch, term.poll_events())
+            (batch, term.poll_events(), chunk)
         };
         dispatch_batch.deliver();
-        forward(&self.link, data, damage);
+        send_chunk(&self.link, chunk);
         forward_pane_events(&self.link, &self.server, &self.session_id, events);
     }
 
@@ -464,10 +471,10 @@ impl Drain {
         let link = &self.link;
         let tail = std::mem::take(&mut *link.pending_utf8.lock());
         if !tail.is_empty() {
-            send_chunk(
-                link,
-                OutputChunk::plain(String::from_utf8_lossy(&tail).into_owned()),
-            );
+            let text = String::from_utf8_lossy(&tail).into_owned();
+            link.output_applied
+                .fetch_add(text.len() as u64, Ordering::Release);
+            send_chunk(link, OutputChunk::plain(text));
         }
         link.alive.store(false, Ordering::Relaxed);
         link.writer.lock().take();
@@ -676,6 +683,17 @@ fn take_streaming_utf8(pending: &mut Vec<u8>, data: &[u8]) -> String {
 /// for these bytes (`None` = not supplied - the chunk goes out without
 /// damage fields, which every client reads as "full scan").
 pub(super) fn forward(link: &MirrorLink, data: &[u8], damage: Option<(u64, Vec<(u32, u32)>)>) {
+    send_chunk(link, chunk_for(link, data, damage));
+}
+
+/// Decode `data` into the chunk `forward` sends and count its text into
+/// the link's `output_applied` offset. Callers that apply the bytes to the
+/// terminal call this under its write lock.
+fn chunk_for(
+    link: &MirrorLink,
+    data: &[u8],
+    damage: Option<(u64, Vec<(u32, u32)>)>,
+) -> OutputChunk {
     let text = {
         let mut pending = link.pending_utf8.lock();
         if pending.is_empty() && std::str::from_utf8(data).is_ok() {
@@ -684,11 +702,12 @@ pub(super) fn forward(link: &MirrorLink, data: &[u8], damage: Option<(u64, Vec<(
             take_streaming_utf8(&mut pending, data)
         }
     };
-    let chunk = match damage {
+    link.output_applied
+        .fetch_add(text.len() as u64, Ordering::Release);
+    match damage {
         Some((generation, ranges)) => OutputChunk::with_damage(text, generation, ranges),
         None => OutputChunk::plain(text),
-    };
-    send_chunk(link, chunk);
+    }
 }
 
 /// Deliver one finished chunk: buffer it while no broadcaster is
@@ -808,6 +827,7 @@ mod tests {
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             session: RwLock::new(None),
             output_fence: Mutex::new(None),
+            output_applied: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -979,6 +999,7 @@ mod tests {
             sent_images: Mutex::new(HashSet::new()),
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),
+            output_applied: Arc::new(AtomicU64::new(0)),
             session: RwLock::new(None),
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);

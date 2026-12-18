@@ -29,7 +29,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -354,6 +354,7 @@ impl SessionFactory for MuxSessionFactory {
             graphics_panes: Arc::clone(&graphics_panes),
             session: RwLock::new(None),
             output_fence: Mutex::new(seed.1),
+            output_applied: Arc::new(AtomicU64::new(0)),
         });
         spawn_drain(
             Arc::clone(&link),
@@ -400,6 +401,7 @@ impl SessionFactory for MuxSessionFactory {
             // retarget.
             let target = link.target.lock();
             *link.session.write() = Some(Arc::downgrade(session));
+            *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
             *session.graphics_panes.write() = Some(Arc::clone(&link.graphics_panes));
             if link.follows_active {
                 *session.connected_pane.write() = Some(link.shared_pane());

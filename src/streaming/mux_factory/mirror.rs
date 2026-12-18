@@ -18,7 +18,7 @@ use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -102,6 +102,12 @@ pub(super) struct MirrorLink {
     /// unfenced re-seed) feeds as always. Every re-seed re-arms it from
     /// the new seed reply, exactly the attach pump's resync shape.
     pub(super) output_fence: Mutex<Option<u64>>,
+    /// Cumulative output text this mirror has handed to the sink. The drain
+    /// advances it under the terminal's write lock, in the same step that
+    /// applies the chunk, and the session shares it so a joining viewer's
+    /// snapshot read under that lock names exactly how much of the stream it
+    /// already holds (ST-022).
+    pub(super) output_applied: Arc<AtomicU64>,
 }
 
 impl MirrorLink {
