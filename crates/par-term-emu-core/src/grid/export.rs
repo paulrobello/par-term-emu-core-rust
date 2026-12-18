@@ -7,6 +7,13 @@ use crate::cell_borders::{
 };
 use crate::color::{Color, NamedColor};
 use crate::grid::Grid;
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+
+/// The longest URI a replay re-emits as an OSC 8 link. A longer one (or one
+/// holding a control character, which could end the OSC early) exports as
+/// plain text.
+const MAX_LINK_URI_BYTES: usize = 4096;
 
 /// Append the ANSI SGR escape sequence for `fg`/`bg`/`flags` to `result`.
 ///
@@ -139,6 +146,9 @@ struct SgrState {
     bg: Color,
     flags: crate::cell::CellFlags,
     pen: BorderSet,
+    /// The OSC 8 link the export left open. OSC 8 state is independent of
+    /// SGR, so a style run neither closes nor reopens it.
+    link: Option<NonZeroU32>,
 }
 
 impl SgrState {
@@ -148,6 +158,7 @@ impl SgrState {
             bg: Color::Named(NamedColor::Black),
             flags: crate::cell::CellFlags::default(),
             pen: BorderSet::EMPTY,
+            link: None,
         }
     }
 
@@ -185,6 +196,7 @@ fn push_styled_cells_inner(
     last_sig: usize,
     state: &mut SgrState,
     borders: Option<&BorderStore>,
+    links: Option<&HashMap<u32, String>>,
     cols: usize,
 ) -> bool {
     let mut emitted_sgr = false;
@@ -209,6 +221,9 @@ fn push_styled_cells_inner(
         if cell_fg != state.fg || cell_bg != state.bg || cell_style_flags != state.flags {
             state.push_style(result, &cell_fg, &cell_bg, &cell_style_flags);
             emitted_sgr = true;
+        }
+        if let Some(links) = links {
+            push_link_transition(result, state, cell.flags.hyperlink_id, links);
         }
         if let Some(borders) = borders {
             let spacer = if cell.flags.wide_char() {
@@ -251,6 +266,39 @@ fn push_styled_cells_inner(
         }
     }
     emitted_sgr
+}
+
+/// Bring the receiver's OSC 8 link to `want` ahead of a cell being written:
+/// open it, switch to it, or close the open one. A link whose URI is unknown
+/// to `links` or unsafe to emit leaves the cell plain. The `id` parameter
+/// names the link, so one wrapped over several rows stays one link.
+fn push_link_transition(
+    result: &mut String,
+    state: &mut SgrState,
+    want: Option<NonZeroU32>,
+    links: &HashMap<u32, String>,
+) {
+    let uri = want.and_then(|id| links.get(&id.get())).filter(|uri| {
+        !uri.is_empty() && uri.len() <= MAX_LINK_URI_BYTES && !uri.chars().any(char::is_control)
+    });
+    let want = want.filter(|_| uri.is_some());
+    if state.link == want {
+        return;
+    }
+    match (want, uri) {
+        (Some(id), Some(uri)) => {
+            result.push_str(&format!("\x1b]8;id=l{id};{uri}\x1b\\"));
+        }
+        _ => result.push_str("\x1b]8;;\x1b\\"),
+    }
+    state.link = want;
+}
+
+/// Close the OSC 8 link the export left open, if any.
+fn end_link(result: &mut String, state: &mut SgrState) {
+    if state.link.take().is_some() {
+        result.push_str("\x1b]8;;\x1b\\");
+    }
 }
 
 /// Bring the receiver's pen to `set` ahead of a cell being written, and
@@ -430,6 +478,7 @@ impl Grid {
                     last_sig,
                     &mut state,
                     borders,
+                    None,
                     self.cols,
                 );
                 if !self.is_scrollback_wrapped(i) {
@@ -457,6 +506,7 @@ impl Grid {
                     last_sig,
                     &mut state,
                     borders,
+                    None,
                     self.cols,
                 );
                 if row < self.rows - 1 {
@@ -490,27 +540,46 @@ impl Grid {
     /// One row's cells with ANSI styling: SGR-diffed text up to the last
     /// significant cell, then a reset. No cursor movement or line ending.
     /// Cell borders are not carried; see
-    /// [`Self::export_row_styled_with_borders`], which every producer uses.
+    /// [`Self::export_row_styled_with_borders_and_links`], which every producer uses.
     /// The border-free bytes are pinned by `test_styled_exports_golden_bytes`.
     #[cfg(test)]
     pub(crate) fn export_row_styled(&self, row_cells: &[Cell]) -> String {
-        self.export_row_styled_inner(row_cells, None)
+        self.export_row_styled_inner(row_cells, None, None)
     }
 
     /// [`Self::export_row_styled`] carrying cell borders, as
     /// [`Self::export_visible_screen_styled_with_borders`] does per row.
+    #[cfg(test)]
     pub(crate) fn export_row_styled_with_borders(
         &self,
         row_cells: &[Cell],
         borders: &BorderStore,
     ) -> String {
-        self.export_row_styled_inner(row_cells, Some(borders))
+        self.export_row_styled_inner(row_cells, Some(borders), None)
     }
 
-    fn export_row_styled_inner(&self, row_cells: &[Cell], borders: Option<&BorderStore>) -> String {
+    /// [`Self::export_row_styled_with_borders`] also carrying OSC 8
+    /// hyperlinks: a linked run is bracketed by the open and close
+    /// sequences, resolved against `links` (the terminal's id-to-URI table).
+    /// A row without links exports byte-identically.
+    pub(crate) fn export_row_styled_with_borders_and_links(
+        &self,
+        row_cells: &[Cell],
+        borders: &BorderStore,
+        links: &HashMap<u32, String>,
+    ) -> String {
+        self.export_row_styled_inner(row_cells, Some(borders), Some(links))
+    }
+
+    fn export_row_styled_inner(
+        &self,
+        row_cells: &[Cell],
+        borders: Option<&BorderStore>,
+        links: Option<&HashMap<u32, String>>,
+    ) -> String {
         let mut result = String::new();
         if self
-            .push_standalone_row(&mut result, row_cells, borders)
+            .push_standalone_row(&mut result, row_cells, borders, links)
             .is_some()
         {
             result.push_str("\x1b[0m");
@@ -528,21 +597,24 @@ impl Grid {
         result: &mut String,
         row_cells: &[Cell],
         borders: Option<&BorderStore>,
+        links: Option<&HashMap<u32, String>>,
     ) -> Option<bool> {
         let last_sig = self.find_last_significant(row_cells);
         if last_sig == 0 {
             return None;
         }
         let mut state = SgrState::reset();
-        let emitted =
-            push_styled_cells_inner(result, row_cells, last_sig, &mut state, borders, self.cols);
+        let emitted = push_styled_cells_inner(
+            result, row_cells, last_sig, &mut state, borders, links, self.cols,
+        );
+        end_link(result, &mut state);
         Some(end_border_pen(result, &mut state) || emitted)
     }
 
     /// Export only the visible screen with ANSI styling. Cell borders are
     /// not carried; see [`Self::export_visible_screen_styled_with_borders`].
     pub fn export_visible_screen_styled(&self) -> String {
-        self.export_visible_screen_styled_inner(None)
+        self.export_visible_screen_styled_inner(None, None)
     }
 
     /// [`Self::export_visible_screen_styled`] carrying cell borders. A row
@@ -550,10 +622,25 @@ impl Grid {
     /// clears the outside colour and radius too, so no row leaves a pen for
     /// the next. A screen without borders exports byte-identically.
     pub fn export_visible_screen_styled_with_borders(&self, borders: &BorderStore) -> String {
-        self.export_visible_screen_styled_inner(Some(borders))
+        self.export_visible_screen_styled_inner(Some(borders), None)
     }
 
-    fn export_visible_screen_styled_inner(&self, borders: Option<&BorderStore>) -> String {
+    /// [`Self::export_visible_screen_styled_with_borders`] also carrying OSC 8
+    /// hyperlinks, resolved against `links` (the terminal's id-to-URI
+    /// table). A screen without links exports byte-identically.
+    pub fn export_visible_screen_styled_with_borders_and_links(
+        &self,
+        borders: &BorderStore,
+        links: &HashMap<u32, String>,
+    ) -> String {
+        self.export_visible_screen_styled_inner(Some(borders), Some(links))
+    }
+
+    fn export_visible_screen_styled_inner(
+        &self,
+        borders: Option<&BorderStore>,
+        links: Option<&HashMap<u32, String>>,
+    ) -> String {
         use std::fmt::Write as _;
         let mut result = String::new();
         result.push_str("\x1b[H");
@@ -563,7 +650,7 @@ impl Grid {
                 let row_start = result.len();
                 let _ = write!(result, "\x1b[{};1H", row + 1);
                 if self
-                    .push_standalone_row(&mut result, row_cells, borders)
+                    .push_standalone_row(&mut result, row_cells, borders, links)
                     .is_some()
                 {
                     result.push_str("\x1b[0m");
@@ -603,7 +690,9 @@ impl Grid {
         for row in 0..self.rows {
             let emitted_sgr = self
                 .row(row)
-                .and_then(|row_cells| self.push_standalone_row(&mut result, row_cells, borders))
+                .and_then(|row_cells| {
+                    self.push_standalone_row(&mut result, row_cells, borders, None)
+                })
                 .unwrap_or(false);
             if emitted_sgr {
                 result.push_str("\x1b[0m");
@@ -671,6 +760,7 @@ impl Grid {
                         last_sig,
                         &mut state,
                         borders,
+                        None,
                         self.cols,
                     );
                 }

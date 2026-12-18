@@ -110,3 +110,27 @@ fn a_uri_with_a_control_character_is_not_emitted() {
     assert!(!frame.contains("\x1b]8;id="), "{frame:?}");
     assert!(frame.contains("label"));
 }
+
+/// A link already on screen when the client attaches (a replay seed, not
+/// live `%output`) reaches the host terminal clickable: the seed is the
+/// daemon pane's `export_screen_restore_sequence`, the body a
+/// `refresh-client` reply carries.
+#[test]
+fn a_link_in_the_replay_seed_reaches_the_host() {
+    let mut pane = Terminal::new(40, 24);
+    pane.process(b"\x1b[1;1Hgo \x1b]8;;https://example.com/docs\x1b\\the docs\x1b]8;;\x1b\\ now");
+    let seed = pane.export_screen_restore_sequence();
+    let mut renderer = PaneRenderer::new(80, 24, Glyphs::Unicode);
+    renderer.apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    renderer.feed_output(1, seed.as_bytes());
+    let host = host_of(&encoded(&mut renderer), 80, 24);
+    for col in 3..11 {
+        assert_eq!(
+            link_at(&host, col, 0).as_deref(),
+            Some("https://example.com/docs"),
+            "col {col}"
+        );
+    }
+    assert_eq!(link_at(&host, 2, 0), None);
+    assert_eq!(link_at(&host, 11, 0), None);
+}

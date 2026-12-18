@@ -43,6 +43,7 @@ mod queries;
 #[cfg(test)]
 mod rectangles;
 #[cfg(test)]
+mod replay_hyperlinks;
 mod replay_snapshot_tests;
 #[cfg(test)]
 mod resize_cursor;

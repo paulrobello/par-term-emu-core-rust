@@ -767,11 +767,11 @@ impl Terminal {
             for index in 0..history {
                 out.push('\r');
                 if let Some(line) = self.grid.scrollback_line(index) {
-                    out.push_str(
-                        &self
-                            .grid
-                            .export_row_styled_with_borders(line, self.border_store()),
-                    );
+                    out.push_str(&self.grid.export_row_styled_with_borders_and_links(
+                        line,
+                        self.border_store(),
+                        &self.hyperlink_state.hyperlinks,
+                    ));
                 }
                 out.push('\n');
             }
@@ -789,7 +789,10 @@ impl Terminal {
             out.push_str(
                 &self
                     .grid
-                    .export_visible_screen_styled_with_borders(self.border_store()),
+                    .export_visible_screen_styled_with_borders_and_links(
+                        self.border_store(),
+                        &self.hyperlink_state.hyperlinks,
+                    ),
             );
             out.push_str("\x1b[?1049h");
         }
@@ -806,7 +809,10 @@ impl Terminal {
         out.push_str(
             &self
                 .active_grid()
-                .export_visible_screen_styled_with_borders(self.border_store()),
+                .export_visible_screen_styled_with_borders_and_links(
+                    self.border_store(),
+                    &self.hyperlink_state.hyperlinks,
+                ),
         );
 
         // Cursor position is addressed absolutely while origin mode is off.

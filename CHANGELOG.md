@@ -16,10 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a link-only change joins the cell diff, and the flush brackets each
   linked run with OSC 8 open and close sequences (the `id` parameter is
   per pane and link, so a link wrapped across rows highlights as one). A
-  URI with a control character or over 4096 bytes is painted unlinked.
-  Links already on screen when a client attaches, or after a re-seed, are
-  not restored yet: the replay seed carries no OSC 8. Card
+  URI with a control character or over 4096 bytes is painted unlinked. Card
   01a28a821b59714c9248963095e5ef71.
+- par-term-emu-core: `export_screen_restore_sequence` (the par-mux replay
+  seed) now carries OSC 8 hyperlinks on screen and in the scrollback, so a
+  client attaching to a pane, or re-seeding after a window switch or
+  resize, sees links already on screen as clickable instead of only links
+  written after it attached. Each linked run is bracketed by OSC 8 open and
+  close, closed at the row's end; a URI over 4096 bytes or holding a
+  control character replays as plain text, and a link-free pane seeds
+  byte-identically. Card 01a28a9087677304.
 
 ## [0.100.3] - 2026-12-17
 
