@@ -475,8 +475,11 @@ impl SessionFactory for MuxSessionFactory {
         if let Some(link) = self.sessions.write().remove(session_id) {
             link.closed.store(true, Ordering::Relaxed);
             *link.sink.lock() = Sink::Closed;
-            // The drain wakes at its next poll and drops the connection.
-            // Last-viewer teardown can run on a WebSocket runtime worker.
+            // The drain drops the connection (and the mirror's whole
+            // terminal) as soon as the daemon answers this query.
+            // Last-viewer teardown can run on a WebSocket runtime worker,
+            // so the wake never blocks.
+            link.wake_drain();
         }
     }
 

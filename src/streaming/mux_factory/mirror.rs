@@ -328,6 +328,25 @@ pub(super) fn apply_pane_cwd(link: &MirrorLink, line: &str) -> Option<CwdUpdate>
     record_cwd(link, cwd, host)
 }
 
+impl MirrorLink {
+    /// Wake a drain thread parked in its status-poll wait: the daemon's
+    /// reply to a status query is a line the drain's receive returns on, and
+    /// a closed link then ends the loop at once instead of at the next
+    /// once-a-second poll (ST-001: a reconnecting viewer otherwise stacks
+    /// one dead mirror, with its whole terminal, per poll interval). Never
+    /// blocks: a writer held by an input write or the drain itself means the
+    /// drain is already awake.
+    pub(super) fn wake_drain(&self) {
+        let Some(mut writer) = self.writer.try_lock() else {
+            return;
+        };
+        if let Some(writer) = writer.as_mut() {
+            let _ =
+                writeln!(writer, "pane-info -t %{} -M", self.pane()).and_then(|()| writer.flush());
+        }
+    }
+}
+
 pub(super) fn query_viewer_status(link: &MirrorLink) -> io::Result<()> {
     let mut writer = link.writer.lock();
     let writer = writer

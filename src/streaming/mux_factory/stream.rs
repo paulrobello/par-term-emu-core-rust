@@ -158,10 +158,34 @@ pub(super) fn spawn_drain(
         // the per-notification check allocates nothing (QA-004).
         pane_guard_buf: String::new(),
     };
+    let terminal = Arc::downgrade(&drain.link.terminal);
     std::thread::spawn(move || {
         drain.run();
         drain.finish();
+        return_freed_memory(&terminal);
     });
+}
+
+/// How long a finished drain waits for the session to let go of the
+/// mirror's terminal before it trims anyway.
+const TERMINAL_RELEASE_WAIT: Duration = Duration::from_secs(2);
+
+/// Hand a closed mirror's memory back to the system (ST-001). The mirror's
+/// terminal (scrollback and screen, tens of MB on a busy pane) is freed
+/// piecemeal into glibc's arenas, which keep the pages until asked: without
+/// this, every viewer that connects and leaves ratchets the process RSS up
+/// by a terminal's worth. The terminal is shared with the session state, so
+/// the trim waits, bounded, until both owners are gone. Returns whether the
+/// terminal was gone when it trimmed.
+fn return_freed_memory(
+    terminal: &std::sync::Weak<parking_lot::RwLock<crate::terminal::Terminal>>,
+) -> bool {
+    let deadline = Instant::now() + TERMINAL_RELEASE_WAIT;
+    while terminal.strong_count() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    crate::mux::allocator::trim_memory();
+    terminal.strong_count() == 0
 }
 
 /// What one wait for daemon lines produced.
@@ -1311,6 +1335,68 @@ mod tests {
     }
 
     // --- the replay fence (card 01a20beb) -------------------------------
+
+    /// ST-001: the memory trim waits for the session to let go of the
+    /// mirror's terminal, so it runs after the last owner is gone.
+    #[test]
+    fn the_freed_memory_trim_waits_for_the_terminal_owners_to_leave() {
+        let terminal = Arc::new(parking_lot::RwLock::new(crate::terminal::Terminal::new(
+            80, 24,
+        )));
+        let weak = Arc::downgrade(&terminal);
+        let started = Instant::now();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(terminal);
+        });
+        assert!(
+            return_freed_memory(&weak),
+            "the terminal was gone at the trim"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(140),
+            "the trim waited for the second owner: {:?}",
+            started.elapsed()
+        );
+        holder.join().expect("holder");
+    }
+
+    /// ST-001: closing a mirror ends its drain at once. A drain parked in
+    /// its once-a-second status wait kept the whole mirror terminal alive
+    /// until the next poll, so viewers reconnecting faster than that stacked
+    /// one dead mirror per poll interval.
+    #[test]
+    fn teardown_ends_a_parked_drain_without_waiting_for_the_status_poll() {
+        let h = DrainHarness::start();
+        // A daemon that answers every query line the drain writes.
+        use interprocess::TryClone as _;
+        let mut peer = h.status_peer.try_clone().expect("peer clone");
+        let mut daemon = h.daemon.try_clone().expect("daemon clone");
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut lines = std::io::BufReader::new(&mut peer).lines();
+            while let Some(Ok(_)) = lines.next() {
+                if writeln!(daemon, "%noop")
+                    .and_then(|()| daemon.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // Let the first poll go by so the drain is parked for the next second.
+        std::thread::sleep(Duration::from_millis(150));
+        h.link.closed.store(true, Ordering::Relaxed);
+        h.link.wake_drain();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while h.link.alive.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "the drain outlived its closed link past 500 ms"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     /// The mixed-era leak the fence exists for: the seed reply covers gen N
     /// and a chunk the daemon stamped gen <= N can be DISPATCHED after the
