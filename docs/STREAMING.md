@@ -1557,6 +1557,8 @@ const ws = new WebSocket('ws://localhost:8081/ws?api_key=your-key');
 
 **Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors. Everything decided when a session is resolved comes after the `101 Switching Protocols`: the server's client cap (`max_clients`), a session id that no session factory can create, the session cap (`max_sessions`), the per-session viewer cap (`max_clients_per_session`), and a mux handshake that fails. The server logs the reason and drops the socket without sending a close frame, so the client sees a connection that opens and then closes at once (close code 1006) instead of an HTTP error. A client that needs the reason finds it in the server log.
 
+**Session ids and admission.** With the mux bridge, `pane-N` names daemon pane N strictly: a number that fits `u32` resolves to that pane; one that does not (or carries a sign) is refused. Any other id mints a new named session by design (ST-006, documented decision): admission control is the operator's `--max-sessions` cap (default 10), and the server binds loopback by default with optional `--api-key` auth, so an idle-connection lockout requires a client that can already reach the server. Raise `--max-sessions` for more concurrent named sessions; front the server with auth if untrusted local clients exist.
+
 ### Sessions Endpoint (`/sessions`)
 
 Returns JSON with active sessions info:

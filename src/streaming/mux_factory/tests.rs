@@ -2293,6 +2293,57 @@ fn a_killed_pane_marks_its_mirror_dead() {
     });
 }
 
+/// A `pane-N` session id whose number does not fit `u32` (or is negative)
+/// must be REFUSED: the pre-fix parse fell through to the daemon's
+/// first-pane fallback and mirrored pane 0 under the bogus label
+/// (ST-005).
+#[test]
+fn a_pane_number_outside_u32_is_refused_not_first_pane() {
+    let (_dir, socket, _serving, mut control, _pane) = daemon();
+    let factory = Arc::new(MuxSessionFactory::new(
+        &socket,
+        MuxPaneSelector::FromSessionId,
+    ));
+    for bad in ["pane-4294967296", "pane-4294967297", "pane--1"] {
+        let err = factory
+            .create_session(bad, 80, 24, None)
+            .err()
+            .unwrap_or_else(|| panic!("{bad} created a session"));
+        assert!(
+            err.to_string().contains("out of range"),
+            "{bad}: unexpected error {err}"
+        );
+        assert!(
+            !factory.is_session_alive(bad),
+            "{bad}: session must not exist"
+        );
+        let _ = &mut control;
+    }
+    // A number that fits still resolves to that pane.
+    let good = "pane-0";
+    factory
+        .create_session(good, 80, 24, None)
+        .expect("pane-0 mirrors pane 0");
+    assert!(factory.is_session_alive(good));
+}
+
+/// The pane-number parse contract (see `pane_number_from_session_id` in
+/// `lifecycle.rs`): a signed or overflowing remainder is refused, a number
+/// that fits resolves, and a non-numeric remainder is not a pane request.
+#[test]
+fn pane_number_parse_contract() {
+    use super::lifecycle::pane_number_from_session_id;
+    assert_eq!(pane_number_from_session_id("pane-0"), Ok(Some(0)));
+    assert_eq!(
+        pane_number_from_session_id("pane-4294967295"),
+        Ok(Some(u32::MAX))
+    );
+    assert_eq!(pane_number_from_session_id("pane-4294967296"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane--1"), Err(()));
+    assert_eq!(pane_number_from_session_id("pane-"), Ok(None));
+    assert_eq!(pane_number_from_session_id("not-a-pane"), Ok(None));
+}
+
 /// The drain thread closes the mirror off the Tokio runtime when the
 /// daemon dies mid-session: the close must complete — registry removal
 /// AND the delayed factory teardown — instead of panicking on a bare
