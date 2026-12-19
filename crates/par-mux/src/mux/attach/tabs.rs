@@ -76,6 +76,10 @@ pub(crate) struct TabCell {
     pub window_index: usize,
     /// The exact text painted inside the pads.
     pub text: String,
+    /// The tab's full chrome-safe name when the painted text truncated
+    /// it (the hover tooltip's payload); `None` when the whole name
+    /// fits the cell.
+    pub full: Option<String>,
 }
 
 /// The composed strip layout: the visible tabs' cells plus the columns
@@ -172,7 +176,13 @@ fn span(widths: &[usize]) -> usize {
 
 /// Lay the tabs out left to right from `start` with the given texts and
 /// widths, one `GAP` apart, when they fit `budget`. `None` on overflow.
-fn place(texts: &[String], widths: &[usize], start: u16, budget: usize) -> Option<Vec<TabCell>> {
+fn place(
+    texts: &[String],
+    widths: &[usize],
+    fulls: &[Option<String>],
+    start: u16,
+    budget: usize,
+) -> Option<Vec<TabCell>> {
     if span(widths) > budget {
         return None;
     }
@@ -187,6 +197,7 @@ fn place(texts: &[String], widths: &[usize], start: u16, budget: usize) -> Optio
                 width: *width as u16,
                 window_index: index,
                 text: text.clone(),
+                full: fulls[index].clone(),
             };
             col += (*width + GAP) as u16;
             cell
@@ -280,22 +291,26 @@ pub(crate) fn layout_tabs_bounded(
     };
     let start = lead as u16;
 
-    let texts_widths = |budget: Option<usize>| -> (Vec<String>, Vec<usize>) {
-        let texts: Vec<String> = windows
-            .iter()
-            .map(|(id, name)| tab_text(id, name, budget))
-            .collect();
-        let widths: Vec<usize> = texts
-            .iter()
-            .map(|text| (display_width(text) + 2 * PAD).max(min_w as usize))
-            .collect();
-        (texts, widths)
+    let texts_widths = |budget: Option<usize>| -> (Vec<String>, Vec<usize>, Vec<Option<String>>) {
+        let mut texts = Vec::with_capacity(windows.len());
+        let mut widths = Vec::with_capacity(windows.len());
+        let mut fulls = Vec::with_capacity(windows.len());
+        for (id, name) in windows {
+            let full = super::chrome_safe(name).into_owned();
+            let text = tab_text(id, name, budget);
+            let text_w = display_width(&text);
+            let truncated = display_width(&full) > text_w;
+            texts.push(text);
+            widths.push((text_w + 2 * PAD).max(min_w as usize));
+            fulls.push(truncated.then_some(full));
+        }
+        (texts, widths, fulls)
     };
 
     // Stage 1: whole names, and only when the cap allows them whole.
     if stage1_allows {
-        let (texts, widths) = texts_widths(None);
-        if let Some(cells) = place(&texts, &widths, start, tab_cols) {
+        let (texts, widths, fulls) = texts_widths(None);
+        if let Some(cells) = place(&texts, &widths, &fulls, start, tab_cols) {
             return TabLayout {
                 plus: plus_after(&cells, None, start, cols, hostable),
                 cells,
@@ -310,11 +325,11 @@ pub(crate) fn layout_tabs_bounded(
     // a candidate whose cells still breach the cap (the ellipsis costs
     // its budget one column) is skipped for a smaller one.
     for budget in (1..=max_name.min(budget_cap)).rev() {
-        let (texts, widths) = texts_widths(Some(budget));
+        let (texts, widths, fulls) = texts_widths(Some(budget));
         if widths.iter().any(|&w| w > max_w as usize) {
             continue;
         }
-        if let Some(cells) = place(&texts, &widths, start, tab_cols) {
+        if let Some(cells) = place(&texts, &widths, &fulls, start, tab_cols) {
             return TabLayout {
                 plus: plus_after(&cells, None, start, cols, hostable),
                 cells,
@@ -334,7 +349,7 @@ pub(crate) fn layout_tabs_bounded(
     // budget whose text, ellipsis, and pads fit `min_w`; unbounded
     // keeps budget 1.
     let stage3_budget = (min_w.saturating_sub(2 * PAD as u16 + 1)).max(1) as usize;
-    let (texts, widths) = texts_widths(Some(stage3_budget));
+    let (texts, widths, fulls) = texts_widths(Some(stage3_budget));
     let widths: Vec<usize> = widths.iter().map(|w| (*w).min(max_w as usize)).collect();
     // `total` is the run's span (blocks plus the gaps between them): a
     // candidate adds its block and one gap, each hidden-edge marker its
@@ -404,6 +419,7 @@ pub(crate) fn layout_tabs_bounded(
                 width: widths[index] as u16,
                 window_index: index,
                 text: texts[index].clone(),
+                full: fulls[index].clone(),
             };
             col += (widths[index] + GAP) as u16;
             cell
@@ -1284,6 +1300,45 @@ mod tests {
         assert_eq!(tab_text("@3", "notes", Some(8)), "notes");
         assert_eq!(tab_text("@3", "notes", Some(4)), "note\u{2026}");
         assert_eq!(tab_text("@3", "notes", None), "notes");
+    }
+
+    /// A truncated tab cell carries its full chrome-safe name (the
+    /// hover tooltip's payload); a whole-name cell carries none. Stage
+    /// 3's clipped cells carry the full names too, and a name that
+    /// merely ENDS with the ellipsis character is not reported
+    /// truncated.
+    #[test]
+    fn truncated_cells_carry_the_full_name() {
+        let long = "a-very-long-window-name".to_string();
+        let ws = vec![
+            ("@0".to_string(), long.clone()),
+            ("@1".to_string(), "vim".to_string()),
+        ];
+        let layout = layout_tabs_bounded(&ws, Some("@0"), 24, 0, None, TabBounds::default(), true);
+        assert_eq!(
+            layout.cells[0].text, "a-very-l\u{2026}",
+            "the widest budget that fits beside the whole 'vim' tab"
+        );
+        assert_eq!(layout.cells[0].full.as_deref(), Some(long.as_str()));
+        assert_eq!(layout.cells[1].full, None, "a whole name carries none");
+
+        let dotted = "note\u{2026}".to_string();
+        let ws2 = vec![("@0".to_string(), dotted.clone())];
+        let whole = layout_tabs_bounded(&ws2, Some("@0"), 80, 0, None, TabBounds::default(), true);
+        assert_eq!(
+            whole.cells[0].full, None,
+            "a trailing ellipsis is not truncation"
+        );
+
+        let many: Vec<(String, String)> = (0..12)
+            .map(|i| (format!("@{i}"), format!("session-name-{i:02}-long")))
+            .collect();
+        let stage3 =
+            layout_tabs_bounded(&many, Some("@7"), 30, 0, None, TabBounds::default(), true);
+        assert!(
+            stage3.cells.iter().all(|c| c.full.is_some()),
+            "stage 3's clipped cells carry the full names"
+        );
     }
 
     /// The ` + ` button follows the last tab: a muted `+` paints one

@@ -115,6 +115,7 @@ impl PaneRenderer {
             overlay: None,
             overlay_anchor: None,
             toast: None,
+            tab_tooltip: None,
             popup: None,
             selection: None,
             copy_cursor: None,
@@ -1080,6 +1081,7 @@ impl PaneRenderer {
         self.paint_sidebar();
         self.paint_popup();
         self.paint_toast();
+        self.paint_tab_tooltip();
         if let Some((title, rows, scroll)) = self.overlay.clone() {
             self.paint_overlay(title, &rows, scroll);
             self.paint_overlay_highlights();

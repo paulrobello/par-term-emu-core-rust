@@ -721,3 +721,105 @@ fn tab_strip_chords_scroll_an_overflowing_strip() {
         "a fitting strip ignores the chords"
     );
 }
+
+/// A no-button hover resting on a truncated tab shows the tab's full
+/// name as the renderer's tooltip (host row 1, the first content row);
+/// hovering a gap or the pane area hides it again, and the next frame
+/// erases the shown label. Twelve long-named windows force stage-2
+/// truncation on the 80-col strip.
+#[test]
+fn hovering_a_truncated_tab_shows_its_full_label_and_leaving_hides_it() {
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("list-sessions".to_string(), "$0: work".to_string());
+    let names: Vec<String> = (0..12).map(|i| format!("window-name-{i:02}")).collect();
+    let listing: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            if i == 0 {
+                format!("@0 * {name}")
+            } else {
+                format!("\n@{i} - {name}")
+            }
+        })
+        .collect();
+    replies.insert("list-windows -t $0".to_string(), listing);
+    let (rx, mut conn) = scripted_conn("tabtooltip", replies);
+    let mut session = WindowSession::new(80, 25);
+    session.window = "@0".to_string();
+    session.status.refresh(&mut conn, "@0", 1).expect("refresh");
+    session.draw_tab_strip();
+    while rx
+        .recv_timeout(std::time::Duration::from_millis(150))
+        .is_ok()
+    {}
+
+    // The strip truncated: every cell's text ends with the ellipsis and
+    // carries the full name.
+    let cells = session.chrome.tab_strip.layout().cells.clone();
+    assert!(
+        cells.iter().all(|c| c.full.is_some()),
+        "twelve long names truncate: {:?}",
+        cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+    );
+    let cell = cells[3].clone();
+
+    // A no-button hover (SGR cb 35) on that tab shows the tooltip.
+    let hover = SgrMouse {
+        cb: 35,
+        col: cell.col + 2,
+        row: 1,
+        release: false,
+    };
+    session.route_mouse(&mut conn, hover);
+    let tip = session
+        .renderer
+        .tab_tooltip_state()
+        .expect("a truncated-tab hover shows the tooltip");
+    assert_eq!(tip.text, names[3], "the tooltip carries the full name");
+    assert_eq!(tip.x, cell.col, "anchored at the tab's left pad");
+
+    // The frame paints it on the first content row (host row 1).
+    let mut sink = RecordingSink::default();
+    session.frame(&mut sink);
+    let mut row: Vec<(u16, String)> = sink
+        .cells
+        .iter()
+        .filter(|(_, y, _)| *y == 1)
+        .map(|(x, _, c)| (*x, c.symbol().to_string()))
+        .collect();
+    row.sort();
+    let painted: String = row.into_iter().map(|(_, s)| s).collect();
+    assert!(
+        painted.contains(names[3].as_str()),
+        "the full name paints below the strip: {painted:?}"
+    );
+
+    // Hovering a gap column clears it, and the next frame erases the
+    // label.
+    let gap = SgrMouse {
+        cb: 35,
+        col: cells[3].col + cells[3].width + 1,
+        row: 1,
+        release: false,
+    };
+    session.route_mouse(&mut conn, gap);
+    assert!(
+        session.renderer.tab_tooltip_state().is_none(),
+        "a gap hover hides the tooltip"
+    );
+    let mut sink2 = RecordingSink::default();
+    session.frame(&mut sink2);
+    let mut row2: Vec<(u16, String)> = sink2
+        .cells
+        .iter()
+        .filter(|(_, y, _)| *y == 1)
+        .map(|(x, _, c)| (*x, c.symbol().to_string()))
+        .collect();
+    row2.sort();
+    let erased: String = row2.into_iter().map(|(_, s)| s).collect();
+    assert!(
+        !erased.contains(names[3].as_str()),
+        "the label erases after the hover leaves: {erased:?}"
+    );
+}

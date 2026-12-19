@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- par-mux: hovering a truncated tab (or session-strip) label in the
+  attach TUI now shows the full name in a one-row tooltip below the
+  strip. The layout keeps each cell's full name beside its truncated
+  text; a no-button hover on a truncated tab shows it, leaving the tab
+  (or any press, drag, modal, popup, or overlay) hides it.
 - par-mux: the attach TUI re-emits OSC 8 hyperlinks. Each pane emulator
   already stored the links its pane wrote, but the painter dropped them,
   so a labeled link (text differing from the URI) was unclickable in the

@@ -9,6 +9,7 @@ use super::super::{
 use crate::mux::attach::input::SgrMouse;
 use crate::mux::attach::layout::PaneRect;
 use crate::mux::attach::panels::SidebarArea;
+use crate::mux::attach::render::tooltip::TabTooltip;
 
 /// What one host mouse report hits — the pure result of
 /// [`WindowSession::mouse_hit`], which [`WindowSession::route_mouse`]
@@ -180,6 +181,9 @@ impl WindowSession {
         // must already see `drag` cleared, or the pointer would keep
         // the resize shape until an unrelated motion report arrives.
         self.update_pointer(&mouse);
+        // The truncated-tab hover tooltip follows the same rule: after
+        // the dispatch, so a release's clear sees the drag already gone.
+        self.update_tab_tooltip(&mouse);
     }
 
     /// Apply one dispatched [`Hit`] along concern lines: the overlay
@@ -893,6 +897,38 @@ impl WindowSession {
         } else {
             Hit::Consumed
         }
+    }
+
+    /// The truncated-tab hover tooltip: a no-button hover resting on a
+    /// tab whose label the strip truncated shows the full name one row
+    /// below the strip; leaving the tab, any press or drag, and any
+    /// covering surface (modal, popup, overlay) hide it. The session
+    /// strip's truncated labels get the same tooltip on its row.
+    fn update_tab_tooltip(&mut self, mouse: &SgrMouse) {
+        let hovering = matches!(self.modals.current, Modal::None)
+            && !self.modals.popup_active()
+            && self.renderer.overlay.is_none()
+            && self.drag.is_none()
+            && self.sidebar_drag.is_none()
+            && mouse.is_motion()
+            && !mouse.release
+            && mouse.motion_button().is_none();
+        let want = if !hovering {
+            None
+        } else {
+            let x = mouse.col.saturating_sub(1);
+            let y = mouse.row.saturating_sub(1);
+            let tab_row = self.geometry.strip_rows.saturating_sub(1);
+            let cell = if self.chrome.session_strip_on && y == 0 {
+                self.chrome.session_strip.tab_cell_at(x)
+            } else if y == tab_row {
+                self.chrome.tab_strip.tab_cell_at(x)
+            } else {
+                None
+            };
+            cell.and_then(|c| c.full.clone().map(|text| TabTooltip { x: c.col, text }))
+        };
+        self.renderer.set_tab_tooltip(want);
     }
 
     /// The pane area (content coordinates `x`, `cy`): wheels go to the

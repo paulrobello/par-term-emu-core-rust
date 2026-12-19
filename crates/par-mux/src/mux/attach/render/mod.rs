@@ -65,6 +65,7 @@ mod sink;
 mod status_inflight;
 mod status_patch;
 mod toast;
+mod tooltip;
 mod trace;
 
 use cell_borders::CellBorder;
@@ -196,6 +197,9 @@ pub struct PaneRenderer {
     overlay_anchor: Option<OverlayAnchor>,
     /// The in-app notification card (notify-delivery `inside`).
     toast: Option<toast::Toast>,
+    /// The truncated-tab hover tooltip while it shows (the pointer
+    /// resting on a tab whose label the strip truncated).
+    tab_tooltip: Option<tooltip::TabTooltip>,
     /// The popup command window painted over the panes (above the
     /// side panel, under the toast and modal overlays).
     pub(super) popup: Option<popup::PopupView>,
