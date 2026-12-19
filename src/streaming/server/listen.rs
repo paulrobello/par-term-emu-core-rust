@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Serve on the pre-bound bootstrap listener when given (ST-023), otherwise
+/// bind `addr`. A std listener must be moved into non-blocking mode before
+/// tokio adopts it; the mode bit sits on the shared open file description,
+/// and the bootstrap caller drops its std handle once this conversion owns
+/// the socket.
+#[cfg(feature = "streaming")]
+async fn tokio_listener(
+    pre_bound: Option<std::net::TcpListener>,
+    addr: &str,
+) -> Result<TcpListener> {
+    match pre_bound {
+        Some(std_listener) => {
+            std_listener.set_nonblocking(true).map_err(|e| {
+                StreamingError::ServerError(format!(
+                    "Failed to set the pre-bound listener handoff: {}",
+                    e
+                ))
+            })?;
+            TcpListener::from_std(std_listener).map_err(|e| {
+                StreamingError::ServerError(format!(
+                    "Failed to adopt the pre-bound listener: {}",
+                    e
+                ))
+            })
+        }
+        None => TcpListener::bind(addr)
+            .await
+            .map_err(|e| StreamingError::ServerError(format!("Failed to bind: {}", e))),
+    }
+}
+
 impl StreamingServer {
     /// Build the full HTTP application (API routes + static frontend)
     /// shared by the plain and TLS listeners.
@@ -62,7 +93,10 @@ impl StreamingServer {
 
     /// Start server with HTTP static file serving using Axum
     #[cfg(feature = "streaming")]
-    pub(super) async fn start_with_http(self: Arc<Self>) -> Result<()> {
+    pub(super) async fn start_with_http(
+        self: Arc<Self>,
+        pre_bound: Option<std::net::TcpListener>,
+    ) -> Result<()> {
         crate::debug_info!("STREAMING", "Server with HTTP listening on {}", self.addr);
 
         self.spawn_default_broadcaster();
@@ -70,10 +104,7 @@ impl StreamingServer {
 
         let app = self.build_http_app();
 
-        // Start server
-        let listener = tokio::net::TcpListener::bind(&self.addr)
-            .await
-            .map_err(|e| StreamingError::ServerError(format!("Failed to bind: {}", e)))?;
+        let listener = tokio_listener(pre_bound, &self.addr).await?;
 
         axum::serve(
             listener,
@@ -87,7 +118,10 @@ impl StreamingServer {
 
     /// Start server with HTTPS/TLS static file serving using Axum
     #[cfg(feature = "streaming")]
-    pub(super) async fn start_with_https(self: Arc<Self>) -> Result<()> {
+    pub(super) async fn start_with_https(
+        self: Arc<Self>,
+        pre_bound: Option<std::net::TcpListener>,
+    ) -> Result<()> {
         use axum_server::tls_rustls::RustlsConfig;
 
         let tls_config = self
@@ -115,23 +149,39 @@ impl StreamingServer {
         .await
         .map_err(|e| StreamingError::ServerError(format!("Failed to create TLS config: {}", e)))?;
 
-        // Parse address for axum-server
-        let addr: std::net::SocketAddr = self.addr.parse().map_err(|e| {
-            StreamingError::ServerError(format!("Invalid address '{}': {}", self.addr, e))
-        })?;
-
-        // Start HTTPS server
-        axum_server::bind_rustls(addr, rustls_config)
-            .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .await
-            .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))?;
+        // Start HTTPS server: on the bootstrap-bound listener (ST-023) when
+        // handed one, otherwise bind `addr` as before.
+        match pre_bound {
+            Some(std_listener) => {
+                let server =
+                    axum_server::from_tcp_rustls(std_listener, rustls_config).map_err(|e| {
+                        StreamingError::ServerError(format!("Failed to bind TLS listener: {}", e))
+                    })?;
+                server
+                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                    .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))?;
+            }
+            None => {
+                let addr: std::net::SocketAddr = self.addr.parse().map_err(|e| {
+                    StreamingError::ServerError(format!("Invalid address '{}': {}", self.addr, e))
+                })?;
+                axum_server::bind_rustls(addr, rustls_config)
+                    .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                    .await
+                    .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))?;
+            }
+        }
 
         Ok(())
     }
 
     /// Start WebSocket-only server (original implementation)
-    pub(super) async fn start_websocket_only(self: Arc<Self>) -> Result<()> {
-        let listener = TcpListener::bind(&self.addr).await?;
+    pub(super) async fn start_websocket_only(
+        self: Arc<Self>,
+        pre_bound: Option<std::net::TcpListener>,
+    ) -> Result<()> {
+        let listener = tokio_listener(pre_bound, &self.addr).await?;
         crate::debug_info!(
             "STREAMING",
             "WebSocket-only server listening on {}",
@@ -146,7 +196,10 @@ impl StreamingServer {
     }
 
     /// Start WebSocket-only server with TLS (WSS)
-    pub(super) async fn start_websocket_only_tls(self: Arc<Self>) -> Result<()> {
+    pub(super) async fn start_websocket_only_tls(
+        self: Arc<Self>,
+        pre_bound: Option<std::net::TcpListener>,
+    ) -> Result<()> {
         let tls_config = self
             .config
             .tls
@@ -156,7 +209,7 @@ impl StreamingServer {
         let rustls_config = tls_config.build_rustls_config()?;
         let acceptor = TlsAcceptor::from(Arc::new(rustls_config));
 
-        let listener = TcpListener::bind(&self.addr).await?;
+        let listener = tokio_listener(pre_bound, &self.addr).await?;
         crate::debug_info!(
             "STREAMING",
             "WebSocket-only server with TLS (WSS) listening on {}",

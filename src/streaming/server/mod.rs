@@ -667,6 +667,25 @@ impl StreamingServer {
 
     /// Start the streaming server
     pub async fn start(self: Arc<Self>) -> Result<()> {
+        self.serve_on(None).await
+    }
+
+    /// Start serving on an already-bound listener instead of binding
+    /// [`StreamingServer::addr`](StreamingServer) (ST-023): the streamer
+    /// binds during bootstrap, so an ephemeral `--port 0` can print the
+    /// actually-served port in its banner and hand that exact listener here.
+    /// The listener must still be in blocking mode; the conversion happens
+    /// in the serve path.
+    pub async fn start_with_listener(
+        self: Arc<Self>,
+        listener: std::net::TcpListener,
+    ) -> Result<()> {
+        self.serve_on(Some(listener)).await
+    }
+
+    /// The shared serve dispatch behind `start` and `start_with_listener`:
+    /// the SEC-202 query-key warning, then the listener/TLS mode selection.
+    async fn serve_on(self: Arc<Self>, pre_bound: Option<std::net::TcpListener>) -> Result<()> {
         // SEC-202: the query-string key exists only because browser WebSocket
         // clients cannot set auth headers; it leaks into proxy logs and history.
         if self.config.allow_api_key_in_query && self.config.api_key.is_some() {
@@ -680,14 +699,14 @@ impl StreamingServer {
 
         if self.config.enable_http {
             if use_tls {
-                self.start_with_https().await
+                self.start_with_https(pre_bound).await
             } else {
-                self.start_with_http().await
+                self.start_with_http(pre_bound).await
             }
         } else if use_tls {
-            self.start_websocket_only_tls().await
+            self.start_websocket_only_tls(pre_bound).await
         } else {
-            self.start_websocket_only().await
+            self.start_websocket_only(pre_bound).await
         }
     }
 

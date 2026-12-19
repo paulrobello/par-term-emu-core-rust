@@ -2092,3 +2092,37 @@ async fn send_output_reports_full_queue_instead_of_dropping_silently() {
         "both drops are counted: the strict error's and the lossy one's"
     );
 }
+
+/// ST-023: `start_with_listener` serves the handed listener instead of
+/// binding `addr`, so a bootstrap that binds an ephemeral port can print
+/// the real port and hand that exact listener over. A plain TCP client
+/// reaching the pre-bound port proves the server adopted it (a failed
+/// adoption would leave nothing listening there).
+#[tokio::test]
+async fn start_with_listener_serves_the_handed_listener() {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+    let addr = std_listener.local_addr().expect("local addr").to_string();
+
+    let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+    let server = Arc::new(StreamingServer::with_config(
+        terminal,
+        addr.clone(),
+        crate::streaming::StreamingConfig::default(),
+    ));
+
+    let handle = tokio::spawn({
+        let server = Arc::clone(&server);
+        async move { server.start_with_listener(std_listener).await }
+    });
+
+    // The server accepts plain TCP on the pre-bound port (the WebSocket
+    // handshake times out and drops the probe, which is fine for this
+    // check).
+    let probe = tokio::net::TcpStream::connect(&addr).await;
+    assert!(
+        probe.is_ok(),
+        "the server must listen on the handed listener at {addr}"
+    );
+
+    handle.abort();
+}

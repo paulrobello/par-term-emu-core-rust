@@ -189,6 +189,17 @@ impl TlsConfig {
         Ok(Self { certs, key })
     }
 
+    /// Eagerly validate that the certificate chain and key build a working
+    /// TLS server configuration (ST-024). This runs the same rustls check
+    /// the TLS acceptors run lazily — a key the provider cannot parse or
+    /// that does not match the certificate's public key fails here — moved
+    /// to load time so a bad pair fails startup instead of stranding a
+    /// banner'd, listener-less process. Pure validation: the built config
+    /// is discarded, no socket is touched.
+    pub fn validate(&self) -> Result<()> {
+        self.build_rustls_config().map(|_| ())
+    }
+
     /// Build a rustls ServerConfig from this TLS configuration
     pub(crate) fn build_rustls_config(&self) -> Result<RustlsServerConfig> {
         RustlsServerConfig::builder_with_provider(std::sync::Arc::new(
