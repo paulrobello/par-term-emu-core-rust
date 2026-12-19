@@ -5,8 +5,9 @@ use super::*;
 
 impl StreamingServer {
     #[cfg(test)]
-    // Only the mux-gated mirror tests call this; the streaming-only build
-    // otherwise lints the helper as dead (same shape as parse_titles_output).
+    // Called by the mirror/mux-gated tests and the session-shutdown test
+    // below; the sim build otherwise lints the helper as dead (same shape
+    // as parse_titles_output).
     #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub(crate) async fn handle_test_ws<S>(
         self: &Arc<Self>,
@@ -343,6 +344,26 @@ impl StreamingServer {
                     let Some(msg) = output_cut.apply(msg) else {
                         continue;
                     };
+                    // ST-008: the session-end broadcast is the last message
+                    // a client receives from this session. Deliver it, then
+                    // leave the loop so the cleanup below completes the
+                    // WebSocket closing handshake and the client guards
+                    // drop. Without this the loop kept running after the
+                    // Shutdown frame and the socket stayed open
+                    // indefinitely, pinning the session's client total and
+                    // the global cap.
+                    if matches!(msg, ServerMessage::Shutdown { .. }) {
+                        if let Err(e) = client.send(msg).await {
+                            crate::debug_error!(
+                                "STREAMING",
+                                "Failed to send shutdown to {} {}: {}",
+                                transport_label,
+                                client_id,
+                                e
+                            );
+                        }
+                        break;
+                    }
                     if should_send(&msg, &subscriptions)
                         // Border frames go only to viewers that can draw
                         // them; a viewer that declared no support would
@@ -469,4 +490,119 @@ fn is_border_frame(msg: &ServerMessage) -> bool {
         msg,
         ServerMessage::CellBorders { .. } | ServerMessage::CellBorderRows { .. }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ST-008 (adversarial round 2): a session-end broadcast (mux pane
+    /// closed) must deliver the shutdown message to each client and then
+    /// close the client's WebSocket. Previously the session loop kept
+    /// running after the Shutdown frame: the socket stayed open
+    /// indefinitely, the stale client kept counting against the session's
+    /// client total and the global client cap, and a re-created session
+    /// with the same id inherited a viewer count it never earned.
+    #[tokio::test]
+    async fn session_shutdown_closes_socket_and_releases_counts() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let server = Arc::new(StreamingServer::new(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.sessions.get("default").expect("default session");
+
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let (phone_io, connection_io) = tokio::io::duplex(65536);
+        let mut phone =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let task = tokio::spawn(async move {
+            serving
+                .handle_test_ws(connection, &params)
+                .await
+                .expect("websocket session serves");
+        });
+
+        // Wait for the connection to register on both counts.
+        for _ in 0..200 {
+            if server.client_count() == 1 && session.client_count() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.client_count(), 1, "client registered globally");
+        assert_eq!(session.client_count(), 1, "client registered on session");
+
+        // End the session the way the mux bridge does: pane closed.
+        assert!(server.close_session("default", "mux pane closed".to_string()));
+
+        // The client must receive the shutdown reason, then the connection
+        // must close (Close frame then end of stream) well under a second.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut shutdown_reason: Option<String> = None;
+        while std::time::Instant::now() < deadline {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(2), phone.next())
+                .await
+                .expect("initial frames arrive");
+            match frame {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if let Ok(ServerMessage::Shutdown { reason }) =
+                        crate::streaming::proto::decode_server_message(&bytes)
+                    {
+                        shutdown_reason = Some(reason);
+                        break;
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("unexpected frame error before shutdown: {e}"),
+                None => panic!("socket closed before the shutdown message"),
+            }
+        }
+        assert_eq!(
+            shutdown_reason.as_deref(),
+            Some("mux pane closed"),
+            "the shutdown reason must reach the client"
+        );
+
+        // After the message, the socket closes: the server's Close frame
+        // arrives, then the stream ends. A hung socket (the old behavior)
+        // times out here.
+        let close = tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
+            .await
+            .expect("socket must close promptly after the shutdown message");
+        match close {
+            None => {}
+            Some(Ok(Message::Close(_))) => {
+                // After the handshake the stream is over: a clean EOF, or a
+                // broken-pipe error when the peer side is already dropped —
+                // both terminal, unlike the old hung socket.
+                let eof =
+                    tokio::time::timeout(std::time::Duration::from_millis(1000), phone.next())
+                        .await
+                        .expect("stream must end after the close handshake");
+                assert!(
+                    matches!(eof, None | Some(Err(_))),
+                    "expected end of stream after Close, got {eof:?}"
+                );
+            }
+            Some(Ok(other)) => panic!("expected close after shutdown, got {other:?}"),
+            Some(Err(e)) => panic!("socket errored instead of closing cleanly: {e}"),
+        }
+
+        // The served session task ran its cleanup: counts released.
+        tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("session task must finish after the shutdown")
+            .expect("session task result");
+
+        assert_eq!(server.client_count(), 0, "global count released");
+        assert_eq!(session.client_count(), 0, "session count released");
+    }
 }

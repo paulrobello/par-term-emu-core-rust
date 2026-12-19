@@ -70,21 +70,28 @@ pub(super) fn build_ws_header_callback(
         }
 
         // Validate auth if configured
-        if (api_key.is_some() || basic_auth.is_some())
-            && !validate_ws_handshake_auth(
+        if api_key.is_some() || basic_auth.is_some() {
+            if validate_ws_handshake_auth(
                 req,
                 api_key.as_deref(),
                 basic_auth.as_ref(),
                 allow_api_key_in_query,
                 allow_legacy_password_hashes,
-            )
-        {
-            // Record the failure into the shared throttle (SEC-004). The
-            // escalating delay itself is imposed on the async HTTP path
-            // only: this callback runs synchronously on a runtime worker,
-            // and sleeping here would let an attacker park every worker
-            // and stall the whole server.
-            auth_throttle.lock().record_failure();
+            ) {
+                auth_throttle
+                    .lock()
+                    .record_success(peer.map(|addr| addr.ip()));
+                return Ok(resp);
+            }
+            // Record the failure against this source's backoff entry
+            // (SEC-004, per-source since ST-004). The escalating delay
+            // itself is imposed on the async HTTP path only: this callback
+            // runs synchronously on a runtime worker, and sleeping here
+            // would let an attacker park every worker and stall the whole
+            // server.
+            auth_throttle
+                .lock()
+                .record_failure(peer.map(|addr| addr.ip()));
             log_auth_rejection(peer, req.uri().path());
             let reject = tokio_tungstenite::tungstenite::http::Response::builder()
                 .status(401)
@@ -117,17 +124,27 @@ pub(super) fn peer_display(peer: Option<std::net::SocketAddr>) -> String {
     peer.map_or_else(|| "unknown".to_string(), |addr| addr.to_string())
 }
 
-/// Failed-auth throttle state (SEC-004): consecutive failed auth attempts
-/// escalate the delay imposed on the 401 response, so online guessing at an
-/// API key or Basic password costs wall-clock time even though every guess
-/// needs its own connection. One instance per server, shared by the HTTP
-/// middleware and the WS handshake callback — no per-peer bookkeeping. The
-/// counter decays after [`AuthFailureThrottle::DECAY`] without a failure
-/// (there is no reset-on-success: one shared counter reset by any client's
-/// successful request would let a legit client's traffic zero an attacker's
-/// escalation).
+/// Failed-auth throttle state (SEC-004, per-source since ST-004): consecutive
+/// failed auth attempts from one source escalate the delay imposed on that
+/// source's 401, so online guessing at an API key or Basic password costs
+/// wall-clock time even though every guess needs its own connection. Each
+/// source address owns its own entry — one source's failures never delay
+/// another source's request, and a successful authentication clears that
+/// source's penalty (the old shared-counter shape needed no reset-on-success
+/// because any client could zero an attacker's escalation; per-source
+/// entries remove that channel). Sources are bounded: beyond
+/// [`AuthFailureThrottle::MAX_SOURCES`] entries the oldest-recorded source
+/// is evicted.
 #[derive(Debug, Default)]
 pub(super) struct AuthFailureThrottle {
+    /// Per-source state keyed by peer IP; `None` is the bucket for peers
+    /// whose address the transport did not report.
+    sources: std::collections::HashMap<Option<std::net::IpAddr>, AuthFailureRecord>,
+}
+
+/// One source's failed-auth state (see [`AuthFailureThrottle`]).
+#[derive(Debug, Default)]
+struct AuthFailureRecord {
     /// Consecutive failures within the decay window.
     consecutive_failures: u32,
     /// When the last failure was recorded.
@@ -141,32 +158,69 @@ impl AuthFailureThrottle {
     const MAX_DELAY_MS: u64 = 5_000;
     /// Quiet period after which the escalation restarts from the base.
     pub(super) const DECAY: Duration = Duration::from_secs(30);
+    /// cap: Auth-failure sources tracked before the oldest is evicted.
+    pub(super) const MAX_SOURCES: usize = 4_096;
 
-    /// Record a failure observed at `now` and return the delay to apply
-    /// before answering its 401.
-    pub(super) fn record_failure_at(&mut self, now: std::time::Instant) -> Duration {
-        if self
+    /// Record a failure from `source` observed at `now` and return the delay
+    /// to apply before answering its 401.
+    pub(super) fn record_failure_at(
+        &mut self,
+        source: Option<std::net::IpAddr>,
+        now: std::time::Instant,
+    ) -> Duration {
+        if self.sources.len() >= Self::MAX_SOURCES && !self.sources.contains_key(&source) {
+            self.evict_oldest_source();
+        }
+        let record = self.sources.entry(source).or_default();
+        if record
             .last_failure
             .is_some_and(|t| now.duration_since(t) > Self::DECAY)
         {
-            self.consecutive_failures = 0;
+            record.consecutive_failures = 0;
         }
-        self.last_failure = Some(now);
+        record.last_failure = Some(now);
         let delay_ms =
-            (Self::BASE_DELAY_MS << self.consecutive_failures.min(31)).min(Self::MAX_DELAY_MS);
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+            (Self::BASE_DELAY_MS << record.consecutive_failures.min(31)).min(Self::MAX_DELAY_MS);
+        record.consecutive_failures = record.consecutive_failures.saturating_add(1);
         Duration::from_millis(delay_ms)
     }
 
-    /// Record a failure observed now (see [`AuthFailureThrottle::record_failure_at`]).
-    pub(super) fn record_failure(&mut self) -> Duration {
-        self.record_failure_at(std::time::Instant::now())
+    /// Record a failure from `source` observed now (see
+    /// [`AuthFailureThrottle::record_failure_at`]).
+    pub(super) fn record_failure(&mut self, source: Option<std::net::IpAddr>) -> Duration {
+        self.record_failure_at(source, std::time::Instant::now())
     }
 
-    /// Consecutive failures currently recorded.
+    /// A successful authentication from `source` clears its penalty: the
+    /// next failure from it restarts at the base delay.
+    pub(super) fn record_success(&mut self, source: Option<std::net::IpAddr>) {
+        self.sources.remove(&source);
+    }
+
+    /// Consecutive failures currently recorded for `source`.
     #[cfg(test)]
-    pub(super) fn consecutive_failures(&self) -> u32 {
-        self.consecutive_failures
+    pub(super) fn consecutive_failures_for(&self, source: Option<std::net::IpAddr>) -> u32 {
+        self.sources
+            .get(&source)
+            .map_or(0, |record| record.consecutive_failures)
+    }
+
+    /// Tracked sources currently held.
+    #[cfg(test)]
+    pub(super) fn source_count(&self) -> usize {
+        self.sources.len()
+    }
+
+    /// Remove the entry whose last failure is oldest (bounds the map size).
+    fn evict_oldest_source(&mut self) {
+        let oldest = self
+            .sources
+            .iter()
+            .min_by_key(|(_, record)| record.last_failure)
+            .map(|(source, _)| *source);
+        if let Some(source) = oldest {
+            self.sources.remove(&source);
+        }
     }
 }
 
@@ -196,6 +250,13 @@ pub(super) async fn api_auth_middleware(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
+    // The backoff is per source (ST-004): the peer IP the listener injected
+    // via `into_make_service_with_connect_info` keys the throttle entry.
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+
     // Check Bearer token against API key
     if let Some(ref expected_key) = auth_config.api_key {
         if let Some(ref auth_value) = auth_header {
@@ -206,6 +267,7 @@ pub(super) async fn api_auth_middleware(
                         .as_bytes()
                         .ct_eq(expected_key.as_bytes()),
                 ) {
+                    auth_throttle.lock().record_success(peer_ip);
                     return next.run(req).await;
                 }
             }
@@ -214,6 +276,7 @@ pub(super) async fn api_auth_middleware(
         // Check X-API-Key header
         if let Some(ref key) = x_api_key_header {
             if bool::from(key.as_bytes().ct_eq(expected_key.as_bytes())) {
+                auth_throttle.lock().record_success(peer_ip);
                 return next.run(req).await;
             }
         }
@@ -227,6 +290,7 @@ pub(super) async fn api_auth_middleware(
                         // before the constant-time comparison.
                         let decoded = percent_decode_query_component(value);
                         if bool::from(decoded.as_bytes().ct_eq(expected_key.as_bytes())) {
+                            auth_throttle.lock().record_success(peer_ip);
                             return next.run(req).await;
                         }
                     }
@@ -250,6 +314,7 @@ pub(super) async fn api_auth_middleware(
                                 password,
                                 auth_config.allow_legacy_password_hashes,
                             ) {
+                                auth_throttle.lock().record_success(peer_ip);
                                 return next.run(req).await;
                             }
                         }
@@ -260,9 +325,10 @@ pub(super) async fn api_auth_middleware(
     }
 
     // Failed auth: escalate a delay on consecutive failures so online
-    // guessing costs wall-clock time (SEC-004). The sleep parks this task
-    // only; the connection holds a client slot while it waits.
-    let delay = auth_throttle.lock().record_failure();
+    // guessing costs wall-clock time (SEC-004, per-source since ST-004).
+    // The sleep parks this task only; the connection holds a client slot
+    // while it waits.
+    let delay = auth_throttle.lock().record_failure(peer_ip);
     log_auth_rejection(
         req.extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()

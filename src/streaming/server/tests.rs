@@ -869,6 +869,41 @@ async fn unauthenticated_response(
     .await
 }
 
+/// Send one request through `api_auth_middleware` from `peer`, optionally
+/// carrying an `Authorization` header; returns (status, elapsed). The peer
+/// rides in `ConnectInfo`, the same extension the real listeners inject via
+/// `into_make_service_with_connect_info`, so the middleware keys the backoff
+/// on it.
+async fn timed_auth_request(
+    auth_config: ApiAuthConfig,
+    auth_throttle: Arc<Mutex<AuthFailureThrottle>>,
+    peer: std::net::SocketAddr,
+    authorization: Option<&str>,
+    target_uri: &str,
+) -> (axum::http::StatusCode, std::time::Duration) {
+    use axum::{routing::get, Router};
+    use tower::ServiceExt;
+
+    let app = Router::new()
+        .route("/ok", get(|| async { "ok" }))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            let auth_config = auth_config.clone();
+            let auth_throttle = auth_throttle.clone();
+            api_auth_middleware(req, next, auth_config, auth_throttle)
+        }));
+    let mut builder = axum::http::Request::builder().uri(target_uri);
+    if let Some(value) = authorization {
+        builder = builder.header(axum::http::header::AUTHORIZATION, value);
+    }
+    let req = builder
+        .extension(axum::extract::ConnectInfo(peer))
+        .body(axum::body::Body::empty())
+        .expect("static request parts are valid");
+    let started = std::time::Instant::now();
+    let res = app.oneshot(req).await.expect("router is infallible");
+    (res.status(), started.elapsed())
+}
+
 #[tokio::test]
 async fn test_auth_middleware_basic_auth_401_carries_challenge() {
     let res = unauthenticated_response(ApiAuthConfig {
@@ -1073,31 +1108,87 @@ async fn test_static_host_guard_rejects_non_loopback_host_on_loopback_bind() {
 #[test]
 fn test_auth_failure_throttle_escalates_and_caps() {
     let mut throttle = AuthFailureThrottle::default();
+    let source = Some("10.7.0.1".parse().unwrap());
     let expected_ms = [50u64, 100, 200, 400, 800, 1600, 3200, 5000, 5000];
     for (failures, ms) in expected_ms.iter().enumerate() {
         assert_eq!(
-            throttle.record_failure(),
+            throttle.record_failure(source),
             Duration::from_millis(*ms),
             "delay after {failures} prior failures"
         );
-        assert_eq!(throttle.consecutive_failures(), failures as u32 + 1);
+        assert_eq!(
+            throttle.consecutive_failures_for(source),
+            failures as u32 + 1
+        );
     }
 }
 
 #[test]
 fn test_auth_failure_throttle_decays_after_quiet_window() {
     let mut throttle = AuthFailureThrottle::default();
+    let source = Some("10.7.0.2".parse().unwrap());
     let t0 = std::time::Instant::now();
-    assert_eq!(throttle.record_failure_at(t0), Duration::from_millis(50));
     assert_eq!(
-        throttle.record_failure_at(t0 + Duration::from_secs(5)),
+        throttle.record_failure_at(source, t0),
+        Duration::from_millis(50)
+    );
+    assert_eq!(
+        throttle.record_failure_at(source, t0 + Duration::from_secs(5)),
         Duration::from_millis(100)
     );
-    assert_eq!(throttle.consecutive_failures(), 2);
+    assert_eq!(throttle.consecutive_failures_for(source), 2);
     // A quiet window past DECAY restarts the escalation from the base.
     let t2 = t0 + Duration::from_secs(5) + AuthFailureThrottle::DECAY + Duration::from_secs(1);
-    assert_eq!(throttle.record_failure_at(t2), Duration::from_millis(50));
-    assert_eq!(throttle.consecutive_failures(), 1);
+    assert_eq!(
+        throttle.record_failure_at(source, t2),
+        Duration::from_millis(50)
+    );
+    assert_eq!(throttle.consecutive_failures_for(source), 1);
+}
+
+/// ST-004: a successful authentication clears the source's entry, so its
+/// next failure starts from the base delay.
+#[test]
+fn test_auth_failure_throttle_success_resets_source() {
+    let mut throttle = AuthFailureThrottle::default();
+    let source = Some("10.7.0.3".parse().unwrap());
+    for _ in 0..3 {
+        throttle.record_failure(source);
+    }
+    assert_eq!(throttle.consecutive_failures_for(source), 3);
+    throttle.record_success(source);
+    assert_eq!(throttle.consecutive_failures_for(source), 0);
+    assert_eq!(
+        throttle.record_failure(source),
+        Duration::from_millis(50),
+        "the next failure after a success restarts at the base delay"
+    );
+}
+
+/// ST-004: the source map is bounded — inserting past MAX_SOURCES evicts
+/// the oldest-recorded source instead of growing unbounded.
+#[test]
+fn test_auth_failure_throttle_bounds_tracked_sources() {
+    let mut throttle = AuthFailureThrottle::default();
+    let cap = AuthFailureThrottle::MAX_SOURCES;
+    for i in 0..cap {
+        let source = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            10,
+            8,
+            (i / 256) as u8,
+            (i % 256) as u8,
+        )));
+        throttle.record_failure(source);
+    }
+    assert_eq!(throttle.source_count(), cap);
+    // One more source: the map holds the cap, and the oldest entry
+    // (10.8.0.0) is the one evicted.
+    let next = Some("10.9.9.9".parse().unwrap());
+    throttle.record_failure(next);
+    assert_eq!(throttle.source_count(), cap);
+    let evicted = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 8, 0, 0)));
+    assert_eq!(throttle.consecutive_failures_for(evicted), 0);
+    assert_eq!(throttle.consecutive_failures_for(next), 1);
 }
 
 #[tokio::test]
@@ -1115,8 +1206,120 @@ async fn test_auth_middleware_failures_escalate_throttle_counter() {
         let res = auth_middleware_response(auth_config.clone(), Arc::clone(&throttle), "/ok").await;
         assert_eq!(res.status(), axum::http::StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(throttle.lock().consecutive_failures(), 3);
+    // Requests without ConnectInfo share the unknown-peer bucket.
+    assert_eq!(throttle.lock().consecutive_failures_for(None), 3);
 }
+
+/// ST-004 (adversarial round 2): the failed-auth backoff is per source —
+/// one source's consecutive failures never delay another source's request.
+#[tokio::test]
+async fn test_auth_backoff_is_per_source_other_client_unaffected() {
+    let throttle = Arc::new(Mutex::new(AuthFailureThrottle::default()));
+    let auth_config = ApiAuthConfig {
+        api_key: Some("key".to_string()),
+        http_basic_auth: None,
+        allow_api_key_in_query: false,
+        allow_legacy_password_hashes: false,
+    };
+    let attacker = "10.9.0.1:4444".parse().unwrap();
+    let victim = "10.9.0.2:5000".parse().unwrap();
+
+    // The attacker accumulates three consecutive failures (delays 50, 100,
+    // 200 ms on the shared pre-fix throttle).
+    for _ in 0..3 {
+        let (status, _) = timed_auth_request(
+            auth_config.clone(),
+            Arc::clone(&throttle),
+            attacker,
+            None,
+            "/ok",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    // A different source's first failure must pay only the base delay.
+    let (status, victim_elapsed) = timed_auth_request(
+        auth_config.clone(),
+        Arc::clone(&throttle),
+        victim,
+        None,
+        "/ok",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    assert!(
+        victim_elapsed < Duration::from_millis(120),
+        "a source with no prior failures must not pay another source's escalation (took {victim_elapsed:?})"
+    );
+
+    // The attacker's own escalation is intact: its next failure still pays
+    // the accumulated delay (400 ms after three failures).
+    let (_, attacker_elapsed) =
+        timed_auth_request(auth_config, Arc::clone(&throttle), attacker, None, "/ok").await;
+    assert!(
+        attacker_elapsed >= Duration::from_millis(300),
+        "the failing source's escalation must survive (took {attacker_elapsed:?})"
+    );
+    assert_eq!(
+        throttle
+            .lock()
+            .consecutive_failures_for(Some(attacker.ip())),
+        4
+    );
+}
+
+/// ST-004: a successful authentication clears the source's accumulated
+/// backoff, so its next failure starts from the base delay.
+#[tokio::test]
+async fn test_auth_backoff_resets_after_successful_auth() {
+    let throttle = Arc::new(Mutex::new(AuthFailureThrottle::default()));
+    let auth_config = ApiAuthConfig {
+        api_key: Some("key".to_string()),
+        http_basic_auth: None,
+        allow_api_key_in_query: false,
+        allow_legacy_password_hashes: false,
+    };
+    let client = "10.9.0.3:6000".parse().unwrap();
+
+    for _ in 0..3 {
+        let (status, _) = timed_auth_request(
+            auth_config.clone(),
+            Arc::clone(&throttle),
+            client,
+            None,
+            "/ok",
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    // A correct Bearer key from the same source authenticates.
+    let (status, _) = timed_auth_request(
+        auth_config.clone(),
+        Arc::clone(&throttle),
+        client,
+        Some("Bearer key"),
+        "/ok",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        throttle.lock().consecutive_failures_for(Some(client.ip())),
+        0
+    );
+
+    // The next failure restarts from the base delay, not the escalation.
+    let (status, fail_elapsed) =
+        timed_auth_request(auth_config, Arc::clone(&throttle), client, None, "/ok").await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    assert!(
+        fail_elapsed < Duration::from_millis(120),
+        "a failed auth after a success must pay the base delay, not the accumulated escalation (took {fail_elapsed:?})"
+    );
+}
+
+// ─── ClipboardRequest set gating (SEC-003 follow-up) ──────────────────────
 
 // ─── ClipboardRequest set gating (SEC-003 follow-up) ──────────────────────
 
