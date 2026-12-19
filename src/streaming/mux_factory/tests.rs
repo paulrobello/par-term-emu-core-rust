@@ -1533,6 +1533,403 @@ fn link_pane(session_id: &str) -> Option<u32> {
         .and_then(|n| n.parse().ok())
 }
 
+// --- ST-002 / ST-003 (adversarial round 1, card 01a28840) -----------
+
+use crate::streaming::protocol::ClientMessage as PhoneMessage;
+
+/// A writable streaming server (uploads need it; audit SEC-001 defaults
+/// clients to read-only) whose sessions mirror the fixture daemon's panes.
+fn writable_server(socket: &std::path::Path) -> (Arc<MuxSessionFactory>, Arc<StreamingServer>) {
+    let factory = Arc::new(
+        MuxSessionFactory::new(socket, MuxPaneSelector::FromSessionId).with_reply_timeout(CEILING),
+    );
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        StreamingConfig {
+            default_read_only: false,
+            ..StreamingConfig::default()
+        },
+        Arc::clone(&factory) as Arc<dyn SessionFactory>,
+    ));
+    factory.set_streaming_server(Arc::clone(&server));
+    (factory, server)
+}
+
+/// A duplex WebSocket phone attached to `session`'s pane. The server half
+/// runs `handle_test_ws` on `rt` until the phone closes.
+fn attach_phone(
+    rt: &tokio::runtime::Runtime,
+    server: &Arc<StreamingServer>,
+    session: &Arc<StreamSessionState>,
+) -> tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream> {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    let params = ConnectionParams::from_uri_query(Some(&format!("session={}", session.id)));
+    let (phone_io, server_io) = tokio::io::duplex(256 * 1024);
+    let (phone, server_half) = rt.block_on(async move {
+        (
+            tokio_tungstenite::WebSocketStream::from_raw_socket(phone_io, Role::Client, None).await,
+            tokio_tungstenite::WebSocketStream::from_raw_socket(server_io, Role::Server, None)
+                .await,
+        )
+    });
+    let serving = Arc::clone(server);
+    rt.spawn(async move {
+        serving
+            .handle_test_ws(server_half, &params)
+            .await
+            .expect("websocket session");
+    });
+    phone
+}
+
+/// Encode and send one client message the way a real phone does (binary
+/// protobuf over the duplex wire).
+fn phone_send(
+    rt: &tokio::runtime::Runtime,
+    phone: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+    msg: PhoneMessage,
+) {
+    use futures_util::SinkExt;
+    rt.block_on(async {
+        let bytes = crate::streaming::proto::encode_client_message(&msg).expect("encode");
+        SinkExt::send(
+            phone,
+            tokio_tungstenite::tungstenite::Message::binary(bytes),
+        )
+        .await
+        .expect("phone send");
+    });
+}
+
+/// The daemon staging directory the in-process daemon writes spool files
+/// into (the per-UID temp dir rule, MUX.md "Client uploads").
+fn staging_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return dirs;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("par-mux-") {
+            let uploads = entry.path().join("par-mux-uploads");
+            if uploads.is_dir() {
+                dirs.push(uploads);
+            }
+        }
+    }
+    dirs
+}
+
+/// Every staged file whose name ends with `suffix`, across all staging
+/// dirs (the process-global registry is shared by parallel tests, so the
+/// caller filters by a unique suffix).
+fn staged_files(suffix: &str) -> Vec<std::path::PathBuf> {
+    let mut hits = Vec::new();
+    for dir in staging_dirs() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(suffix) {
+                hits.push(entry.path());
+            }
+        }
+    }
+    hits
+}
+
+/// ST-002: one UploadChunk one byte over the 64 KiB cap is refused with
+/// `upload_finished` naming the cap, and the connection stays open — the
+/// oversize-Paste treatment, not the connection-fatal decode error the
+/// campaign observed. The same connection then begins a fresh upload.
+#[test]
+fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
+    use crate::streaming::protocol::MAX_UPLOAD_CHUNK_BYTES;
+
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, _control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut phone = attach_phone(&rt, &server, &session);
+
+    // Baseline: this connection admits uploads.
+    phone_send(
+        &rt,
+        &mut phone,
+        PhoneMessage::UploadBegin {
+            filename: "over.txt".into(),
+            total_bytes: 10,
+        },
+    );
+    let upload_id = match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    })) {
+        ServerMessage::UploadStarted { upload_id } => upload_id,
+        other => panic!("expected upload_started, got {other:?}"),
+    };
+
+    // One byte over the cap: a refusal that names the cap, not a close.
+    phone_send(
+        &rt,
+        &mut phone,
+        PhoneMessage::UploadChunk {
+            data: vec![b'x'; MAX_UPLOAD_CHUNK_BYTES + 1],
+        },
+    );
+    match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => {
+            assert!(
+                reason.contains("cap"),
+                "the refusal must name the per-chunk cap: {reason}"
+            );
+        }
+        other => panic!("expected the over-cap refusal, got {other:?}"),
+    }
+
+    // The owner keeps control: its abort settles the still-open upload
+    // (an over-cap chunk never killed it), then the SAME connection
+    // begins a fresh upload and aborts it so nothing strands behind the
+    // test.
+    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
+    match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert_eq!(reason, "aborted"),
+        other => panic!("expected the first upload's abort settlement, got {other:?}"),
+    }
+    phone_send(
+        &rt,
+        &mut phone,
+        PhoneMessage::UploadBegin {
+            filename: "after.txt".into(),
+            total_bytes: 3,
+        },
+    );
+    let second_id = match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    })) {
+        ServerMessage::UploadStarted { upload_id } => upload_id,
+        other => panic!("expected the second upload_started, got {other:?}"),
+    };
+    assert_ne!(second_id, upload_id, "a fresh staging slot opened");
+    phone_send(&rt, &mut phone, PhoneMessage::UploadAbort);
+    match rt.block_on(next_wire_message(&mut phone, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert_eq!(reason, "aborted"),
+        other => panic!("expected the abort settlement, got {other:?}"),
+    }
+}
+
+/// ST-003: upload state belongs to the connection that received
+/// `upload_started`. A second viewer of the same pane can neither feed
+/// bytes into, nor commit, the first viewer's upload; the owner's
+/// committed file holds exactly the bytes the owner sent.
+#[test]
+fn a_second_viewer_cannot_feed_or_seal_another_viewers_upload() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, _control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut owner = attach_phone(&rt, &server, &session);
+    let mut other = attach_phone(&rt, &server, &session);
+
+    // The owner begins the victim upload; the declared total matches the
+    // bytes it will actually send (the daemon commits only complete
+    // uploads).
+    phone_send(
+        &rt,
+        &mut owner,
+        PhoneMessage::UploadBegin {
+            filename: "victim.txt".into(),
+            total_bytes: 5,
+        },
+    );
+    let upload_id = match rt.block_on(next_wire_message(&mut owner, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    })) {
+        ServerMessage::UploadStarted { upload_id } => upload_id,
+        other => panic!("expected upload_started, got {other:?}"),
+    };
+
+    // The second viewer's begin is refused while the upload is in progress.
+    phone_send(
+        &rt,
+        &mut other,
+        PhoneMessage::UploadBegin {
+            filename: "attacker.txt".into(),
+            total_bytes: 10,
+        },
+    );
+    match rt.block_on(next_wire_message(&mut other, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert!(
+            reason.contains("already in progress"),
+            "the begin refusal names the in-progress upload: {reason}"
+        ),
+        other => panic!("expected the second viewer's begin refusal, got {other:?}"),
+    }
+
+    // The owner feeds its upload; silence is progress.
+    phone_send(
+        &rt,
+        &mut owner,
+        PhoneMessage::UploadChunk {
+            data: b"AAAAA".to_vec(),
+        },
+    );
+
+    // The second viewer's chunk is refused: it does not own the upload.
+    phone_send(
+        &rt,
+        &mut other,
+        PhoneMessage::UploadChunk {
+            data: b"BBBBB".to_vec(),
+        },
+    );
+    match rt.block_on(next_wire_message(&mut other, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert!(
+            reason.contains("another connection"),
+            "the chunk refusal names the foreign connection: {reason}"
+        ),
+        other => panic!("expected the second viewer's chunk refusal, got {other:?}"),
+    }
+
+    // It cannot seal the owner's upload either.
+    phone_send(&rt, &mut other, PhoneMessage::UploadCommit);
+    match rt.block_on(next_wire_message(&mut other, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            error: Some(reason),
+            ..
+        } => assert!(
+            reason.contains("another connection"),
+            "the commit refusal names the foreign connection: {reason}"
+        ),
+        other => panic!("expected the second viewer's commit refusal, got {other:?}"),
+    }
+
+    // The owner seals its own upload: the file holds exactly its bytes and
+    // the settlement reaches the owner.
+    phone_send(&rt, &mut owner, PhoneMessage::UploadCommit);
+    match rt.block_on(next_wire_message(&mut owner, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    })) {
+        ServerMessage::UploadFinished {
+            upload_id: finished_id,
+            path: Some(path),
+            error: None,
+        } => {
+            assert_eq!(finished_id, upload_id, "the settlement matches the begin");
+            assert_eq!(
+                std::fs::read(&path).expect("materialized bytes"),
+                b"AAAAA".to_vec(),
+                "only the owner's bytes reached the staged file"
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+        other => panic!("expected the owner's committed settlement, got {other:?}"),
+    }
+}
+
+/// ST-002's second half: a viewer that leaves with its upload still in
+/// progress releases the daemon staging slot at once — the spool file is
+/// deleted daemon-side within the reply deadline, not held for the 30 s
+/// sweep. The second phone only keeps the session (and its pipe) alive.
+#[test]
+fn the_owners_disconnect_aborts_the_upload_daemon_side() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, _control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut owner = attach_phone(&rt, &server, &session);
+    let mut watcher = attach_phone(&rt, &server, &session);
+
+    let name = format!("strand-proof-{}.txt", uuid::Uuid::new_v4());
+    phone_send(
+        &rt,
+        &mut owner,
+        PhoneMessage::UploadBegin {
+            filename: name.clone(),
+            total_bytes: 10,
+        },
+    );
+    match rt.block_on(next_wire_message(&mut owner, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    })) {
+        ServerMessage::UploadStarted { .. } => {}
+        other => panic!("expected upload_started, got {other:?}"),
+    }
+
+    // The daemon staged a spool file for the upload.
+    wait("the staging spool file", || {
+        staged_files(&name)
+            .is_empty()
+            .then(|| format!("no spool for {name} in {:?}", staging_dirs()))
+    });
+
+    // The owner leaves; the watcher keeps the session's mirror alive.
+    use futures_util::SinkExt;
+    rt.block_on(async {
+        SinkExt::send(
+            &mut owner,
+            tokio_tungstenite::tungstenite::Message::Close(None),
+        )
+        .await
+        .expect("owner closes");
+    });
+
+    // The staging slot is released: the spool file is gone well within
+    // the daemon's 30 s sweep window.
+    wait("the staging slot released on disconnect", || {
+        (!staged_files(&name).is_empty())
+            .then(|| format!("{name} still staged in {:?}", staged_files(&name)))
+    });
+
+    // A fresh upload may begin (the session's pipe was never wedged).
+    phone_send(
+        &rt,
+        &mut watcher,
+        PhoneMessage::UploadBegin {
+            filename: "fresh.txt".into(),
+            total_bytes: 3,
+        },
+    );
+    match rt.block_on(next_wire_message(&mut watcher, |m| {
+        matches!(m, ServerMessage::UploadStarted { .. })
+    })) {
+        ServerMessage::UploadStarted { .. } => {}
+        other => panic!("expected the fresh upload_started, got {other:?}"),
+    }
+    phone_send(&rt, &mut watcher, PhoneMessage::UploadAbort);
+    rt.block_on(next_wire_message(&mut watcher, |m| {
+        matches!(m, ServerMessage::UploadFinished { .. })
+    }));
+}
+
 #[test]
 fn last_websocket_disconnect_releases_the_mirror() {
     use tokio_tungstenite::tungstenite::protocol::Role;

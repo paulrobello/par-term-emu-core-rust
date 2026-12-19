@@ -345,6 +345,13 @@ pub struct StreamSessionState {
     /// Held across the send, so a subscriber that locks it learns the
     /// stream offset its first frame starts at.
     output_sent: Mutex<u64>,
+    /// ST-003 (adversarial round 1): the connection that owns the
+    /// session's in-progress client upload — the one `upload_started` was
+    /// sent to. `upload_chunk`/`upload_commit`/`upload_abort` from any
+    /// other connection are refused, so a second viewer of the pane cannot
+    /// feed bytes into, or seal, another viewer's staged file. `None`
+    /// between uploads.
+    upload_owner: parking_lot::Mutex<Option<uuid::Uuid>>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
 }
@@ -395,8 +402,39 @@ impl StreamSessionState {
             mux_cwd: Mutex::new(None),
             output_applied: RwLock::new(None),
             output_sent: Mutex::new(0),
+            upload_owner: parking_lot::Mutex::new(None),
             metrics: SessionMetrics::new(),
         }
+    }
+
+    /// Try to claim the session's single in-progress upload for
+    /// `client_id` (ST-003). Fails only when ANOTHER connection holds the
+    /// claim; the owner's redundant begin is refused at dispatch before
+    /// this claim is consulted, so this arm settles the concurrent-begin
+    /// race and nothing else.
+    pub(crate) fn claim_upload(&self, client_id: uuid::Uuid) -> bool {
+        let mut owner = self.upload_owner.lock();
+        match *owner {
+            Some(id) if id != client_id => false,
+            _ => {
+                *owner = Some(client_id);
+                true
+            }
+        }
+    }
+
+    /// Release the upload claim if `client_id` holds it: a settled (or
+    /// failed) begin/commit/abort, or the owner's disconnect.
+    pub(crate) fn release_upload(&self, client_id: uuid::Uuid) {
+        let mut owner = self.upload_owner.lock();
+        if *owner == Some(client_id) {
+            *owner = None;
+        }
+    }
+
+    /// The connection that owns the session's in-progress upload, if any.
+    pub(crate) fn upload_owner(&self) -> Option<uuid::Uuid> {
+        *self.upload_owner.lock()
     }
 
     /// Register a connected client in the viewer set and broadcast the new

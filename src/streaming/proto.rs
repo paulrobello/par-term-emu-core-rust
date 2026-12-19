@@ -15,7 +15,7 @@ use crate::streaming::error::{Result, StreamingError};
 use crate::streaming::protocol::{
     AgentEntry as AppAgentEntry, ClientMessage as AppClientMessage, EventType as AppEventType,
     MouseEventType, ServerMessage as AppServerMessage, ThemeInfo as AppThemeInfo,
-    MAX_INLINE_IMAGE_BYTES, MAX_UPLOAD_CHUNK_BYTES,
+    MAX_INLINE_IMAGE_BYTES,
 };
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -386,7 +386,6 @@ impl FromWire<String> for MouseEventType {
 pub(crate) mod wire {
     use super::{
         pb, AppAgentEntry, FromWire, Result, StreamingError, ToWire, MAX_INLINE_IMAGE_BYTES,
-        MAX_UPLOAD_CHUNK_BYTES,
     };
     use crate::streaming::protocol::BorderSetInfo;
 
@@ -518,23 +517,20 @@ pub(crate) mod wire {
         }
     }
 
-    /// `UploadChunk.data`: one staged chunk's bytes, capped at the
-    /// streaming chunk cap (64 KiB; the daemon's staging cap matches) so
-    /// an upload can never enter the app unbounded.
+    /// `UploadChunk.data`: one staged chunk's bytes. The 64 KiB per-chunk
+    /// cap is NOT a wire-decode rule: an over-cap frame decodes, and the
+    /// server's upload handler refuses it with `upload_finished` while the
+    /// connection stays open — the oversize-Paste treatment. A decode error
+    /// here used to end the connection with an empty close frame and strand
+    /// the daemon staging slot (ST-002, adversarial round 1).
     pub(crate) mod upload_chunk_data {
-        use super::{Result, StreamingError, MAX_UPLOAD_CHUNK_BYTES};
+        use super::Result;
 
         pub(crate) fn to_wire(v: &[u8]) -> Vec<u8> {
             v.to_owned()
         }
 
         pub(crate) fn from_wire(w: Vec<u8>) -> Result<Vec<u8>> {
-            if w.len() > MAX_UPLOAD_CHUNK_BYTES {
-                return Err(StreamingError::InvalidMessage(format!(
-                    "UploadChunk payload exceeds {} byte limit",
-                    MAX_UPLOAD_CHUNK_BYTES
-                )));
-            }
             Ok(w)
         }
     }

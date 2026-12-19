@@ -382,8 +382,23 @@ impl StreamingServer {
         }
     }
 
+    /// The ST-003 refusal for chunk/commit/abort from a connection that
+    /// does not own the session's in-progress upload: a foreign connection
+    /// is named as such; a stray verb with nothing in progress is told so.
+    fn foreign_upload_refusal(session: &Arc<StreamSessionState>) -> String {
+        if session.upload_owner().is_some() {
+            "the session's in-progress upload belongs to another connection".to_string()
+        } else {
+            "no upload in progress on this session".to_string()
+        }
+    }
+
     /// `UploadBegin`: open the session's daemon-side staging and reply
-    /// `upload_started` (or an `upload_finished` error).
+    /// `upload_started` (or an `upload_finished` error). The session's
+    /// single in-progress upload is claimed for THIS connection before the
+    /// daemon verb is queued (ST-003, adversarial round 1), so a second
+    /// connection's verbs can never interleave into a begin still in
+    /// flight. A failed begin releases the claim.
     async fn handle_upload_begin(
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
@@ -400,8 +415,25 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
+        if session.upload_owner().is_some() {
+            return vec![Self::upload_refusal(
+                "an upload is already in progress on this session".to_string(),
+            )];
+        }
+        if !session.claim_upload(client_id) {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadBegin from {} {} refused: the session's upload belongs to another connection",
+                transport_label,
+                client_id
+            );
+            return vec![Self::upload_refusal(
+                "an upload is already in progress on this session".to_string(),
+            )];
+        }
         let label = transport_label.to_string();
         let filename = filename.to_string();
+        let session_for_op = Arc::clone(session);
         Self::upload_op_off_runtime(move || match pipe.begin(&filename, total_bytes) {
             Ok(upload_id) => vec![ServerMessage::UploadStarted { upload_id }],
             Err(err) => {
@@ -412,16 +444,20 @@ impl StreamingServer {
                     client_id,
                     err
                 );
+                session_for_op.release_upload(client_id);
                 vec![Self::upload_refusal(err.to_string())]
             }
         })
         .await
     }
 
-    /// `UploadChunk`: cap-check and forward one chunk. A rejected chunk
-    /// (daemon cap or wire cap) aborts the upload daemon-side and reports
-    /// `upload_finished`; silence is progress. The wire cap fires before
-    /// the pipe lookup so the refusal never depends on daemon state.
+    /// `UploadChunk`: cap-check and forward one chunk. An over-cap chunk
+    /// is refused with `upload_finished` naming the cap and the connection
+    /// stays open (ST-002) — the oversize-Paste treatment, not the
+    /// connection-fatal decode error the wire layer used to raise. A
+    /// daemon-rejected chunk reports `upload_finished`; silence is
+    /// progress. Only the connection that owns the in-progress upload may
+    /// feed it (ST-003); the refusal never depends on daemon state.
     async fn handle_upload_chunk(
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
@@ -452,6 +488,15 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
+        if session.upload_owner() != Some(client_id) {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadChunk from {} {} refused: the session's upload belongs to another connection",
+                transport_label,
+                client_id
+            );
+            return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+        }
         let label = transport_label.to_string();
         let data = data.to_vec();
         Self::upload_op_off_runtime(move || {
@@ -475,7 +520,9 @@ impl StreamingServer {
     }
 
     /// `UploadCommit`: seal the staged file and paste its path into the
-    /// session's pane. The path (or the failure) rides `upload_finished`.
+    /// pane. The path (or the failure) rides `upload_finished`, delivered
+    /// to the owning connection (ST-003); either settlement releases the
+    /// claim.
     async fn handle_upload_commit(
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
@@ -491,23 +538,38 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        Self::upload_op_off_runtime(move || match pipe.commit() {
-            Ok(path) => vec![ServerMessage::UploadFinished {
-                upload_id: pipe.upload_id().unwrap_or(0),
-                path: Some(path),
-                error: None,
-            }],
-            Err(err) => vec![ServerMessage::UploadFinished {
-                upload_id: pipe.upload_id().unwrap_or(0),
-                path: None,
-                error: Some(err.to_string()),
-            }],
+        if session.upload_owner() != Some(client_id) {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadCommit from {} {} refused: the session's upload belongs to another connection",
+                transport_label,
+                client_id
+            );
+            return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+        }
+        let session_for_op = Arc::clone(session);
+        Self::upload_op_off_runtime(move || {
+            let result = pipe.commit();
+            session_for_op.release_upload(client_id);
+            match result {
+                Ok(path) => vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: Some(path),
+                    error: None,
+                }],
+                Err(err) => vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: None,
+                    error: Some(err.to_string()),
+                }],
+            }
         })
         .await
     }
 
     /// `UploadAbort`: drop the staging slot (its spool file is deleted
-    /// daemon-side) and report the settlement.
+    /// daemon-side) and report the settlement. Either outcome releases the
+    /// claim; only the owner may abort.
     async fn handle_upload_abort(
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
@@ -522,17 +584,31 @@ impl StreamingServer {
             UploadAdmission::Pipe(pipe) => pipe,
             UploadAdmission::Refused(refusal) => return vec![*refusal],
         };
-        Self::upload_op_off_runtime(move || match pipe.abort() {
-            Ok(()) => vec![ServerMessage::UploadFinished {
-                upload_id: pipe.upload_id().unwrap_or(0),
-                path: None,
-                error: Some("aborted".to_string()),
-            }],
-            Err(err) => vec![ServerMessage::UploadFinished {
-                upload_id: pipe.upload_id().unwrap_or(0),
-                path: None,
-                error: Some(err.to_string()),
-            }],
+        if session.upload_owner() != Some(client_id) {
+            crate::debug_error!(
+                "STREAMING",
+                "UploadAbort from {} {} refused: the session's upload belongs to another connection",
+                transport_label,
+                client_id
+            );
+            return vec![Self::upload_refusal(Self::foreign_upload_refusal(session))];
+        }
+        let session_for_op = Arc::clone(session);
+        Self::upload_op_off_runtime(move || {
+            let result = pipe.abort();
+            session_for_op.release_upload(client_id);
+            match result {
+                Ok(()) => vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: None,
+                    error: Some("aborted".to_string()),
+                }],
+                Err(err) => vec![ServerMessage::UploadFinished {
+                    upload_id: pipe.upload_id().unwrap_or(0),
+                    path: None,
+                    error: Some(err.to_string()),
+                }],
+            }
         })
         .await
     }

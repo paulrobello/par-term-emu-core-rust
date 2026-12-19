@@ -164,11 +164,43 @@ async fn run_mux_mode(
     println!("\nPress Ctrl+C to stop the server\n");
 
     let handle = spawn_server_task(Arc::clone(&server));
-    signal::ctrl_c()
-        .await
-        .context("Failed to listen for Ctrl+C")?;
+    wait_for_shutdown_signal().await?;
     info!("Received shutdown signal");
     stop_server(&server, handle, || {}).await;
+    Ok(())
+}
+
+/// The serve loop's end signal: SIGINT (Ctrl+C) or SIGTERM — the signal
+/// every service manager sends on stop — both taking the same graceful
+/// shutdown path (ST-025, adversarial round 1). While serving, SIGHUP,
+/// SIGUSR1 and SIGUSR2 are captured and ignored, the par-mux daemon's
+/// documented posture, so an ops habit like `kill -HUP` no longer kills
+/// the streamer by default disposition; each capture stream is drained by
+/// a detached task for the process's lifetime.
+async fn wait_for_shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        for kind in [
+            SignalKind::hangup(),
+            SignalKind::user_defined1(),
+            SignalKind::user_defined2(),
+        ] {
+            let mut stream = signal(kind).context("Failed to install a signal handler")?;
+            tokio::spawn(async move { while stream.recv().await.is_some() {} });
+        }
+        let mut term = signal(SignalKind::terminate()).context("Failed to listen for SIGTERM")?;
+        tokio::select! {
+            _ = signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        signal::ctrl_c()
+            .await
+            .context("Failed to listen for Ctrl+C")?;
+    }
     Ok(())
 }
 
@@ -1058,10 +1090,9 @@ async fn serve_until_ctrl_c(
             });
         }
 
-        // Wait for Ctrl+C
-        signal::ctrl_c()
-            .await
-            .context("Failed to listen for Ctrl+C")?;
+        // Wait for SIGINT or SIGTERM (service-manager stop), ignoring
+        // SIGHUP/SIGUSR1/SIGUSR2 while serving (ST-025).
+        wait_for_shutdown_signal().await?;
         info!("Received shutdown signal");
     }
 

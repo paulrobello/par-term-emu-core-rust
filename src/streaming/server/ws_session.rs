@@ -383,6 +383,41 @@ impl StreamingServer {
             self.client_count() - 1
         );
 
+        // ST-002 (adversarial round 1): a viewer that leaves with its
+        // upload still in progress releases the daemon staging slot at
+        // once — the daemon's sweep only reclaims an abandoned spool after
+        // 30 s, and eight strands lock uploads out daemon-wide. The claim
+        // is released synchronously so the next begin proceeds; the
+        // daemon-side abort is fire-and-forget (the owner is gone, no
+        // reply target) and bounded by the pipe's reply deadline.
+        if session.upload_owner() == Some(client_id) {
+            session.release_upload(client_id);
+            if let Some(pipe) = self
+                .session_factory
+                .as_ref()
+                .and_then(|factory| factory.upload_pipe(&session.id))
+            {
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || pipe.abort()).await {
+                        Ok(Ok(())) => crate::debug_info!(
+                            "STREAMING",
+                            "aborted a leaving owner's upload daemon-side"
+                        ),
+                        Ok(Err(err)) => crate::debug_error!(
+                            "STREAMING",
+                            "disconnect upload-abort failed: {}",
+                            err
+                        ),
+                        Err(err) => crate::debug_error!(
+                            "STREAMING",
+                            "disconnect upload-abort join failed: {}",
+                            err
+                        ),
+                    }
+                });
+            }
+        }
+
         // Complete the closing handshake: reply with a Close frame before the
         // stream drops. Without it the TCP connection just FINs, and clients
         // with a full receive queue (websockets stops reading once its queue

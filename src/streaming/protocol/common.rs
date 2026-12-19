@@ -176,9 +176,9 @@ pub const MAX_INLINE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// One `upload_chunk` frame's payload cap — one daemon-side staged chunk
 /// (the daemon's own staging cap matches; see MUX.md "Client uploads").
-/// Enforced at both wire boundaries by `proto::wire::upload_chunk_data`
-/// and again by the server's handler, so an upload chunk can never enter
-/// or leave the streaming wire unbounded.
+/// Enforced by the server's upload handler, which refuses an over-cap
+/// chunk with `upload_finished` and keeps the connection (ST-002); the
+/// wire layer no longer ends the connection over an over-cap frame.
 ///
 /// cap: Bytes accepted in one UploadChunk message payload from a streaming client.
 pub const MAX_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;

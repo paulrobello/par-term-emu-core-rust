@@ -209,9 +209,9 @@ pub enum ClientMessage {
         total_bytes: u64,
     },
 
-    /// Append one chunk to this session's in-progress upload. The bytes
-    /// ride the protobuf `bytes` field; the payload is capped at
-    /// [`MAX_UPLOAD_CHUNK_BYTES`](super::MAX_UPLOAD_CHUNK_BYTES) at the wire boundary.
+    /// Append one chunk to the connection's own in-progress upload — the
+    /// session's upload belongs to the connection that began it (ST-003).
+    /// The payload is capped at [`MAX_UPLOAD_CHUNK_BYTES`](super::MAX_UPLOAD_CHUNK_BYTES).
     #[serde(rename = "upload_chunk")]
     UploadChunk {
         /// The chunk bytes; at most [`MAX_UPLOAD_CHUNK_BYTES`](super::MAX_UPLOAD_CHUNK_BYTES)
