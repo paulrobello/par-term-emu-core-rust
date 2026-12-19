@@ -1051,6 +1051,12 @@ impl WindowSession {
                             message: entry.message.as_deref(),
                         },
                     );
+                    // The supersession marker (card 01a25c88): a fixed
+                    // continuation line, config-independent — the claim
+                    // stays listed; the marker says its conversation moved.
+                    if entry.superseded {
+                        lines.push("superseded".to_string());
+                    }
                     let label = lines.remove(0);
                     let row = SidebarRow {
                         id: SidebarRowId::Pane(entry.pane),
@@ -1120,6 +1126,7 @@ mod tests {
                 project: None,
                 message: None,
                 report_at: None,
+                superseded: false,
             },
             crate::mux::attach::status::RosterEntry {
                 pane: 2,
@@ -1131,6 +1138,7 @@ mod tests {
                 project: None,
                 message: None,
                 report_at: None,
+                superseded: false,
             },
         ];
         let sections = crate::mux::attach::render::WindowSession::sidebar_sections(
@@ -1157,6 +1165,7 @@ mod tests {
             project: None,
             message: None,
             report_at: None,
+            superseded: false,
         }
     }
 

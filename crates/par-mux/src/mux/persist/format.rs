@@ -542,6 +542,17 @@ pub struct PersistAgentSession {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub agent_pid: Option<i32>,
+    /// The claim was displaced (card 01a25c88): another pane of the same
+    /// agent took the session this claim still names, so the restore
+    /// keeps the claim on the roster marked superseded but resumes
+    /// nothing — no resume invocation, no per-agent table shape, no
+    /// saved start command, no PAR_MUX_RESUME_SESSION_ID. Absent (false)
+    /// in files written before the option existed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub superseded: bool,
     /// The agent process's own working directory at save time — the
     /// directory the resume spawn should re-enter. The pane's cwd tracks
     /// the SHELL (OSC 7, child cwd, spawn floor), but an agent that moved

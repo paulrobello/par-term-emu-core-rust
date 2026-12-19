@@ -761,6 +761,7 @@ fn an_agent_cwd_directs_the_resume_spawn_into_it() {
         source: None,
         resume_argv: None,
         agent_pid: None,
+        superseded: false,
         agent_cwd: Some(worktree.path().to_string_lossy().into_owned()),
         state: None,
         state_source: None,
@@ -1020,6 +1021,7 @@ fn restore_composes_from_the_persisted_spawn_command_for_direct_spawns() {
         source: None,
         resume_argv: None,
         agent_pid: None,
+        superseded: false,
         agent_cwd: None,
         state: None,
         state_source: None,
@@ -1099,6 +1101,7 @@ fn a_vanished_agent_cwd_falls_back_to_the_pane_cwd() {
         source: None,
         resume_argv: None,
         agent_pid: None,
+        superseded: false,
         agent_cwd: Some("/par-mux-test-no-such-dir".to_string()),
         state: None,
         state_source: None,
@@ -3559,6 +3562,7 @@ fn agent_session_identity_round_trips() {
             source: Some("par-mux:pi".to_string()),
             resume_argv: Some(r#"["pi","--session","/tmp/pi-session.jsonl"]"#.to_string()),
             agent_pid: None,
+            superseded: false,
             agent_cwd: None,
             state: Some("working".to_string()),
             state_source: Some("hook".to_string()),
@@ -4414,6 +4418,7 @@ fn pi_shaped_path_only_identity_round_trips() {
             source: None,
             resume_argv: Some(r#"["omp","--resume=/tmp/omp-session.jsonl"]"#.to_string()),
             agent_pid: None,
+            superseded: false,
             agent_cwd: None,
             state: None,
             state_source: None,
@@ -5349,4 +5354,143 @@ fn cell_borders_survive_a_held_pane_restore_without_advertising() {
     );
     assert!(term.cell_borders_enabled());
     assert_eq!(term.cell_border_features(), None);
+}
+
+/// Card 01a25c88: a claim another pane of the same agent displaced keeps
+/// its roster row but resumes NOTHING on restart — not the hook-reported
+/// invocation, not the per-agent table shape, and not a saved start
+/// command (which can itself carry a literal `--resume`). The owner pane
+/// resumes the conversation exactly once, and the superseded flag
+/// survives the round trip so the restored pane stays marked on the
+/// roster.
+#[test]
+fn a_superseded_claim_is_kept_visible_but_never_resumed_on_restore() {
+    let mut tree = tree();
+    let mut ids = Vec::new();
+    for (name, superseded) in [("first", true), ("second", false)] {
+        let session = tree.new_session(name, 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let pane = tree.window(window).unwrap().panes()[0];
+        let pane_mut = tree.pane_mut(pane).unwrap();
+        pane_mut.set_metadata("agent", "claude");
+        pane_mut.set_metadata("agent_session_id", "dup-sup");
+        pane_mut.set_metadata("agent_state", "working");
+        pane_mut.set_metadata("agent_resume_argv", r#"["claude","--resume","dup-sup"]"#);
+        if superseded {
+            pane_mut.set_metadata("agent_superseded", "1");
+            // The launch vectors restore composes from: a saved start
+            // command (which can itself carry a literal --resume) and the
+            // start-command replay flag.
+            pane_mut.set_spawn_command(Some("claude --resume dup-sup".to_string()));
+            pane_mut.set_restore_start_command(true);
+        }
+        ids.push(pane);
+    }
+    let state = tree.collect_persist_capture().capture_with_table(None);
+    let loser = ids[0];
+    let winner = ids[1];
+    {
+        let saved = serde_json::to_value(&state).expect("the state serializes");
+        assert_eq!(
+            saved["sessions"][0]["windows"][0]["panes"][0]["agent_session"]["superseded"], true,
+            "control: the flag rode the save"
+        );
+        assert_eq!(
+            saved["sessions"][1]["windows"][0]["panes"][0]["agent_session"]["superseded"],
+            serde_json::Value::Null,
+            "the owner claim is not marked (the flag is omitted while off)"
+        );
+    }
+    let factory = RecordingFactory::default();
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).expect("restores");
+    // The commands restore would actually launch: the owner alone builds
+    // a resume; the displaced pane asks for the default shell.
+    let resumed: Vec<PaneId> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            factory
+                .command_for(*id)
+                .is_some_and(|cmd| cmd.contains("--resume"))
+        })
+        .collect();
+    assert_eq!(
+        resumed,
+        vec![winner],
+        "exactly the owner resumes the conversation"
+    );
+    assert_eq!(
+        factory.command_for(loser),
+        None,
+        "the displaced pane restores as a plain shell, not its saved start command"
+    );
+    assert_eq!(
+        factory.resume_session_id_for(loser),
+        None,
+        "and carries no PAR_MUX_RESUME_SESSION_ID"
+    );
+    // The claim stays visible and marked: the restored pane keeps its
+    // session identity under the superseded flag, with its state.
+    let loser_pane = restored.pane(loser).expect("pane restored");
+    let loser_claim = loser_pane
+        .agent_claim()
+        .expect("the displaced claim survives the restart");
+    assert_eq!(loser_claim.session_id.as_deref(), Some("dup-sup"));
+    assert_eq!(loser_claim.state.as_deref(), Some("working"));
+    assert_eq!(
+        loser_pane
+            .metadata()
+            .get("agent_superseded")
+            .map(String::as_str),
+        Some("1"),
+        "still marked on the roster"
+    );
+    let winner_pane = restored.pane(winner).expect("pane restored");
+    let winner_claim = winner_pane.agent_claim().expect("claimed");
+    assert_eq!(winner_claim.session_id.as_deref(), Some("dup-sup"));
+    assert_eq!(winner_pane.metadata().get("agent_superseded"), None);
+}
+
+/// Card 01a25c88: a claim persisted superseded never occupies the
+/// duplicate-resume slot, so the OWNER pane wins even when it appears
+/// LATER in the state file — the pre-supersession restore rule (first
+/// pane in file order wins) must not demote the owner.
+#[test]
+fn a_superseded_claim_does_not_steal_the_duplicate_slot_from_its_owner() {
+    let mut tree = tree();
+    let mut ids = Vec::new();
+    for (name, superseded) in [("first", true), ("second", false)] {
+        let session = tree.new_session(name, 80, 24).unwrap();
+        let window = tree.session(session).unwrap().windows[0];
+        let pane = tree.window(window).unwrap().panes()[0];
+        let pane_mut = tree.pane_mut(pane).unwrap();
+        pane_mut.set_metadata("agent", "claude");
+        pane_mut.set_metadata("agent_session_id", "dup-slot");
+        pane_mut.set_metadata("agent_resume_argv", r#"["claude","--resume","dup-slot"]"#);
+        if superseded {
+            pane_mut.set_metadata("agent_superseded", "1");
+        }
+        ids.push(pane);
+    }
+    let state = tree.collect_persist_capture().capture_with_table(None);
+    let loser = ids[0];
+    let winner = ids[1];
+    let factory = RecordingFactory::default();
+    let _restored =
+        MuxTree::from_persist_state(&state, Box::new(factory.clone())).expect("restores");
+    assert!(
+        factory
+            .command_for(loser)
+            .is_none_or(|cmd| !cmd.contains("--resume")),
+        "the superseded pane never resumes: got {:?}",
+        factory.command_for(loser)
+    );
+    assert!(
+        factory
+            .command_for(winner)
+            .is_some_and(|cmd| cmd.contains("--resume")),
+        "the owner later in the file resumes: got {:?}",
+        factory.command_for(winner)
+    );
 }

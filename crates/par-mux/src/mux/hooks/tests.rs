@@ -281,6 +281,7 @@ fn an_identity_refresh_without_a_start_source_re_keys_the_resume_argv() {
                 .clone()
                 .map(|argv| serde_json::to_string(&argv).expect("the argv is JSON")),
             agent_pid: None,
+            superseded: claim.superseded,
             agent_cwd: None,
             state: None,
             state_source: None,
@@ -2295,4 +2296,191 @@ fn hook_agent_labels_use_adopt_panes_grammar() {
     // The canonical spelling still works.
     let (reply, _) = handle_report(&state_report(pane_id, "claude", "working", 3_001), &tree);
     assert!(reply.contains(r#""result""#), "{reply}");
+}
+
+/// A tree with one session and two live panes, wrapped the way the server
+/// holds one.
+fn tree_with_two_panes() -> (Arc<Mutex<MuxTree>>, PaneId, PaneId) {
+    let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
+    let session = tree
+        .new_session("hooks", 80, 24)
+        .expect("test session spawns");
+    let window = tree.session(session).expect("session exists").windows[0];
+    let first = tree.window(window).expect("window exists").panes()[0];
+    let second = tree
+        .split_pane(
+            first,
+            crate::mux::layout::SplitDirection::Vertical,
+            0.5,
+            None,
+        )
+        .expect("test split spawns");
+    (Arc::new(Mutex::new(tree)), first, second)
+}
+
+/// A session-report line carrying an explicit id: the resumed claude
+/// shape (`session_start_source: resume` — a legitimate re-key).
+fn session_report_id(pane: PaneId, agent: &str, id: &str, seq: u64) -> String {
+    format!(
+        r#"{{"id":"t-{seq}","method":"pane.report_agent_session","params":{{"pane_id":"{pane}","agent":"{agent}","seq":{seq},"agent_session_id":"{id}","session_start_source":"resume","source":"par-mux:test"}}}}"#
+    )
+}
+
+/// A state-report line that also carries a session id — the kimi shape
+/// (identity rides state reports whenever the script knows one).
+fn state_report_with_session(pane: PaneId, agent: &str, state: &str, id: &str, seq: u64) -> String {
+    format!(
+        r#"{{"id":"t-{seq}","method":"pane.report_agent","params":{{"pane_id":"{pane}","agent":"{agent}","state":"{state}","seq":{seq},"agent_session_id":"{id}","source":"par-mux:test"}}}}"#
+    )
+}
+
+/// The claim's `superseded` marker as the pane's metadata holds it — the
+/// storage contract both the roster token and the persistence read.
+fn claim_superseded_meta(guard: &MuxTree, pane: PaneId) -> Option<&str> {
+    guard
+        .pane(pane)
+        .expect("pane exists")
+        .metadata()
+        .get("agent_superseded")
+        .map(String::as_str)
+}
+
+/// The two-pane duplicate-claim setup: pane `a` claims claude session
+/// `s-dup` with a `working` state, then pane `b` takes the same session
+/// (`claude --resume s-dup` reported by its hooks).
+fn duplicate_claim_tree() -> (Arc<Mutex<MuxTree>>, PaneId, PaneId) {
+    let (tree, a, b) = tree_with_two_panes();
+    let (reply, _) = handle_report(&state_report(a, "claude", "working", 1_000), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let (reply, _) = handle_report(&session_report_id(a, "claude", "s-dup", 1_100), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let (reply, _) = handle_report(&state_report(b, "claude", "idle", 1_200), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let (reply, _) = handle_report(&session_report_id(b, "claude", "s-dup", 1_300), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    (tree, a, b)
+}
+
+/// Card 01a25c88: a second pane taking a session id another live pane of
+/// the same agent holds displaces the OLDER pane's claim — marked
+/// superseded, never hidden or cleared. The displaced pane keeps its
+/// label, state, identity, and its process; only the conversation's
+/// ownership moved.
+#[test]
+fn a_second_pane_taking_a_session_supersedes_the_older_panes_claim() {
+    let (tree, a, b) = duplicate_claim_tree();
+    let guard = tree.lock();
+    let a_claim = guard
+        .pane(a)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(a_claim.agent, "claude", "still listed under its agent");
+    assert_eq!(
+        a_claim.state.as_deref(),
+        Some("working"),
+        "still on the roster"
+    );
+    assert_eq!(
+        a_claim.session_id.as_deref(),
+        Some("s-dup"),
+        "identity kept, not cleared"
+    );
+    assert_eq!(
+        claim_superseded_meta(&guard, a),
+        Some("1"),
+        "the displaced claim is marked superseded"
+    );
+    let b_claim = guard
+        .pane(b)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(b_claim.session_id.as_deref(), Some("s-dup"));
+    assert_eq!(
+        claim_superseded_meta(&guard, b),
+        None,
+        "the taker is the owner"
+    );
+    assert!(
+        guard.pane(a).expect("pane exists").is_running(),
+        "the displaced pane's process is untouched"
+    );
+}
+
+/// Card 01a25c88: routine reports from the displaced pane — a state
+/// report re-attaching the session id, or a session report re-asserting
+/// the same identity — are not a new taking. The claim stays superseded
+/// and the owner is untouched, so no competing claim can be resurrected
+/// by the pane's own hook traffic.
+#[test]
+fn a_superseded_panes_routine_reports_do_not_displace_the_owner() {
+    let (tree, a, b) = duplicate_claim_tree();
+    let (reply, _) = handle_report(
+        &state_report_with_session(a, "claude", "blocked", "s-dup", 2_000),
+        &tree,
+    );
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let (reply, _) = handle_report(&session_report_id(a, "claude", "s-dup", 2_100), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let guard = tree.lock();
+    let a_claim = guard
+        .pane(a)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(
+        claim_superseded_meta(&guard, a),
+        Some("1"),
+        "the displaced claim stays superseded"
+    );
+    assert_eq!(a_claim.session_id.as_deref(), Some("s-dup"));
+    let b_claim = guard
+        .pane(b)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(
+        b_claim.session_id.as_deref(),
+        Some("s-dup"),
+        "the owner is untouched"
+    );
+    assert_eq!(claim_superseded_meta(&guard, b), None);
+}
+
+/// Card 01a25c88: the displaced pane legitimately re-keying — a resume
+/// report for a DIFFERENT conversation — ends its supersession: it
+/// becomes the owner of the new id, and its duplicate marker clears.
+#[test]
+fn a_superseded_pane_taking_a_different_session_becomes_the_owner() {
+    let (tree, a, b) = duplicate_claim_tree();
+    let (reply, _) = handle_report(&session_report_id(a, "claude", "s-new", 3_000), &tree);
+    assert!(reply.contains(r#""result":"ok""#), "{reply}");
+    let guard = tree.lock();
+    let a_claim = guard
+        .pane(a)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(
+        a_claim.session_id.as_deref(),
+        Some("s-new"),
+        "re-keyed to a new conversation"
+    );
+    assert_eq!(
+        claim_superseded_meta(&guard, a),
+        None,
+        "owner again: the duplicate marker cleared"
+    );
+    let b_claim = guard
+        .pane(b)
+        .expect("pane exists")
+        .agent_claim()
+        .expect("claimed");
+    assert_eq!(b_claim.session_id.as_deref(), Some("s-dup"));
+    assert_eq!(
+        claim_superseded_meta(&guard, b),
+        None,
+        "s-dup's owner is untouched by s-new"
+    );
 }

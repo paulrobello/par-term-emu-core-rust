@@ -284,6 +284,7 @@ mod tests {
             session_start_source: Some("startup".to_string()),
             resume_argv: Some(vec!["pi".to_string(), "--session".to_string()]),
             agent_pid: Some(4242),
+            superseded: true,
             liveness_misses: Some(2),
             liveness_misses_agent: Some("pi".to_string()),
         };

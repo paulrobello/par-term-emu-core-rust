@@ -267,10 +267,10 @@ fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
 }
 
 /// Every metadata key that constitutes an agent claim — roster label,
-/// state, hook authority, session identity, and the liveness miss counter
-/// the sweep keeps. The typed parts of the claim (telemetry, host
-/// telemetry, per-source sequence stamps) live on [`MuxPane`] fields;
-/// [`clear_agent_claim`] clears both as one unit.
+/// state, hook authority, session identity, the supersession marker, and
+/// the liveness miss counter the sweep keeps. The typed parts of the
+/// claim (telemetry, host telemetry, per-source sequence stamps) live on
+/// [`MuxPane`] fields; [`clear_agent_claim`] clears both as one unit.
 pub(crate) const AGENT_CLAIM_KEYS: &[&str] = &[
     "agent",
     "agent_state",
@@ -283,14 +283,16 @@ pub(crate) const AGENT_CLAIM_KEYS: &[&str] = &[
     "agent_session_start_source",
     "agent_resume_argv",
     "agent_pid",
+    "agent_superseded",
     "agent_liveness_misses",
     "agent_liveness_misses_agent",
 ];
 
 /// The agent claim on a pane, typed (ARC-113c): roster label, reported
 /// state, hook authority, session identity, and the liveness sweep's miss
-/// counter — the twelve metadata keys [`AGENT_CLAIM_KEYS`] lists, read and
-/// written through one definition instead of a dozen `set_metadata` calls.
+/// counter — the thirteen metadata keys [`AGENT_CLAIM_KEYS`] lists, read
+/// and written through one definition instead of a dozen `set_metadata`
+/// calls.
 ///
 /// Storage stays the pane's stringly metadata map, because the map IS the
 /// wire-and-disk contract: the roster reader and `agent_session_from_metadata`
@@ -341,6 +343,14 @@ pub(crate) struct AgentClaim {
     /// runs in the pane (card 01a1a765).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_pid: Option<i32>,
+    /// The claim was displaced (card 01a25c88): a later pane of the same
+    /// agent took the session this claim still names, so this claim
+    /// resumes nothing after a restart. The pane keeps its label, state,
+    /// identity, and roster row — only the conversation's ownership
+    /// moved. Cleared when the pane re-keys to an identity nobody else
+    /// displaced it from, or when the claim is released entirely.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
     /// Unbroken liveness mismatches before the sweep clears the claim.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness_misses: Option<u8>,
@@ -373,6 +383,7 @@ impl AgentClaim {
                 .filter(|argv| !argv.is_empty())
         });
         claim.agent_pid = get("agent_pid").and_then(|value| value.parse().ok());
+        claim.superseded = get("agent_superseded") == Some("1");
         claim.liveness_misses = get("agent_liveness_misses").and_then(|value| value.parse().ok());
         claim.liveness_misses_agent = get("agent_liveness_misses_agent").map(str::to_string);
         Some(claim)
@@ -416,6 +427,11 @@ impl AgentClaim {
             Some(pid) => metadata.insert("agent_pid".to_string(), pid.to_string()),
             None => metadata.remove("agent_pid"),
         };
+        if self.superseded {
+            metadata.insert("agent_superseded".to_string(), "1".to_string());
+        } else {
+            metadata.remove("agent_superseded");
+        }
         match &self.liveness_misses {
             Some(misses) => {
                 metadata.insert("agent_liveness_misses".to_string(), misses.to_string())

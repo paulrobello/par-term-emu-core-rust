@@ -13,6 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   strip. The layout keeps each cell's full name beside its truncated
   text; a no-button hover on a truncated tab shows it, leaving the tab
   (or any press, drag, modal, popup, or overlay) hides it.
+- par-mux: one agent conversation belongs to one pane, enforced live. When
+  a pane takes an agent session id or transcript path that another pane of
+  the same agent still holds, the OLDER pane's claim is marked superseded:
+  the displaced pane stays listed on the roster (its `superseded=1` row
+  token and sidebar line say so) with its state and identity intact and its
+  process untouched, but the conversation belongs to the pane that took it
+  last. The displaced pane's routine hook and state reports cannot displace
+  the owner back, and on restart a persisted superseded claim is kept on
+  the roster but resumes nothing — no resume invocation, no per-agent table
+  shape, no saved start command, and no `PAR_MUX_RESUME_SESSION_ID`; the
+  pane restores as a plain live shell with a note on screen. Card
+  01a25c880e7f741293f04819398d3bfc.
 - par-mux: the attach TUI re-emits OSC 8 hyperlinks. Each pane emulator
   already stored the links its pane wrote, but the painter dropped them,
   so a labeled link (text differing from the URI) was unclickable in the

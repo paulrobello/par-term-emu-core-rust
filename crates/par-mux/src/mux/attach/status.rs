@@ -154,6 +154,7 @@ impl StatusFacts {
             project,
             message,
             report_at: extra("last_report_at").and_then(|v| v.parse().ok()),
+            superseded: extra("superseded").is_some_and(|v| v == "1"),
         })
     }
 
@@ -298,6 +299,11 @@ pub(crate) struct RosterEntry {
     /// holds none — a patch carries no clock, so a patched entry keeps
     /// the refreshed one.
     pub(crate) report_at: Option<u64>,
+    /// The row's `superseded=1` extra (card 01a25c88): the pane's claim
+    /// was displaced by another pane of the same agent. A state push
+    /// carries no supersession fact, so a patch keeps the last refreshed
+    /// value; the next full refresh self-heals it.
+    pub(crate) superseded: bool,
 }
 
 /// A window row's display name: an unnamed window shows its id, and a
@@ -974,6 +980,7 @@ impl StatusState {
                             project: None,
                             message: (!message.is_empty()).then(|| message.to_string()),
                             report_at: None,
+                            superseded: false,
                         },
                     );
                     ws.is_empty()
@@ -1382,6 +1389,7 @@ mod tests {
             project: None,
             message: None,
             report_at: None,
+            superseded: false,
         }
     }
 
@@ -1770,6 +1778,7 @@ mod tests {
                     project: None,
                     message: None,
                     report_at: None,
+                    superseded: false,
                 },
                 entry(1, "claude", "working"),
                 entry(2, "kimi", "working"),

@@ -216,6 +216,7 @@ fn roster_entry(pane: u32, agent: &str, state: &str, workspace: Option<&str>) ->
         project: None,
         message: None,
         report_at: None,
+        superseded: false,
     }
 }
 

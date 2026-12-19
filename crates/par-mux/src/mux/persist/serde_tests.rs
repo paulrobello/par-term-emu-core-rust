@@ -75,6 +75,7 @@ fn non_agent_envelope_carries_no_agent_session_key() {
             agent_pid: None,
             agent_cwd: None,
             state: Some("working".to_string()),
+            superseded: false,
             state_source: Some("hook".to_string()),
             message: None,
             env: None,

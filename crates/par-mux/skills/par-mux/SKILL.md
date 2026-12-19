@@ -93,7 +93,9 @@ par-mux --cmd list-panes        # "%N" lines, global
 par-mux --cmd "adopt-pane -t %N claude"   # label a hand-launched agent pane so the roster sees it
 par-mux --cmd list-agents       # agent roster: "%N <agent> <state> <source> [key=value…]"
                                 #   extras: reason=<base64> telemetry=<base64>
-                                #   host_telemetry=<base64> ws=+N
+                                #   host_telemetry=<base64> ws=+N superseded=1
+                                #   (superseded=1: another pane of the same agent took this pane's
+                                #   agent session — the pane stays listed; the id resumes there)
                                 #   last_activity_at=<epoch-ms> last_report_at=<epoch-ms>
                                 #   last_input_at=<epoch-ms> (client keystroke/paste)
                                 #   print=1 (headless claude -p)

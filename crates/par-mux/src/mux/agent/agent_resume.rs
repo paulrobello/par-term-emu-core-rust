@@ -413,6 +413,7 @@ mod tests {
             source: Some("par-mux:test".to_string()),
             resume_argv: None,
             agent_pid: None,
+            superseded: false,
             agent_cwd: None,
             state: None,
             state_source: None,

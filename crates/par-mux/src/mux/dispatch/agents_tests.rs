@@ -1959,3 +1959,67 @@ fn agent_prompt_refuses_a_hook_question_pane_and_types_nothing() {
         "prompt text must not reach the PTY: {pane_text:?}"
     );
 }
+
+/// Card 01a25c88: the roster row carries `superseded=1` for the pane
+/// whose agent-session claim another pane displaced (list-agents and
+/// client-snapshot agent rows read the same builder), while the owner's
+/// row stays unmarked.
+#[test]
+fn the_roster_row_marks_a_superseded_claim() {
+    let f = Fixture::quiet();
+    let b = f
+        .tree
+        .lock()
+        .split_pane(
+            PANE,
+            crate::mux::layout::SplitDirection::Vertical,
+            0.5,
+            None,
+        )
+        .expect("test split spawns");
+    let session_report = |pane: PaneId, id: &str, seq: u64| {
+        let (reply, _) = crate::mux::hooks::handle_report(
+            &format!(
+                r#"{{"id":{seq},"method":"pane.report_agent_session","params":{{"pane_id":"{pane}","agent":"claude","seq":{seq},"agent_session_id":"{id}","session_start_source":"resume","source":"test:hook"}}}}"#
+            ),
+            &f.tree,
+        );
+        assert!(reply.contains("\"ok\""), "{reply}");
+    };
+    let state_report = |pane: PaneId, state: &str, seq: u64| {
+        let (reply, _) = crate::mux::hooks::handle_report(
+            &format!(
+                r#"{{"id":{seq},"method":"pane.report_agent","params":{{"pane_id":"{pane}","agent":"claude","state":"{state}","seq":{seq},"source":"test:hook"}}}}"#
+            ),
+            &f.tree,
+        );
+        assert!(reply.contains("\"ok\""), "{reply}");
+    };
+    // Pane %0 claims claude session sup-1 with a state; pane B takes the
+    // same session, displacing %0's claim.
+    state_report(PANE, "working", 1_000);
+    session_report(PANE, "sup-1", 1_100);
+    state_report(b, "idle", 1_200);
+    session_report(b, "sup-1", 1_300);
+    let roster = f.run("list-agents");
+    let a_row = roster
+        .lines()
+        .find(|line| line.starts_with(&format!("{PANE} ")))
+        .unwrap_or_else(|| panic!("the displaced pane stays listed: {roster}"));
+    assert!(
+        a_row.contains("superseded=1"),
+        "displaced pane marked: {a_row}"
+    );
+    assert!(
+        a_row.contains(" working "),
+        "the displaced pane's state still rides the row: {a_row}"
+    );
+    let b_row = roster
+        .lines()
+        .find(|line| line.starts_with(&format!("{b} ")))
+        .expect("the owner is listed");
+    assert!(
+        !b_row.contains("superseded"),
+        "the owner's row stays unmarked: {b_row}"
+    );
+}

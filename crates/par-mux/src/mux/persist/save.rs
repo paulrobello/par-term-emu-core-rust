@@ -36,6 +36,7 @@ fn agent_session_from_metadata(metadata: &HashMap<String, String>) -> Option<Per
             .resume_argv
             .map(|argv| serde_json::to_string(&argv).unwrap_or_default()),
         agent_pid: claim.agent_pid,
+        superseded: claim.superseded,
         agent_cwd: None,
         state: claim.state,
         state_source: claim.state_source,

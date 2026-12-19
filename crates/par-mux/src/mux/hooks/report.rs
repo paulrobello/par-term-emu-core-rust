@@ -4,7 +4,7 @@
 
 use super::{
     check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, stale_reply,
-    ReplyId,
+    AgentClaim, ReplyId,
 };
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -153,6 +153,17 @@ pub(super) fn handle_state_report(
         if claim.session_id != prior_session_id || claim.session_path != prior_session_path {
             claim.agent_pid = None;
         }
+        // A report that TOOK an identity the pane did not hold before is a
+        // taking: the pane is the fresh owner, so its duplicate marker (if
+        // any) clears. A re-report of the identity it already holds is
+        // routine traffic — the marker survives (card 01a25c88: the
+        // displaced pane's hook chatter must not resurrect a competing
+        // claim on the id).
+        let identity_took =
+            claim.session_id != prior_session_id || claim.session_path != prior_session_path;
+        if identity_took {
+            claim.superseded = false;
+        }
         // The blocked reason pi and omp attach to their reports (the
         // scannability field the roster exists for). Whitespace is collapsed
         // at the door — the roster line is one line.
@@ -167,6 +178,12 @@ pub(super) fn handle_state_report(
         // The report path is the `last_report_at` half of the roster's
         // activity signal: an accepted report IS the agent's liveness.
         pane.note_report_now();
+        // The taking is only complete when the rivals are marked: under
+        // the same lock, so no reader (roster, save) ever sees the new
+        // owner without the displaced claims beside it.
+        if identity_took {
+            supersede_duplicate_claims(&mut guard, header.pane_id, &claim);
+        }
 
         Some(TmuxNotification::AgentStateChanged {
             pane_id: header.pane_id.to_string(),
@@ -306,10 +323,13 @@ pub(super) fn handle_session_report(
         // reason must not survive — and above all must not be rebroadcast
         // under the new label as though the new agent had claimed it (the
         // rebroadcast below reads `claim.state`, which this just cleared).
+        // A fresh claim for a new agent is not displaced by anything, so
+        // the duplicate marker clears with the rest of the old claim.
         if claim.agent != header.agent {
             claim.state = None;
             claim.state_source = None;
             claim.message = None;
+            claim.superseded = false;
         }
 
         claim.agent = header.agent.clone();
@@ -362,12 +382,28 @@ pub(super) fn handle_session_report(
                 .and_then(|in_tree| in_tree.then_some(pid)),
             _ => None,
         };
+        // A report that TOOK an identity the pane did not hold before is
+        // a taking (card 01a25c88): the pane is the fresh owner, so its
+        // own duplicate marker clears before the claim lands, and the
+        // rivals of the same agent holding that identity are marked
+        // superseded under the same lock. A re-report of the identity it
+        // already holds is routine traffic — no taking, no rival marking
+        // (the displaced pane's hook chatter must not displace the owner
+        // back).
+        let identity_took =
+            claim.session_id != prior_session_id || claim.session_path != prior_session_path;
+        if identity_took {
+            claim.superseded = false;
+        }
         pane.set_agent_claim(&claim);
         record_seq(pane, header.source.as_deref(), header.seq);
         // Same activity stamp as a state report: identity refreshes are
         // liveness too.
         pane.note_report_now();
         needs_classify = claim.state.is_none();
+        if identity_took {
+            supersede_duplicate_claims(&mut guard, header.pane_id, &claim);
+        }
 
         // The rebroadcast keeps the state's OWN provenance: a claude-shaped
         // pane (identity by hook, state by scrape) must not relabel a
@@ -395,6 +431,63 @@ pub(super) fn handle_session_report(
         }
     });
     (ok_reply(id), notification)
+}
+
+/// One conversation belongs to one pane: when an accepted report has
+/// TAKEN a session identity (id or transcript path) for `owner`, every
+/// other pane of the same agent still holding that identity has its claim
+/// marked `superseded` (card 01a25c88). The displaced pane keeps its
+/// label, state, identity, and roster row — its agent may still be
+/// running in it — but the claim resumes nothing after a restart: the
+/// restore gates on the flag (`persist/restore.rs`), a routine re-report
+/// of the same identity from the displaced pane is not a new taking, and
+/// the pane re-keying to a genuinely different identity clears the
+/// marker. Called under the tree lock, after the owner's claim landed.
+fn supersede_duplicate_claims(
+    guard: &mut MuxTree,
+    owner: crate::mux::ids::PaneId,
+    claim: &AgentClaim,
+) {
+    let holds_the_same = |other: &AgentClaim| {
+        other.agent == claim.agent
+            && (claim
+                .session_id
+                .as_deref()
+                .is_some_and(|id| other.session_id.as_deref() == Some(id))
+                || claim
+                    .session_path
+                    .as_deref()
+                    .is_some_and(|path| other.session_path.as_deref() == Some(path)))
+    };
+    let rivals: Vec<crate::mux::ids::PaneId> = guard
+        .panes
+        .iter()
+        .filter(|(id, pane)| {
+            **id != owner
+                && pane
+                    .agent_claim()
+                    .is_some_and(|other| holds_the_same(&other))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for rival in rivals {
+        let Some(pane) = guard.pane_mut(rival) else {
+            continue;
+        };
+        let Some(mut other) = pane.agent_claim() else {
+            continue;
+        };
+        other.superseded = true;
+        pane.set_agent_claim(&other);
+        log::info!(
+            "par-mux: pane {rival}'s agent claim on session {} was superseded by pane {owner}",
+            claim
+                .session_id
+                .as_deref()
+                .or(claim.session_path.as_deref())
+                .unwrap_or("?")
+        );
+    }
 }
 
 /// `session_resume_argv`: the agent's own resume invocation as argv —

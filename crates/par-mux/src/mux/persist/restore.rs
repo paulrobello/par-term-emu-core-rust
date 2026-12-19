@@ -202,6 +202,15 @@ impl MuxTree {
                         },
                         None => None,
                     };
+                    // A claim persisted superseded (card 01a25c88) resumes
+                    // nothing: `spawn_restored_pane` gates every resume
+                    // path on the flag; this note tells the user the pane
+                    // came back as a shell.
+                    let superseded_note = claim_superseded(pane).then(|| {
+                        "\r\npar-mux: this pane's agent claim was \
+                         superseded by another pane; restored as a shell\r\n"
+                            .to_string()
+                    });
                     let created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
@@ -214,6 +223,9 @@ impl MuxTree {
                         &mut cwd_fallbacks,
                     )?;
                     if let Some((_, note)) = demoted {
+                        cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
+                    }
+                    if let Some(note) = superseded_note {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
                     panes.insert(PaneId(pane.id), created);
@@ -381,18 +393,35 @@ impl MuxTree {
 /// The conversation a live pane would resume: its agent and the explicit
 /// session id or transcript path. A pane without an identity (a scrape-tier
 /// claim, or a `--last`-style resume) names no conversation, so two of them
-/// never collide.
-fn resumed_conversation(pane: &PersistPane) -> Option<(String, String)> {
-    if pane.dead {
+/// never collide. A claim persisted SUPERSEDED (card 01a25c88) resumes
+/// nothing, so it never occupies the slot either — the owner pane wins the
+/// duplicate key even when it appears later in the file.
+fn resumed_conversation(never_resumes: &PersistPane) -> Option<(String, String)> {
+    if never_resumes.dead {
         return None;
     }
-    let claim = pane.agent_session.as_ref()?;
+    let claim = never_resumes.agent_session.as_ref()?;
+    if claim.superseded {
+        return None;
+    }
     let id = claim
         .session_id
         .as_deref()
         .or(claim.session_path.as_deref())
         .filter(|id| !id.is_empty())?;
     Some((claim.agent.clone(), id.to_string()))
+}
+
+/// Whether the pane's persisted claim was displaced (card 01a25c88): its
+/// conversation is owned by another pane, so the restore keeps the claim
+/// visible but resumes nothing — no resume invocation, no per-agent table
+/// shape, no saved start command, no `PAR_MUX_RESUME_SESSION_ID`, and no
+/// preference for the displaced session's own cwd. The plain-shell spawn
+/// gets a note (the loop in `from_persist_state_with_policy`).
+fn claim_superseded(pane: &PersistPane) -> bool {
+    pane.agent_session
+        .as_ref()
+        .is_some_and(|session| session.superseded)
 }
 
 /// `pane` restored as a plain live shell because pane `%winner` already
@@ -464,8 +493,10 @@ fn spawn_restored_pane(
     let spawn_command = pane
         .spawn_command
         .as_deref()
-        .filter(|cmd| !crate::mux::agent_resume::is_generated_resume_wrapper(cmd));
+        .filter(|cmd| !crate::mux::agent_resume::is_generated_resume_wrapper(cmd))
+        .filter(|_| !claim_superseded(pane));
     let via_start_command = !pane.dead
+        && !claim_superseded(pane)
         && (pane.restore_start_command
             || restore_policy == Some(crate::mux::config::RestorePolicy::StartCommand));
     let resume_argv = if via_start_command {
@@ -474,6 +505,7 @@ fn spawn_restored_pane(
         pane.agent_session
             .as_ref()
             .filter(|_| !pane.dead)
+            .filter(|session| !session.superseded)
             .map(|agent_session| {
                 // The arguments the agent was launched with: the persisted
                 // typed words (agent-start) first, else a quote-aware parse
@@ -678,6 +710,7 @@ fn restored_spawn_cwd(
         .agent_session
         .as_ref()
         .filter(|_| !pane.dead)
+        .filter(|session| !session.superseded)
         .and_then(|session| session.agent_cwd.as_deref())
         .map(Path::new)
         .filter(|dir| dir.is_dir())
@@ -726,6 +759,7 @@ fn restore_agent_claim(
         session_id: agent_session.session_id.clone(),
         session_path: agent_session.session_path.clone(),
         source: agent_session.source.clone(),
+        superseded: agent_session.superseded,
         ..Default::default()
     };
     // Verbatim argv passthrough: a malformed (hand-edited) argv string in

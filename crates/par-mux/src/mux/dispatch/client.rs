@@ -369,8 +369,11 @@ const STALLED_AFTER_MS: u64 = 5 * 60 * 1000;
 /// or paste — the send-keys/paste-buffer stamp, separate from the hook
 /// clock), `last_progress_at=<epoch-ms>` with `progress=<source>`
 /// (`transcript` or `process` — absent until the agent showed one),
-/// `print=1` when the agent runs headless (`claude -p`), and
-/// `stalled=1` when the state is `working` with no activity for five
+/// `print=1` when the agent runs headless (`claude -p`),
+/// `superseded=1` when the pane's claim was displaced by another pane of
+/// the same agent (card 01a25c88 — the pane stays listed with its state;
+/// only the conversation's ownership moved), and `stalled=1` when the
+/// state is `working` with no activity for five
 /// minutes. Every token
 /// after `source` is key=value, so a consumer parses positions 1-4 then
 /// splits each remaining token on its first `=` (ARC-060: a free-text
@@ -392,6 +395,10 @@ pub(super) struct RosterTokens<'a> {
     pub progress: Option<&'static str>,
     /// The pane's agent runs headless, as the daemon has observed.
     pub print: bool,
+    /// The pane's claim was displaced (card 01a25c88): another pane of the
+    /// same agent holds the session this claim still names. Rides the row
+    /// as `superseded=1`.
+    pub superseded: bool,
 }
 
 pub(super) fn roster_row(
@@ -430,6 +437,9 @@ pub(super) fn roster_row(
     }
     if tokens.print {
         extras.push(("print".to_string(), "1".to_string()));
+    }
+    if tokens.superseded {
+        extras.push(("superseded".to_string(), "1".to_string()));
     }
     if tokens.progress_at > 0 {
         extras.push((
@@ -554,6 +564,8 @@ pub(super) fn roster_rows(guard: &MuxTree) -> Vec<String> {
                             progress_at: pane.progress.last_progress_at,
                             progress: pane.progress.source,
                             print: pane.progress.print_mode(),
+                            superseded: pane.metadata().get("agent_superseded").map(String::as_str)
+                                == Some("1"),
                         },
                         ws.clone(),
                     );

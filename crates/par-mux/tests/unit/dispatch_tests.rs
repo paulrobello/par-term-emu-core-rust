@@ -657,6 +657,7 @@ fn roster_row_entry_encodes_the_reason_as_one_unambiguous_token() {
             progress_at: 0,
             progress: None,
             print: false,
+            superseded: false,
         },
         String::new(),
     );
@@ -716,6 +717,7 @@ fn roster_row_entry_encodes_the_reason_as_one_unambiguous_token() {
                 progress_at: 0,
                 progress: None,
                 print: false,
+                superseded: false,
             },
             String::new()
         )
