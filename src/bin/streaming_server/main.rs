@@ -738,8 +738,31 @@ use cli::Args;
 use theme::Theme;
 
 fn main() -> Result<()> {
+    tune_glibc_allocator();
     bootstrap_runtime()?.block_on(run())
 }
+
+/// Cap glibc arenas and fix the mmap/trim thresholds before any thread
+/// exists (ST-001): with the default 8-per-core arenas, viewer
+/// connect/close churn fragments across them and the final `malloc_trim`
+/// returns only part of it — the 5 MB settle bar failed in 3 of 12 runs;
+/// a single-arena process held it 12 of 12. Reuses the par-mux daemon
+/// policy (arena cap 2, 256 KiB thresholds, operator env honored); the
+/// shipped streamer is mux-enabled, so the no-mux build keeps stock
+/// glibc.
+#[cfg(all(target_os = "linux", target_env = "gnu", feature = "mux"))]
+fn tune_glibc_allocator() {
+    for (warning, line) in par_term_emu_core_rust::mux::allocator::tune_at_startup().log_lines() {
+        if warning {
+            log::warn!("{line}");
+        } else {
+            info!("{line}");
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu", feature = "mux")))]
+fn tune_glibc_allocator() {}
 
 /// Build the async runtime the server serves on, with thread-creation
 /// failure mapped to a clean operator diagnostic (ST-026): under a tight
