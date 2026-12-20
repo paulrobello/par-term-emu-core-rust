@@ -43,22 +43,40 @@ fn stop_daemon_within(
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<bool> {
-    use interprocess::local_socket::traits::Stream as _;
-    use std::io::{BufRead, BufReader, Write};
     let deadline = std::time::Instant::now() + deadline_in;
     let stream = match par_mux::mux::connect_local_stream(path) {
         Ok(stream) => stream,
         Err(_) => return Ok(false),
     };
+    stop_on_connection(stream, path, deadline, deadline_in, at_capacity)
+}
+
+/// The rest of [`stop_daemon_within`] once its connection is open.
+fn stop_on_connection(
+    stream: interprocess::local_socket::Stream,
+    path: &std::path::Path,
+    deadline: std::time::Instant,
+    deadline_in: std::time::Duration,
+    at_capacity: &dyn Fn() -> Option<u32>,
+) -> std::io::Result<bool> {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::io::{BufRead, BufReader, Write};
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
     // PM-029: a daemon at the reader limit writes its refusal AT ACCEPT,
     // before any command — so read FIRST, before kill-server goes out. A
     // healthy daemon sends nothing until asked, which shows up here as a
     // read timeout after 250 ms; writing first raced the refusal's close
     // (the RST that follows a write to a closed peer can discard the
-    // buffered line entirely). The read bound (PM-003) is installed before
-    // any I/O on the fresh connection, where it cannot fail.
-    stream.set_recv_timeout(Some(std::time::Duration::from_millis(250)))?;
+    // buffered line entirely). The read bound (PM-003) goes on before any
+    // I/O. macOS refuses SO_RCVTIMEO with EINVAL once the peer has closed,
+    // which an at-capacity refusal does right after its line: the read then
+    // cannot block, so that error is not fatal and the buffered refusal is
+    // still read.
+    match stream.set_recv_timeout(Some(std::time::Duration::from_millis(250))) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {}
+        Err(err) => return Err(err),
+    }
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     match reader.read_line(&mut line) {
@@ -1825,6 +1843,61 @@ mod stop_daemon_tests {
         let pid = child.id();
         let stopped = stop_daemon_within(&path, std::time::Duration::from_secs(6), &|| Some(pid))
             .expect("the stop reaches the signal fallback and succeeds");
+        assert!(stopped);
+        let status = child.wait().expect("reap the stand-in");
+        assert!(
+            !status.success() && status.code().is_none(),
+            "SIGTERM killed the stand-in ({status})"
+        );
+        holder.join().unwrap();
+    }
+
+    /// The same refusal when the daemon has already closed the connection
+    /// before the stop sets its read bound: macOS then refuses SO_RCVTIMEO
+    /// with EINVAL, and the stop must still read the buffered refusal and
+    /// reach the signal fallback (the race the test above loses under load).
+    #[test]
+    fn a_stop_refused_at_capacity_after_the_daemon_closed_still_signals() {
+        use super::stop_on_connection;
+        use interprocess::local_socket::traits::Listener as _;
+        use std::io::Write as _;
+        use std::process::Stdio;
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("cap-closed.sock");
+        let listener = par_mux::mux::bind_local_listener(&path).unwrap();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            writeln!(
+                stream,
+                "{{\"error\":\"daemon at max-active-readers (2); connection closed\"}}"
+            )
+            .unwrap();
+            drop(stream);
+            closed_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(listener);
+        });
+        let stream = par_mux::mux::connect_local_stream(&path).unwrap();
+        closed_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn the stand-in daemon pid");
+        let pid = child.id();
+        let deadline_in = std::time::Duration::from_secs(6);
+        let stopped = stop_on_connection(
+            stream,
+            &path,
+            std::time::Instant::now() + deadline_in,
+            deadline_in,
+            &|| Some(pid),
+        )
+        .expect("a closed refusal still reaches the signal fallback");
         assert!(stopped);
         let status = child.wait().expect("reap the stand-in");
         assert!(

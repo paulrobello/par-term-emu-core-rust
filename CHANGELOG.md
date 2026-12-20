@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sockets, before reading the registry. A daemon binds its socket before
   it registers, so under host load the attach chooser saw one server and
   attached instead of refusing. Card 01a294c48c4572039b807468e9e3a964.
+- mux: `par-mux --stop` against a daemon at its reader limit no longer
+  fails with `Invalid argument (os error 22)` on macOS when the daemon's
+  refusal closes the connection before the client sets its read
+  timeout; the stop reads the buffered refusal and takes the signal
+  fallback as designed. Card 01a294fc0c2670c5be65372a1b4e6904.
 
 ## [0.100.3] - 2026-12-19
 
