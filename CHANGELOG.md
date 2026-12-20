@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- deps: routine refresh. Rust `cargo update` (34 lock changes, including
+  tokio 1.55, skrifa 0.50 and read-fonts 0.47 under swash 0.2.11) and
+  `tokio-tungstenite` 0.29 → 0.30; Python ruff 0.17.8 (pyproject floor and
+  pre-commit hooks); frontend next and eslint-config-next 16.5.3, the vite,
+  zod and minimatch override floors raised to their resolved versions,
+  TypeScript held at ~5.9.3 (`@typescript-eslint` 8.76 still peers
+  `typescript <6.1.0`); `taiki-e/install-action` v2.91.5; `web_term/`
+  rebuilt.
+
 ### Fixed
 - streaming: the `--enable-http` axum routes (`/ws`, `/stats`) now apply
   the same RFC 6455 §4.2.1 handshake validation as the websocket-only
