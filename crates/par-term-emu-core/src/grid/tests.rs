@@ -339,6 +339,25 @@ fn test_delete_chars_boundary() {
 }
 
 #[test]
+fn character_edits_move_graphemes_and_clear_vacated_cells() {
+    let mut grid = Grid::new(6, 1, 0);
+    let mut cell = Cell::from_grapheme("e\u{301}");
+    cell.flags.set_bold(true);
+    cell.border_id = 3;
+    grid.set(2, 0, cell.clone());
+    grid.set(5, 0, cell.clone());
+
+    grid.insert_chars(1, 0, 2);
+    assert_eq!(grid.get(4, 0), Some(&cell));
+    assert_eq!(grid.get(2, 0), Some(&Cell::default()));
+
+    grid.delete_chars(1, 0, 2);
+    assert_eq!(grid.get(2, 0), Some(&cell));
+    assert_eq!(grid.get(4, 0), Some(&Cell::default()));
+    assert_eq!(grid.get(5, 0), Some(&Cell::default()));
+}
+
+#[test]
 fn test_erase_chars_boundary() {
     let mut grid = Grid::new(10, 5, 1000);
     for i in 0..10 {

@@ -108,9 +108,7 @@ impl Grid {
                     blank_with_border(&mut row_cells[col], border_id);
                 }
             }
-            for i in ((col + n)..cols).rev() {
-                row_cells[i] = row_cells[i - n].clone();
-            }
+            row_cells[col..].rotate_right(n);
             for cell in row_cells.iter_mut().skip(col).take(n) {
                 blank_with_border(cell, border_id);
             }
@@ -140,9 +138,7 @@ impl Grid {
         let cols = self.cols;
 
         if let Some(row_cells) = self.row_mut(row) {
-            for i in col..(cols - n) {
-                row_cells[i] = row_cells[i + n].clone();
-            }
+            row_cells[col..].rotate_left(n);
             for cell in row_cells.iter_mut().skip(cols - n).take(n) {
                 blank_with_border(cell, border_id);
             }

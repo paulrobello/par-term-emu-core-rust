@@ -251,6 +251,9 @@ impl Grid {
         for row in &mut screen {
             let mut cells = std::mem::take(row).into_vec();
             cells.truncate(copy_cols);
+            if cols < self.cols && cells[cols - 1].flags.wide_char() {
+                cells[cols - 1].reset();
+            }
             cells.resize(cols, Cell::default());
             *row = cells.into_boxed_slice();
         }
@@ -465,7 +468,10 @@ impl Grid {
                 if row < excess_lines {
                     (0, 0)
                 } else {
-                    (col.min(new_cols - 1), row.min(new_rows - 1))
+                    (
+                        col.min(new_cols - 1),
+                        (row - excess_lines).min(new_rows - 1),
+                    )
                 }
             })
         });
@@ -760,6 +766,36 @@ mod tests {
         let since = g.generation();
         g.restore_from_snapshot(&snap);
         assert!(g.scroll_damage_since(since).full_redraw);
+    }
+
+    #[test]
+    fn resize_with_cursor_accounts_for_rows_moved_to_scrollback() {
+        let mut g = Grid::new(8, 3, 100);
+        for (row, text) in ["abcdefgh", "ijk", "last"].iter().enumerate() {
+            for (col, c) in text.chars().enumerate() {
+                g.set(col, row, Cell::new(c));
+            }
+        }
+        let mut positions = ScreenPositions {
+            cursor: (2, 1, false),
+            saved: Some((5, 0)),
+        };
+
+        g.resize_with_cursor(4, 3, &mut positions);
+        assert_eq!(g.scrollback_len(), 1);
+        assert_eq!(g.get(2, 1).unwrap().c, 'k');
+        assert_eq!(positions.cursor, (2, 1, false));
+        assert_eq!(positions.saved, Some((1, 0)));
+    }
+
+    #[test]
+    fn resize_without_reflow_clears_a_clipped_wide_character() {
+        let mut g = grid_with_styled_pair("ab", "cdef");
+        g.resize_without_reflow(3, 4);
+        assert_eq!(g.get(1, 0).unwrap().c, 'b');
+        assert_eq!(g.get(2, 0), Some(&Cell::default()));
+        g.resize_without_reflow(8, 4);
+        assert_eq!(g.get(2, 0), Some(&Cell::default()));
     }
 
     #[test]

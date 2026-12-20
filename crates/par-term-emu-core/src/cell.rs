@@ -245,7 +245,7 @@ impl CellFlags {
 /// allocate.
 ///
 /// Note: Cell is Clone but not Copy because `combining` holds a heap
-/// `Box`. Use `.clone()` explicitly when you need to copy a cell.
+/// `Arc<Vec<char>>`. Use `.clone()` explicitly when you need to copy a cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
@@ -554,14 +554,6 @@ impl Cell {
         }
     }
 
-    /// Get the full grapheme cluster as a String
-    ///
-    /// This reconstructs the complete grapheme cluster by combining the base character
-    /// with all combining characters (variation selectors, ZWJ, modifiers, etc.)
-    ///
-    /// **Performance Note**: This method allocates a new String on every call.
-    /// For performance-critical code, consider using `base_char()` and `has_combining_chars()`
-    /// to avoid allocations when possible.
     /// Append this cell's grapheme (base char + combining marks) to `buf`
     /// without allocating a per-cell `String` (QA-006).
     #[inline]
@@ -575,6 +567,7 @@ impl Cell {
     }
 
     /// Return the base character plus any combining characters as a String.
+    /// To reuse an existing buffer, call [`Self::push_grapheme`].
     pub fn get_grapheme(&self) -> String {
         let n = self.combining.as_ref().map_or(0, |v| v.len());
         let mut result = String::with_capacity(1 + n);
