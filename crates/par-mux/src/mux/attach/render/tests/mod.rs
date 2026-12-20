@@ -199,6 +199,27 @@ fn two_pane_split_renders_at_daemon_rects() {
     assert_eq!(renderer.frames.buffer[(10, 11)].symbol(), " ");
 }
 
+#[test]
+fn repeated_dirty_frames_keep_each_pane_at_its_layout_rect() {
+    let layout = parse_layout(TWO_PANE_LAYOUT).expect("parses");
+    let mut renderer = PaneRenderer::new(80, 24, Glyphs::Unicode);
+    renderer.apply_layout(layout);
+
+    renderer.feed_output(1, b"left-1\r\n");
+    renderer.feed_output(2, b"right-1\r\n");
+    renderer.render_frame();
+    renderer.feed_output(1, "le\u{301}Xo\u{302}\r\n".as_bytes());
+    renderer.feed_output(2, b"right-2\r\n");
+    assert!(!renderer.render_frame().is_empty());
+
+    assert_eq!(renderer.cell(0, 1).expect("left cell").symbol(), "l");
+    assert_eq!(renderer.cell(1, 1).unwrap().symbol(), "e\u{301}");
+    assert_eq!(renderer.cell(2, 1).unwrap().symbol(), "X");
+    assert_eq!(renderer.cell(3, 1).unwrap().symbol(), "o\u{302}");
+    assert_eq!(renderer.cell(40, 1).expect("right cell").symbol(), "r");
+    assert_eq!(renderer.cell(39, 0).expect("divider").symbol(), "│");
+}
+
 /// Cell mapping: styled bytes (`capture-pane -e` equivalent — the
 /// emulator saw the same SGR the -e capture encodes) map to the
 /// ratatui cell with fg/bg/attrs intact, truecolor passing through.

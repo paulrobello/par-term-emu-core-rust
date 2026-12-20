@@ -824,7 +824,10 @@ impl WindowSession {
             return Hit::PickerFilter;
         }
         match row.checked_sub(filter_lines) {
-            Some(content) if content < picker.panel_len.saturating_sub(filter_lines + 1) => {
+            Some(content)
+                if !picker.refs.is_empty()
+                    && content < picker.panel_len.saturating_sub(filter_lines + 1) =>
+            {
                 Hit::PickerRow(content)
             }
             _ => Hit::Consumed,

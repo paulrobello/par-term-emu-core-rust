@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// The help panel compose: the filter line is ALWAYS present (the
-/// placeholder when inactive — the round-3 no-feedback fix), the
+/// The help panel shows the filter line while editing or filtered, the
 /// filter narrows rows live (headers hide when nothing beneath them
 /// matches), the window scrolls, and the footer line names the
 /// controls. The border ring/title/badge are the renderer's
@@ -56,10 +55,10 @@ fn compose_help_panel_filters_scrolls_and_chromes() {
         !ftext.contains(" global "),
         "a category with no matching rows hides: {ftext}"
     );
-    // Filter box drawn while active.
+    // A committed filter stays visible without an editing cursor.
     assert!(
-        ftext.contains("/swap▌"),
-        "the filter box shows the live filter: {ftext}"
+        ftext.contains("/swap") && !ftext.contains('▌'),
+        "the filter box shows the committed filter: {ftext}"
     );
     // Scroll: a tiny window shows a slice, and scrolling past the end
     // clamps.
@@ -192,10 +191,12 @@ fn compose_picker_panel_filters_marks_and_maps_clicks() {
     assert_eq!(panel.len(), 4, "content + footer: {panel:?}");
     assert_eq!(start, 0);
     assert_eq!(refs2, refs);
-    assert_eq!(
-        panel.last().map(|r| r.text.as_str()),
-        Some(super::PICKER_FOOTER)
-    );
+    assert!(panel.last().unwrap().text.contains("j/k or arrows"));
+    let (live, _, _) =
+        super::compose_picker_panel(&rows, &refs, "", true, 0, 100, 0, super::PICKER_FOOTER);
+    assert_eq!(live.last().unwrap().text, super::PICKER_FOOTER);
+    assert!(live[1].accent);
+    assert!(!live[2].accent);
     // Filter "vim" keeps only that window row.
     let (filtered, frefs, fstart) =
         super::compose_picker_panel(&rows, &refs, "vim", false, 0, 100, 0, super::PICKER_FOOTER);

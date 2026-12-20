@@ -98,6 +98,7 @@ impl PaneRenderer {
                 .width
                 .saturating_sub(rect.x + self.geometry.sidebar_w + inset_x),
         );
+        let mut grapheme = String::new();
         for row in 0..max_rows {
             // View row r: live grid row r - S when r >= S; otherwise the
             // scrollback line S_len - S + r (newest history first).
@@ -110,23 +111,14 @@ impl PaneRenderer {
             } else {
                 scrollback_len.max(0) as usize + (row as usize - scroll)
             };
-            for col in 0..max_cols {
-                let core_cell: &par_term_emu_core::cell::Cell = if in_history {
-                    let logical = scrollback_row.max(0) as usize;
-                    match grid.scrollback_line(logical) {
-                        Some(line) if usize::from(col) < line.len() => &line[col as usize],
-                        _ => continue,
-                    }
-                } else {
-                    let grid_row = row as isize - scroll as isize;
-                    if grid_row < 0 {
-                        continue;
-                    }
-                    match grid.get(col as usize, grid_row as usize) {
-                        Some(cell) => cell,
-                        None => continue,
-                    }
-                };
+            let line = if in_history {
+                grid.scrollback_line(abs_line)
+            } else {
+                grid.row(row as usize - scroll)
+            };
+            let Some(line) = line else { continue };
+            for (col, core_cell) in line.iter().take(usize::from(max_cols)).enumerate() {
+                let col = col as u16;
                 let (x, y) = (
                     rect.x + self.geometry.sidebar_w + inset_x + col,
                     rect.y + inset_y + row,
@@ -161,12 +153,13 @@ impl PaneRenderer {
                 if let Some(bg) = self.bg {
                     cell.set_bg(bg);
                 }
-                // Grapheme cluster: base char plus combining marks.
-                let mut symbol = String::from(core_cell.c());
-                for comb in core_cell.combining() {
-                    symbol.push(*comb);
+                if core_cell.has_combining_chars() {
+                    grapheme.clear();
+                    core_cell.push_grapheme(&mut grapheme);
+                    cell.set_symbol(&grapheme);
+                } else {
+                    cell.set_char(core_cell.base_char());
                 }
-                cell.set_symbol(&symbol);
                 cell.set_fg(map_color(core_cell.fg()));
                 // Blank-cell background semantics: the core grid marks
                 // unwritten cells bg-black. A blank carries the probed

@@ -116,8 +116,8 @@ impl WindowSession {
     /// action plus settings/keybinds/reload/detach as a filterable picker
     /// list — the keyboard path to the click-only menu chips and every
     /// chord, one list (the TUI audit's R2). The filter is live from the
-    /// open: typing filters immediately (no `/` first), arrows/j/k move,
-    /// Enter runs the selected action, esc dismisses. Each row carries
+    /// open. Arrows move the selection while typing. After Tab, j/k move too.
+    /// Enter runs the selected action. Esc dismisses. Each row carries
     /// its action's EFFECTIVE chord, spelled like the keybinds panel.
     pub(super) fn enter_palette(&mut self) {
         let commands: Vec<(usize, String)> = PALETTE_ACTIONS
@@ -138,8 +138,11 @@ impl WindowSession {
     /// the help panel's spelling) in a second column — through the
     /// picker's filter, cursor, and windowing. The filter matches the
     /// whole row, so a chord fragment finds its action too.
-    fn refresh_palette(&mut self, commands: &[(usize, String)]) {
+    fn refresh_palette(&mut self) {
         let Modal::Picker(picker) = &self.modals.current else {
+            return;
+        };
+        let Some(commands) = &picker.commands else {
             return;
         };
         let width = commands
@@ -183,9 +186,7 @@ impl WindowSession {
             picker.start,
             PALETTE_FOOTER,
         );
-        self.store_picker_compose(filtered_refs, start, lines.len());
-        self.renderer
-            .set_overlay(Some((Self::PALETTE_TITLE, lines, None)));
+        self.store_picker_compose(Self::PALETTE_TITLE, lines, filtered_refs, start, visible);
     }
 
     /// Dispatch one palette action: the table's first four rows are the
@@ -269,8 +270,8 @@ impl WindowSession {
         let Modal::Picker(picker) = &self.modals.current else {
             return;
         };
-        if let Some(commands) = picker.commands.clone() {
-            self.refresh_palette(&commands);
+        if picker.commands.is_some() {
+            self.refresh_palette();
             return;
         }
         if picker.workspaces.is_some() {
@@ -289,9 +290,7 @@ impl WindowSession {
             picker.start,
             PICKER_FOOTER,
         );
-        self.store_picker_compose(filtered_refs, start, lines.len());
-        self.renderer
-            .set_overlay(Some((PICKER_OVERLAY_TITLE, lines, None)));
+        self.store_picker_compose(PICKER_OVERLAY_TITLE, lines, filtered_refs, start, visible);
     }
     /// The picker's visible content-row count (the same window the
     /// compose uses; the filter line joins the chrome only while a
@@ -431,9 +430,13 @@ impl WindowSession {
             picker.start,
             PICKER_FOOTER,
         );
-        self.store_picker_compose(filtered_refs, start, lines.len());
-        self.renderer
-            .set_overlay(Some((WORKSPACE_PICKER_OVERLAY_TITLE, lines, None)));
+        self.store_picker_compose(
+            WORKSPACE_PICKER_OVERLAY_TITLE,
+            lines,
+            filtered_refs,
+            start,
+            visible,
+        );
     }
     /// One key while the picker is up: the same modal-key shape the help
     /// panel runs, plus the selection cursor. Every key is consumed —
@@ -443,8 +446,17 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         ev: &TermKeyEvent,
     ) {
-        let _ = conn;
         use par_term_emu_core::keyboard::TermKey;
+        if ev.modifiers == 0 {
+            match ev.key() {
+                TermKey::Enter => return self.picker_activate(conn),
+                TermKey::Backspace => {
+                    self.picker_byte(conn, 0x7f);
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Every picker's filter is live from the open: arrows move the
         // selection without leaving the filter (typing owns every other
         // printable key).
@@ -501,6 +513,10 @@ impl WindowSession {
         };
         if picker.filtering {
             match byte {
+                b'\t' => {
+                    picker.filtering = false;
+                    self.refresh_picker();
+                }
                 0x7f => {
                     picker.filter.pop();
                     self.refresh_picker();
@@ -545,11 +561,21 @@ impl WindowSession {
     /// Record a picker compose's results on the open picker: the
     /// filtered refs (the selection/click map), the panned window start,
     /// and the panel length (the click hit-test's footer boundary).
-    fn store_picker_compose(&mut self, refs: Vec<PickerRef>, start: usize, len: usize) {
+    fn store_picker_compose(
+        &mut self,
+        title: &'static str,
+        lines: Vec<HelpRow>,
+        refs: Vec<PickerRef>,
+        start: usize,
+        visible: usize,
+    ) {
+        let scroll = (refs.len() > visible).then_some((start, visible, refs.len()));
         if let Modal::Picker(picker) = &mut self.modals.current {
+            picker.selected = picker.selected.min(refs.len().saturating_sub(1));
             picker.refs = refs;
             picker.start = start;
-            picker.panel_len = len;
+            picker.panel_len = lines.len();
+            self.renderer.set_overlay(Some((title, lines, scroll)));
         }
     }
 }

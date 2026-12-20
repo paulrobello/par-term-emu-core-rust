@@ -2,7 +2,6 @@
 //! math, hit-tests, and painting.
 
 use super::{Overlay, OverlayAnchor, PaneRenderer};
-use crate::mux::attach::HelpRow;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 
 impl PaneRenderer {
@@ -178,12 +177,10 @@ impl PaneRenderer {
     /// line inside the box. Clamped to the window; paints last in
     /// `render_frame`, covering panes and dividers; dismissal lets the
     /// next frame's pane repaint restore the covered cells.
-    pub(super) fn paint_overlay(
-        &mut self,
-        title: &str,
-        rows: &[HelpRow],
-        scroll: Option<(usize, usize, usize)>,
-    ) {
+    pub(super) fn paint_overlay(&mut self) {
+        let Some((title, rows, scroll)) = &self.overlay else {
+            return;
+        };
         let accent_style = RtStyle::default()
             .fg(self.accent())
             .add_modifier(RtModifier::BOLD);
@@ -234,7 +231,7 @@ impl PaneRenderer {
                     break;
                 }
                 let cell = self.frames.chrome_cell(x as u16, y0 as u16);
-                cell.set_symbol(&ch.to_string());
+                cell.set_char(ch);
                 cell.set_style(accent_style);
             }
         };
@@ -245,9 +242,11 @@ impl PaneRenderer {
         // Content rows: accent rows (category headers) in the accent
         // color, footer rows on a dark-grey band across the inner width,
         // the rest in the default foreground on the theme bg.
+        let band = RtStyle::default()
+            .bg(RtColor::Rgb(64, 64, 64))
+            .fg(RtColor::White);
         for (i, row) in rows.iter().take(height).enumerate() {
             if row.footer {
-                let band = RtStyle::default().bg(RtColor::Rgb(64, 64, 64));
                 for x in x0 + 1..x0 + inner + 1 {
                     let cell = self.frames.chrome_cell(x as u16, (y0 + 1 + i) as u16);
                     cell.reset();
@@ -269,11 +268,10 @@ impl PaneRenderer {
                     .frames
                     .chrome_cell((x0 + 1 + j) as u16, (y0 + 1 + i) as u16);
                 j += width;
-                cell.set_symbol(&ch.to_string());
+                cell.set_char(ch);
                 if row.accent {
                     cell.set_style(accent_style);
                 } else if row.footer {
-                    let band = RtStyle::default().bg(RtColor::Rgb(64, 64, 64));
                     cell.set_style(band);
                 }
             }
@@ -284,7 +282,7 @@ impl PaneRenderer {
         // thumb style (config `scrollbar-thumb-color`): a configured
         // color bold, else the accent at reduced intensity, a shade apart
         // from the ring.
-        if let Some((start, visible, total)) = scroll {
+        if let Some((start, visible, total)) = *scroll {
             if total > visible && visible > 0 {
                 let track = height;
                 let thumb_len = (track * visible / total).max(1);

@@ -515,6 +515,28 @@ pub(crate) fn help_window_start(content_len: usize, visible: usize, scroll: usiz
     scroll.min(content_len.saturating_sub(visible))
 }
 
+fn filter_rows(filter: &str, filtering: bool, empty: bool) -> Vec<HelpRow> {
+    let mut rows = Vec::new();
+    if filtering || !filter.is_empty() {
+        let caret = if filtering { "▌" } else { "" };
+        rows.push(HelpRow {
+            text: format!(" /{filter}{caret}"),
+            accent: false,
+            footer: false,
+            render_only: false,
+        });
+        if empty {
+            rows.push(HelpRow {
+                text: " no matches ".into(),
+                accent: false,
+                footer: false,
+                render_only: false,
+            });
+        }
+    }
+    rows
+}
+
 /// Compose the help panel's CONTENT rows: the filter line when a filter
 /// is open or set (` /query▌`; the footer already advertises `search /`,
 /// so no placeholder when idle — the round-5 report), the filter's
@@ -530,24 +552,20 @@ pub(crate) fn compose_help_panel(
     visible: usize,
     scroll: usize,
 ) -> Vec<HelpRow> {
-    let _ = filtering; // the cursor glyph rides the filter text below
     let content = help_content(rows, filter);
     let content_len = content.len();
     let start = help_window_start(content_len, visible, scroll);
-    let window: Vec<HelpRow> = content[start..(start + visible.min(content_len - start))].to_vec();
+    let window = content.into_iter().skip(start).take(visible);
 
-    let mut panel: Vec<HelpRow> = Vec::new();
-    if filtering || !filter.is_empty() {
-        panel.push(HelpRow {
-            text: format!(" /{filter}▌"),
-            accent: false,
-            footer: false,
-            render_only: false,
-        });
-    }
+    let mut panel = filter_rows(filter, filtering, content_len == 0);
     panel.extend(window);
     panel.push(HelpRow {
-        text: HELP_FOOTER.to_string(),
+        text: if filtering {
+            " enter apply · backspace edit · esc close "
+        } else {
+            HELP_FOOTER
+        }
+        .to_string(),
         accent: false,
         footer: true,
         render_only: false,
@@ -558,12 +576,11 @@ pub(crate) fn compose_help_panel(
 /// The session/workspace picker's footer/controls line (render mode):
 /// the filter is live from the open, like the palette's.
 pub(crate) const PICKER_FOOTER: &str =
-    " type to filter · arrows/j/k navigate · enter select · click select · esc close ";
+    " arrows move · enter select · type to filter · tab navigate ";
 
 /// The command palette's footer/controls line (render mode): the filter
 /// is live from the open, so the footer never advertises `filter /`.
-pub(crate) const PALETTE_FOOTER: &str =
-    " type to filter · arrows/j/k navigate · enter run · click select · esc close ";
+pub(crate) const PALETTE_FOOTER: &str = " arrows move · enter run · type to filter · tab navigate ";
 
 /// One session in the picker's queried state: its windows as
 /// `(window_id, name)` in window order, the session's active window id,
@@ -769,9 +786,8 @@ pub(crate) fn listbox_scroll(start: usize, selected: usize, visible: usize) -> u
     }
 }
 
-/// Compose the picker panel's CONTENT rows: the always-visible filter
-/// line (the same shape [`compose_help_panel`] draws — placeholder when
-/// inactive, ` /query▌` while typing), the filter's matching rows, the
+/// Compose the picker panel's content rows: the filter line while editing
+/// or filtered, the matching rows, the
 /// selection cursor `▸` prefixed to the selected row (clamped into
 /// range), the content windowed to `visible` rows at the panned
 /// `start`, and the footer controls line. Returns the panel rows, the
@@ -793,40 +809,38 @@ pub(crate) fn compose_picker_panel(
     footer: &str,
 ) -> (Vec<HelpRow>, Vec<PickerRef>, usize) {
     let lower = filter.to_lowercase();
-    let mut content: Vec<HelpRow> = Vec::new();
-    let mut content_refs: Vec<PickerRef> = Vec::new();
-    for (row, r#ref) in rows.iter().zip(refs.iter()) {
+    let mut content = Vec::new();
+    let mut content_refs = Vec::new();
+    for (row, r#ref) in rows.iter().zip(refs) {
         if picker_row_matches(row, &lower) {
-            content.push(row.clone());
+            content.push(row);
             content_refs.push(*r#ref);
         }
     }
-    // The selection cursor clamps into the filtered range (a narrowed
-    // filter can shrink the list under the cursor).
     let selected = selected.min(content.len().saturating_sub(1));
-    let start = start.min(selected);
-    let start = listbox_scroll(start, selected, visible);
-    for (i, row) in content.iter_mut().enumerate() {
+    let start = listbox_scroll(start.min(selected), selected, visible);
+    let mut panel = filter_rows(filter, filtering, content.is_empty());
+    for (i, row) in content.into_iter().enumerate().skip(start).take(visible) {
+        let mut line = row.clone();
         if i == selected {
-            row.text = format!("▸{}", row.text);
+            line.text.insert(0, '▸');
+            line.accent = true;
         }
+        panel.push(line);
     }
-    let content_len = content.len();
-    let end = (start + visible).min(content_len);
-    let window: Vec<HelpRow> = content[start..end].to_vec();
-
-    let mut panel: Vec<HelpRow> = Vec::new();
-    if filtering || !filter.is_empty() {
-        panel.push(HelpRow {
-            text: format!(" /{filter}▌"),
-            accent: false,
-            footer: false,
-            render_only: false,
-        });
-    }
-    panel.extend(window);
     panel.push(HelpRow {
-        text: footer.to_string(),
+        text: if content_refs.is_empty() {
+            if filtering {
+                " backspace edit · esc close "
+            } else {
+                " / edit filter · q close "
+            }
+        } else if filtering {
+            footer
+        } else {
+            " j/k or arrows move · enter choose · / filter · q close "
+        }
+        .to_string(),
         accent: false,
         footer: true,
         render_only: false,

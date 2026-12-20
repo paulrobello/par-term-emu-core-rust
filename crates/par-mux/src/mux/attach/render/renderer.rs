@@ -1068,9 +1068,9 @@ impl PaneRenderer {
         // (per-pane border boxes when the `pane-borders` option is on,
         // shared dividers otherwise), then the help overlay last (it
         // covers both).
-        let layout = self.layout.clone();
-        for rect in &layout {
-            self.paint_pane(rect);
+        for index in 0..self.layout.len() {
+            let rect = self.layout[index];
+            self.paint_pane(&rect);
         }
         if self.pane_borders {
             self.paint_pane_borders();
@@ -1082,9 +1082,11 @@ impl PaneRenderer {
         self.paint_popup();
         self.paint_toast();
         self.paint_tab_tooltip();
-        if let Some((title, rows, scroll)) = self.overlay.clone() {
-            self.paint_overlay(title, &rows, scroll);
-            self.paint_overlay_highlights();
+        if self.overlay.is_some() {
+            self.paint_overlay();
+            if !self.overlay_highlights.is_empty() {
+                self.paint_overlay_highlights();
+            }
         }
 
         self.frames.diff(

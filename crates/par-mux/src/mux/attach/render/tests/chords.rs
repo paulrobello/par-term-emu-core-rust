@@ -730,6 +730,67 @@ fn palette_type_to_filter_and_keybind_rows() {
     assert!(session.detach_requested, "the detach action ran");
 }
 
+#[test]
+fn palette_encoded_keys_edit_and_activate_the_live_filter() {
+    let (_rx, mut conn, mut session) = two_pane_session("palette-keys", FakeScript::default());
+    session.enter_palette();
+    session.route_plain(b"settX", &mut conn);
+    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Backspace, 0));
+    assert_eq!(session.picker().filter, "sett");
+    assert!(session.picker().filtering);
+    session.picker_key(&mut conn, &TermKeyEvent::functional(TermKey::Enter, 0));
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
+}
+
+#[test]
+fn palette_empty_results_and_selection_track_the_filtered_list() {
+    let (_rx, mut conn, mut session) = two_pane_session("palette-empty", FakeScript::default());
+    session.enter_palette();
+    let total = session.picker().refs.len();
+    let visible = session.picker_visible();
+    assert!(total > visible);
+    assert_eq!(
+        session.renderer.overlay.as_ref().unwrap().2,
+        Some((0, visible, total))
+    );
+    session.route_plain(b"\tk/", &mut conn);
+    assert_eq!(session.picker().selected, session.picker().refs.len() - 1);
+    assert!(session.picker().filtering);
+    session.route_plain(b"sett", &mut conn);
+    assert_eq!(session.picker().selected, 0);
+    session.route_plain(b"zzz", &mut conn);
+    assert!(session.picker().refs.is_empty());
+    let empty = overlay_text(&session).join("\n");
+    assert!(empty.contains("no matches") && empty.contains("backspace edit"));
+    assert!(!empty.contains("enter run"));
+    assert_eq!(session.renderer.overlay.as_ref().unwrap().2, None);
+    session.picker_activate(&mut conn);
+    assert!(session.is_picker());
+    session.route_plain(b"\x7f\x7f\x7f\r", &mut conn);
+    assert!(matches!(session.modals.current, Modal::Settings(_)));
+}
+
+#[test]
+fn help_search_shows_the_active_controls_and_clears_the_caret_on_commit() {
+    let (_rx, _conn, mut session) = two_pane_session("help-edit", FakeScript::default());
+    session.enter_help();
+    session.help_byte(b'j');
+    assert_eq!(session.help().scroll, 1);
+    session.help_byte(b'k');
+    assert_eq!(session.help().scroll, 0);
+    session.help_byte(b'/');
+    for byte in b"zoomx" {
+        session.help_byte(*byte);
+    }
+    let text = overlay_text(&session).join("\n");
+    assert!(text.contains("no matches") && text.contains("enter apply"));
+    session.help_key(&TermKeyEvent::functional(TermKey::Backspace, 0));
+    assert_eq!(session.help().filter, "zoom");
+    session.help_byte(b'\r');
+    let text = overlay_text(&session).join("\n");
+    assert!(!text.contains('▌') && text.contains("close esc/enter"));
+}
+
 /// The palette's live filter: arrows move the selection without leaving
 /// the filter (a letter afterwards still edits the query), and Enter
 /// runs the selected action from the filtered list.

@@ -75,6 +75,9 @@ impl WindowSession {
                         help.filter.push(ch);
                     }
                 }
+                TermKey::Backspace => {
+                    help.filter.pop();
+                }
                 TermKey::Escape => {
                     self.leave_help();
                     return;
@@ -121,8 +124,12 @@ impl WindowSession {
                     help.filter.pop();
                     self.refresh_help();
                 }
-                b'\r' => help.filtering = false,
-                b if byte != 0x1b && (b.is_ascii_graphic() || b == b' ') => {
+                b'\r' => {
+                    help.filtering = false;
+                    self.refresh_help();
+                }
+                0x1b => self.leave_help(),
+                b if b.is_ascii_graphic() || b == b' ' => {
                     help.filter.push(b as char);
                     self.refresh_help();
                 }
@@ -141,7 +148,9 @@ impl WindowSession {
                 help.filtering = true;
                 self.refresh_help();
             }
-            b'q' | b'\r' => self.leave_help(),
+            b'j' => self.help_scroll_by(1),
+            b'k' => self.help_scroll_by(-1),
+            b'q' | b'\r' | 0x1b => self.leave_help(),
             _ => {}
         }
         matches!(self.modals.current, Modal::Help(_))
