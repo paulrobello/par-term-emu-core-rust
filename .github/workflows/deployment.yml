@@ -231,16 +231,32 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Install cross-compilation tools (Linux ARM64)
+      # Linux release binaries zigbuild against the .2.17 glibc targets so no
+      # shipped binary references a loader feature above the wheels' floor
+      # (card 01a27774); the gate step below fails the cut above it.
+      - name: Install cargo-zigbuild (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install --locked cargo-zigbuild --version 0.25.1
+          pip install ziglang==0.17.1
+
+      - name: Install cross binutils (Linux ARM64 cross strip)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
+          sudo apt-get install -y binutils-aarch64-linux-gnu
 
-      - name: Build streaming server binary
+      - name: Build streaming server binary (Linux, glibc 2.17)
+        if: runner.os == 'Linux'
+        run: cargo zigbuild --locked --release --bin par-term-streamer --no-default-features --features ${{ matrix.features }} --target ${{ matrix.target }}.2.17
+
+      - name: Build streaming server binary (macOS/Windows)
+        if: runner.os != 'Linux'
         run: cargo build --locked --release --bin par-term-streamer --no-default-features --features ${{ matrix.features }} --target ${{ matrix.target }}
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+
+      - name: Check glibc baseline (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/check_glibc_baseline.py target/${{ matrix.target }}/release/${{ matrix.artifact_name }} --max 2.17
 
       - name: Strip binary (Unix)
         if: runner.os != 'Windows'
@@ -279,8 +295,9 @@ jobs:
 
   # Standalone par-mux daemon binaries (`-p par-mux`, features `mux-bin,attach`):
   # no Python, no par-term/streaming dependency — the multiplexer alone.
-  # Linux ARM64 builds natively on ubuntu-24.04-arm (no cross linker); macOS
-  # x86_64 cross-compiles from the ARM runner (not smoke-run — Rosetta is not
+  # Linux legs zigbuild against the glibc 2.17 targets (card 01a27774); the
+  # ARM64 leg still runs natively on ubuntu-24.04-arm; macOS x86_64
+  # cross-compiles from the ARM runner (not smoke-run — Rosetta is not
   # assumed). Archives are packaged by scripts/package_mux_release.py with a
   # per-target sha256 file; the github-release job merges them into one
   # par-mux-v<version>-SHA256SUMS.txt.
@@ -327,9 +344,24 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Build par-mux binary
-        # ARC-007 O2 Phase 2: the binary lives in the par-mux member.
+      # Card 01a27774: same glibc 2.17 baseline as the streaming binaries.
+      - name: Install cargo-zigbuild (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install --locked cargo-zigbuild --version 0.25.1
+          pip install ziglang==0.17.1
+
+      - name: Build par-mux binary (Linux, glibc 2.17)
+        if: runner.os == 'Linux'
+        run: cargo zigbuild --locked --release -p par-mux --features mux-bin,attach --bin par-mux --target ${{ matrix.target }}.2.17
+
+      - name: Build par-mux binary (macOS/Windows)
+        if: runner.os != 'Linux'
         run: cargo build --locked --release -p par-mux --features mux-bin,attach --bin par-mux --target ${{ matrix.target }}
+
+      - name: Check glibc baseline (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/check_glibc_baseline.py target/${{ matrix.target }}/release/par-mux --max 2.17
 
       - name: Strip binary (Unix)
         if: runner.os != 'Windows'

@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   callback and both axum handlers. Card 01a291b5ad447183b783a999ec0d2fa3,
   found by mux-xr's 0.100.3 pin qualification — 0.100.3's ST-016 checks
   applied to the websocket-only listeners only.
+- release: the Linux release binaries (`par-mux`, `par-term-streamer`,
+  both x86_64 and aarch64) are now built with cargo-zigbuild against the
+  glibc 2.17 targets, so distributions older than the build runner's
+  Ubuntu 24.04 no longer print a `GLIBC_2.39' not found` loader warning
+  on every exec. A release-gate step
+  (`scripts/check_glibc_baseline.py`) reads each built binary's version
+  references and fails the cut above the 2.17 floor. Card
+  01a27774feb77261b58b72c04e33402d; baseline decision O1 on card
+  01a27a5a42b47455b045dca9acc55258.
 
 ## [0.100.3] - 2026-12-19
 
