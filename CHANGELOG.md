@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- streaming: the `--enable-http` axum routes (`/ws`, `/stats`) now apply
+  the same RFC 6455 §4.2.1 handshake validation as the websocket-only
+  listeners: a `Sec-WebSocket-Key` that does not base64-decode to 16 bytes
+  and a missing or empty `Host` header answer `400` before the upgrade,
+  and the validation lives in one helper shared by the tungstenite
+  callback and both axum handlers. Card 01a291b5ad447183b783a999ec0d2fa3,
+  found by mux-xr's 0.100.3 pin qualification — 0.100.3's ST-016 checks
+  applied to the websocket-only listeners only.
+
 ## [0.100.3] - 2026-12-19
 
 Patch release: the streamer adversarial round-1 remediation — every finding

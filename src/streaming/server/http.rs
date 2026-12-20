@@ -15,16 +15,58 @@ pub(super) fn ws_accept_config() -> Option<WebSocketConfig> {
     )
 }
 
+/// RFC 6455 §4.2.1 handshake-header validation shared by every WebSocket
+/// upgrade path (ST-016): the tungstenite callback that backs the
+/// websocket-only listeners (`build_ws_header_callback`) and the axum
+/// upgrade handlers served by `--enable-http` (`ws_handler`,
+/// `stats_ws_handler`). Returns `(status, message, optional header)` for
+/// the first offending header. `enforce_version` is false on the axum
+/// path: the `WebSocketUpgrade` extractor answers 400 for a version other
+/// than 13 before the handler body runs.
+pub(super) fn rfc6455_handshake_header_error(
+    host: Option<&str>,
+    version: Option<&str>,
+    key: Option<&str>,
+    enforce_version: bool,
+) -> Option<(u16, &'static str, Option<&'static str>)> {
+    // hyper fabricates a Host header for HTTP/1.1 requests that lack one,
+    // so an empty value is treated the same as an absent one.
+    if host.is_none_or(|h| h.trim().is_empty()) {
+        return Some((400, "Missing Host header", None));
+    }
+    if enforce_version {
+        match version {
+            Some("13") => {}
+            _ => {
+                return Some((426, "Unsupported Sec-WebSocket-Version", Some("13")));
+            }
+        }
+    }
+    let key_ok = key
+        .and_then(|v| {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, v.trim()).ok()
+        })
+        .is_some_and(|decoded| decoded.len() == 16);
+    if !key_ok {
+        return Some((
+            400,
+            "Sec-WebSocket-Key must base64-decode to 16 bytes",
+            None,
+        ));
+    }
+    None
+}
+
 /// Build the WebSocket handshake header callback shared by the plain
 /// (`start_websocket_only`) and TLS (`start_websocket_only_tls`) listeners.
 ///
 /// The callback captures the request's URI query string into the returned
 /// `Arc<Mutex<..>>` (read back by the caller after the handshake completes),
-/// then enforces two handshake-time checks in order:
-/// 1. Origin allowlist (SEC-005: CSRF-via-WebSocket defense) via
-///    [`check_ws_origin`].
-/// 2. API-key / HTTP Basic auth (if configured) via
-///    [`validate_ws_handshake_auth`].
+/// then enforces the handshake-time checks in order: the RFC 6455 §4.2.1
+/// header validation (ST-016, shared with the axum route), the origin
+/// allowlist (SEC-005: CSRF-via-WebSocket defense) via [`check_ws_origin`],
+/// and the API-key / HTTP Basic auth (if configured) via
+/// [`validate_ws_handshake_auth`].
 ///
 /// Both listeners MUST use this single factory so a future auth/origin fix
 /// only needs to change one place instead of two. `peer` is the accepted
@@ -65,37 +107,17 @@ pub(super) fn build_ws_header_callback(
         // with HTTP errors instead of being upgraded (ST-017): 426 with
         // the supported version for a wrong or missing Sec-WebSocket-Version
         // (RFC 6455 §4.2.2), 400 for the rest.
-        if req.headers().get("host").is_none() {
-            return Err(bad_ws_upgrade_response(400, "Missing Host header", None));
-        }
-        match req
-            .headers()
-            .get("sec-websocket-version")
-            .and_then(|v| v.to_str().ok())
-        {
-            Some("13") => {}
-            _ => {
-                return Err(bad_ws_upgrade_response(
-                    426,
-                    "Unsupported Sec-WebSocket-Version",
-                    Some("13"),
-                ));
-            }
-        }
-        let key_ok = req
-            .headers()
-            .get("sec-websocket-key")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| {
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, v.trim()).ok()
-            })
-            .is_some_and(|decoded| decoded.len() == 16);
-        if !key_ok {
-            return Err(bad_ws_upgrade_response(
-                400,
-                "Sec-WebSocket-Key must base64-decode to 16 bytes",
-                None,
-            ));
+        if let Some((status, msg, header)) = rfc6455_handshake_header_error(
+            req.headers().get("host").and_then(|v| v.to_str().ok()),
+            req.headers()
+                .get("sec-websocket-version")
+                .and_then(|v| v.to_str().ok()),
+            req.headers()
+                .get("sec-websocket-key")
+                .and_then(|v| v.to_str().ok()),
+            true,
+        ) {
+            return Err(bad_ws_upgrade_response(status, msg, header));
         }
 
         // Validate Origin header (SEC-005: CSRF-via-WebSocket defense)
@@ -1086,6 +1108,26 @@ pub(super) async fn ws_handler(
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
 
+    // ST-016: the websocket-only listeners validate the RFC 6455 §4.2.1
+    // handshake headers in the tungstenite callback; the axum route must not
+    // upgrade what they refuse. `enforce_version` is false — the
+    // `WebSocketUpgrade` extractor already answers 400 for a version other
+    // than 13 before this body runs.
+    if let Some((status, msg, _)) = rfc6455_handshake_header_error(
+        headers.get("host").and_then(|v| v.to_str().ok()),
+        None,
+        headers
+            .get("sec-websocket-key")
+            .and_then(|v| v.to_str().ok()),
+        false,
+    ) {
+        return (
+            StatusCode::try_from(status).expect("fixed statuses are valid"),
+            msg,
+        )
+            .into_response();
+    }
+
     // SEC-005: reject browser connections whose Origin is not allowed.
     let origin = headers.get("origin").and_then(|v| v.to_str().ok());
     if !check_ws_origin(origin, server.config.allowed_origins.as_deref()) {
@@ -1166,6 +1208,23 @@ pub(super) async fn stats_ws_handler(
     // Check if system stats are enabled
     if !server.config.enable_system_stats {
         return (StatusCode::NOT_FOUND, "System stats not enabled").into_response();
+    }
+
+    // ST-016: same RFC 6455 §4.2.1 header validation as `/ws` — the axum
+    // route must not upgrade what the websocket-only listeners refuse.
+    if let Some((status, msg, _)) = rfc6455_handshake_header_error(
+        headers.get("host").and_then(|v| v.to_str().ok()),
+        None,
+        headers
+            .get("sec-websocket-key")
+            .and_then(|v| v.to_str().ok()),
+        false,
+    ) {
+        return (
+            StatusCode::try_from(status).expect("fixed statuses are valid"),
+            msg,
+        )
+            .into_response();
     }
 
     // SEC-005: reject browser connections whose Origin is not allowed.
@@ -1383,6 +1442,12 @@ mod handshake_validation_tests {
             no_host.err().map(|r| r.status()),
             Some(StatusCode::BAD_REQUEST)
         );
+        let empty_host = probe(Some(sample_key()), Some("13"), Some(""));
+        assert_eq!(
+            empty_host.err().map(|r| r.status()),
+            Some(StatusCode::BAD_REQUEST),
+            "an empty Host is treated like an absent one"
+        );
     }
 
     /// ST-017: a wrong or missing Sec-WebSocket-Version answers 426 with
@@ -1406,5 +1471,142 @@ mod handshake_validation_tests {
                 "the supported version rides the 426"
             );
         }
+    }
+
+    /// ST-016 (card 01a291b5): the axum route served by `--enable-http`
+    /// applies the same RFC 6455 §4.2.1 header validation as the
+    /// tungstenite callback. A live server on a plain loopback bind takes
+    /// real handshake bytes — tower's `oneshot` cannot drive an upgrade
+    /// (axum answers 426 without hyper's upgrade state) — and the TLS bind
+    /// serves this same router, so the refusals hold on `start_with_https`
+    /// too.
+    #[tokio::test]
+    async fn axum_route_refuses_malformed_handshakes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("loopback address");
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let config = StreamingConfig {
+            enable_http: true,
+            enable_system_stats: true,
+            ..StreamingConfig::default()
+        };
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::clone(&terminal),
+            addr.to_string(),
+            config,
+        ));
+        let _serve = tokio::spawn(Arc::clone(&server).start_with_listener(listener));
+
+        // Bounded readiness wait, then raw TCP probes against the live listener:
+        // the axum route answers real handshake bytes. The TLS bind serves the
+        // same router, so the route-level refusals hold on `start_with_https` too.
+        let mut ready = false;
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(ready, "the server accepts within 2 s");
+
+        async fn send(addr: std::net::SocketAddr, request: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            stream
+                .write_all(request.as_bytes())
+                .await
+                .expect("write request");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.read(&mut chunk),
+                )
+                .await
+                .expect("read within 5 s")
+                .expect("read succeeds");
+                buf.extend_from_slice(&chunk[..n]);
+                if n == 0 || buf.len() > 8192 {
+                    break;
+                }
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            String::from_utf8_lossy(&buf).into_owned()
+        }
+
+        fn handshake(host: Option<&str>, key: Option<&str>, version: &str) -> String {
+            let mut request = String::from("GET /ws?session=default HTTP/1.1\r\n");
+            if let Some(h) = host {
+                request += &format!("Host: {h}\r\n");
+            }
+            request += "Connection: Upgrade\r\nUpgrade: websocket\r\n";
+            request += &format!("Sec-WebSocket-Version: {version}\r\n");
+            if let Some(k) = key {
+                request += &format!("Sec-WebSocket-Key: {k}\r\n");
+            }
+            request += "\r\n";
+            request
+        }
+
+        // A well-formed handshake upgrades (101); each malformed one — a key
+        // that is empty, non-base64 or decodes to fewer than 16 bytes, and a
+        // missing or empty Host — answers HTTP 400 before the upgrade. A
+        // wrong version is refused by the `WebSocketUpgrade` extractor
+        // itself, with its own 400 (pinned so a future extractor change that
+        // lets one through is visible).
+        let good = send(
+            addr,
+            &handshake(Some("127.0.0.1"), Some(&sample_key()), "13"),
+        )
+        .await;
+        assert!(
+            good.starts_with("HTTP/1.1 101"),
+            "well-formed handshake upgrades, got: {good}"
+        );
+
+        let key_defects = ["", "abcde", "not*base64!!", "AAAA"];
+        for key in key_defects {
+            let response = send(addr, &handshake(Some("127.0.0.1"), Some(key), "13")).await;
+            assert!(
+                response.starts_with("HTTP/1.1 400"),
+                "key {key:?} is refused with 400, got: {response}"
+            );
+            assert!(
+                response.contains("base64-decode to 16 bytes"),
+                "the 400 names the key defect: {response}"
+            );
+        }
+
+        for host in [None, Some("  ")] {
+            let response = send(addr, &handshake(host, Some(&sample_key()), "13")).await;
+            assert!(
+                response.starts_with("HTTP/1.1 400"),
+                "host {host:?} is refused with 400, got: {response}"
+            );
+        }
+
+        let wrong_version = send(
+            addr,
+            &handshake(Some("127.0.0.1"), Some(&sample_key()), "12"),
+        )
+        .await;
+        assert!(
+            wrong_version.starts_with("HTTP/1.1 400"),
+            "the extractor refuses version 12, got: {wrong_version}"
+        );
+
+        // The stats route shares the same validation.
+        let stats_request = handshake(Some("127.0.0.1"), Some("not*base64!!"), "13")
+            .replace("GET /ws", "GET /stats");
+        let stats_response = send(addr, &stats_request).await;
+        assert!(
+            stats_response.starts_with("HTTP/1.1 400"),
+            "stats route refuses a bad key, got: {stats_response}"
+        );
     }
 }
