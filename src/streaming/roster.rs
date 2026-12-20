@@ -15,6 +15,16 @@ pub fn parse_agents_output(raw: &str) -> Vec<AgentEntry> {
     entries
 }
 
+/// Strip control characters from text relayed to viewers (ST-031): the
+/// daemon validates agent labels, states and message length, but a blocked
+/// reason may still carry OSC 52 (clipboard write/query), OSC 0 (title) or
+/// CSI bytes, which execute in a viewer that prints roster rows into a
+/// terminal. Defence in depth beside the daemon-side validation; the same
+/// rule the tree watcher applies to names (ST-013).
+fn sanitize_relayed(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// A roster change derived from a single par-mux control notification.
 // AgentEntry's v0.72 activity/presence stats widened the size gap the lint
 // measures; the delta lives for the length of one cache merge, so boxing
@@ -96,11 +106,11 @@ fn parse_state_changed(rest: &str) -> Option<AgentEntry> {
     }
     Some(AgentEntry {
         pane_id,
-        agent: agent.to_owned(),
-        state: state.to_owned(),
-        source: source.to_owned(),
-        reason,
-        workspace: workspace.to_owned(),
+        agent: sanitize_relayed(agent),
+        state: sanitize_relayed(state),
+        source: sanitize_relayed(source),
+        reason: sanitize_relayed(&reason),
+        workspace: sanitize_relayed(workspace),
         ..Default::default()
     })
 }
@@ -151,12 +161,12 @@ fn parse_line(line: &str) -> Option<AgentEntry> {
     }
     Some(AgentEntry {
         pane_id,
-        agent: agent.to_owned(),
-        state: state.to_owned(),
-        source: source.to_owned(),
-        reason,
-        workspace: workspace.to_owned(),
-        project,
+        agent: sanitize_relayed(agent),
+        state: sanitize_relayed(state),
+        source: sanitize_relayed(source),
+        reason: sanitize_relayed(&reason),
+        workspace: sanitize_relayed(workspace),
+        project: sanitize_relayed(&project),
         last_activity_at,
         last_report_at,
         last_input_at,
@@ -224,6 +234,24 @@ mod tests {
         assert_eq!(got[1].reason, "");
         assert_eq!(got[2].pane_id, 15);
         assert_eq!(got[2].reason, "Hello"); // base64-decoded
+    }
+
+    /// ST-031: control characters (OSC 52, OSC 0, CSI) in a blocked
+    /// reason are stripped before the entry reaches a viewer.
+    #[test]
+    fn hostile_reason_controls_are_stripped() {
+        use base64::Engine as _;
+        let hostile = "\u{1b}]52;c;QUJD\u{7} \u{1b}]0;pwned\u{7} \u{1b}[31mRED";
+        let line = format!(
+            "7 claude blocked hook reason={}",
+            base64::engine::general_purpose::STANDARD.encode(hostile)
+        );
+        let got = parse_agents_output(&line);
+        let reason = &got[0].reason;
+        assert!(
+            !reason.chars().any(char::is_control),
+            "no control character may reach the viewer: {reason:?}"
+        );
     }
 
     #[test]

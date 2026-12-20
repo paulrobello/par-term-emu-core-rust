@@ -331,7 +331,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_API_KEY` | `--api-key` | WebSocket API key |
 | `PAR_TERM_API_KEY_FILE` | `--api-key-file` | Read the WebSocket API key from a file (first line, trimmed; keeps the secret out of `ps`/shell history; mutually exclusive with `--api-key`) |
 | `PAR_TERM_MAX_SESSIONS` | `--max-sessions` | Maximum concurrent sessions |
-| `PAR_TERM_SESSION_IDLE_TIMEOUT` | `--session-idle-timeout` | Idle session timeout (seconds) |
+| `PAR_TERM_SESSION_IDLE_TIMEOUT` | `--session-idle-timeout` | Idle session timeout (seconds); mirror sessions (par-mux) are exempt — each ends when its last viewer leaves or its pane dies |
 | `PAR_TERM_ENABLE_SYSTEM_STATS` | `--enable-system-stats` | Enable system stats collection |
 | `PAR_TERM_SYSTEM_STATS_INTERVAL` | `--system-stats-interval` | Stats collection interval (seconds) |
 | `PAR_TERM_ALLOW_API_KEY_IN_QUERY` | `--allow-api-key-in-query` | Allow API key in URL query param (not recommended) |
@@ -346,7 +346,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_SHELL` | `--shell` | Shell to spawn (default: auto-detected) |
 | `PAR_TERM_COMMAND` | `--command` | Command to run instead of a shell |
 | `PAR_TERM_VERBOSE` | `--verbose` / `-v` | Enable verbose logging |
-| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds) |
+| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds); a client sending nothing for max(2× this, 10 s) is closed |
 | `PAR_TERM_MAX_CLIENTS` | `--max-clients` | Maximum total clients (0 rejects all connections; unlike `--max-clients-per-session`, there is no unlimited zero-case) |
 | `PAR_TERM_USE_TTY_SIZE` | `--use-tty-size` | Use the current TTY size for the terminal |
 | `PAR_TERM_NO_RESTART_SHELL` | `--no-restart-shell` | Don't restart the shell on exit |
@@ -1532,7 +1532,7 @@ When running with `--enable-http`, the streaming server exposes the following en
 
 | Endpoint | Protocol | Description |
 |----------|----------|-------------|
-| `/` | HTTP | Static files from web root directory |
+| `/` | HTTP | Static files from web root directory (symlinks that resolve outside the root answer 404) |
 | `/ws` | WebSocket | Terminal streaming connection |
 | `/sessions` | HTTP | List active terminal sessions (JSON) |
 | `/stats` | WebSocket | System resource statistics stream (requires `--enable-system-stats`) |
@@ -1555,7 +1555,11 @@ const ws = new WebSocket('ws://localhost:8081/ws?preset=zsh');
 const ws = new WebSocket('ws://localhost:8081/ws?api_key=your-key');
 ```
 
-**Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors. Everything decided when a session is resolved comes after the `101 Switching Protocols`: the server's client cap (`max_clients`), a session id that no session factory can create, the session cap (`max_sessions`), the per-session viewer cap (`max_clients_per_session`), and a mux handshake that fails. The server logs the reason and drops the socket without sending a close frame, so the client sees a connection that opens and then closes at once (close code 1006) instead of an HTTP error. A client that needs the reason finds it in the server log.
+**Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors — and so does a full server: when the global client cap (`max_clients`) is already reached, the connection is answered `503 Service Unavailable` before any `101 Switching Protocols` (a socket probe that never reaches the WebSocket handshake still closes silently). Malformed upgrade requests are answered per RFC 6455 §4.2.1/§4.2.2: a wrong or missing `Sec-WebSocket-Version` gets `426 Upgrade Required` naming version 13, a missing or short `Sec-WebSocket-Key` or a missing `Host` header gets `400 Bad Request` (a handshake the bundled HTTP layer itself rejects — oversized headers, or a handshake slower than the 10-second limit — still closes without a response; the reason is in the server log).
+
+Everything else decided when a session is resolved comes after the `101 Switching Protocols`: a session id that no session factory can create, the session cap (`max_sessions`), the per-session viewer cap (`max_clients_per_session`), and a mux handshake that fails. The client receives one short `error` message with code `session_refused` naming the reason class (no such pane, daemon unreachable, daemon unresponsive, session full), then a close frame with status 1013, before the socket drops. The raw refusal stays in the server log.
+
+Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 for framing violations (unmasked frames, RSV bits, reserved opcodes), 1007 for undecodable payloads, 1009 for frame/message/decompression limits. A message that decodes cleanly but names no known `ClientMessage` member is ignored (forward compatibility), not treated as a failure. A client that sends nothing while keepalive pings are enabled is closed after `max(2 × keepalive interval, 10 s)` of silence with close status 1000 and reason `keepalive timeout`.
 
 **Session ids and admission.** With the mux bridge, `pane-N` names daemon pane N strictly: a number that fits `u32` resolves to that pane; one that does not (or carries a sign) is refused. Any other id mints a new named session by design (ST-006, documented decision): admission control is the operator's `--max-sessions` cap (default 10), and the server binds loopback by default with optional `--api-key` auth, so an idle-connection lockout requires a client that can already reach the server. Raise `--max-sessions` for more concurrent named sessions; front the server with auth if untrusted local clients exist.
 
@@ -1743,7 +1747,7 @@ config = terminal_core.StreamingConfig(default_read_only=True)
 let client = Client::new(ws_stream, read_only=true);
 ```
 
-> **📝 Note:** Read-only clients receive all output but their input messages are silently ignored by the server.
+> **📝 Note:** Read-only clients receive all output. A write-class frame (input, paste, mouse, focus, selection or resize) is refused with one `error` reply carrying code `read_only` per connection; later write frames are silent again. Upload and pane-create refusals keep their own, more specific replies.
 
 ### Macro Playback
 

@@ -266,7 +266,19 @@ async fn extra_raw_connection_beyond_max_clients_is_refused() {
                 Ok(Ok(0)) => {
                     streams.swap_remove(i); // EOF — server closed this one
                 }
-                Ok(Ok(n)) => panic!("expected close, server sent {} bytes: {:?}", n, &buf[..n]),
+                Ok(Ok(n)) => {
+                    // IMP-008: the excess connection is refused with an
+                    // HTTP 503 before the close instead of a bare drop;
+                    // anything else on the wire is not part of the
+                    // contract.
+                    assert!(
+                        n >= 12 && buf[..12] == *b"HTTP/1.1 503",
+                        "expected the 503 refusal or a close, got {} bytes: {:?}",
+                        n,
+                        &buf[..n]
+                    );
+                    streams.swap_remove(i); // refused — this is the excess one
+                }
                 Ok(Err(e)) => panic!("read error on refused connection: {}", e),
                 Err(_) => {}
             }

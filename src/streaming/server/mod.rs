@@ -281,6 +281,11 @@ impl ConnectionParams {
     }
 
     /// Parse connection parameters from a URI query string
+    ///
+    /// Values are RFC 3986 percent-decoded (ST-015): a client library that
+    /// URL-encodes the query (`?session=pane-%30`) must resolve to the same
+    /// session as its plain spelling. Malformed escapes pass through and
+    /// fail the session-id charset check instead.
     pub fn from_uri_query(query: Option<&str>) -> Self {
         let params: HashMap<String, String> = query
             .unwrap_or("")
@@ -289,8 +294,8 @@ impl ConnectionParams {
             .filter_map(|pair| {
                 let mut parts = pair.splitn(2, '=');
                 let key = parts.next()?.to_string();
-                let value = parts.next().unwrap_or("").to_string();
-                Some((key, value))
+                let value = parts.next().unwrap_or("");
+                Some((key, percent_decode_query_component(value)))
             })
             .collect();
 
@@ -393,8 +398,14 @@ trait WsTransport: Send {
     fn send(&mut self, msg: ServerMessage) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Send a keepalive ping.
     fn ping(&mut self) -> impl std::future::Future<Output = Result<()>> + Send;
-    /// Complete the closing handshake (best effort).
-    fn close(self) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// Complete the closing handshake (best effort). `code` names the
+    /// RFC 6455 §7.4.1 status when the server initiates the close (ST-018:
+    /// protocol failures carry 1002/1007/1009 instead of an empty close);
+    /// `None` keeps the bare reply for a client-initiated close.
+    fn close(
+        self,
+        code: Option<(u16, &'static str)>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send;
 }
 
 /// tungstenite transport (plain TCP or TLS): protobuf and ping/pong live in
@@ -419,8 +430,11 @@ where
         Client::ping(self)
     }
 
-    fn close(self) -> impl std::future::Future<Output = Result<()>> + Send {
-        Client::close(self)
+    fn close(
+        self,
+        code: Option<(u16, &'static str)>,
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        Client::close(self, code)
     }
 }
 
@@ -480,14 +494,17 @@ impl WsTransport for AxumTransport {
     /// When the client initiated the close, tungstenite already queued our
     /// reply when it read their Close frame and a further send is
     /// rejected; `flush()` writes the queued reply instead.
-    async fn close(mut self) -> Result<()> {
+    async fn close(mut self, code: Option<(u16, &'static str)>) -> Result<()> {
         use futures_util::SinkExt;
-        if self
-            .socket
-            .send(axum::extract::ws::Message::Close(None))
-            .await
-            .is_err()
-        {
+        let frame = code
+            .map(|(c, r)| {
+                axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: c,
+                    reason: r.into(),
+                }))
+            })
+            .unwrap_or(axum::extract::ws::Message::Close(None));
+        if self.socket.send(frame).await.is_err() {
             self.socket
                 .flush()
                 .await
@@ -920,6 +937,25 @@ mod send_rule_tests {
             routed,
             ServerMessage::VARIANT_NAMES.iter().copied().collect(),
             "SEND_RULES and the ServerMessage variant registry disagree"
+        );
+    }
+
+    /// ST-015: a percent-encoded query value resolves to the same session
+    /// as its plain spelling (RFC 3986 §2.3), and an invalid id still
+    /// falls back to the default session.
+    #[test]
+    fn uri_query_percent_decodes_session_values() {
+        let params = ConnectionParams::from_uri_query(Some("session=pane-%30"));
+        assert_eq!(params.session_id, "pane-0");
+        let params = ConnectionParams::from_uri_query(Some("session=pane-%31&readonly=1"));
+        assert_eq!(params.session_id, "pane-1");
+        assert!(params.readonly);
+        let params = ConnectionParams::from_uri_query(Some("session=pane-0"));
+        assert_eq!(params.session_id, "pane-0", "plain spelling unchanged");
+        let params = ConnectionParams::from_uri_query(Some("session=pane-%2E%2E"));
+        assert_eq!(
+            params.session_id, "default",
+            "an id that decodes to an invalid charset falls back to default"
         );
     }
 }

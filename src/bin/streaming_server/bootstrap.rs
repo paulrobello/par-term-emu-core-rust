@@ -821,9 +821,33 @@ pub fn is_loopback_host(host: &str) -> bool {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(&h);
+    // ST-028: every loopback spelling passes the gate — a `%zone` suffix
+    // (`::1%lo`) is stripped before parsing, and an IPv4-mapped address
+    // (`::ffff:127.0.0.1`) answers for its embedded IPv4.
+    let literal = literal.split('%').next().unwrap_or(literal);
     literal
         .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+        .is_ok_and(|ip| match ip {
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        })
+}
+
+/// Render text safely for terminal/log output (ST-027): control characters
+/// (C0/C1) print escaped (`\u{1b}`-style), so a hostile argument value
+/// cannot emit OSC/CSI sequences into the operator's terminal or a log.
+pub(crate) fn escape_ctl(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_debug().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Resolve the WebSocket API key from CLI arguments
@@ -847,7 +871,7 @@ pub fn resolve_api_key(args: &Args) -> Result<Option<String>> {
                 warn!(
                     "API key file {} has insecure permissions {:o}. \
                      Consider restricting to owner-only (chmod 600).",
-                    path,
+                    escape_ctl(path),
                     mode & 0o777
                 );
             }
@@ -860,7 +884,7 @@ pub fn resolve_api_key(args: &Args) -> Result<Option<String>> {
         .lines()
         .next()
         .ok_or_else(|| anyhow::anyhow!("API key file is empty: {}", path))?
-        .context("Failed to read API key file")?;
+        .context(format!("Failed to read API key file: {}", path))?;
 
     let key = first_line.trim();
     if key.is_empty() {
@@ -1246,5 +1270,33 @@ mod require_bcrypt_tests {
             .is_err(),
             "both forms must refuse at parse time"
         );
+    }
+}
+
+#[cfg(test)]
+mod cli_hardening_tests {
+    use super::*;
+
+    /// ST-028: every loopback spelling passes the gate; a mapped or
+    /// zone-suffixed non-loopback address still fails it.
+    #[test]
+    fn loopback_gate_recognises_every_ipv6_spelling() {
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("0:0:0:0:0:0:0:1"));
+        assert!(is_loopback_host("::ffff:127.0.0.1"));
+        assert!(is_loopback_host("::1%lo"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(!is_loopback_host("192.168.1.10"));
+        assert!(!is_loopback_host("::ffff:192.168.1.10"));
+        assert!(!is_loopback_host("example.com"));
+    }
+
+    /// ST-027: escaped text carries no control bytes.
+    #[test]
+    fn escape_ctl_never_emits_control_bytes() {
+        let escaped = escape_ctl("\u{1b}]0;x\u{7}");
+        assert!(!escaped.chars().any(char::is_control), "{escaped:?}");
+        assert_eq!(escape_ctl("plain/path.txt"), "plain/path.txt");
     }
 }

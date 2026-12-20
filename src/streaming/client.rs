@@ -67,8 +67,21 @@ where
         loop {
             match self.ws.next().await {
                 Some(Ok(Message::Binary(data))) => {
-                    let msg = decode_client_message(&data)?;
-                    return Ok(Some(msg));
+                    match decode_client_message(&data) {
+                        Ok(msg) => return Ok(Some(msg)),
+                        Err(e) if e.to_string().contains("Empty client message") => {
+                            // ST-019: a ClientMessage that decodes cleanly
+                            // but names no known member is valid protobuf
+                            // (unknown fields are skipped) and must not
+                            // tear down the connection — a newer client
+                            // talking to this server degrades, not breaks.
+                            crate::debug_log!(
+                                "STREAMING",
+                                "skipping a client message with no known member"
+                            );
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 Some(Ok(Message::Close(_))) => {
                     return Ok(None); // Graceful close
@@ -117,8 +130,17 @@ where
     /// Without this, dropping the stream sends a bare TCP FIN and well-behaved
     /// clients report abnormal closure (1006) instead of completing the
     /// handshake (1005).
-    pub async fn close(mut self) -> Result<()> {
-        if self.ws.send(Message::Close(None)).await.is_err() {
+    pub async fn close(mut self, code: Option<(u16, &'static str)>) -> Result<()> {
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        let frame = code
+            .map(|(c, r)| {
+                Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                    code: CloseCode::Iana(c),
+                    reason: r.into(),
+                }))
+            })
+            .unwrap_or(Message::Close(None));
+        if self.ws.send(frame).await.is_err() {
             self.ws
                 .flush()
                 .await

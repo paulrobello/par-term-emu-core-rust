@@ -8,6 +8,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- streaming: the streamer adversarial round-1 low-severity findings
+  (ST-009..ST-031) and the improvement candidates (IMP-001..IMP-010) are
+  closed. Highlights: the `--web-root` static server no longer follows
+  symlinks out of the root (ST-009); a rejected upload chunk aborts the
+  upload and releases the session claim, and daemon refusals reach viewers
+  as short client-facing reasons instead of raw control-verb errors
+  (ST-010/ST-011); pane-create validates the session id like the window
+  name (ST-012); tree names, pane titles and roster reasons are stripped
+  of control characters and capped (ST-013/ST-031); `--mux-socket` now
+  conflicts with the pane-geometry flags and the help says so (ST-014);
+  session query values are percent-decoded (ST-015); the WebSocket
+  handshake validates `Sec-WebSocket-Key`, `Host` and
+  `Sec-WebSocket-Version` (400/426 instead of upgrading) (ST-016); post-101
+  protocol failures carry RFC 6455 close codes 1002/1007/1009, an
+  unknown-fields-only message is ignored instead of fatal, routine
+  disconnects and cap rejections log below ERROR, a bare TCP probe logs at
+  DEBUG, and the banner URL is RFC-valid with loopback spellings
+  normalized (ST-018/019/020/027/028); `--macro-speed` rejects 0/negative/
+  inf/nan (ST-029); `--session-idle-timeout` help documents the mirror
+  carve-out (ST-030, decision). Improvements: read-only write-class frames
+  are answered once with an `error` code `read_only` (IMP-001/007), a
+  refused mux dial delivers `error` `session_refused` plus close 1013
+  (IMP-002), keepalive doubles as a liveness probe with a
+  max(2× interval, 10 s) pong deadline (IMP-003), over-cap connections are
+  refused `503` before the upgrade (IMP-008), `--api-key-file` errors name
+  the path (IMP-005), the mux banner names `/ws` under `--enable-http`
+  (verified already the case), and unknown `PAR_TERM_*` variables warn at
+  startup while clap value errors name an environment source (IMP-009
+  decision: no `PAR_TERM_READ_WRITE` env twin — env must never escalate a
+  server to writable — and IMP-010). The tungstenite-internal handshake
+  rejections (oversized headers, >10 s handshakes) still close without an
+  HTTP response (documented decision, ST-017).
 - par-mux: hovering a truncated tab (or session-strip) label in the
   attach TUI now shows the full name in a one-row tooltip below the
   strip. The layout keeps each cell's full name beside its truncated

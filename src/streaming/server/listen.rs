@@ -33,6 +33,27 @@ async fn tokio_listener(
     }
 }
 
+/// Write a minimal HTTP refusal to a raw connection that has not yet
+/// negotiated anything (IMP-008): an over-cap client learns the server is
+/// full with a 503 instead of a bare drop or a 101-then-reset. Best-effort
+/// and bounded: the connection is about to close regardless.
+#[cfg(feature = "streaming")]
+async fn write_http_refusal<S>(stream: &mut S, status: u16, reason: &'static str, body: &str)
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.flush().await;
+    })
+    .await;
+}
+
 impl StreamingServer {
     /// Build the full HTTP application (API routes + static frontend)
     /// shared by the plain and TLS listeners.
@@ -45,7 +66,6 @@ impl StreamingServer {
     #[cfg(feature = "streaming")]
     pub(super) fn build_http_app(self: &Arc<Self>) -> axum::Router {
         use axum::{routing::get, Router};
-        use tower_http::services::ServeDir;
 
         // Build API routes (protected by auth)
         let api_routes = Router::new()
@@ -75,8 +95,21 @@ impl StreamingServer {
         // static fallback carries a Host allowlist (SEC-003, DNS-rebinding
         // defense) — the API routes keep their own auth/origin checks.
         let csp = csp_header_value(self.config.csp_connect_origins.as_deref());
+        // ST-009: the confined static service replaces ServeDir — every
+        // resolved path must stay under the canonical web root, so a link
+        // planted in the root can no longer publish files outside it.
+        let static_server = Arc::clone(self);
         let static_routes = Router::new()
-            .fallback_service(ServeDir::new(&self.config.web_root))
+            .fallback_service(tower::service_fn(
+                move |req: axum::http::Request<axum::body::Body>| {
+                    let static_server = Arc::clone(&static_server);
+                    async move {
+                        Ok::<_, std::convert::Infallible>(
+                            serve_web_root_file(static_server, req).await,
+                        )
+                    }
+                },
+            ))
             .layer(axum::middleware::from_fn_with_state(
                 StaticHostGuard::from_bind_addr(&self.addr),
                 static_host_guard_middleware,
@@ -254,13 +287,14 @@ impl StreamingServer {
                 }
             };
             if !self.can_accept_client() {
-                crate::debug_error!(
-                    "STREAMING",
-                    "Max clients reached ({}), rejecting {} connection from {}",
+                log::warn!(
+                    "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
                     self.config.max_clients,
                     label,
                     addr
                 );
+                let mut stream = stream;
+                write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
                 continue;
             }
             if let Err(e) = stream.set_nodelay(true) {
@@ -297,13 +331,14 @@ impl StreamingServer {
         // indefinitely, uncapped by max_clients (SEC-004). The guard
         // releases on drop: handshake failure, timeout, or session end.
         if !self.try_add_client() {
-            crate::debug_error!(
-                "STREAMING",
-                "Max clients reached ({}), rejecting {} connection from {}",
+            log::warn!(
+                "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
                 self.config.max_clients,
                 label,
                 addr
             );
+            let mut stream = stream;
+            write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
             return;
         }
         let global_guard = GlobalClientGuard { server: self };
@@ -311,9 +346,11 @@ impl StreamingServer {
         let stream = match tokio::time::timeout(WS_HANDSHAKE_TIMEOUT, upgrade(stream)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(e)) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "{} transport handshake failed from {}: {}",
+                // IMP-004: a transport handshake that fails (a port probe
+                // that never speaks TLS, a scan) is routine, not an
+                // operator-actionable error.
+                log::debug!(
+                    "[STREAMING] {} transport handshake failed from {}: {}",
                     label,
                     addr,
                     e
@@ -321,9 +358,8 @@ impl StreamingServer {
                 return;
             }
             Err(_) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "{} transport handshake timed out from {} after {}s",
+                log::warn!(
+                    "[STREAMING] {} transport handshake timed out from {} after {}s",
                     label,
                     addr,
                     WS_HANDSHAKE_TIMEOUT.as_secs()
@@ -353,19 +389,26 @@ impl StreamingServer {
         {
             Ok(Ok(ws_stream)) => ws_stream,
             Ok(Err(e)) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "{} WebSocket handshake failed from {}: {}",
-                    label,
-                    addr,
-                    e
-                );
+                // IMP-004: a handshake that never started (a bare TCP
+                // readiness probe or port scan) is routine traffic, not an
+                // operator-actionable error; anything else is a client
+                // misconfiguration and warns.
+                let text = e.to_string();
+                if text.contains("Handshake not finished") {
+                    log::debug!("[STREAMING] {} probe handshake from {}: {}", label, addr, e);
+                } else {
+                    log::warn!(
+                        "[STREAMING] {} WebSocket handshake failed from {}: {}",
+                        label,
+                        addr,
+                        e
+                    );
+                }
                 return;
             }
             Err(_) => {
-                crate::debug_error!(
-                    "STREAMING",
-                    "{} WebSocket handshake timed out from {} after {}s",
+                log::warn!(
+                    "[STREAMING] {} WebSocket handshake timed out from {} after {}s",
                     label,
                     addr,
                     WS_HANDSHAKE_TIMEOUT.as_secs()
@@ -380,9 +423,13 @@ impl StreamingServer {
             .handle_ws_connection(ws_stream, &params, global_guard, label, Some(addr))
             .await
         {
-            crate::debug_error!(
-                "STREAMING",
-                "{} connection error from {}: {}",
+            // IMP-002/ST-020: a refused session (unknown pane, unreachable
+            // daemon, full session) is an expected condition — the client
+            // was told why with an Error message and a close frame, so the
+            // log stays at WARN; real session-loop failures still log at
+            // ERROR from inside the loop.
+            log::warn!(
+                "[STREAMING] {} connection refused for {}: {}",
                 label,
                 addr,
                 e

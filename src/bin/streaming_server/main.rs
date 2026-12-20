@@ -824,8 +824,96 @@ fn bootstrap_panic_error(panic: &(dyn std::any::Any + Send)) -> anyhow::Error {
     }
 }
 
+/// IMP-010: when a clap value error names an argument whose environment
+/// twin is set and whose flag is absent from argv, print a note naming the
+/// variable, so a value the operator never typed on the command line is
+/// attributed to its source.
+fn note_env_value_source(err: &clap::Error) {
+    use clap::error::{ContextKind, ContextValue};
+    use clap::CommandFactory as _;
+    let Some(ContextValue::String(arg)) = err.get(ContextKind::InvalidArg) else {
+        return;
+    };
+    // Normalize the rendered form (`--port <PORT>`) to the argument id.
+    let arg_id = arg
+        .split(' ')
+        .next()
+        .unwrap_or(arg)
+        .trim_start_matches('-')
+        .replace('-', "_");
+    let command = crate::cli::Args::command();
+    let Some(env_name) = command
+        .get_arguments()
+        .find(|a| a.get_id().as_str() == arg_id)
+        .and_then(|a| a.get_env())
+        .map(|env| env.to_string_lossy().to_string())
+    else {
+        return;
+    };
+    if std::env::var_os(&env_name).is_none() {
+        return;
+    }
+    let flag_in_argv = std::env::args().any(|a| a == *arg);
+    if flag_in_argv {
+        return; // the flag won; the environment was ignored anyway
+    }
+    eprintln!(
+        "note: the invalid value came from the environment variable {env_name} (the --{} flag was not given)",
+        arg_id.replace('_', "-")
+    );
+}
+
+/// IMP-009: warn about PAR_TERM_* variables this binary does not
+/// understand, instead of ignoring them silently. `PAR_TERM_READ_WRITE`
+/// lands here on purpose: the env twin is deliberately not honored (a
+/// variable must never escalate a server to writable, SEC-001).
+fn warn_unknown_par_term_env() {
+    use clap::CommandFactory as _;
+    let known: std::collections::HashSet<String> = crate::cli::Args::command()
+        .get_arguments()
+        .filter_map(|a| a.get_env().map(|e| e.to_string_lossy().to_string()))
+        .chain([
+            // Non-config environment names the streamer (or its pane
+            // children) legitimately read: the debug gate and the pane
+            // env contract.
+            "PAR_TERM_REPLY_XTWINOPS".to_string(),
+            "PAR_TERM_DEBUG".to_string(),
+            "PAR_TERM_DEBUG_FILE".to_string(),
+            "PAR_TERM_MUX_ENV".to_string(),
+            "PAR_TERM_MUX_CONTROL".to_string(),
+        ])
+        .collect();
+    let mut unknown: Vec<String> = std::env::vars()
+        .map(|(k, _)| k)
+        .filter(|k| k.starts_with("PAR_TERM_") && !known.contains(k))
+        .collect();
+    unknown.sort();
+    if !unknown.is_empty() {
+        log::warn!(
+            "ignoring unknown PAR_TERM_* environment variables: {}",
+            unknown.join(", ")
+        );
+    }
+}
+
 async fn run() -> Result<()> {
-    let mut args = Args::parse();
+    let mut args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(err) => {
+            // IMP-010: when a value-parser failure came from an environment
+            // twin (the flag absent from argv), name that source — an
+            // operator who only set the variable should not have to guess
+            // that PAR_TERM_PORT caused the failure.
+            note_env_value_source(&err);
+            err.exit();
+        }
+    };
+    // IMP-009 (decision): PAR_TERM_READ_WRITE is deliberately NOT honored —
+    // an environment variable must never escalate a server to writable
+    // (fail-closed, SEC-001). The visible half of the improvement is the
+    // warning below: unknown PAR_TERM_* variables are reported instead of
+    // being ignored silently.
+    warn_unknown_par_term_env();
     if args.check_update || args.self_update {
         run_self_update(args.check_update, &args.launchd_label).map_err(anyhow::Error::msg)?;
         return Ok(());
@@ -888,6 +976,21 @@ async fn run() -> Result<()> {
 
     // Create streaming server
     let mut addr = format!("{}:{}", args.host, args.port);
+    // ST-028: normalize the address once — an IP-literal host (including
+    // the unbracketed IPv6 spellings `ToSocketAddrs` accepts) prints as a
+    // `SocketAddr`, whose Display brackets IPv6 (`ws://[::1]:18112`), so
+    // every banner and log line prints a URL a parser can actually use.
+    // A host that is not an IP literal (localhost) stays as written.
+    if let Some((host, port)) = addr.rsplit_once(':') {
+        if let (Ok(ip), Ok(port)) = (
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>(),
+            port.parse::<u16>(),
+        ) {
+            addr = std::net::SocketAddr::new(ip, port).to_string();
+        }
+    }
     info!("Creating streaming server on {}", addr);
 
     enforce_bind_security(&args, &addr, http_basic_auth.is_some(), use_tls)?;
@@ -1048,7 +1151,7 @@ fn init_otel(args: &Args) -> Option<par_term_emu_core_rust::streaming::metrics::
             .unwrap_or_else(|| {
                 eprintln!(
                     "par-term-streamer: invalid --otel-protocol '{}' (expected grpc|http)",
-                    args.otel_protocol
+                    bootstrap::escape_ctl(&args.otel_protocol)
                 );
                 std::process::exit(2);
             });
@@ -1303,9 +1406,11 @@ fn start_macro_playback(
     // Get output sender for the callback
     let output_sender = streaming_server.get_output_sender();
 
-    info!("Loading macro file: {}", macro_file);
-    let macro_data = Macro::load_yaml(macro_file)
-        .context(format!("Failed to load macro file: {}", macro_file))?;
+    info!("Loading macro file: {}", bootstrap::escape_ctl(macro_file));
+    let macro_data = Macro::load_yaml(macro_file).context(format!(
+        "Failed to load macro file: {}",
+        bootstrap::escape_ctl(macro_file)
+    ))?;
 
     info!("Macro loaded: {}", macro_data.name);
     if let Some(desc) = &macro_data.description {

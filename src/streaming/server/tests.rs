@@ -451,6 +451,7 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -495,8 +496,11 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
         "ping is not input and must not count as a drop"
     );
 
-    // Read-only viewers are exempt: their input is ignored by the
-    // handler, not counted by the detached-writer guard.
+    // Read-only viewers are exempt: their input is refused with the
+    // `read_only` Error (IMP-001) — never counted by the detached-writer
+    // guard. The once-per-connection rate limit lives in the session loop
+    // (the flag is loop state), so the handler answers the Error whenever
+    // its caller passes a fresh flag.
     let replies = dispatch(
         true,
         ClientMessage::Input {
@@ -504,7 +508,13 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
         },
     )
     .await;
-    assert!(replies.is_empty());
+    assert!(
+        matches!(
+            replies.first(),
+            Some(ServerMessage::Error { code: Some(c), .. }) if c == "read_only"
+        ),
+        "the read-only write frame is told so: {replies:?}"
+    );
     assert_eq!(
         session.metrics.dropped_messages.load(Ordering::Relaxed),
         4,
@@ -537,6 +547,7 @@ async fn upload_messages_without_a_mux_pipe_are_refused_inline() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -644,6 +655,7 @@ async fn a_late_cell_border_declaration_is_answered_with_the_border_snapshot() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -713,6 +725,7 @@ async fn a_late_cell_border_declaration_is_answered_with_the_border_snapshot() {
             },
             &mut None,
             &mut None,
+            &mut false,
             ClientMessage::CellBorderSupport {
                 features: "rect".to_string(),
             },
@@ -1405,6 +1418,7 @@ async fn snapshot_request_replies_with_semantic_snapshot() {
                 },
                 &mut None,
                 &mut None,
+                &mut false,
                 msg,
             )
             .await
@@ -1467,6 +1481,7 @@ async fn pane_create_is_refused_when_the_flag_is_off() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -1529,6 +1544,7 @@ async fn pane_create_is_refused_read_only_and_without_a_daemon_when_enabled() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -1596,6 +1612,7 @@ async fn pane_create_rejects_names_over_the_bound_or_with_control_characters() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     ClientMessage::PaneCreateRequest {
                         correlation_id: "corr-3".to_string(),
                         session_id: "$0".to_string(),
@@ -1706,6 +1723,7 @@ async fn dispatch_mouse(
             },
             &mut subscriptions,
             &mut rate_limiter,
+            &mut false,
             crate::streaming::protocol::ClientMessage::Mouse {
                 col: 1,
                 row: 1,
@@ -1825,6 +1843,7 @@ async fn mouse_move_rides_the_serialized_input_path_with_keystrokes() {
                     },
                     &mut None,
                     &mut None,
+                    &mut false,
                     msg,
                 )
                 .await
@@ -1889,6 +1908,7 @@ async fn dispatch_paste(
             },
             &mut None,
             &mut None,
+            &mut false,
             ClientMessage::Paste {
                 content: content.to_string(),
             },
@@ -2041,8 +2061,16 @@ fn test_ws_handshake_callback_401_logs_peer_and_path() {
         Arc::new(Mutex::new(AuthFailureThrottle::default())),
         Some("198.51.100.9:5555".parse().expect("literal socket address")),
     );
+    // RFC-valid upgrade headers (ST-016): the request must pass the
+    // handshake validation to reach the auth check.
     let req = tokio_tungstenite::tungstenite::http::Request::builder()
         .uri("/sec001-ws-marker")
+        .header("Host", "127.0.0.1:8099")
+        .header("Sec-WebSocket-Key", {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode([0xA5u8; 16])
+        })
+        .header("Sec-WebSocket-Version", "13")
         .body(())
         .expect("static request parts are valid");
     let resp: Response = tokio_tungstenite::tungstenite::http::Response::new(());

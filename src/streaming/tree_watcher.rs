@@ -112,6 +112,27 @@ fn tree_message(workspaces: &[MuxTreeWorkspace]) -> ServerMessage {
     }
 }
 
+/// The largest name or title forwarded in a tree snapshot, in bytes
+/// (ST-013). cap: Tree-node names relayed to viewers before truncation.
+const MAX_TREE_NAME_BYTES: usize = 256;
+
+/// Sanitize a name or title forwarded to viewers (ST-013): control
+/// characters (C0/C1, including ESC and BEL) are stripped — a tree browser
+/// that prints names would execute chosen escape sequences otherwise — and
+/// the text is capped, so a 64 KiB name is not re-sent whole in every
+/// snapshot to every client.
+fn sanitize_tree_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+    if cleaned.len() <= MAX_TREE_NAME_BYTES {
+        return cleaned;
+    }
+    let mut cut = MAX_TREE_NAME_BYTES;
+    while !cleaned.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    cleaned[..cut].to_string()
+}
+
 /// One bounded `send_checked`, with a `%error` reply converted to an
 /// error so a rejected query fails the whole fetch and the watcher
 /// redials instead of assembling a half tree.
@@ -142,6 +163,7 @@ fn fetch_tree(client: &mut MuxClient) -> io::Result<Vec<MuxTreeWorkspace>> {
                 Some(name) => (name.to_string(), true),
                 None => (rest.to_string(), false),
             };
+            let name = sanitize_tree_name(&name);
             Some(MuxTreeWorkspace {
                 id: id.to_string(),
                 name,
@@ -164,7 +186,7 @@ fn fetch_tree(client: &mut MuxClient) -> io::Result<Vec<MuxTreeWorkspace>> {
             id.to_string(),
             MuxTreeSession {
                 id: id.to_string(),
-                name: name.to_string(),
+                name: sanitize_tree_name(name),
                 active: active == "1",
                 windows: Vec::new(),
             },
@@ -188,7 +210,7 @@ fn fetch_tree(client: &mut MuxClient) -> io::Result<Vec<MuxTreeWorkspace>> {
             id.to_string(),
             MuxTreeWindow {
                 id: id.to_string(),
-                name: name.to_string(),
+                name: sanitize_tree_name(name),
                 active: active == "1",
                 layout: layout.to_string(),
                 panes: Vec::new(),
@@ -216,7 +238,7 @@ fn fetch_tree(client: &mut MuxClient) -> io::Result<Vec<MuxTreeWorkspace>> {
             .or_default()
             .push(MuxTreePane {
                 id: id.to_string(),
-                title: title.to_string(),
+                title: sanitize_tree_name(title),
                 active: active == "1",
                 cols: 0,
                 rows: 0,
@@ -504,6 +526,25 @@ mod tests {
     const WINS: &str =
         "$0 1 @0 b25d,80x24,0,0{40x24,0,0,0,40x24,41,0,1} editor\n$0 0 @1 0000,80x24,0,0,2 logs\n$2 1 @2 0000,80x24,0,0,3 term\n";
     const PANES: &str = "@0 1 %0 0 - shell\n@0 0 %1 0 - vim\n@1 0 %2 1 7 logs\n@2 1 %3 0 - zsh\n";
+
+    /// ST-013: a hostile name is stripped of control characters and a
+    /// 64 KiB name is capped, so no snapshot carries them verbatim.
+    #[test]
+    fn hostile_and_oversized_names_are_sanitized() {
+        let hostile = "w\u{1b}[2J\u{1b}]0;pwned\u{7}x";
+        let cleaned = sanitize_tree_name(hostile);
+        assert!(!cleaned.chars().any(char::is_control), "{cleaned:?}");
+        assert!(cleaned.contains('w') && cleaned.contains('x'));
+
+        let huge = "K".repeat(65_536).to_string();
+        let capped = sanitize_tree_name(&huge);
+        assert!(capped.len() <= 256);
+        assert_eq!(
+            capped.chars().filter(|c| *c == 'K').count(),
+            256,
+            "the cap counts bytes, so all-ASCII keeps 256 chars"
+        );
+    }
 
     #[test]
     fn snapshot_assembles_the_full_tree_from_the_queries() {

@@ -107,6 +107,7 @@ impl StreamingServer {
             std::collections::HashSet<crate::streaming::protocol::EventType>,
         >,
         rate_limiter: &mut Option<InputRateLimiter>,
+        read_only_notified: &mut bool,
         msg: crate::streaming::protocol::ClientMessage,
     ) -> Vec<ServerMessage> {
         let ConnCtx {
@@ -114,6 +115,33 @@ impl StreamingServer {
             client_id,
             read_only,
         } = ctx;
+        // IMP-001/IMP-007: a read-only connection that sends a write-class
+        // frame (Input, Paste, Mouse, FocusChange, SelectionRequest, Resize)
+        // gets one `Error` with code `read_only` — the first one — instead
+        // of every frame vanishing without a trace. Rate-limited to once
+        // per connection so a client that ignores it cannot turn a typo'd
+        // writability assumption into an Error storm. Upload verbs and
+        // pane-create keep their own, more specific refusals.
+        if read_only
+            && matches!(
+                msg,
+                crate::streaming::protocol::ClientMessage::Input { .. }
+                    | crate::streaming::protocol::ClientMessage::Paste { .. }
+                    | crate::streaming::protocol::ClientMessage::Mouse { .. }
+                    | crate::streaming::protocol::ClientMessage::FocusChange { .. }
+                    | crate::streaming::protocol::ClientMessage::SelectionRequest { .. }
+                    | crate::streaming::protocol::ClientMessage::Resize { .. }
+            )
+        {
+            if !*read_only_notified {
+                *read_only_notified = true;
+                return vec![ServerMessage::Error {
+                    message: "read-only connection: write frames are ignored".to_string(),
+                    code: Some("read_only".to_string()),
+                }];
+            }
+            return Vec::new();
+        }
         // Input on a session whose PTY writer is detached (never attached,
         // or detached by shutdown) has nowhere to go: it is dropped, logged
         // and counted in dropped_messages, and the connection stays open.
@@ -393,6 +421,25 @@ impl StreamingServer {
         }
     }
 
+    /// ST-011: a daemon refusal rides the control channel's internal
+    /// syntax (`"upload-commit -t %0 6" failed: upload 6 is incomplete...`),
+    /// which names ids and verb grammar a viewer should never need. Map
+    /// the refusal classes to short client-facing reasons; the raw text
+    /// stays in the server log beside the handler.
+    fn client_facing_upload_error(raw: &str) -> String {
+        if raw.contains("is incomplete") {
+            "upload incomplete: chunks still missing".to_string()
+        } else if raw.contains("exceeds the") && raw.contains("cap") {
+            "upload exceeds the total-size cap".to_string()
+        } else if raw.contains("chunk pushes upload") {
+            "chunk exceeds the declared total; the upload was aborted".to_string()
+        } else if raw.contains("requires a base64 chunk") {
+            "chunk must be base64; the upload was aborted".to_string()
+        } else {
+            "upload failed".to_string()
+        }
+    }
+
     /// `UploadBegin`: open the session's daemon-side staging and reply
     /// `upload_started` (or an `upload_finished` error). The session's
     /// single in-progress upload is claimed for THIS connection before the
@@ -445,7 +492,9 @@ impl StreamingServer {
                     err
                 );
                 session_for_op.release_upload(client_id);
-                vec![Self::upload_refusal(err.to_string())]
+                vec![Self::upload_refusal(Self::client_facing_upload_error(
+                    &err.to_string(),
+                ))]
             }
         })
         .await
@@ -499,6 +548,7 @@ impl StreamingServer {
         }
         let label = transport_label.to_string();
         let data = data.to_vec();
+        let session_for_op = Arc::clone(session);
         Self::upload_op_off_runtime(move || {
             if let Err(err) = pipe.chunk(&data) {
                 crate::debug_error!(
@@ -508,10 +558,15 @@ impl StreamingServer {
                     client_id,
                     err
                 );
+                // ST-010: a rejected chunk aborts the upload (MUX.md's
+                // contract, enforced streamer-side since the worker drops
+                // the staging connection): release the session claim so
+                // the next begin proceeds without waiting.
+                session_for_op.release_upload(client_id);
                 return vec![ServerMessage::UploadFinished {
                     upload_id: pipe.upload_id().unwrap_or(0),
                     path: None,
-                    error: Some(err.to_string()),
+                    error: Some(Self::client_facing_upload_error(&err.to_string())),
                 }];
             }
             Vec::new()
@@ -557,11 +612,19 @@ impl StreamingServer {
                     path: Some(path),
                     error: None,
                 }],
-                Err(err) => vec![ServerMessage::UploadFinished {
-                    upload_id: pipe.upload_id().unwrap_or(0),
-                    path: None,
-                    error: Some(err.to_string()),
-                }],
+                Err(err) => {
+                    crate::debug_error!(
+                        "STREAMING",
+                        "UploadCommit from {} failed: {}",
+                        client_id,
+                        err
+                    );
+                    vec![ServerMessage::UploadFinished {
+                        upload_id: pipe.upload_id().unwrap_or(0),
+                        path: None,
+                        error: Some(Self::client_facing_upload_error(&err.to_string())),
+                    }]
+                }
             }
         })
         .await
@@ -715,6 +778,27 @@ impl StreamingServer {
             replies.push(Self::pane_create_refusal(
                 "pane_create_failed",
                 format!("invalid pane name: {reason}"),
+            ));
+            return;
+        }
+        // ST-012: the session id gets the same bounded validation as the
+        // name. Without it a 4 KiB (or 1 MiB) hostile id rides the daemon
+        // verb, its own `%error`, and the client-facing Error message
+        // verbatim, echoing attacker bytes twice per reply.
+        if mux_session.is_empty()
+            || mux_session.len() > Self::MAX_PANE_CREATE_NAME_BYTES
+            || mux_session.chars().any(char::is_control)
+        {
+            crate::debug_error!(
+                "STREAMING",
+                "PaneCreateRequest from {} {} refused: invalid session id",
+                transport_label,
+                client_id
+            );
+            replies.push(Self::pane_create_refusal(
+                "pane_create_failed",
+                "invalid session id: exceeds the 64-byte bound or contains control characters"
+                    .to_string(),
             ));
             return;
         }

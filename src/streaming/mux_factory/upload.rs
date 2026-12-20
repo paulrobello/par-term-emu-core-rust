@@ -144,19 +144,42 @@ impl UploadWorker {
     }
 
     fn chunk(&mut self, data: &[u8]) -> io::Result<()> {
-        let Some(conn) = self.conn.as_mut() else {
-            return Err(io::Error::other("no upload in progress on this session"));
-        };
         let Some(upload_id) = *self.upload_id.lock() else {
             return Err(io::Error::other("no upload id"));
         };
+        if self.conn.is_none() {
+            return Err(io::Error::other("no upload in progress on this session"));
+        }
         let encoded = base64::engine::general_purpose::STANDARD.encode(data);
-        command(
-            &mut conn.writer,
-            &conn.reader,
-            &format!("upload-chunk {upload_id} {encoded}"),
-            self.reply_timeout,
-        )?;
+        let result = {
+            let Some(conn) = self.conn.as_mut() else {
+                unreachable!("checked above");
+            };
+            command(
+                &mut conn.writer,
+                &conn.reader,
+                &format!("upload-chunk {upload_id} {encoded}"),
+                self.reply_timeout,
+            )
+        };
+        if let Err(err) = result {
+            // ST-010: MUX.md's contract — any rejected chunk aborts the
+            // upload and invalidates the id, so a client cannot keep a
+            // half-broken staging slot open. The daemon does not enforce
+            // this itself for every rejection, so the pipe does: abort the
+            // daemon-side slot on the still-open connection, then drop it
+            // so later chunk/commit verbs fail cleanly.
+            let mut conn = self.conn.take();
+            if let Some(conn) = conn.as_mut() {
+                let _ = command(
+                    &mut conn.writer,
+                    &conn.reader,
+                    &format!("upload-abort {upload_id}"),
+                    self.reply_timeout,
+                );
+            }
+            return Err(err);
+        }
         Ok(())
     }
 

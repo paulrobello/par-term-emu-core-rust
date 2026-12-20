@@ -90,6 +90,19 @@ fn parse_file_media(s: &str) -> Result<FileMediaMode, String> {
     })
 }
 
+/// Parse the macro playback multiplier (ST-029): a zero, negative, or
+/// non-finite value is a divide-by-zero or a never-advancing playback, so
+/// it is rejected at parse time with the accepted range in the message.
+fn parse_macro_speed(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid value '{}': not a number", s))?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err("expected a finite number greater than 0".to_string());
+    }
+    Ok(value)
+}
+
 /// Command line arguments
 #[derive(Parser, Debug)]
 #[command(name = "par-term-streamer")]
@@ -272,14 +285,15 @@ pub struct Args {
     /// Mirror par-mux panes instead of spawning shells: every session
     /// streams a pane of the daemon on this socket (session id `pane-N`
     /// selects pane N; any other id the daemon's first pane). The daemon
-    /// owns the panes, so --shell, --command, --preset and restart do not
-    /// apply.
+    /// owns the panes, so --shell, --command, --macro-file, --preset and
+    /// the pane-geometry flags (--cols/--rows/--size/--scrollback) do not
+    /// apply: passing any of them with --mux-socket is a conflict error.
     /// Requires a build with the `mux` feature.
-    #[arg(long, value_name = "PATH", env = "PAR_TERM_MUX_SOCKET", conflicts_with_all = ["macro_file", "shell", "command", "preset"])]
+    #[arg(long, value_name = "PATH", env = "PAR_TERM_MUX_SOCKET", conflicts_with_all = ["macro_file", "shell", "command", "preset", "size", "cols", "rows", "scrollback"])]
     pub mux_socket: Option<std::path::PathBuf>,
 
     /// Macro playback speed multiplier (1.0 = normal, 2.0 = 2x speed)
-    #[arg(long, default_value = "1.0", env = "PAR_TERM_MACRO_SPEED")]
+    #[arg(long, default_value = "1.0", env = "PAR_TERM_MACRO_SPEED", value_parser = parse_macro_speed)]
     pub macro_speed: f64,
 
     /// Loop macro playback continuously
@@ -383,7 +397,10 @@ pub struct Args {
     pub max_sessions: usize,
 
     /// Idle session timeout in seconds (0 = never timeout)
-    /// Sessions with no connected clients will be reaped after this duration
+    /// Sessions with no connected clients will be reaped after this
+    /// duration. Mirror sessions (par-mux) are not governed by this flag:
+    /// each ends when its last viewer leaves, or when the mirrored pane's
+    /// process dies.
     #[arg(long, default_value = "900", env = "PAR_TERM_SESSION_IDLE_TIMEOUT")]
     pub session_idle_timeout: u64,
 
@@ -536,6 +553,41 @@ mod tests {
         // Audit SEC-001: fail closed — input requires --read-write.
         assert!(!parse(&[]).unwrap().read_write);
         assert!(parse(&["--read-write"]).unwrap().read_write);
+    }
+
+    #[test]
+    fn macro_speed_rejects_non_finite_and_nonpositive() {
+        for bad in ["inf", "nan", "0", "-0", "-1", "1e999"] {
+            assert!(
+                parse(&["--macro-speed", bad]).is_err(),
+                "{bad} must be refused"
+            );
+        }
+        assert_eq!(parse(&["--macro-speed", "2.5"]).unwrap().macro_speed, 2.5);
+    }
+
+    #[test]
+    fn mux_socket_conflicts_cover_process_and_geometry_flags() {
+        let cases: &[&[&str]] = &[
+            &["--mux-socket", "/tmp/x.sock", "--shell", "/bin/sh"],
+            &["--mux-socket", "/tmp/x.sock", "--command", "ls"],
+            &["--mux-socket", "/tmp/x.sock", "--macro-file", "m.yaml"],
+            &["--mux-socket", "/tmp/x.sock", "--preset", "py=python3"],
+            &["--mux-socket", "/tmp/x.sock", "--cols", "200"],
+            &["--mux-socket", "/tmp/x.sock", "--rows", "50"],
+            &["--mux-socket", "/tmp/x.sock", "--size", "200x50"],
+            &["--mux-socket", "/tmp/x.sock", "--scrollback", "5"],
+        ];
+        for case in cases {
+            assert!(
+                parse(case).is_err(),
+                "{case:?} must conflict with --mux-socket"
+            );
+        }
+        assert!(
+            parse(&["--mux-socket", "/tmp/x.sock"]).is_ok(),
+            "--mux-socket alone parses"
+        );
     }
 
     #[test]
