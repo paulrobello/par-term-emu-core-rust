@@ -11,7 +11,7 @@ compile_error!("this test drives the par-mux binary: build it with --features mu
 
 mod common;
 
-use common::{pane_ids, spawn_daemon, wait_listening, DaemonGuard, MuxFixture};
+use common::{pane_ids, spawn_daemon, wait_listening, wait_registered, DaemonGuard, MuxFixture};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -1283,6 +1283,8 @@ fn list_servers_shows_both_running_daemons_with_session_counts() {
     let db = spawn_with_shared_base(&beta);
     wait_listening(alpha.socket());
     wait_listening(beta.socket());
+    wait_registered(&registry_base, alpha.socket());
+    wait_registered(&registry_base, beta.socket());
     cmd_ok(alpha.socket(), "new-session -s one");
     cmd_ok(alpha.socket(), "new-session -s two");
     cmd_ok(beta.socket(), "new-session -s three");
@@ -1501,6 +1503,8 @@ fn attach_with_multiple_live_servers_refuses_with_a_list() {
     let db = spawn_with_shared_base(&beta);
     wait_listening(alpha.socket());
     wait_listening(beta.socket());
+    wait_registered(&registry_base, alpha.socket());
+    wait_registered(&registry_base, beta.socket());
 
     let dir = registry_base.to_str().expect("utf-8");
     let run = par_mux(&["--state-dir", dir, "attach"]);

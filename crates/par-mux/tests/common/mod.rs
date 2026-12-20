@@ -527,6 +527,23 @@ pub fn wait_listening(path: &std::path::Path) {
     }
 }
 
+/// Poll until the daemon on `socket` has published its discovery registry
+/// entry under state base `base`. The daemon binds its socket before it
+/// registers, so `wait_listening` alone lets a registry reader (attach's
+/// server chooser, `--list-servers`) run while the entry is still missing.
+pub fn wait_registered(base: &std::path::Path, socket: &std::path::Path) {
+    let deadline = Instant::now() + CEILING;
+    while par_mux::mux::discovery::registered_pid(base, socket).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "daemon on {} never registered under {} within {CEILING:?}",
+            socket.display(),
+            base.display()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// SIGTERM, then require the clean exit the handler guarantees (Task 3.5).
 /// The daemon never exits on its own — forgetting this is an infinite wait.
 ///

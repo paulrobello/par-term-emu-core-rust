@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended up loading (and the recipe signed) the source tree's possibly
   older `_native` build. The lookup now runs `uv run --no-sync`. Card
   01a2946e3b6b7401b6ed46a44f835790.
+- tests: the par-mux multi-server attach and `--list-servers` tests now
+  wait for both daemons' discovery registry entries, not only their
+  sockets, before reading the registry. A daemon binds its socket before
+  it registers, so under host load the attach chooser saw one server and
+  attached instead of refusing. Card 01a294c48c4572039b807468e9e3a964.
 
 ## [0.100.3] - 2026-12-19
 
