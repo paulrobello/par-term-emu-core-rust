@@ -203,7 +203,9 @@ python-install:
 	rm -rf target/wheels
 	uv run maturin build --release
 	uv pip install target/wheels/*.whl --force-reinstall
-	@native=$$(uv run python -c 'import par_term_emu_core_rust._native as n; print(n.__file__)') && \
+	@# --no-sync: a syncing uv run reinstalls the editable project over the
+	@# wheel just installed, so the lookup would sign the source tree's _native.
+	@native=$$(uv run --no-sync python -c 'import par_term_emu_core_rust._native as n; print(n.__file__)') && \
 		bash scripts/sign-installed-artifact.sh com.paulrobello.par-term-emu-core-rust.native "$$native"
 
 # Everything this repo installs: the python extension, the par-mux binary

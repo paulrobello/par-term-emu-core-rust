@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   references and fails the cut above the 2.17 floor. Card
   01a27774feb77261b58b72c04e33402d; baseline decision O1 on card
   01a27a5a42b47455b045dca9acc55258.
+- build: `make python-install` signs the wheel's installed `_native`
+  module again. Its signing-path lookup ran a syncing `uv run`, which
+  reinstalled the editable project over the fresh wheel, so the venv
+  ended up loading (and the recipe signed) the source tree's possibly
+  older `_native` build. The lookup now runs `uv run --no-sync`. Card
+  01a2946e3b6b7401b6ed46a44f835790.
 
 ## [0.100.3] - 2026-12-19
 
