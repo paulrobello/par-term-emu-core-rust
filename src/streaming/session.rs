@@ -158,50 +158,34 @@ impl OutputChunk {
         }
     }
 
-    /// Coalesce `ranges` into the accumulator, keeping it sorted and
-    /// non-overlapping. Adjacent-or-overlapping runs merge; a gap stays a
-    /// gap (a gap between ranges is information: rows the client need not
-    /// redraw).
-    fn accumulate(ranges: &mut Vec<(u32, u32)>, incoming: &[(u32, u32)]) {
-        ranges.extend_from_slice(incoming);
-        ranges.sort_unstable();
-        let mut write = 0;
-        for read in 1..ranges.len() {
-            // Merge when the next range touches or overlaps the current
-            // run (`read.start <= write.end + 1`).
-            if ranges[read].0 <= ranges[write].1.saturating_add(1) {
-                ranges[write].1 = ranges[write].1.max(ranges[read].1);
-            } else {
-                write += 1;
-                ranges[write] = ranges[read];
-            }
+    /// Merge the chunk's damage, keeping just the maximum generation
+    /// and the union of overlapping or adjacent inclusive ranges.
+    fn merge_into(self, batch: &mut DamageBatch) {
+        let Some(generation) = self.damage_generation else {
+            *batch = Some(None);
+            return;
+        };
+        let Some((current, ranges)) = batch.get_or_insert_with(|| Some((generation, Vec::new())))
+        else {
+            return;
+        };
+        *current = (*current).max(generation);
+        if self.damage.is_empty() {
+            return;
         }
-        ranges.truncate(write + 1);
-    }
-
-    /// Merge this chunk's damage into `batch` (see
-    /// [`StreamSessionState::output_broadcaster_loop`]): a chunk without
-    /// damage information poisons the batch (absent fields on the wire —
-    /// the client full-scans), while damaged chunks union their ranges
-    /// under the maximum generation.
-    fn merge_into(&self, batch: &mut DamageBatch) {
-        match (&mut *batch, self.damage_generation) {
-            (Some(Some((gen, ranges))), Some(chunk_gen)) => {
-                *gen = (*gen).max(chunk_gen);
-                Self::accumulate(ranges, &self.damage_pairs());
-            }
-            (None, Some(chunk_gen)) => {
-                *batch = Some(Some((chunk_gen, self.damage_pairs().into_iter().collect())))
-            }
-            _ => *batch = Some(None),
+        if ranges.is_empty() {
+            *ranges = self.damage;
+        } else {
+            ranges.extend(self.damage);
         }
-    }
-
-    fn damage_pairs(&self) -> Vec<(u32, u32)> {
-        self.damage
-            .iter()
-            .map(|r| (r.start_row, r.end_row))
-            .collect()
+        ranges.sort_unstable_by_key(|r| r.start_row);
+        ranges.dedup_by(|next, current| {
+            if next.start_row > current.end_row.saturating_add(1) {
+                return false;
+            }
+            current.end_row = current.end_row.max(next.end_row);
+            true
+        });
     }
 }
 
@@ -209,7 +193,7 @@ impl OutputChunk {
 /// `None` = nothing accumulated yet; `Some(None)` = poisoned by a chunk
 /// without damage information; `Some(Some((generation, ranges)))` = every
 /// chunk carried damage.
-type DamageBatch = Option<Option<(u64, Vec<(u32, u32)>)>>;
+type DamageBatch = Option<Option<(u64, Vec<DamageRange>)>>;
 
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
@@ -731,7 +715,7 @@ impl StreamSessionState {
         readonly: bool,
         allow_pane_create: bool,
     ) -> (ServerMessage, Option<u64>) {
-        let terminal = self.terminal.write();
+        let terminal = self.terminal.read();
         let applied = self
             .output_applied
             .read()
@@ -900,7 +884,7 @@ impl StreamSessionState {
     /// Returns a list of `ServerMessage::ModeChanged` for each mode that differs
     /// from its default value.
     pub fn build_mode_sync_messages(&self) -> Vec<ServerMessage> {
-        let terminal = self.terminal.write();
+        let terminal = self.terminal.read();
         let mut messages = Vec::new();
 
         // Mouse tracking mode
@@ -1274,7 +1258,7 @@ impl StreamSessionState {
             tokio::select! {
                 _ = self.shutdown.notified() => {
                     crate::debug_info!("STREAMING", "Session {} broadcaster received shutdown signal", self.id);
-                    if !buffer.is_empty() {
+                    if batch.is_some() {
                         self.flush_output_batch(&mut buffer, &mut batch);
                     }
                     break;
@@ -1282,10 +1266,10 @@ impl StreamSessionState {
                 msg = rx.recv() => {
                     match msg {
                         Some(chunk) => {
-                            if !chunk.data.is_empty() {
+                            if !chunk.data.is_empty() || chunk.damage_generation.is_some() {
                                 #[cfg(feature = "mux")]
                                 if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
-                                    if !buffer.is_empty() {
+                                    if batch.is_some() {
                                         self.flush_output_batch(&mut buffer, &mut batch);
                                     }
                                     let ris_len = chunk.data.len() as u64;
@@ -1322,8 +1306,8 @@ impl StreamSessionState {
                                         .store(now_millis(), Ordering::Relaxed);
                                     last_flush = tokio::time::Instant::now();
                                 }
-                                chunk.merge_into(&mut batch);
                                 buffer.push_str(&chunk.data);
+                                chunk.merge_into(&mut batch);
                                 if buffer.len() > MAX_BATCH_SIZE {
                                     self.flush_output_batch(&mut buffer, &mut batch);
                                     self.metrics.last_broadcast_time.store(now_millis(), Ordering::Relaxed);
@@ -1332,14 +1316,14 @@ impl StreamSessionState {
                             }
                         }
                         None => {
-                            if !buffer.is_empty() {
+                            if batch.is_some() {
                                 self.flush_output_batch(&mut buffer, &mut batch);
                             }
                             break;
                         }
                     }
                 }
-                _ = tokio::time::sleep_until(last_flush + BATCH_WINDOW), if !buffer.is_empty() => {
+                _ = tokio::time::sleep_until(last_flush + BATCH_WINDOW), if batch.is_some() => {
                     self.flush_output_batch(&mut buffer, &mut batch);
                     self.metrics.last_broadcast_time.store(now_millis(), Ordering::Relaxed);
                     last_flush = tokio::time::Instant::now();
@@ -1355,15 +1339,7 @@ impl StreamSessionState {
     fn flush_output_batch(&self, buffer: &mut String, batch: &mut DamageBatch) {
         let data_len = buffer.len();
         let (generation, ranges) = match batch.take() {
-            // Already sorted and coalesced: `merge_into` accumulates on
-            // every damaged chunk.
-            Some(Some((gen, ranges))) => (
-                Some(gen),
-                ranges
-                    .into_iter()
-                    .map(|(start_row, end_row)| DamageRange { start_row, end_row })
-                    .collect::<Vec<DamageRange>>(),
-            ),
+            Some(Some((gen, ranges))) => (Some(gen), ranges),
             _ => (None, Vec::new()),
         };
         let msg = ServerMessage::output_with_damage(std::mem::take(buffer), generation, ranges);
@@ -1424,7 +1400,7 @@ impl StreamSessionState {
 
     /// Get session info for the /sessions endpoint
     pub fn session_info(&self) -> SessionInfo {
-        let terminal = self.terminal.write();
+        let terminal = self.terminal.read();
         let (cols, rows) = terminal.size();
         let cwd = terminal.current_directory().map(|s| s.to_string());
 
@@ -1918,6 +1894,43 @@ mod tests {
     /// One drained broadcaster `Output` frame as a test tuple: (data,
     /// damage generation, (start_row, end_row) ranges).
     type Frame = (String, Option<u64>, Vec<(u32, u32)>);
+
+    #[tokio::test]
+    async fn output_broadcaster_preserves_damage_only_chunk() {
+        let session = Arc::new(StreamSessionState::new(
+            "damage-only".into(),
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            None,
+            true,
+        ));
+        let mut rx = session.broadcast_tx.subscribe();
+        let tx = session.get_output_sender();
+        let worker = Arc::clone(&session);
+        let broadcaster = tokio::spawn(async move { worker.output_broadcaster_loop().await });
+
+        tx.send(OutputChunk::with_damage(String::new(), 9, vec![(2, 4)]))
+            .await
+            .unwrap();
+        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("damage-only frame within the batch window")
+            .unwrap();
+        let ServerMessage::Output {
+            data,
+            damage,
+            damage_generation,
+            ..
+        } = msg
+        else {
+            panic!("expected output");
+        };
+        assert!(data.is_empty());
+        assert_eq!(damage_generation, Some(9));
+        assert_eq!(damage.len(), 1);
+        assert_eq!((damage[0].start_row, damage[0].end_row), (2, 4));
+        session.shutdown("done".into());
+        broadcaster.await.unwrap();
+    }
 
     /// A batch never mixes kinds: a plain chunk queued between two
     /// damage-bearing chunks must not erase their damage. The three chunks
@@ -2845,6 +2858,17 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+fn batch_ranges(batch: &DamageBatch) -> (u64, Vec<(u32, u32)>) {
+    let Some(Some((generation, ranges))) = batch else {
+        panic!("expected a batch with damage");
+    };
+    (
+        *generation,
+        ranges.iter().map(|r| (r.start_row, r.end_row)).collect(),
+    )
+}
+
 #[test]
 fn output_batch_damage_merges_union_max_generation_and_a_plain_chunk_poisons() {
     // Two damaged chunks: the union coalesces (touching ranges merge),
@@ -2852,15 +2876,23 @@ fn output_batch_damage_merges_union_max_generation_and_a_plain_chunk_poisons() {
     let mut batch: DamageBatch = None;
     OutputChunk::with_damage("a".into(), 5, vec![(0, 2)]).merge_into(&mut batch);
     OutputChunk::with_damage("b".into(), 9, vec![(10, 11), (2, 5)]).merge_into(&mut batch);
-    assert_eq!(batch, Some(Some((9, vec![(0, 5), (10, 11)]))));
+    assert_eq!(batch_ranges(&batch), (9, vec![(0, 5), (10, 11)]));
 
     // One chunk without damage information poisons the batch: absent
     // fields on the flush, the conservative direction.
     OutputChunk::plain("c".into()).merge_into(&mut batch);
-    assert_eq!(batch, Some(None));
+    assert!(matches!(batch, Some(None)));
 
     // A fresh batch poisoned from the first chunk stays poisoned.
     let mut fresh: DamageBatch = None;
     OutputChunk::plain("x".into()).merge_into(&mut fresh);
-    assert_eq!(fresh, Some(None));
+    assert!(matches!(fresh, Some(None)));
+}
+
+#[test]
+fn output_batch_coalesces_the_first_damaged_chunk() {
+    let mut batch = None;
+    OutputChunk::with_damage("a".into(), 5, vec![(6, 7), (0, 2), (3, 4), (1, 3)])
+        .merge_into(&mut batch);
+    assert_eq!(batch_ranges(&batch), (5, vec![(0, 4), (6, 7)]));
 }
