@@ -27,6 +27,90 @@ pub fn dropped_by_name(name: &str) -> bool {
     DROP_VARS.contains(&name) || name.starts_with("PAR_MUX_")
 }
 
+/// Env-assignment names whose values print redacted in the PTY_SPAWN line
+/// (card 01a25824): the daemon log is world-readable and worker spawn
+/// commands carry credentials as `NAME=value` assignments, so a logged
+/// value is a leaked secret. The name itself stays in the line so the
+/// variable stays greppable.
+fn is_secret_env_name(name: &str) -> bool {
+    const SECRET_WORDS: [&str; 7] = [
+        "TOKEN",
+        "SECRET",
+        "KEY",
+        "PASSWORD",
+        "PASS",
+        "CREDENTIAL",
+        "AUTH",
+    ];
+    let upper = name.to_ascii_uppercase();
+    SECRET_WORDS.iter().any(|word| upper.contains(word))
+}
+
+/// Whether `name` reads as an env-assignment name for redaction purposes:
+/// wide enough for the `env`/`-e KEY=VALUE` command-line shapes, narrow
+/// enough that `--opt=value`-style tokens keep their values.
+fn is_env_name_shape(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+/// Shell quote characters a spawner may wrap an assignment word in.
+fn is_quote(c: char) -> bool {
+    c == '\'' || c == '"'
+}
+
+/// Redact secret-shaped `NAME=value` assignments in one whitespace-token
+/// stream: a token whose shape is `NAME=value` with `NAME` matching the
+/// secret pattern prints as `NAME=<redacted>`. Leading quote characters
+/// are kept and skipped for the name check, and a closing quote the value
+/// ended with is kept, so the shell-quoted `'env' 'NAME=value'` spawner
+/// shape redacts as `'NAME=<redacted>'`. Every other byte passes through
+/// unchanged, and a string with nothing to redact is returned borrowed,
+/// so an unredacted line stays byte-identical.
+pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let bytes = input.as_bytes();
+    let is_sep = |b: u8| b.is_ascii_whitespace();
+    let mut out = String::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0usize;
+    loop {
+        let sep_start = i;
+        while i < bytes.len() && is_sep(bytes[i]) {
+            i += 1;
+        }
+        out.push_str(&input[sep_start..i]);
+        if i >= bytes.len() {
+            break;
+        }
+        let tok_start = i;
+        while i < bytes.len() && !is_sep(bytes[i]) {
+            i += 1;
+        }
+        let token = &input[tok_start..i];
+        let unquoted = token.trim_start_matches(is_quote);
+        let lead = &token[..token.len() - unquoted.len()];
+        match unquoted.split_once('=') {
+            Some((name, value)) if is_env_name_shape(name) && is_secret_env_name(name) => {
+                out.push_str(lead);
+                out.push_str(name);
+                out.push_str("=<redacted>");
+                let close = &value[value.trim_end_matches(is_quote).len()..];
+                out.push_str(close);
+                changed = true;
+            }
+            _ => out.push_str(token),
+        }
+    }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
 /// Kill and reap a child whose session never finished starting, so a failed
 /// `spawn()` leaves no orphan. Best effort: the child may already be gone.
 fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
@@ -335,10 +419,21 @@ impl PtySession {
         // This ensures the old reader thread is finished and PTY is closed
         self.cleanup_previous_session();
 
+        // Card 01a25824: the spawn line reaches the daemon log, which is
+        // world-readable, so secret-shaped env assignment values are
+        // redacted before they print; the rest of the line is unchanged.
+        let redacted_args: Vec<String> = args
+            .iter()
+            .map(|arg| redact_secret_assignments(arg).into_owned())
+            .collect();
         debug::log(
             debug::DebugLevel::Info,
             "PTY_SPAWN",
-            &format!("Spawning process: {} {:?}", command, args),
+            &format!(
+                "Spawning process: {} {:?}",
+                redact_secret_assignments(command),
+                redacted_args
+            ),
         );
 
         // Create the PTY system

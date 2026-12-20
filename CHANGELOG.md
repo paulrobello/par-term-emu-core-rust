@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal closes the connection before the client sets its read
   timeout; the stop reads the buffered refusal and takes the signal
   fallback as designed. Card 01a294fc0c2670c5be65372a1b4e6904.
+- mux: the daemon's `[PTY_SPAWN]` log line no longer prints secret-shaped
+  environment assignment values. A `NAME=value` token in the spawn
+  command whose name matches TOKEN, SECRET, KEY, PASSWORD, PASS,
+  CREDENTIAL or AUTH (case-insensitive) logs as `NAME=<redacted>`, bare
+  or shell-quoted (`'NAME=value'` logs as `'NAME=<redacted>'`); the
+  name stays greppable and the shell, argv shape and non-secret
+  assignments print exactly as before. The daemon log is world-readable
+  (mode 0644), and worker spawners that put tokens on the command line
+  were leaking them into it. Card 01a2582406c3754f8262a7a47be50768.
 
 ## [0.100.3] - 2026-12-19
 

@@ -2627,3 +2627,155 @@ fn a_fresh_eof_flag_does_not_call_a_live_child_dead_until_the_grace_passes() {
     );
     let _ = session.kill();
 }
+
+/// Card 01a25824: the PTY_SPAWN line must not print secret-shaped
+/// `NAME=value` assignment values — the daemon log is world-readable and
+/// worker spawn commands carry tokens as env assignments. Spawns through
+/// the real PTY path and reads the emitted line from the debug facade
+/// capture (the same `log` sink the daemon log drains): the value must be
+/// gone, the name must survive redacted (greppable), and non-secret
+/// argv and assignment values must print exactly as before.
+#[cfg(unix)]
+#[test]
+fn pty_spawn_log_redacts_secret_env_values() {
+    use crate::debug::test_support::{install_facade_capture, lock_facade};
+
+    let _facade = lock_facade();
+    let capture = install_facade_capture();
+    capture.lock().clear();
+
+    let mut session = new_test_session(80, 24, 100);
+    let result = session.spawn(
+        "env",
+        &[
+            "PAR_MUX_TEST_SECRET_TOKEN=super-secret-value-7f3a",
+            "HOME=/tmp",
+            "/bin/echo",
+            "hi",
+        ],
+    );
+    assert!(result.is_ok(), "spawn failed: {:?}", result.err());
+    let _ = session.kill();
+
+    // The daemon's own shape: `<shell> -c "<command>"` with the spawner's
+    // shell-quoted `'env' 'NAME=value'` words inside the -c payload.
+    let mut quoted = new_test_session(80, 24, 100);
+    let result = quoted.spawn(
+        "/bin/sh",
+        &[
+            "-c",
+            "'env' 'PAR_MUX_TEST_RTDB_TOKEN=quoted-secret-9c1d' 'true'",
+        ],
+    );
+    assert!(result.is_ok(), "quoted spawn failed: {:?}", result.err());
+    let _ = quoted.kill();
+
+    let buffer = capture.lock();
+    let spawn_lines: Vec<String> = buffer
+        .iter()
+        .filter(|(msg, category)| category == "PTY_SPAWN" && msg.contains("Spawning process"))
+        .map(|(msg, _)| msg.clone())
+        .collect();
+    let line = spawn_lines
+        .iter()
+        .find(|msg| msg.contains("PAR_MUX_TEST_SECRET_TOKEN"))
+        .cloned()
+        .expect("a PTY_SPAWN Spawning-process line reached the facade");
+    let quoted_line = spawn_lines
+        .iter()
+        .find(|msg| msg.contains("PAR_MUX_TEST_RTDB_TOKEN"))
+        .cloned()
+        .expect("the quoted -c spawn logged a PTY_SPAWN line");
+    assert!(
+        quoted_line.contains("'PAR_MUX_TEST_RTDB_TOKEN=<redacted>'")
+            && !quoted_line.contains("quoted-secret-9c1d"),
+        "a shell-quoted assignment redacts with its quotes kept: {quoted_line}"
+    );
+    assert!(
+        quoted_line.contains(r#"Spawning process: /bin/sh ["-c", "#),
+        "shell and argv shape unchanged: {quoted_line}"
+    );
+
+    assert!(
+        line.contains("PAR_MUX_TEST_SECRET_TOKEN=<redacted>"),
+        "name must survive redacted: {line}"
+    );
+    assert!(
+        !line.contains("super-secret-value-7f3a"),
+        "secret value must not print: {line}"
+    );
+    assert!(
+        line.contains(r#""/bin/echo""#) && line.contains(r#""hi""#),
+        "non-secret argv unchanged: {line}"
+    );
+    assert!(
+        line.contains("HOME=/tmp"),
+        "non-secret assignment value survives: {line}"
+    );
+}
+
+/// Unit coverage for the redaction helper behind the PTY_SPAWN line.
+#[test]
+fn redact_secret_assignments_unit_cases() {
+    use super::lifecycle::redact_secret_assignments;
+    use std::borrow::Cow;
+
+    // Secret-shaped assignments redact; the name stays, the value goes.
+    assert_eq!(
+        redact_secret_assignments("env PD_RTDB_TOKEN=abc123 serve"),
+        "env PD_RTDB_TOKEN=<redacted> serve"
+    );
+    // Case-insensitive name match, substring words (KEY inside MY_KEY).
+    assert_eq!(redact_secret_assignments("MY_KEY=v"), "MY_KEY=<redacted>");
+    assert_eq!(
+        redact_secret_assignments("githubtoken=abcdef"),
+        "githubtoken=<redacted>"
+    );
+    // First '=' splits: the whole value including further '=' goes.
+    assert_eq!(redact_secret_assignments("TOKEN=a=b"), "TOKEN=<redacted>");
+    // Dash/dot names count as env-shaped.
+    assert_eq!(
+        redact_secret_assignments("MY-KEY.SUFFIX=v"),
+        "MY-KEY.SUFFIX=<redacted>"
+    );
+    // Non-secret assignments keep their values.
+    assert_eq!(
+        redact_secret_assignments("PATH=/usr/bin HOME=/tmp"),
+        "PATH=/usr/bin HOME=/tmp"
+    );
+    // A string with nothing to redact is returned borrowed: the printed
+    // line stays byte-identical.
+    let unchanged = "sh -c 'echo --opt=x'";
+    assert!(matches!(
+        redact_secret_assignments(unchanged),
+        Cow::Borrowed(_)
+    ));
+    // Non-name tokens with '=' keep their values.
+    assert_eq!(
+        redact_secret_assignments("--opt=x url=no-secret"),
+        "--opt=x url=no-secret"
+    );
+    // Whitespace between tokens is preserved verbatim.
+    assert_eq!(
+        redact_secret_assignments("env  TOKEN=a   b"),
+        "env  TOKEN=<redacted>   b"
+    );
+    // The shell-quoted spawner shape seen in the macdaddy daemon log:
+    // every word single-quoted. The quotes stay; the value goes.
+    assert_eq!(
+        redact_secret_assignments("'env' 'PD_TASK_ID=t1' 'PD_RTDB_TOKEN_X=s3cr3t' 'claude'"),
+        "'env' 'PD_TASK_ID=t1' 'PD_RTDB_TOKEN_X=<redacted>' 'claude'"
+    );
+    assert_eq!(
+        redact_secret_assignments(r#""AUTH_KEY=v" next"#),
+        r#""AUTH_KEY=<redacted>" next"#
+    );
+    // An assignment inside a quoted `bash -c` payload, first word included.
+    assert_eq!(
+        redact_secret_assignments("bash -c 'MY_TOKEN=x make dev'"),
+        "bash -c 'MY_TOKEN=<redacted> make dev'"
+    );
+    // Empty and separator-only strings pass through.
+    assert!(matches!(redact_secret_assignments(""), Cow::Borrowed(_)));
+    assert!(matches!(redact_secret_assignments("  "), Cow::Borrowed(_)));
+}
