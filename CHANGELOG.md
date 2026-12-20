@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.4] - 2026-12-20
+
 ### Changed
 - deps: routine refresh. Rust `cargo update` (34 lock changes, including
   tokio 1.55, skrifa 0.50 and read-fonts 0.47 under swash 0.2.11) and
@@ -18,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuilt.
 
 ### Fixed
+- core: a width reflow keeps the cursor (and the saved cursor) on its own
+  text — the cursor follows its line when the line it sits on wraps or
+  moves up during a resize, and grid edits move cells in place instead of
+  rebuilding rows, so a text editor's cursor no longer lands one line
+  away from its text after narrowing the window (`082000c5`).
+- streaming: damage-only updates (`ScreenUpdate` frames that carry no
+  new output) are preserved instead of dropped by the session pump, and
+  adjacent damage ranges merge in place, so a viewer that repaints from
+  damage alone no longer misses a frame after an idle gap (`03688ff7`).
+- mux: the attach picker's keyboard shortcuts and footer hint line are
+  generated from one table, and its overlay painting reuses row buffers
+  instead of allocating per cell, so the hints can no longer drift from
+  the bindings and large pickers paint with fewer allocations
+  (`bf8ed58e`).
 - streaming: the `--enable-http` axum routes (`/ws`, `/stats`) now apply
   the same RFC 6455 §4.2.1 handshake validation as the websocket-only
   listeners: a `Sec-WebSocket-Key` that does not base64-decode to 16 bytes
@@ -25,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the validation lives in one helper shared by the tungstenite
   callback and both axum handlers. Card 01a291b5ad447183b783a999ec0d2fa3,
   found by mux-xr's 0.100.3 pin qualification — 0.100.3's ST-016 checks
-  applied to the websocket-only listeners only.
+  applied to the websocket-only listeners only (`d56e22a9`).
 - release: the Linux release binaries (`par-mux`, `par-term-streamer`,
   both x86_64 and aarch64) are now built with cargo-zigbuild against the
   glibc 2.17 targets, so distributions older than the build runner's
@@ -34,23 +50,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`scripts/check_glibc_baseline.py`) reads each built binary's version
   references and fails the cut above the 2.17 floor. Card
   01a27774feb77261b58b72c04e33402d; baseline decision O1 on card
-  01a27a5a42b47455b045dca9acc55258.
+  01a27a5a42b47455b045dca9acc55258 (`51f0776f`).
 - build: `make python-install` signs the wheel's installed `_native`
   module again. Its signing-path lookup ran a syncing `uv run`, which
   reinstalled the editable project over the fresh wheel, so the venv
   ended up loading (and the recipe signed) the source tree's possibly
   older `_native` build. The lookup now runs `uv run --no-sync`. Card
-  01a2946e3b6b7401b6ed46a44f835790.
+  01a2946e3b6b7401b6ed46a44f835790 (`12dbedb5`).
 - tests: the par-mux multi-server attach and `--list-servers` tests now
   wait for both daemons' discovery registry entries, not only their
   sockets, before reading the registry. A daemon binds its socket before
   it registers, so under host load the attach chooser saw one server and
-  attached instead of refusing. Card 01a294c48c4572039b807468e9e3a964.
+  attached instead of refusing. Card 01a294c48c4572039b807468e9e3a964
+  (`7a6e950f`).
 - mux: `par-mux --stop` against a daemon at its reader limit no longer
   fails with `Invalid argument (os error 22)` on macOS when the daemon's
   refusal closes the connection before the client sets its read
   timeout; the stop reads the buffered refusal and takes the signal
-  fallback as designed. Card 01a294fc0c2670c5be65372a1b4e6904.
+  fallback as designed. Card 01a294fc0c2670c5be65372a1b4e6904
+  (`1b6ca1b2`).
 - mux: the daemon's `[PTY_SPAWN]` log line no longer prints secret-shaped
   environment assignment values. A `NAME=value` token in the spawn
   command whose name matches TOKEN, SECRET, KEY, PASSWORD, PASS,
@@ -59,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name stays greppable and the shell, argv shape and non-secret
   assignments print exactly as before. The daemon log is world-readable
   (mode 0644), and worker spawners that put tokens on the command line
-  were leaking them into it. Card 01a2582406c3754f8262a7a47be50768.
+  were leaking them into it. Card 01a2582406c3754f8262a7a47be50768
+  (`a4508fb8`).
 
 ## [0.100.3] - 2026-12-19
 
@@ -4081,7 +4100,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...HEAD
+[0.100.4]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...v0.100.4
 [0.100.3]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...v0.100.3
 [0.100.2]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...v0.100.2
 [0.100.1]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.0...v0.100.1
