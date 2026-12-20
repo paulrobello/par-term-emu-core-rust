@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.3] - 2026-12-19
+
+Patch release: the streamer adversarial round-1 remediation — every finding
+(ST-001..ST-031) and improvement candidate (IMP-001..IMP-010) is closed —
+with OSC 8 hyperlinks now flowing end to end (pane emulators always stored
+them; the attach TUI re-emits them and the replay seed now carries them),
+one agent conversation belongs to one pane (a displaced claim stays on the
+roster marked superseded and resumes nothing), truncated tab labels show a
+hover tooltip with the full name, and the release process hardens: the
+crates.io publish is gated on packaged forms and the registry graph, and
+the two windows-latest mux CI legs are fixed. No Python API or C FFI change
+against 0.100.2; the observable additions are the OSC 8 hyperlinks in the
+replay seed and attach output.
+
 ### Fixed
 - streaming: the streamer adversarial round-1 low-severity findings
   (ST-009..ST-031) and the improvement candidates (IMP-001..IMP-010) are
@@ -39,12 +53,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decision: no `PAR_TERM_READ_WRITE` env twin — env must never escalate a
   server to writable — and IMP-010). The tungstenite-internal handshake
   rejections (oversized headers, >10 s handshakes) still close without an
-  HTTP response (documented decision, ST-017).
+  HTTP response (documented decision, ST-017). (`f811dd51`)
+- streaming: the streamer tunes glibc allocator arenas and thresholds at
+  startup so RSS settles within the bar after viewer churn. (`383d0ebd`)
+- streaming: bootstrap fails fast and diagnoses instead of half-starting.
+  (`53c38791`)
+- streaming: an out-of-range pane-N session id is refused instead of
+  silently mirroring the daemon's first pane; session admission is
+  documented. (`08e2301d`)
+- streaming: auth backoff is per-source and reset on success, and a session
+  shutdown closes the socket. (`cc4d0182`)
+- streaming: over-cap upload chunks are refused in place with
+  `upload_finished` naming the cap instead of breaking the session's
+  socket; upload begin/chunk/commit/abort are claimed by the owning
+  connection and refused for others; SIGTERM takes the graceful shutdown
+  path. (`b0ad4e71`)
+- streaming: a closed mirror returns its memory at once. A viewer that
+  connected and left cost the streamer about 42 MB of RSS that was never
+  returned: teardown only flagged the link closed, so the drain thread
+  stayed parked in its once-a-second status wait and every closed mirror
+  kept its whole terminal until the next poll — reconnecting viewers
+  stacked dead mirrors. Teardown now wakes the drain with a status query,
+  and a finished drain waits (bounded) for the terminal's release and calls
+  malloc_trim. (`d511dcfa`)
+- streaming: a joining viewer's stream resumes exactly where its snapshot
+  ends. A mid-flood join could lose or replay ~19,000 lines between
+  `Connected.initial_screen` and its first Output frame: the snapshot ran
+  before the subscription and the broadcaster sends the chunk the snapshot
+  already holds. The mirror drain counts the text it applies under the
+  write lock, the broadcaster counts what it sends, and the join subscribes
+  first, snapshots second, and hands the connection an OutputCut dropping
+  the overlapped head. (`ff9b9596`)
+- streaming: a session shutdown that precedes the broadcaster's first poll
+  still ends the loop — `shutdown()` used `notify_waiters()`, which stores
+  no permit, so the loop kept an Arc to the session, its terminal and its
+  scrollback alive for the life of the process. `notify_one()` stores it.
+  (`c4be93f6`)
+- streamer: a listen address that cannot be bound is a fatal startup error
+  naming host:port and the OS cause — the server task bound after the ready
+  banner existed, so a busy or privileged port left a running process with
+  a shell and no listener. (`0b9a770b`)
 - par-mux: hovering a truncated tab (or session-strip) label in the
   attach TUI now shows the full name in a one-row tooltip below the
   strip. The layout keeps each cell's full name beside its truncated
   text; a no-button hover on a truncated tab shows it, leaving the tab
-  (or any press, drag, modal, popup, or overlay) hides it.
+  (or any press, drag, modal, popup, or overlay) hides it. (`64d0a4a5`)
 - par-mux: one agent conversation belongs to one pane, enforced live. When
   a pane takes an agent session id or transcript path that another pane of
   the same agent still holds, the OLDER pane's claim is marked superseded:
@@ -56,7 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the roster but resumes nothing — no resume invocation, no per-agent table
   shape, no saved start command, and no `PAR_MUX_RESUME_SESSION_ID`; the
   pane restores as a plain live shell with a note on screen. Card
-  01a25c880e7f741293f04819398d3bfc.
+  01a25c880e7f741293f04819398d3bfc. (`236cfce7`)
 - par-mux: the attach TUI re-emits OSC 8 hyperlinks. Each pane emulator
   already stored the links its pane wrote, but the painter dropped them,
   so a labeled link (text differing from the URI) was unclickable in the
@@ -66,7 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linked run with OSC 8 open and close sequences (the `id` parameter is
   per pane and link, so a link wrapped across rows highlights as one). A
   URI with a control character or over 4096 bytes is painted unlinked. Card
-  01a28a821b59714c9248963095e5ef71.
+  01a28a821b59714c9248963095e5ef71. (`25d5f888`)
 - par-term-emu-core: `export_screen_restore_sequence` (the par-mux replay
   seed) now carries OSC 8 hyperlinks on screen and in the scrollback, so a
   client attaching to a pane, or re-seeding after a window switch or
@@ -74,17 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written after it attached. Each linked run is bracketed by OSC 8 open and
   close, closed at the row's end; a URI over 4096 bytes or holding a
   control character replays as plain text, and a link-free pane seeds
-  byte-identically. Card 01a28a9087677304.
-
-## [0.100.3] - 2026-12-17
-
-Patch release: the crates.io publish is gated on packaged forms and the
-registry graph, and the two windows-latest mux CI legs are fixed. par-mux
-moves to 0.100.3 with the rest of the train because its packaged form
-changed after 0.100.2 (the Windows fixes), which the new gate reports as
-STALE under the old version. No API, protocol, or FFI change against 0.100.2.
-
-### Fixed
+  byte-identically. Card 01a28a9087677304. (`d04011c5`)
 - par-mux: both windows-latest mux CI legs pass again. The attach render
   fixture's fake-daemon socket name carried only a tag and the pid, so the
   one test that binds two fake daemons in sequence met the daemon bind
