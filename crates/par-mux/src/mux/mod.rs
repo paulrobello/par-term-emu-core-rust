@@ -67,6 +67,8 @@ pub mod shutdown_inhibit;
 pub mod skill_installer;
 pub mod subprocess;
 #[cfg(test)]
+pub(crate) mod test_log;
+#[cfg(test)]
 pub(crate) mod test_wait;
 pub mod theme;
 pub mod tree;

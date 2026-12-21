@@ -896,38 +896,12 @@ mod tests {
     /// PT-046: a hook whose command fails (exit 3) or is missing (the
     /// shell's 127) is logged at reap time, naming the plugin and the
     /// event, instead of vanishing silently. One test because both cases
-    /// share the process-global logger: a second `set_logger_racy` would
-    /// fail once the first test installed its capture.
+    /// share the process-global logger via `mux::test_log`.
     #[test]
     #[cfg(unix)]
     fn a_failed_or_missing_hook_command_is_logged_not_silent() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        static CAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        static CAPTURE: Capture = Capture;
-        struct Capture;
-        impl log::Log for Capture {
-            fn enabled(&self, metadata: &log::Metadata) -> bool {
-                metadata.level() <= log::Level::Warn
-            }
-            fn log(&self, record: &log::Record) {
-                if record.level() <= log::Level::Warn {
-                    CAPTURED
-                        .lock()
-                        .unwrap()
-                        .push(format!("{} {}", record.level(), record.args()));
-                }
-            }
-            fn flush(&self) {}
-        }
-        ONCE.call_once(|| {
-            // SAFETY (log's set_logger_racy contract): the single Once is
-            // the only set attempt in this binary; the logger itself is a
-            // stateless lock-protected sink.
-            unsafe {
-                let _ = log::set_logger_racy(&CAPTURE);
-            };
-            log::set_max_level(log::LevelFilter::Warn);
-        });
+        let _window = crate::mux::test_log::lock_window();
+        crate::mux::test_log::clear();
 
         let dir = tempfile::tempdir().expect("temp dir");
         for (name, command) in [("p3", "exit 3"), ("pmiss", "definitely-not-a-binary-xyz")] {
@@ -953,7 +927,7 @@ mod tests {
         }
         swap_engine(previous);
         assert_eq!(engine.hooks_running(), 0, "both failed hooks are reaped");
-        let lines = CAPTURED.lock().unwrap();
+        let lines = crate::mux::test_log::lines();
         assert!(
             lines
                 .iter()
