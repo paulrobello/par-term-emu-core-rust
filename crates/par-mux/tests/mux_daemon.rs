@@ -1987,6 +1987,7 @@ fn accept_emfile_keeps_the_daemon_serving() {
 /// accept loop survives, so control clients (including `--stop`) keep
 /// working. Pre-fix the daemon spent its last descriptors on panes and
 /// refused every control client.
+#[cfg(unix)]
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {

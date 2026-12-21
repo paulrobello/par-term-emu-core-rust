@@ -66,7 +66,7 @@ pub mod shutdown_inhibit;
 #[cfg(feature = "mux-bin")]
 pub mod skill_installer;
 pub mod subprocess;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_log;
 #[cfg(test)]
 pub(crate) mod test_wait;
