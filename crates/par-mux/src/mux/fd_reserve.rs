@@ -1,0 +1,155 @@
+//! PT-020: a file-descriptor reserve that keeps the daemon's accept loop
+//! alive under a low `RLIMIT_NOFILE`.
+//!
+//! Without a reserve, pane spawns spend the last free descriptors until
+//! `accept` fails EMFILE and every control client is refused — including
+//! `--stop`, which is how a wedged daemon becomes an unstoppable one (the
+//! finding came out of par-term adversarial round 1). At bind the daemon
+//! takes a protected pool of dummy descriptors; a pane spawn is admitted
+//! only when [`PROBE`] more descriptors can be taken BESIDES the pool,
+//! which measures the pane's real need against the table without ever
+//! spending the reserve. The pool refills lazily as panes close and free
+//! descriptors, and the refusal is a named, clean error instead of an
+//! accept-loop starvation.
+
+#![cfg(unix)]
+
+/// Descriptors the reserve holds for the accept loop, a control client's
+/// streams, and the log — never spent on panes.
+pub(crate) const RESERVE: usize = 8;
+
+/// Headroom a pane must be able to draw besides the reserve before a
+/// spawn is admitted: a pane's PTY master, its child side, and the
+/// reader's pipes take three or so descriptors each.
+const PROBE: usize = 6;
+
+use parking_lot::Mutex;
+use std::os::fd::AsRawFd;
+
+static POOL: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// The soft `RLIMIT_NOFILE`, or `None` when the call fails.
+fn soft_nofile() -> Option<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit(2) with a valid out-pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        Some(limit.rlim_cur)
+    } else {
+        None
+    }
+}
+
+/// Duplicate one dummy descriptor (of a private /dev/null handle), or
+/// `None` when the table is exhausted.
+fn take_dummy() -> Option<i32> {
+    let base = std::fs::File::open("/dev/null").ok()?;
+    // SAFETY: dup(2) of a live descriptor; the duplicate outlives `base`.
+    let copy = unsafe { libc::dup(base.as_raw_fd()) };
+    if copy < 0 {
+        None
+    } else {
+        Some(copy)
+    }
+}
+
+/// Close a pool descriptor.
+fn drop_dummy(fd: i32) {
+    // SAFETY: closing a descriptor the pool owns.
+    unsafe {
+        libc::close(fd);
+    }
+}
+
+/// Arm the reserve at daemon bind: hold [`RESERVE`] dummies for the
+/// accept loop's sake. The pool stays at the reserve — pane admission is
+/// probed against live headroom, not spent from the pool.
+pub(crate) fn arm() {
+    let mut pool = POOL.lock();
+    if !pool.is_empty() {
+        return;
+    }
+    let target = soft_nofile()
+        .map(|soft| (soft / 8).clamp(8, 64) as usize)
+        .unwrap_or(RESERVE);
+    let target = target.min(RESERVE);
+    for _ in 0..target {
+        match take_dummy() {
+            Some(fd) => pool.push(fd),
+            None => break,
+        }
+    }
+    if pool.len() < RESERVE {
+        log::warn!(
+            "par-mux: file-descriptor reserve is thin ({} held) — a tight \
+             table at bind",
+            pool.len()
+        );
+    }
+}
+
+/// Pool descriptors currently held (test observation only — admission is
+/// probed, never measured).
+#[cfg(test)]
+pub(crate) fn held() -> usize {
+    POOL.lock().len()
+}
+
+/// Answer whether a new pane may spawn: top the reserve up from the
+/// process's current headroom (panes that closed freed descriptors),
+/// then probe [`PROBE`] descriptors BESIDES the reserve — a probe taking
+/// the table's real free descriptors. Probes are closed again; a pane
+/// admitted here draws from the headroom the probe measured. Refusal is
+/// the named [`crate::mux::pane::MuxError::FdReserveSpent`] contract.
+pub(crate) fn admit_pane() -> Result<(), crate::mux::pane::MuxError> {
+    {
+        let mut pool = POOL.lock();
+        while pool.len() < RESERVE {
+            match take_dummy() {
+                Some(fd) => pool.push(fd),
+                None => break,
+            }
+        }
+    }
+    // Probe real headroom: descriptors the reserve does not already hold.
+    let mut probes: Vec<i32> = Vec::with_capacity(PROBE);
+    while probes.len() < PROBE {
+        match take_dummy() {
+            Some(fd) => probes.push(fd),
+            None => break,
+        }
+    }
+    let ok = probes.len() >= PROBE;
+    for fd in probes {
+        drop_dummy(fd);
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err(crate::mux::pane::MuxError::FdReserveSpent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One test because the pool is process-global: arming is a no-op the
+    /// second time, the reserve holds its target on a roomy table, and
+    /// admission probes real headroom without spending the reserve.
+    /// (A true-exhaustion refusal is proven by the ulimit integration
+    /// test in mux_daemon; this unit pins the accounting.)
+    #[test]
+    fn the_reserve_arms_once_and_admission_probes_headroom() {
+        arm();
+        let first = held();
+        assert!(first >= RESERVE, "the pool armed: {first}");
+        arm();
+        assert_eq!(held(), first, "a second arm is a no-op");
+        admit_pane().expect("a roomy table admits");
+        admit_pane().expect("admission never spends the reserve");
+        assert_eq!(held(), first, "admission leaves the reserve intact");
+    }
+}

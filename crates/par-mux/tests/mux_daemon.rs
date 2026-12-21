@@ -1982,6 +1982,101 @@ fn accept_emfile_keeps_the_daemon_serving() {
     common::sigterm_clean(&mut child);
 }
 
+/// PT-020: under a hard-capped descriptor table the daemon refuses NEW
+/// panes with the named contract once the fd reserve is spent — and the
+/// accept loop survives, so control clients (including `--stop`) keep
+/// working. Pre-fix the daemon spent its last descriptors on panes and
+/// refused every control client.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
+    use par_mux::mux::MuxClient;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let fixture = MuxFixture::new("fdgate");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .arg("--socket")
+        .arg(fixture.socket())
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .arg("--foreground")
+        .env_remove("PAR_MUX_ENV")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Cap the table at 48 descriptors HARD, so the daemon's own
+    // soft-limit raise cannot undo the scarcity.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_max = 64;
+            limit.rlim_cur = 64;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = common::DaemonGuard::wrap(command.spawn().expect("low-limit daemon spawns"));
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("daemon accepts");
+    let reply = client
+        .send_checked("new-session -s fdgate")
+        .expect("the daemon answers the first new-session");
+    assert!(
+        reply.ok,
+        "the first pane spawns under the 64-descriptor cap: {:?}",
+        reply.body
+    );
+
+    // Split panes until the gate refuses (or the cap runs out of
+    // attempts): each pane spends PTY descriptors against the reserve.
+    let mut refused = false;
+    for _ in 0..40 {
+        let reply = client
+            .send_checked("split-window -h -t fdgate -d 'sleep 60'")
+            .expect("the daemon answers every split");
+        if !reply.ok {
+            assert!(
+                reply
+                    .body
+                    .iter()
+                    .any(|line| line.contains("file descriptor limit")),
+                "the refusal names the contract: {:?}",
+                reply.body
+            );
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "a 64-descriptor daemon must reach the gate");
+
+    // The point of the reserve: the accept loop still works — a control
+    // client gets served, and `--stop` reaps the daemon.
+    let reply = client
+        .send_checked("list-sessions")
+        .expect("the daemon still answers with a spent reserve");
+    assert!(reply.ok, "list-sessions succeeds: {:?}", reply.body);
+
+    drop(client);
+    let status = Command::new(env!("CARGO_BIN_EXE_par-mux"))
+        .arg("--socket")
+        .arg(fixture.socket())
+        .arg("--stop")
+        .env_remove("PAR_MUX_ENV")
+        .status()
+        .expect("--stop runs");
+    assert!(status.success(), "--stop reaches the daemon: {status:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().expect("daemon is waitable").is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// SEC-104: a control line over the 1 MiB budget is answered with one
 /// `%error` block and the connection is closed — and the daemon keeps
 /// serving other clients afterwards. This is the complete-line case; the

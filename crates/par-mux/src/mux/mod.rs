@@ -28,6 +28,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod emit;
 pub mod events;
+pub(crate) mod fd_reserve;
 #[path = "agent/foreground.rs"]
 pub(crate) mod foreground;
 #[path = "agent/git_status.rs"]

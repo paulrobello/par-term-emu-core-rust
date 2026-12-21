@@ -140,7 +140,7 @@ their own `par-mux` crate:
 cargo install par-mux --features mux-bin,attach
 ```
 
-At startup the daemon raises its `RLIMIT_NOFILE` soft limit toward the hard limit (Unix), logging the old and new values — an inherited launchd-style limit of 256 descriptors caps the daemon near 60 panes (~4 descriptors each), which the raise removes. An unbounded hard limit is treated as 8192.
+At startup the daemon raises its `RLIMIT_NOFILE` soft limit toward the hard limit (Unix), logging the old and new values — an inherited launchd-style limit of 256 descriptors caps the daemon near 60 panes (~4 descriptors each), which the raise removes. An unbounded hard limit is treated as 8192. When the table is still tight, the daemon holds a small descriptor reserve (PT-020): a pane spawn is admitted only when the table can still spare a pane's worth of descriptors besides the reserve, so the accept loop keeps answering — control clients and `--stop` included — and a refused spawn fails with the named `file descriptor limit reached` contract instead of starving the server.
 
 ## Command Line
 

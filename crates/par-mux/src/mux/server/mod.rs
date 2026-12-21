@@ -385,6 +385,11 @@ impl MuxServer {
     pub fn bind_with_tree(path: &Path, tree: MuxTree) -> std::io::Result<Self> {
         #[cfg(unix)]
         raise_nofile_soft_limit();
+        // PT-020: after the soft-limit raise, take the descriptor pool the
+        // pane-spawn gate spends from — the accept loop keeps its reserve
+        // even when the hard limit itself is small.
+        #[cfg(unix)]
+        crate::mux::fd_reserve::arm();
         prepare_socket_path(path)?;
         let listener = Arc::new(bind_local_listener(path)?);
         // PM-018: a save-failed marker left by a previous daemon on this

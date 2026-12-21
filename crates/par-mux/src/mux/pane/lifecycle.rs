@@ -556,12 +556,17 @@ impl PaneFactory for ShellPaneFactory {
         command: Option<&str>,
         context: &SpawnContext<'_>,
     ) -> Result<MuxPane, MuxError> {
+        // PT-020: a pane the table cannot afford is refused with the named
+        // contract before any descriptor is spent — the accept loop keeps
+        // its reserve, and `--stop` keeps working under a low limit.
+        #[cfg(unix)]
+        crate::mux::fd_reserve::admit_pane()?;
         let endpoint = self.bind_pane_endpoint(id);
         let pane_socket = endpoint.as_ref().map(|e| e.socket_path_string());
         let (mut session, grant) =
             self.configured_session(id, cols, rows, context, pane_socket.as_deref());
 
-        match command.or(self.default_command.as_deref()) {
+        let spawned = match command.or(self.default_command.as_deref()) {
             Some(cmd) => {
                 let shell = PtySession::get_default_shell();
                 // POSIX shells take `-c <cmd>`; cmd.exe takes `/C <cmd>` —
@@ -571,10 +576,11 @@ impl PaneFactory for ShellPaneFactory {
                 let run_flag = "/C";
                 #[cfg(not(windows))]
                 let run_flag = "-c";
-                session.spawn(&shell, &[run_flag, cmd])?;
+                session.spawn(&shell, &[run_flag, cmd])
             }
-            None => session.spawn_shell()?,
-        }
+            None => session.spawn_shell(),
+        };
+        spawned?;
 
         let mut created = Self::finish_pane(
             id,

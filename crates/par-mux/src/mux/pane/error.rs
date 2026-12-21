@@ -55,6 +55,10 @@ pub enum MuxError {
     /// `kill-workspace` without `-g` on a repo workspace that still has
     /// open linked worktree workspaces (listed).
     GroupCloseRequired(WorkspaceId, Vec<WorkspaceId>),
+    /// PT-020: the daemon's file-descriptor reserve is spent — a new pane
+    /// would starve the accept loop, so the spawn is refused with the
+    /// named contract instead of eating the last descriptors.
+    FdReserveSpent,
 }
 
 impl std::fmt::Display for MuxError {
@@ -122,6 +126,13 @@ impl std::fmt::Display for MuxError {
                     f,
                     "workspace {id} has linked worktree workspaces ({}); use -g to close the group",
                     linked.join(", ")
+                )
+            }
+            MuxError::FdReserveSpent => {
+                write!(
+                    f,
+                    "file descriptor limit reached: close panes to free capacity (the \
+                     daemon keeps a small reserve so its accept loop survives)"
                 )
             }
         }
