@@ -106,7 +106,7 @@ pub use tree::{MuxSession, MuxTree, MuxWindow, MuxWorkspace, WorktreeLink};
 
 /// `s` without its control characters (C0, DEL, C1 — `char::is_control`)
 /// and without the bidi/invisible format characters
-/// ([`is_spoofing_format_char`]). User-supplied names and titles are
+/// (`is_spoofing_format_char`). User-supplied names and titles are
 /// echoed into the status row and `par-mux -c` stdout verbatim, so an
 /// embedded ESC or BEL would reach the viewer's terminal as a live
 /// sequence (SEC-209), and a bidi override reorders everything after it
