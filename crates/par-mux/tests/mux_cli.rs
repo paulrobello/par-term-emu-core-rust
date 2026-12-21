@@ -2810,6 +2810,26 @@ fn status_without_a_daemon_hints_and_exits_one() {
     );
 }
 
+/// PT-007: `--stop` against nothing running is a failed command — exit 1
+/// with the same clean message, the contract `--cmd` already honors.
+#[test]
+fn stop_without_a_daemon_exits_one() {
+    let fixture = MuxFixture::new("clistopnone");
+    let socket = fixture.socket().to_str().unwrap();
+    let run = par_mux(&["--socket", socket, "--stop"]);
+    assert_eq!(
+        run.code,
+        Some(1),
+        "a no-daemon stop must fail: {:?}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("no daemon running"),
+        "the reason stays on stderr: {:?}",
+        run.stderr
+    );
+}
+
 /// Pin everything a start would touch inside `scratch`: the default socket
 /// directory, the temp directory and the home directory, with no pane or
 /// desktop hand-off env.

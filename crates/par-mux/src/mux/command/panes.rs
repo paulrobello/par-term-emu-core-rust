@@ -43,9 +43,17 @@ pub(super) fn parse_report_state(a: &Args<'_>) -> Result<MuxCommand, String> {
     let state = match a.flag("-s") {
         Some(raw) => {
             let state = raw.trim();
-            if !matches!(state, "working" | "blocked" | "question" | "done" | "idle") {
+            // PT-023: `unknown` is the hook vocabulary's explicit no-op
+            // (the absence of a claim) — the control verb accepts the same
+            // word for the same meaning instead of running a second
+            // vocabulary.
+            if !matches!(
+                state,
+                "working" | "blocked" | "question" | "done" | "idle" | "unknown"
+            ) {
                 return Err(format!(
-                    "{}: invalid state: {state} (working, blocked, question, done, or idle)",
+                    "{}: invalid state: {state} (working, blocked, question, done, idle, or \
+                     unknown)",
                     a.name
                 ));
             }

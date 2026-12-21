@@ -160,6 +160,12 @@ impl MuxClient {
     /// owns (`legacy_socket_is_trustworthy`) — it sits in the shared temp
     /// dir — and the connect itself verifies the serving daemon's euid.
     pub fn connect_or_spawn(name: &str) -> io::Result<Self> {
+        // PT-021: a library client bypasses the CLI's clap parser, so the
+        // daemon-name rules gate here — without them a name like
+        // `sub/../../trav` places the daemon socket outside the socket
+        // directory.
+        crate::mux::ipc::validate_daemon_name(name)
+            .map_err(|reason| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason))?;
         let path = default_socket_path(name);
         #[cfg(unix)]
         let legacy = std::env::var_os("XDG_RUNTIME_DIR")

@@ -11,7 +11,10 @@ use std::io::IsTerminal;
 use super::{effective, update_cli, Cli};
 
 /// How long --stop/--restart wait for the old daemon to release its socket.
-const STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// PT-025: the same budget a control client gives a command reply
+/// (`client::REPLY_TIMEOUT`) — a frozen (SIGSTOPped) daemon wedges both
+/// paths equally, so the stop must not hang three times longer than --cmd.
+const STOP_DEADLINE: std::time::Duration = par_mux::mux::client::REPLY_TIMEOUT;
 
 /// How long a detached start's launcher waits for its daemon's socket.
 #[cfg(unix)]
@@ -96,8 +99,9 @@ fn stop_on_connection(
     // Read through the reply block so a refusal surfaces as an error
     // instead of a silent wait for a daemon that will never exit. The
     // read stays bounded by the shared deadline (PM-003).
-    writeln!(writer, "kill-server")?;
-    writer.flush()?;
+    if let Err(err) = writeln!(writer, "kill-server").and_then(|()| writer.flush()) {
+        return mid_stop_connection_error(path, err);
+    }
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -123,7 +127,11 @@ fn stop_on_connection(
                 }
                 continue;
             }
-            Err(err) => return Err(err),
+            // PT-024: a concurrent winner's stop closes the daemon
+            // mid-flight; if the daemon is gone the stop succeeded from
+            // this caller's point of view, and a live daemon that closed
+            // on us still gets a named error instead of a raw OS string.
+            Err(err) => return mid_stop_connection_error(path, err),
         }
         if line.starts_with("%error") {
             return Err(std::io::Error::other("the daemon refused kill-server"));
@@ -159,6 +167,30 @@ fn stop_on_connection(
         )));
     }
     Ok(true)
+}
+
+/// PT-024: two concurrent `--stop` calls race — the winner's kill closes
+/// the daemon while the loser's write or reply read is in flight, and the
+/// loser used to die with a raw `Error: Broken pipe (os error 32)`. A
+/// lost connection counts as success only when the daemon is really gone;
+/// a live daemon that closed on us gets a named error instead.
+fn mid_stop_connection_error(path: &std::path::Path, err: std::io::Error) -> std::io::Result<bool> {
+    match err.kind() {
+        std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::ConnectionAborted
+        | std::io::ErrorKind::UnexpectedEof => {
+            if par_mux::mux::connect_local_stream(path).is_ok() {
+                Err(std::io::Error::other(format!(
+                    "the daemon on {} closed the connection mid-stop",
+                    path.display()
+                )))
+            } else {
+                Ok(true)
+            }
+        }
+        _ => Err(err),
+    }
 }
 
 /// PM-029: `--stop` against a daemon at the reader limit — kill-server
@@ -509,13 +541,22 @@ impl DaemonLaunch {
         };
         let socket = self.path.clone();
         let at_capacity = || par_mux::mux::discovery::registered_pid(&registry_base, &socket);
-        if stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity)? {
+        let stopped = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity)?;
+        if self.cli.stop {
+            // PT-007: stopping an absent daemon is a failed command — the
+            // same contract `--cmd` already honors — not a success with a
+            // consolation message.
+            if stopped {
+                eprintln!("par-mux: stopped the daemon on {}", self.path.display());
+                return Ok(Some(std::process::ExitCode::SUCCESS));
+            }
+            eprintln!("par-mux: no daemon running on {}", self.path.display());
+            return Ok(Some(std::process::ExitCode::FAILURE));
+        }
+        if stopped {
             eprintln!("par-mux: stopped the daemon on {}", self.path.display());
         } else {
             eprintln!("par-mux: no daemon running on {}", self.path.display());
-        }
-        if self.cli.stop {
-            return Ok(Some(std::process::ExitCode::SUCCESS));
         }
         // Pre-fork, on the still-open terminal: what the detached fresh
         // daemon will restore. After the fork its stderr leaves the
@@ -998,12 +1039,14 @@ impl Serving {
         #[cfg(unix)]
         if std::env::var_os("PAR_MUX_DIE_WITH_PARENT").is_some() {
             let shutdown = server.shutdown_signal();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                // SAFETY: getppid is a trivially safe syscall wrapper.
-                if unsafe { libc::getppid() } == 1 {
-                    shutdown.request();
-                    return;
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    // SAFETY: getppid is a trivially safe syscall wrapper.
+                    if unsafe { libc::getppid() } == 1 {
+                        shutdown.request();
+                        return;
+                    }
                 }
             });
         }
@@ -1905,5 +1948,33 @@ mod stop_daemon_tests {
             "SIGTERM killed the stand-in ({status})"
         );
         holder.join().unwrap();
+    }
+
+    /// PT-024: a lost connection (the winner's kill closed the daemon
+    /// mid-flight) reads as success only when the daemon is really gone;
+    /// a live peer that closed on us is a named error, and any other kind
+    /// propagates untouched.
+    #[test]
+    fn a_lost_connection_mid_stop_resolves_by_whether_the_daemon_remains() {
+        use super::mid_stop_connection_error;
+        let base = tempfile::tempdir().unwrap();
+        let gone = base.path().join("gone.sock");
+        let err = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        let stopped = mid_stop_connection_error(&gone, err)
+            .expect("a lost connection with no daemon left is success");
+        assert!(stopped, "the daemon is gone: the stop succeeded");
+        let live = base.path().join("live.sock");
+        let _listener = par_mux::mux::bind_local_listener(&live).unwrap();
+        let err = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let err = mid_stop_connection_error(&live, err)
+            .expect_err("a live peer that closed mid-stop is a named error");
+        assert!(
+            err.to_string().contains("closed the connection mid-stop"),
+            "the error names the loss: {err}"
+        );
+        let err = std::io::Error::other("unrelated");
+        let err = mid_stop_connection_error(&gone, err)
+            .expect_err("an unrelated error propagates untouched");
+        assert_eq!(err.to_string(), "unrelated");
     }
 }

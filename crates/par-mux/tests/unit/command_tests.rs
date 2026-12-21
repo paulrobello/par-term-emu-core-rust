@@ -3928,10 +3928,18 @@ fn report_state_without_s_is_the_clear_form() {
 
 #[test]
 fn report_state_rejects_unknown_states() {
-    // `unknown` is the absence of a claim, never a stored state — the clear
-    // form is `-s` omitted, not `-s unknown`. (`-s` with no following word
-    // reads as omitted under the shared flag grammar, the clear form.)
-    for raw in ["unknown", "WORKING", "banana"] {
+    // PT-023: `unknown` is the hook vocabulary's explicit no-op (the
+    // absence of a claim — never written, never broadcast), so the control
+    // verb accepts the same word for the same meaning. Omitting `-s`
+    // stays the clear form; a real state outside the set still refuses.
+    let command = parse_command("report-state -t %3 -s unknown").expect("unknown parses");
+    match command {
+        MuxCommand::ReportState {
+            state: Some(state), ..
+        } => assert_eq!(state, "unknown"),
+        other => panic!("not a report-state with state: {other:?}"),
+    }
+    for raw in ["WORKING", "banana"] {
         assert!(
             parse_command(&format!("report-state -t %3 -s {raw}")).is_err(),
             "{raw} must not parse"
@@ -4325,6 +4333,24 @@ fn a_value_flag_at_end_of_line_requires_a_value() {
     assert!(parse_command("new-session -d -s work").is_ok());
     // A value flag after `--` belongs to the tail and is not a flag.
     assert!(parse_command("new-session -d -- -s").is_ok());
+}
+
+/// PT-022: a dangling `-t` on the list verbs is the same PM-019 usage
+/// error — the query must not run untargeted with exit 0.
+#[test]
+fn a_dangling_target_flag_on_the_list_verbs_requires_a_value() {
+    for line in ["list-windows -t", "list-panes -t"] {
+        let err = parse_command(line).unwrap_err();
+        assert!(
+            err.contains("requires a value"),
+            "{line}: a dangling -t is a usage error: {err}"
+        );
+    }
+    // A quoted empty value still reaches the non-empty guard (a distinct,
+    // deliberate error), proving the new check fires only on a MISSING
+    // value.
+    let err = parse_command("list-windows -t ''").unwrap_err();
+    assert!(err.contains("non-empty"), "quoted empty: {err}");
 }
 
 /// PM-031: set-environment names outside the portable grammar

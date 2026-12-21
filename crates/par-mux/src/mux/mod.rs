@@ -111,7 +111,7 @@ pub use tree::{MuxSession, MuxTree, MuxWindow, MuxWorkspace, WorktreeLink};
 /// sequence (SEC-209), and a bidi override reorders everything after it
 /// (PM-027: `safe\u{202E}txt.exe` reads as `exe.txt.fats`). Borrowed
 /// when `s` is already clean.
-pub(crate) fn strip_controls(s: &str) -> std::borrow::Cow<'_, str> {
+pub fn strip_controls(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars()
         .any(|c| char::is_control(c) || is_spoofing_format_char(c))
     {

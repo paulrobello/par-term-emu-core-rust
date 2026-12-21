@@ -125,6 +125,28 @@ pub fn parse_manifest(text: &str) -> Result<PluginManifest, String> {
     if manifest.version.is_empty() {
         return Err("plugin version is required".to_string());
     }
+    // PT-006: version, description, and hook commands are free text that
+    // reach the operator's terminal (the install preview, `plugin list`,
+    // the daemon log) — refuse a manifest that carries control or
+    // bidi-spoofing characters rather than rendering it inert later.
+    for (field, value) in [
+        ("version", &manifest.version),
+        ("description", &manifest.description),
+    ] {
+        if crate::mux::strip_controls(value) != value.as_str() {
+            return Err(format!(
+                "plugin {field} carries control or bidi-spoofing characters"
+            ));
+        }
+    }
+    for hook in &manifest.hooks {
+        if crate::mux::strip_controls(&hook.command) != hook.command {
+            return Err(format!(
+                "the {:?} hook command carries control or bidi-spoofing characters",
+                hook.event
+            ));
+        }
+    }
     if manifest.hooks.is_empty() {
         return Err("a plugin declares at least one [[hook]]".to_string());
     }
@@ -184,7 +206,7 @@ pub struct PluginEngine {
     plugins: Vec<LoadedPlugin>,
     /// Running hook children with their kill deadlines. Guarded because
     /// dispatch fires from broadcast paths on many threads.
-    running: Mutex<Vec<(std::process::Child, std::time::Instant)>>,
+    running: Mutex<Vec<(std::process::Child, std::time::Instant, String)>>,
 }
 
 impl PluginEngine {
@@ -241,7 +263,7 @@ impl PluginEngine {
                 Ok(manifest) if manifest.name == name => {
                     log::info!(
                         "par-mux: plugin {name} v{} loaded ({} hooks)",
-                        manifest.version,
+                        crate::mux::strip_controls(&manifest.version),
                         manifest.hooks.len()
                     );
                     plugins.push(LoadedPlugin {
@@ -291,7 +313,17 @@ impl PluginEngine {
         {
             let mut running = self.running.lock();
             // Reap finished children first so the budget counts live ones.
-            running.retain_mut(|(child, _)| child.try_wait().ok().flatten().is_none());
+            // PT-046: a non-success exit is logged, never dropped silently
+            // — a missing command surfaces as the shell's 127 here.
+            running.retain_mut(|(child, _, label)| match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        log::warn!("par-mux: {label} failed: {status}");
+                    }
+                    false
+                }
+                Ok(None) | Err(_) => true,
+            });
             if running.len() >= MAX_RUNNING_HOOKS {
                 log::warn!(
                     "par-mux: plugin {} dropped a {:?} event: {} hooks already running",
@@ -319,6 +351,7 @@ impl PluginEngine {
                         child,
                         std::time::Instant::now()
                             + std::time::Duration::from_millis(hook.effective_timeout_ms()),
+                        format!("plugin {} hook {:?}", plugin.manifest.name, hook.event),
                     ));
                     true
                 }
@@ -351,13 +384,26 @@ impl PluginEngine {
     /// loop's idle tick.
     pub fn reap_expired(&self) {
         let mut running = self.running.lock();
-        running.retain_mut(|(child, deadline)| {
+        running.retain_mut(|(child, deadline, label)| {
             if std::time::Instant::now() >= *deadline {
+                // PT-046: the timeout kill is logged like any other
+                // failure, naming the hook that was killed.
+                log::warn!("par-mux: {label} timed out; killed at its deadline");
                 let _ = child.kill();
                 let _ = child.wait();
                 return false;
             }
-            child.try_wait().ok().flatten().is_none()
+            // PT-046: a non-success exit is logged, never dropped
+            // silently — a missing command surfaces as the shell's 127.
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        log::warn!("par-mux: {label} failed: {status}");
+                    }
+                    false
+                }
+                Ok(None) | Err(_) => true,
+            }
         });
     }
 }
@@ -845,6 +891,81 @@ mod tests {
         swap_engine(previous);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "sessions-changed");
         engine.reap_expired();
+    }
+
+    /// PT-046: a hook whose command fails (exit 3) or is missing (the
+    /// shell's 127) is logged at reap time, naming the plugin and the
+    /// event, instead of vanishing silently. One test because both cases
+    /// share the process-global logger: a second `set_logger_racy` would
+    /// fail once the first test installed its capture.
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_or_missing_hook_command_is_logged_not_silent() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        static CAPTURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        static CAPTURE: Capture = Capture;
+        struct Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, metadata: &log::Metadata) -> bool {
+                metadata.level() <= log::Level::Warn
+            }
+            fn log(&self, record: &log::Record) {
+                if record.level() <= log::Level::Warn {
+                    CAPTURED
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} {}", record.level(), record.args()));
+                }
+            }
+            fn flush(&self) {}
+        }
+        ONCE.call_once(|| {
+            // SAFETY (log's set_logger_racy contract): the single Once is
+            // the only set attempt in this binary; the logger itself is a
+            // stateless lock-protected sink.
+            unsafe {
+                let _ = log::set_logger_racy(&CAPTURE);
+            };
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (name, command) in [("p3", "exit 3"), ("pmiss", "definitely-not-a-binary-xyz")] {
+            let plugin_dir = dir.path().join(name);
+            std::fs::create_dir_all(&plugin_dir).unwrap();
+            std::fs::write(
+                plugin_dir.join(MANIFEST_NAME),
+                format!("name = \"{name}\"\nversion = \"1\"\n[[hook]]\nevent = \"sessions-changed\"\ncommand = \"{command}\"\n"),
+            )
+            .unwrap();
+            trust(dir.path(), name, true);
+        }
+        let engine = PluginEngine::load(dir.path());
+        assert_eq!(engine.plugins().len(), 2);
+        let previous = swap_engine(Some(engine.clone()));
+        dispatch_notification(&par_term_emu_core::tmux_control::TmuxNotification::SessionsChanged);
+        // The reap passes run on the cadence worker; drive them directly,
+        // bounded, until both children are collected.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while engine.hooks_running() > 0 && std::time::Instant::now() < deadline {
+            engine.reap_expired();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        swap_engine(previous);
+        assert_eq!(engine.hooks_running(), 0, "both failed hooks are reaped");
+        let lines = CAPTURED.lock().unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("plugin p3 hook") && line.contains("exit status: 3")),
+            "the exit-3 failure is logged with the plugin and event: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("plugin pmiss hook") && line.contains("127")),
+            "the shell's 127 is logged: {lines:?}"
+        );
     }
 
     #[test]

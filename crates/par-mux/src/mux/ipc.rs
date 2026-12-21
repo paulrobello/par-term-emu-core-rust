@@ -1026,13 +1026,48 @@ fn remove_remnant(path: &Path) -> io::Result<()> {
     }
 }
 
+/// PT-021: the daemon-name rules, shared by the CLI's `parse_daemon_name`
+/// and the library's socket-path join. A NAME is joined into
+/// `par-mux-<NAME>.sock` under the private socket directory, so a separator
+/// or dot-segment would escape the directory; absolute paths are addressed
+/// directly (`attach <name|path>`) and never reach the join. The CLI
+/// parser enforces this through clap; the library entry
+/// `MuxClient::connect_or_spawn` enforces it here, so a library client
+/// cannot place a socket outside the per-user socket directory.
+pub fn validate_daemon_name(value: &str) -> Result<(), String> {
+    if std::path::Path::new(value).is_absolute() {
+        return Err(format!(
+            "invalid daemon name {value:?}: a daemon NAME must be relative — \
+             pass --socket for a path"
+        ));
+    }
+    let safe = !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if safe {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid daemon name {value:?}: use letters, digits, . _ - or pass --socket for a path"
+        ))
+    }
+}
+
 /// The default socket path for a server named `name`, namespaced per user.
 ///
 /// Unix prefers `$XDG_RUNTIME_DIR` (per-user by definition) and falls back to
 /// a per-UID directory under the temp dir — see `uid_socket_dir` for why
 /// the fallback is not the temp dir itself; Windows uses the (per-user) temp
 /// dir as the marker-file location the pipe name is derived from.
+///
+/// The name must pass [`validate_daemon_name`] — the CLI's clap parser
+/// enforces the same rules (`parse_daemon_name`, which delegates here), but
+/// a library client bypasses clap, so the gate lives here (PT-021).
 pub fn default_socket_path(name: &str) -> PathBuf {
+    debug_assert!(validate_daemon_name(name).is_ok() || Path::new(name).is_absolute());
     #[cfg(unix)]
     {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
@@ -1695,6 +1730,35 @@ mod tests {
             rendered.contains("default"),
             "path carries the server name: {rendered}"
         );
+    }
+
+    /// PT-021: the daemon-name rules gate every socket-path join. A
+    /// traversal or separator name can never reach `default_socket_path`
+    /// through a validated entry, and the validator rejects it outright.
+    #[test]
+    fn a_name_that_would_leave_the_socket_directory_is_refused() {
+        for bad in [
+            "sub/../../trav",
+            "../up",
+            "a/b",
+            "",
+            ".",
+            "..",
+            "sp ace",
+            "/abs/path",
+        ] {
+            assert!(
+                validate_daemon_name(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        for good in ["default", "work", "a.b-c_d", "0"] {
+            assert!(validate_daemon_name(good).is_ok(), "{good:?} is a name");
+        }
+        // The join only ever appends a validated name to the base dir.
+        assert!(default_socket_path("work")
+            .to_string_lossy()
+            .ends_with("par-mux-work.sock"));
     }
 
     #[cfg(unix)]

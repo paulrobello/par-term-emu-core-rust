@@ -1,6 +1,10 @@
 //! The `plugin` subcommand: install (with the trust preview), list,
-//! update, remove. Never contacts a daemon — the daemon loads the
-//! plugins directory at startup and `reload-config` re-reads it.
+//! update, remove. Without an explicit `--state-dir` it asks a running
+//! daemon for its own state dir through `show-options` (PT-047), so an
+//! install lands where the daemon actually loads plugins; with no daemon
+//! answering it falls back to the platform default. It never spawns a
+//! daemon — the daemon loads the plugins directory at startup and
+//! `reload-config` re-reads it.
 
 use std::process::ExitCode;
 
@@ -23,8 +27,9 @@ pub(super) fn run_plugin_command(args: PluginArgs) -> ExitCode {
     }
 }
 
-/// The plugins directory this CLI's `--state-dir` (else the platform
-/// default) resolves — the same base the daemon reads.
+/// The plugins directory this CLI's `--state-dir` (else the running
+/// daemon's own, else the platform default) resolves — the same base the
+/// daemon reads.
 fn plugins_dir() -> Result<std::path::PathBuf, String> {
     // PM-020: argv is bytes; a non-UTF-8 argument elsewhere on the line
     // must not panic this scan (main already made UTF-8 a usage error).
@@ -42,10 +47,40 @@ fn plugins_dir() -> Result<std::path::PathBuf, String> {
                     break std::path::PathBuf::from(dir);
                 }
             }
-            None => break par_mux::mux::persist::platform_state_dir(),
+            None => {
+                // PT-047: without an explicit --state-dir, a running
+                // daemon's own state dir is the base whose plugins it
+                // actually loads — install where the daemon reads, not
+                // where a guess points. Best-effort: no daemon (or an
+                // old one without the key) falls back to the platform
+                // default, exactly as before.
+                break daemon_state_dir().unwrap_or_else(par_mux::mux::persist::platform_state_dir);
+            }
         }
     };
     Ok(par_mux::mux::plugins::plugins_dir(&base.join("par-mux")))
+}
+
+/// Ask the daemon on the resolved socket for its `state-dir` through
+/// `show-options` (`state-dir=<path>`). `None` when nothing answers or
+/// the reply carries no key.
+fn daemon_state_dir() -> Option<std::path::PathBuf> {
+    let socket = par_mux::mux::ipc::resolve_socket_path(
+        None,
+        None,
+        std::env::var_os("PAR_MUX_SOCKET").as_deref(),
+    );
+    let mut client = par_mux::mux::client::MuxClient::connect(&socket).ok()?;
+    let reply = client.send_checked("show-options").ok()?;
+    if !reply.ok {
+        return None;
+    }
+    reply
+        .body
+        .iter()
+        .find_map(|line| line.strip_prefix("state-dir="))
+        .map(std::path::PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
 }
 
 fn run_plugin(command: PluginCommand) -> Result<String, String> {
@@ -106,12 +141,18 @@ fn fetch_source(source: &str) -> Result<(tempfile::TempDir, std::path::PathBuf),
 /// The trust preview: source, identity, and every command an event runs —
 /// everything the user is about to trust, nothing else.
 fn preview(source: &str, manifest: &par_mux::mux::plugins::PluginManifest) -> String {
+    // PT-006: manifest free text reaches the operator's terminal here —
+    // render it inert (a manifest parsed by the current gate already
+    // refuses control characters, but an installed.json record or a
+    // manifest written before the gate may not).
+    let version = par_mux::mux::strip_controls(&manifest.version);
+    let description = par_mux::mux::strip_controls(&manifest.description);
     let mut out = format!(
         "plugin {} v{}\n  source: {source}\n",
-        manifest.name, manifest.version
+        manifest.name, version
     );
     if !manifest.description.is_empty() {
-        out.push_str(&format!("  {}\n", manifest.description));
+        out.push_str(&format!("  {description}\n"));
     }
     if !manifest.env.is_empty() {
         out.push_str(&format!("  env request: {}\n", manifest.env.join(", ")));
@@ -121,7 +162,7 @@ fn preview(source: &str, manifest: &par_mux::mux::plugins::PluginManifest) -> St
             "  on {} ({} ms): {}\n",
             hook.event,
             hook.effective_timeout_ms(),
-            hook.command
+            par_mux::mux::strip_controls(&hook.command)
         ));
     }
     out
@@ -172,6 +213,10 @@ fn list(dir: &std::path::Path) -> Result<String, String> {
     }
     let mut out = String::new();
     for record in records {
+        // PT-006: a hand-edited installed.json carries whatever its
+        // author wrote — render every free-text field inert.
+        let version = par_mux::mux::strip_controls(&record.version);
+        let source = par_mux::mux::strip_controls(&record.source);
         let manifest = std::fs::read_to_string(dir.join(&record.name).join(MANIFEST_NAME))
             .ok()
             .and_then(|text| parse_manifest(&text).ok());
@@ -179,13 +224,13 @@ fn list(dir: &std::path::Path) -> Result<String, String> {
             Some(manifest) => out.push_str(&format!(
                 "{}  v{}  {} hooks  from {}\n",
                 record.name,
-                record.version,
+                version,
                 manifest.hooks.len(),
-                record.source
+                source
             )),
             None => out.push_str(&format!(
                 "{}  v{}  (manifest unreadable)  from {}\n",
-                record.name, record.version, record.source
+                record.name, version, source
             )),
         }
     }
@@ -263,5 +308,34 @@ mod tests {
             !preview("src", &silent).contains("env request"),
             "no request, no preview line"
         );
+    }
+
+    /// PT-006: free-text manifest fields cannot carry live escape
+    /// sequences into the terminal. Parse-side the manifest is refused;
+    /// display-side (installed.json records written before the gate)
+    /// preview and list render the text inert.
+    #[test]
+    fn hostile_manifest_text_never_reaches_the_terminal() {
+        use par_mux::mux::strip_controls;
+        // Parse-side: OSC 52 in a version, a newline in a description, a
+        // screen clear in a hook command, and a bidi override are each a
+        // refusal (the TOML \\uXXXX escapes render the real characters).
+        let hostile = |text: &str| par_mux::mux::plugins::parse_manifest(text).is_err();
+        assert!(hostile(
+            "name = \"p\"\nversion = \"1\\u001B]52;c;x\\u0007\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+        ));
+        assert!(hostile(
+            "name = \"p\"\nversion = \"1\"\ndescription = \"a\\nb\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+        ));
+        assert!(hostile(
+            "name = \"p\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\ncommand = \"x\\u001B[2Jy\"\n",
+        ));
+        assert!(hostile(
+            "name = \"p\"\nversion = \"1\"\ndescription = \"safe\\u202Eexe\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+        ));
+        // A clean manifest still parses, and display-side the strip keeps
+        // already-recorded garbage inert.
+        assert_eq!(strip_controls("safe\u{202E}exe"), "safeexe");
+        assert_eq!(strip_controls("plain"), "plain");
     }
 }

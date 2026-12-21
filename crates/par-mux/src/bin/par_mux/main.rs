@@ -1064,19 +1064,8 @@ fn parse_daemon_name(value: &str) -> Result<String, String> {
     if std::path::Path::new(value).is_absolute() {
         return Ok(value.to_string());
     }
-    let safe = !value.is_empty()
-        && value != "."
-        && value != ".."
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if safe {
-        Ok(value.to_string())
-    } else {
-        Err(format!(
-            "invalid daemon name {value:?}: use letters, digits, . _ - or pass --socket for a path"
-        ))
-    }
+    par_mux::mux::ipc::validate_daemon_name(value)?;
+    Ok(value.to_string())
 }
 
 mod daemon;

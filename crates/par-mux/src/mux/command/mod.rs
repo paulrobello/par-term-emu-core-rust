@@ -1198,6 +1198,13 @@ impl<'a> Args<'a> {
     /// rather than a client bug).
     fn quoted_flag_allowing_empty(&self, flag: &str) -> Result<Option<String>, String> {
         let Some((start, end, word)) = self.flag_value_word(flag) else {
+            // PT-022: a value flag with no following token is a usage
+            // error, not a silent default — the PM-019 shape (`list-windows
+            // -t` used to run untargeted, exit 0). An explicitly quoted
+            // empty value still parses below.
+            if self.has_flag(flag) {
+                return Err(format!("{}: {flag} requires a value", self.name));
+            }
             return Ok(None);
         };
         // Only a value that opens a quote is unquoted: a bare `a\b` is a

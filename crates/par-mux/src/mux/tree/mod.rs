@@ -845,8 +845,10 @@ impl MuxTree {
     /// Resolve a `split-window` target to the pane it splits: `%N` is the
     /// pane itself (whose existence `begin_split` reports), `@N` that
     /// window's active pane, `$N` the session's active window's active
-    /// pane, and a name falls through to the pane-title match
-    /// [`Self::resolve_pane_target`] does.
+    /// pane, and a name falls through pane title, then window name, then
+    /// session name — the ladder [`Self::resolve_pane_listing_target`]
+    /// established (PT-028: a session name now resolves, like
+    /// `new-window -t <session>` already did).
     pub fn resolve_split_target(&self, target: AnyTarget) -> Result<PaneId, MuxError> {
         match target {
             AnyTarget::Pane(pane) => Ok(pane),
@@ -864,7 +866,33 @@ impl MuxTree {
                     .map(|w| w.active)
                     .ok_or(MuxError::NoSuchSession(session))
             }
-            AnyTarget::Name(name) => self.resolve_pane_target(Target::Name(name)),
+            AnyTarget::Name(name) => {
+                // PT-028: a NAME falls through the same ladder the list
+                // verbs use — pane title first (the legacy rule), then a
+                // window name's active pane, then a session name's active
+                // window's active pane — so `split-window -t <session>`
+                // resolves like `new-window -t <session>` does. Error only
+                // when all three miss.
+                if let Ok(pane) = self.resolve_pane_target(Target::Name(name.clone())) {
+                    return Ok(pane);
+                }
+                if let Ok(window) = self.resolve_window_target(Target::Name(name.clone())) {
+                    return self
+                        .window(window)
+                        .map(|w| w.active)
+                        .ok_or(MuxError::NoSuchWindow(window));
+                }
+                let session = self.resolve_session_target(Target::Name(name))?;
+                self.sessions
+                    .get(&session)
+                    .and_then(|s| s.windows.get(s.active).copied())
+                    .ok_or(MuxError::NoSuchSession(session))
+                    .and_then(|window| {
+                        self.window(window)
+                            .map(|w| w.active)
+                            .ok_or(MuxError::NoSuchWindow(window))
+                    })
+            }
         }
     }
 

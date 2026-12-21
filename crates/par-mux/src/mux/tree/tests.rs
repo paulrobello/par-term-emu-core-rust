@@ -1980,6 +1980,43 @@ fn split_target_resolves_window_and_session_to_their_active_panes() {
     ));
 }
 
+/// PT-028: a NAME in split-window's target falls through pane title,
+/// window name, then session name — so `split-window -t <session-name>`
+/// resolves to the session's active window's active pane, the way
+/// `new-window -t <session-name>` already did.
+#[test]
+fn split_target_name_falls_through_pane_then_window_then_session() {
+    let mut tree = named_tree(Some("dev"), None);
+    // %0 is titled "dev": the pane-title match wins first.
+    assert_eq!(
+        tree.resolve_split_target(AnyTarget::Name("dev".into()))
+            .unwrap(),
+        PaneId(0)
+    );
+    // No such title: a window name resolves to that window's active pane.
+    let logs = tree.new_window(SessionId(0), "wlogs", 80, 24).unwrap();
+    let want = tree.window(logs).unwrap().active;
+    assert_eq!(
+        tree.resolve_split_target(AnyTarget::Name("wlogs".into()))
+            .unwrap(),
+        want
+    );
+    // Neither title nor window: a session name resolves through the
+    // session's active window ("beta" names no pane title or window).
+    let session = tree.session(SessionId(1)).unwrap();
+    let window = session.windows[session.active];
+    let want = tree.window(window).unwrap().active;
+    assert_eq!(
+        tree.resolve_split_target(AnyTarget::Name("beta".into()))
+            .unwrap(),
+        want
+    );
+    // An unknown name still errors.
+    assert!(tree
+        .resolve_split_target(AnyTarget::Name("nowhere".into()))
+        .is_err());
+}
+
 /// `new-window`'s loose target: `$N`/names append to the session, while
 /// `@N`/`%N` carry the window the new one sits right after.
 #[test]
