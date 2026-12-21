@@ -51,7 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rustdoc --deny warnings` passes (`c9436e9b`, `06770f9a`).
 - tests: the par-mux lib test binary shares one log capture between the
   persist and plugins suites, which both need the process-global logger
-  slot (`07ac599b`).
+  slot (`07ac599b`); the PT-020 fd-limit daemon test and that capture are
+  now `#[cfg(unix)]`-gated so the Windows cross-target check compiles
+  clean again (`df43e183`).
 - docs: MUX.md's `--stop` bounds/exit code and `report-state`'s unknown
   state are synced to the fixes above (`6bb4d3f9`).
 
