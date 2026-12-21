@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.5] - 2026-12-21
+
+### Fixed
+- mux: the daemon's accept loop survives a low descriptor limit. A
+  hard-capped descriptor table used to be spent on new panes until `accept`
+  failed with EMFILE and every control client was refused — including
+  `--stop`, which is how a wedged daemon becomes an unstoppable one.
+  `bind_with_tree` now holds a small reserve of dummy descriptors and admits
+  a pane spawn only when the table can still spare a pane's worth of
+  descriptors besides the reserve (probed live, so panes that closed refill
+  it); the refusal is the named `FdReserveSpent` contract, pinned by a unit
+  test and the load-sensitive 64-descriptor daemon test. PT-020, card
+  01a296af5662 (`b08dac0a`).
+- mux: the ten fixes from par-term's adversarial round 1 (card
+  01a296af5662): manifest free text (version, description, hook command) is
+  refused at parse when it carries control or bidi-spoofing characters, the
+  daemon load log strips what older records may hold, and the CLI preview
+  and list render installed.json fields inert, so an OSC 52 or a screen
+  clear in a manifest can no longer reach the operator's terminal (PT-006);
+  `--stop` with no daemon running exits 1 per the `--cmd` contract
+  (PT-007); daemon-name rules are hoisted into `ipc::validate_daemon_name`
+  and gated on `MuxClient::connect_or_spawn`, so a library client can no
+  longer place a socket outside the socket directory (PT-021); a value flag
+  with no following token is a usage error for the list verbs (PT-022);
+  `report-state -s unknown` is accepted as the hook vocabulary's explicit
+  no-op (PT-023); a `--stop` losing a race against a winner reads the lost
+  connection as success when the daemon is gone and a named error when a
+  live daemon closed mid-flight (PT-024); the stop budget matches the 10 s
+  client reply timeout instead of 30 s (PT-025); `split-window -t NAME`
+  resolves through pane title, window name, then session name (PT-028);
+  plugin hook children are reaped with their status read and logged naming
+  the plugin and event (PT-046); and plugin install/update/list ask a
+  running daemon for its state dir before guessing, so a `--state-dir`
+  daemon loads what was installed (PT-047) (`7685c609`).
+- tmux: the control parser's `%layout-change` grammar accepts the short
+  forms instead of dropping them silently — the 3-field line tmux ≤ 3.0
+  sends (no flags field) and the bare id-only line. Missing trailing fields
+  pad as empty and the window id stays required. PT-029, card 01a296c36a1b
+  (`fbb95c47`).
+- build: the tmux `LayoutChange` argument grammar and `strip_controls`'s
+  private helper are no longer parsed as rustdoc intra-doc links, so
+  `rustdoc --deny warnings` passes (`c9436e9b`, `06770f9a`).
+- tests: the par-mux lib test binary shares one log capture between the
+  persist and plugins suites, which both need the process-global logger
+  slot (`07ac599b`).
+- docs: MUX.md's `--stop` bounds/exit code and `report-state`'s unknown
+  state are synced to the fixes above (`6bb4d3f9`).
+
 ## [0.100.4] - 2026-12-20
 
 ### Changed
@@ -4100,7 +4148,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...HEAD
+[0.100.5]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...v0.100.5
 [0.100.4]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...v0.100.4
 [0.100.3]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...v0.100.3
 [0.100.2]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.1...v0.100.2

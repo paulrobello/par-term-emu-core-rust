@@ -112,7 +112,7 @@ from .observers import (
     on_zone_change,
 )
 
-__version__ = "0.100.4"
+__version__ = "0.100.5"
 __all__ = [
     "AmbiguousWidth",
     "Attributes",
