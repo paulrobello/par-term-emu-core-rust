@@ -74,15 +74,20 @@ pub(super) fn parse_unlinked_window_renamed(args: &str) -> Option<TmuxNotificati
 }
 
 pub(super) fn parse_layout_change(args: &str) -> Option<TmuxNotification> {
-    let parts: Vec<&str> = args.splitn(4, ' ').collect();
-    if parts.len() < 4 {
+    // tmux <= 3.0 omits the flags field (3-field form) and the bare id-only
+    // form exists (PT-029); missing trailing fields pad as empty, which is
+    // also how the empty-flags form arrives (trailing separator, no text).
+    // The window id is the one field the event cannot lack.
+    let mut fields = args.splitn(4, ' ');
+    let window_id = fields.next().unwrap_or("");
+    if window_id.is_empty() {
         return None;
     }
     Some(TmuxNotification::LayoutChange {
-        window_id: parts[0].to_string(),
-        window_layout: parts[1].to_string(),
-        window_visible_layout: parts[2].to_string(),
-        window_raw_flags: parts[3].to_string(),
+        window_id: window_id.to_string(),
+        window_layout: fields.next().unwrap_or("").to_string(),
+        window_visible_layout: fields.next().unwrap_or("").to_string(),
+        window_raw_flags: fields.next().unwrap_or("").to_string(),
     })
 }
 

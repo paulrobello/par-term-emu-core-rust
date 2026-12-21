@@ -271,12 +271,32 @@ mod tests {
     }
 
     #[test]
-    fn layout_change_needs_four_fields() {
+    fn layout_change_short_forms_pad_empty_trailing_fields() {
         assert!(matches!(
             line("%layout-change @1 lay vis *"),
             Some(TmuxNotification::LayoutChange { window_raw_flags, .. }) if window_raw_flags == "*"
         ));
-        assert_eq!(line("%layout-change @1 lay vis"), None);
+        // PT-029: tmux <= 3.0 omits the flags field and the bare id-only form
+        // exists; each must yield an event, not vanish.
+        assert!(matches!(
+            line("%layout-change @1 lay vis"),
+            Some(TmuxNotification::LayoutChange { window_raw_flags, .. }) if window_raw_flags.is_empty()
+        ));
+        assert!(matches!(
+            line("%layout-change @1"),
+            Some(TmuxNotification::LayoutChange { window_layout, window_visible_layout, window_raw_flags, .. })
+                if window_layout.is_empty()
+                    && window_visible_layout.is_empty()
+                    && window_raw_flags.is_empty()
+        ));
+        // A trailing separator with no flags text is the empty-flags form.
+        assert!(matches!(
+            line("%layout-change @1 lay vis "),
+            Some(TmuxNotification::LayoutChange { window_raw_flags, .. }) if window_raw_flags.is_empty()
+        ));
+        // No window id: nothing to announce.
+        assert_eq!(line("%layout-change"), None);
+        assert_eq!(line("%layout-change "), None);
     }
 
     #[test]

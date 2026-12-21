@@ -268,7 +268,8 @@ pub enum TmuxNotification {
     },
 
     /// Window layout changed
-    /// Arguments: window_id, window_layout, window_visible_layout, window_raw_flags
+    /// Arguments: window_id, [window_layout, [window_visible_layout, [window_raw_flags]]] —
+    /// tmux <= 3.0 omits trailing fields; missing ones arrive empty.
     LayoutChange {
         /// Window id (e.g. `@1`).
         window_id: String,

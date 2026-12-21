@@ -510,6 +510,48 @@ fn test_parse_layout_change() {
     }
 }
 
+/// PT-029 (repro libs-01): tmux <= 3.0 emits the 3-field form without the
+/// flags field, and the bare id-only form exists. Each must convert to an
+/// event instead of vanishing (the par-term frontend used to pad these).
+#[test]
+fn test_parse_layout_change_short_forms() {
+    let mut parser = TmuxControlParser::new(true);
+
+    let three = parser.parse(b"%layout-change @0 b1e0,80x24,0,0,2 b1e0,80x24,0,0,2\n");
+    assert_eq!(three.len(), 1);
+    match &three[0] {
+        TmuxNotification::LayoutChange {
+            window_id,
+            window_layout,
+            window_visible_layout,
+            window_raw_flags,
+        } => {
+            assert_eq!(window_id, "@0");
+            assert_eq!(window_layout, "b1e0,80x24,0,0,2");
+            assert_eq!(window_visible_layout, "b1e0,80x24,0,0,2");
+            assert_eq!(window_raw_flags, "");
+        }
+        other => panic!("Expected LayoutChange notification, got {other:?}"),
+    }
+
+    let bare = parser.parse(b"%layout-change @0\n");
+    assert_eq!(bare.len(), 1);
+    match &bare[0] {
+        TmuxNotification::LayoutChange {
+            window_id,
+            window_layout,
+            window_visible_layout,
+            window_raw_flags,
+        } => {
+            assert_eq!(window_id, "@0");
+            assert!(window_layout.is_empty());
+            assert!(window_visible_layout.is_empty());
+            assert!(window_raw_flags.is_empty());
+        }
+        other => panic!("Expected LayoutChange notification, got {other:?}"),
+    }
+}
+
 #[test]
 fn test_parse_paste_buffer_changed() {
     let mut parser = TmuxControlParser::new(true);
@@ -807,7 +849,9 @@ fn malformed_known_notifications_are_dropped_and_parsing_continues() {
         "%client-left",
         "%extended-output %1 5",
         "%extended-output %1 soon : x",
-        "%layout-change @1 a b",
+        // PT-029 made the 3-field and shorter %layout-change forms legal; the
+        // id-less line is the remaining malformed case.
+        "%layout-change",
         "%agent-state-changed %1 claude",
         "%agent-released %1",
         "%agent-released %1 claude extra",
