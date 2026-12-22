@@ -1278,10 +1278,8 @@ impl WindowSession {
                 // reconstruct it, and the switched-back view stays wedged
                 // (floating chrome, mis-rendered strips) until a manual
                 // resize re-seeded it. Switch-backs are human-speed; the
-                // extra snapshot replays are the cost of correctness. The
-                // live-viewing pump path keeps the optimization — while
-                // the window is displayed, streamed %output and the
-                // race handling keep the emulators on the daemon's base.
+                // extra snapshot replays are the cost of correctness. A pane
+                // on screen is replayed only when its size changes.
                 let replay: Vec<u32> = self.renderer.layout().iter().map(|r| r.pane).collect();
                 self.replay_panes(conn, &replay);
             }

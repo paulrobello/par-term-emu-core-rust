@@ -314,3 +314,42 @@ fn the_dead_process_reset_clears_both_keyboard_stacks_and_keeps_the_screen() {
     host.process(b"\x1b[?1049l");
     assert_eq!(host.keyboard_flags(), 0, "the main screen's flags");
 }
+
+/// The pane replayed over itself, as after a host resize.
+fn redraw(host: &mut Terminal, pane: &Terminal) {
+    let export = pane.export_screen_restore_sequence();
+    let body: Vec<String> = export.split('\n').map(str::to_string).collect();
+    host.process(&passthrough_replay(&body, COLS, ROWS, false));
+}
+
+/// Two terminals fed the same pane bytes, as the host and the daemon are.
+fn host_and_pane(bytes: &[u8]) -> (Terminal, Terminal) {
+    let mut host = Terminal::new(COLS.into(), ROWS.into());
+    let mut pane = Terminal::new(COLS.into(), ROWS.into());
+    host.process(bytes);
+    pane.process(bytes);
+    (host, pane)
+}
+
+#[test]
+fn a_redraw_draws_each_screen_on_its_own() {
+    // The main screens differ, as after output the client never wrote.
+    let (mut host, mut pane) = host_and_pane(b"");
+    host.process(b"stale text\x1b[?1049h\x1b[3;1Halt");
+    pane.process(b"main text\x1b[?1049h\x1b[3;1Halt");
+    redraw(&mut host, &pane);
+    assert!(host.is_alt_screen_active());
+    assert_eq!(host.content(), pane.content(), "the alternate screen");
+    host.process(b"\x1b[?1049l");
+    pane.process(b"\x1b[?1049l");
+    assert_eq!(host.content(), pane.content(), "the main screen");
+}
+
+#[test]
+fn a_redraw_turns_off_what_the_pane_turned_off() {
+    let (mut host, mut pane) = host_and_pane(b"shell\x1b[?1049h\x1b[?1000h");
+    pane.process(b"\x1b[?1000l\x1b[?1049l");
+    redraw(&mut host, &pane);
+    assert!(!host.is_alt_screen_active());
+    assert_eq!(host.mouse_mode(), par_term_emu_core::mouse::MouseMode::Off);
+}

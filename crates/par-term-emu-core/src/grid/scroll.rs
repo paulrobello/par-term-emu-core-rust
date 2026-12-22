@@ -286,8 +286,9 @@ impl Grid {
     /// Resize the visible grid to `cols` × `rows`. A width change reflows the
     /// visible screen; the scrollback is never rebuilt — stored lines keep
     /// the width they scrolled off at (renderers handle short lines by
-    /// padding). A height-only change resizes in place. Every visible row is
-    /// marked damaged. A no-op when the size is unchanged or either
+    /// padding). A height-only change pads or cuts rows at the bottom; a
+    /// screen with a cursor goes through [`Grid::resize_with_cursor`], which
+    /// keeps the cursor's line. Every visible row is marked damaged. A no-op when the size is unchanged or either
     /// dimension is zero.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.resize_inner(cols, rows, None);
@@ -300,9 +301,11 @@ impl Grid {
     /// line's first row still on the screen when the reflow pushed its own into
     /// the scrollback. Past its line's text it stays that far past it, as far as
     /// the row has room. A pending wrap survives only where the cursor lands in
-    /// the last column. Without a width change the cursor is only clamped into
-    /// the new size and the saved cursor is not touched; for a size the grid
-    /// refuses neither is ([`Grid::resize`]).
+    /// the last column. Without a width change, a shrink that would cut the
+    /// cursor's row off first scrolls the rows above it into the scrollback
+    /// (dropped when the grid keeps none), and both positions move up with
+    /// their lines; otherwise the cursor is only clamped into the new width.
+    /// For a size the grid refuses nothing changes ([`Grid::resize`]).
     pub fn resize_with_cursor(
         &mut self,
         cols: usize,
@@ -322,9 +325,15 @@ impl Grid {
         }
 
         if self.cols == cols {
-            // Width unchanged: Optimized path using simple Vec resizing
-            // This implicitly handles growing (padding with default) and shrinking (truncating)
-            // for the main grid, without touching scrollback.
+            // Width unchanged: rows are padded or cut at the bottom. A screen
+            // with a cursor first scrolls up by as many rows as keep the
+            // cursor's line on screen, as xterm and xterm.js do; rows below
+            // the cursor go, blank or not.
+            let pushed = positions
+                .as_ref()
+                .map_or(0, |p| p.cursor.1.saturating_sub(rows - 1))
+                .min(self.rows.saturating_sub(rows));
+            self.scroll_up(pushed);
 
             self.screen.resize_with(rows, || super::blank_row(cols));
             self.row_used.resize(rows, 0);
@@ -334,11 +343,16 @@ impl Grid {
 
             if let Some(positions) = positions {
                 let (col, row, pending_wrap) = positions.cursor;
-                positions.cursor = (col.min(cols - 1), row.min(rows - 1), pending_wrap);
+                let row = row.saturating_sub(pushed).min(rows - 1);
+                positions.cursor = (col.min(cols - 1), row, pending_wrap);
+                if pushed > 0 {
+                    positions.saved = positions
+                        .saved
+                        .map(|(col, row)| (col, row.saturating_sub(pushed).min(rows - 1)));
+                }
             }
 
-            // Scrollback remains identical (no push/pull)
-            // Zones remain valid as they track absolute indices
+            // Growing pulls nothing back from the scrollback
             return;
         }
 
@@ -819,7 +833,9 @@ mod tests {
         positions.saved = Some((5, 3));
         g.resize_with_cursor(20, 1, &mut positions);
         assert_eq!(positions.cursor, (2, 0, false));
-        assert_eq!(positions.saved, Some((5, 3)));
+        // One row left the top to keep the cursor's line, and the save
+        // moved with it, held on the screen.
+        assert_eq!(positions.saved, Some((5, 0)));
 
         g.resize_with_cursor(0, 1, &mut positions);
         assert_eq!((g.cols(), g.rows()), (20, 1));

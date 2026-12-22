@@ -1558,11 +1558,38 @@ impl GraphicsStore {
         bottom: usize,
         grid_scrollback_len: usize,
     ) {
+        self.scroll_up_placements(lines, top, bottom, grid_scrollback_len, None);
+    }
+
+    /// One screen's placements follow a line leaving the top of that screen,
+    /// as a resize takes it. `grid_scrollback_len` is the primary scrollback's
+    /// length before the line entered it; an alternate image that leaves is
+    /// dropped.
+    pub(crate) fn scroll_buffer_up(
+        &mut self,
+        buffer: PlacementBuffer,
+        bottom: usize,
+        grid_scrollback_len: usize,
+    ) {
+        self.scroll_up_placements(1, 0, bottom, grid_scrollback_len, Some(buffer));
+    }
+
+    fn scroll_up_placements(
+        &mut self,
+        lines: usize,
+        top: usize,
+        bottom: usize,
+        grid_scrollback_len: usize,
+        only: Option<PlacementBuffer>,
+    ) {
         let mut to_scrollback = Vec::new();
 
         self.settle_ledger();
         let ledger = &mut self.ledger;
         self.placements.recorded().retain_mut(|g| {
+            if only.is_some_and(|buffer| g.placement.buffer != buffer) {
+                return true;
+            }
             let graphic_row = g.position.1;
             let graphic_height_in_rows = g.height_in_rows(1, 2);
             let graphic_bottom = graphic_row + graphic_height_in_rows;
@@ -1582,7 +1609,9 @@ impl GraphicsStore {
                     let mut scrollback_graphic = g.clone();
                     scrollback_graphic.scrollback_row = Some(grid_scrollback_len);
 
-                    to_scrollback.push(scrollback_graphic);
+                    if only != Some(PlacementBuffer::Alternate) {
+                        to_scrollback.push(scrollback_graphic);
+                    }
                     // Counted again as it enters the scrollback below.
                     ledger.unplace(&g.pixels);
                     return false;

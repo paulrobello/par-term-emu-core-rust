@@ -1340,6 +1340,24 @@ pub(crate) fn passthrough_replay(
     out
 }
 
+/// The keyboard reporting `old` had, to set again after a redraw: leaving
+/// the alternate screen can drop it, and a replay does not carry it.
+pub(crate) fn keyboard_restore(
+    old: &par_term_emu_core::terminal::Terminal,
+    new: &par_term_emu_core::terminal::Terminal,
+) -> Vec<u8> {
+    let mut out = String::new();
+    if old.is_alt_screen_active() == new.is_alt_screen_active() {
+        if old.keyboard_flags() != 0 {
+            out.push_str(&format!("\x1b[={};1u", old.keyboard_flags()));
+        }
+        if old.modify_other_keys_mode() != 0 {
+            out.push_str(&format!("\x1b[>4;{}m", old.modify_other_keys_mode()));
+        }
+    }
+    out.into_bytes()
+}
+
 /// RAII raw-mode guard: enters raw mode on construction, restores on drop —
 /// including on error/panic unwind, so a failed attach never leaves the
 /// host terminal in raw mode.

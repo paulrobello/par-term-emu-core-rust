@@ -5,12 +5,9 @@
 //! xterm.js way and says so on the pane's replay reply (`reflow=1`). The
 //! TUI's emulator must resize the same way. The refits here keep the width
 //! and change the row count, which is what a chrome row appearing or going
-//! away does to every pane: the default resize then truncates and pads at
-//! the BOTTOM (the top line stays), where the xterm.js resize keeps the
-//! cursor's row and moves the top line to and from history. The live refit
-//! paths replay no pane that is already on screen, so an emulator left on
-//! the other base stays one row off the daemon grid, and the pane's next
-//! cell-level updates land beside their stale copies.
+//! away does to every pane. A refit's replay corrects the screen, but the
+//! emulator is re-fit first and keeps that result if the replay is refused,
+//! and copy mode counts the rows the re-fit moved.
 
 use super::*;
 
@@ -66,50 +63,29 @@ fn replay_reply(flags: &str) -> FakeScript {
     }
 }
 
-/// Size reports the refit sends, each answered with the window's layout:
-/// the strip row appears (one row less for every pane, the width kept),
-/// then goes away.
-fn shrink_and_grow_notifications() -> std::collections::HashMap<String, String> {
-    let mut notify = two_pane_notify(80, 23);
-    notify.insert(
-        "refresh-client -t %1 -C 80x24".to_string(),
-        two_pane_layout_line(80, 24),
-    );
-    notify
-}
-
-fn refit(
-    session: &mut WindowSession,
-    conn: &mut crate::mux::attach::conn::AttachConn,
-    rx: &std::sync::mpsc::Receiver<(String, String)>,
-    rows: u16,
-) {
+/// Re-fit the panes to a window `rows` high, as a layout install does
+/// ahead of the replays it owes.
+fn refit(session: &mut WindowSession, rows: u16) {
+    let line = two_pane_layout_line(80, rows);
+    let layout = line.split(' ').nth(2).expect("layout word");
     session
-        .resize_to(conn, 80, rows, &mut RecordingSink::default())
-        .expect("resize");
-    let lines = drained(rx);
-    assert!(
-        replay_lines(&lines).is_empty(),
-        "a pane already on screen is not replayed: {lines:?}"
-    );
+        .renderer
+        .apply_layout(parse_layout(layout).expect("parses"));
 }
 
 /// After a replay whose reply carries `reflow=1`, a refit that shrinks
-/// the pane reflows its emulator the way the daemon's pane reflowed, with
-/// no replay: the cursor's row stays and the top line leaves.
+/// the pane reflows its emulator the way the daemon's pane reflowed: the cursor's row stays and the top line leaves.
 #[test]
 fn a_reflow_pane_keeps_the_daemon_base_across_an_in_place_shrink() {
-    let mut script = replay_reply("reflow=1");
-    script.notify = shrink_and_grow_notifications();
-    let (rx, mut conn, mut session) = two_pane_session("reflow-shrink", script);
+    let script = replay_reply("reflow=1");
+    let (_rx, mut conn, mut session) = two_pane_session("reflow-shrink", script);
     assert!(session.replay_panes(&mut conn, &[1]), "the replay succeeds");
     assert_eq!(
         screen(session.renderer.emulators[&1].terminal()),
         labels(1..=24)
     );
-    drained(&rx);
 
-    refit(&mut session, &mut conn, &rx, 23);
+    refit(&mut session, 23);
     let emulator = session.renderer.emulators[&1].terminal();
     assert_eq!(
         screen(emulator),
@@ -121,11 +97,6 @@ fn a_reflow_pane_keeps_the_daemon_base_across_an_in_place_shrink() {
         daemon_grid(&full_frame(24), (40, 24), &[(40, 23)], true),
         "the emulator sits on the daemon grid's base"
     );
-    assert_ne!(
-        screen(emulator),
-        daemon_grid(&full_frame(24), (40, 24), &[(40, 23)], false),
-        "the default resize drops the bottom row instead"
-    );
 }
 
 /// The same pane grown back by a row: the emulator pulls the line the
@@ -133,14 +104,12 @@ fn a_reflow_pane_keeps_the_daemon_base_across_an_in_place_shrink() {
 /// where the default resize adds a blank row at the bottom.
 #[test]
 fn a_reflow_pane_grows_back_onto_its_history_line() {
-    let mut script = replay_reply("reflow=1");
-    script.notify = shrink_and_grow_notifications();
-    let (rx, mut conn, mut session) = two_pane_session("reflow-grow", script);
+    let script = replay_reply("reflow=1");
+    let (_rx, mut conn, mut session) = two_pane_session("reflow-grow", script);
     assert!(session.replay_panes(&mut conn, &[1]), "the replay succeeds");
-    drained(&rx);
-    refit(&mut session, &mut conn, &rx, 23);
+    refit(&mut session, 23);
 
-    refit(&mut session, &mut conn, &rx, 24);
+    refit(&mut session, 24);
     let emulator = session.renderer.emulators[&1].terminal();
     assert_eq!(
         screen(emulator),
@@ -164,9 +133,8 @@ fn a_reflow_pane_grows_back_onto_its_history_line() {
 /// replay itself still lands and the fence still applies.
 #[test]
 fn an_unflagged_replay_leaves_the_emulator_in_the_default_mode() {
-    let mut script = replay_reply("");
-    script.notify = shrink_and_grow_notifications();
-    let (rx, mut conn, mut session) = two_pane_session("reflow-unflagged", script);
+    let script = replay_reply("");
+    let (_rx, mut conn, mut session) = two_pane_session("reflow-unflagged", script);
     assert!(
         session.replay_panes(&mut conn, &[1]),
         "the unflagged replay"
@@ -184,13 +152,12 @@ fn an_unflagged_replay_leaves_the_emulator_in_the_default_mode() {
         "a pane never replayed stays default"
     );
     assert_eq!(session.output_fences[&1], 7, "the fence still applies");
-    drained(&rx);
 
-    refit(&mut session, &mut conn, &rx, 23);
+    refit(&mut session, 23);
     assert_eq!(
         screen(session.renderer.emulators[&1].terminal()),
-        labels(1..=23),
-        "the default resize drops the bottom row"
+        labels(2..=24),
+        "the default resize keeps the cursor's row too"
     );
 }
 

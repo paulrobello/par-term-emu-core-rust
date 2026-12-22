@@ -1212,7 +1212,7 @@ impl WindowSession {
     }
 
     /// Perform the work parked in [`PendingWork`], in its fixed order: a
-    /// layout re-fit (only panes new to the renderer replay), the shared-selection
+    /// layout re-fit (new, resized and respawned panes replay), the shared-selection
     /// follows, then a grid refit. No select is ever sent for a follow:
     /// the daemon already moved the shared pointer, and a re-select would
     /// echo the notification back as a loop.
@@ -1221,19 +1221,30 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         sink: &mut dyn FlushSink,
     ) -> Result<(), String> {
+        let mut replay = Vec::new();
+        let mut focus_after = None;
         if let Some(layout) = self.pending.layout.take() {
-            // The `%layout-change` was consumed in stream order, so the
-            // `%output` after it feeds normally at the new size: no race
-            // list, only the panes new to the renderer replay (ENH-044).
+            // The `%layout-change` was consumed in stream order, so there
+            // is no race list: the panes new to the renderer replay, and
+            // the resized ones.
             self.daemon_layout = layout.clone();
             // If the layout lagged a reseed, its target focus is parked
             // here. The layout install alone falls back to the first pane.
-            let focus_after = self.pending.layout_focus.take();
-            let replay = self.install_layout(layout, &[]);
-            self.replay_panes(conn, &replay);
-            if let Some(p) = focus_after {
-                self.renderer.focus(p);
+            focus_after = self.pending.layout_focus.take();
+            replay = self.install_layout(layout, &[]);
+        }
+        // Joined to the layout's replays, so a pane is asked for once.
+        for pane in std::mem::take(&mut self.pending.respawned) {
+            self.renderer.reset_pane(pane);
+            if !replay.contains(&pane) {
+                replay.push(pane);
             }
+        }
+        if !replay.is_empty() {
+            self.replay_panes(conn, &replay);
+        }
+        if let Some(p) = focus_after {
+            self.renderer.focus(p);
         }
         // A roster click's landing is in flight: its own switch broadcasts
         // park follows aimed at the landing's own target, and one consumed
@@ -1260,13 +1271,6 @@ impl WindowSession {
                     }
                 }
             }
-        }
-        let respawned = std::mem::take(&mut self.pending.respawned);
-        if !respawned.is_empty() {
-            for &pane in &respawned {
-                self.renderer.reset_pane(pane);
-            }
-            self.replay_panes(conn, &respawned);
         }
         // Before the refit: a chrome option the re-apply changed parks
         // `grid_refit`, which the block below then performs this pass.
@@ -1495,14 +1499,19 @@ impl WindowSession {
             self.status_inflight.dirty = true;
         }
         match layout::parse_layout_triple(layout, visible, flags) {
-            Ok(next) if next != self.renderer.layout() => {
+            Ok(next) => {
+                let skipped = self.pending.layout.take();
+                if let Some(skipped) = &skipped {
+                    self.renderer.mark_skipped_layout(skipped);
+                }
                 // A geometry change re-fit the daemon's panes; the
-                // local emulators reflow with the layout and panes
-                // new to the renderer replay — the pump's step 2
-                // (PendingWork), since replay needs the connection.
-                self.pending.layout = Some(next);
+                // install and the replays it owes are the pump's step 2
+                // (PendingWork), since replay needs the connection. A
+                // burst leaves one install, of the newest layout.
+                if skipped.is_some() || next != self.renderer.layout() {
+                    self.pending.layout = Some(next);
+                }
             }
-            Ok(_) => {}
             Err(err) => eprintln!("par-mux: {err}"),
         }
     }

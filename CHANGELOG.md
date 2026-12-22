@@ -130,6 +130,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped frame is reported. (RC-025)
 
 ### Fixed
+- terminal: a shorter terminal keeps the cursor's line. Rows below it are
+  dropped first, then the top rows move into scrollback (the alternate screen
+  keeps none, including when the width changes too). Previously the bottom
+  rows, often the shell prompt, were deleted.
+- attach: a pane no longer ends up showing a different screen from the daemon
+  when it is resized while printing, and in passthrough mode resizing the
+  terminal now resizes the shown pane and redraws it.
+- streaming: a par-mux mirror no longer keeps a different screen from its pane
+  when output arrives during a resize.
 - par-mux: switching workspace, session or window no longer resizes the
   target pane twice. The daemon applied an attached TUI's old size to the
   new window before the TUI reported the new one.

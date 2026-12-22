@@ -144,6 +144,7 @@ use crate::color::{Color, NamedColor};
 use crate::cursor::Cursor;
 use crate::graphics::kitty::KittyParser;
 use crate::graphics::GraphicsStore;
+use crate::graphics::PlacementBuffer;
 use crate::grid::{Grid, ScreenPositions};
 use crate::terminal::apc_filter::ApcFilterState;
 
@@ -606,7 +607,15 @@ impl Terminal {
                     .saved_cursor
                     .map(|saved| (saved.col, saved.row)),
             };
+            // Rows the primary scrolls off the top to keep its cursor's line
+            // (`Grid::resize_with_cursor`); a width change reflows instead.
+            let pushed = match rows.checked_sub(1) {
+                Some(last) if cols == self.grid.cols() => primary_cursor.row.saturating_sub(last),
+                _ => 0,
+            };
+            let history = self.grid.scrollback_len();
             self.grid.resize_with_cursor(cols, rows, &mut positions);
+            self.scroll_images_off(PlacementBuffer::Primary, pushed, old_rows, history);
             let (col, row, pending_wrap) = positions.cursor;
             if primary_active {
                 self.cursor.col = col;
@@ -619,14 +628,34 @@ impl Terminal {
             if let Some((col, row)) = positions.saved {
                 let slot = &mut self.saved_state[0];
                 if let Some(saved) = slot.saved_cursor.as_mut() {
-                    slot.saved_dec.pending_wrap &= (saved.col, saved.row) == (col, row);
+                    // A save that moved up with its line keeps its wrap.
+                    slot.saved_dec.pending_wrap &=
+                        saved.col == col && saved.row.checked_sub(pushed) == Some(row);
                     saved.col = col;
                     saved.row = row;
                 }
             }
-            // The alt screen never reflows (see Grid::resize_without_reflow),
-            // so its save stays put; a wrap ends if it is no longer at the edge.
+            // The alt screen never reflows (see Grid::resize_without_reflow).
+            // It keeps its cursor's line the same way, into no scrollback.
+            let alt_cursor = if primary_active {
+                &mut self.alt_cursor
+            } else {
+                &mut self.cursor
+            };
+            let dropped = match rows.checked_sub(1) {
+                Some(last) if cols > 0 => alt_cursor.row.saturating_sub(last),
+                _ => 0,
+            };
+            alt_cursor.row -= dropped;
+            self.alt_grid.scroll_up(dropped);
+            self.scroll_images_off(PlacementBuffer::Alternate, dropped, old_rows, 0);
             let slot = &mut self.saved_state[1];
+            if let Some(saved) = slot.saved_cursor.as_mut() {
+                // A save whose row left loses its wrap with it.
+                slot.saved_dec.pending_wrap &= saved.row >= dropped;
+                saved.row = saved.row.saturating_sub(dropped);
+            }
+            // A wrap ends if it is no longer at the edge.
             slot.saved_dec.pending_wrap &=
                 slot.saved_cursor.is_some_and(|saved| saved.col + 1 == cols);
             self.alt_grid.resize_without_reflow(cols, rows);
@@ -704,6 +733,32 @@ impl Terminal {
 
         self.record_resize(cols, rows);
         viewport_top
+    }
+
+    /// Move `buffer`'s images up with the `lines` a height shrink scrolled off
+    /// that screen. `history` is the scrollback length before they left.
+    fn scroll_images_off(
+        &mut self,
+        buffer: PlacementBuffer,
+        lines: usize,
+        old_rows: usize,
+        history: usize,
+    ) {
+        if lines == 0 {
+            return;
+        }
+        let keeps = self.grid.max_scrollback() > 0;
+        let store = &mut self.graphics.graphics_store;
+        for line in 0..lines {
+            let entered = if keeps { history + line } else { 0 };
+            store.scroll_buffer_up(buffer, old_rows - 1, entered);
+        }
+        let evicted = self.grid.take_scrollback_evictions();
+        if evicted > 0 {
+            self.graphics
+                .graphics_store
+                .rebase_scrollback_after_shrink(evicted);
+        }
     }
 
     /// Resize both screens as xterm.js resizes its normal and

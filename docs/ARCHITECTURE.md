@@ -179,9 +179,9 @@ When terminal width changes, only the visible screen is reflowed; scrollback lin
 - Renderers pad short lines to the current width when drawing history
 - Wrap flags of stored lines are preserved unchanged
 - Resize cost is bounded by the viewport rows, never the scrollback depth (a resize with a full 10k-line scrollback no longer copies 180+ MB)
-- Height-only changes resize the visible grid in place
-- **The cursor follows its text** (`Grid::resize_with_cursor`): after a width change it sits on the same column of the same logical line, the saved cursor likewise when it was saved on the primary screen, or on the first row when the reflow pushed its own row into the scrollback. A height-only change only clamps it.
-- **The alternate screen is never reflowed** (`Grid::resize_without_reflow`): each row is truncated or padded in place and row positions are kept, matching xterm/tmux. A full-screen TUI (ratatui, curses) redraws the alt screen itself on SIGWINCH, often only the cells it believes changed — reflowing those cells would leave them unrepainted and the layout scrambled.
+- Height-only changes do not rewrap: a shrink keeps the cursor's line (rows below it go first, then the top rows enter scrollback; the alternate screen keeps none), and growing adds blank rows at the bottom
+- **The cursor follows its text** (`Grid::resize_with_cursor`): after a width change it sits on the same column of the same logical line, the saved cursor likewise when it was saved on the primary screen, or on the first row when the reflow pushed its own row into the scrollback. In a height-only shrink the cursor and the saved cursor move up with the rows that leave.
+- **The alternate screen is never reflowed** (`Grid::resize_without_reflow`): each row is truncated or padded in place, and row positions are kept unless a shorter screen would cut off the cursor's row, matching xterm. A full-screen TUI (ratatui, curses) redraws the alt screen itself on SIGWINCH, often only the cells it believes changed — reflowing those cells would leave them unrepainted and the layout scrambled.
 
 The grid uses a flat Vec for the visible screen and one boxed row per scrollback line. Every field is `pub(in crate::grid)`, so only the grid's own submodules touch them:
 

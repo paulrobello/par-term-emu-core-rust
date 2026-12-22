@@ -39,6 +39,7 @@ mod session_layouts;
 mod session_menus;
 mod session_notifications;
 mod session_paste_options;
+mod session_refit_replay;
 mod session_reflow;
 mod session_resize_replay;
 mod session_roster_sidebar;

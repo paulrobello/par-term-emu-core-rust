@@ -2,15 +2,19 @@
 
 use super::*;
 
-/// ENH-044: a host resize whose layout keeps every pane sends the size
-/// report and NO replay; the surviving emulators keep their content,
-/// reflowed to the new size.
+/// ENH-044: a host resize whose layout keeps every pane's size sends the
+/// size report and NO replay; the surviving emulators keep their content.
 #[test]
 fn resize_in_place_replays_no_unchanged_panes() {
     let (rx, mut conn, mut session) = two_pane_session(
         "enh044-noreplay",
         FakeScript {
-            notify: two_pane_notify(100, 23),
+            notify: [(
+                "refresh-client -t %1 -C 100x23".to_string(),
+                two_pane_layout_line(80, 24),
+            )]
+            .into_iter()
+            .collect(),
             ..FakeScript::default()
         },
     );
@@ -27,7 +31,7 @@ fn resize_in_place_replays_no_unchanged_panes() {
     assert_eq!(reports, vec!["refresh-client -t %1 -C 100x23"]);
     assert!(replay_lines(&lines).is_empty(), "no replays: {lines:?}");
     let one = session.renderer.emulators[&1].terminal();
-    assert_eq!(one.size(), (50, 23), "re-fit to the new layout");
+    assert_eq!(one.size(), (40, 24), "the layout kept its size");
     assert!(one.content().contains("left pane text"));
     assert!(session.renderer.emulators[&2]
         .terminal()
@@ -38,7 +42,7 @@ fn resize_in_place_replays_no_unchanged_panes() {
 /// ENH-044: a pane new to the renderer is the only one replayed.
 #[test]
 fn resize_in_place_replays_a_pane_new_to_the_layout() {
-    let layout = "0000,99x23,0,0{33x23,0,0,1,33x23,33,0,2,33x23,66,0,3}";
+    let layout = "0000,120x24,0,0{40x24,0,0,1,40x24,40,0,2,40x24,80,0,3}";
     let mut notify = std::collections::HashMap::new();
     notify.insert(
         "refresh-client -t %1 -C 99x23".to_string(),
@@ -104,7 +108,7 @@ fn resize_output_after_layout_change_forces_replay() {
     let mut notify = std::collections::HashMap::new();
     notify.insert(
         "refresh-client -t %1 -C 100x23".to_string(),
-        format!("{}\n%output %1 late", two_pane_layout_line(100, 23)),
+        format!("{}\n%output %1 late", two_pane_layout_line(80, 24)),
     );
     let mut replies = std::collections::HashMap::new();
     replies.insert(
@@ -129,14 +133,14 @@ fn resize_output_after_layout_change_forces_replay() {
     assert!(!content.contains("late"), "the raced bytes were not fed");
 }
 
-/// ENH-044: `%output` drained BEFORE the `%layout-change` was produced
-/// at the old size, where the emulator still is: it feeds, no replay.
+/// ENH-044: `%output` drained BEFORE a `%layout-change` that keeps the
+/// pane's size feeds, with no replay.
 #[test]
 fn resize_output_before_layout_change_is_fed_at_old_size() {
     let mut notify = std::collections::HashMap::new();
     notify.insert(
         "refresh-client -t %1 -C 100x23".to_string(),
-        format!("%output %1 early\n{}", two_pane_layout_line(100, 23)),
+        format!("%output %1 early\n{}", two_pane_layout_line(80, 24)),
     );
     let (rx, mut conn, mut session) = two_pane_session(
         "enh044-early",
@@ -242,7 +246,12 @@ fn same_size_refit_reemits_unchanged_content() {
     let (_rx, mut conn, mut session) = two_pane_session(
         "enh044-repaint",
         FakeScript {
-            notify: two_pane_notify(80, 23),
+            notify: [(
+                "refresh-client -t %1 -C 80x23".to_string(),
+                two_pane_layout_line(80, 24),
+            )]
+            .into_iter()
+            .collect(),
             ..FakeScript::default()
         },
     );

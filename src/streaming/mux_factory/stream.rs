@@ -4,8 +4,8 @@
 
 use super::control::MuxLines;
 use super::mirror::{
-    apply_polled_row, cwd_changed_message, follow_active_workspace, publish_process_state,
-    query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
+    apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
+    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -155,6 +155,7 @@ pub(super) fn spawn_drain(
         cell_border_reports,
         reported_borders: None,
         next_status: Instant::now(),
+        reseed: Reseed::default(),
         // Reused scratch for the Output guard's live pane-id comparison so
         // the per-notification check allocates nothing (QA-004).
         pane_guard_buf: String::new(),
@@ -189,6 +190,61 @@ fn return_freed_memory(
     terminal.strong_count() == 0
 }
 
+/// A resize is over once no layout line has followed it for this long.
+const RESEED_QUIET: Duration = Duration::from_millis(100);
+/// A drag that never pauses is still re-seeded this often.
+const RESEED_MAX_DELAY: Duration = Duration::from_millis(500);
+
+/// The screen re-seed a resize owes the mirror. The daemon resizes and then
+/// reports it, and pane output is not ordered against that, so the mirror may
+/// have applied a chunk on the other side of the resize than the pane did. A
+/// height shrink and a rewrap both give another screen then.
+#[derive(Default)]
+struct Reseed {
+    /// The first and latest resize no request covers yet.
+    due: Option<(Instant, Instant)>,
+    /// When to give up on the request that is out.
+    give_up: Option<Instant>,
+    /// The pane whose replay may be applied; a retarget or respawn clears it.
+    wanted: Option<u32>,
+}
+
+impl Reseed {
+    fn resized(&mut self, now: Instant) {
+        let first = self.due.map_or(now, |(first, _)| first);
+        self.due = Some((first, now));
+    }
+
+    /// Another pane or terminal is mirrored now, with a seed of its own.
+    fn replaced(&mut self) {
+        self.due = None;
+        self.wanted = None;
+    }
+
+    /// When the drain has to look again. One request is out at a time.
+    fn wake_at(&self) -> Option<Instant> {
+        self.give_up.or_else(|| {
+            self.due
+                .map(|(first, last)| (last + RESEED_QUIET).min(first + RESEED_MAX_DELAY))
+        })
+    }
+
+    /// A replay arrived: `true` when it is to be applied. One that a later
+    /// resize or its own deadline overtook still is: the daemon now sends what
+    /// it does not show ahead of the next chunk, so dropping it would feed
+    /// those bytes twice. The next replay corrects the size.
+    fn answered(&mut self, pane: u32) -> bool {
+        self.give_up = None;
+        self.wanted == Some(pane)
+    }
+
+    /// An `%error` reply. It may be another command's, and then the replay
+    /// still arrives and is applied.
+    fn failed(&mut self) {
+        self.give_up = None;
+    }
+}
+
 /// What one wait for daemon lines produced.
 enum Pull {
     /// Every line the socket had delivered, in order.
@@ -213,6 +269,7 @@ struct Drain {
     cell_border_reports: bool,
     reported_borders: Option<(u32, CellBorderFeatures)>,
     next_status: Instant,
+    reseed: Reseed,
     pane_guard_buf: String,
 }
 
@@ -228,7 +285,10 @@ impl Drain {
             // Reply-scan filter prefix, hoisted: the per-line comparison
             // must not allocate (QA-004).
             let pane_prefix = format!("%{} ", self.link.pane());
-            if self.sync_cell_border_report().is_err() || !self.poll_status() {
+            if self.sync_cell_border_report().is_err()
+                || !self.poll_status()
+                || self.poll_reseed().is_err()
+            {
                 break;
             }
             let mut queue = match self.pull_batch() {
@@ -292,6 +352,29 @@ impl Drain {
         true
     }
 
+    /// Ask for the pane's screen once a resize burst is over. The request goes
+    /// on the mirror's own connection, so its reply is ordered with `%output`
+    /// and an unfinished sequence comes with the next chunk.
+    fn poll_reseed(&mut self) -> io::Result<()> {
+        let now = Instant::now();
+        if self.reseed.wake_at().is_none_or(|at| now < at) {
+            return Ok(());
+        }
+        if self.reseed.give_up.take().is_some() {
+            crate::debug_error!("STREAMING", "no reply to the re-seed after a resize");
+            return Ok(());
+        }
+        let pane = self.link.pane();
+        let mut guard = self.link.writer.lock();
+        let writer = guard.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        writeln!(writer, "refresh-client -t %{pane} -G")?;
+        writer.flush()?;
+        self.reseed.due = None;
+        self.reseed.give_up = Some(now + MUX_REPLY_TIMEOUT);
+        self.reseed.wanted = Some(pane);
+        Ok(())
+    }
+
     /// Wait for the next line, then batch every line the socket already
     /// delivered (card 01a19ca4): the daemon writes a pane's `%output` and
     /// its `%pane-damage` as ONE fan-out write, so batching what has
@@ -299,11 +382,12 @@ impl Drain {
     /// pairing only costs the hint - output whose damage fields are absent
     /// decodes as "unknown, full scan" - never correctness.
     fn pull_batch(&mut self) -> Pull {
-        let first = match self
-            .reader
-            .rx
-            .recv_timeout(self.next_status.saturating_duration_since(Instant::now()))
-        {
+        let first = match self.reader.rx.recv_timeout(
+            self.reseed
+                .wake_at()
+                .map_or(self.next_status, |at| at.min(self.next_status))
+                .saturating_duration_since(Instant::now()),
+        ) {
             Ok(Ok(line)) => line,
             Err(RecvTimeoutError::Timeout) => return Pull::Idle,
             _ => return Pull::Stop,
@@ -332,6 +416,14 @@ impl Drain {
             pane_prefix,
             line,
         ) else {
+            if std::mem::take(&mut self.reply_scan.failed) {
+                self.reseed.failed();
+            }
+            if let Some((body, generation)) = self.reply_scan.seed.take() {
+                if self.reseed.answered(self.link.pane()) {
+                    apply_resize_seed(&self.link, &body, generation);
+                }
+            }
             return;
         };
         let mut framed = line.into_bytes();
@@ -369,6 +461,7 @@ impl Drain {
             // idempotent — a rename or add resolves to the same
             // pane and applies nothing.
             TmuxNotification::WorkspacesChanged if self.link.follows_active => {
+                let pane = self.link.pane();
                 follow_active_workspace(
                     &self.link,
                     &self.session_id,
@@ -376,6 +469,9 @@ impl Drain {
                     MUX_REPLY_TIMEOUT,
                     &self.server,
                 );
+                if self.link.pane() != pane {
+                    self.reseed.replaced();
+                }
             }
             TmuxNotification::WindowClose { window_id } if window_id == self.link.window() => {
                 self.link.alive.store(false, Ordering::Relaxed);
@@ -397,6 +493,7 @@ impl Drain {
             TmuxNotification::PaneRespawned { pane_id }
                 if pane_id == format!("%{}", self.link.pane()) =>
             {
+                self.reseed.replaced();
                 reseed_after_respawn(
                     &self.link,
                     &self.session_id,
@@ -483,6 +580,10 @@ impl Drain {
         };
         if let Some(batch) = dispatch_batch {
             batch.deliver();
+            // A daemon that stamps no replay cannot be re-seeded safely.
+            if self.link.output_fence.lock().is_some() {
+                self.reseed.resized(Instant::now());
+            }
             // Queued behind the output, so viewers see both in the order
             // the mirror applied them.
             send_chunk(&self.link, OutputChunk::resize(cols as u16, rows as u16));
@@ -528,6 +629,10 @@ fn upgrade_server(
 struct ReplyScan {
     in_reply: bool,
     body: Vec<String>,
+    /// A finished screen replay and its stamp; no other reply carries `gen=`.
+    seed: Option<(Vec<String>, u64)>,
+    /// An `%error` reply just ended.
+    failed: bool,
 }
 
 impl ReplyScan {
@@ -558,8 +663,16 @@ impl ReplyScan {
         }
         if line.starts_with("%end") {
             self.in_reply = false;
+            let stamp = line
+                .split_whitespace()
+                .find_map(|token| token.strip_prefix("gen="))
+                .and_then(|value| value.parse().ok());
+            if let Some(stamp) = stamp {
+                self.seed = Some((std::mem::take(&mut self.body), stamp));
+            }
         } else if line.starts_with("%error") {
             self.in_reply = false;
+            self.failed = true;
             crate::debug_error!(
                 "STREAMING",
                 "mux daemon {} rejected a command for pane %{}: {}",
@@ -710,7 +823,7 @@ pub(super) fn forward(link: &MirrorLink, data: &[u8], damage: Option<(u64, Vec<(
 /// Decode `data` into the chunk `forward` sends and count its text into
 /// the link's `output_applied` offset. Callers that apply the bytes to the
 /// terminal call this under its write lock.
-fn chunk_for(
+pub(super) fn chunk_for(
     link: &MirrorLink,
     data: &[u8],
     damage: Option<(u64, Vec<(u32, u32)>)>,
@@ -1288,6 +1401,40 @@ pub(super) mod tests {
             });
         }
 
+        #[cfg(unix)]
+        /// The next re-seed request the drain writes, or `None` after `wait`.
+        fn reseed_request(&mut self, wait: Duration) -> Option<String> {
+            use interprocess::local_socket::traits::Stream as _;
+            use std::io::Read;
+            self.status_peer
+                .set_recv_timeout(Some(Duration::from_millis(20)))
+                .expect("timeout");
+            let deadline = Instant::now() + wait;
+            let mut text = String::new();
+            let mut bytes = [0u8; 4096];
+            while Instant::now() < deadline {
+                if let Ok(n) = self.status_peer.read(&mut bytes) {
+                    text.push_str(&String::from_utf8_lossy(&bytes[..n]));
+                }
+                if let Some(line) = text.lines().find(|l| l.starts_with("refresh-client")) {
+                    return Some(line.to_string());
+                }
+            }
+            None
+        }
+
+        #[cfg(unix)]
+        /// Answer a re-seed request with `pane`'s replay, stamped `stamp`.
+        fn reply_seed(&mut self, pane: &Terminal, stamp: u64) {
+            let body = pane.export_screen_restore_sequence();
+            let end = format!("%end 0 9 1 gen={stamp}");
+            self.send(&["%begin 0 9 1"]);
+            for line in body.split('\n') {
+                self.send(&[line]);
+            }
+            self.send(&[&end]);
+        }
+
         fn chunks(&self) -> Vec<PinnedChunk> {
             match &*self.link.sink.lock() {
                 Sink::Buffering(v) => v
@@ -1591,5 +1738,255 @@ pub(super) mod tests {
         assert_eq!(first, "pane-info -t %1 -M\n");
         h.send(&["%exit"]);
         h.wait_dead();
+    }
+
+    /// Unix only: the harness reads the drain's requests with a receive
+    /// timeout, which Windows named pipes do not take.
+    #[cfg(unix)]
+    mod resize_reseed {
+        use super::*;
+
+        /// An 80x24 mirror and pane holding the same text, stamped 1.
+        fn resize_rig(seed: &str) -> (DrainHarness, Terminal) {
+            let h = DrainHarness::start();
+            let mut pane = Terminal::with_scrollback(80, 24, 100);
+            pane.process(seed.as_bytes());
+            h.link.terminal.write().process(seed.as_bytes());
+            *h.link.output_fence.lock() = Some(1);
+            (h, pane)
+        }
+
+        fn output_line(text: &str, stamp: u64) -> String {
+            let escaped: String = text
+                .bytes()
+                .map(|b| match b {
+                    0x20..=0x7e if b != b'\\' => (b as char).to_string(),
+                    _ => format!("\\{b:03o}"),
+                })
+                .collect();
+            format!("%output %1 gen={stamp} {escaped}")
+        }
+
+        fn layout_line(cols: usize, rows: usize) -> String {
+            format!("%layout-change @0 f00d,{cols}x{rows},0,0,1 f00d,{cols}x{rows},0,0,1 *")
+        }
+
+        /// What a viewer joining at 80x24 makes of the chunks sent so far.
+        fn viewer_of(h: &DrainHarness, seed: &str) -> Terminal {
+            let mut viewer = Terminal::with_scrollback(80, 24, 100);
+            viewer.process(seed.as_bytes());
+            let Sink::Buffering(chunks) = &*h.link.sink.lock() else {
+                panic!("buffering sink");
+            };
+            for chunk in chunks {
+                match chunk.resize {
+                    Some((cols, rows)) => viewer.resize(cols.into(), rows.into()),
+                    None => viewer.process(chunk.data.as_bytes()),
+                }
+            }
+            viewer
+        }
+
+        fn screen(term: &Terminal) -> (String, String) {
+            (term.content(), term.export_screen_restore_sequence())
+        }
+
+        /// The pane applies the resize and the output in one order, the mirror in
+        /// the other. After the re-seed the mirror and its viewers hold the pane's
+        /// screen.
+        fn crossing(seed: &str, output: &str, size: (usize, usize), output_first_in_pane: bool) {
+            let (mut h, mut pane) = resize_rig(seed);
+            if output_first_in_pane {
+                pane.process(output.as_bytes());
+                pane.resize(size.0, size.1);
+            } else {
+                pane.resize(size.0, size.1);
+                pane.process(output.as_bytes());
+            }
+            let mut lines = [output_line(output, 2), layout_line(size.0, size.1)];
+            if output_first_in_pane {
+                lines.reverse();
+            }
+            h.send(&[&lines[0], &lines[1]]);
+            h.wait_for("both applied", |h| h.chunks().len() == 2);
+            assert_ne!(
+                h.link.terminal.read().content(),
+                pane.content(),
+                "the orders must differ for this case to test anything"
+            );
+            h.reseed_request(Duration::from_secs(10))
+                .expect("a re-seed");
+            h.reply_seed(&pane, 2);
+            h.wait_for("the replay", |h| h.chunks().len() == 3);
+            assert_eq!(screen(&h.link.terminal.read()), screen(&pane), "mirror");
+            assert_eq!(screen(&viewer_of(&h, seed)), screen(&pane), "viewer");
+            h.run(&[]);
+        }
+
+        fn numbered(count: usize) -> String {
+            (1..=count).map(|i| format!("LINE-{i:02}\r\n")).collect()
+        }
+
+        const FULL_ALT: &str = "\x1b[?1049h\x1b[Ha\r\nb\r\nc\r\nd\r\ne\x1b[24;1Hz";
+
+        #[test]
+        fn a_height_shrink_that_output_crossed_ends_on_the_panes_screen() {
+            // The mirror writes before it shrinks: its row moves.
+            crossing(FULL_ALT, "\x1b[HX", (80, 3), false);
+            // And the other way round.
+            crossing(FULL_ALT, "\x1b[HX", (80, 3), true);
+            // On the main screen the row lands in scrollback with or without it.
+            let history = numbered(40) + "$ ";
+            crossing(&history, "\x1b[HX", (80, 10), false);
+            crossing(&history, "\x1b[HX", (80, 10), true);
+        }
+
+        #[test]
+        fn a_width_change_that_output_crossed_ends_on_the_panes_screen() {
+            // Column 60 is cut off by the narrowing, or clamped to column 40.
+            crossing(FULL_ALT, "\x1b[1;60HZ", (40, 24), false);
+            crossing(FULL_ALT, "\x1b[1;60HZ", (40, 24), true);
+        }
+
+        #[test]
+        fn a_resize_nothing_crossed_sends_viewers_no_replay() {
+            let seed = numbered(40) + "$ ";
+            let (mut h, mut pane) = resize_rig(&seed);
+            pane.resize(80, 10);
+            h.send(&[&layout_line(80, 10)]);
+            h.reseed_request(Duration::from_secs(10))
+                .expect("a re-seed");
+            h.reply_seed(&pane, 5);
+            h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(5));
+            h.run(&[]);
+            assert_eq!(h.chunks().len(), 1, "the resize alone");
+        }
+
+        /// Content a replay could spell differently on each side, each in
+        /// history and on screen. The reply goes through the real line reader.
+        #[test]
+        fn a_resize_nothing_crossed_sends_no_replay_for_any_content() {
+            let filler = numbered(30);
+            let cases: &[(&str, &str)] = &[
+                ("blank rows", "a\r\n\r\n\r\nb\r\n\r\n"),
+                ("a blank first row", "\r\n"),
+                ("trailing spaces and a bare return", "pad   \r\nover\rOVER\r\n"),
+                ("background blanks", "\x1b[41m   \x1b[0m\r\n\x1b[44m\x1b[K\x1b[0m\r\n"),
+                ("wide and combined characters", "漢字 e\u{301} 👍🏽\r\n"),
+                ("a wide character at the margin", &format!("{}漢\r\n", "x".repeat(79))),
+                ("a wrapped line", &format!("{}\r\n", "w".repeat(200))),
+                ("hyperlinks", "\x1b]8;id=a;http://x/1\x07one\x1b]8;;\x07 \x1b]8;;http://x/2\x07two\x1b]8;;\x07\r\n"),
+                ("cell borders", "boxed\r\x1bP1+bcell-border;set;3;16;fg;0;1;1;1\x1b\\\r\n"),
+            ];
+            for (name, case) in cases {
+                // Once above the history's end, once at the bottom of the
+                // screen with blank rows under it.
+                let text = format!("{case}{filler}{case}$ \x1b[K\r\n\r\n\r\n");
+                for attached in [false, true] {
+                    let (mut h, mut pane) = resize_rig(&text);
+                    for term in [&mut pane, &mut *h.link.terminal.write()] {
+                        term.reset();
+                        term.set_cell_borders(true);
+                        term.process(text.as_bytes());
+                    }
+                    if attached {
+                        // The mirror as an attach leaves it: fed a replay.
+                        let mut mirror = h.link.terminal.write();
+                        mirror.reset();
+                        mirror.process(pane.export_screen_restore_sequence().as_bytes());
+                    }
+                    if *name == "cell borders" {
+                        assert!(pane
+                            .export_screen_restore_sequence()
+                            .contains("cell-border"));
+                    }
+                    pane.resize(80, 10);
+                    h.send(&[&layout_line(80, 10)]);
+                    h.reseed_request(Duration::from_secs(10))
+                        .expect("a re-seed");
+                    h.reply_seed(&pane, 5);
+                    h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(5));
+                    h.run(&[]);
+                    assert_eq!(h.chunks().len(), 1, "{name}, attached {attached}");
+                }
+            }
+        }
+
+        /// Instants are given, not slept, so host load cannot split the burst.
+        #[test]
+        fn a_resize_burst_asks_for_one_reseed() {
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            let mut reseed = Reseed::default();
+            assert_eq!(reseed.wake_at(), None);
+            // Each resize puts the request off by the quiet period.
+            for ms in [0, 40, 80] {
+                reseed.resized(at(ms));
+                assert_eq!(reseed.wake_at(), Some(at(ms) + RESEED_QUIET));
+            }
+            // A drag that never pauses is still served.
+            for ms in (120..900).step_by(40) {
+                reseed.resized(at(ms));
+            }
+            assert_eq!(reseed.wake_at(), Some(at(0) + RESEED_MAX_DELAY));
+        }
+
+        /// A burst back to the starting size still asks: the orders may have
+        /// differed on the way.
+        #[test]
+        fn a_burst_that_ends_at_the_starting_size_still_asks() {
+            let (mut h, _pane) = resize_rig("$ ");
+            h.send(&[&layout_line(80, 12), &layout_line(80, 24)]);
+            assert!(h.reseed_request(Duration::from_secs(10)).is_some());
+            h.run(&[]);
+        }
+
+        /// The replay ends inside an open synchronized update, which the daemon
+        /// sends with the next chunk; badge, title and process state stay.
+        #[test]
+        fn a_reseed_keeps_what_the_replay_does_not_name() {
+            let seed = "\x1b]0;mine\x07\x1b]1337;SetBadgeFormat=cGFuZQ==\x07$ ";
+            let (mut h, mut pane) = resize_rig(seed);
+            publish_process_state(&h.link, "%1", true, Some(3));
+            h.link.target.lock().cwd = Some(("/work".to_string(), None));
+            let process = format!("{:?}", h.link.target.lock().process);
+            pane.resize(80, 10);
+            pane.process(b"new\x1b[?2026h");
+            h.send(&[&layout_line(80, 10)]);
+            h.reseed_request(Duration::from_secs(10))
+                .expect("a re-seed");
+            h.reply_seed(&pane, 3);
+            h.wait_for("the replay", |h| h.chunks().len() == 2);
+            // Stamped inside the replay: dropped. Then the owed tail and the rest.
+            h.run(&[
+                &output_line("new", 3),
+                &output_line("\x1b[?2026hlate\x1b[?2026l", 4),
+            ]);
+            let term = h.link.terminal.read();
+            assert_eq!(term.content().matches("newlate").count(), 1);
+            assert_eq!(term.title(), "mine");
+            assert_eq!(term.badge_format(), Some("pane"));
+            assert_eq!(format!("{:?}", h.link.target.lock().process), process);
+            let cwd = h.link.target.lock().cwd.clone();
+            assert_eq!(cwd, Some(("/work".to_string(), None)));
+        }
+
+        /// An `%error`, or no reply, leaves the mirror at the new size and fed.
+        #[test]
+        fn a_failed_reseed_leaves_the_mirror_usable() {
+            let (mut h, _pane) = resize_rig("$ ");
+            h.send(&[&layout_line(80, 10)]);
+            h.reseed_request(Duration::from_secs(10))
+                .expect("a re-seed");
+            h.send(&["%begin 0 9 1", "no such pane: %1", "%error 0 9 1"]);
+            // The next resize is not held back by the failed request.
+            h.send(&[&layout_line(80, 10), &layout_line(80, 12)]);
+            h.reseed_request(Duration::from_secs(5))
+                .expect("a re-seed after a failed one");
+            h.run(&[&output_line("after", 2)]);
+            let term = h.link.terminal.read();
+            assert_eq!(term.size(), (80, 12));
+            assert!(term.content().contains("$ after"));
+        }
     }
 }

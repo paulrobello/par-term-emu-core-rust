@@ -1030,6 +1030,90 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     assert_eq!(data.len(), 16, "the live frame carries the decoded pixels");
 }
 
+/// Resizes of a real pane with history: the re-seed finds an idle mirror equal
+/// and sends viewers no reset, replaces one that differs, and leaves the mirror
+/// on the daemon's screen when output is in flight.
+#[cfg(unix)]
+#[test]
+fn a_pane_resize_leaves_the_mirror_on_the_daemons_screen() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    control
+        .send(&format!("refresh-client -t {pane} -C 80x24"))
+        .expect("size");
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    type_line(
+        &session,
+        "i=0; while [ $i -lt 2000 ]; do printf '\\033[3%dmrow %d\\033[0m\\n' $((i%7)) $i; i=$((i+1)); done; echo DONE",
+    );
+    wait_mirror(&session, "DONE");
+
+    // The daemon's own replay of the pane, against the mirror's export.
+    let equal = |control: &mut MuxClient, size: (usize, usize)| {
+        let replay = control
+            .send(&format!("refresh-client -t {pane}"))
+            .expect("replay")
+            .join("\n");
+        let term = session.terminal.read();
+        // `MuxClient` drops a `\r` before each line feed.
+        let mine = term.export_screen_restore_sequence().replace("\r\n", "\n");
+        (term.size() != size || mine.trim_end() != replay.trim_end()).then(|| {
+            format!(
+                "pane {:?}, mirror {:?} {} bytes, daemon {} bytes\n{}",
+                pane_size(control, &pane),
+                term.size(),
+                mine.len(),
+                replay.len(),
+                term.content()
+            )
+        })
+    };
+    wait("the mirror equal before a resize", || {
+        equal(&mut control, (80, 24))
+    });
+
+    let (_connect, mut rx, _cut) = session.join_output("viewer", false, false);
+    // The control client's 80x24 report caps what the viewer can ask for.
+    for rows in [20, 12, 24] {
+        session.resize_tx.send((80, rows)).expect("resize");
+        wait("the mirror equal after a resize", || {
+            equal(&mut control, (80, usize::from(rows)))
+        });
+    }
+    std::thread::sleep(Duration::from_millis(1000));
+    let mut resets = 0;
+    while let Ok(msg) = rx.try_recv() {
+        resets += usize::from(
+            matches!(msg, ServerMessage::Output { ref data, .. } if data.starts_with("\x1bc")),
+        );
+    }
+    assert_eq!(resets, 0, "an idle resize must not reset viewers");
+
+    // A mirror that differs, as a crossed resize leaves it, is replaced. The
+    // size stays reachable under the control client's report.
+    session.terminal.write().process(b"\x1b[HDIVERGED");
+    session.resize_tx.send((80, 18)).expect("resize");
+    wait("the diverged mirror equal after a resize", || {
+        equal(&mut control, (80, 18))
+    });
+
+    // Output in flight while the pane shrinks and widens.
+    type_line(
+        &session,
+        "i=0; while [ $i -lt 3000 ]; do echo again-$i; i=$((i+1)); done; echo OVER",
+    );
+    for (cols, rows) in [(80, 10), (60, 18), (70, 6)] {
+        std::thread::sleep(Duration::from_millis(20));
+        session.resize_tx.send((cols, rows)).expect("resize");
+    }
+    wait_mirror(&session, "OVER");
+    wait("the mirror equal after crossed resizes", || {
+        equal(&mut control, (70, 6))
+    });
+}
+
 /// ENH-045 criterion 3: a daemon running `[daemon] xterm-resize-reflow`
 /// advertises it (pane-info `reflow=1`), the streamer's mirror terminal
 /// locks onto the same mode, the Connected handshake carries it, and a

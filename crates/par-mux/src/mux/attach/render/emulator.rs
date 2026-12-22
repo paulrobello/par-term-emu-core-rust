@@ -19,6 +19,13 @@ pub struct PaneEmulator {
     /// The offset grows by the lines the pane pushes into scrollback so
     /// the view stays on its content, clamped to the extent.
     pub(super) hold_scroll: bool,
+    /// Resized since its last replay. A resize and the output around it
+    /// reach a client in either order, so only the daemon's screen says
+    /// where the lines went.
+    resized: bool,
+    /// History rows the resizes pushed under the scroll hold, for the next
+    /// replay to report with its own.
+    resize_pushed: usize,
 }
 
 impl PaneEmulator {
@@ -33,6 +40,8 @@ impl PaneEmulator {
             term,
             scroll: 0,
             hold_scroll: false,
+            resized: false,
+            resize_pushed: 0,
         }
     }
 
@@ -137,10 +146,16 @@ impl PaneEmulator {
         let history = self.term.active_grid().scrollback_len();
         let was_alt = self.term.is_alt_screen_active();
         let (scroll, hold) = (self.scroll, self.hold_scroll);
-        self.term = term;
+        let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         self.feed(bytes);
         self.hold_scroll = hold;
+        // A replay carries no images, and a resize must not cost the pane
+        // the ones it shows. Moved after the feed, which would scroll them.
+        if std::mem::take(&mut self.resized) {
+            std::mem::swap(old.graphics_store_mut(), self.term.graphics_store_mut());
+        }
+        let resize_pushed = std::mem::take(&mut self.resize_pushed);
         if !hold {
             return 0;
         }
@@ -153,7 +168,7 @@ impl PaneEmulator {
             (0, 0)
         };
         self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
-        grew
+        grew + resize_pushed
     }
 
     /// Scroll this pane's client-side view by `delta` lines (positive =
@@ -180,13 +195,32 @@ impl PaneEmulator {
 
     /// Re-fit to a new geometry (`refresh-client -C` re-division).
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        let history = self.term.active_grid().scrollback_len();
         self.term.resize(cols as usize, rows as usize);
+        if self.hold_scroll {
+            let now = self.term.active_grid().scrollback_len();
+            let pushed = now.saturating_sub(history);
+            self.scroll = (self.scroll + pushed).min(now);
+            self.resize_pushed += pushed;
+        }
+        self.resized = true;
+    }
+
+    /// Whether this emulator owes a replay for a resize.
+    pub(crate) fn resized(&self) -> bool {
+        self.resized
+    }
+
+    /// Owe a replay: the daemon's pane had another size for a while.
+    pub(crate) fn mark_resized(&mut self) {
+        self.resized = true;
     }
 
     /// Resize the way the daemon's pane terminal does (ENH-045): on, a
     /// resize reflows grid and scrollback the way xterm.js does; off (the
     /// default), the visible screen alone reflows, and a height-only
-    /// change truncates or pads at the bottom. The pane's replay reply
+    /// change keeps the cursor's line (`Grid::resize_with_cursor`) without
+    /// pulling history back on a grow. The pane's replay reply
     /// says which (`reflow=1`, card 01a22d75).
     pub fn set_xterm_resize(&mut self, on: bool) {
         self.term.set_xterm_resize(on);

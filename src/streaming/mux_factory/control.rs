@@ -47,7 +47,14 @@ impl MuxLines {
         std::thread::Builder::new()
             .name("mux-mirror-reader".to_string())
             .spawn(move || {
-                for line in BufReader::new(stream).lines() {
+                // Split on the line feed alone: `lines()` would also drop a
+                // `\r` before it, which a screen replay ends blank history
+                // rows with.
+                for line in BufReader::new(stream).split(b'\n') {
+                    let line = line.and_then(|bytes| {
+                        String::from_utf8(bytes)
+                            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+                    });
                     let failed = line.is_err();
                     if stop.load(Ordering::Relaxed) || tx.send(line).is_err() || failed {
                         break;

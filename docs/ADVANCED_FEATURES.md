@@ -2123,7 +2123,10 @@ Scrollback is stored as one boxed row per line, oldest first. Each line keeps th
 - If visible-screen reflow produces excess rows, they enter scrollback and can evict the oldest history at `max_scrollback`
 
 **Height-Only Changes:**
-- Scrollback content remains unchanged
+- A shrink keeps the cursor's line, on each screen: rows below the cursor go first, then rows leave from the top
+- Rows that leave the primary screen enter scrollback (and can evict the oldest history at `max_scrollback`); the alternate screen keeps none
+- The cursor, the saved cursor and images move up with their lines
+- Growing adds blank rows at the bottom and pulls nothing back from scrollback
 
 **Where the cursor lands after a width change:**
 - On its own text: the same column of the same logical line, so a shell that redraws its prompt in place rewrites the prompt's row and no other

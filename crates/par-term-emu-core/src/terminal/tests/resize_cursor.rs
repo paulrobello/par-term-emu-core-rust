@@ -216,6 +216,8 @@ fn a_height_change_alone_and_a_shorter_screen_clamp_as_before() {
     assert_eq!(cursor(&term), (4, 4));
     term.resize(10, 3);
     assert_eq!(cursor(&term), (4, 2));
+    // The top two rows went to the scrollback, so the cursor kept its line.
+    assert_eq!(term.grid().scrollback_len(), 2);
     term.resize(10, 6);
     assert_eq!(cursor(&term), (4, 2));
 

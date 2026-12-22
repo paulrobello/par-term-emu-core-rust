@@ -23,7 +23,7 @@ fn parked_layout_replays_only_panes_new_to_the_renderer() {
     session.renderer.feed_output(1, b"left pane text");
     session.renderer.feed_output(2, b"right pane text");
     session.pending.layout = Some(
-        parse_layout("0000,99x23,0,0{33x23,0,0,1,33x23,33,0,2,33x23,66,0,3}").expect("parses"),
+        parse_layout("0000,120x24,0,0{40x24,0,0,1,40x24,40,0,2,40x24,80,0,3}").expect("parses"),
     );
     session
         .apply_pending(&mut conn, &mut RecordingSink::default())

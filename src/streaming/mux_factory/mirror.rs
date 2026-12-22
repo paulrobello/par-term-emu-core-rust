@@ -7,7 +7,7 @@ use super::control::{
     MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
-use super::stream::{forward, send_chunk};
+use super::stream::{chunk_for, forward, send_chunk};
 use crate::mux::{connect_local_stream, LocalStream};
 use crate::streaming::apply_inline_image;
 use crate::streaming::protocol::{ServerMessage, MAX_INLINE_IMAGE_BYTES};
@@ -855,6 +855,115 @@ fn apply_workspace_target(
     );
 }
 
+/// A screen replay's history lines, oldest first, and everything after them.
+fn split_history(sequence: &str) -> (Vec<&str>, &str) {
+    let mut lines = Vec::new();
+    if !sequence.starts_with("\x1b[H\r") {
+        return (lines, sequence);
+    }
+    let mut rest = &sequence["\x1b[H".len()..];
+    while let Some((line, after)) = rest.strip_prefix('\r').and_then(|r| r.split_once('\n')) {
+        lines.push(line);
+        rest = after;
+    }
+    // The move to the last row and the line feeds that push history off.
+    let rest = rest.split_once('H').map_or(rest, |(_, after)| after);
+    (lines, rest.trim_start_matches('\n'))
+}
+
+/// Whether two replays show the same screen and the same history, as far back
+/// as both reach: the mirror's scrollback limit need not be the pane's.
+fn same_screen(mirror: &str, pane: &str) -> bool {
+    let (mine, my_screen) = split_history(mirror);
+    let (theirs, their_screen) = split_history(pane);
+    let common = mine.len().min(theirs.len());
+    my_screen == their_screen
+        && (common > 0 || mine.len() == theirs.len())
+        && mine[mine.len() - common..] == theirs[theirs.len() - common..]
+}
+
+/// What a reset drops and a replay does not name, as the sequences that set it
+/// again on a terminal just reset.
+fn unreplayed_state(term: &Terminal) -> impl Fn(&Terminal) -> String {
+    let title = term.title().to_string();
+    let pointer = term.pointer_shape().map(str::to_string);
+    let (keyboard, other_keys) = (term.keyboard_flags(), term.modify_other_keys_mode());
+    let palette: Vec<_> = (0..16).map(|i| term.get_ansi_color(i)).collect();
+    move |reset| {
+        let mut out = String::new();
+        if !title.is_empty() {
+            out += &format!("\x1b]2;{title}\x07");
+        }
+        if let Some(shape) = &pointer {
+            out += &format!("\x1b]22;{shape}\x07");
+        }
+        if keyboard != 0 {
+            out += &format!("\x1b[={keyboard}u");
+        }
+        if other_keys != 0 {
+            out += &format!("\x1b[>4;{other_keys}m");
+        }
+        for (index, color) in palette.iter().enumerate() {
+            if let Some(color) = color.filter(|c| reset.get_ansi_color(index) != Some(*c)) {
+                let (r, g, b) = color.to_rgb();
+                out += &format!("\x1b]4;{index};#{r:02x}{g:02x}{b:02x}\x07");
+            }
+        }
+        out
+    }
+}
+
+/// Replace the mirror's screen with the pane's after a resize, when they
+/// differ. Only the screen: the badge, colors, directory, process state and
+/// viewer status did not change.
+pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], generation: u64) {
+    if link.closed.load(Ordering::Relaxed) {
+        return;
+    }
+    let (screen, graphics) = split_graphics_seed(reply);
+    let mut batches = Vec::new();
+    let (ingested, chunk) = {
+        let mut term = link.terminal.write();
+        // The daemon owes this connection what the replay does not show, and
+        // sends it ahead of the first chunk past the stamp.
+        *link.output_fence.lock() = Some(generation);
+        if term.unfinished_sequence().is_empty()
+            && term.unfinished_character().is_empty()
+            && !term.synchronized_updates()
+            && link.pending_utf8.lock().is_empty()
+            && same_screen(&term.export_screen_restore_sequence(), &screen)
+        {
+            return;
+        }
+        let kept = unreplayed_state(&term);
+        term.reset();
+        let cols = term.size().0;
+        let kept = kept(&term);
+        let seeded = default_tab_stops(cols) + &screen + &kept;
+        batches.push(term.process_deferred(seeded.as_bytes()));
+        term.drain_responses();
+        let ingested = ingest_graphics_seed(&mut term, &graphics);
+        // Cut and counted under the lock, for a joiner's snapshot.
+        link.pending_utf8.lock().clear();
+        let tabs = default_tab_stops(cols);
+        let restore = term.export_screen_restore_sequence();
+        let push = format!("\x1bc{tabs}{restore}{kept}");
+        (ingested, chunk_for(link, push.as_bytes(), None))
+    };
+    {
+        let pane_label = format!("pane-{}", link.pane());
+        let mut map = link.graphics_panes.lock();
+        map.retain(|id, _| ingested.contains(id));
+        for id in &ingested {
+            map.insert(*id, pane_label.clone());
+        }
+    }
+    for batch in batches {
+        batch.deliver();
+    }
+    send_chunk(link, chunk);
+}
+
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave
 /// the pane a fresh terminal, so the held pane's frozen screen is stale
 /// and incremental output would paint over it. The seed runs over a
@@ -1350,5 +1459,54 @@ mod retarget_tests {
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
+    }
+
+    /// A reset drops these and the replay names none of them, so the re-seed
+    /// sets them again on the mirror and its viewers.
+    #[test]
+    fn a_resize_seed_keeps_what_the_replay_does_not_name() {
+        let link = buffering_link();
+        let state: &[u8] = b"\x1b]2;mine\x07\x1b]22;pointer\x07\x1b[=1u\x1b[>4;2m\
+            \x1b]4;1;#010203\x07\x1b]10;#040506\x07\x1b]11;#070809\x07\x1b]12;#0a0b0c\x07";
+        link.terminal.write().process(state);
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(state);
+        apply_resize_seed(&link, &["\x1b[Hseed".to_string()], 2);
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let push = &chunks.last().expect("push").data;
+        assert!(push.starts_with("\x1bc"));
+        viewer.process(push.as_bytes());
+        for (term, who) in [(&*link.terminal.read(), "mirror"), (&viewer, "viewer")] {
+            assert_eq!(term.title(), "mine", "{who}");
+            assert_eq!(term.pointer_shape(), Some("pointer"), "{who}");
+            assert_eq!(term.keyboard_flags(), 1, "{who}");
+            assert_eq!(term.modify_other_keys_mode(), 2, "{who}");
+            assert_eq!(term.get_ansi_color(1), Some(Color::Rgb(1, 2, 3)), "{who}");
+            assert_eq!(term.default_fg(), Color::Rgb(4, 5, 6), "{who}");
+            assert_eq!(term.default_bg(), Color::Rgb(7, 8, 9), "{who}");
+            assert_eq!(term.cursor_color(), Color::Rgb(10, 11, 12), "{who}");
+        }
+    }
+
+    /// Either side may hold less history; a resize alone is then no difference.
+    #[test]
+    fn scrollback_limits_that_differ_do_not_reset_viewers() {
+        let text: String = (0..200).map(|i| format!("row {i}\r\n")).collect();
+        for (mirror_limit, pane_limit) in [(50, 100), (100, 50)] {
+            let filled = |limit| {
+                let mut term = Terminal::with_scrollback(80, 24, limit);
+                term.process(text.as_bytes());
+                term.export_screen_restore_sequence()
+            };
+            assert!(same_screen(&filled(mirror_limit), &filled(pane_limit)));
+        }
+        let mut other = Terminal::with_scrollback(80, 24, 50);
+        other.process(text.replace("row 170", "row ???").as_bytes());
+        let mut full = Terminal::with_scrollback(80, 24, 100);
+        full.process(text.as_bytes());
+        let full = full.export_screen_restore_sequence();
+        assert!(!same_screen(&other.export_screen_restore_sequence(), &full));
     }
 }

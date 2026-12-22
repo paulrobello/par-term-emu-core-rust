@@ -2022,3 +2022,111 @@ fn passthrough_showing_a_pane_again_does_not_repeat_its_history() {
         .count();
     assert_eq!(copies, 1, "one copy of the pane's first line");
 }
+
+/// A host resize sizes the shown pane with it, so the status row's mirror
+/// and the pane stay on one grid.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn passthrough_host_resize_resizes_the_shown_pane() {
+    let (fixture, _daemon, mut client) = fixture_with_session("ptresize");
+    let pane = session_first_pane(&mut client, "$0");
+    let (mut host, stderr) = spawn_attach(&fixture, &["-t", &pane]);
+    expect_output(&host, b"\x1b[1;23r", Duration::from_secs(10), "attach");
+    host.master
+        .resize(PtySize {
+            rows: 20,
+            cols: 70,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("host resize");
+    expect_output(
+        &host,
+        b"\x1b[1;19r",
+        Duration::from_secs(10),
+        "the status row at the new size",
+    );
+    client
+        .send(&format!("send-keys -t {pane} -l 'stty size'"))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    // `send` is Ok on an error reply; the flag says whether it matched.
+    let waited = client
+        .send_checked(&format!("wait-output -t {pane} -m '19 70' -T 5000"))
+        .expect("wait-output");
+    assert!(
+        waited.ok,
+        "the pane took the host's grid: {:?}; stderr: {}",
+        waited.body,
+        stderr.lock().unwrap()
+    );
+    host.killer.kill().ok();
+}
+
+#[cfg(unix)]
+fn resize_host(host: &AttachHost, seen: &mut Vec<u8>, rows: u16, region: &[u8]) {
+    host.master
+        .resize(PtySize {
+            rows,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("host resize");
+    seen.extend(expect_output(
+        host,
+        region,
+        Duration::from_secs(10),
+        "the redraw at the new size",
+    ));
+    settled(host, seen);
+}
+
+/// The redraw a host resize causes keeps a running app's keyboard
+/// reporting, and gives a pane held dead none back.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn passthrough_host_resize_keeps_the_panes_modes_as_they_were() {
+    let (fixture, _daemon, mut client) = fixture_with_session("ptresizemodes");
+    let pane = session_first_pane(&mut client, "$0");
+    let (mut host, _stderr) = spawn_attach(&fixture, &["-t", &pane]);
+    let mut seen = expect_output(&host, b"\x1b[1;23r", Duration::from_secs(10), "attach");
+    let modes = r"printf '\033[?1049h\033[>5u\033[?1000h'; echo MODES''ON";
+    client
+        .send(&format!("send-keys -t {pane} -l \"{modes}\""))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    seen.extend(expect_output(
+        &host,
+        b"MODESON",
+        Duration::from_secs(10),
+        "the pane's modes",
+    ));
+    let off = par_term_emu_core::terminal::Terminal::new(1, 1).mouse_mode();
+
+    resize_host(&host, &mut seen, 20, b"\x1b[1;19r");
+    let running = host_terminal(&seen);
+    assert_eq!(running.keyboard_flags(), 5, "the app's flags survive");
+    assert_ne!(running.mouse_mode(), off);
+
+    client
+        .send(&format!("send-keys -t {pane} -l 'exit'"))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    settled(&host, &mut seen);
+    let exited = host_terminal(&seen);
+    assert_eq!(exited.keyboard_flags(), 0, "the exit took the flags back");
+    resize_host(&host, &mut seen, 22, b"\x1b[1;21r");
+    let resized = host_terminal(&seen);
+    assert_eq!(resized.keyboard_flags(), 0);
+    assert_eq!(resized.mouse_mode(), exited.mouse_mode());
+    host.killer.kill().ok();
+}

@@ -343,11 +343,9 @@ impl PaneRenderer {
 
     /// Install a new layout: pane terminals are created for new leaves,
     /// dropped for gone ones, and re-fit to their rect's geometry. A
-    /// surviving pane's emulator re-fits the way the daemon's pane did
-    /// once its replay has put the two on the same resize reflow mode
-    /// ([`Self::set_pane_resize_reflow`]), so it needs no replay; a pane
-    /// new to the renderer starts empty in the default mode and the caller
-    /// replays it. A focus on a pane that left the layout moves to the
+    /// surviving pane's emulator re-fits at once, and one whose size
+    /// changed owes a replay ([`Self::resized_panes`]); a pane new to the
+    /// renderer starts empty and the caller replays it too. A focus on a pane that left the layout moves to the
     /// first pane.
     ///
     /// # Panics
@@ -584,6 +582,30 @@ impl PaneRenderer {
             self.chrome().pty_size(rect.width, rect.height)
         } else {
             (rect.width, rect.height)
+        }
+    }
+
+    /// The shown panes whose emulators owe a replay for a resize, in
+    /// layout order.
+    pub(crate) fn resized_panes(&self) -> Vec<u32> {
+        self.layout
+            .iter()
+            .map(|r| r.pane)
+            .filter(|p| self.emulators.get(p).is_some_and(PaneEmulator::resized))
+            .collect()
+    }
+
+    /// A layout the daemon passed through and left again is never
+    /// installed, but output produced under it was: mark the panes it
+    /// sized differently.
+    pub(crate) fn mark_skipped_layout(&mut self, skipped: &[PaneRect]) {
+        for rect in skipped {
+            let (cols, rows) = self.emulator_size(rect);
+            if let Some(emulator) = self.emulators.get_mut(&rect.pane) {
+                if emulator.terminal().size() != (usize::from(cols), usize::from(rows)) {
+                    emulator.mark_resized();
+                }
+            }
         }
     }
 

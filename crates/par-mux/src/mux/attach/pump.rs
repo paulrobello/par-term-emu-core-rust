@@ -17,17 +17,26 @@ impl Session {
         self.resync_at_grid(conn::terminal_grid());
     }
 
-    pub(super) fn resync_at_grid(&mut self, (cols, rows): (u16, u16)) {
-        // A refused replay must not leave the previous pane's fence armed.
-        self.output_fence = None;
-        self.border_queries = Default::default();
+    pub(super) fn resync_at_grid(&mut self, grid: (u16, u16)) {
         // The shown pane is the window's active pane daemon-side: the
         // seen rule views a window's active pane, and the size report
-        // below names the whole window. An explicit `-t %N` attach and
-        // the reconnect land here without a prior select.
+        // names the whole window. An explicit `-t %N` attach and the
+        // reconnect land here without a prior select.
         let _ = self
             .conn
             .send_checked(&format!("select-pane -t {}", self.pane));
+        self.redraw_at_grid(grid, false);
+    }
+
+    /// Size the shown pane for the host grid and draw it from the daemon's
+    /// screen. Selects nothing, so a host resize does not take the active
+    /// pane back from another client.
+    fn redraw_at_grid(&mut self, (cols, rows): (u16, u16), resized: bool) {
+        // The grid this pane is sized and drawn for.
+        self.drawn_size = Some((cols, rows));
+        // A refused replay must not leave the previous pane's fence armed.
+        self.output_fence = None;
+        self.border_queries = Default::default();
         // Size report against the target pane's window, BEFORE the replay:
         // the handshake's target-less -C sizes only the newest session's
         // active window, and every switch re-enters here — a window
@@ -80,8 +89,18 @@ impl Session {
             let (cols, rows) = self.emulator.terminal().size();
             (cols as u16, rows as u16)
         };
-        self.emulator = render::PaneEmulator::new(shadow_cols, shadow_rows);
+        let old = std::mem::replace(
+            &mut self.emulator,
+            render::PaneEmulator::new(shadow_cols, shadow_rows),
+        );
         self.emulator.feed(&bytes);
+        // A dead process's reporting was taken back at its exit.
+        let keys = if resized && self.exited.is_none() {
+            super::keyboard_restore(old.terminal(), self.emulator.terminal())
+        } else {
+            Vec::new()
+        };
+        self.emulator.feed(&keys);
         self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
         // 01a20644); a reply without one (a pre-fence daemon) proves no
@@ -106,7 +125,8 @@ impl Session {
             screen = [without_history(&whole).to_string()];
             &screen[..]
         };
-        let replay = passthrough_replay(body, cols, shadow_rows, reset_tabs);
+        let mut replay = passthrough_replay(body, cols, shadow_rows, reset_tabs);
+        replay.extend_from_slice(&keys);
         let _ = write_all_blocking(&mut stdout, &replay);
         let _ = stdout.flush();
     }
@@ -438,6 +458,15 @@ impl Session {
             //    rides this path (route_bytes set it) and clears after
             //    about a second of polls, so the next normal redraw
             //    restores the plain status line.
+            // A host resize: the pane's size follows, and its screen is
+            // drawn again from the daemon's.
+            let resized = self
+                .drawn_size
+                .is_some_and(|size| size != conn::terminal_grid());
+            if resized {
+                self.redraw_at_grid(conn::terminal_grid(), true);
+                status_dirty.mark();
+            }
             if status_dirty.needs_redraw() || self.size_changed() || self.flash.is_some() {
                 if self.flash.is_some() {
                     flash_polls += 1;

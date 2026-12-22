@@ -194,11 +194,11 @@ fn a_width_change_moves_only_the_primary_images_while_the_alternate_screen_is_sh
 }
 
 #[test]
-fn a_legacy_resize_never_moves_placements() {
+fn a_legacy_resize_moves_placements_only_with_a_scrolled_screen() {
     let mut term = Terminal::with_scrollback(10, 8, 100);
     term.set_compact_scrollback(true);
-    // The default resize mode never reflows, so neither buffer's lines move
-    // and neither image does either.
+    // The default resize mode never reflows. An image moves only when its
+    // screen scrolls to keep that screen's cursor line.
     term.process(b"0123456789abc\r\n");
     place_image(&mut term);
     term.process(b"\x1b[?1049h");
@@ -208,7 +208,8 @@ fn a_legacy_resize_never_moves_placements() {
     term.resize(10, 4);
     assert_eq!(term.all_graphics()[0].position.1, 2);
     assert_eq!(term.all_graphics()[0].scroll_offset_rows, 0);
-    assert_eq!(term.all_graphics()[1].position.1, 5);
+    // The alternate cursor was below the new height, so three rows left.
+    assert_eq!(term.all_graphics()[1].position.1, 2);
     assert_eq!(term.all_graphics()[1].scroll_offset_rows, 0);
 }
 
