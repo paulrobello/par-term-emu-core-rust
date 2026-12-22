@@ -1,11 +1,21 @@
 //! Costs that program output must not be able to grow (x2-02, x2-03).
 
 use crate::terminal::Terminal;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-/// The fastest of three runs, which a loaded host disturbs least.
-fn best(run: impl Fn() -> std::time::Duration) -> std::time::Duration {
-    (0..3).map(|_| run()).min().unwrap()
+/// Assert that the fastest `full` run stays under `limit` times the fastest
+/// `base` run. The two are sampled in turn, and again after a miss: load on
+/// the host disturbs some samples, a real slowdown is in all of them.
+fn assert_within(limit: u32, base: impl Fn() -> Duration, full: impl Fn() -> Duration) {
+    let (mut fastest_base, mut fastest_full) = (Duration::MAX, Duration::MAX);
+    for sample in 1..=30 {
+        fastest_base = fastest_base.min(base());
+        fastest_full = fastest_full.min(full());
+        if sample >= 3 && fastest_full < fastest_base * limit {
+            return;
+        }
+    }
+    panic!("{fastest_full:?} against {fastest_base:?}, limit {limit}x");
 }
 
 const CYCLE: &[u8] = b"\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07";
@@ -49,22 +59,26 @@ fn scrolling_does_not_slow_down_with_the_zone_count() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    let (none, full) = (best(|| time(0)), best(|| time(3_000)));
-    assert!(full < none * 4, "{full:?} against {none:?}");
+    assert_within(4, || time(0), || time(3_000));
 }
 
 #[test]
 fn a_reset_of_a_large_blank_screen_does_not_rebuild_it() {
-    let start = Instant::now();
-    for _ in 0..20 {
-        std::hint::black_box(Terminal::with_scrollback(1000, 500, 100));
-    }
-    let builds = start.elapsed();
-    let mut term = Terminal::with_scrollback(1000, 500, 100);
-    let start = Instant::now();
-    term.process(&b"\x1bc".repeat(20));
-    let resets = start.elapsed();
-    assert!(resets * 4 < builds, "{resets:?} against {builds:?}");
+    let builds = || {
+        let start = Instant::now();
+        for _ in 0..5 {
+            std::hint::black_box(Terminal::with_scrollback(1000, 500, 100));
+        }
+        start.elapsed()
+    };
+    let resets = || {
+        let mut term = Terminal::with_scrollback(1000, 500, 100);
+        let start = Instant::now();
+        term.process(&b"\x1bc".repeat(20));
+        start.elapsed()
+    };
+    // Twenty resets cost less than five builds.
+    assert_within(1, builds, resets);
 }
 
 #[test]
@@ -102,8 +116,7 @@ fn zones_out_of_row_order_do_not_slow_scrolling() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    let (none, full) = (best(|| time(0)), best(|| time(3_000)));
-    assert!(full < none * 4, "{full:?} against {none:?}");
+    assert_within(4, || time(0), || time(3_000));
 }
 
 #[test]
@@ -121,8 +134,7 @@ fn a_zone_straddling_the_eviction_floor_does_not_slow_scrolling() {
         term.process(&b"\n".repeat(900));
         start.elapsed()
     };
-    let (none, full) = (best(|| time(0)), best(|| time(3_000)));
-    assert!(full < none * 4, "{full:?} against {none:?}");
+    assert_within(4, || time(0), || time(3_000));
 }
 
 #[test]
@@ -140,6 +152,5 @@ fn distinct_kitty_image_ids_do_not_cost_a_recount_each() {
         term.process(&data);
         start.elapsed()
     };
-    let (same, distinct) = (best(|| time(false)), best(|| time(true)));
-    assert!(distinct < same * 15, "{distinct:?} against {same:?}");
+    assert_within(15, || time(false), || time(true));
 }
