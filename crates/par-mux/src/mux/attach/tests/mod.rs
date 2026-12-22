@@ -239,6 +239,8 @@ fn management_session(tag: &str) -> (std::sync::mpsc::Receiver<(String, String)>
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     // A status draw writes to the process stdout; in tests that is
@@ -327,6 +329,8 @@ fn scripted_passthrough(
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     let _: Vec<String> = rx.try_iter().collect();
@@ -361,6 +365,8 @@ fn passthrough_session(conn: conn::AttachConn, window: &str, pane: &str) -> Sess
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     }
 }

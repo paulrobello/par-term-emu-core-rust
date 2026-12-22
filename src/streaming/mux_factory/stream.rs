@@ -4,8 +4,8 @@
 
 use super::control::MuxLines;
 use super::mirror::{
-    apply_pane_cwd, apply_viewer_status, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
+    apply_polled_row, cwd_changed_message, follow_active_workspace, publish_process_state,
+    query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -568,15 +568,9 @@ impl ReplyScan {
                 self.body.join(" | ")
             );
         } else {
-            if line.starts_with(pane_prefix) {
-                apply_viewer_status(link, &line);
-                // A cwd token on the row the mirror polls every second: a
-                // plain shell's `cd` (no OSC 7) still reaches the viewers,
-                // within one poll (card 01a1ce6a criterion 2).
-                if let Some(update) = apply_pane_cwd(link, &line) {
-                    if let Some(server) = upgrade_server(server) {
-                        server.send_to_session(session_id, cwd_changed_message(&update));
-                    }
+            if let Some(update) = apply_polled_row(link, &line, pane_prefix) {
+                if let Some(server) = upgrade_server(server) {
+                    server.send_to_session(session_id, cwd_changed_message(&update));
                 }
             }
             self.body.push(line);
@@ -603,11 +597,10 @@ fn forward_pane_events(
                     server.send_to_session(session_id, ServerMessage::bell());
                 }
             }
-            // The pane's shell reported a new directory via OSC 7 (the
-            // instant path; the pane-info poll covers shells without
-            // integration): forward it with the sender's SEC-128 locality
-            // verdict (card 01a1ce6a criteria 1+3), and keep the link's copy
-            // current so the next Connected names it.
+            // Mirror terminals never set `accept_osc7`, so they do not raise
+            // this: a mirror's directory comes only from pane-info rows, up to
+            // one poll after the `cd`. Were it raised, this would forward it
+            // with the SEC-128 locality verdict and keep the link's copy.
             TerminalEvent::CwdChanged(cwd) => {
                 record_cwd(link, cwd.new_cwd.clone(), cwd.hostname.clone());
                 let is_local = par_term_emu_core::shell_integration::osc7_host_is_local(
@@ -845,6 +838,7 @@ pub(super) mod tests {
             }),
             follows_active: false,
             daemon_stamp: "test".to_string(),
+            cwd_polls: Default::default(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
             pending_utf8: Mutex::new(Vec::new()),
@@ -1018,6 +1012,7 @@ pub(super) mod tests {
             }),
             follows_active: false,
             daemon_stamp: "test".to_string(),
+            cwd_polls: Default::default(),
             terminal: Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100))),
             writer: Arc::new(Mutex::new(None)),
             alive: AtomicBool::new(true),

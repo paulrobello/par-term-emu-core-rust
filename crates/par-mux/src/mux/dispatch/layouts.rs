@@ -112,6 +112,14 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         Ok(tree) => tree,
         Err(err) => return Outcome::err(ctx, &err.to_string()),
     };
+    // The new panes reuse ids: nothing owed for the old ones may lead them.
+    // A killed pane's id can be among the new ones, so cut both sets.
+    let mut outgoing: Vec<_> =
+        crate::mux::tree::with_tree(ctx.tree, |tree| tree.panes.keys().copied().collect());
+    outgoing.extend(fresh.panes.keys().copied());
+    for &pane_id in &outgoing {
+        ctx.output_epoch.cut_output(pane_id);
+    }
     for pane_id in fresh.panes.keys().copied().collect::<Vec<_>>() {
         if let Some(pane) = fresh.pane_mut(pane_id) {
             pane.on_output_sink(OutputSink(Arc::new(pane_output_sink(
@@ -139,6 +147,9 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
             if let Some(pane) = guard.pane_mut(pane_id) {
                 pane.detach_output();
             }
+        }
+        for &pane_id in &outgoing {
+            ctx.output_epoch.restore_output(pane_id);
         }
         std::mem::replace(&mut *guard, fresh)
     };

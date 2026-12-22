@@ -198,18 +198,18 @@ impl Terminal {
             1049 => {
                 // xterm treats 1049 as "save cursor as in DECSC" before
                 // switching to the alternate screen and "restore cursor as in
-                // DECRC" after switching back. Our single saved-cursor slot is
-                // shared with ESC 7 / ESC 8, so a DECSC (or a duplicate 1049h)
-                // inside the alternate screen overwrites the 1049 entry save —
-                // an accepted divergence: xterm keeps one saved cursor per
-                // buffer (sc[whichBuf]), so its exit restore still reads the
-                // primary's own slot. The screen swap keeps the position; the
-                // SGR pen comes back too, so a program that exits with colors
-                // set does not paint them over the primary screen with the
-                // next erase (BCE).
+                // DECRC" after switching back. Each screen has its own slot,
+                // so the entry save is the primary's and nothing done on the
+                // alternate screen replaces it; a second 1049h saves into the
+                // alternate screen's slot and clears the screen again.
                 if enabled {
                     self.save_cursor();
-                    self.use_alt_screen();
+                    if self.alt_screen_active {
+                        self.alt_grid.clear();
+                        self.invalidate_visible_screen();
+                    } else {
+                        self.use_alt_screen();
+                    }
                 } else {
                     self.use_primary_screen();
                     self.restore_cursor();

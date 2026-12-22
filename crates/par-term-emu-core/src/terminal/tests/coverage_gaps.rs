@@ -520,13 +520,13 @@ fn save_then_restore_cursor_round_trips_position_and_attrs() {
 }
 
 #[test]
-fn restore_cursor_without_prior_save_is_a_noop() {
+fn restore_cursor_without_prior_save_gives_home_and_defaults() {
     let mut term = Terminal::new(80, 24);
     term.cursor.goto(4, 4);
-    // No save_cursor() call — restore must leave state untouched.
+    term.process(b"\x1b[1m");
     term.restore_cursor();
-    assert_eq!(term.cursor.col, 4);
-    assert_eq!(term.cursor.row, 4);
+    assert_eq!((term.cursor.col, term.cursor.row), (0, 0));
+    assert!(!term.attrs.flags.bold());
 }
 
 // =============================================================================

@@ -6,6 +6,7 @@ use crate::color::Color;
 use crate::cursor::CursorStyle;
 use crate::debug;
 use crate::mouse::{MouseEncoding, MouseMode};
+use crate::terminal::replay_snapshot::SavedDecState;
 
 impl Terminal {
     /// Set cursor style programmatically (bypasses DECSCUSR parsing)
@@ -160,17 +161,46 @@ impl Terminal {
 
     /// Save current cursor state
     pub fn save_cursor(&mut self) {
-        self.saved_state
-            .save(&self.cursor, &self.attrs, !self.alt_screen_active);
+        let dec = SavedDecState {
+            g0_charset: self.charset_state.g0_charset,
+            g1_charset: self.charset_state.g1_charset,
+            active_g: self.charset_state.active_g,
+            pending_wrap: self.pending_wrap,
+            origin_mode: self.modes.origin_mode,
+            char_protected: self.modes.char_protected,
+        };
+        let screen = usize::from(self.alt_screen_active);
+        self.saved_state[screen].save(&self.cursor, &self.attrs, dec);
     }
 
     /// Restore previously saved cursor state
     pub fn restore_cursor(&mut self) {
-        self.saved_state.restore(&mut self.cursor, &mut self.attrs);
-        // The screen may have shrunk since the save.
+        let screen = usize::from(self.alt_screen_active);
+        let dec = self.saved_state[screen].restore(&mut self.cursor, &mut self.attrs);
+        self.charset_state.g0_charset = dec.g0_charset;
+        self.charset_state.g1_charset = dec.g1_charset;
+        self.charset_state.active_g = dec.active_g;
+        self.modes.char_protected = dec.char_protected;
+        // Set directly: the DECSET path homes the cursor, and the saved
+        // position is already absolute.
+        self.modes.origin_mode = dec.origin_mode;
+        // The screen may have shrunk since the save, and under origin mode
+        // the margins bound the position, as in xterm.
         let (cols, rows) = self.size();
-        self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
-        self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
+        let mut last_col = cols.saturating_sub(1);
+        let mut last_row = rows.saturating_sub(1);
+        if dec.origin_mode {
+            last_row = last_row.min(self.margins.scroll_region_bottom);
+            if self.margins.use_lr_margins {
+                last_col = last_col.min(self.margins.right_margin);
+            }
+        }
+        self.cursor.col = self.cursor.col.min(last_col);
+        self.cursor.row = self.cursor.row.min(last_row);
+        // A wrap can only be pending where printing would set one.
+        self.pending_wrap = dec.pending_wrap
+            && (self.cursor.col + 1 == cols
+                || (self.margins.use_lr_margins && self.cursor.col == self.margins.right_margin));
     }
 
     /// Check if bracketed paste is enabled

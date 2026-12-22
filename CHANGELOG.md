@@ -164,6 +164,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   P2-020)
 - graphics: adding a Kitty image no longer recounts every stored one. (P2-016)
 - mux: temporary files left by failed or killed saves are removed. (P2-014)
+- streaming: joining or refreshing while the terminal is receiving an escape
+  sequence no longer shows the rest of it as text. An image over 64 KiB that is
+  cut this way is left out for that viewer until the next redraw.
+- terminal: `DECSC` and `DECRC` (also `CSI s`, `CSI u` and modes 1048 and 1049)
+  save and restore the G0 and G1 character sets, pending wrap, origin mode and
+  the selective erase attribute. Restoring with nothing saved homes the cursor
+  and restores default attributes, as VT510 and xterm do.
+- terminal: the primary and alternate screens each have their own `DECSC` slot,
+  as in xterm, so a save made inside a full-screen program no longer replaces
+  the one `CSI ? 1049 h` made on entry. The 0.82.0 note that xterm shares one
+  slot was wrong.
+- terminal: a second `CSI ? 1049 h` on the alternate screen clears it, as xterm
+  does.
+- terminal: `OSC 110`, `111` and `112` restore the colors the host application
+  configured, not the built-in ones. In par-mux, a program that sends them gets
+  the attached client's colors back.
+- streaming: switching a par-mux session to another pane no longer leaves the
+  previous pane's default colors or badge on its viewers.
+- streaming: a viewer of a par-mux pane no longer goes back to the previous
+  directory after a respawn or a pane switch.
+- mux: in `par-mux attach --mode passthrough`, a pane that exits or respawns no
+  longer leaves its keyboard reporting on in your terminal, and a respawn shows
+  the new process's screen.
+- mux: in passthrough mode, showing a pane again no longer adds another copy of
+  its history to your terminal's scrollback.
+- mux: `par-mux observe` and `control` reset the terminal when the stream ends.
+  Piped output is unchanged.
+- mux: a client that attaches or refreshes while a pane is in the middle of an
+  escape sequence no longer draws the rest of it as text.
 - terminal: synchronized updates end however the closing sequence arrives,
   and recorded output is stored once. (RC-015, RC-020)
 - terminal: a UTF-8 character split across two reads is kept. (RC-021)

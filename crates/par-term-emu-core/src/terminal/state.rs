@@ -24,6 +24,7 @@ use crate::graphics::GraphicsStore;
 use crate::mouse::{MouseEncoding, MouseEventRecord, MouseMode, MousePosition};
 use crate::shell_integration::ShellIntegration;
 use crate::sixel;
+use crate::terminal::replay_snapshot::SavedDecState;
 use crate::terminal::sequences::dcs::DcsKind;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -37,6 +38,7 @@ use std::time::Instant;
 /// VT100 defines multiple character sets; the most commonly used are ASCII
 /// and the DEC Special / Line Drawing set used by applications like tmux.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Charset {
     /// Standard ASCII character set (default)
     #[default]
@@ -725,6 +727,12 @@ pub(crate) struct ColorThemeState {
     pub(crate) default_bg: Color,
     /// Cursor color (for OSC 12 queries)
     pub(crate) cursor_color: Color,
+    /// The host's foreground, background and cursor colors (written by
+    /// `set_default_fg` and its siblings), which OSC 110/111/112 restore.
+    /// `None` restores the built-in color.
+    pub(crate) configured_fg: Option<Color>,
+    pub(crate) configured_bg: Option<Color>,
+    pub(crate) configured_cursor: Option<Color>,
     /// ANSI color palette (0-15) - modified by OSC 4/104
     pub(crate) ansi_palette: [Color; 16],
     /// Embedder-configured palette (written by `set_ansi_palette_color`).
@@ -779,6 +787,9 @@ impl Default for ColorThemeState {
             default_fg: Color::Named(NamedColor::White),
             default_bg: Color::Named(NamedColor::Black),
             cursor_color: Color::Named(NamedColor::White),
+            configured_fg: None,
+            configured_bg: None,
+            configured_cursor: None,
             ansi_palette: Terminal::default_ansi_palette(),
             configured_palette: Terminal::default_ansi_palette(),
             color_stack: Vec::new(),
@@ -908,14 +919,11 @@ impl Default for TextAttributes {
     }
 }
 
-/// DECSC/DECRC saved terminal state: saved cursor + saved SGR colors/flags (ARC-001 sub-struct)
+/// One screen's DECSC/DECRC saved state (ARC-001 sub-struct). Each screen has
+/// its own, as xterm's `sc[whichBuf]`.
 pub(crate) struct SavedCursorState {
     /// Saved cursor position (for save/restore)
     pub(crate) saved_cursor: Option<Cursor>,
-    /// Whether the saved cursor is a position of the primary screen, the
-    /// screen a resize reflows. A cursor saved on the alternate screen is
-    /// not moved by one.
-    pub(crate) saved_on_primary: bool,
     /// Saved foreground color
     pub(crate) saved_fg: Color,
     /// Saved background color
@@ -926,29 +934,30 @@ pub(crate) struct SavedCursorState {
     pub(crate) saved_flags: CellFlags,
     /// The border pen saved with the rest of the rendition
     pub(crate) saved_border_id: u32,
+    /// Charsets, wrap, origin mode and protection
+    pub(crate) saved_dec: SavedDecState,
 }
 
 impl Default for SavedCursorState {
     fn default() -> Self {
         Self {
             saved_cursor: None,
-            saved_on_primary: true,
             // DECSC's saved SGR baseline mirrors the fresh-terminal colors.
             saved_fg: Color::Named(NamedColor::White),
             saved_bg: Color::Named(NamedColor::Black),
             saved_underline_color: None,
             saved_flags: CellFlags::default(),
             saved_border_id: 0,
+            saved_dec: SavedDecState::default(),
         }
     }
 }
 
 impl SavedCursorState {
-    /// DECSC / SCOSC: snapshot the cursor and the SGR pen. `on_primary` says
-    /// the cursor stands on the primary screen.
-    pub(crate) fn save(&mut self, cursor: &Cursor, attrs: &TextAttributes, on_primary: bool) {
+    /// DECSC / SCOSC: snapshot the cursor, the SGR pen and `dec`.
+    pub(crate) fn save(&mut self, cursor: &Cursor, attrs: &TextAttributes, dec: SavedDecState) {
+        self.saved_dec = dec;
         self.saved_cursor = Some(*cursor);
-        self.saved_on_primary = on_primary;
         self.saved_fg = attrs.fg;
         self.saved_bg = attrs.bg;
         self.saved_underline_color = attrs.underline_color;
@@ -956,22 +965,19 @@ impl SavedCursorState {
         self.saved_border_id = attrs.border_id;
     }
 
-    /// DECRC / SCORC: restore the snapshot; a no-op when nothing was saved,
-    /// except that the border pen is cleared either way (the protocol's
-    /// DECRC row).
-    pub(crate) fn restore(&self, cursor: &mut Cursor, attrs: &mut TextAttributes) {
-        if let Some(saved) = self.saved_cursor {
-            // Visibility and style are the terminal's, as in xterm: DECRC
-            // does not bring back what they were at the save.
-            (cursor.col, cursor.row) = (saved.col, saved.row);
-            attrs.fg = self.saved_fg;
-            attrs.bg = self.saved_bg;
-            attrs.underline_color = self.saved_underline_color;
-            attrs.flags = self.saved_flags;
-            attrs.border_id = self.saved_border_id;
-        } else {
-            attrs.border_id = 0;
-        }
+    /// DECRC / SCORC: restore the snapshot and return the rest of it for the
+    /// caller to apply. With nothing saved the slot holds its defaults, which
+    /// with the home position is what VT510 and xterm restore.
+    pub(crate) fn restore(&self, cursor: &mut Cursor, attrs: &mut TextAttributes) -> SavedDecState {
+        // Visibility and style are the terminal's, as in xterm: DECRC does
+        // not bring back what they were at the save.
+        (cursor.col, cursor.row) = self.saved_cursor.map_or((0, 0), |c| (c.col, c.row));
+        attrs.fg = self.saved_fg;
+        attrs.bg = self.saved_bg;
+        attrs.underline_color = self.saved_underline_color;
+        attrs.flags = self.saved_flags;
+        attrs.border_id = self.saved_border_id;
+        self.saved_dec
     }
 }
 
@@ -1344,6 +1350,8 @@ pub(crate) struct ParseBuffers {
     /// the rest arrives.
     pub(crate) utf8_tail: [u8; 4],
     pub(crate) utf8_tail_len: u8,
+    /// The escape sequence received in part, for screen snapshots.
+    pub(crate) unfinished: super::unfinished::Unfinished,
 }
 
 /// Kitty TGP APC pre-filter state (ARC-001 sub-struct). vte 0.15 does not

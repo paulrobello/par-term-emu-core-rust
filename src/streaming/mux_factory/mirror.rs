@@ -38,11 +38,59 @@ pub(super) struct MirrorTarget {
     /// pane's current state.
     pub(super) process: Option<ServerMessage>,
     /// The pane's cwd and its OSC 7 hostname (card 01a1ce6a), seeded from
-    /// the attach's pane-info row and kept current by the drain loop (OSC
-    /// 7 events and the pane-info poll). Serves the `Connected.cwd`
-    /// fallback for a session created before the mirror saw any OSC 7,
+    /// the attach's pane-info row and kept current by the drain loop from
+    /// pane-info rows (the poll, a re-seed or a retarget). The mirror terminal
+    /// ignores OSC 7, so no `%output` sets this. Serves `Connected.cwd`
     /// and the dedupe state for cwd-change broadcasts.
     pub(super) cwd: Option<(String, Option<String>)>,
+}
+
+/// Status queries still unanswered, and how many of the next replies are older
+/// than a row a re-seed or retarget has since read on its own connection.
+#[derive(Default)]
+pub(super) struct CwdPolls {
+    /// The pane the counted queries named. A query for a pane that died is
+    /// answered with an error and no row, so the counts restart per pane.
+    pane: u32,
+    unanswered: u32,
+    stale: u32,
+}
+
+impl CwdPolls {
+    pub(super) fn sent(&mut self, pane: u32) {
+        if pane != self.pane {
+            *self = Self {
+                pane,
+                ..Self::default()
+            };
+        }
+        self.unanswered += 1;
+    }
+
+    /// Take back the count of a query whose write failed.
+    fn unsent(&mut self) {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        self.stale = self.stale.min(self.unanswered);
+    }
+
+    /// A row newer than every query still unanswered was applied.
+    fn superseded(&mut self) {
+        self.stale = self.unanswered;
+    }
+
+    /// [`CwdPolls::answered`] for a row naming the counted pane; other rows
+    /// count nothing.
+    fn answered_by(&mut self, row: &str) -> bool {
+        row.starts_with(&format!("%{} ", self.pane)) && self.answered()
+    }
+
+    /// Count one reply; `false` when its directory is out of date.
+    fn answered(&mut self) -> bool {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        let fresh = self.stale == 0;
+        self.stale = self.stale.saturating_sub(1);
+        fresh
+    }
 }
 
 /// One streaming session's link to its pane.
@@ -59,6 +107,8 @@ pub(super) struct MirrorLink {
     /// so input, size contributions, viewer-status, process state and cwd
     /// either all still describe the old pane or all describe the new one.
     pub(super) target: Mutex<MirrorTarget>,
+    /// Orders the status poll's directory against newer rows.
+    pub(super) cwd_polls: Mutex<CwdPolls>,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
     /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,
@@ -268,9 +318,9 @@ pub(super) struct CwdUpdate {
 
 /// Record `cwd`/`host` as the pane's state (card 01a1ce6a). Returns the
 /// update to broadcast — `None` when nothing changed, so the 1s pane-info
-/// poll stays silent while the OSC 7 arm and the poll agree. Also pushes
-/// the new state to a live session, so `Connected` for the NEXT client
-/// names the pane's cwd even though the mirror never saw an OSC 7.
+/// poll stays silent while the directory is unchanged. Also pushes the new
+/// state to a live session, so `Connected` for the NEXT client names the
+/// pane's cwd.
 pub(super) fn record_cwd(
     link: &MirrorLink,
     cwd: String,
@@ -319,6 +369,25 @@ pub(super) fn cwd_changed_message(update: &CwdUpdate) -> ServerMessage {
     )
 }
 
+/// Apply one `pane-info` row from the mirror connection's status poll, and
+/// return the directory change to broadcast.
+pub(super) fn apply_polled_row(
+    link: &MirrorLink,
+    line: &str,
+    pane_prefix: &str,
+) -> Option<CwdUpdate> {
+    // Counted before the pane filter: a row read after the link moved on is
+    // still that query's reply.
+    let fresh = parse_pane_info(line).is_some() && link.cwd_polls.lock().answered_by(line);
+    if !line.starts_with(pane_prefix) {
+        return None;
+    }
+    apply_viewer_status(link, line);
+    // Every `cd` reaches a mirror's viewers through this row, within one poll
+    // (card 01a1ce6a criterion 2).
+    fresh.then(|| apply_pane_cwd(link, line)).flatten()
+}
+
 /// Parse the cwd tokens off a `pane-info` reply row and, when they name a
 /// different (path, host) than the link's last state, record the change
 /// for the caller to broadcast.
@@ -341,8 +410,15 @@ impl MirrorLink {
             return;
         };
         if let Some(writer) = writer.as_mut() {
-            let _ =
-                writeln!(writer, "pane-info -t %{} -M", self.pane()).and_then(|()| writer.flush());
+            let pane = self.pane();
+            // Counted before the write: the drain thread can read the reply
+            // as soon as the line is out.
+            self.cwd_polls.lock().sent(pane);
+            if writeln!(writer, "pane-info -t %{pane} -M").is_ok() {
+                let _ = writer.flush();
+            } else {
+                self.cwd_polls.lock().unsent();
+            }
         }
     }
 }
@@ -352,7 +428,10 @@ pub(super) fn query_viewer_status(link: &MirrorLink) -> io::Result<()> {
     let writer = writer
         .as_mut()
         .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-    writeln!(writer, "pane-info -t %{} -M", link.pane())?;
+    let pane = link.pane();
+    // Counted before the write, as in `wake_drain`.
+    link.cwd_polls.lock().sent(pane);
+    writeln!(writer, "pane-info -t %{pane} -M").inspect_err(|_| link.cwd_polls.lock().unsent())?;
     writer.flush()
 }
 
@@ -598,6 +677,9 @@ fn resolve_workspace_target(
     }))
 }
 
+/// OSC 110/111/112: each terminal returns to its own host's colors.
+const RESET_COLORS: &str = "\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+
 /// Swap the mirror to the new pane: retarget, reset the terminal, replay
 /// the seed, refresh the viewer-status snapshot, then redraw the viewers
 /// in place with the same screen-restore sequence a fresh connect would
@@ -618,10 +700,15 @@ fn apply_workspace_target(
     }
     let mut batches = Vec::new();
     let mut resized = false;
+    let had_badge;
     let ingested: Vec<u64>;
     {
         let mut term = link.terminal.write();
         term.reset();
+        // The reset keeps the badge and the colors, and the seed names
+        // neither.
+        had_badge = term.badge_format().is_some();
+        term.set_badge_format(None);
         if term.size() != (target.cols, target.rows) {
             resized = true;
             // Counted under the lock, for a joiner's cut.
@@ -630,7 +717,7 @@ fn apply_workspace_target(
             batches.push(term.resize_deferred(target.cols, target.rows));
         }
         // After the resize, so the default stops cover the new width.
-        let seeded = default_tab_stops(target.cols) + &target.screen;
+        let seeded = default_tab_stops(target.cols) + RESET_COLORS + &target.screen;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
@@ -701,6 +788,7 @@ fn apply_workspace_target(
             None => (None, None),
         }
     };
+    link.cwd_polls.lock().superseded();
     link.set_target(MirrorTarget {
         pane: target.pane,
         window: target.window.clone(),
@@ -752,7 +840,19 @@ fn apply_workspace_target(
     // The old pane's partial UTF-8 and parser state cannot carry over.
     link.pending_utf8.lock().clear();
     let tabs = default_tab_stops(target.cols);
-    forward(link, format!("\x1bc{tabs}{restore}").as_bytes(), None);
+    // A viewer keeps its badge across the reset, as bytes or as a message.
+    let mut badge = "";
+    if had_badge {
+        badge = "\x1b]1337;SetBadgeFormat=\x07";
+        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
+            server.send_to_session(session_id, ServerMessage::badge_changed(None));
+        }
+    }
+    forward(
+        link,
+        format!("\x1bc{tabs}{RESET_COLORS}{badge}{restore}").as_bytes(),
+        None,
+    );
 }
 
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave
@@ -817,6 +917,7 @@ pub(super) fn reseed_after_respawn(
 mod retarget_tests {
     use super::super::stream::tests::buffering_link;
     use super::*;
+    use crate::color::Color;
     use crate::streaming::session::OutputCut;
     use tokio::sync::broadcast::Receiver;
 
@@ -880,6 +981,24 @@ mod retarget_tests {
             term.resize(cols.into(), rows.into());
         }
         send_chunk(link, OutputChunk::resize(cols, rows));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mirror_viewer_completes_a_split_sequence() {
+        crate::streaming::server::refresh_tests::split_everywhere(|| {
+            let link = buffering_link();
+            let server = Arc::new(StreamingServer::new(
+                Arc::clone(&link.terminal),
+                "127.0.0.1:0".to_string(),
+            ));
+            let session = server.get_session("default").expect("session");
+            *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
+            *link.sink.lock() = Sink::Live(session.get_output_sender());
+            let terminal = Arc::clone(&link.terminal);
+            let print = move |text: &str| printed(&link, text);
+            (session, terminal, Box::new(print))
+        })
+        .await;
     }
 
     /// A mirror's refresh cuts output and resizes still unsent, and those
@@ -1057,5 +1176,179 @@ mod retarget_tests {
         assert_eq!(viewer.screen.get_tab_stops(), pane, "viewer");
         viewer.screen.process(b"\r\t");
         assert_eq!(viewer.screen.cursor().col, 8);
+    }
+
+    /// A respawn re-seed whose row has the new directory, with a reply from
+    /// before it still queued: the handshake keeps the new one.
+    #[test]
+    fn a_reply_queued_behind_a_reseed_does_not_restore_the_old_directory() {
+        let link = buffering_link();
+        let session = Arc::new(StreamSessionState::new(
+            "s".to_string(),
+            Arc::clone(&link.terminal),
+            None,
+            true,
+        ));
+        *link.session.write() = Some(Arc::downgrade(&session));
+        link.cwd_polls.lock().sent(1);
+
+        apply_workspace_target(
+            &link,
+            "s",
+            &None,
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 1,
+                window: "@0".to_string(),
+                cols: 80,
+                rows: 24,
+                status_line: "%1 @0 80x24 cwd=L25ldw==".to_string(),
+                screen: String::new(),
+                graphics: Vec::new(),
+                generation: None,
+            },
+        );
+        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ").is_none());
+
+        let ServerMessage::Connected { cwd, .. } = session.join_output("v", false, false).0 else {
+            panic!("connect message");
+        };
+        assert_eq!(cwd.as_deref(), Some("/new"));
+        // A `cd` only the next poll can see.
+        link.cwd_polls.lock().sent(1);
+        let update = apply_polled_row(&link, "%1 @0 80x24 cwd=L21vdmVk", "%1 ");
+        assert_eq!(update.map(|u| u.new).as_deref(), Some("/moved"));
+    }
+
+    /// A reply read while the link is on another pane still settles its
+    /// query, so a switch back does not discard a later fresh reply.
+    #[test]
+    fn a_reply_read_after_the_link_moved_on_is_still_counted() {
+        let link = buffering_link();
+        link.cwd_polls.lock().sent(1);
+        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%2 ").is_none());
+        assert_eq!(link.cwd_polls.lock().unanswered, 0);
+    }
+
+    /// A query must be counted before its line is written, or the drain can
+    /// answer it first. Holding the counter therefore has to hold back the
+    /// line, for both writers. Unix only: Windows named pipes take no receive
+    /// timeout.
+    #[cfg(unix)]
+    #[test]
+    fn a_status_query_is_counted_before_it_is_written() {
+        use interprocess::local_socket::traits::Stream as _;
+        use std::io::Read;
+        use std::time::Duration;
+
+        let dir = tempfile::Builder::new()
+            .prefix("par-count-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let writer = crate::mux::connect_local_stream(&socket).expect("connect");
+        let (mut daemon, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
+        let link = buffering_link();
+        *link.writer.lock() = Some(writer);
+
+        let queries: [fn(&MirrorLink); 2] = [
+            |link| query_viewer_status(link).expect("query"),
+            MirrorLink::wake_drain,
+        ];
+        for query in queries {
+            let counter = link.cwd_polls.lock();
+            let thread_link = std::sync::Arc::clone(&link);
+            let thread = std::thread::spawn(move || query(&thread_link));
+            let mut bytes = [0u8; 64];
+            daemon
+                .set_recv_timeout(Some(Duration::from_millis(200)))
+                .expect("timeout");
+            assert!(daemon.read(&mut bytes).is_err(), "written before counted");
+            drop(counter);
+            thread.join().expect("query thread");
+            daemon
+                .set_recv_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            assert!(daemon.read(&mut bytes).expect("query line") > 0);
+        }
+        assert_eq!(link.cwd_polls.lock().unanswered, 2);
+    }
+
+    /// The old pane's badge and colors stay behind; a viewer's theme returns.
+    #[test]
+    fn a_retarget_drops_the_old_panes_badge_and_colours() {
+        let link = buffering_link();
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&link.terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.get_session("default").expect("session");
+        *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
+        *link.session.write() = Some(Arc::downgrade(&session));
+        *link.sink.lock() = Sink::Live(session.get_output_sender());
+        let pane: &[u8] = b"\x1b]1337;SetBadgeFormat=cGFuZQ==\x07\
+            \x1b]10;#010203\x07\x1b]11;#040506\x07\x1b]12;#070809\x07";
+        link.terminal.write().process(pane);
+        let mut viewer = Viewer::join(&session);
+        viewer
+            .screen
+            .process(b"\x1b]1337;SetBadgeFormat=cGFuZQ==\x07");
+        // A viewer with a theme of its own.
+        let mut themed = Viewer::join(&session);
+        themed.screen.set_default_fg(Color::Rgb(9, 8, 7));
+        themed.screen.set_default_bg(Color::Rgb(6, 5, 4));
+        themed.screen.set_cursor_color(Color::Rgb(3, 2, 1));
+        // Both saw the old pane's colors.
+        viewer.screen.process(pane);
+        themed.screen.process(pane);
+        let mut messages = Viewer::join(&session);
+
+        apply_workspace_target(
+            &link,
+            "default",
+            &Some(Arc::downgrade(&server)),
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 2,
+                window: "@1".to_string(),
+                cols: 80,
+                rows: 24,
+                status_line: String::new(),
+                screen: "retargeted".to_string(),
+                graphics: Vec::new(),
+                generation: None,
+            },
+        );
+
+        let mut told = false;
+        while let Ok(msg) = messages.rx.try_recv() {
+            told |= matches!(msg, ServerMessage::BadgeChanged { badge: None });
+        }
+        assert!(told, "a message viewer is told the badge is gone");
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let broadcaster = {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await })
+            };
+            viewer.catch_up().await;
+            themed.catch_up().await;
+            session.shutdown("done".into());
+            broadcaster.await.expect("broadcaster");
+        });
+
+        let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
+        let plain = (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in);
+        let colors = |term: &Terminal| (term.default_fg(), term.default_bg(), term.cursor_color());
+        let mirror = link.terminal.read();
+        assert_eq!(mirror.badge_format(), None, "mirror badge");
+        assert_eq!(colors(&mirror), plain, "mirror");
+        assert_eq!(colors(&viewer.screen), plain, "viewer");
+        assert_eq!(viewer.screen.badge_format(), None, "viewer badge");
+        assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
+        assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
+        assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
     }
 }

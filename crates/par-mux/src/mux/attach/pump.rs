@@ -96,7 +96,17 @@ impl Session {
         // DECSTBM reaches the host through passthrough bytes and outlives
         // the daemon that pane ran under — the clear alone leaves it set.
         HOST_SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let replay = passthrough_replay(&reply.body, cols, shadow_rows, reset_tabs);
+        // A pane's history goes to the host once: every later show would
+        // append another copy to the host's scrollback.
+        let screen;
+        let body = if self.history_shown.insert(self.pane.clone()) {
+            &reply.body[..]
+        } else {
+            let whole = reply.body.join("\n");
+            screen = [without_history(&whole).to_string()];
+            &screen[..]
+        };
+        let replay = passthrough_replay(body, cols, shadow_rows, reset_tabs);
         let _ = write_all_blocking(&mut stdout, &replay);
         let _ = stdout.flush();
     }
@@ -467,6 +477,8 @@ impl Session {
     /// the same socket, verify the pane still exists (a held pane keeps
     /// its id), and resync. False when the daemon is really gone.
     pub(super) fn reconnect(&mut self) -> bool {
+        // A respawn may have gone unseen while the connection was down.
+        self.dead_reset = false;
         let Ok(conn) = conn::AttachConn::connect(&self.socket_path) else {
             return false;
         };

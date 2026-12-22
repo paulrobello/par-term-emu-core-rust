@@ -56,7 +56,7 @@ fn the_main_screen_cursor_under_the_alternate_screen() {
         b"\x1b[2;4H\x1b7\x1b[5;2H\x1b[?47h\x1b[HX",
         b"\x1b[?47l\x1b8Y",
     );
-    // A DECSC inside the alternate screen takes over the slot.
+    // A DECSC inside the alternate screen is that screen's own.
     round_trip(b"ab\x1b[?1049h\x1b[3;3H\x1b7\x1b[1;1H", b"\x1b[?1049lZ");
     // The position the alternate screen keeps for its next visit.
     round_trip(b"\x1b[?47h\x1b[4;7H\x1b[?47l\x1b[2;2H", b"\x1b[?47hQ");
@@ -169,4 +169,49 @@ fn the_alternate_screen_is_blank_whatever_pen_was_saved() {
     assert!(term
         .export_screen_restore_sequence()
         .contains("\x1b[?1049h\x1b[0m\x1b[2J"));
+}
+
+#[test]
+fn the_saved_state_survives() {
+    let probe: &[u8] = b"\x1b8q\x1b[?2JX\x1b[Hq";
+    for setup in [
+        // charsets and SO in the slot, plain text on screen
+        "plain\x1b[2;3H\x1b)0\x0e\x1b7\x0f\x1b)Btext",
+        "\x1b(0\x1b7\x1b(Btext",
+        "\x1b[1\"q\x1b7\x1b[0\"qtext",
+        // a pending wrap in the slot
+        "abcdefghijklmnopqrst\x1b7\x1b[3;3H",
+        "\x1b[31mabcdefghijklmnopqrst\x1b7\x1b[0m",
+        // origin mode in the slot, under a top margin
+        "\x1b[2;5r\x1b[?6h\x1b[2;4H\x1b7\x1b[?6l\x1b[H",
+        "\x1b[2;5r\x1b[?6h\x1b[2;4H\x1b7",
+        // saved on the main screen, under the alternate one
+        "\x1b)0\x0e\x1b[2;3H\x1b[?1049h\x0f\x1b)Bapp",
+        "abcdefghijklmnopqrst\x1b[?1049h\x1b[Happ",
+        "\x1b[?6h\x1b[3;3H\x1b7\x1b[?6l\x1b[H\x1b[?47happ",
+    ] {
+        round_trip(setup.as_bytes(), probe);
+        round_trip(setup.as_bytes(), b"\x1b[?47l\x1b8q\x1b[?2JX");
+    }
+}
+
+#[test]
+fn both_saved_slots_survive() {
+    let primary = "\x1b)0\x0e\x1b[31m\x1b[2;4H\x1b7\x0f\x1b)B\x1b[0m\x1b[3;3H";
+    let alternate = "\x1b(0\x1b[1\"q\x1b[?6h\x1b[4;6H\x1b7\x1b[?6l\x1b(B\x1b[0\"q";
+    for setup in [
+        // on the alternate screen, and back on the primary
+        format!("{primary}\x1b[?47h{alternate}\x1b[Happ"),
+        format!("{primary}\x1b[?47h{alternate}\x1b[?47lmain"),
+        format!("{primary}\x1b[?1049h{alternate}"),
+    ] {
+        for after in [
+            &b"\x1b8q\x1b[?2JX"[..],
+            b"\x1b[?47l\x1b8q\x1b[?2JX",
+            b"\x1b[?47h\x1b8q\x1b[?2JX",
+            b"\x1b[?1049lq",
+        ] {
+            round_trip(setup.as_bytes(), after);
+        }
+    }
 }

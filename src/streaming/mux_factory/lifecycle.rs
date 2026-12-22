@@ -340,6 +340,7 @@ impl SessionFactory for MuxSessionFactory {
         let link = Arc::new(MirrorLink {
             follows_active: session_id == ACTIVE_WORKSPACE_SESSION_ID,
             daemon_stamp: crate::mux::handshake::stamp_field(daemon_stamp.as_deref()).to_owned(),
+            cwd_polls: Default::default(),
             pane: Arc::new(Mutex::new(pane)),
             target: Mutex::new(MirrorTarget {
                 pane,

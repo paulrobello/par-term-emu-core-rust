@@ -253,7 +253,7 @@ DEC Private Mode sequences.
 - `?47` - Use alternate screen (no clear, no cursor save)
 - `?1047` - Use alternate screen, cleared on entry and exit
 - `?1048` - Save/restore cursor (like DECSC/DECRC)
-- `?1049` - Save cursor as in DECSC and use alternate screen; DECRST restores as in DECRC (cursor and SGR pen, shared slot with ESC 7/ESC 8)
+- `?1049` - Save cursor as in DECSC and use alternate screen; DECRST restores as in DECRC (the primary screen's slot; each screen has its own for ESC 7/ESC 8)
 
 ### Standard Modes
 
@@ -391,6 +391,8 @@ iTerm2/VSCode compatible shell integration markers:
 - `OSC 10;? ST` / `OSC 10;colorspec ST` / `OSC 110 ST` - Query/set/reset foreground
 - `OSC 11;? ST` / `OSC 11;colorspec ST` / `OSC 111 ST` - Query/set/reset background
 - `OSC 12;? ST` / `OSC 12;colorspec ST` / `OSC 112 ST` - Query/set/reset cursor
+
+`OSC 110`, `111` and `112` restore the color the host application configured (`set_default_fg`, `set_default_bg`, `set_cursor_color`), or the built-in color when it configured none.
 
 ### Notifications
 

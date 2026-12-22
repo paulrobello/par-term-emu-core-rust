@@ -7,6 +7,8 @@
 
 use crate::cursor::Cursor;
 use crate::grid::pen_sequence;
+use crate::grid::Grid;
+use crate::terminal::state::SavedCursorState;
 use crate::terminal::Charset;
 use serde::{Deserialize, Serialize};
 
@@ -742,7 +744,7 @@ impl Terminal {
     /// into a fresh `Terminal` of the same size, reproduces the visible
     /// screen cell-for-cell and leaves it behaving the same on later output:
     /// the screen in use and the main screen's cursor under a full-screen
-    /// app, the position the alternate screen kept, the saved cursor, scroll
+    /// app, the position the alternate screen kept, both saved cursors, scroll
     /// region and left/right margins, tab stops, cursor
     /// position/visibility/style, pending wrap, auto-wrap, insert, newline,
     /// origin and protection modes, character sets, the current pen and the
@@ -752,8 +754,9 @@ impl Terminal {
     ///
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
-    /// differently), underline style, protected cells, an open hyperlink and
-    /// a half-received escape sequence.
+    /// differently), protected cells, an open hyperlink, a half-received
+    /// escape sequence, and a saved pending wrap whose cell is on the other
+    /// screen (the hidden alternate one) or at a right margin inside the screen.
     ///
     /// Content uses absolute cursor addressing, so the modes that confine or
     /// home the cursor come after it.
@@ -800,7 +803,7 @@ impl Terminal {
         // Buffer selection first, so the replayed content lands on the
         // screen the source is showing. Under a full-screen app the main
         // screen is written first, so quitting the app returns to it.
-        let saved = self.saved_state.saved_cursor;
+        let [primary, alternate] = &self.saved_state;
         if self.alt_screen_active {
             out.push_str(
                 &self
@@ -811,36 +814,43 @@ impl Terminal {
                     ),
             );
             // While the alternate screen shows, `alt_cursor` is the main
-            // screen's. 1049 saves what it finds, so the cursor goes there
-            // first; a save made elsewhere is planted and left alone by 47.
+            // screen's. 1049 saves what it finds, so it serves when the main
+            // screen's save is at that position; otherwise the save is planted
+            // first and 47 leaves it alone.
             let main = self.alt_cursor;
-            let planted = saved.filter(|at| {
-                self.saved_state.saved_on_primary && (at.col, at.row) != (main.col, main.row)
-            });
-            if let Some(at) = planted {
-                self.push_saved_cursor(&mut out, at);
+            let at_main = primary
+                .saved_cursor
+                .filter(|at| (at.col, at.row) == (main.col, main.row));
+            if let Some(at) = at_main {
+                self.push_saved_cursor(&mut out, primary, at, Some(&self.grid), "\x1b[?1049h");
+                out.push_str("\x1b[2J");
+            } else {
+                if let Some(at) = primary.saved_cursor {
+                    self.push_saved_cursor(&mut out, primary, at, Some(&self.grid), "\x1b7");
+                }
                 push_cup(&mut out, main.row, main.col);
                 out.push_str("\x1b[?47h\x1b[2J");
-            } else {
-                push_cup(&mut out, main.row, main.col);
-                match saved {
-                    Some(at) if self.saved_state.saved_on_primary => {
-                        out.push_str(&self.saved_pen());
-                        push_cup(&mut out, at.row, at.col);
-                        out.push_str("\x1b[?1049h\x1b[0m\x1b[2J");
-                    }
-                    // The alternate screen's own save takes the slot over
-                    // below.
-                    Some(_) => out.push_str("\x1b[?1049h"),
-                    // Nothing was saved, so nothing may be saved here.
-                    None => out.push_str("\x1b[?47h\x1b[2J"),
-                }
             }
-        } else if (self.alt_cursor.col, self.alt_cursor.row) != (0, 0) {
-            // The alternate screen keeps its cursor for the next visit.
+        } else if alternate.saved_cursor.is_some()
+            || (self.alt_cursor.col, self.alt_cursor.row) != (0, 0)
+        {
+            // The alternate screen keeps its save and cursor for the next
+            // visit.
             out.push_str("\x1b[?47h");
+            if let Some(at) = alternate.saved_cursor {
+                self.push_saved_cursor(&mut out, alternate, at, None, "\x1b7");
+            }
             push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
             out.push_str("\x1b[?47l");
+        }
+
+        // The save of the screen being written; the other one went above.
+        let slot = &self.saved_state[usize::from(self.alt_screen_active)];
+        // A save made under origin mode is planted before any margin is set,
+        // where its absolute position needs no translation.
+        let origin_slot = slot.saved_dec.origin_mode;
+        if let Some(at) = slot.saved_cursor.filter(|_| origin_slot) {
+            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7");
         }
 
         // Scroll region next: DECSTBM homes the cursor, and the content
@@ -887,11 +897,10 @@ impl Terminal {
             }
         }
 
-        // The one save slot, unless it was planted on the main screen above.
-        if let Some(at) = saved {
-            if !(self.alt_screen_active && self.saved_state.saved_on_primary) {
-                self.push_saved_cursor(&mut out, at);
-            }
+        // Planted after DECSLRM, which a host without margins reads as a
+        // cursor save.
+        if let Some(at) = slot.saved_cursor.filter(|_| !origin_slot) {
+            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7");
         }
 
         // Cursor position is addressed absolutely while origin mode is off.
@@ -957,7 +966,12 @@ impl Terminal {
         }
 
         if self.pending_wrap {
-            self.push_pending_wrap(&mut out, region_top, left);
+            let origin = if self.modes.origin_mode {
+                (region_top, left)
+            } else {
+                (0, 0)
+            };
+            self.push_pending_wrap(&mut out, self.active_grid(), self.cursor, origin);
         }
 
         // Modes that change how text is written come after all of it.
@@ -993,9 +1007,8 @@ impl Terminal {
         out
     }
 
-    /// The SGR run for the pen held in the saved cursor slot.
-    fn saved_pen(&self) -> String {
-        let saved = &self.saved_state;
+    /// The SGR run for the pen held in a saved cursor slot.
+    fn saved_pen(saved: &SavedCursorState) -> String {
         pen_sequence(
             &saved.saved_fg,
             &saved.saved_bg,
@@ -1004,34 +1017,70 @@ impl Terminal {
         )
     }
 
-    /// Plant the saved cursor in the replay target with DECSC.
-    fn push_saved_cursor(&self, out: &mut String, at: Cursor) {
+    /// Put the replay target in the saved slot's state, have `save` store it,
+    /// and put the defaults back. `grid` is the slot's screen when that is the
+    /// one being written, which lets a pending wrap be recreated.
+    fn push_saved_cursor(
+        &self,
+        out: &mut String,
+        slot: &SavedCursorState,
+        at: Cursor,
+        grid: Option<&Grid>,
+        save: &str,
+    ) {
+        let dec = slot.saved_dec;
+        if dec.origin_mode {
+            out.push_str("\x1b[?6h");
+        }
         push_cup(out, at.row, at.col);
-        out.push_str(&self.saved_pen());
-        out.push_str("\x1b7\x1b[0m");
+        if let Some(grid) = grid.filter(|_| dec.pending_wrap) {
+            self.push_pending_wrap(out, grid, at, (0, 0));
+        }
+        let charsets = [
+            (
+                dec.g0_charset == Charset::DecLineDrawing,
+                "\x1b(0",
+                "\x1b(B",
+            ),
+            (
+                dec.g1_charset == Charset::DecLineDrawing,
+                "\x1b)0",
+                "\x1b)B",
+            ),
+            (dec.active_g == 1, "\x0e", "\x0f"),
+            (dec.char_protected, "\x1b[1\"q", "\x1b[0\"q"),
+        ];
+        for (_, set, _) in charsets.iter().filter(|c| c.0) {
+            out.push_str(set);
+        }
+        out.push_str(&Self::saved_pen(slot));
+        out.push_str(save);
+        for (_, _, unset) in charsets.iter().filter(|c| c.0) {
+            out.push_str(unset);
+        }
+        if dec.origin_mode {
+            out.push_str("\x1b[?6l");
+        }
+        out.push_str("\x1b[0m");
     }
 
-    /// Leave a wrap pending at the cursor by printing its cell again.
-    fn push_pending_wrap(&self, out: &mut String, region_top: usize, left: usize) {
-        let grid = self.active_grid();
-        let Some(cells) = grid.row(self.cursor.row) else {
+    /// Leave a wrap pending at `at` by printing its cell again. `origin` is
+    /// the offset the target's cursor addressing is relative to.
+    fn push_pending_wrap(&self, out: &mut String, grid: &Grid, at: Cursor, origin: (usize, usize)) {
+        let Some(cells) = grid.row(at.row) else {
             return;
         };
-        let mut col = self.cursor.col.min(cells.len().saturating_sub(1));
+        let mut col = at.col.min(cells.len().saturating_sub(1));
         if col > 0 && cells[col].flags.wide_char_spacer() {
             col -= 1;
         }
-        let (row, col_at) = if self.modes.origin_mode {
-            (
-                self.cursor.row.saturating_sub(region_top),
-                col.saturating_sub(left),
-            )
-        } else {
-            (self.cursor.row, col)
-        };
+        let (row, col_at) = (
+            at.row.saturating_sub(origin.0),
+            col.saturating_sub(origin.1),
+        );
         push_cup(out, row, col_at);
         let cell = grid.export_row_styled_with_borders_and_links(
-            &cells[col..=self.cursor.col],
+            &cells[col..=at.col.min(cells.len().saturating_sub(1))],
             self.border_store(),
             &self.hyperlink_state.hyperlinks,
         );

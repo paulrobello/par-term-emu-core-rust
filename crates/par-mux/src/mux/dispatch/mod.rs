@@ -486,6 +486,8 @@ fn spawn_and_wire<P: SpawnPlan>(
     };
     let mut guard = ctx.tree.lock();
     let done = plan.complete(&mut guard, pane)?;
+    // A respawned pane forwards again; a new id was never cut.
+    ctx.output_epoch.restore_output(pane_id);
     if let Some(pane) = guard.pane_mut(pane_id) {
         pane.on_output_sink(sink);
     }

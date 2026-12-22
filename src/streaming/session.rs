@@ -307,6 +307,23 @@ fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
     text
 }
 
+/// What `terminal` has received and its screen does not show: an unfinished
+/// escape sequence and an open synchronized update.
+fn pending_input(terminal: &Terminal) -> String {
+    let mut bytes = terminal.unfinished_sequence();
+    if terminal.synchronized_updates() {
+        bytes.splice(..0, *b"\x1b[?2026h");
+        bytes.extend_from_slice(terminal.synchronized_update_buffer());
+    }
+    // An unfinished character is the producer's: it arrives with the rest.
+    if let Err(error) = std::str::from_utf8(&bytes) {
+        if error.error_len().is_none() {
+            bytes.truncate(error.valid_up_to());
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// One resize in the `output_applied` / `output_sent` counts, which hold the
 /// number of queued resizes above the text bytes so one atomic read sees both.
 pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
@@ -323,6 +340,9 @@ pub(crate) struct OutputCut {
     /// Messages already in the viewer's receiver when the snapshot was
     /// taken: their output and resizes are all in it. They come first.
     queued: usize,
+    /// The part of an escape sequence the snapshot's terminal has received
+    /// and its screen does not show; it leads the next output delivered.
+    prefix: String,
 }
 
 impl OutputCut {
@@ -330,6 +350,25 @@ impl OutputCut {
     /// trimmed frame loses its damage fields (the client full-scans); a
     /// frame the snapshot covers whole is dropped.
     pub(crate) fn apply(&mut self, msg: ServerMessage) -> Option<ServerMessage> {
+        let msg = self.cut(msg)?;
+        // A full reset replaces the screen, and inside an unfinished APC it
+        // would be read as payload.
+        if matches!(&msg, ServerMessage::Output { data, .. } if data.starts_with("\x1bc")) {
+            self.prefix.clear();
+        }
+        match msg {
+            ServerMessage::Output { ref data, .. }
+                if !self.prefix.is_empty() && !data.is_empty() =>
+            {
+                let mut text = std::mem::take(&mut self.prefix);
+                text.push_str(data);
+                Some(ServerMessage::output_with_damage(text, None, Vec::new()))
+            }
+            msg => Some(msg),
+        }
+    }
+
+    fn cut(&mut self, msg: ServerMessage) -> Option<ServerMessage> {
         if self.queued > 0 {
             self.queued -= 1;
             let covered = matches!(
@@ -852,7 +891,7 @@ impl StreamSessionState {
         client_id: &str,
         readonly: bool,
         allow_pane_create: bool,
-    ) -> (ServerMessage, Option<u64>) {
+    ) -> (ServerMessage, Option<u64>, String) {
         let terminal = self.terminal.read();
         let applied = self
             .output_applied
@@ -860,6 +899,7 @@ impl StreamSessionState {
             .as_ref()
             .map(|applied| applied.load(Ordering::Acquire));
         let (cols, rows) = terminal.size();
+        let pending = pending_input(&terminal);
 
         let initial_screen = if self.send_initial_screen {
             // A client may reuse a reset terminal, which keeps its tab stops.
@@ -923,7 +963,7 @@ impl StreamSessionState {
             // as the screen; absent when the session holds none.
             .cell_borders(Self::border_snapshot_locked(&terminal))
             .build();
-        (message, applied)
+        (message, applied, pending)
     }
 
     /// Open a viewer's view of the session: subscribe to the broadcast, then
@@ -942,7 +982,10 @@ impl StreamSessionState {
             let sent = self.output_sent.lock();
             (self.broadcast_tx.subscribe(), *sent)
         };
-        let (connect, applied) = self.connect_message_at(client_id, readonly, allow_pane_create);
+        let (connect, applied, pending) =
+            self.connect_message_at(client_id, readonly, allow_pane_create);
+        // Without a count the stream does not line up with the snapshot.
+        let prefix = applied.map(|_| pending).unwrap_or_default();
         // The counts wrap, so only their difference means anything; a
         // negative one (output sent without being counted) cuts nothing.
         let covered = applied
@@ -953,6 +996,7 @@ impl StreamSessionState {
             skip: covered % RESIZE_UNIT,
             resizes: covered / RESIZE_UNIT,
             queued: 0,
+            prefix,
         };
         (connect, rx, cut)
     }
@@ -985,6 +1029,7 @@ impl StreamSessionState {
                 skip: covered % RESIZE_UNIT,
                 resizes: covered / RESIZE_UNIT,
                 queued,
+                prefix: pending_input(&terminal),
             })
             .unwrap_or_default();
         (snapshot(&terminal), cut)
@@ -2110,6 +2155,23 @@ mod tests {
         broadcaster.await.expect("broadcaster");
     }
 
+    /// A full reset redraws everything, and must not be read as the payload
+    /// of the sequence the prefix left open.
+    #[test]
+    fn a_reset_drops_an_unused_prefix() {
+        let mut cut = OutputCut {
+            prefix: "\x1b_Ga=T;AAAA".to_string(),
+            ..OutputCut::default()
+        };
+        let restore = ServerMessage::output("\x1bcretargeted".to_string());
+        let Some(ServerMessage::Output { data, .. }) = cut.apply(restore) else {
+            panic!("delivered");
+        };
+        let mut viewer = Terminal::new(40, 5);
+        viewer.process(data.as_bytes());
+        assert!(viewer.content().starts_with("retargeted"), "{data:?}");
+    }
+
     /// A refresh's cut is the difference of two counts that wrap.
     #[test]
     fn a_refresh_cut_survives_the_counts_wrapping() {
@@ -2460,6 +2522,7 @@ mod tests {
             skip: 7,
             resizes: 0,
             queued: 0,
+            ..Default::default()
         };
         assert_eq!(data_of(cut.apply(frame("abc"))), None, "whole frame");
         assert!(
@@ -2477,6 +2540,7 @@ mod tests {
             skip: 1,
             resizes: 0,
             queued: 0,
+            ..Default::default()
         };
         assert_eq!(
             data_of(cut.apply(frame("éa"))).as_deref(),

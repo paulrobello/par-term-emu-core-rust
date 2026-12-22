@@ -139,7 +139,9 @@ impl Terminal {
         self.grid.for_each_border_id(|id| mark(&mut live, id));
         self.alt_grid.for_each_border_id(|id| mark(&mut live, id));
         mark(&mut live, self.attrs.border_id);
-        mark(&mut live, self.saved_state.saved_border_id);
+        for slot in &self.saved_state {
+            mark(&mut live, slot.saved_border_id);
+        }
         self.borders.mark_cached_variants(&mut live);
         if live[1..].iter().all(|&is_live| is_live) {
             return Some(Vec::new());
@@ -149,7 +151,9 @@ impl Terminal {
         self.alt_grid.remap_border_ids(&remap);
         let map = |id: u32| remap.get(id as usize).copied().unwrap_or(0);
         self.attrs.border_id = map(self.attrs.border_id);
-        self.saved_state.saved_border_id = map(self.saved_state.saved_border_id);
+        for slot in &mut self.saved_state {
+            slot.saved_border_id = map(slot.saved_border_id);
+        }
         self.borders.remap_wide_variants(&remap);
         Some(remap)
     }

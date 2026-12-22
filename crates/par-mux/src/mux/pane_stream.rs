@@ -316,7 +316,92 @@ enum Wake {
     Event(io::Result<Option<StreamEvent>>),
     /// A controller's stdin reached EOF.
     InputDone,
+    /// A termination signal arrived while streaming to a terminal.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Signal(i32),
 }
+
+/// Puts a terminal back when a stream that wrote to it ends, however it ends.
+struct HostRestore {
+    wrote: bool,
+}
+
+impl Drop for HostRestore {
+    fn drop(&mut self) {
+        if !self.wrote {
+            return;
+        }
+        let mut out = crate::mux::host_reset::passthrough_exit_reset(0, false);
+        // Leaving the scroll region homes the cursor; the shell's prompt
+        // belongs below the output.
+        out.extend_from_slice(b"\x1b[999;1H\r\n");
+        let mut stdout = io::stdout().lock();
+        let _ = stdout.write_all(&out).and_then(|()| stdout.flush());
+    }
+}
+
+/// The termination signal [`watch_signals`] caught, 0 while none has.
+static SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Report TERM, HUP, INT and QUIT to the runner, so a signalled stream
+/// still restores the terminal. Each handler is one-shot: a second signal
+/// takes the default action, for a runner blocked on a stalled terminal. A
+/// signal the parent set to be ignored (`nohup`) stays ignored.
+#[cfg(unix)]
+fn watch_signals(wake: std::sync::mpsc::Sender<Wake>) {
+    use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+    use std::os::fd::IntoRawFd as _;
+    use std::os::unix::net::UnixStream;
+
+    /// The handler's end of the pair the watching thread is blocked on.
+    static WAKE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+    extern "C" fn record(signal: std::ffi::c_int) {
+        SIGNAL.store(signal, Ordering::Relaxed);
+        // SAFETY: `write` is async-signal-safe and the descriptor is never
+        // closed. A failure means the watcher was already woken: the buffer
+        // is full, or the thread has read its byte and gone.
+        unsafe { libc::write(WAKE_FD.load(Ordering::Relaxed), [0u8].as_ptr().cast(), 1) };
+    }
+
+    let Ok((mut woken, waker)) = UnixStream::pair() else {
+        return;
+    };
+    if waker.set_nonblocking(true).is_err() {
+        return;
+    }
+    WAKE_FD.store(waker.into_raw_fd(), Ordering::Relaxed);
+
+    let action = SigAction::new(
+        SigHandler::Handler(record),
+        SaFlags::SA_RESETHAND | SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    for signal in [
+        Signal::SIGTERM,
+        Signal::SIGHUP,
+        Signal::SIGINT,
+        Signal::SIGQUIT,
+    ] {
+        // SAFETY: the handler only stores to an atomic, which is
+        // async-signal-safe.
+        let Ok(previous) = (unsafe { sigaction(signal, &action) }) else {
+            continue;
+        };
+        if matches!(previous.handler(), SigHandler::SigIgn) {
+            // SAFETY: restores the disposition read just above.
+            let _ = unsafe { sigaction(signal, &previous) };
+        }
+    }
+    std::thread::spawn(move || {
+        if woken.read_exact(&mut [0u8]).is_ok() {
+            let _ = wake.send(Wake::Signal(SIGNAL.load(Ordering::Relaxed)));
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn watch_signals(_wake: std::sync::mpsc::Sender<Wake>) {}
 
 /// Run a pane stream to stdout until it ends, returning the process exit
 /// code: 0 when the daemon ended it with `%exit` (the pane closed, or a
@@ -328,6 +413,9 @@ enum Wake {
 /// controller's forwarded lines, or a read failed. The caller exits with
 /// it; returning drops the connection, which withdraws a controller's
 /// size contribution daemon-side.
+///
+/// When stdout is a terminal, the modes the pane turned on there are reset
+/// as the stream ends, and a termination signal ends it with `128 + N`.
 pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
     // Refuse a bad target before the connect with a message naming it —
     // the open() error path would otherwise read as "no daemon" (PM-001).
@@ -361,8 +449,20 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
     let mut answered = 0usize;
     let mut refused = false;
     let mut draining = false;
+    // Redirected output gets the stream's bytes and nothing else, and keeps
+    // the default signal behaviour.
+    let terminal = io::IsTerminal::is_terminal(&io::stdout());
+    let mut host = HostRestore { wrote: false };
+    if terminal {
+        watch_signals(wake_tx.clone());
+    }
     let mut stdout = io::stdout().lock();
     loop {
+        // Ahead of any queued output: a flood must not delay Ctrl+C.
+        let signal = SIGNAL.load(Ordering::Relaxed);
+        if signal != 0 {
+            return 128 + signal;
+        }
         let received = if draining {
             wake.recv_timeout(DRAIN_TIMEOUT).map_err(|_| ())
         } else if seeded {
@@ -388,6 +488,7 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
             }
         };
         let event = match received {
+            Ok(Wake::Signal(signal)) => return 128 + signal,
             Ok(Wake::Event(Ok(Some(event)))) => event,
             Ok(Wake::InputDone) => {
                 if outstanding(&written, answered) == 0 {
@@ -439,10 +540,14 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 if options.no_seed {
                     Ok(())
                 } else {
+                    host.wrote = terminal;
                     stdout.write_all(&seed)
                 }
             }
-            StreamEvent::Output(bytes) => stdout.write_all(&bytes),
+            StreamEvent::Output(bytes) => {
+                host.wrote = terminal;
+                stdout.write_all(&bytes)
+            }
             StreamEvent::Reply { ok: false, body } => {
                 eprintln!("par-mux: {}", body.join(" "));
                 if !seeded {

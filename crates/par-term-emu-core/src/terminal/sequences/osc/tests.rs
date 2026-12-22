@@ -2330,3 +2330,36 @@ fn test_current_dir_rejects_control_chars() {
     handle_current_dir(&mut term, "/tmp/ok");
     assert_eq!(term.shell_state.shell_integration.cwd(), Some("/tmp/ok"));
 }
+
+#[test]
+fn dynamic_color_reset_restores_the_hosts_colors_or_the_built_ins() {
+    use crate::color::Color;
+
+    let set = b"\x1b]10;#010203\x07\x1b]11;#040506\x07\x1b]12;#070809\x07";
+    let reset = b"\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+    let colors = |term: &Terminal| (term.default_fg(), term.default_bg(), term.cursor_color());
+
+    let mut plain = Terminal::new(80, 24);
+    plain.process(set);
+    plain.process(reset);
+    let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
+    assert_eq!(
+        colors(&plain),
+        (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in)
+    );
+
+    let mut themed = Terminal::new(80, 24);
+    let theme = (
+        Color::Rgb(9, 8, 7),
+        Color::Rgb(6, 5, 4),
+        Color::Rgb(3, 2, 1),
+    );
+    themed.set_default_fg(theme.0);
+    themed.set_default_bg(theme.1);
+    themed.set_cursor_color(theme.2);
+    themed.process(set);
+    // The configured colors outlive RIS.
+    themed.process(b"\x1bc");
+    themed.process(reset);
+    assert_eq!(colors(&themed), theme);
+}

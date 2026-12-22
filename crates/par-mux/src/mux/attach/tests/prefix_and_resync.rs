@@ -32,6 +32,8 @@ fn prefix_router_detaches_forwards_and_sends_literal_prefix() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     // Plain bytes forward when the pane is live.
@@ -76,6 +78,8 @@ fn dead_pane_takes_no_stdin_bytes_but_prefix_keys_still_route() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     assert!(
@@ -126,6 +130,8 @@ fn status_line_names_the_respawn_chord_when_the_pane_is_dead() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     let line = session.status_line();
@@ -185,6 +191,8 @@ fn resync_feeds_the_shadow_the_restore_stream_verbatim() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     session.resync_at_grid((80, 24));
@@ -236,6 +244,8 @@ fn resync_size_reports_the_target_window_before_the_replay() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     session.resync_at_grid((80, 24));
@@ -366,6 +376,8 @@ fn status_draw_places_the_cursor_at_the_tracked_cell() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
 
@@ -454,6 +466,8 @@ fn status_draw_keeps_the_cursor_inside_the_content_region_after_a_scroll() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     // First draw fits the shadow to the host grid's pane geometry.
@@ -502,6 +516,8 @@ fn status_draw_tracks_the_frozen_cell_when_the_pane_is_dead() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     session.emulator.feed(b"\x1b[5;3H");
@@ -555,6 +571,8 @@ fn respawn_chord_resumes_forwarding_after_revival() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     // The fake daemon answers every unknown command with an ok empty
@@ -567,16 +585,12 @@ fn respawn_chord_resumes_forwarding_after_revival() {
     // Forwarding resumed: the next plain byte is on the wire.
     assert!(!session.route_bytes(b"x"));
     // Handshake lines first (version, list-commands, set-client-colors,
-    // refresh-client -C), then the chord and respawn's resync
-    // (select-pane, then refresh-client -t) — the wire evidence
-    // forwarding is live again.
-    let lines = recorded(&daemon.received, 7);
+    // refresh-client -C), then the chord and the forwarded byte: the replay
+    // waits for `%pane-respawned`.
+    let lines = recorded(&daemon.received, 5);
     assert_eq!(lines[4].0, "respawn-pane", "the chord respawned: {lines:?}");
-    assert_eq!(
-        (lines[5].0.as_str(), lines[6].0.as_str()),
-        ("select-pane", "refresh-client"),
-        "the respawn resync rode the revived connection: {lines:?}"
-    );
+    // Status queries lie between; the line is there or this panics.
+    wait_for_line(&daemon.received, "send-keys");
 }
 
 /// A Session for routing tests only: its connection is a closed

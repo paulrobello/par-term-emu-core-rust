@@ -206,14 +206,11 @@ mod tests {
         let mut term = Terminal::new(80, 24);
 
         term.process(b"\x1b[10;15H");
-        let original_col = term.cursor.col;
-        let original_row = term.cursor.row;
 
-        // ESC 8 without prior save should do nothing
+        // ESC 8 without prior save homes the cursor (VT510 DECRC, xterm)
         term.process(b"\x1b8");
 
-        assert_eq!(term.cursor.col, original_col);
-        assert_eq!(term.cursor.row, original_row);
+        assert_eq!((term.cursor.col, term.cursor.row), (0, 0));
     }
 
     #[test]

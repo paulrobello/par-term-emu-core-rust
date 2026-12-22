@@ -6,6 +6,7 @@
 // Submodules
 pub mod action;
 mod apc_filter;
+mod unfinished;
 // Fuzz-only re-export (ENH-020): the module is pub(crate), the fuzz crate is
 // an external path dependency, and cargo-fuzz is the only builder that sets
 // the cfg.
@@ -221,8 +222,8 @@ pub struct Terminal {
     pub(crate) alt_cursor: Cursor,
     /// Current SGR pen: fg/bg/underline color + cell flags (ARC-002 sub-struct)
     pub(crate) attrs: TextAttributes,
-    /// DECSC/DECRC saved terminal state: cursor + SGR colors/flags (ARC-001 sub-struct)
-    pub(crate) saved_state: SavedCursorState,
+    /// DECSC/DECRC saved state of the primary and the alternate screen
+    pub(crate) saved_state: [SavedCursorState; 2],
     /// Cell border table and wide-character variants (ARC-001 sub-struct)
     pub(crate) borders: BorderState,
     /// Window title, title stack, answerback string (ARC-001 sub-struct)
@@ -385,7 +386,7 @@ impl Terminal {
             cursor: Cursor::new(),
             alt_cursor: Cursor::new(),
             attrs: TextAttributes::default(),
-            saved_state: SavedCursorState::default(),
+            saved_state: Default::default(),
             borders: BorderState::default(),
             title_state: TitleState::default(),
             pointer_state: PointerShapeState::default(),
@@ -601,10 +602,8 @@ impl Terminal {
                     primary_cursor.row,
                     primary_active && self.pending_wrap,
                 ),
-                saved: self
-                    .saved_state
+                saved: self.saved_state[0]
                     .saved_cursor
-                    .filter(|_| primary_active || self.saved_state.saved_on_primary)
                     .map(|saved| (saved.col, saved.row)),
             };
             self.grid.resize_with_cursor(cols, rows, &mut positions);
@@ -618,12 +617,18 @@ impl Terminal {
                 self.alt_cursor.row = row;
             }
             if let Some((col, row)) = positions.saved {
-                if let Some(saved) = self.saved_state.saved_cursor.as_mut() {
+                let slot = &mut self.saved_state[0];
+                if let Some(saved) = slot.saved_cursor.as_mut() {
+                    slot.saved_dec.pending_wrap &= (saved.col, saved.row) == (col, row);
                     saved.col = col;
                     saved.row = row;
                 }
             }
-            // The alt screen never reflows (see Grid::resize_without_reflow).
+            // The alt screen never reflows (see Grid::resize_without_reflow),
+            // so its save stays put; a wrap ends if it is no longer at the edge.
+            let slot = &mut self.saved_state[1];
+            slot.saved_dec.pending_wrap &=
+                slot.saved_cursor.is_some_and(|saved| saved.col + 1 == cols);
             self.alt_grid.resize_without_reflow(cols, rows);
             self.grid.scrollback_len()
         };
@@ -720,32 +725,41 @@ impl Terminal {
         }
         let old_cols = self.grid.cols();
         let primary_active = !self.alt_screen_active;
-        let saved = self.saved_state.saved_cursor;
-        // The saved cursor belongs to the buffer it was saved on. The one
-        // save that matters while the alternate screen is shown is 1049's
-        // entry save, taken on the primary just before the switch, so the
-        // saved position always reflows with the primary buffer's lines.
-        let positions_of =
-            |cursor: &Cursor, active: bool, pending_wrap: bool, owns_saved: bool| BufferPositions {
-                cursor_col: if active && pending_wrap {
-                    old_cols
-                } else {
-                    cursor.col
-                },
-                cursor_row: cursor.row,
-                saved_col: saved.filter(|_| owns_saved).map_or(0, |saved| saved.col),
-                saved_row: saved.filter(|_| owns_saved).map_or(0, |saved| saved.row),
-                viewport_top: 0,
-            };
+        // Each screen's save moves with that screen's lines.
+        let positions_of = |cursor: &Cursor,
+                            active: bool,
+                            pending_wrap: bool,
+                            saved: Option<Cursor>| BufferPositions {
+            cursor_col: if active && pending_wrap {
+                old_cols
+            } else {
+                cursor.col
+            },
+            cursor_row: cursor.row,
+            saved_col: saved.map_or(0, |saved| saved.col),
+            saved_row: saved.map_or(0, |saved| saved.row),
+            viewport_top: 0,
+        };
         // While the alternate screen is shown the primary cursor waits in `alt_cursor`.
         let (primary_cursor, alternate_cursor) = if primary_active {
             (self.cursor, self.alt_cursor)
         } else {
             (self.alt_cursor, self.cursor)
         };
-        let mut primary = positions_of(&primary_cursor, primary_active, self.pending_wrap, true);
-        let mut alternate =
-            positions_of(&alternate_cursor, !primary_active, self.pending_wrap, false);
+        let [primary_saved, alternate_saved] =
+            [0, 1].map(|screen| self.saved_state[screen].saved_cursor);
+        let mut primary = positions_of(
+            &primary_cursor,
+            primary_active,
+            self.pending_wrap,
+            primary_saved,
+        );
+        let mut alternate = positions_of(
+            &alternate_cursor,
+            !primary_active,
+            self.pending_wrap,
+            alternate_saved,
+        );
         let scrollback = self.grid.scrollback_len();
         let alt_scrollback = self.alt_grid.scrollback_len();
         primary.viewport_top = viewport_top.unwrap_or(scrollback);
@@ -808,9 +822,13 @@ impl Terminal {
             place(&mut self.alt_cursor, &primary);
             place(&mut self.cursor, &alternate);
         }
-        if let Some(saved) = self.saved_state.saved_cursor.as_mut() {
-            saved.col = primary.saved_col;
-            saved.row = primary.saved_row;
+        for (slot, moved) in self.saved_state.iter_mut().zip([&primary, &alternate]) {
+            if let Some(saved) = slot.saved_cursor.as_mut() {
+                slot.saved_dec.pending_wrap &=
+                    (saved.col, saved.row) == (moved.saved_col, moved.saved_row);
+                saved.col = moved.saved_col;
+                saved.row = moved.saved_row;
+            }
         }
         self.pending_wrap = false;
         primary.viewport_top
@@ -1201,6 +1219,8 @@ impl Terminal {
             parser.advance(self, bytes);
             self.parser = parser;
             self.flush_print_run();
+            // After the advance: RIS replaces the state during it.
+            self.parse_buffers.unfinished.follow_plain(bytes);
             return;
         }
 
@@ -1241,9 +1261,13 @@ impl Terminal {
         match kept {
             Some(kept) => {
                 parser.advance(self, &kept);
+                self.parse_buffers.unfinished.follow_escaped(&kept);
                 self.parse_buffers.osc_scratch = kept;
             }
-            None => parser.advance(self, bytes),
+            None => {
+                parser.advance(self, bytes);
+                self.parse_buffers.unfinished.follow_escaped(bytes);
+            }
         }
         self.parser = parser;
         self.flush_print_run();
@@ -1732,8 +1756,9 @@ impl Terminal {
 
         self.charset_state = CharsetState::default();
 
-        // DECSC saved state: home with default attributes.
-        self.saved_state = SavedCursorState {
+        // DECSC saved state of the screen in use: home with default
+        // attributes. The other screen keeps its save, as in xterm.
+        self.saved_state[usize::from(self.alt_screen_active)] = SavedCursorState {
             saved_cursor: Some(Cursor::new()),
             ..SavedCursorState::default()
         };

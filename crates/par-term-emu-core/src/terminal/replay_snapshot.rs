@@ -8,6 +8,7 @@ use crate::cell_borders::{BorderSet, BorderStore};
 use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::mouse::{MouseEncoding, MouseMode};
+use crate::terminal::Charset;
 use crate::terminal::Terminal;
 use crate::zone::Zone;
 
@@ -17,6 +18,51 @@ pub use crate::grid::GridSnapshot;
 #[cfg(feature = "serde")]
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+/// What DECSC saves besides the cursor position and the rendition.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SavedDecState {
+    /// Charset designated to G0
+    pub g0_charset: Charset,
+    /// Charset designated to G1
+    pub g1_charset: Charset,
+    /// Slot invoked into GL: 0 = G0, 1 = G1
+    pub active_g: u8,
+    /// A wrap was pending at the saved position
+    pub pending_wrap: bool,
+    /// Origin mode (DECOM)
+    pub origin_mode: bool,
+    /// Selective erase attribute (DECSCA)
+    pub char_protected: bool,
+}
+
+/// A DECSC save of one screen.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SavedScreenState {
+    /// Saved cursor
+    pub cursor: Cursor,
+    /// Saved foreground color
+    pub fg: Color,
+    /// Saved background color
+    pub bg: Color,
+    /// Saved underline color
+    pub underline_color: Option<Color>,
+    /// Saved cell flags
+    pub flags: CellFlags,
+    /// Saved border pen id (0 = empty pen)
+    pub border_id: u32,
+    /// Charsets, wrap, origin mode and protection
+    pub dec: SavedDecState,
+}
+
+impl SavedDecState {
+    #[cfg(feature = "serde")]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Complete snapshot of terminal state at a point in time.
@@ -61,6 +107,18 @@ pub struct TerminalSnapshot {
     /// The DECSC-saved border pen's id (0 = empty pen)
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
     pub saved_border_id: u32,
+    /// What DECSC saved besides the position and rendition
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "SavedDecState::is_default")
+    )]
+    pub saved_dec: SavedDecState,
+    /// The alternate screen's save. The `saved_*` fields are the primary's.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub alternate_saved: Option<SavedScreenState>,
 
     // --- Current colors and attributes ---
     /// Current foreground color
@@ -217,18 +275,30 @@ impl Terminal {
             alt_screen_active: self.alt_screen_active,
             cursor: self.cursor,
             alt_cursor: self.alt_cursor,
-            saved_cursor: self.saved_state.saved_cursor,
+            saved_cursor: self.saved_state[0].saved_cursor,
+            alternate_saved: self.saved_state[1]
+                .saved_cursor
+                .map(|cursor| SavedScreenState {
+                    cursor,
+                    fg: self.saved_state[1].saved_fg,
+                    bg: self.saved_state[1].saved_bg,
+                    underline_color: self.saved_state[1].saved_underline_color,
+                    flags: self.saved_state[1].saved_flags,
+                    border_id: self.saved_state[1].saved_border_id,
+                    dec: self.saved_state[1].saved_dec,
+                }),
             border_sets: self.borders.store.sets().to_vec(),
             border_id: self.attrs.border_id,
-            saved_border_id: self.saved_state.saved_border_id,
+            saved_border_id: self.saved_state[0].saved_border_id,
             fg: self.attrs.fg,
             bg: self.attrs.bg,
             underline_color: self.attrs.underline_color,
             flags: self.attrs.flags,
-            saved_fg: self.saved_state.saved_fg,
-            saved_bg: self.saved_state.saved_bg,
-            saved_underline_color: self.saved_state.saved_underline_color,
-            saved_flags: self.saved_state.saved_flags,
+            saved_dec: self.saved_state[0].saved_dec,
+            saved_fg: self.saved_state[0].saved_fg,
+            saved_bg: self.saved_state[0].saved_bg,
+            saved_underline_color: self.saved_state[0].saved_underline_color,
+            saved_flags: self.saved_state[0].saved_flags,
             title: self.title_state.title.clone(),
             auto_wrap: self.modes.auto_wrap,
             origin_mode: self.modes.origin_mode,
@@ -279,7 +349,18 @@ impl Terminal {
         // restore; the table, the pen and the cells are what it replaces.
         self.borders.replace_store(store);
         self.attrs.border_id = border_id;
-        self.saved_state.saved_border_id = saved_border_id;
+        self.saved_state = Default::default();
+        self.saved_state[0].saved_border_id = saved_border_id;
+        if let Some(saved) = snap.alternate_saved {
+            let slot = &mut self.saved_state[1];
+            slot.saved_cursor = Some(saved.cursor);
+            slot.saved_fg = saved.fg;
+            slot.saved_bg = saved.bg;
+            slot.saved_underline_color = saved.underline_color;
+            slot.saved_flags = saved.flags;
+            slot.saved_border_id = remap.get(saved.border_id as usize).copied().unwrap_or(0);
+            slot.saved_dec = saved.dec;
+        }
 
         // Restored rows replace the screen wholesale; pending trigger
         // indices from before the restore point at different text (ARC-064).
@@ -289,17 +370,16 @@ impl Terminal {
         self.alt_screen_active = snap.alt_screen_active;
         self.cursor = snap.cursor;
         self.alt_cursor = snap.alt_cursor;
-        self.saved_state.saved_cursor = snap.saved_cursor;
-        // The snapshot does not say which screen the cursor was saved on.
-        self.saved_state.saved_on_primary = true;
+        self.saved_state[0].saved_cursor = snap.saved_cursor;
         self.attrs.fg = snap.fg;
         self.attrs.bg = snap.bg;
         self.attrs.underline_color = snap.underline_color;
         self.attrs.flags = snap.flags;
-        self.saved_state.saved_fg = snap.saved_fg;
-        self.saved_state.saved_bg = snap.saved_bg;
-        self.saved_state.saved_underline_color = snap.saved_underline_color;
-        self.saved_state.saved_flags = snap.saved_flags;
+        self.saved_state[0].saved_dec = snap.saved_dec;
+        self.saved_state[0].saved_fg = snap.saved_fg;
+        self.saved_state[0].saved_bg = snap.saved_bg;
+        self.saved_state[0].saved_underline_color = snap.saved_underline_color;
+        self.saved_state[0].saved_flags = snap.saved_flags;
         self.title_state.title = snap.title;
         self.modes.auto_wrap = snap.auto_wrap;
         self.modes.origin_mode = snap.origin_mode;
@@ -416,6 +496,8 @@ mod tests {
             border_sets: Vec::new(),
             border_id: 0,
             saved_border_id: 0,
+            saved_dec: SavedDecState::default(),
+            alternate_saved: None,
             fg: Color::Named(NamedColor::White),
             bg: Color::Named(NamedColor::Black),
             underline_color: None,

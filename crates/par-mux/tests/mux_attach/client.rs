@@ -822,14 +822,15 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
         stderr.lock().unwrap()
     );
 
-    // Prefix r respawns the pane and resumes forwarding: the client wipes
-    // the frozen dead-pane screen (clear + home) before the fresh replay,
+    // Prefix r respawns the pane and resumes forwarding: the replay clears
+    // the frozen dead-pane screen before it draws the fresh one,
     // then a typed echo round-trips through the revived pane.
     host.to_child.write_all(&[0x02, b'r']).expect("prefix r");
     host.to_child.flush().ok();
-    let wiped = wait_for_output(&host, b"\x1b[2J\x1b[H", Duration::from_secs(10));
+    let cleared = b"\x1b[2J\x1b[1;23r\x1b[H";
+    let wiped = wait_for_output(&host, cleared, Duration::from_secs(10));
     assert!(
-        wiped.windows(7).any(|w| w == b"\x1b[2J\x1b[H"),
+        wiped.windows(cleared.len()).any(|w| w == cleared),
         "respawn must clear the frozen screen before the resync replay. \
          stderr: {}\nbytes: {:?}",
         stderr.lock().unwrap(),
@@ -1891,4 +1892,133 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
          stderr: {}",
         stderr.lock().unwrap()
     );
+}
+
+/// What the passthrough client's writes leave a host of its size in.
+#[cfg(unix)]
+fn host_terminal(bytes: &[u8]) -> par_term_emu_core::terminal::Terminal {
+    let mut term = par_term_emu_core::terminal::Terminal::with_scrollback(80, 24, 10_000);
+    term.process(bytes);
+    term
+}
+
+/// Everything the client writes over the next two seconds. The status row
+/// redraws for as long as the client runs, so it never goes quiet.
+#[cfg(unix)]
+fn settled(host: &AttachHost, seen: &mut Vec<u8>) {
+    // output settle: a fixed window for the trailing replay and redraws
+    seen.extend(wait_for_output(host, b"\x00-never", Duration::from_secs(2)));
+}
+
+#[cfg(unix)]
+const PANE_MODES: &str =
+    r"printf '\033[>5u\033[>4;2m\033[?1000h\033[?1006h\033[?2004h'; echo MODES''ON";
+
+/// Attach to a pane, turn its input modes on, run `end` in the session, and
+/// return what the host is left with.
+#[cfg(unix)]
+fn host_after_the_process_is_gone(
+    tag: &str,
+    end: impl FnOnce(&mut par_mux::mux::MuxClient, &str),
+) -> par_term_emu_core::terminal::Terminal {
+    let (fixture, _daemon, mut client) = fixture_with_session(tag);
+    let pane = session_first_pane(&mut client, "$0");
+    let (mut host, _stderr) = spawn_attach(&fixture, &["-t", &pane]);
+    let mut seen = expect_output(&host, b"\x1b[1;23r", Duration::from_secs(10), "attach");
+    client
+        .send(&format!("send-keys -t {pane} -l \"{PANE_MODES}\""))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    seen.extend(expect_output(
+        &host,
+        b"MODESON",
+        Duration::from_secs(10),
+        "the pane's modes",
+    ));
+    let on = host_terminal(&seen);
+    assert_eq!(on.keyboard_flags(), 5, "the pane's flags reached the host");
+    end(&mut client, &pane);
+    settled(&host, &mut seen);
+    host.killer.kill().ok();
+    host_terminal(&seen)
+}
+
+/// A respawn replaces the process, so the modes it turned on go with it.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn passthrough_respawn_turns_the_dead_processs_modes_off() {
+    let host = host_after_the_process_is_gone("ptrespawn", |client, pane| {
+        client
+            .send(&format!("respawn-pane -k -t {pane}"))
+            .expect("respawn");
+    });
+    assert_eq!(host.keyboard_flags(), 0);
+    assert_eq!(host.modify_other_keys_mode(), 0);
+    assert_eq!(
+        host.mouse_mode(),
+        par_term_emu_core::terminal::Terminal::new(1, 1).mouse_mode()
+    );
+}
+
+/// A pane held dead takes no input, and the host must encode the client's
+/// own chords normally.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn passthrough_pane_exit_turns_keyboard_reporting_off() {
+    let host = host_after_the_process_is_gone("ptexit", |client, pane| {
+        client
+            .send(&format!("send-keys -t {pane} -l 'exit'"))
+            .expect("send-keys");
+        client
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("Enter");
+    });
+    assert_eq!(host.keyboard_flags(), 0);
+    assert_eq!(host.modify_other_keys_mode(), 0);
+}
+
+/// Showing a pane again must not write its history into the host's
+/// scrollback a second time.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn passthrough_showing_a_pane_again_does_not_repeat_its_history() {
+    let (fixture, _daemon, mut client) = fixture_with_session("pthist");
+    let pane = session_first_pane(&mut client, "$0");
+    client
+        .send(&format!(
+            "send-keys -t {pane} -l \"for i in $(seq 1 60); do printf 'HIST-%03d\\n' $i; done; echo HIST''DONE\""
+        ))
+        .expect("send-keys");
+    client
+        .send(&format!("send-keys -t {pane} Enter"))
+        .expect("Enter");
+    client
+        .send(&format!("wait-output -t {pane} -m HISTDONE"))
+        .expect("history printed");
+    client.send("new-window").expect("new-window");
+    let (mut host, _stderr) = spawn_attach(&fixture, &["-t", &pane]);
+    let mut seen = expect_output(&host, b"HIST-060", Duration::from_secs(10), "first show");
+    settled(&host, &mut seen);
+    for _ in 0..2 {
+        host.to_child
+            .write_all(&[0x02, b'n'])
+            .expect("cycle window");
+        settled(&host, &mut seen);
+    }
+    host.killer.kill().ok();
+
+    let term = host_terminal(&seen);
+    let grid = term.grid();
+    let copies = (0..grid.scrollback_len())
+        .filter_map(|i| grid.scrollback_line(i))
+        .map(|cells| cells.iter().map(|c| c.c()).collect::<String>())
+        .chain((0..24).map(|r| grid.row_text(r)))
+        .filter(|line| line.trim_end() == "HIST-001")
+        .count();
+    assert_eq!(copies, 1, "one copy of the pane's first line");
 }

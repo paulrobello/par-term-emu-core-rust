@@ -1390,31 +1390,23 @@ impl Connection {
             // consumer's fence anchor, card 01a205ba); captured in the SAME
             // terminal read as the export so the pair cannot split across a
             // raced chunk.
-            let (seed, (cols, rows), generation) = {
+            let export = || {
                 let terminal = pane.terminal();
                 let term = terminal.read();
                 (
                     term.export_screen_restore_sequence(),
                     term.size(),
                     pane.apply_generation(),
+                    broadcast::seed_tail(&term),
+                    self.output_epoch.breaks(pane_id),
                 )
             };
-            let (seed, _clients) = stabilize_seed_export(
-                (seed, (cols, rows), generation),
-                before,
-                || {
-                    let terminal = pane.terminal();
-                    let term = terminal.read();
-                    (
-                        term.export_screen_restore_sequence(),
-                        term.size(),
-                        pane.apply_generation(),
-                    )
-                },
-                &self.output_epoch,
-                &self.clients,
-            );
-            let item = seed_item(&seed.0, (seed.1).0, (seed.1).1, seed.2);
+            let (seed, clients) =
+                stabilize_seed_export(export(), before, export, &self.output_epoch, &self.clients);
+            let (seed, (cols, rows), generation, tail, breaks) = seed;
+            self.output_epoch
+                .owe(&clients, self.client_id, pane_id, breaks, generation, tail);
+            let item = seed_item(&seed, cols, rows, generation);
             match self.enqueue(item) {
                 Ok(()) => pane_id,
                 Err(()) => return Flow::Close,
@@ -1513,36 +1505,59 @@ impl Connection {
         // since keeps the first reply — an error block, whose ordering is
         // irrelevant.
         let (reply, _clients) = match terminal {
-            Some((id, terminal)) => {
+            Some((id, terminal)) if !reply_is_error(&reply) => {
                 let tree = Arc::clone(&self.tree);
-                stabilize_seed_export(
-                    reply,
-                    before,
-                    || {
-                        // The stamp reads the pane's apply counter fresh on
-                        // every raced attempt, under the same guard nesting
-                        // the dispatch path uses (tree, then terminal read)
-                        // so the value cannot trail the exported grid.
+                // The stamp reads the pane's apply counter fresh on every
+                // attempt, under the same guard nesting the dispatch path
+                // uses (tree, then terminal read) so the value cannot trail
+                // the exported grid.
+                let epoch = Arc::clone(&self.output_epoch);
+                let read =
+                    |export: &dyn Fn(&par_term_emu_core::terminal::Terminal, u64) -> String| {
                         let tree = tree.lock();
                         let pane = tree.pane(id);
                         let terminal = pane.map_or_else(|| Arc::clone(&terminal), |p| p.terminal());
                         let term = terminal.read();
                         let stamp = pane.map_or(0, |p| p.apply_generation());
+                        (
+                            export(&term, stamp),
+                            broadcast::seed_tail(&term),
+                            stamp,
+                            epoch.breaks(id),
+                        )
+                    };
+                // Same rule as the dispatch's export: the stamp is read
+                // alongside the body, and rides the flags, not the body.
+                let export = || {
+                    read(&|term, stamp| {
                         crate::mux::emit_block_flags(
                             command_number,
-                            &replay_reply_body(&term, graphics),
+                            &replay_reply_body(term, graphics),
                             true,
-                            // Same rule as the dispatch's first export: the
-                            // stamp is read alongside the body, and rides
-                            // the flags, not the body.
-                            &replay_reply_flags(&term, stamp),
+                            &replay_reply_flags(term, stamp),
                         )
-                    },
-                    &self.output_epoch,
-                    &self.clients,
-                )
+                    })
+                };
+                // The tail belongs to the dispatched capture only if nothing
+                // was applied since.
+                let (_, tail, stamp, breaks) = read(&|_, _| String::new());
+                let token = format!("gen={stamp}");
+                let unchanged = reply
+                    .lines()
+                    .last()
+                    .is_some_and(|end| end.split_whitespace().any(|field| field == token));
+                let first = if unchanged {
+                    (reply, tail, stamp, breaks)
+                } else {
+                    export()
+                };
+                let ((reply, tail, stamp, breaks), clients) =
+                    stabilize_seed_export(first, before, export, &self.output_epoch, &self.clients);
+                self.output_epoch
+                    .owe(&clients, self.client_id, id, breaks, stamp, tail);
+                (reply, clients)
             }
-            None => (reply, self.clients.lock()),
+            _ => (reply, self.clients.lock()),
         };
         Flow::after_send(self.enqueue(reply))
     }
@@ -1595,6 +1610,7 @@ impl Connection {
         }
         let client_id = self.client_id;
         self.clients.lock().retain(|(id, ..)| *id != client_id);
+        self.output_epoch.forget_client(client_id);
         // A client leaving is what can leave only dead panes with nobody
         // connected: the exit-when-empty shape. It also changes the
         // connected-client gauge. The cadence worker sleeps between its
@@ -1635,6 +1651,10 @@ impl Connection {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/split_seed_tests.rs"]
+mod split_seed_tests;
 
 #[cfg(test)]
 mod pane_stream_tests {

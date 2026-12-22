@@ -108,6 +108,8 @@ fn help_chord_advances_the_pane_past_the_dump() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     let expected = super::help_rows(0x02, 0x12, Default::default(), 1).len() / 2 + 1;

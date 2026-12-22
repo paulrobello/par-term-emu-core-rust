@@ -61,6 +61,7 @@ impl Terminal {
     /// Set default foreground color (OSC 10)
     pub fn set_default_fg(&mut self, color: Color) {
         self.theme.default_fg = color;
+        self.theme.configured_fg = Some(color);
     }
 
     /// Get default background color (OSC 11)
@@ -71,6 +72,7 @@ impl Terminal {
     /// Set default background color (OSC 11)
     pub fn set_default_bg(&mut self, color: Color) {
         self.theme.default_bg = color;
+        self.theme.configured_bg = Some(color);
     }
 
     /// Get cursor color (OSC 12)
@@ -81,6 +83,7 @@ impl Terminal {
     /// Set cursor color (OSC 12)
     pub fn set_cursor_color(&mut self, color: Color) {
         self.theme.cursor_color = color;
+        self.theme.configured_cursor = Some(color);
     }
 
     /// Get link/hyperlink color

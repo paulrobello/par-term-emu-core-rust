@@ -692,15 +692,15 @@ fn decaln_takes_the_pen_decstr_clears_it_and_a_bare_decrc_clears_only_it() {
     assert_eq!(pen_id(&t), 0);
     assert_eq!(id(&t, 3, 2), p);
 
-    // DECRC with nothing saved clears the pen and changes nothing else.
+    // DECRC with nothing saved gives home, default rendition and no pen.
     t.reset();
     apply(&mut t, pen_segments(BorderSegments::TOP, 16));
     assert_ne!(pen_id(&t), 0);
     t.process(b"\x1b[1m\x1b[3;4H");
     t.process(b"\x1b8");
     assert_eq!(pen_id(&t), 0);
-    assert!(t.attrs.flags.bold());
-    assert_eq!((t.cursor().col, t.cursor().row), (3, 2));
+    assert!(!t.attrs.flags.bold());
+    assert_eq!((t.cursor().col, t.cursor().row), (0, 0));
     // Once something is saved, DECRC restores the pen and everything else.
     apply(&mut t, pen_segments(BorderSegments::TOP, 16));
     let p = pen_id(&t);
@@ -984,7 +984,7 @@ fn a_border_free_snapshot_serializes_exactly_as_before() {
     let mut dst = Terminal::new(8, 3);
     dst.restore_from_snapshot(loaded);
     assert_eq!(pen_id(&dst), 0);
-    assert_eq!(dst.saved_state.saved_border_id, 0);
+    assert_eq!(dst.saved_state[0].saved_border_id, 0);
     assert!(dst.border_store().is_empty());
     assert_eq!(persisted_json(&dst.capture_snapshot()), fixture);
 }
@@ -1022,7 +1022,7 @@ fn snapshots_round_trip_borders_through_the_table() {
     let mut dst = Terminal::new(8, 4);
     dst.restore_from_snapshot(revived);
     assert_eq!(pen_id(&dst), p);
-    assert_eq!(dst.saved_state.saved_border_id, p);
+    assert_eq!(dst.saved_state[0].saved_border_id, p);
     assert_eq!(primary_id(&dst, 0, 0), p);
     assert_eq!(primary_id(&dst, 0, 1), p);
     assert_eq!(primary_id(&dst, 0, 2), 0);
@@ -1060,7 +1060,7 @@ fn restoring_a_tampered_snapshot_clamps_or_rejects_and_never_panics() {
     assert_eq!(primary_id(&dst, 0, 0), 0);
     assert_eq!(primary_id(&dst, 0, 1), p);
     assert_eq!(pen_id(&dst), 0);
-    assert_eq!(dst.saved_state.saved_border_id, 0);
+    assert_eq!(dst.saved_state[0].saved_border_id, 0);
     assert_eq!(dst.border_store().len(), snap.border_sets.len());
 
     // Duplicate sets: every cell still reads the set it referred to, through

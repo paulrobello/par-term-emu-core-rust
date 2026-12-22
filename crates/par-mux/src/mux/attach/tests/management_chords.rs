@@ -174,6 +174,8 @@ fn kill_of_the_last_pane_engages_the_dead_guard() {
         flash: None,
         paste: PasteTracker::default(),
         output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
         border_queries: Default::default(),
     };
     session.drawn_size = Some((80, 24));

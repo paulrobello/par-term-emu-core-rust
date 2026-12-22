@@ -35,6 +35,12 @@ impl Viewer {
         replies.into_iter().for_each(|msg| self.draw(msg));
     }
 
+    fn resync(&mut self, session: &StreamSessionState) {
+        let (frames, cut) = session.lag_resync(&self.rx);
+        self.cut = cut;
+        frames.into_iter().for_each(|msg| self.draw(msg));
+    }
+
     fn draw(&mut self, msg: ServerMessage) {
         match msg {
             ServerMessage::Refresh {
@@ -66,11 +72,7 @@ impl Viewer {
                     Some(msg) => others.push(msg),
                     None => {}
                 },
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let (frames, cut) = session.lag_resync(&self.rx);
-                    self.cut = cut;
-                    frames.into_iter().for_each(|msg| self.draw(msg));
-                }
+                Err(broadcast::error::RecvError::Lagged(_)) => self.resync(session),
                 Err(broadcast::error::RecvError::Closed) => panic!("closed"),
             }
         }
@@ -363,4 +365,138 @@ async fn socket_refresh(enable_http: bool) {
     assert_eq!(text(&screen), text(&terminal), "http={enable_http}");
     server.shutdown("done".to_string());
     serve.abort();
+}
+
+/// A session and how its output reaches it: applied to the terminal, then
+/// queued for the broadcaster.
+pub(crate) type Source = (
+    Arc<StreamSessionState>,
+    Arc<RwLock<Terminal>>,
+    Box<dyn Fn(&str)>,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Point {
+    Join,
+    Refresh,
+    Lag,
+}
+
+/// Split each sequence at every byte around a join, a refresh and a lag
+/// resync; the viewer must end up as the session's terminal.
+pub(crate) async fn split_everywhere(source: impl Fn() -> Source) {
+    const SEQUENCES: &[&str] = &[
+        "\x1b[31;1mX",
+        "\x1b[3\n1mX",
+        "\x1b]0;title\x07X",
+        "\x1bP$qm\x1b\\X",
+        "\x1b_Ga=q,i=1,s=1,v=1;AAAA\x1b\\X",
+        "\x1b_Yjunk\x1b\\X",
+        "\x1b[?2026hsync\x1b[?2026lX",
+    ];
+    for sequence in SEQUENCES {
+        for at in 1..sequence.len() {
+            for point in [Point::Join, Point::Refresh, Point::Lag] {
+                // Whether the first part is broadcast before the snapshot.
+                for sent in [false, true] {
+                    split_once(&source, sequence, at, point, sent).await;
+                }
+            }
+        }
+    }
+}
+
+async fn split_once(
+    source: &impl Fn() -> Source,
+    sequence: &str,
+    at: usize,
+    point: Point,
+    sent: bool,
+) {
+    let what = format!("{sequence:?} at {at}, {point:?}, sent={sent}");
+    let (session, terminal, print) = source();
+    let print = |text: &str| tokio::task::block_in_place(|| print(text));
+    let broadcast = || {
+        let session = Arc::clone(&session);
+        tokio::spawn(async move { session.output_broadcaster_loop().await });
+    };
+    let all_sent = || async {
+        while !session.all_sent() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut viewer = Viewer::join(&session);
+    if sent {
+        broadcast();
+    }
+    print("a");
+    // Text is buffered only in reads after the one that began the update.
+    let begin = "\x1b[?2026h";
+    match sequence[..at].strip_prefix(begin) {
+        Some(buffered) => {
+            print(begin);
+            print(buffered);
+        }
+        None => print(&sequence[..at]),
+    }
+    if sent {
+        all_sent().await;
+    }
+    match point {
+        Point::Join => viewer = Viewer::join(&session),
+        // The second finds the first's cut unused.
+        Point::Refresh => {
+            viewer.refresh(&session);
+            viewer.refresh(&session);
+        }
+        Point::Lag => {
+            // Push the viewer off the channel, its first part with it.
+            for _ in 0..150 {
+                session.broadcast(ServerMessage::bell());
+            }
+            let lagged = viewer.rx.try_recv();
+            assert!(
+                matches!(lagged, Err(broadcast::error::TryRecvError::Lagged(_))),
+                "{what}: {lagged:?}"
+            );
+            viewer.resync(&session);
+            // Take what is still queued now: a second lag later would resync
+            // from the finished screen and hide the split.
+            while let Ok(msg) = viewer.rx.try_recv() {
+                if let Some(msg) = viewer.cut.apply(msg) {
+                    viewer.draw(msg);
+                }
+            }
+        }
+    }
+    session.broadcast(ServerMessage::title("between".to_string()));
+    if !sent {
+        broadcast();
+    }
+    print(&sequence[at..]);
+    viewer.catch_up(&session).await;
+    let terminal = terminal.read();
+    assert_eq!(viewer.screen.size(), terminal.size(), "{what}");
+    assert_eq!(text(&viewer.screen), text(&terminal), "{what}");
+    assert_eq!(
+        viewer.screen.export_screen_restore_sequence(),
+        terminal.export_screen_restore_sequence(),
+        "{what}"
+    );
+    session.shutdown("done".into());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_viewer_completes_a_split_sequence() {
+    split_everywhere(|| {
+        let shell = Shell::new();
+        let session = Arc::clone(&shell.session);
+        let terminal = Arc::clone(&shell.terminal);
+        let print = move |text: &str| {
+            shell.print(text);
+            shell.producer.pump();
+        };
+        (session, terminal, Box::new(print))
+    })
+    .await;
 }

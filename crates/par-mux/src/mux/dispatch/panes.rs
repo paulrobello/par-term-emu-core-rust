@@ -886,6 +886,7 @@ pub(super) fn cmd_respawn_pane(
                 // the replacement's (ARC-089). A failed respawn re-attaches.
                 if let Some(old) = guard.pane_mut(plan.pane_id) {
                     old.detach_output();
+                    ctx.output_epoch.cut_output(plan.pane_id);
                 }
                 Ok((plan, guard.factory()))
             }
@@ -911,6 +912,7 @@ pub(super) fn cmd_respawn_pane(
                     pane_id,
                     ctx.output_epoch,
                 ))));
+                ctx.output_epoch.restore_output(pane_id);
             }
         });
     }

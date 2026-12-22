@@ -36,6 +36,17 @@ enum BroadcastKind {
 }
 
 fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: String) {
+    fan_out_each(clients, skip, kind, line, |_| None);
+}
+
+/// [`fan_out`] where `own` may give a client its own form of the line.
+fn fan_out_each(
+    clients: &Clients,
+    skip: Option<u64>,
+    kind: BroadcastKind,
+    line: String,
+    mut own: impl FnMut(u64) -> Option<String>,
+) {
     let mut clients = clients.lock();
     let subscribed = |entry: &ClientEntry| match kind {
         BroadcastKind::General => true,
@@ -94,10 +105,12 @@ fn fan_out(clients: &Clients, skip: Option<u64>, kind: BroadcastKind, line: Stri
             abort.cancel_blocked_io();
             return false;
         }
-        if tx.send(line.clone()).is_err() {
+        let line = own(*id).unwrap_or_else(|| line.clone());
+        let length = line.len();
+        if tx.send(line).is_err() {
             return false;
         }
-        let total = queued.fetch_add(line.len(), Ordering::Relaxed) + line.len();
+        let total = queued.fetch_add(length, Ordering::Relaxed) + length;
         if total >= CLIENT_QUEUE_BYTES {
             log::warn!(
                 "par-mux: evicting client {id}: {total} broadcast bytes queued \
@@ -179,6 +192,10 @@ pub(crate) fn record_and_broadcast(
 /// output ([`Self::note_output`]): the scrape tier reads the screen, so it
 /// runs after output changes it.
 pub(crate) struct OutputTally {
+    /// What seeded clients are owed. Locked after the clients and tree locks.
+    tails: Mutex<SeedTails>,
+    /// How many tails are owed, so the output path takes no lock at zero.
+    owed: std::sync::atomic::AtomicUsize,
     epoch: std::sync::atomic::AtomicU64,
     /// Whether an output wake is already waiting for the cadence worker.
     woke: std::sync::atomic::AtomicBool,
@@ -190,9 +207,92 @@ impl OutputTally {
     /// A tally whose output wakes `clock`.
     pub(crate) fn on(clock: crate::mux::background::Clock) -> Self {
         Self {
+            tails: Mutex::default(),
+            owed: std::sync::atomic::AtomicUsize::new(0),
             epoch: std::sync::atomic::AtomicU64::new(0),
             woke: std::sync::atomic::AtomicBool::new(false),
             clock,
+        }
+    }
+
+    /// How many times `pane`'s output has been cut off from its clients.
+    /// Read under the tree lock together with the seed's export.
+    pub(super) fn breaks(&self, pane: PaneId) -> u64 {
+        self.tails.lock().breaks.get(&pane).copied().unwrap_or(0)
+    }
+
+    /// Record what `client`'s seed of `pane`, taken at apply stamp `after`,
+    /// does not show; an empty `tail` clears an earlier one. A break since the
+    /// export (`breaks`) means the tail no longer leads the pane's output. The
+    /// caller holds the clients lock across this and the seed's enqueue.
+    pub(super) fn owe(
+        &self,
+        clients: &[ClientEntry],
+        client: u64,
+        pane: PaneId,
+        breaks: u64,
+        after: u64,
+        tail: Vec<u8>,
+    ) {
+        let mut tails = self.tails.lock();
+        tails
+            .owed
+            .retain(|(id, _), _| clients.iter().any(|entry| entry.0 == *id));
+        if tail.is_empty()
+            || tails.cut.contains(&pane)
+            || tails.breaks.get(&pane).copied().unwrap_or(0) != breaks
+        {
+            tails.owed.remove(&(client, pane));
+        } else {
+            let tail = SeedTail { after, bytes: tail };
+            tails.owed.insert((client, pane), tail);
+        }
+        self.owed
+            .store(tails.owed.len(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// `client` is gone: drop what it is owed.
+    pub(super) fn forget_client(&self, client: u64) {
+        let mut tails = self.tails.lock();
+        tails.owed.retain(|(id, _), _| *id != client);
+        self.owed
+            .store(tails.owed.len(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// The bytes to put before `client`'s chunk of `pane` stamped `stamp`. A
+    /// chunk the seed covers takes nothing: the client may drop it.
+    fn take_tail(&self, client: u64, pane: PaneId, stamp: u64) -> Option<Vec<u8>> {
+        if self.owed.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut tails = self.tails.lock();
+        if tails.owed.get(&(client, pane))?.after >= stamp {
+            return None;
+        }
+        let tail = tails.owed.remove(&(client, pane));
+        self.owed
+            .store(tails.owed.len(), std::sync::atomic::Ordering::Release);
+        tail.map(|tail| tail.bytes)
+    }
+
+    /// `pane`'s output stops reaching clients: what they are owed is stale,
+    /// and nothing more is owed until [`Self::restore_output`]. Called under
+    /// the tree lock, with the change it reports.
+    pub(crate) fn cut_output(&self, pane: PaneId) {
+        let mut tails = self.tails.lock();
+        tails.cut.insert(pane);
+        *tails.breaks.entry(pane).or_default() += 1;
+        tails.owed.retain(|(_, id), _| *id != pane);
+        self.owed
+            .store(tails.owed.len(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// `pane` forwards output again, possibly from a new terminal: a seed
+    /// exported while it was cut is stale too.
+    pub(crate) fn restore_output(&self, pane: PaneId) {
+        let mut tails = self.tails.lock();
+        if tails.cut.remove(&pane) {
+            *tails.breaks.entry(pane).or_default() += 1;
         }
     }
 
@@ -228,6 +328,48 @@ impl Default for OutputTally {
     }
 }
 
+#[derive(Default)]
+struct SeedTails {
+    owed: std::collections::HashMap<(u64, PaneId), SeedTail>,
+    /// Per pane, only for panes whose output has been cut off.
+    breaks: std::collections::HashMap<PaneId, u64>,
+    /// Panes not forwarding output just now.
+    cut: std::collections::HashSet<PaneId>,
+}
+
+struct SeedTail {
+    after: u64,
+    bytes: Vec<u8>,
+}
+
+/// cap: Bytes of an open synchronized update that a seed tail carries.
+/// Escaped as `%output` this stays under half a client's queue budget.
+const MAX_SEED_TAIL_UPDATE_BYTES: usize = 1024 * 1024;
+
+/// cap: Raw bytes in one `%output` line that carries a seed tail.
+/// The size of one PTY read.
+const MAX_OUTPUT_LINE_DATA_BYTES: usize = 16 * 1024;
+
+/// What a screen seed of `terminal` does not show and the pane's later
+/// `%output` does not repeat: an unfinished escape sequence or character, and
+/// an open synchronized update.
+pub(super) fn seed_tail(terminal: &par_term_emu_core::terminal::Terminal) -> Vec<u8> {
+    let update = terminal.synchronized_update_buffer();
+    // An over-long update completes whatever preceded it, so sending the
+    // unfinished bytes without it would put a stale opener on the client.
+    if terminal.synchronized_updates() && update.len() > MAX_SEED_TAIL_UPDATE_BYTES {
+        return Vec::new();
+    }
+    let mut tail = terminal.unfinished_sequence();
+    // A cut character was held before the update began buffering raw bytes.
+    tail.extend_from_slice(terminal.unfinished_character());
+    if terminal.synchronized_updates() {
+        tail.splice(..0, *b"\x1b[?2026h");
+        tail.extend_from_slice(update);
+    }
+    tail
+}
+
 /// A server's [`OutputTally`], shared by its panes' sinks, its connections
 /// and its cadence worker.
 pub(crate) type OutputEpoch = std::sync::Arc<OutputTally>;
@@ -259,30 +401,45 @@ pub(crate) fn pane_output_sink(
         let last = last_generation.swap(generation, std::sync::atomic::Ordering::AcqRel);
         let advanced = generation != last;
         let pane = pane_id.to_string();
-        let line = emit(&TmuxNotification::Output {
-            pane_id: pane.clone(),
-            // The chunk's apply stamp (card 01a205ba) — the client's replay
-            // fence anchor: the reader bumps it AFTER applying the bytes,
-            // while holding the terminal write guard, so a stamp at or
-            // below the replay fence is already on the exported grid.
-            generation: Some(stamp),
-            data: bytes.to_vec(),
-        });
-        if !ranges.is_empty() || advanced {
-            let damage = emit(&TmuxNotification::OutputDamage {
-                pane_id: pane,
+        let output = |data: Vec<u8>| {
+            emit(&TmuxNotification::Output {
+                pane_id: pane.clone(),
+                // The chunk's apply stamp (card 01a205ba) — the client's replay
+                // fence anchor: the reader bumps it AFTER applying the bytes,
+                // while holding the terminal write guard, so a stamp at or
+                // below the replay fence is already on the exported grid.
+                generation: Some(stamp),
+                data,
+            })
+        };
+        // One push carries both lines: per-client queues and sockets see
+        // the pair atomically, which is the adjacency contract.
+        let damage = if !ranges.is_empty() || advanced {
+            emit(&TmuxNotification::OutputDamage {
+                pane_id: pane.clone(),
                 generation,
                 ranges: ranges.to_vec(),
-            });
-            // One push carries both lines: per-client queues and sockets see
-            // the pair atomically, which is the adjacency contract.
-            let mut combined = String::with_capacity(line.len() + damage.len());
-            combined.push_str(&line);
-            combined.push_str(&damage);
-            fan_out(&sinks, None, BroadcastKind::LivePaneOutput, combined);
+            })
         } else {
-            fan_out(&sinks, None, BroadcastKind::LivePaneOutput, line);
-        }
+            String::new()
+        };
+        let line = output(bytes.to_vec()) + &damage;
+        fan_out_each(
+            &sinks,
+            None,
+            BroadcastKind::LivePaneOutput,
+            line,
+            |client| {
+                let mut data = epoch.take_tail(client, pane_id, stamp)?;
+                data.extend_from_slice(bytes);
+                // Readers cap a line's length, so a long tail takes several.
+                let lines: String = data
+                    .chunks(MAX_OUTPUT_LINE_DATA_BYTES)
+                    .map(|chunk| output(chunk.to_vec()))
+                    .collect();
+                Some(lines + &damage)
+            },
+        );
     }
 }
 

@@ -228,3 +228,89 @@ fn a_passthrough_replay_draws_the_pane_on_a_taller_host() {
         "the history is in the host's scrollback"
     );
 }
+
+/// `replay` with its hyperlink ids removed: a terminal numbers links in the
+/// order it receives them, so one that never saw the history numbers them
+/// differently.
+fn unnumbered(replay: &str) -> String {
+    let mut parts = replay.split("id=l");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
+/// The history a later show leaves out is the only thing it leaves out: the
+/// screen and modes land as with the whole replay, and nothing scrolls into
+/// the host's scrollback.
+#[test]
+fn a_replay_without_history_draws_the_same_screen() {
+    for alternate in [false, true] {
+        let mut pane = Terminal::new(COLS.into(), ROWS.into());
+        for line in 0..20 {
+            pane.process(
+                format!(
+                    "\x1b[31;4mrow {line}\x1b]8;;http://x/{line};1H\x07link\x1b]8;;\x07\x1b[0m\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        if alternate {
+            pane.process(b"\x1b[?1049h\x1b[2;3Hfull screen");
+        }
+        pane.process(b"\x1b[?2004h\x1b[3;4H");
+        let whole = pane.export_screen_restore_sequence();
+        let screen = without_history(&whole);
+        assert!(screen.len() < whole.len(), "history was recognised");
+
+        let shown = |replay: &str| {
+            let mut host = Terminal::new(COLS.into(), ROWS.into());
+            let body: Vec<String> = replay.split('\n').map(str::to_string).collect();
+            host.process(&passthrough_replay(&body, COLS, ROWS, false));
+            host
+        };
+        let (full, short) = (shown(&whole), shown(screen));
+        assert_eq!(
+            unnumbered(&short.export_screen_restore_sequence()),
+            unnumbered(without_history(&full.export_screen_restore_sequence()))
+        );
+        assert_eq!(short.grid().scrollback_len(), 0, "alternate: {alternate}");
+        assert_eq!(without_history(screen), screen);
+    }
+}
+
+/// Reply lines arrive with a trailing CR stripped, which leaves a blank
+/// oldest line as a bare LF behind the home.
+#[test]
+fn a_blank_oldest_line_does_not_hide_the_history() {
+    let mut pane = Terminal::new(COLS.into(), ROWS.into());
+    pane.process(b"\r\n");
+    for line in 0..20 {
+        pane.process(format!("row {line}\r\n").as_bytes());
+    }
+    let received = pane
+        .export_screen_restore_sequence()
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(received.starts_with("\x1b[H\n"), "{received:?}");
+    assert!(!without_history(&received).contains("row 0"));
+}
+
+#[test]
+fn the_dead_process_reset_clears_both_keyboard_stacks_and_keeps_the_screen() {
+    let mut host = Terminal::new(COLS.into(), ROWS.into());
+    host.process(b"\x1b[>5u\x1b[?1049h\x1b[>15u\x1b[>4;2mfull screen");
+    host.process(&dead_process_reset(true));
+    assert!(host.is_alt_screen_active());
+    assert_eq!(host.keyboard_flags(), 0);
+    assert_eq!(host.modify_other_keys_mode(), 0);
+    let shown: String = (0..11)
+        .map(|col| host.active_grid().get(col, 0).expect("cell").c())
+        .collect();
+    assert_eq!(shown, "full screen");
+    host.process(b"\x1b[?1049l");
+    assert_eq!(host.keyboard_flags(), 0, "the main screen's flags");
+}

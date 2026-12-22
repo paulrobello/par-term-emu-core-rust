@@ -919,3 +919,159 @@ fn refresh_client_replay_stays_ordered_under_output() {
         missing.len()
     );
 }
+
+/// Run `par-mux observe` on a terminal, turn the pane's modes on, end the
+/// stream with `end`, and return the terminal it leaves behind and its exit
+/// code.
+fn terminal_after_a_stream(
+    tag: &str,
+    end: impl FnOnce(&mut Conn, &str, u32),
+) -> (par_term_emu_core::terminal::Terminal, u32) {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::Read;
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes(tag);
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_par-mux"));
+    cmd.args(["observe", "-t", &a, "--socket"]);
+    cmd.arg(fixture.socket());
+    cmd.env_remove("PAR_MUX_SOCKET");
+    let mut child = pair.slave.spawn_command(cmd).expect("observe spawns");
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().expect("reader");
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    // The seed is the stream's first write: once it shows, the stream is on.
+    let mut seen = rx.recv_timeout(common::CEILING).expect("the seed");
+    ctl.command(&format!(
+        "send-keys -t {a} -l \"printf '\\033[>5u\\033[>4;2m\\033[?1000h\\033[?2004h\\033[?25l'; echo MODES''ON\""
+    ));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+    let deadline = Instant::now() + common::CEILING;
+    while !seen.windows(7).any(|w| w == b"MODESON") {
+        assert!(Instant::now() < deadline, "no modes: {seen:?}");
+        if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
+            seen.extend(bytes);
+        }
+    }
+    end(&mut ctl, &a, child.process_id().expect("observe pid"));
+    let deadline = Instant::now() + common::CEILING;
+    let code = loop {
+        if let Some(status) = child.try_wait().expect("observe status") {
+            break status.exit_code();
+        }
+        assert!(Instant::now() < deadline, "observe did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // Until the reader thread sees the terminal's end and drops its sender.
+    while let Ok(bytes) = rx.recv_timeout(common::CEILING) {
+        seen.extend(bytes);
+    }
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    terminal.process(&seen);
+    (terminal, code)
+}
+
+fn assert_left_usable(
+    (terminal, code): (par_term_emu_core::terminal::Terminal, u32),
+    expected: u32,
+) {
+    assert_eq!(code, expected);
+    assert_eq!(terminal.keyboard_flags(), 0);
+    assert_eq!(terminal.modify_other_keys_mode(), 0);
+    assert!(!terminal.bracketed_paste());
+    assert!(terminal.cursor().visible);
+    assert_eq!(
+        terminal.mouse_mode(),
+        par_term_emu_core::terminal::Terminal::new(1, 1).mouse_mode()
+    );
+    assert_eq!(
+        (terminal.cursor().col, terminal.cursor().row),
+        (0, 23),
+        "the shell prompt lands below the output"
+    );
+}
+
+#[test]
+fn a_stream_on_a_terminal_resets_it_when_the_pane_closes() {
+    let left = terminal_after_a_stream("ttykill", |ctl, pane, _| {
+        ctl.command(&format!("kill-pane -t {pane}"));
+    });
+    assert_left_usable(left, 0);
+}
+
+#[test]
+fn a_stream_on_a_terminal_resets_it_when_the_daemon_exits() {
+    let left = terminal_after_a_stream("ttyexit", |ctl, _, _| {
+        ctl.send("kill-server");
+    });
+    assert_left_usable(left, 0);
+}
+
+#[test]
+fn a_stream_on_a_terminal_resets_it_on_ctrl_c() {
+    let left = terminal_after_a_stream("ttyint", |_, _, pid| {
+        // SAFETY: signals the child this test spawned and has not reaped.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGINT) };
+    });
+    assert_left_usable(left, 130);
+}
+
+/// Redirected output carries the seed and the pane's bytes and nothing else.
+#[test]
+fn a_piped_stream_is_exactly_the_seed_and_the_output() {
+    use par_mux::mux::pane_stream::{open, StreamEvent};
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes("piped");
+    // A read loop holds the screen still, so both streams seed the same one.
+    ctl.command(&format!(
+        "send-keys -t {a} -l \"printf '\\033[>5u\\033[?1000h'; echo READY''NOW; while read -r l; do echo got-$l; done\""
+    ));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+    ctl.command(&format!("wait-output -t {a} -m READYNOW"));
+    let (mut reader, _writer) = open(fixture.socket(), &a, false).expect("stream opens");
+    let mut piped = Command::new(env!("CARGO_BIN_EXE_par-mux"))
+        .args(["observe", "-t", &a, "--socket"])
+        .arg(fixture.socket())
+        .env_remove("PAR_MUX_SOCKET")
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("observe spawns");
+    let mut stdout = piped.stdout.take().expect("piped stdout");
+    // The seed: once it arrives the stream is on.
+    let mut got = vec![0u8; 1];
+    stdout.read_exact(&mut got).expect("the seed");
+    ctl.command(&format!("send-keys -t {a} -l 'LASTLINE'"));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+    ctl.command(&format!("wait-output -t {a} -m got-LASTLINE"));
+    ctl.command(&format!("kill-pane -t {a}"));
+    let mut expected = Vec::new();
+    loop {
+        match reader.next_event().expect("stream reads") {
+            Some(StreamEvent::Seed { seed, .. }) => expected.extend(seed),
+            Some(StreamEvent::Output(bytes)) => expected.extend(bytes),
+            Some(StreamEvent::Closed) | None => break,
+            Some(_) => {}
+        }
+    }
+    stdout.read_to_end(&mut got).expect("observe stdout");
+    assert_eq!(piped.wait().expect("observe ends").code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        String::from_utf8_lossy(&expected)
+    );
+}

@@ -439,8 +439,13 @@ struct Session {
     /// The replay fence (card 01a20644): the damage generation the last
     /// [`Session::resync`] replay covered (`gen=<N>` on the reply's
     /// closing flag). `%output` chunks stamped at or before it are
-    /// dropped; cleared by an unfenced replay and by `%pane-respawned`.
+    /// dropped; cleared by an unfenced replay, `%pane-exited` and
+    /// `%pane-respawned`.
     output_fence: Option<u64>,
+    /// Panes whose history is already in the host's scrollback.
+    history_shown: std::collections::HashSet<String>,
+    /// The `%pane-exited` of the shown pane already reset the host.
+    dead_reset: bool,
     border_queries: pump::BorderQueryFilter,
     /// The detach prefix byte.
     prefix: u8,
@@ -579,6 +584,8 @@ impl Session {
             flash: None,
             paste: PasteTracker::default(),
             output_fence: None,
+            history_shown: Default::default(),
+            dead_reset: false,
             border_queries: Default::default(),
         };
         session.resync();
@@ -626,13 +633,32 @@ impl Session {
             TmuxNotification::Exit => return false,
             TmuxNotification::PaneExited { pane_id, exit_code } if *pane_id == self.pane => {
                 self.exited = Some(*exit_code);
+                // Whatever arrives next is a replacement's, with its own
+                // generation chain: under the old fence it would be
+                // dropped, keyboard requests and all, which no replay
+                // carries.
+                self.output_fence = None;
+                self.reset_dead_process();
+                self.dead_reset = true;
                 status_dirty.mark();
             }
             TmuxNotification::PaneRespawned { pane_id } if *pane_id == self.pane => {
+                // A respawn of a running pane (`-k`) has no `%pane-exited`.
+                if !std::mem::take(&mut self.dead_reset) {
+                    self.reset_dead_process();
+                }
                 self.exited = None;
                 self.output_fence = None;
                 self.border_queries = Default::default();
+                // The replacement may have printed before this line, under
+                // the old fence; the replay puts that on the screen.
+                self.history_shown.remove(pane_id);
+                self.resync();
                 status_dirty.mark();
+            }
+            // Its history starts over, whenever it is next shown.
+            TmuxNotification::PaneRespawned { pane_id } => {
+                self.history_shown.remove(pane_id);
             }
             TmuxNotification::PaneTitleChanged { pane_id, title } if *pane_id == self.pane => {
                 self.pane_title = title.clone();
@@ -660,6 +686,14 @@ impl Session {
             _ => {}
         }
         true
+    }
+
+    /// Turn off on the host what the shown pane's finished process turned on.
+    fn reset_dead_process(&self) {
+        let reset = dead_process_reset(self.emulator.terminal().is_alt_screen_active());
+        let mut stdout = std::io::stdout().lock();
+        let _ = write_all_blocking(&mut stdout, &reset);
+        let _ = stdout.flush();
     }
 
     /// Route one stdin burst through the prefix scanner and the chunked
@@ -1270,15 +1304,10 @@ pub(crate) fn write_all_blocking<W: std::io::Write>(
     Ok(())
 }
 
-/// Host terminal state a pane app (or a killed session) may have left
-/// borrowed: scroll region, origin mode, SGR attributes, cursor visibility,
-/// autowrap, margins, insert and newline modes, protection and character
-/// sets. A DECSTBM sized for a pre-restart screen survives `ESC[2J` and
-/// displaces everything later drawn, scrolled, or wrapped inside it, so
-/// every clear this client writes is prefixed with the reset.
-/// Never `CSI s`: a host without left/right margins reads it as save-cursor.
-pub(crate) const HOST_TERMINAL_RESET: &[u8] =
-    b"\x1b[?69l\x1b[r\x1b[?6l\x1b[0m\x1b[?25h\x1b[?7h\x1b[4l\x1b[20l\x1b[0\"q\x1b(B\x1b)B\x0f";
+pub(crate) use crate::mux::host_reset::{
+    dead_process_reset, passthrough_exit_reset, passthrough_host_reset, without_history,
+    HOST_TERMINAL_RESET,
+};
 
 /// Raised once a pane shown in passthrough has moved the host's tab stops;
 /// [`TerminalGuard`] reads it, since a panic skips the session's own restore.
@@ -1290,52 +1319,9 @@ pub(crate) fn has_custom_tab_stops(term: &par_term_emu_core::terminal::Terminal)
     term.get_tab_stops() != (0..term.size().0).step_by(8).collect::<Vec<_>>()
 }
 
-/// What passthrough mode writes to the host before a replay and on exit,
-/// where the pane's own bytes reach the host: [`HOST_TERMINAL_RESET`] plus
-/// the screen and input modes the render client owns and so must keep.
-/// `reset_tabs` puts a tab stop every eight of the host's `cols`.
-pub(crate) fn passthrough_host_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
-    // Leaving the alternate screen restores a saved cursor, pen, character
-    // set and origin mode, so it goes before their resets.
-    let mut out = b"\x1b[?1049l".to_vec();
-    out.extend_from_slice(HOST_TERMINAL_RESET);
-    out.extend_from_slice(
-        b"\x1b[?1l\x1b>\x1b[?2004l\x1b[?1004l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
-          \x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[0 q",
-    );
-    if reset_tabs {
-        out.extend_from_slice(b"\x1b[3g");
-        for col in (0..cols).step_by(8) {
-            out.extend_from_slice(format!("\x1b[{}G\x1bH", col + 1).as_bytes());
-        }
-        out.push(b'\r');
-    }
-    out
-}
-
 /// Raised once passthrough mode has let a pane's bytes reach the host.
 pub(crate) static HOST_SHARED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-
-/// What passthrough mode writes to the host when it leaves:
-/// [`passthrough_host_reset`] plus the modes a replay does not carry, which
-/// stay on across one because the pane showing still wants them. Alternate
-/// scroll (1007) is left alone: its default is the host's own setting and
-/// cannot be read back.
-pub(crate) fn passthrough_exit_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
-    // Kitty keyboard flags: pop everything, then clear what was set without
-    // a push. Never a bare `CSI u`, which restores the cursor. Each screen
-    // has its own stack, so this runs on both sides of leaving the alternate.
-    const KEYBOARD: &[u8] = b"\x1b[<99u\x1b[=0u";
-    // `CSI > 4 m` puts modifyOtherKeys at the host's initial value. The reset
-    // after it ends in `CSI 0 m`, for a host that reads it as underline.
-    let mut out = b"\x1b[?2026l".to_vec();
-    out.extend_from_slice(KEYBOARD);
-    out.extend_from_slice(b"\x1b[>4m\x1b[?1016l\x1b[?2048l\x1b[?2031l");
-    out.extend_from_slice(&passthrough_host_reset(cols, reset_tabs));
-    out.extend_from_slice(KEYBOARD);
-    out
-}
 
 /// The bytes a passthrough replay writes to a host `cols` wide, whose rows
 /// past `pane_rows` are not the pane's.

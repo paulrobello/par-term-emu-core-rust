@@ -155,6 +155,7 @@ impl Session {
     pub(super) fn switch_to_pane(&mut self, pane: &str) {
         self.pane = pane.to_string();
         self.exited = None;
+        self.dead_reset = false;
         self.resync();
         self.refresh_status();
         self.draw_status();

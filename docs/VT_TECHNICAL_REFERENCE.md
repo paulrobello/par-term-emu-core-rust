@@ -690,16 +690,21 @@ ESC (Escape) sequences follow the pattern: `ESC final`
 
 ### Cursor Save/Restore Details
 
-**DECSC (ESC 7) saves:**
+**DECSC (ESC 7) saves**, as do `CSI s`, mode 1048 and mode 1049 on entry. The primary and the alternate screen each have their own slot:
 - Cursor position (column, row)
-- Graphic rendition (SGR attributes: foreground, background, underline color, cell flags)
+- Graphic rendition (SGR attributes: foreground, background, underline color, cell flags) and the border pen
+- Character sets: the G0 and G1 designations and which of them is invoked. G2, G3, GR and single shifts are not implemented
+- Pending wrap (xterm's "wrap flag"). Autowrap mode itself is not saved
+- Origin mode (DECOM)
+- Selective erase attribute (DECSCA)
 
-**DECRC (ESC 8) restores:**
-- The saved cursor state (position and SGR attributes)
-- If nothing was saved, DECRC is a no-op
+**DECRC (ESC 8) restores** all of the above:
+- The position is absolute. Under a restored origin mode it is held within the bottom and right margins
+- With nothing saved, the cursor goes home with default rendition and character sets, origin mode off and protection off (VT510, xterm)
 - Cursor style (DECSCUSR) and visibility (DECTCEM) are not saved, so DECRC and leaving the alternate screen keep the current ones
+- RIS empties both slots. DECSTR fills the slot of the screen in use with the home position and defaults
 
-Character set, origin mode, and wrap flag are not part of the saved snapshot in this implementation.
+Mode 1049 saves into the primary screen's slot on entry and restores from it on exit, so a save made on the alternate screen does not reach the primary. A second `CSI ? 1049 h` on the alternate screen saves into the alternate slot.
 
 ### Reverse Index (RI) Behavior
 
@@ -921,9 +926,9 @@ terminal.clear_progress()
 | `OSC 12 ; colorspec ST` | Set cursor color | Requires insecure sequences enabled |
 | `OSC 104 ST` | Reset all ANSI colors | Requires insecure sequences enabled |
 | `OSC 104 ; idx ST` | Reset specific ANSI color | Requires insecure sequences enabled |
-| `OSC 110 ST` | Reset default foreground | Requires insecure sequences enabled |
-| `OSC 111 ST` | Reset default background | Requires insecure sequences enabled |
-| `OSC 112 ST` | Reset cursor color | Requires insecure sequences enabled |
+| `OSC 110 ST` | Reset default foreground to the host-configured color, else the built-in | Requires insecure sequences enabled |
+| `OSC 111 ST` | Reset default background to the host-configured color, else the built-in | Requires insecure sequences enabled |
+| `OSC 112 ST` | Reset cursor color to the host-configured color, else the built-in | Requires insecure sequences enabled |
 
 **Color specification formats:**
 - `rgb:RR/GG/BB` (hex values, case-insensitive)
@@ -1267,7 +1272,7 @@ The pen is a border set held in the cursor's rendition state, alongside the SGR 
 | Rectangle `set`, `clear`, `round` and `square` | Change only the cells in the rectangle; the pen is unchanged |
 | SGR 0 (including `CSI m`) | Clears the pen, including joints, outside color and radius |
 | Other SGR parameters | The pen is unchanged |
-| DECSC, DECRC | The pen is saved and restored with the other rendition state; DECRC with nothing saved clears the pen and changes nothing else |
+| DECSC, DECRC | The pen is saved and restored with the other rendition state; DECRC with nothing saved gives home and default state, so the pen is empty |
 | Modes 1048 and 1049 | Save and restore the pen as DECSC and DECRC do |
 | DECSTR | Clears the pen; borders on cells are unchanged |
 | RIS | Clears the pen and all borders, including in scrollback |

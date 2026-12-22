@@ -1,0 +1,354 @@
+//! The bytes of the escape sequence the parser is in the middle of.
+//!
+//! A screen snapshot does not show them, and the rest of the sequence prints
+//! as text on a terminal that never saw its start. `vte::Parser` exposes no
+//! state, so this follows vte 0.15's transitions over the bytes fed to it.
+
+use super::apc_filter::ApcFilterState;
+use super::Terminal;
+
+/// cap: Bytes of one unfinished escape sequence kept for a snapshot.
+/// A longer string sequence is kept as an opener that swallows the rest unshown.
+pub(crate) const MAX_UNFINISHED_SEQUENCE_BYTES: usize = 64 * 1024;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum State {
+    #[default]
+    Ground,
+    Escape,
+    EscapeIntermediate,
+    Csi,
+    DcsEntry,
+    DcsParam,
+    DcsIntermediate,
+    DcsIgnore,
+    DcsPassthrough,
+    Osc,
+    SosPmApc,
+}
+
+#[derive(Default)]
+pub(crate) struct Unfinished {
+    state: State,
+    bytes: Vec<u8>,
+    /// The string sequence outgrew the cap: `bytes` is only its opener.
+    cut_short: bool,
+}
+
+impl Unfinished {
+    /// Follow bytes holding no ESC. Costs one branch between sequences.
+    #[inline]
+    pub(crate) fn follow_plain(&mut self, bytes: &[u8]) {
+        if self.state != State::Ground {
+            self.follow(bytes);
+        }
+    }
+
+    /// Follow bytes that may hold ESC: a sequence open afterwards began at
+    /// or after the last one.
+    pub(crate) fn follow_escaped(&mut self, bytes: &[u8]) {
+        match memchr::memrchr(0x1b, bytes) {
+            Some(at) => {
+                self.restart();
+                self.follow(&bytes[at + 1..]);
+            }
+            None => self.follow_plain(bytes),
+        }
+    }
+
+    fn restart(&mut self) {
+        self.state = State::Escape;
+        self.cut_short = false;
+        self.bytes.clear();
+        self.bytes.push(0x1b);
+    }
+
+    fn end(&mut self) {
+        self.state = State::Ground;
+        self.cut_short = false;
+        // Kept for the next sequence, unless a long one grew it.
+        self.bytes.clear();
+        self.bytes.shrink_to(256);
+    }
+
+    /// `bytes` holds no ESC.
+    fn follow(&mut self, mut bytes: &[u8]) {
+        while let Some((&byte, rest)) = bytes.split_first() {
+            // String payload moves in runs.
+            let run = match self.state {
+                State::Osc => bytes
+                    .iter()
+                    .position(|&b| matches!(b, 0x07 | 0x18 | 0x1a))
+                    .unwrap_or(bytes.len()),
+                State::DcsPassthrough => bytes
+                    .iter()
+                    .position(|&b| matches!(b, 0x18 | 0x1a | 0x9c))
+                    .unwrap_or(bytes.len()),
+                _ => 0,
+            };
+            if run > 0 {
+                self.keep(&bytes[..run]);
+                bytes = &bytes[run..];
+                continue;
+            }
+            bytes = rest;
+            self.step(byte);
+            if self.state == State::Ground {
+                return;
+            }
+        }
+    }
+
+    fn step(&mut self, byte: u8) {
+        use State::*;
+        // CAN and SUB end every sequence.
+        if matches!(byte, 0x18 | 0x1a) {
+            return self.end();
+        }
+        let next = match (self.state, byte) {
+            (Osc, 0x07) | (DcsPassthrough, 0x9c) => Ground,
+            (Osc | DcsPassthrough | DcsIgnore | SosPmApc, _) => self.state,
+            // Controls inside ESC and CSI run at once, so the screen already
+            // shows them; DCS headers ignore them. Neither is replayed.
+            (_, 0x00..=0x1f) => return,
+            (Escape | EscapeIntermediate, 0x20..=0x2f) => EscapeIntermediate,
+            (Escape, b'P') => DcsEntry,
+            (Escape, b'[') => Csi,
+            (Escape, b']') => Osc,
+            (Escape, b'X' | b'^' | b'_') => SosPmApc,
+            (Escape | EscapeIntermediate, 0x30..=0x7e) => Ground,
+            (Csi, 0x40..=0x7e) => Ground,
+            (DcsEntry | DcsParam | DcsIntermediate, 0x40..=0x7e) => DcsPassthrough,
+            (DcsEntry | DcsParam | DcsIntermediate, 0x20..=0x2f) => DcsIntermediate,
+            (DcsEntry, 0x30..=0x3f) | (DcsParam, 0x30..=0x3b) => DcsParam,
+            (DcsParam, 0x3c..=0x3f) | (DcsIntermediate, 0x30..=0x3f) => DcsIgnore,
+            _ => self.state,
+        };
+        if next == Ground {
+            return self.end();
+        }
+        self.state = next;
+        // Nothing in an SOS, PM or APC string matters but its end.
+        if next != SosPmApc || self.bytes.len() < 2 {
+            self.keep(&[byte]);
+        }
+    }
+
+    fn keep(&mut self, run: &[u8]) {
+        if self.cut_short {
+            return;
+        }
+        if self.bytes.len() + run.len() <= MAX_UNFINISHED_SEQUENCE_BYTES {
+            self.bytes.extend_from_slice(run);
+            return;
+        }
+        // An opener the same terminator ends, naming nothing anyone runs.
+        let opener: &[u8] = match self.state {
+            State::Osc => b"\x1b]x;",
+            State::DcsEntry | State::DcsParam | State::DcsIntermediate | State::DcsPassthrough => {
+                b"\x1bP~"
+            }
+            // A CSI or ESC sequence ends at its next final byte either way.
+            _ => return,
+        };
+        self.bytes = opener.to_vec();
+        self.cut_short = true;
+    }
+}
+
+impl Terminal {
+    /// The bytes of the escape sequence received in part, empty between
+    /// sequences. Writing them after a replay of
+    /// [`export_screen_restore_sequence`](Self::export_screen_restore_sequence)
+    /// lets the rest of the sequence complete on the replay target. An
+    /// over-long sequence is shortened to one that shows nothing. An
+    /// unfinished UTF-8 character is not included.
+    pub fn unfinished_sequence(&self) -> Vec<u8> {
+        let mut bytes = self.parse_buffers.unfinished.bytes.clone();
+        // What the Kitty pre-filter holds back from the parser.
+        let buffer = &self.apc.buffer;
+        let kitty = |bytes: &mut Vec<u8>| {
+            if buffer.len() < MAX_UNFINISHED_SEQUENCE_BYTES {
+                bytes.extend_from_slice(b"\x1b_G");
+                bytes.extend_from_slice(buffer);
+            } else {
+                bytes.extend_from_slice(b"\x1b_X");
+            }
+        };
+        match self.apc.filter {
+            ApcFilterState::Outside => {}
+            ApcFilterState::SawEsc => bytes.push(0x1b),
+            ApcFilterState::SawEscUnderscore => bytes.extend_from_slice(b"\x1b_"),
+            ApcFilterState::InKittyApc => kitty(&mut bytes),
+            ApcFilterState::InKittyApcSawEsc => {
+                kitty(&mut bytes);
+                bytes.push(0x1b);
+            }
+            ApcFilterState::KittyApcOverflow => bytes.extend_from_slice(b"\x1b_X"),
+            ApcFilterState::KittyApcOverflowSawEsc => bytes.extend_from_slice(b"\x1b_X\x1b"),
+        }
+        bytes
+    }
+
+    /// The start of a UTF-8 character the last read cut off, empty otherwise.
+    /// It follows [`unfinished_sequence`](Self::unfinished_sequence).
+    pub fn unfinished_character(&self) -> &[u8] {
+        &self.parse_buffers.utf8_tail[..self.parse_buffers.utf8_tail_len as usize]
+    }
+
+    /// Output received inside a synchronized update (DEC 2026) and not on
+    /// the screen yet; empty outside one. It follows
+    /// [`unfinished_sequence`](Self::unfinished_sequence) in the stream.
+    pub fn synchronized_update_buffer(&self) -> &[u8] {
+        &self.sync_state.update_buffer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEQUENCES: &[&str] = &[
+        "\x1b[31;1mX",
+        "\x1b[3\n1mX",
+        "\x1b[?25lX",
+        "\x1b(0q",
+        "\x1b]0;title\x07X",
+        "\x1b]0;title\x1b\\X",
+        "\x1bP$qm\x1b\\X",
+        "\x1b_Ga=q,i=1,s=1,v=1;AAAA\x1b\\X",
+        "\x1b_Yjunk\x1b\\X",
+        "\x1b]0;tit\x18X",
+        "\x1b[3\x1b[31mX",
+        "old\x1bc\x1b[31mX",
+        "\x1b]0;a\x1b_Ga=q,i=1;AAAA\x1b\\b\x07X",
+    ];
+
+    fn replayed(source: &Terminal) -> Terminal {
+        let (cols, rows) = source.size();
+        let mut replica = Terminal::new(cols, rows);
+        replica.process(source.export_screen_restore_sequence().as_bytes());
+        replica.process(&source.unfinished_sequence());
+        replica
+    }
+
+    fn assert_same(replica: &Terminal, source: &Terminal, what: &str) {
+        assert_eq!(
+            replica.export_screen_restore_sequence(),
+            source.export_screen_restore_sequence(),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn a_replay_completes_a_sequence_split_anywhere() {
+        for sequence in SEQUENCES {
+            let bytes = sequence.as_bytes();
+            for at in 0..=bytes.len() {
+                let mut source = Terminal::new(20, 5);
+                source.process(b"a");
+                source.process(&bytes[..at]);
+                let mut replica = replayed(&source);
+                let title_pending = source.title().is_empty();
+                source.process(&bytes[at..]);
+                replica.process(&bytes[at..]);
+                // A replay does not carry a title already set.
+                if title_pending {
+                    assert_eq!(replica.title(), source.title(), "{sequence:?} at {at}");
+                }
+                assert_same(&replica, &source, &format!("{sequence:?} at {at}"));
+            }
+        }
+    }
+
+    /// An `é` prints only with the parser in its ground state.
+    #[test]
+    fn the_sequence_is_empty_exactly_in_the_ground_state() {
+        const BYTES: &[u8] = b"\x1b\x1b\x1b\x1b[]PX^_Gc\\;:?013mhlq $!<=a\x07\x18\x1a\n\x7f";
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..30_000 {
+            let stream: Vec<u8> = (0..next(14)).map(|_| BYTES[next(BYTES.len())]).collect();
+            let mut terminal = Terminal::new(80, 24);
+            // In two reads, so state is carried between them.
+            let at = next(stream.len() + 1);
+            terminal.process(&stream[..at]);
+            terminal.process(&stream[at..]);
+            let empty = terminal.unfinished_sequence().is_empty();
+            terminal.process("é".as_bytes());
+            let grid = terminal.active_grid();
+            let printed = (0..grid.rows())
+                .filter_map(|row| grid.row(row))
+                .any(|cells| cells.iter().any(|cell| cell.c() == 'é'));
+            assert_eq!(empty, printed, "{:?}", String::from_utf8_lossy(&stream));
+        }
+    }
+
+    #[test]
+    fn an_over_long_sequence_is_bounded_and_prints_nothing() {
+        let long = "A".repeat(3 * MAX_UNFINISHED_SEQUENCE_BYTES);
+        for opener in ["\x1b]0;", "\x1bP$q", "\x1b_G", "\x1b_Y", "\x1b["] {
+            let mut source = Terminal::new(20, 5);
+            source.process(b"a");
+            source.process(opener.as_bytes());
+            // A CSI's parameters are digits.
+            let payload = if opener == "\x1b[" {
+                long.replace('A', "1")
+            } else {
+                long.clone()
+            };
+            source.process(payload.as_bytes());
+            let kept = source.unfinished_sequence().len();
+            assert!(
+                kept > 0 && kept <= MAX_UNFINISHED_SEQUENCE_BYTES + 4,
+                "{opener:?}: {kept}"
+            );
+            let mut replica = replayed(&source);
+            let tail: &[u8] = if opener == "\x1b[" {
+                b"mZ"
+            } else if opener == "\x1b]0;" {
+                b"AAA\x07Z"
+            } else {
+                b"AAA\x1b\\Z"
+            };
+            source.process(tail);
+            replica.process(tail);
+            assert_same(&replica, &source, opener);
+        }
+    }
+
+    /// An image over the cap is swallowed, not printed. The target never
+    /// gets it, so its cursor does not move past it as the source's does.
+    #[test]
+    fn an_over_long_image_prints_no_payload() {
+        let sixel = format!(
+            "\x1bPq#0;2;0;0;0{}",
+            "~".repeat(2 * MAX_UNFINISHED_SEQUENCE_BYTES)
+        );
+        let kitty = format!("\x1b_Ga=T,f=24,s=200,v=200;{}", "A".repeat(160_000));
+        for image in [sixel, kitty] {
+            let mut source = Terminal::new(20, 5);
+            source.process(b"a");
+            source.process(image.as_bytes());
+            let mut replica = replayed(&source);
+            source.process(b"\x1b\\Z");
+            replica.process(b"\x1b\\Z");
+            let row = |terminal: &Terminal| {
+                let row = terminal.active_grid().row(0).expect("row");
+                row.iter().map(|cell| cell.c()).collect::<String>()
+            };
+            assert_eq!(row(&replica).trim_end(), "aZ", "{:?}", &image[..6]);
+            println!(
+                "IMAGE {:?} source cursor {:?} target {:?}",
+                &image[..6],
+                source.cursor().col,
+                replica.cursor().col
+            );
+        }
+    }
+}

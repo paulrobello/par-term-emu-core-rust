@@ -537,8 +537,8 @@ fn a_snapshot_taken_after_a_sweep_restores_to_the_same_sets() {
     assert_eq!(revived.border_store().sets(), sets.as_slice());
     assert_eq!(revived.border_pen(), t.border_pen());
     assert_eq!(
-        revived.saved_state.saved_border_id,
-        t.saved_state.saved_border_id
+        revived.saved_state[0].saved_border_id,
+        t.saved_state[0].saved_border_id
     );
 
     // Every id resolves to the same set, on both grids and in scrollback.

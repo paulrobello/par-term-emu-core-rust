@@ -123,3 +123,50 @@ fn a_respawn_clears_the_fence() {
     assert!(session.handle_event(&output(b"X", Some(1)), &mut dirty));
     assert_eq!(row0(&session), "X");
 }
+
+/// What follows `%pane-exited` is the replacement's, whose generations
+/// restart, so the dead process's fence must not drop it.
+#[test]
+fn an_exit_drops_the_dead_processs_fence() {
+    let mut session = passthrough_session(
+        super::prefix_and_resync::test_dead_conn("pt-fence-exit"),
+        "@0",
+        "%0",
+    );
+    session.output_fence = Some(100);
+    let mut dirty = StatusDirty::dirty();
+    assert!(session.handle_event(
+        &TmuxNotification::PaneExited {
+            pane_id: "%0".to_string(),
+            exit_code: Some(0)
+        },
+        &mut dirty
+    ));
+    assert!(session.handle_event(&output(b"NEW", Some(1)), &mut dirty));
+    assert_eq!(row0(&session), "NEW");
+}
+
+/// The replacement process's sink is live before `%pane-respawned` is sent,
+/// and its generations restart, so its output can arrive under the dead
+/// process's fence. The notification's resync puts it on the screen.
+#[test]
+fn output_ahead_of_the_respawn_notification_is_not_lost() {
+    let mut session = fenced_session("pt-fence-early", Some(1));
+    session.output_fence = Some(100);
+    let mut dirty = StatusDirty::dirty();
+    assert!(session.handle_event(&output(b"EARLY", Some(1)), &mut dirty));
+    assert!(session.handle_event(
+        &TmuxNotification::PaneRespawned {
+            pane_id: "%0".to_string()
+        },
+        &mut dirty
+    ));
+    assert_eq!(
+        row0(&session),
+        "SEED",
+        "the new process's screen is replayed"
+    );
+    assert_eq!(session.output_fence, Some(1));
+    assert!(session.handle_event(&output(b"+NEXT", Some(2)), &mut dirty));
+    assert_eq!(row0(&session), "SEED+NEXT");
+}

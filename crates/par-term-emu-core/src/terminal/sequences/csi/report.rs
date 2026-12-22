@@ -128,7 +128,11 @@ impl Terminal {
             47 | 1047 | 1049 => mode_status(self.alt_screen_active),
             // 1048 is a save/restore action, not a persistent mode;
             // report whether a saved cursor is pending restore
-            1048 => mode_status(self.saved_state.saved_cursor.is_some()),
+            1048 => mode_status(
+                self.saved_state[usize::from(self.alt_screen_active)]
+                    .saved_cursor
+                    .is_some(),
+            ),
             2004 => mode_status(self.modes.bracketed_paste),
             2026 => mode_status(self.sync_state.synchronized_updates),
             80 => mode_status(self.modes.sixel_display_mode),

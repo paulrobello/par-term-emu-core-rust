@@ -48,16 +48,14 @@ fn test_alt_screen_1049_restores_the_pen() {
         "1047 keeps the pen, as in xterm"
     );
 
-    // Our shared-slot model: a DECSC inside the alternate screen overwrites
-    // the 1049 entry save, and the exit restores that latest save. (xterm
-    // keeps one saved cursor per buffer, so its exit still restores the
-    // primary's own save — an accepted divergence, see the 1049 handler.)
-    term.process(b"\x1b[0m\x1b[44m\x1b[?1049h\x1b7\x1b[41;101minside");
+    // Each screen has its own slot (xterm's sc[whichBuf]): a DECSC inside
+    // the alternate screen leaves the primary's 1049 entry save alone.
+    term.process(b"\x1b[0m\x1b[44m\x1b[?1049h\x1b[45m\x1b7\x1b[41;101minside");
     term.process(b"\x1b[?1049l");
     assert_eq!(
         term.attrs.bg,
         Color::Named(crate::color::NamedColor::Blue),
-        "1049l restores the ESC 7 pen, not the entry pen"
+        "1049l restores the entry pen, not the ESC 7 pen"
     );
 
     // The exit restore is unconditional (xterm's CursorRestore): a bare 1049l
