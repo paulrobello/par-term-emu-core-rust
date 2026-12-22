@@ -55,6 +55,8 @@ mod client;
 mod layouts;
 mod panes;
 mod sessions;
+#[cfg(all(test, unix))]
+mod size_follow_tests;
 mod uploads;
 mod windows;
 mod worktrees;

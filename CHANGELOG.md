@@ -100,6 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped frame is reported. (RC-025)
 
 ### Fixed
+- par-mux: switching workspace, session or window no longer resizes the
+  target pane twice. The daemon applied an attached TUI's old size to the
+  new window before the TUI reported the new one.
 - terminal: synchronized updates end however the closing sequence arrives,
   and recorded output is stored once. (RC-015, RC-020)
 - terminal: a UTF-8 character split across two reads is kept. (RC-021)

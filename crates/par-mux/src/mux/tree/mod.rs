@@ -43,6 +43,10 @@ pub struct ClientView {
     pub rows: u16,
     /// The window the client is displaying.
     pub window: WindowId,
+    /// The window the size was reported for. A shared-selection follow
+    /// moves [`Self::window`] only, and an attach TUI's size constrains
+    /// nothing until it reports for the window it was moved to.
+    pub sized_for: WindowId,
     /// The per-pane chrome the client declared (`refresh-client -I`);
     /// none for a client that declared nothing. The window reserves the
     /// merge over its viewers ([`PaneChrome::merge`]).

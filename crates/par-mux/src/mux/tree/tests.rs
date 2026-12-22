@@ -3462,3 +3462,115 @@ fn an_ambiguous_name_is_reported_by_the_split_and_listing_targets() {
         );
     }
 }
+
+/// Two windows of one session at 80x24, and an attach TUI (`-T`) viewing
+/// the first one at 80x22.
+fn tui_on_first_window() -> (MuxTree, SessionId, WindowId, WindowId) {
+    let mut tree = tree();
+    let session = tree.new_session("sync", 80, 24).unwrap();
+    let w1 = tree.session(session).unwrap().windows[0];
+    let w2 = tree.new_window(session, "second", 80, 24).unwrap();
+    tree.declare_attach_tui(1);
+    tree.set_client_view(1, w1, 80, 22, Default::default());
+    (tree, session, w1, w2)
+}
+
+/// A follow moves an attach TUI before it re-reports, and its old size was
+/// measured for the old window's chrome: applying it resizes the target
+/// once, and the report that follows resizes it again.
+#[test]
+fn a_followed_attach_tui_resizes_the_target_only_when_it_reports() {
+    let (mut tree, session, w1, w2) = tui_on_first_window();
+    let resized = tree.follow_session_window(session, w2);
+    assert!(!resized.contains(&w2), "no stale resize: {resized:?}");
+    assert_eq!(extent(&tree, w2), (80, 24));
+    assert_eq!(extent(&tree, w1), (80, 24), "the left window is restored");
+    let resized = tree.set_client_view(1, w2, 80, 21, Default::default());
+    assert_eq!(resized, vec![w2]);
+    assert_eq!(extent(&tree, w2), (80, 21));
+}
+
+/// The report after a follow fits the window even at an unchanged size.
+#[test]
+fn a_followed_attach_tui_reporting_the_same_size_fits_the_target() {
+    let (mut tree, session, _w1, w2) = tui_on_first_window();
+    tree.follow_session_window(session, w2);
+    tree.set_client_view(1, w2, 80, 22, Default::default());
+    assert_eq!(extent(&tree, w2), (80, 22));
+}
+
+/// Followed away and back with no report in between, the TUI's report for
+/// the first window still holds there.
+#[test]
+fn a_follow_back_restores_the_reported_constraint() {
+    let (mut tree, session, w1, w2) = tui_on_first_window();
+    tree.follow_session_window(session, w2);
+    tree.follow_session_window(session, w1);
+    assert_eq!(extent(&tree, w1), (80, 22));
+    assert_eq!(extent(&tree, w2), (80, 24));
+}
+
+/// A viewer already on the target keeps constraining it through another's
+/// arrival, and the smallest size applies once the follower reports.
+#[test]
+fn a_follower_joins_the_smallest_size_when_it_reports() {
+    let (mut tree, session, _w1, w2) = tui_on_first_window();
+    tree.set_client_view(2, w2, 100, 20, Default::default());
+    tree.follow_session_window(session, w2);
+    assert_eq!(extent(&tree, w2), (100, 20), "the resident's size");
+    let tokens = tree.viewer_status_tokens(w2);
+    assert!(
+        tokens.contains("constraint_cols=attach:2") && tokens.contains("viewers=attach:1,attach:2"),
+        "the follower is a viewer and owns no constraint: {tokens}"
+    );
+    tree.set_client_view(1, w2, 80, 21, Default::default());
+    assert_eq!(extent(&tree, w2), (80, 20));
+}
+
+/// A follower with no report yet neither restores nor forgets the target's
+/// resting extent when another viewer leaves it.
+#[test]
+fn an_unreported_follower_keeps_the_resting_extent() {
+    let (mut tree, session, _w1, w2) = tui_on_first_window();
+    tree.set_client_view(2, w2, 60, 20, Default::default());
+    tree.follow_session_window(session, w2);
+    tree.clear_client_view(2);
+    assert_eq!(extent(&tree, w2), (60, 20), "still viewed");
+    tree.clear_client_view(1);
+    assert_eq!(extent(&tree, w2), (80, 24), "the last viewer left");
+}
+
+/// A client that did not declare itself the TUI may never re-report, so its
+/// size follows it as before.
+#[test]
+fn a_followed_plain_client_still_resizes_the_target() {
+    let mut tree = tree();
+    let session = tree.new_session("sync", 80, 24).unwrap();
+    let w1 = tree.session(session).unwrap().windows[0];
+    let w2 = tree.new_window(session, "second", 80, 24).unwrap();
+    tree.set_client_view(1, w1, 70, 18, Default::default());
+    let resized = tree.follow_session_window(session, w2);
+    assert!(resized.contains(&w2), "{resized:?}");
+    assert_eq!(extent(&tree, w2), (70, 18));
+}
+
+/// The workspace switch follows through its own path and holds the same
+/// rule.
+#[test]
+fn a_workspace_follow_does_not_apply_a_stale_report() {
+    let mut tree = tree();
+    let first = tree.new_session("one", 80, 24).unwrap();
+    let w1 = tree.session(first).unwrap().windows[0];
+    let from = tree.workspace_of_session(first).unwrap();
+    let second = tree.new_session("two", 80, 24).unwrap();
+    let w2 = tree.session(second).unwrap().windows[0];
+    tree.declare_attach_tui(1);
+    tree.set_client_view(1, w1, 80, 22, Default::default());
+    let resized = tree.follow_workspace_views(from, w2);
+    assert!(!resized.contains(&w2), "no stale resize: {resized:?}");
+    assert_eq!(extent(&tree, w2), (80, 24));
+    assert_eq!(
+        tree.set_client_view(1, w2, 80, 21, Default::default()),
+        vec![w2]
+    );
+}
