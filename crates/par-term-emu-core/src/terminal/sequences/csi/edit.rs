@@ -2,33 +2,8 @@
 
 use super::count_param;
 use crate::cursor::Cursor;
-use crate::grid::Grid;
 use crate::terminal::{damage::TrackedRows, MarginState};
 use vte::Params;
-
-/// ICH (`CSI @`): insert `n` blank characters at the cursor, carrying the
-/// border pen `border_id`.
-pub(crate) fn handle_ich(
-    grid: &mut Grid,
-    cursor_col: usize,
-    cursor_row: usize,
-    border_id: u32,
-    params: &Params,
-) {
-    grid.insert_chars_with_pen(cursor_col, cursor_row, count_param(params), border_id);
-}
-
-/// DCH (`CSI P`): delete `n` characters at the cursor; the vacated cells
-/// carry the border pen `border_id`.
-pub(crate) fn handle_dch(
-    grid: &mut Grid,
-    cursor_col: usize,
-    cursor_row: usize,
-    border_id: u32,
-    params: &Params,
-) {
-    grid.delete_chars_with_pen(cursor_col, cursor_row, count_param(params), border_id);
-}
 
 pub(super) fn handle_csi_edit(
     mut rows: TrackedRows<'_>,
@@ -41,6 +16,12 @@ pub(super) fn handle_csi_edit(
     let scroll_top = margins.scroll_region_top;
     let scroll_bottom = margins.scroll_region_bottom;
     let border_id = rows.border_id();
+    // Line and character edits do nothing with the cursor outside the
+    // left/right margins.
+    if margins.excludes_col(cursor.col) {
+        return;
+    }
+    let end = margins.line_end(cursor.col, rows.grid.cols());
 
     match action {
         'L' => {
@@ -74,12 +55,24 @@ pub(super) fn handle_csi_edit(
         '@' => {
             // Insert characters (ICH)
             let cursor_col = cursor.col;
-            handle_ich(rows.grid, cursor_col, cursor_row, border_id, params);
+            rows.grid.insert_chars_before(
+                cursor_col,
+                cursor_row,
+                count_param(params),
+                end,
+                border_id,
+            );
         }
         'P' => {
             // Delete characters (DCH)
             let cursor_col = cursor.col;
-            handle_dch(rows.grid, cursor_col, cursor_row, border_id, params);
+            rows.grid.delete_chars_before(
+                cursor_col,
+                cursor_row,
+                count_param(params),
+                end,
+                border_id,
+            );
         }
         _ => {}
     }

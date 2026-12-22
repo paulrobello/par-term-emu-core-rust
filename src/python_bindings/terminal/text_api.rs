@@ -65,7 +65,8 @@ impl PyTerminal {
     ///     [line.rstrip() for line in term.get_paragraph_at(0).split("\n")]
     ///     # ['first line', 'second line']
     ///     ```
-    fn get_paragraph_at(&self, row: usize) -> PyResult<String> {
+    fn get_paragraph_at(&self, row: crate::python_bindings::conversions::Pos) -> PyResult<String> {
+        let row = row.0;
         Ok(self.inner.get_paragraph_at(row))
     }
 
@@ -91,8 +92,9 @@ impl PyTerminal {
     ///     ```
     fn join_wrapped_lines(
         &self,
-        start_row: usize,
+        start_row: crate::python_bindings::conversions::Pos,
     ) -> PyResult<Option<crate::python_bindings::types::PyJoinedLines>> {
+        let start_row = start_row.0;
         if let Some(joined) = self.inner.join_wrapped_lines(start_row) {
             Ok(Some(crate::python_bindings::types::PyJoinedLines {
                 text: joined.text,

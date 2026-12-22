@@ -438,6 +438,22 @@ pub struct ClientSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub kitty_graphics: Option<bool>,
+    /// Relay a pane's OSC 52 clipboard writes to the host terminal (render
+    /// mode). Turn off for panes showing untrusted output. Default on.
+    #[serde(
+        default,
+        rename = "pane-clipboard",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pane_clipboard: Option<bool>,
+    /// Re-emit a pane's OSC 8 hyperlinks on the host terminal (render
+    /// mode). Turn off for panes showing untrusted output. Default on.
+    #[serde(
+        default,
+        rename = "pane-hyperlinks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pane_hyperlinks: Option<bool>,
     /// Cell borders (the `cell-border` protocol) on the host terminal:
     /// `auto` (the default — only when the host answers the launch
     /// capability query), `on` (still requiring a positive reply), or `off`. The pane

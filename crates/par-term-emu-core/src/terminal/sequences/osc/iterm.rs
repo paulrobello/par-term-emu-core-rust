@@ -8,7 +8,7 @@
 //! touches the grid, cursor, graphics store, and file-transfer manager.
 
 use crate::debug;
-use crate::terminal::shell_integration::record_cwd_change;
+use crate::terminal::shell_integration::{record_cwd_change, record_host_change};
 use crate::terminal::{
     BadgeState, CommandHistoryState, CwdChange, EventBroker, ShellState, Terminal,
 };
@@ -39,6 +39,14 @@ impl<'a> CwdCapability<'a> {
             history,
             max_cwd_history,
         }
+    }
+
+    pub(crate) fn record_remote_host(
+        &mut self,
+        hostname: Option<String>,
+        username: Option<String>,
+    ) {
+        record_host_change(self.shell, self.badge, self.events, hostname, username);
     }
 
     pub(crate) fn record(&mut self, change: CwdChange) {
@@ -158,12 +166,12 @@ pub(crate) fn handle_remote_host(cwd: &mut CwdCapability<'_>, payload: &str) {
 
     let username = username.filter(|u| !u.is_empty());
 
-    let current_cwd = cwd
-        .shell
-        .shell_integration
-        .cwd()
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "/".to_string());
+    // With no directory known there is none to publish: only who and where
+    // changed.
+    let Some(current_cwd) = cwd.shell.shell_integration.cwd().map(str::to_string) else {
+        cwd.record_remote_host(hostname, username);
+        return;
+    };
 
     cwd.record(CwdChange {
         old_cwd: Some(current_cwd.clone()),

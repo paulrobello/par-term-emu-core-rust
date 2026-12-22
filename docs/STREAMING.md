@@ -464,7 +464,7 @@ pty_terminal = terminal_core.PtyTerminal(80, 24, 10000)
 # Start shell
 pty_terminal.spawn_shell()
 
-# Create streaming server (automatically sets up output callback)
+# Create streaming server (adds its own output listener; yours stays)
 addr = "127.0.0.1:8080"
 streaming_server = terminal_core.StreamingServer(pty_terminal, addr)
 
@@ -485,6 +485,8 @@ while pty_terminal.is_running():
 # Cleanup
 streaming_server.shutdown("Server stopping")
 ```
+
+`start()` binds the listener before it returns and raises `OSError` when the address cannot be parsed or bound. `shutdown()` closes the listener and ends every session before it returns, and the server cannot be started again. `send_output()` raises `RuntimeError` for a payload too large to fit one frame (about 9 MiB). The server listens beside any output callback you set, so two servers can share one terminal, and it keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
 
 **Creating a Custom StreamingConfig:**
 
@@ -551,7 +553,7 @@ config = terminal_core.StreamingConfig(api_key="my-secret-key")
 
 # Or via setter
 config = terminal_core.StreamingConfig()
-config.set_api_key("my-secret-key")
+config.api_key = "my-secret-key"
 
 # Allow API key in query parameter (disabled by default for security)
 config.allow_api_key_in_query = True
@@ -584,7 +586,7 @@ server.start()
 | `default_read_only` | bool | true | New clients read-only by default (set false to restore client write access) |
 | `enable_http` | bool | false | Enable HTTP static file serving (requires Axum) |
 | `web_root` | String | "./web_term" | Web root directory for static files |
-| `initial_cols` | u16 | 0 | Initial terminal columns (0=use terminal's current size) |
+| `initial_cols` | u16 | 0 | Initial terminal columns for sessions the server creates (0 = use the terminal's current size). A Python `StreamingServer` wraps an existing `PtyTerminal`, so it has no effect there |
 | `initial_rows` | u16 | 0 | Initial terminal rows (0=use terminal's current size) |
 | `tls` | Option\<TlsConfig\> | None | TLS configuration for HTTPS/WSS (see [TLS Configuration](#tlsssl-configuration)). Uses rustls for cross-platform compatibility |
 | `http_basic_auth` | Option\<HttpBasicAuthConfig\> | None | HTTP Basic Authentication for web frontend protection (username + password/hash) |
@@ -593,9 +595,9 @@ server.start()
 | `presets` | HashMap | {} | Shell presets: name → command mapping |
 | `max_clients_per_session` | usize | 0 | Maximum clients per session (0=unlimited) |
 | `input_rate_limit_bytes_per_sec` | usize | 1048576 | Input rate limit in bytes/sec (0=unlimited) |
-| `enable_system_stats` | bool | false | Enable system resource statistics collection (CPU, memory, disk, network) |
+| `enable_system_stats` | bool | false | Enable system resource statistics (CPU, memory, disk, network). The library serves them on `/stats` (needs `enable_http`). Only the `par-term-streamer` binary also broadcasts them to terminal clients |
 | `system_stats_interval_secs` | u64 | 5 | System stats collection interval in seconds |
-| `api_key` | Option\<String\> | None | API key for authenticating API routes (`/ws`, `/sessions`, `/stats`). Accepted via `Authorization: Bearer <key>`, `X-API-Key: <key>` header, or `?api_key=<key>` query param. When both API key and Basic Auth are configured, either satisfies auth. Static files remain unprotected so the web frontend loads without auth. |
+| `api_key` | Option\<String\> | None | API key for authenticating API routes (`/ws`, `/sessions`, `/stats`). Accepted via `Authorization: Bearer <key>`, `X-API-Key: <key>` header, or `?api_key=<key>` query param. When both API key and Basic Auth are configured, either satisfies auth. Static files remain unprotected so the web frontend loads without auth, except that with Basic Auth on the pages (`/` and `*.html`) require a login. An empty key is refused at startup |
 | `allow_api_key_in_query` | bool | false | Allow API key authentication via query parameter (?api_key=...). Disabled by default because query params are logged by proxies/firewalls, saved in browser history, and leaked via Referer headers. |
 | `allowed_origins` | Option\<Vec\<String\>\> | None | Allowed browser `Origin` values for WebSocket/CORS requests (CSRF defense, SEC-005). `None` applies the default policy: loopback and non-browser clients allowed, remote browser origins rejected. |
 | `kitty_file_media` | FileMediaMode / str | `"temp_only"` | Kitty graphics file-media gate applied to sessions the server creates: `off` \| `temp_only` \| `all` — see [SECURITY.md](SECURITY.md#kitty-graphics-protocol-file-transmission) |
@@ -884,7 +886,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed |
 | `title` | `title: string` | Terminal title changed |
 | `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate` | Connection established. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server |
-| `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content |
+| `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content. It restores input modes, origin mode, the scroll region and the cursor, and drops the oldest scrollback lines to keep the snapshot within 1 MiB |
 | `cursor` | `col: uint32`, `row: uint32`, `visible: bool` | Cursor position |
 | `bell` | (none) | Bell event |
 | `cwd_changed` | `old_cwd?: string`, `new_cwd: string`, `hostname?: string`, `username?: string`, `is_local?: bool`, `timestamp?: uint64` | Working directory changed (OSC 7); `is_local` is the SEC-128 locality verdict of the reported host, absent on pre-feature servers |
@@ -1110,17 +1112,16 @@ ws.send(encodeClientMessage(msg));
 The web frontend automatically handles mouse, focus, and paste events based on terminal mode state:
 
 **Mouse Events:**
-- The server syncs mouse state through `modeChanged` messages that carry the terminal's exact mode names — tracking: `mouse_x10` (DECSET 9), `mouse_normal` (1000), `mouse_button_event` (1002), `mouse_any_event` (1003); encoding: `mouse_sgr` (1006), `mouse_utf8` (1005), `mouse_urxvt` (1015). They arrive at connect time from the mode-sync block for already-active modes and live as the pane app sets or clears them. A client captures mouse events (click, release, move, scroll) on the terminal element and sends `MouseInput` messages while any tracking mode is enabled.
-- Mouse coordinates are translated from pixel positions to terminal cell coordinates
+- The server syncs mouse state through `modeChanged` messages that carry the terminal's exact mode names — tracking: `mouse_x10` (DECSET 9), `mouse_normal` (1000), `mouse_button_event` (1002), `mouse_any_event` (1003); encoding: `mouse_sgr` (1006), `mouse_utf8` (1005), `mouse_urxvt` (1015). They arrive at connect time from the mode-sync block for already-active modes and live as the pane app sets or clears them. The bundled frontend applies them to xterm.js, which builds the reports itself and sends them as `Input` bytes.
+- Other clients may send `MouseInput` messages instead and let the server encode them
 - `button` is the RAW SGR code: 0=left, 1=middle, 2=right, 3=none/release, with the motion bit 32 and the wheel bit 64 ORed on top (wheel up=64, wheel down=65). Send `press`/`release`/`scroll` verbatim. For `move`, send either the raw code (32 = left-drag motion, 35 = buttonless motion) or the logical button (0 = left-held, 3 = buttonless) — the server normalizes a `move` with an idempotent `| 32`, so both encode identically. A move with button 0 reports `<32;…M`; button 3 reports `<35;…M`.
 - Modifiers: shift, ctrl, alt flags (the report ORs shift=4, alt=8, ctrl=16 into the SGR code)
 
 **Focus Events:**
-- When the server sends `modeChanged` with `mode: "focus_tracking"` and `enabled: true`, the frontend sends `FocusChange` messages on window focus/blur
+- When the server sends `modeChanged` with `mode: "focus_tracking"` and `enabled: true`, xterm.js reports focus changes as `Input` bytes. Other clients may send `FocusChange` messages
 
 **Paste Events:**
-- When the server sends `modeChanged` with `mode: "bracketed_paste"` and `enabled: true`, paste events are intercepted and sent as `PasteInput` messages (server wraps in bracketed paste escape sequences)
-- When bracketed paste is not active, xterm.js handles paste normally as keyboard input
+- The frontend sends every paste as a `PasteInput` message, whatever the terminal mode. The server wraps it in bracketed paste sequences when that mode is on, and strips characters that could end the bracket early
 
 ### Cell Borders
 
@@ -1342,9 +1343,11 @@ def main():
         pty_terminal.set_ansi_palette_color(i, r, g, b)
 
     # Start shell (must be done BEFORE creating StreamingServer)
+    # Track OSC 7 working-directory reports (off by default)
+    pty_terminal.set_accept_osc7(True)
     pty_terminal.spawn_shell()
 
-    # Create streaming server (automatically sets up output callback and PTY writer)
+    # Create streaming server (adds its own output listener, attaches the PTY writer)
     addr = "127.0.0.1:8080"
     config = terminal_core.StreamingConfig(
         api_key="my-secret-key",  # Protect /ws, /sessions, /stats
@@ -1358,6 +1361,9 @@ def main():
 
     print(f"Streaming server running on ws://{addr}")
 
+    last_cwd = None
+    last_title = ""
+
     try:
         while pty_terminal.is_running():
             # Handle resize requests from clients
@@ -1368,29 +1374,17 @@ def main():
                 pty_terminal.resize(cols, rows)
                 server.send_resize(cols, rows)
 
-            # Broadcast terminal events to clients
-            for event in pty_terminal.poll_events():
-                if event.get("type") == "cwd_changed":
-                    server.send_cwd_changed(
-                        event["new_cwd"],
-                        old_cwd=event.get("old_cwd"),
-                        hostname=event.get("hostname"),
-                    )
-                elif event.get("type") == "trigger_matched":
-                    server.send_trigger_matched(
-                        event["trigger_id"],
-                        event["row"],
-                        event["col"],
-                        event["end_col"],
-                        event["text"],
-                    )
-                elif event.get("type") == "progress_bar_changed":
-                    server.send_progress_bar_changed(
-                        event["action"],
-                        event["id"],
-                        percent=event.get("percent"),
-                        label=event.get("label"),
-                    )
+            # Broadcast changes to clients. PtyTerminal has no event queue, so
+            # compare its state with what was last sent.
+            cwd = pty_terminal.current_directory()
+            if cwd and cwd != last_cwd:
+                server.send_cwd_changed(cwd, old_cwd=last_cwd)
+                last_cwd = cwd
+
+            title = pty_terminal.title()
+            if title != last_title:
+                server.send_title(title)
+                last_title = title
 
             # Check for user commands (Unix only)
             if sys.platform != "win32":
@@ -1557,6 +1551,13 @@ const ws = new WebSocket('ws://localhost:8081/ws?api_key=your-key');
 
 **Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors — and so does a full server: when the global client cap (`max_clients`) is already reached, the connection is answered `503 Service Unavailable` before any `101 Switching Protocols` (a socket probe that never reaches the WebSocket handshake still closes silently). Malformed upgrade requests are answered per RFC 6455 §4.2.1/§4.2.2 on every upgrade route — the websocket-only listeners and the `--enable-http` axum routes (`/ws`, `/stats`) alike: a wrong or missing `Sec-WebSocket-Version` gets `426 Upgrade Required` naming version 13 (on the axum routes the HTTP layer answers `400` for it), a missing, empty or short `Sec-WebSocket-Key` or a missing or empty `Host` header gets `400 Bad Request` (a handshake the bundled HTTP layer itself rejects — oversized headers, or a handshake slower than the 10-second limit — still closes without a response; the reason is in the server log). The 0.100.3 release applied these checks to the websocket-only listeners only; the axum routes are covered since the next cut (card 01a291b5, found by mux-xr's 0.100.3 pin qualification).
 
+With HTTP Basic Auth on, the server challenges the page load itself, so the browser asks for credentials before it opens the WebSocket. WebKit sends no `Authorization` header on a WebSocket, so a page load that passed Basic Auth also receives a session cookie (`par_term_ws_<port>`; `HttpOnly`, `SameSite=Strict`, `Path=/ws`, plus `Secure` when the server terminates TLS itself):
+
+- The cookie opens the `/ws` upgrade only. It does not open `/sessions`, `/stats` or any page.
+- It is accepted only when the request carries an `Origin` whose host and port equal the request's `Host` (hosts compare without case, and default ports are implied). On a TLS listener the origin must be `https`. `allowed_origins`, when set, must also list the origin, so a listed origin on another host or port still needs an `Authorization` or API-key header.
+- It lasts 12 hours, and at most 256 are live: each authenticated page load issues one and the oldest is dropped. A server restart ends them all. After that, reload the page. An open WebSocket is not closed when its cookie expires or is dropped.
+- A TLS-terminating reverse proxy in front of a plain listener must pass `Host` through unchanged; with a rewritten `Host` the cookie is refused. The server cannot see the proxy's TLS, so the cookie has no `Secure` attribute there.
+
 Everything else decided when a session is resolved comes after the `101 Switching Protocols`: a session id that no session factory can create, the session cap (`max_sessions`), the per-session viewer cap (`max_clients_per_session`), and a mux handshake that fails. The client receives one short `error` message with code `session_refused` naming the reason class (no such pane, daemon unreachable, daemon unresponsive, session full), then a close frame with status 1013, before the socket drops. The raw refusal stays in the server log.
 
 Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 for framing violations (unmasked frames, RSV bits, reserved opcodes), 1007 for undecodable payloads, 1009 for frame/message/decompression limits. A message that decodes cleanly but names no known `ClientMessage` member is ignored (forward compatibility), not treated as a failure. A client that sends nothing while keepalive pings are enabled is closed after `max(2 × keepalive interval, 10 s)` of silence with close status 1000 and reason `keepalive timeout`.
@@ -1690,7 +1691,7 @@ ws.onmessage = (event) => {
 }
 ```
 
-**Note:** System stats are also broadcast to all connected terminal WebSocket clients when enabled, in addition to being available via the dedicated `/stats` endpoint.
+**Note:** `par-term-streamer` also broadcasts system stats to all connected terminal WebSocket clients. A library or Python `StreamingServer` serves them on `/stats` only.
 
 ## Advanced Features
 
@@ -1703,16 +1704,10 @@ The streaming server supports hosting multiple independent terminal sessions sim
 - **Named Session:** Connect to `ws://host:port/ws?session=my-dev-session` (joins or creates session "my-dev-session")
 - **Shell Presets:** Connect to `ws://host:port/ws?preset=python` (creates a new session running the "python" preset command)
 
-**Configuration:**
-```python
-config = StreamingConfig(
-    max_sessions=10,  # Max concurrent sessions
-    session_idle_timeout=900,  # Reap empty sessions after 15m
-    presets={  # Define shell presets
-        "python": "python3",
-        "top": "htop",
-    },
-)
+**Configuration:** session limits and presets are `par-term-streamer` flags (`StreamingConfig` fields of the same names in Rust). The Python `StreamingConfig` does not accept them.
+```bash
+par-term-streamer --max-sessions 10 --session-idle-timeout 900 \
+  --preset python=python3 --preset top=htop
 ```
 
 **Client Isolation:**
@@ -1728,7 +1723,7 @@ The server supports multiple concurrent viewers of the same terminal session:
 Each session owns its client set and runs one output broadcaster loop (`StreamSessionState::output_broadcaster_loop`) that batches pane output and fans it out to that session's clients. There is no server-wide broadcaster type; `StreamingServer::broadcast_all` sends a message to every session's clients.
 
 **Client Limit:**
-Configure maximum concurrent clients:
+Configure maximum concurrent clients. The same number bounds handshakes that have not finished: on the WebSocket-only listeners (without `enable_http`), past it the oldest pending handshake is dropped, so half-open connections cannot lock out new viewers.
 ```python
 config = terminal_core.StreamingConfig(max_clients=100)
 ```
@@ -1756,10 +1751,11 @@ The standalone server supports macro playback instead of shell:
 **Record Macro:**
 ```python
 # Record terminal session
-pty_terminal.start_recording()
+pty_terminal.start_recording("Demo Session")
 # ... perform actions ...
-pty_terminal.stop_recording()
-pty_terminal.save_macro_yaml("demo.yaml", "Demo Session", "Description")
+session = pty_terminal.stop_recording()
+macro = pty_terminal.recording_to_macro(session, "Demo Session")
+macro.save_yaml("demo.yaml")
 ```
 
 **Playback:**
@@ -2059,8 +2055,8 @@ When TLS is enabled, clients must use secure URLs:
    - Consider VPN or SSH tunneling
 
 2. **Authentication & Encryption:**
-   - **API Key** for API routes (`/ws`, `/sessions`, `/stats`): `--api-key` — clients authenticate via `Authorization: Bearer <key>`, `X-API-Key: <key>` header, or `?api_key=<key>` query param. The query form is honored only when the server is started with `--allow-api-key-in-query` (default off) — query strings are recorded in proxy and server access logs and saved in browser history, so header-based authentication is preferred. The bundled web frontend forwards a `?api_key=` page parameter into the WebSocket URL whenever present (browsers cannot set headers on a WebSocket), so that flow works only with the flag enabled. Static files (web frontend) remain unprotected so the browser can load the page, then authenticate the WebSocket.
-   - **HTTP Basic Auth** for API routes: `--http-user` with `--http-password`, `--http-password-hash`, or `--http-password-file`
+   - **API Key** for API routes (`/ws`, `/sessions`, `/stats`): `--api-key` — clients authenticate via `Authorization: Bearer <key>`, `X-API-Key: <key>` header, or `?api_key=<key>` query param. The query form is honored only when the server is started with `--allow-api-key-in-query` (default off) — query strings are recorded in proxy and server access logs and saved in browser history, so header-based authentication is preferred. The bundled web frontend forwards a `?api_key=` page parameter into the WebSocket URL whenever present (browsers cannot set headers on a WebSocket), so that flow works only with the flag enabled. Static files (web frontend) remain unprotected so the browser can load the page, then authenticate the WebSocket; with Basic Auth on, the pages themselves also require a login.
+   - **HTTP Basic Auth** for API routes and the web pages: `--http-user` with `--http-password`, `--http-password-hash`, or `--http-password-file`. A successful page login also issues a session cookie that opens the `/ws` upgrade, described under Refused connections above
    - When both API key and Basic Auth are configured, **either one satisfies authentication**
    - **Enable TLS for production** using `--tls-cert`/`--tls-key` or `--tls-pem` (see [TLS Configuration](#tlsssl-configuration))
    - Use `wss://` (secure WebSocket) instead of `ws://` in production

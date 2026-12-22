@@ -111,6 +111,9 @@ impl From<screenshot::ScreenshotError> for PyErr {
         use screenshot::ScreenshotError;
         match err {
             ScreenshotError::IoError(e) => PyIOError::new_err(e.to_string()),
+            e @ ScreenshotError::InvalidConfig(_) => {
+                pyo3::exceptions::PyValueError::new_err(e.to_string())
+            }
             other => PyRuntimeError::new_err(other.to_string()),
         }
     }
@@ -121,5 +124,18 @@ impl From<screenshot::ScreenshotError> for PyErr {
 impl From<graphics::GraphicsError> for PyErr {
     fn from(err: graphics::GraphicsError) -> PyErr {
         PyRuntimeError::new_err(err.to_string())
+    }
+}
+
+#[cfg(all(test, feature = "python", feature = "screenshot"))]
+mod screenshot_error_tests {
+    use pyo3::exceptions::PyValueError;
+    use pyo3::{PyErr, Python};
+
+    #[test]
+    fn invalid_config_is_a_value_error() {
+        Python::initialize();
+        let err: PyErr = crate::screenshot::ScreenshotError::InvalidConfig("x".into()).into();
+        Python::attach(|py| assert!(err.is_instance_of::<PyValueError>(py)));
     }
 }

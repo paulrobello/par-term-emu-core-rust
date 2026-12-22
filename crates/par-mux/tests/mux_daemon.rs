@@ -2063,6 +2063,17 @@ fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
         .expect("the daemon still answers with a spent reserve");
     assert!(reply.ok, "list-sessions succeeds: {:?}", reply.body);
 
+    // Idle clients take what the panes left; the reserve is theirs to use,
+    // so a --stop behind them is still served.
+    let idle: Vec<MuxClient> = (0..6)
+        .filter_map(|_| {
+            let mut idle = MuxClient::connect(fixture.socket()).ok()?;
+            idle.send_checked("version").ok()?;
+            Some(idle)
+        })
+        .collect();
+    assert_eq!(idle.len(), 6, "every idle client is served");
+
     drop(client);
     let status = Command::new(env!("CARGO_BIN_EXE_par-mux"))
         .arg("--socket")
@@ -4281,4 +4292,62 @@ fn the_daemon_trims_its_allocator_once_most_panes_have_closed() {
     assert!(log.contains("par-mux listening on"));
     let _ = daemon.kill();
     let _ = daemon.wait();
+}
+
+/// A state save past `RLIMIT_FSIZE` fails like any other write error: the
+/// daemon keeps serving instead of dying of SIGXFSZ with every pane.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_save_past_the_file_size_limit_does_not_kill_the_daemon() {
+    use par_mux::mux::MuxClient;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let fixture = MuxFixture::new("fsize");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .arg("--socket")
+        .arg(fixture.socket())
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .arg("--foreground")
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: only getrlimit/setrlimit run between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 64 * 1024,
+                rlim_max: 64 * 1024,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = common::DaemonGuard::wrap(command.spawn().expect("daemon spawns"));
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("daemon accepts");
+    client
+        .send_ok("new-session -s keep")
+        .expect("session created");
+    client
+        .send_ok(&format!("set-buffer {}", "x".repeat(90_000)))
+        .expect("the buffer is stored");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        assert!(
+            child.try_wait().expect("daemon is waitable").is_none(),
+            "the daemon died on a save past the file-size limit"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    client.send_ok("list-sessions").expect("still serving");
+    drop(client);
+    common::sigterm_clean(&mut child);
 }

@@ -767,3 +767,102 @@ describe('reconnect edge cases', () => {
     expect(ws.sent).toHaveLength(2);
   });
 });
+
+// RC-024: one connection owns at most one socket, and only that socket is heard.
+describe('TerminalConnection socket replacement', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores the replaced socket: no retry, no second socket, no output', () => {
+    const cbs = createCallbacks();
+    const conn = new TerminalConnection('ws://x/ws', cbs);
+    conn.connect();
+    sockets[0].simulateOpen();
+    conn.connect();
+    sockets[1].simulateOpen();
+    cbs.onStatus.mockClear();
+
+    sockets[0].simulateClose();
+    sockets[0].simulateError();
+    sockets[0].simulateMessage(pongFrame());
+    vi.advanceTimersByTime(10_000);
+
+    expect(sockets).toHaveLength(2);
+    expect(conn.isOpen()).toBe(true);
+    expect(cbs.onStatus).not.toHaveBeenCalled();
+    expect(cbs.onConnectionClosed).not.toHaveBeenCalled();
+  });
+
+  it('closes a socket that is still dialing', () => {
+    const conn = new TerminalConnection('ws://x/ws', createCallbacks());
+    conn.connect();
+    conn.connect();
+    expect(sockets[0].closeCalls).toBe(1);
+  });
+
+  it('a manual connect during backoff cancels the pending retry', () => {
+    const conn = new TerminalConnection('ws://x/ws', createCallbacks());
+    conn.connect();
+    sockets[0].simulateClose();
+    conn.connect();
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(2);
+  });
+});
+
+describe('TerminalConnection dropped frames', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.stubGlobal('WebSocket', MockWebSocket);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reports a frame it cannot decode instead of only logging it', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const onDecodeError = vi.fn();
+    const conn = new TerminalConnection('ws://x/ws', { onDecodeError });
+    conn.connect();
+    sockets[0].simulateOpen();
+    sockets[0].simulateMessage(new ArrayBuffer(0));
+    expect(onDecodeError).toHaveBeenCalledWith('Empty message');
+    conn.dispose();
+    vi.restoreAllMocks();
+  });
+});
+
+// RC-121: Output.data is a byte stream; frames split characters.
+describe('TerminalConnection output decoding', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.stubGlobal('WebSocket', MockWebSocket);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const bytesFrame = (bytes: number[]) =>
+    serverFrame({ case: 'output', value: create(OutputSchema, { data: new Uint8Array(bytes) }) });
+
+  it('joins a character split across frames, and forgets it on a new socket', () => {
+    const seen: string[] = [];
+    const conn = new TerminalConnection('ws://x/ws', { onOutput: (d) => seen.push(d) });
+    conn.connect();
+    sockets[0].simulateOpen();
+    sockets[0].simulateMessage(bytesFrame([0xe2, 0x94]));
+    sockets[0].simulateMessage(bytesFrame([0x80]));
+    expect(seen.join('')).toBe('─');
+
+    sockets[0].simulateMessage(bytesFrame([0xe2]));
+    conn.connect();
+    sockets[1].simulateOpen();
+    seen.length = 0;
+    sockets[1].simulateMessage(bytesFrame([0x41]));
+    expect(seen.join('')).toBe('A');
+    conn.dispose();
+  });
+});

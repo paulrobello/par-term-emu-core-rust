@@ -74,6 +74,7 @@ pub use event_broker::ObserverDispatchBatch;
 #[cfg(test)]
 pub(crate) use event_broker::{MAX_BELL_EVENTS, MAX_TERMINAL_EVENTS};
 pub use export_snapshot::TextExportSnapshot;
+pub use write::MAX_COMBINING_MARKS;
 
 /// Maximum undrained device-query response bytes retained (SEC-207). A
 /// parse pass that would grow the queue past this drops the replies it
@@ -123,8 +124,9 @@ pub(crate) use state::{
     DcsState, HostConfig, HyperlinkState, InlineImageState, KeyboardState, MarginState,
     MouseHistoryState, NotificationState, OutputBudgetState, ParseBuffers, PixelSizeState,
     PointerShapeState, ProfilingState, ProgressBellState, RecordingState, RenderingState,
-    SavedCursorState, SearchState, SecurityFlagsState, ShellState, SyncState, TerminalModes,
-    TextAttributes, TitleState, TmuxState, UnicodeConfigState,
+    SavedCursorState, SearchState, SecurityFlagsState, ShellState, SyncEndScan, SyncState,
+    TerminalModes, TextAttributes, TitleState, TmuxState, UnicodeConfigState, MAX_SYNC_UPDATE_AGE,
+    MAX_SYNC_UPDATE_BYTES,
 };
 pub use state::{AttributeChangeExtent, Charset, GraphicsState, DEFAULT_MAX_OSC_DATA_LENGTH};
 // Generic helpers relocated to `crate::text_utils` (ARC-009); re-exported so
@@ -165,11 +167,26 @@ pub fn sanitize_clipboard_content(content: &mut String, max_bytes: usize) {
     if content.len() > effective_max {
         let suffix_len = CLIPBOARD_TRUNCATION_SUFFIX.len();
         let keep = effective_max.saturating_sub(suffix_len);
-        content.truncate(keep);
+        content.truncate(content.floor_char_boundary(keep));
         if suffix_len <= effective_max {
             content.push_str(CLIPBOARD_TRUNCATION_SUFFIX);
         }
     }
+}
+
+/// How many bytes at the end of `bytes` start a UTF-8 character that needs
+/// more bytes. Invalid bytes count as none.
+fn incomplete_utf8_len(bytes: &[u8]) -> usize {
+    for len in 1..=bytes.len().min(3) {
+        let start = bytes.len() - len;
+        if bytes[start] & 0xC0 != 0x80 {
+            return match std::str::from_utf8(&bytes[start..]) {
+                Err(err) if err.valid_up_to() == 0 && err.error_len().is_none() => len,
+                _ => 0,
+            };
+        }
+    }
+    0
 }
 
 /// Get current timestamp in microseconds
@@ -178,18 +195,6 @@ pub fn get_timestamp_us() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_micros() as u64
-}
-
-/// Helper function to check if byte slice contains a subsequence
-/// More efficient than converting to String and using contains()
-#[inline]
-pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
 }
 
 /// A terminal emulator covering VT100/VT220/VT320/VT420/VT520 sequences with
@@ -550,6 +555,11 @@ impl Terminal {
     fn resize_internal(&mut self, cols: usize, rows: usize, viewport_top: Option<usize>) -> usize {
         crate::debug_log!("TERMINAL_RESIZE", "Requested resize to {}x{}", cols, rows);
 
+        if cols > 0 && rows > 0 && (self.grid.cols(), self.grid.rows()) != (cols, rows) {
+            self.events
+                .push(crate::terminal::TerminalEvent::SizeChanged(cols, rows));
+        }
+
         // Reflow moves rows across the scrollback boundary; pending trigger
         // indices cannot follow that, so scan before it happens (ARC-064).
         self.flush_pending_trigger_rows();
@@ -661,10 +671,9 @@ impl Terminal {
             self.margins.scroll_region_bottom
         );
 
-        // Clamp left/right margins to new width
-        self.margins.left_margin = self.margins.left_margin.min(cols.saturating_sub(1));
-        self.margins.right_margin = self.margins.right_margin.min(cols.saturating_sub(1));
-        if self.margins.left_margin > self.margins.right_margin {
+        // A new width forgets the left/right margins: a stale pair would
+        // confine a wider screen to its old width.
+        if cols != old_cols {
             self.margins.left_margin = 0;
             self.margins.right_margin = cols.saturating_sub(1);
         }
@@ -805,25 +814,48 @@ impl Terminal {
         self.sync_state.synchronized_updates
     }
 
-    /// Flush the synchronized update buffer
+    /// Flush the synchronized update buffer, delivering observer events
+    /// inline.
     pub fn flush_synchronized_updates(&mut self) {
-        if !self.sync_state.update_buffer.is_empty() {
-            let buffer = std::mem::take(&mut self.sync_state.update_buffer);
-            crate::debug_log!("SYNC_UPDATE", "Flushing buffer ({} bytes)", buffer.len());
-            // Process the buffered data without synchronized mode
-            let saved_mode = self.sync_state.synchronized_updates;
-            self.sync_state.sync_update_explicitly_disabled = false;
-            self.sync_state.synchronized_updates = false;
-            self.process(&buffer);
-
-            // Restore only if it was originally enabled and not explicitly disabled
-            if saved_mode
-                && !self.sync_state.sync_update_explicitly_disabled
-                && !self.sync_state.synchronized_updates
-            {
-                self.sync_state.synchronized_updates = true;
-            }
+        if self.replay_synchronized_buffer() {
+            self.finish_applied_actions();
         }
+    }
+
+    /// [`Terminal::flush_synchronized_updates`] without invoking observer
+    /// callbacks: deliver the returned batch after releasing any lock held
+    /// around this call, as for [`Terminal::process_deferred`].
+    #[must_use = "the batch holds the observer events until delivered"]
+    pub fn flush_synchronized_updates_deferred(&mut self) -> ObserverDispatchBatch {
+        if !self.replay_synchronized_buffer() {
+            return ObserverDispatchBatch::default();
+        }
+        self.finish_applied_actions_deferred()
+    }
+
+    /// Parse the buffered synchronized update, leaving its events queued for
+    /// the caller to deliver. Returns `false` when there was nothing to do.
+    pub(crate) fn replay_synchronized_buffer(&mut self) -> bool {
+        if self.sync_state.update_buffer.is_empty() {
+            return false;
+        }
+        let buffer = std::mem::take(&mut self.sync_state.update_buffer);
+        self.sync_state.buffering_since = None;
+        crate::debug_log!("SYNC_UPDATE", "Flushing buffer ({} bytes)", buffer.len());
+        // Process the buffered data without synchronized mode
+        let saved_mode = self.sync_state.synchronized_updates;
+        self.sync_state.sync_update_explicitly_disabled = false;
+        self.sync_state.synchronized_updates = false;
+        self.parse_chunk(&buffer);
+
+        // Restore only if it was originally enabled and not explicitly disabled
+        if saved_mode
+            && !self.sync_state.sync_update_explicitly_disabled
+            && !self.sync_state.synchronized_updates
+        {
+            self.sync_state.synchronized_updates = true;
+        }
+        true
     }
 
     /// Get the grid with scrollback applied (for screenshots/export)
@@ -1023,7 +1055,9 @@ impl Terminal {
                                 // scrollback promotion apply exactly as they
                                 // do for a multi-row text write. Virtual
                                 // placements (U=1) never move the cursor.
-                                for _ in 0..span_rows {
+                                let line_feeds =
+                                    span_rows.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS);
+                                for _ in 0..line_feeds {
                                     self.write_char('\n');
                                 }
                                 self.write_char('\r');
@@ -1102,6 +1136,41 @@ impl Terminal {
         }
     }
 
+    /// Feed output bytes to the parser, never splitting a UTF-8 character
+    /// between two calls: vte 0.15 drops text after a character that arrives
+    /// in two parts.
+    fn advance_parser(&mut self, mut bytes: &[u8]) {
+        let mut held = self.parse_buffers.utf8_tail_len as usize;
+        if held == 0 && bytes.last().is_none_or(u8::is_ascii) {
+            return self.feed_parser(bytes);
+        }
+        if held > 0 {
+            let mut tail = self.parse_buffers.utf8_tail;
+            while held < tail.len() && incomplete_utf8_len(&tail[..held]) == held {
+                let Some((&byte, rest)) = bytes.split_first() else {
+                    break;
+                };
+                if byte & 0xC0 != 0x80 {
+                    break;
+                }
+                tail[held] = byte;
+                held += 1;
+                bytes = rest;
+            }
+            if bytes.is_empty() && incomplete_utf8_len(&tail[..held]) == held {
+                self.parse_buffers.utf8_tail = tail;
+                self.parse_buffers.utf8_tail_len = held as u8;
+                return;
+            }
+            self.parse_buffers.utf8_tail_len = 0;
+            self.feed_parser(&tail[..held]);
+        }
+        let (complete, cut) = bytes.split_at(bytes.len() - incomplete_utf8_len(bytes));
+        self.feed_parser(complete);
+        self.parse_buffers.utf8_tail[..cut.len()].copy_from_slice(cut);
+        self.parse_buffers.utf8_tail_len = cut.len() as u8;
+    }
+
     /// Feed bytes to the vte parser. `vte::Parser::advance` needs `&mut self`
     /// (as the `Perform` impl) and `&mut parser`, but `parser` is a field of
     /// `self` — temporarily move it out to satisfy the borrow checker.
@@ -1113,7 +1182,7 @@ impl Terminal {
     /// always are (so vte's own state machine never desyncs), and the
     /// resulting truncated dispatch is dropped whole via
     /// `osc_discard_dispatch` in `osc_dispatch_impl`.
-    fn advance_parser(&mut self, bytes: &[u8]) {
+    fn feed_parser(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
@@ -1277,6 +1346,12 @@ impl Terminal {
         if !self.process_internal(data) {
             return ObserverDispatchBatch::default();
         }
+        self.finish_applied_actions_deferred()
+    }
+
+    /// [`Terminal::finish_applied_actions`], handing the observer delivery to
+    /// the caller.
+    fn finish_applied_actions_deferred(&mut self) -> ObserverDispatchBatch {
         self.flush_evicted_zones();
         let batch = self.take_observer_dispatch_batch();
         self.cap_terminal_events();
@@ -1289,22 +1364,39 @@ impl Terminal {
     /// original early return when data is being buffered for synchronized-
     /// update coalescing rather than parsed immediately.
     fn process_internal(&mut self, data: &[u8]) -> bool {
-        self.borders.begin_pass();
-        let responses_before = self.response_buffer.len();
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());
         }
+        self.parse_chunk(data)
+    }
+
+    /// `process_internal` without the recording: the synchronized-update
+    /// flush replays bytes that were recorded as they arrived.
+    fn parse_chunk(&mut self, data: &[u8]) -> bool {
+        self.borders.begin_pass();
+        let responses_before = self.response_buffer.len();
 
         if self.sync_state.synchronized_updates {
             // Buffer data instead of processing it immediately
+            let since = *self
+                .sync_state
+                .buffering_since
+                .get_or_insert_with(std::time::Instant::now);
             self.sync_state.update_buffer.extend_from_slice(data);
 
-            // Peek at the end of the buffer to see if it contains the disable sequence
-            // We check the last 32 bytes to account for sequences split across chunks
-            let peek_len = 32.min(self.sync_state.update_buffer.len());
-            let peek_start = self.sync_state.update_buffer.len() - peek_len;
-            if contains_bytes(&self.sync_state.update_buffer[peek_start..], b"\x1b[?2026l") {
-                self.flush_synchronized_updates();
+            let mut ended = false;
+            for &byte in data {
+                ended |= self.sync_state.end_scan.step(byte);
+            }
+            // Past a cap the end marker is not coming: show what there is.
+            if ended
+                || self.sync_state.update_buffer.len() > MAX_SYNC_UPDATE_BYTES
+                || since.elapsed() > MAX_SYNC_UPDATE_AGE
+            {
+                // Off before the flush: only the buffered bytes (an end
+                // marker, RIS, a new begin) decide the mode afterwards.
+                self.sync_state.synchronized_updates = false;
+                return self.replay_synchronized_buffer();
             }
             return false;
         }
@@ -1330,6 +1422,17 @@ impl Terminal {
             self.filter_apc_and_advance(data);
         }
         self.cap_parsed_responses(responses_before);
+
+        if self.sync_state.synchronized_updates {
+            // The update began in this read, so the read may end partway into
+            // the marker that closes it.
+            let tail = data.iter().rposition(|&b| b == 0x1b).unwrap_or(data.len());
+            self.sync_state.end_scan = SyncEndScan::default();
+            for &byte in &data[tail..] {
+                self.sync_state.end_scan.step(byte);
+            }
+            self.sync_state.buffering_since = None;
+        }
 
         true
     }
@@ -1551,6 +1654,9 @@ impl Terminal {
     pub fn set_max_scrollback(&mut self, max_scrollback: usize) {
         self.sync_damage_generations();
         let excess = self.grid.set_max_scrollback(max_scrollback);
+        // The shrink stamps the primary grid only; the alternate one must not
+        // fall behind a generation a consumer already holds.
+        self.sync_damage_generations();
         // Graphics anchored in the scrollback follow the same shrink: the
         // dropped lines' images leave the store, survivors rebase.
         self.graphics

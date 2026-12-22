@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import sys
 
 import pytest
 import pytest_asyncio
@@ -669,25 +670,17 @@ def test_server_bind_error_duplicate_port(pty_terminal, streaming_port):
     server1.start()
     wait_for(lambda: port_open(streaming_port))
 
-    # Try to create another server on same port. A failed bind surfaces
-    # only on the server thread's log, so the observable is that the FIRST
-    # server keeps owning the port and serving clients afterwards.
     pty_terminal2 = PtyTerminal(80, 24)
     pty_terminal2.spawn_shell()
-    try:
-        server2 = StreamingServer(pty_terminal2, f"127.0.0.1:{streaming_port}")
+    server2 = StreamingServer(pty_terminal2, f"127.0.0.1:{streaming_port}")
+    with pytest.raises(OSError):
         server2.start()
-        server2.shutdown("test shutdown")
-    except RuntimeError:
-        # Also acceptable: PyStreamingServer's PyO3 bindings raise
-        # RuntimeError (PyRuntimeError) for construction/lifecycle
-        # failures (see src/python_bindings/streaming.rs).
-        pass
 
     assert port_open(streaming_port), "server1 still owns the port"
     with socket.create_connection(("127.0.0.1", streaming_port), timeout=2.0):
         pass
     server1.shutdown("test shutdown")
+    pty_terminal2.kill()
 
 
 def test_server_operations_after_stop(pty_terminal, streaming_port):
@@ -854,3 +847,111 @@ async def test_concurrent_read_write(pty_terminal, streaming_port):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "-m", "not slow"])
+
+
+def test_shutdown_closes_the_listener(pty_terminal, streaming_port):
+    """RC-016: after shutdown() new connections are refused."""
+    server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
+    server.start()
+    assert port_open(streaming_port)
+    server.shutdown("done")
+    assert not port_open(streaming_port)
+
+
+def test_dropping_the_server_closes_the_listener(pty_terminal, streaming_port):
+    """RC-016: an undisposed server does not outlive its last reference."""
+    server = StreamingServer(pty_terminal, f"127.0.0.1:{streaming_port}")
+    server.start()
+    del server
+    assert not port_open(streaming_port)
+
+
+def test_start_reports_bind_failures(pty_terminal):
+    """RC-083: start() raises instead of failing silently."""
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        addr = f"127.0.0.1:{taken.getsockname()[1]}"
+        with pytest.raises(OSError):
+            StreamingServer(pty_terminal, addr).start()
+    for bad in ("not an address", "127.0.0.1:99999", ""):
+        with pytest.raises(OSError):
+            StreamingServer(pty_terminal, bad).start()
+
+
+def test_start_reports_the_bound_port(pty_terminal):
+    """RC-083: with port 0, addr names the port that was bound."""
+    server = StreamingServer(pty_terminal, "127.0.0.1:0")
+    server.start()
+    port = int(server.addr.rsplit(":", 1)[1])
+    assert port != 0
+    assert port_open(port)
+    server.shutdown("done")
+
+
+def test_empty_api_key_is_refused():
+    """RC-084: an empty key would admit an empty X-API-Key header."""
+    for bad in ("", "  "):
+        with pytest.raises(ValueError):
+            StreamingConfig(api_key=bad)
+        config = StreamingConfig()
+        with pytest.raises(ValueError):
+            config.api_key = bad
+
+
+@pytest.mark.parametrize(
+    "kind,kwargs",
+    [("input", {"dat": "ls"}), ("resize", {"colz": 100}), ("resize", {"cols": 70000})],
+)
+def test_encode_client_message_rejects_unknown_keywords(kind, kwargs):
+    """RC-161."""
+    from par_term_emu_core_rust import encode_client_message
+
+    with pytest.raises(ValueError, match=next(iter(kwargs))):
+        encode_client_message(kind, **kwargs)
+
+
+def test_encode_server_message_rejects_oversize():
+    """RC-149."""
+    from par_term_emu_core_rust import encode_server_message
+
+    with pytest.raises(ValueError):
+        encode_server_message("output", data="x" * (10 * 1024 * 1024))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh and stty")
+@pytest.mark.asyncio
+async def test_two_servers_on_one_terminal_both_receive_output(streaming_port):
+    """RC-076: a server adds a listener instead of replacing the callback."""
+    pty = PtyTerminal(80, 24)
+    script = "stty -echo; printf ready; while read x; do echo mark-$x; done"
+    pty.spawn("/bin/sh", args=["-c", script])
+    assert pty.wait_for_text("ready", timeout=5.0)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        other_port = sock.getsockname()[1]
+    ports = [streaming_port, other_port]
+    servers = [StreamingServer(pty, f"127.0.0.1:{port}") for port in ports]
+
+    async def answer(websocket, marker: bytes) -> None:
+        while marker not in await websocket.recv():
+            pass
+
+    try:
+        for server, port in zip(servers, ports, strict=True):
+            server.start()
+            wait_for(lambda port=port: port_open(port))
+        async with (
+            websockets.connect(f"ws://127.0.0.1:{ports[0]}", close_timeout=1) as first,
+            websockets.connect(f"ws://127.0.0.1:{ports[1]}", close_timeout=1) as second,
+        ):
+            # Each greeting means that client is subscribed.
+            for websocket in (first, second):
+                await asyncio.wait_for(websocket.recv(), timeout=2.0)
+            pty.write_str("one\n")
+            await asyncio.wait_for(answer(first, b"mark-one"), timeout=3.0)
+            await asyncio.wait_for(answer(second, b"mark-one"), timeout=3.0)
+    finally:
+        for server in servers:
+            server.shutdown("done")
+        pty.kill()

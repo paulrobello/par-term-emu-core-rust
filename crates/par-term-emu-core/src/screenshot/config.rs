@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use super::error::{ScreenshotError, ScreenshotResult};
+
 /// Image format for screenshot output
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageFormat {
@@ -122,7 +124,46 @@ impl Default for ScreenshotConfig {
     }
 }
 
+/// Accepted `font_size` range in pixels.
+const FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=512.0;
+/// Accepted range of the line height and character width multipliers.
+const MULTIPLIER_RANGE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
+/// Largest accepted `padding_px`.
+const MAX_PADDING_PX: u32 = 4096;
+
 impl ScreenshotConfig {
+    /// Reject settings whose canvas or glyphs could not be allocated.
+    pub(super) fn validate(&self) -> ScreenshotResult<()> {
+        let check = |name: &str, value: f32, range: &std::ops::RangeInclusive<f32>| {
+            if range.contains(&value) {
+                return Ok(());
+            }
+            Err(ScreenshotError::InvalidConfig(format!(
+                "{name} must be between {} and {}, got {value}",
+                range.start(),
+                range.end()
+            )))
+        };
+        check("font_size", self.font_size, &FONT_SIZE_RANGE)?;
+        check(
+            "line_height_multiplier",
+            self.line_height_multiplier,
+            &MULTIPLIER_RANGE,
+        )?;
+        check(
+            "char_width_multiplier",
+            self.char_width_multiplier,
+            &MULTIPLIER_RANGE,
+        )?;
+        if self.padding_px > MAX_PADDING_PX {
+            return Err(ScreenshotError::InvalidConfig(format!(
+                "padding_px must be at most {MAX_PADDING_PX}, got {}",
+                self.padding_px
+            )));
+        }
+        Ok(())
+    }
+
     /// Create a new config with default values
     pub fn new() -> Self {
         Self::default()
@@ -201,15 +242,21 @@ impl ScreenshotConfig {
     }
 
     /// Set minimum contrast adjustment (0.0-1.0)
-    /// 0.0 = disabled, 0.5 = moderate, 1.0 = maximum
+    /// 0.0 = disabled, 0.5 = moderate, 1.0 = maximum. NaN keeps the current
+    /// value.
     pub fn with_minimum_contrast(mut self, contrast: f64) -> Self {
-        self.minimum_contrast = contrast.clamp(0.0, 1.0);
+        if !contrast.is_nan() {
+            self.minimum_contrast = contrast.clamp(0.0, 1.0);
+        }
         self
     }
 
-    /// Set faint text alpha (dim strength)
+    /// Set faint text alpha (dim strength), clamped to 0.0-1.0. NaN keeps the
+    /// current value.
     pub fn with_faint_text_alpha(mut self, alpha: f32) -> Self {
-        self.faint_text_alpha = alpha.clamp(0.0, 1.0);
+        if !alpha.is_nan() {
+            self.faint_text_alpha = alpha.clamp(0.0, 1.0);
+        }
         self
     }
 
@@ -468,6 +515,17 @@ mod tests {
     fn test_default_faint_text_alpha() {
         let config = ScreenshotConfig::default();
         assert!((config.faint_text_alpha - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn nan_keeps_the_current_alpha_and_contrast() {
+        let config = ScreenshotConfig::new()
+            .with_faint_text_alpha(0.25)
+            .with_minimum_contrast(0.75)
+            .with_faint_text_alpha(f32::NAN)
+            .with_minimum_contrast(f64::NAN);
+        assert_eq!(config.faint_text_alpha, 0.25);
+        assert_eq!(config.minimum_contrast, 0.75);
     }
 
     #[test]

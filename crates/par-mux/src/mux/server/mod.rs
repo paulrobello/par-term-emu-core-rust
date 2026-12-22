@@ -338,6 +338,9 @@ pub struct MuxServer {
     /// Test seam (Windows): where a test sends the accept thread's reports.
     #[cfg(all(test, windows))]
     accept_faults: Arc<Mutex<Option<crossbeam_channel::Sender<accept::AcceptReport>>>>,
+    /// Makes the persist worker's thread spawn fail.
+    #[cfg(test)]
+    fail_worker_spawn: bool,
 }
 
 /// The idle loops' backstop timeouts, for the tests that pin that an idle
@@ -419,6 +422,8 @@ impl MuxServer {
             idle: Arc::default(),
             #[cfg(all(test, windows))]
             accept_faults: Arc::default(),
+            #[cfg(test)]
+            fail_worker_spawn: false,
         })
     }
 
@@ -488,7 +493,9 @@ impl MuxServer {
     /// tests and in-process use. The daemon binary runs
     /// [`Self::run_persisting`] instead (D3.3).
     pub fn run(self) {
-        let _exit = self.run_with_state_path(None);
+        if let Err(err) = self.run_with_state_path(None) {
+            log::error!("par-mux: {err}");
+        }
         release_socket_path(&self.path);
     }
 
@@ -505,7 +512,23 @@ impl MuxServer {
     /// Callers resolve the path with
     /// [`crate::mux::persist::state_file_path`].
     pub fn run_persisting(self, state_path: PathBuf) {
+        if let Err(err) = self.try_run_persisting(state_path) {
+            log::error!("par-mux: {err}");
+        }
+    }
+
+    /// [`Self::run_persisting`], reporting a server that could not start its
+    /// worker threads. It has served nothing then, the state file is left as
+    /// it was, and the socket is released.
+    pub fn try_run_persisting(self, state_path: PathBuf) -> std::io::Result<()> {
         let exit = self.run_with_state_path(Some(state_path.clone()));
+        let exit = match exit {
+            Ok(exit) => exit,
+            Err(err) => {
+                release_socket_path(&self.path);
+                return Err(err);
+            }
+        };
         // The exit reason on the record: this line is the difference
         // between "the daemon died several times today" staying a mystery
         // and becoming a one-log-look diagnosis (the 2026-10-27 crash-loop
@@ -518,6 +541,9 @@ impl MuxServer {
                 LoopExit::Requested => "stop request",
             }
         );
+        // The final save needs descriptors, and no pane will want them.
+        #[cfg(unix)]
+        crate::mux::fd_reserve::release();
         let origin = match exit {
             LoopExit::Empty => SaveOrigin::ShutdownEmpty,
             LoopExit::Fault | LoopExit::Requested => SaveOrigin::Shutdown,
@@ -548,6 +574,7 @@ impl MuxServer {
         // then read a missing or stale state file (the intermittent
         // "fresh daemon came up empty" handoff bug).
         release_socket_path(&self.path);
+        Ok(())
     }
 
     /// A shareable handle to this server's shutdown flag (ARC-016): storing
@@ -572,7 +599,7 @@ impl MuxServer {
         self.shutdown.clone()
     }
 
-    fn run_with_state_path(&self, state_path: Option<PathBuf>) -> LoopExit {
+    fn run_with_state_path(&self, state_path: Option<PathBuf>) -> std::io::Result<LoopExit> {
         // The loop must be able to NOTICE a shutdown request while idle,
         // but `accept` transparently retries EINTR, so a blocking accept
         // never returns on a signal (observed: the daemon ignored SIGTERM
@@ -606,7 +633,7 @@ impl MuxServer {
                         "par-mux: cannot start the accept thread ({err}) — saving state and exiting"
                     );
                     self.shutdown.request();
-                    return LoopExit::Fault;
+                    return Ok(LoopExit::Fault);
                 }
             }
         };
@@ -614,11 +641,25 @@ impl MuxServer {
         // ARC-003: the persist worker owns serialization + fsync, off the
         // tree lock. Dispatch captures a PersistState under the lock (cheap
         // clones) and sends it here; bursts coalesce to the newest state.
-        let (persist_tx, persist_exit, persist_worker) =
-            match state_path.clone().map(spawn_persist_worker) {
-                Some((tx, exit, join)) => (Some(tx), Some(exit), Some(join)),
-                None => (None, None, None),
-            };
+        let (persist_tx, persist_exit, persist_worker) = match state_path
+            .clone()
+            .map(|path| {
+                #[cfg(test)]
+                if self.fail_worker_spawn {
+                    return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+                }
+                spawn_persist_worker(path)
+            })
+            .transpose()
+            .map_err(|err| {
+                std::io::Error::new(
+                    err.kind(),
+                    format!("cannot start the persist worker: {err}"),
+                )
+            })? {
+            Some((tx, exit, join)) => (Some(tx), Some(exit), Some(join)),
+            None => (None, None, None),
+        };
 
         // Linux + the shutdown-inhibit feature: hold a logind delay lock
         // and push a Shutdown save to the worker when the host announces
@@ -741,6 +782,16 @@ impl MuxServer {
                 // acceptance. tmux's server pauses accepting on
                 // ENFILE/EMFILE the same way. Held sockets keep working;
                 // new clients retry.
+                // A full table is what the reserve is for: give it up and
+                // accept the waiting connection at once.
+                Err(err)
+                    if is_transient_accept_fault(&err)
+                        && matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+                        && crate::mux::fd_reserve::release() =>
+                {
+                    log::warn!("par-mux: descriptors exhausted; serving from the reserve");
+                    None
+                }
                 Err(err) if is_transient_accept_fault(&err) => {
                     log::warn!("par-mux: accept backed off ({err}); still serving");
                     std::thread::sleep(ACCEPT_FAULT_BACKOFF);
@@ -858,7 +909,7 @@ impl MuxServer {
         // The socket file is unlinked by the mode's owner — `run` at once,
         // `run_persisting` only after its final save (see there for why the
         // order is load-bearing for --stop/--restart).
-        exit
+        Ok(exit)
     }
 
     /// Park the accept loop until something happens (IMP-004). On Unix that
@@ -1244,14 +1295,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                 output_epoch,
             );
             last_reap = Instant::now();
-            // Closed panes leave free pages inside the allocator's arenas
-            // that it does not return by itself. Once half of at least
-            // eight panes have closed since the last time, hand them back
-            // on every pass while that keeps releasing memory.
+        }
+        // Closed panes leave free pages inside the allocator's arenas
+        // that it does not return by itself. Once half of at least eight
+        // panes have closed since the last time, hand them back on every
+        // pass while that keeps releasing memory.
+        if reap_now || trim.is_active() {
             let panes = crate::mux::tree::with_tree(tree, |tree| tree.pane_count());
             if let Some(pass) = trim.note_panes(panes, Instant::now()) {
                 let before = crate::mux::allocator::resident_bytes();
-                if crate::mux::allocator::trim_memory() {
+                if crate::mux::allocator::TRIM_SUPPORTED {
+                    // A false return only says this call found nothing: pane
+                    // threads may still be freeing their grids.
+                    crate::mux::allocator::trim_memory();
                     if pass.first {
                         log::info!(
                             "par-mux: trimmed the allocator after panes closed \
@@ -1269,6 +1325,9 @@ fn run_cadence_loop(handles: &CadenceHandles) {
                     trim.stop();
                 }
             }
+        }
+        if trim.is_active() {
+            next = next.min(CADENCE_TICK);
         }
         next = next.min(reap_interval.saturating_sub(last_reap.elapsed()));
         // A pane whose output ended before its exit status was readable is
@@ -1361,7 +1420,7 @@ fn run_cadence_loop(handles: &CadenceHandles) {
 /// inbox sender, so the inbox closing is no exit signal.
 fn spawn_persist_worker(
     path: PathBuf,
-) -> (PersistTx, crossbeam_channel::Sender<()>, JoinHandle<()>) {
+) -> std::io::Result<(PersistTx, crossbeam_channel::Sender<()>, JoinHandle<()>)> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let join = std::thread::Builder::new()
@@ -1370,9 +1429,8 @@ fn spawn_persist_worker(
             persist_worker_loop(rx, exit_rx, &path, save_owned_state, || {
                 crate::mux::allocator::trim_memory();
             });
-        })
-        .expect("spawning the persist worker's thread");
-    (tx, exit_tx, join)
+        })?;
+    Ok((tx, exit_tx, join))
 }
 
 /// The worker's loop, generic over the write op and the release that follows

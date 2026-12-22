@@ -22,7 +22,7 @@ The observer pattern allows your application to receive terminal events immediat
 ### Key Concepts
 
 - **Push-based delivery**: Events are delivered via callbacks, not polling
-- **Snapshot dispatch**: Callbacks receive an owned snapshot of pending events, so no `Terminal` state is borrowed while they run
+- **Snapshot dispatch**: Callbacks receive an owned snapshot of pending events. Whether the terminal is still borrowed while they run depends on the API (see [Thread Safety](#thread-safety))
 - **Subscription filtering**: Observers can subscribe to specific event types
 - **Thread-safe**: Observers must implement `Send + Sync` since they may be called from different threads
 - **Dual delivery**: Both observers and `poll_events()` work simultaneously
@@ -73,7 +73,7 @@ Screen content and metadata changes:
 | `ModeChanged` | Terminal mode toggled (e.g., DECCKM, DECAWM) |
 | `GraphicsAdded` | Graphics image added |
 | `HyperlinkAdded` | Hyperlink detected |
-| `DirtyRegion` | Screen region needs redraw |
+| `DirtyRegion` | Reserved. Never emitted; use the damage APIs |
 | `ScreenCleared` | Screen cleared via ED (ESC[2J or ESC[3J) |
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
 | `UserVarChanged` | User variable set via OSC 1337 |
@@ -251,6 +251,8 @@ on_command_complete(term, lambda e: print(f"Exit code: {e.get('exit_code')}"))
 on_zone_change(term, lambda e: print(f"Zone {e['type']}: {e.get('zone_type')}"))
 ```
 
+`on_cwd_change` fires for OSC 7 only after `term.set_accept_osc7(True)`. The setting is off by default, because the reported directory comes from untrusted program output.
+
 ### Registration Methods
 
 | Method | Returns | Description |
@@ -280,7 +282,7 @@ typedef struct {
     void (*on_screen_event)(void* user_data, const char* event_text);
     // Called for ALL events (catch-all, diagnostic text)
     void (*on_event)(void* user_data, const char* event_text);
-    // Called for ALL events with the structured TermEvent (ABI v5)
+    // Called for ALL events with the structured TermEvent (ABI v4)
     void (*on_event_v2)(void* user_data, const TermEvent* event);
     // Opaque pointer passed to every callback
     void* user_data;
@@ -340,7 +342,7 @@ All observer events are delivered as Python dicts with a `"type"` key identifyin
 | `mode_changed` | `ModeChanged` | Screen |
 | `graphics_added` | `GraphicsAdded` | Screen |
 | `hyperlink_added` | `HyperlinkAdded` | Screen |
-| `dirty_region` | `DirtyRegion` | Screen |
+| `dirty_region` | `DirtyRegion` (reserved, never emitted) | Screen |
 | `screen_cleared` | `ScreenCleared` | Screen |
 | `cwd_changed` | `CwdChanged` | Environment |
 | `trigger_matched` | `TriggerMatched` | Screen |
@@ -561,7 +563,7 @@ Every event dict begins with `"type"`, followed by the event's fields. Values us
     "shell_type": "bash",  # None if unknown
 }
 
-# Dirty Region
+# Dirty Region (reserved: the library never emits it)
 {"type": "dirty_region", "first_row": 0, "last_row": 23}
 
 # Graphics Added
@@ -621,7 +623,11 @@ print(f"Polled {len(events)} events")
 
 ## Thread Safety
 
-Observers receive an owned snapshot of the pending events during `process()`, so no `Terminal` state is borrowed while callbacks run. This bounds — but does not eliminate — reentrancy risk: a callback that re-enters the terminal still contends with the in-flight `process()` call. Python observers drop reentrant events to avoid deadlocking on the terminal mutex (ARC-016).
+What a callback may do depends on how the events are delivered:
+
+- **Python:** `Terminal.process()`, `process_str()`, `resize()`, `resize_pixels()` and `flush_synchronized_updates()` release the terminal before they run observers, so a callback can call the terminal. Events that such a nested call raises are not dispatched to Python observers (ARC-016).
+- **Rust:** `Terminal::process()` dispatches while the terminal is mutably borrowed. `process_deferred()` returns a batch for you to `deliver()` afterwards.
+- **C:** callbacks run inside `ptec_terminal_feed` and `ptec_terminal_resize` while the terminal is mutably borrowed, and must not call any `ptec_terminal_*` function on the same handle.
 
 For full lock-free delivery, use `process_deferred()` and call `deliver()` on the returned batch after dropping the terminal lock.
 
@@ -630,7 +636,7 @@ Observers must be `Send + Sync` since they may be called from different threads 
 ## Best Practices
 
 - **Avoid blocking**: Observers should return quickly to avoid delaying subsequent events
-- **Error handling**: Observer callbacks should catch and log exceptions; uncaught exceptions may terminate the application
+- **Error handling**: An exception raised by a Python observer goes to `sys.unraisablehook` and does not stop processing. `KeyboardInterrupt` and `SystemExit` are raised to the caller of the `Terminal` method that delivered the event, when there is one
 - **Subscription filtering**: Use filters to reduce overhead when you only need specific events
 - **Observer lifetime**: Remove observers before dropping the terminal to avoid dangling callbacks
 - **Deferred work**: If an observer needs to perform heavy work, queue it for later processing rather than blocking the callback

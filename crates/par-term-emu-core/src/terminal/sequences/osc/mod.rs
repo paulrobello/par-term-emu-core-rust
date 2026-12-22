@@ -68,6 +68,15 @@ impl Terminal {
                     pointer::handle_osc_pointer(&mut self.pointer_state, &mut self.events, params)
                 }
                 "7" | "133" => shell::handle_osc_shell(shell::shell_ctx(self), command, params),
+                "8" if self.hyperlinks_need_sweep(params) => {
+                    self.sweep_hyperlinks();
+                    handle_osc_hyperlink(
+                        &mut self.hyperlink_state,
+                        &mut self.events,
+                        (self.cursor.row, self.cursor.col),
+                        params,
+                    )
+                }
                 "8" => handle_osc_hyperlink(
                     &mut self.hyperlink_state,
                     &mut self.events,
@@ -81,19 +90,41 @@ impl Terminal {
                     command,
                     params,
                 ),
-                "52" => clipboard::handle_osc_clipboard(
-                    &mut self.clipboard_state,
-                    &mut self.response_buffer,
-                    params,
-                ),
+                "52" => {
+                    if let Some((operation, mut content)) = clipboard::handle_osc_clipboard(
+                        &mut self.clipboard_state,
+                        &mut self.response_buffer,
+                        params,
+                    ) {
+                        // The log's history keeps what it is given, so bound
+                        // it as the event is bounded.
+                        if let Some(text) = &mut content {
+                            crate::terminal::sanitize_clipboard_content(
+                                text,
+                                self.clipboard_sync.max_event_bytes,
+                            );
+                        }
+                        self.record_clipboard_sync(
+                            crate::terminal::ClipboardTarget::Clipboard,
+                            operation,
+                            content,
+                            false,
+                        );
+                    }
+                }
                 "4" | "104" | "10" | "11" | "12" | "110" | "111" | "112" => {
+                    let before = self.theme.cell_colors();
                     color::handle_osc_color(
                         &mut self.theme,
                         &mut self.response_buffer,
                         self.security_state.disable_insecure_sequences,
                         command,
                         params,
-                    )
+                    );
+                    // Every cell naming a changed colour reads back differently.
+                    if before != self.theme.cell_colors() {
+                        self.invalidate_visible_screen();
+                    }
                 }
                 "1337" => self.handle_osc_iterm(command, params),
                 _ => {
@@ -101,6 +132,46 @@ impl Terminal {
                 }
             }
         }
+    }
+}
+
+/// cap: Seconds between sweeps of dead OSC 8 links.
+const HYPERLINK_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl Terminal {
+    /// Whether this OSC 8 names a new link the table has no room for, and
+    /// the last sweep is old enough to pay for another.
+    fn hyperlinks_need_sweep(&self, params: &[&[u8]]) -> bool {
+        if params.len() < 3 {
+            return false;
+        }
+        let url = params[2..].join(&b';');
+        let Ok(url) = std::str::from_utf8(&url) else {
+            return false;
+        };
+        let url = url.trim();
+        !url.is_empty()
+            && self.hyperlink_state.is_full_for(url)
+            && self.hyperlink_state.id_of(url).is_none()
+            && self
+                .hyperlink_state
+                .last_sweep
+                .is_none_or(|at| at.elapsed() >= HYPERLINK_SWEEP_INTERVAL)
+    }
+
+    /// Drop the links no cell of either screen or the scrollback refers to.
+    fn sweep_hyperlinks(&mut self) {
+        let mut live = std::collections::HashSet::new();
+        for grid in [&self.grid, &self.alt_grid] {
+            let history = (0..grid.scrollback_len()).filter_map(|i| grid.scrollback_line(i));
+            let screen = (0..grid.rows()).filter_map(|i| grid.row(i));
+            for line in history.chain(screen) {
+                live.extend(line.iter().filter_map(|cell| cell.flags.hyperlink_id));
+            }
+        }
+        self.hyperlink_state
+            .retain(|id| NonZeroU32::new(id).is_some_and(|id| live.contains(&id)));
+        self.hyperlink_state.last_sweep = Some(std::time::Instant::now());
     }
 }
 
@@ -134,20 +205,14 @@ pub(crate) fn handle_osc_hyperlink(
                 hyperlink_state.current_hyperlink_id = None;
             } else {
                 let id = hyperlink_state
-                    .hyperlinks
-                    .iter()
-                    .find(|(_, v)| v.as_str() == url)
-                    .map(|(k, _)| *k)
-                    .unwrap_or_else(|| {
-                        let id = hyperlink_state.next_hyperlink_id;
-                        hyperlink_state.hyperlinks.insert(id, url.to_string());
-                        hyperlink_state.next_hyperlink_id += 1;
-                        id
-                    });
-
+                    .id_of(url)
+                    .or_else(|| hyperlink_state.insert(url));
                 // id >= 1 (next_hyperlink_id starts at 1); store as the
                 // niche-optimized NonZeroU32 used on cells (ARC-010).
-                hyperlink_state.current_hyperlink_id = NonZeroU32::new(id);
+                hyperlink_state.current_hyperlink_id = id.and_then(NonZeroU32::new);
+                let Some(id) = id else {
+                    return;
+                };
 
                 events.push(crate::terminal::TerminalEvent::HyperlinkAdded {
                     url: url.to_string(),

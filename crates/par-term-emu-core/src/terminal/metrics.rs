@@ -6,6 +6,9 @@
 use std::collections::HashMap;
 
 /// Performance metrics for tracking terminal rendering performance
+/// Host-fed counters: `process()` does not update them. They change only
+/// through `record_frame_timing` (and, for [`ProfilingData`], the other
+/// `record_*` methods).
 #[derive(Debug, Clone, Default)]
 pub struct PerformanceMetrics {
     /// Total number of frames rendered

@@ -305,15 +305,20 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
         return None;
     };
     let mut out = std::io::stdout();
-    run_picker(
-        rows,
-        &mut out,
-        &mut conn::terminal_grid,
-        &mut || match crossterm::event::read() {
+    run_picker(rows, &mut out, &mut conn::terminal_grid, &mut || loop {
+        if super::lifecycle::pending_signal().is_some() {
+            break PickerKey::Abort;
+        }
+        match crossterm::event::poll(std::time::Duration::from_millis(100)) {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(_) => break PickerKey::Abort,
+        }
+        break match crossterm::event::read() {
             Ok(event) => picker_key(&event),
             Err(_) => PickerKey::Abort,
-        },
-    )
+        };
+    })
 }
 
 /// The attach entry's half, run BEFORE the attach connection exists:
@@ -346,7 +351,7 @@ pub(crate) fn picked_target_on_host(
     }
     let mut client = crate::mux::client::MuxClient::connect(socket).map_err(|_| None)?;
     super::targets::picked_target(
-        &mut |command| client.send_checked(command),
+        &mut |command| client.send_checked_timeout(command, conn::STARTUP_TIMEOUT),
         None,
         active,
         prefer_default,

@@ -48,10 +48,10 @@ pub struct SemanticSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrollback_text: Option<String>,
     /// Shell integration zones included in the snapshot
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub zones: Vec<ZoneInfo>,
     /// Command history entries included in the snapshot
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub commands: Vec<CommandInfo>,
     /// Current working directory
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,7 +63,7 @@ pub struct SemanticSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     /// Working directory change history
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub cwd_history: Vec<CwdChangeInfo>,
     /// Number of lines in the scrollback buffer
     pub scrollback_lines: usize,
@@ -285,15 +285,14 @@ mod tests {
 
         // None fields should be omitted
         assert!(!json.contains("scrollback_text"));
-        assert!(!json.contains("cwd"));
+        assert!(!json.contains("\"cwd\""));
         assert!(!json.contains("hostname"));
         assert!(!json.contains("username"));
 
-        // Empty vecs should be omitted (use quoted key format to avoid matching
-        // substrings like "total_zones" or "total_commands")
-        assert!(!json.contains("\"zones\""));
-        assert!(!json.contains("\"commands\""));
-        assert!(!json.contains("\"cwd_history\""));
+        // Empty vecs keep their documented keys.
+        assert!(json.contains("\"zones\":[]"));
+        assert!(json.contains("\"commands\":[]"));
+        assert!(json.contains("\"cwd_history\":[]"));
 
         // Required fields should always be present
         assert!(json.contains("timestamp"));
@@ -717,7 +716,7 @@ impl Terminal {
                 let mut output = String::from("<pre>\n");
                 for i in newest.rev() {
                     if let Some(line) = self.grid.scrollback_line(i) {
-                        let text = crate::text_utils::cells_to_text(line);
+                        let text = crate::text_utils::cells_to_plain_text(line);
                         output.push_str(&crate::text_utils::html_escape(&text));
                         output.push('\n');
                     }
@@ -923,8 +922,16 @@ impl Terminal {
                 .shell_integration
                 .cwd()
                 .map(|s| s.to_string()),
-            hostname: None, // Could be extracted from shell_integration
-            username: None, // Could be extracted from shell_integration
+            hostname: self
+                .shell_state
+                .shell_integration
+                .hostname()
+                .map(str::to_string),
+            username: self
+                .shell_state
+                .shell_integration
+                .username()
+                .map(str::to_string),
             cwd_history: Vec::new(),
             scrollback_lines: scrollback_len,
             total_zones: self.grid.zones().len(),
@@ -935,7 +942,76 @@ impl Terminal {
             snapshot.scrollback_text = Some(self.export_scrollback(ExportFormat::Plain, None));
         }
 
+        let max_commands = match scope {
+            SnapshotScope::Visible => 0,
+            SnapshotScope::Recent(n) => n,
+            SnapshotScope::Full => usize::MAX,
+        };
+        if max_commands > 0 {
+            snapshot.zones = self.snapshot_zones(max_commands);
+            snapshot.commands = self.snapshot_commands(max_commands);
+            let changes = &self.command_history_state.cwd_changes;
+            snapshot.cwd_history = changes[changes.len().saturating_sub(max_commands)..]
+                .iter()
+                .map(|c| CwdChangeInfo {
+                    old_cwd: c.old_cwd.clone(),
+                    new_cwd: c.new_cwd.clone(),
+                    hostname: c.hostname.clone(),
+                    username: c.username.clone(),
+                    timestamp: c.timestamp,
+                })
+                .collect();
+        }
+
         snapshot
+    }
+
+    /// Zones from the `max_prompts`-th newest prompt onwards.
+    fn snapshot_zones(&self, max_prompts: usize) -> Vec<ZoneInfo> {
+        let zones = self.grid.zones();
+        let start = zones
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, z)| z.zone_type == crate::zone::ZoneType::Prompt)
+            .nth(max_prompts - 1)
+            .map_or(0, |(i, _)| i);
+        zones[start..]
+            .iter()
+            .map(|z| ZoneInfo {
+                id: z.id,
+                zone_type: z.zone_type.to_string(),
+                abs_row_start: z.abs_row_start,
+                abs_row_end: z.abs_row_end,
+                text: self
+                    .extract_text_from_row_range(z.abs_row_start, z.abs_row_end)
+                    .unwrap_or_default(),
+                command: z.command.clone(),
+                exit_code: z.exit_code,
+                timestamp: z.timestamp,
+            })
+            .collect()
+    }
+
+    /// The newest `max_commands` commands, oldest first.
+    fn snapshot_commands(&self, max_commands: usize) -> Vec<CommandInfo> {
+        let history = &self.command_history_state.command_history;
+        (0..history.len().min(max_commands))
+            .rev()
+            .map(|newest| {
+                let c = &history[history.len() - 1 - newest];
+                CommandInfo {
+                    command: c.command.clone(),
+                    cwd: c.cwd.clone(),
+                    start_time: c.start_time,
+                    end_time: c.end_time,
+                    exit_code: c.exit_code,
+                    duration_ms: c.duration_ms,
+                    success: c.success,
+                    output: self.get_command_output(newest).map(|o| o.output),
+                }
+            })
+            .collect()
     }
 
     /// Capture a semantic snapshot and return it as a JSON string
@@ -1017,9 +1093,7 @@ impl Terminal {
 
     /// Export entire buffer (scrollback + current screen) with ANSI styling
     pub fn export_styled(&self) -> String {
-        // For now, just return plain text as a placeholder
-        // In a full implementation, this would include ANSI sequences
-        self.export_text()
+        super::export_snapshot::export_styled(&self.grid, self.active_grid())
     }
 
     /// Export the current screen as HTML

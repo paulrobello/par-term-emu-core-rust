@@ -2413,6 +2413,126 @@ fn input_queue_delivers_chunks_in_fifo_order() {
     }
 }
 
+/// Two writers: a multi-part write is never split, and the recording holds
+/// the chunks in the order the tty gets them.
+#[test]
+fn input_queue_keeps_parts_together_and_records_in_queue_order() {
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let session = new_test_session(80, 24, 100);
+    session.terminal_write().start_recording(None);
+    let sink = Sink::default();
+    let queue = InputWriterQueue::start(
+        Arc::new(Mutex::new(Box::new(sink.clone()))),
+        Arc::clone(&session.terminal),
+        Arc::clone(&session.recording_flag),
+    )
+    .expect("the drain thread starts");
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..2000 {
+                queue.write_parts(&[b"<", b"p", b">"]).expect("parts");
+            }
+        });
+        scope.spawn(|| {
+            for _ in 0..2000 {
+                queue.write(b".").expect("single");
+            }
+        });
+    });
+    queue.shutdown();
+
+    let written = sink.0.lock().clone();
+    assert_eq!(written.len(), 8000);
+    let text = String::from_utf8(written.clone()).expect("ascii");
+    assert_eq!(text.matches("<p>").count(), 2000, "a write split the parts");
+    let recording = session
+        .terminal_write()
+        .stop_recording()
+        .expect("recording");
+    let recorded: Vec<u8> = recording
+        .events
+        .iter()
+        .flat_map(|event| event.data.clone())
+        .collect();
+    assert!(
+        recorded == written,
+        "recording order differs from tty order"
+    );
+}
+
+/// Closing the queue releases a blocked sender while the drain thread is
+/// still stuck in the tty write, whatever the platform does with a dead
+/// child's tty.
+#[test]
+fn closing_the_input_queue_releases_a_sender_while_the_tty_is_stuck() {
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::{Duration, Instant};
+
+    struct Stuck(Receiver<()>);
+    impl Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            // Returns once the test drops the sender.
+            let _ = self.0.recv();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for abort in [true, false] {
+        let session = new_test_session(80, 24, 100);
+        let (release, stuck) = channel::<()>();
+        let queue = Arc::new(
+            InputWriterQueue::start(
+                Arc::new(Mutex::new(Box::new(Stuck(stuck)))),
+                Arc::clone(&session.terminal),
+                Arc::clone(&session.recording_flag),
+            )
+            .expect("the drain thread starts"),
+        );
+        let (result, results) = channel();
+        let writer = Arc::clone(&queue);
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                let written = writer.write(b"x").is_ok();
+                let _ = result.send(written);
+                if !written {
+                    return;
+                }
+            }
+        });
+        // One chunk in flight and a full queue behind it.
+        while results.recv_timeout(Duration::from_millis(500)) == Ok(true) {}
+
+        let started = Instant::now();
+        if abort {
+            queue.abort();
+        } else {
+            queue.shutdown();
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "abort={abort}");
+        let blocked = results.recv_timeout(Duration::from_secs(5));
+        drop(release);
+        assert_eq!(
+            blocked,
+            Ok(false),
+            "abort={abort}: the sender stayed blocked"
+        );
+    }
+}
+
 /// A tty write failure latches a sticky error: the enqueue-time call may
 /// return `Ok` (the drain thread fails asynchronously), but the next write
 /// reports the failure and the queue keeps consuming (no blocked senders).
@@ -2775,7 +2895,342 @@ fn redact_secret_assignments_unit_cases() {
         redact_secret_assignments("bash -c 'MY_TOKEN=x make dev'"),
         "bash -c 'MY_TOKEN=<redacted> make dev'"
     );
+    // The whole quoted value goes, spaces included (RC-135).
+    for (input, expected) in [
+        ("env MY_TOKEN='one two' x", "env MY_TOKEN=<redacted> x"),
+        ("MY_TOKEN=\"a b\"c d", "MY_TOKEN=<redacted> d"),
+        ("MY_TOKEN=a\\ b c", "MY_TOKEN=<redacted> c"),
+        ("MY_TOKEN='never closed x", "MY_TOKEN=<redacted>"),
+        ("true;MY_TOKEN=v sleep", "true;MY_TOKEN=<redacted> sleep"),
+        ("(MY_TOKEN=v sleep 2)", "(MY_TOKEN=<redacted> sleep 2)"),
+        ("a&&MY_TOKEN=v;b", "a&&MY_TOKEN=<redacted>;b"),
+        ("$(MY_TOKEN=v)", "$(MY_TOKEN=<redacted>)"),
+        ("MY_TOKEN+=v x", "MY_TOKEN+=<redacted> x"),
+        ("cmd --token v x", "cmd --token <redacted> x"),
+        ("cmd --api-key='a b' x", "cmd --api-key=<redacted> x"),
+        ("cmd --token --verbose", "cmd --token --verbose"),
+        ("'env' 'MY_TOKEN=a b' x", "'env' 'MY_TOKEN=<redacted>' x"),
+        ("sh -c 'MY_TOKEN=a b'", "sh -c 'MY_TOKEN=<redacted> b'"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected, "{input}");
+    }
+    assert_eq!(
+        super::lifecycle::redact_args(&["MY_TOKEN=a b", "--password", "c d", "e"]),
+        ["MY_TOKEN=<redacted>", "--password", "<redacted>", "e"]
+    );
     // Empty and separator-only strings pass through.
     assert!(matches!(redact_secret_assignments(""), Cow::Borrowed(_)));
     assert!(matches!(redact_secret_assignments("  "), Cow::Borrowed(_)));
+}
+
+/// RC-015: the reader recorded each chunk that `process_deferred` had already
+/// recorded.
+#[cfg(unix)]
+#[test]
+fn pty_recording_holds_each_output_chunk_once() {
+    let mut session = PtySession::new(80, 24, 100);
+    session.terminal().write().start_recording(None);
+    session.spawn("/bin/sh", &["-c", "echo ONE"]).unwrap();
+    session.wait().unwrap();
+    assert!(
+        session
+            .update_waiter()
+            .wait_until(std::time::Duration::from_secs(5), |t| t
+                .content()
+                .contains("ONE")),
+        "no output"
+    );
+    let recording = session.terminal().write().stop_recording().unwrap();
+    let output: Vec<u8> = recording
+        .events
+        .iter()
+        .filter(|e| e.event_type == crate::terminal::RecordingEventType::Output)
+        .flat_map(|e| e.data.clone())
+        .collect();
+    assert_eq!(String::from_utf8_lossy(&output), "ONE\r\n");
+}
+
+/// RC-098: portable-pty silently runs the child in `$HOME` instead.
+#[cfg(unix)]
+#[test]
+fn spawn_rejects_a_cwd_that_is_not_a_directory() {
+    for bad in ["/nonexistent-par-term-dir", "/etc/hosts"] {
+        let mut session = PtySession::new(80, 24, 100);
+        session.set_cwd(std::path::Path::new(bad));
+        let err = session.spawn("/bin/sh", &["-c", "pwd"]).unwrap_err();
+        assert!(err.to_string().contains(bad), "{err}");
+        assert!(!session.is_running());
+    }
+}
+
+/// RC-103: a forked child dropping its copy must not touch the parent's
+/// process or write to the shared tty.
+#[cfg(unix)]
+#[test]
+fn drop_in_a_forked_child_leaves_the_parents_process_running() {
+    let mut session = PtySession::new(80, 24, 100);
+    session.spawn("/bin/cat", &[]).unwrap();
+
+    // SAFETY: the child only drops the session and calls `_exit`; the parent
+    // bounds its lifetime below, so a hang after fork cannot outlive the test.
+    let forked = unsafe { libc::fork() };
+    assert!(forked >= 0, "fork failed");
+    if forked == 0 {
+        drop(session);
+        // SAFETY: terminates the forked child without running test teardown.
+        unsafe { libc::_exit(0) };
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut status = 0;
+    // SAFETY: `forked` is this test's own child and `status` is a live local.
+    while unsafe { libc::waitpid(forked, &mut status, libc::WNOHANG) } == 0 {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: as above; the child is still unreaped.
+            unsafe { libc::kill(forked, libc::SIGKILL) };
+            panic!("the forked child hung in drop");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(
+        session.try_wait().unwrap(),
+        None,
+        "the parent lost its child"
+    );
+}
+
+/// RC-162: a signal death must not read as `exit 1`.
+#[cfg(unix)]
+#[test]
+fn a_child_killed_by_a_signal_reports_the_negated_signal() {
+    for (script, expected) in [
+        ("kill -9 $$", -libc::SIGKILL),
+        ("kill -SEGV $$", -libc::SIGSEGV),
+        ("exit 1", 1),
+    ] {
+        let mut session = PtySession::new(80, 24, 100);
+        session.spawn("/bin/sh", &["-c", script]).unwrap();
+        assert_eq!(session.wait().unwrap(), expected, "{script}");
+    }
+}
+
+/// RC-076: a second consumer subscribes instead of replacing the first.
+#[cfg(unix)]
+#[test]
+fn output_listeners_add_to_the_callback_instead_of_replacing_it() {
+    let mut session = PtySession::new(80, 24, 100);
+    let seen: [Arc<Mutex<Vec<u8>>>; 3] = Default::default();
+    let sink = |buffer: &Arc<Mutex<Vec<u8>>>| -> OutputCallback {
+        let buffer = Arc::clone(buffer);
+        Arc::new(move |data: &[u8]| buffer.lock().extend_from_slice(data))
+    };
+    session.set_output_callback(sink(&seen[0]));
+    let first = session.add_output_listener(sink(&seen[1]));
+    session.add_output_listener(sink(&seen[2]));
+
+    session.fire_output_callback(b"a");
+    assert!(session.remove_output_listener(first));
+    assert!(!session.remove_output_listener(first));
+    session.spawn("/bin/sh", &["-c", "printf b"]).unwrap();
+    session.wait().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while seen[2].lock().len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert_eq!(*seen[0].lock(), b"ab");
+    assert_eq!(*seen[1].lock(), b"a");
+    assert_eq!(*seen[2].lock(), b"ab");
+}
+
+/// RC-135: a substitution is part of the value it appears in.
+#[test]
+fn redaction_covers_substitution_spans_in_a_value() {
+    use super::lifecycle::redact_secret_assignments;
+
+    for (input, expected) in [
+        ("KEY=$(echo secret); ls", "KEY=<redacted>; ls"),
+        ("KEY=ab$(x)cd; ls", "KEY=<redacted>; ls"),
+        ("KEY=`echo secret`; ls", "KEY=<redacted>; ls"),
+        ("KEY=ab`x y`cd ls", "KEY=<redacted> ls"),
+        ("KEY=$(a $(b c) d); ls", "KEY=<redacted>; ls"),
+        ("KEY=$(echo ')' \")\" s); ls", "KEY=<redacted>; ls"),
+        ("KEY=\"$(echo \")\" s)\"; ls", "KEY=<redacted>; ls"),
+        ("KEY=\"`echo \"a b\"`\"; ls", "KEY=<redacted>; ls"),
+        ("KEY=${X:-a b}cd; ls", "KEY=<redacted>; ls"),
+        ("KEY=$((1 + (2))); ls", "KEY=<redacted>; ls"),
+        ("KEY=(one two); ls", "KEY=<redacted>; ls"),
+        ("KEY=<(echo secret); ls", "KEY=<redacted>; ls"),
+        ("KEY=$(echo secret", "KEY=<redacted>"),
+        ("KEY=`echo secret; ls", "KEY=<redacted>"),
+        ("sh -c 'KEY=$(echo s) ls'", "sh -c 'KEY=<redacted> ls'"),
+        ("x --token $(echo s); ls", "x --token <redacted>; ls"),
+        ("x --token `echo s`; ls", "x --token <redacted>; ls"),
+        ("(KEY=v)", "(KEY=<redacted>)"),
+        ("echo `KEY=v`; ls", "echo `KEY=<redacted>`; ls"),
+        ("KEY=ab;cd ls", "KEY=<redacted> ls"),
+        ("'KEY=ab'cd ls", "'KEY=<redacted> ls"),
+        ("KEY=a;B_TOKEN=$(x y) ls", "KEY=<redacted> ls"),
+        ("x --token KEY=a<b ls", "x --token <redacted> ls"),
+        ("a=$(KEY=v)", "a=$(KEY=<redacted>)"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected, "{input}");
+    }
+    assert!(matches!(
+        redact_secret_assignments("echo $(date) ${HOME} `id`; A=$(b)"),
+        std::borrow::Cow::Borrowed(_)
+    ));
+}
+
+/// RC-036: a panic while processing one chunk, or in a host callback, must
+/// not end the reader thread.
+#[cfg(unix)]
+#[test]
+fn a_panic_while_handling_output_leaves_the_reader_running() {
+    let mut session = PtySession::new(80, 24, 100);
+    session.panic_on_output = Some("BOOM");
+    let exited = Arc::new(AtomicBool::new(false));
+    let exit_flag = Arc::clone(&exited);
+    session.set_exit_callback(Arc::new(move || {
+        exit_flag.store(true, Ordering::SeqCst);
+        panic!("injected exit callback panic");
+    }));
+    session.set_output_callback(Arc::new(|_| panic!("injected output callback panic")));
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    session.add_output_listener(Arc::new(|_| panic!("injected listener panic")));
+    session.add_output_listener(Arc::new(move |data: &[u8]| {
+        sink.lock().extend_from_slice(data)
+    }));
+    session
+        .spawn(
+            "/bin/sh",
+            &["-c", "echo BOOM; sleep 0.5; echo AFTER; exit 3"],
+        )
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !exited.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        exited.load(Ordering::SeqCst),
+        "the reader never saw the exit"
+    );
+    assert!(!session.is_running());
+    assert!(session.content().contains("AFTER"), "{}", session.content());
+    assert!(String::from_utf8_lossy(&heard.lock()).contains("AFTER"));
+    assert_eq!(session.wait().unwrap(), 3);
+}
+
+/// Input backpressure at the time of a teardown. The shell's background
+/// child ignores the hangup and keeps the tty open without reading it.
+/// Whether that leaves the drain thread blocked is up to the platform; the
+/// queue's own test covers a tty that stays stuck.
+#[cfg(unix)]
+mod blocked_input {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::{Duration, Instant};
+
+    const HELD_TTY: &str = "stty raw -echo; trap '' HUP; sleep 20 & printf ready; wait";
+
+    /// A session whose input queue is full, and the thread blocked on it.
+    fn blocked_session() -> (PtySession, u32, Receiver<usize>, usize) {
+        let mut session = new_test_session(80, 24, 100);
+        session
+            .spawn("/bin/sh", &["-c", HELD_TTY])
+            .expect("spawn sh");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.content().contains("ready") {
+            assert!(Instant::now() < deadline, "the child never became ready");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid = session.child_pid().expect("pid");
+        let input = session.input_handle().expect("input handle");
+        let sent = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&sent);
+        let (failed, failure) = channel();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if input.write(&[b'x'; 65536]).is_err() {
+                    let _ = failed.send(counter.load(Ordering::SeqCst));
+                    return;
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (mut seen, deadline) = (usize::MAX, Instant::now() + Duration::from_secs(5));
+        while seen != sent.load(Ordering::SeqCst) && Instant::now() < deadline {
+            seen = sent.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        assert!(seen < 200, "the write never blocked");
+        (session, pid, failure, seen)
+    }
+
+    /// The child is a session leader, so its pid names the whole group.
+    fn kill_group(pid: u32) {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", "--", &format!("-{pid}")])
+            .status();
+    }
+
+    fn assert_writer_fails(pid: u32, failure: &Receiver<usize>, blocked_at: usize) {
+        let result = failure.recv_timeout(Duration::from_secs(5));
+        kill_group(pid);
+        assert_eq!(
+            result.expect("the blocked write never returned"),
+            blocked_at,
+            "the blocked write itself reported success"
+        );
+    }
+
+    /// Run `teardown` on its own thread so that a hang fails the test.
+    fn assert_returns(pid: u32, teardown: impl FnOnce() + Send + 'static) {
+        let (done, finished) = channel();
+        std::thread::spawn(move || {
+            teardown();
+            let _ = done.send(());
+        });
+        let result = finished.recv_timeout(Duration::from_secs(8));
+        if result.is_err() {
+            kill_group(pid);
+        }
+        result.expect("teardown hung behind the blocked write");
+    }
+
+    #[test]
+    fn kill_releases_a_blocked_write() {
+        let (mut session, pid, failure, blocked_at) = blocked_session();
+        session.kill().expect("kill");
+        assert_writer_fails(pid, &failure, blocked_at);
+        assert!(matches!(
+            session.write(b"after"),
+            Err(PtyError::NotStartedError)
+        ));
+        assert_returns(pid, move || drop(session));
+    }
+
+    #[test]
+    fn drop_releases_a_blocked_write() {
+        let (session, pid, failure, blocked_at) = blocked_session();
+        assert_returns(pid, move || drop(session));
+        assert_writer_fails(pid, &failure, blocked_at);
+    }
+
+    #[test]
+    fn respawn_releases_a_blocked_write() {
+        let (mut session, pid, failure, blocked_at) = blocked_session();
+        assert_returns(pid, move || {
+            session.kill().expect("kill");
+            session
+                .spawn("/bin/sh", &["-c", "exit 0"])
+                .expect("respawn");
+        });
+        assert_writer_fails(pid, &failure, blocked_at);
+    }
 }

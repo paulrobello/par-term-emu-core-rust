@@ -60,7 +60,7 @@ impl Perform for Terminal {
         self.flush_print_run();
         debug::log_execute(byte);
         match byte {
-            b'\n' => self.write_char('\n'),
+            b'\n' | b'\x0b' | b'\x0c' => self.write_char('\n'),
             b'\r' => self.write_char('\r'),
             b'\t' => self.write_char('\t'),
             b'\x08' => self.write_char('\x08'),

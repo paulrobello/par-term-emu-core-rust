@@ -349,6 +349,29 @@ pub(super) fn resolve_cli_socket(cli: &Cli) -> std::path::PathBuf {
     path
 }
 
+/// The `state-dir` the daemon on `socket` runs with, through `show-options`.
+/// `Ok(None)` when no daemon answers the socket; an empty string when one
+/// does and uses the platform default. `Err` when a daemon is there but did
+/// not say.
+pub(super) fn daemon_state_dir(socket: &std::path::Path) -> std::io::Result<Option<String>> {
+    let Ok(mut client) = par_mux::mux::client::MuxClient::connect(socket) else {
+        return Ok(None);
+    };
+    let reply = client.send_checked("show-options")?;
+    reply
+        .body
+        .iter()
+        .filter(|_| reply.ok)
+        .find_map(|line| line.strip_prefix("state-dir="))
+        .map(|dir| Some(dir.to_string()))
+        .ok_or_else(|| {
+            std::io::Error::other(format!(
+                "show-options gave no state-dir: {}",
+                reply.body.join(" ")
+            ))
+        })
+}
+
 /// `par-mux status` (R2): the one-shot orientation — build stamp,
 /// workspaces, sessions, the displayed session, and the pane count, one
 /// plain line each. Client-side composition over the existing queries:
@@ -911,6 +934,26 @@ mod run_command_tests {
             [PRELUDE, "version"],
             "the failed prelude, then the read-only probe"
         );
+    }
+
+    /// A daemon that answers without naming its state dir is "unknown", not
+    /// "the default": `--restart` must not stop it on a guess.
+    #[test]
+    fn a_reply_without_a_state_dir_is_an_error() {
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("mute.sock");
+        let listener = bind_local_listener(&path).unwrap();
+        let holder = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(&mut stream), &mut line)
+                .unwrap();
+            stream
+                .write_all(b"%begin 1 1 1\nunknown command\n%error 1 1 1\n")
+                .unwrap();
+        });
+        assert!(daemon_state_dir(&path).is_err());
+        holder.join().unwrap();
     }
 
     /// PM-029: the prelude probe classifies a peer that writes the

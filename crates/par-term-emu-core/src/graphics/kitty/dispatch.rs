@@ -4,6 +4,11 @@
 use super::*;
 use crate::graphics::FrameEdit;
 
+/// The grid position a delete command's 1-based `x=`/`y=` cell names.
+fn one_based_cell(x: u32, y: u32) -> Option<(usize, usize)> {
+    Some(((x as usize).checked_sub(1)?, (y as usize).checked_sub(1)?))
+}
+
 impl KittyParser {
     /// Handle `a=d` (delete): resolve the delete target against the
     /// graphics store and remove matching placements/images. Follows the
@@ -108,39 +113,42 @@ impl KittyParser {
                     .retain(|(iid, _), _| !in_range(*iid));
             }
             KittyDeleteTarget::ByCell(x, y) => {
-                let cell = (x as usize, y as usize);
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| g.position == cell && g.protocol == GraphicProtocol::Kitty)
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store
-                    .placements
-                    .retain(|g| g.position != cell || g.protocol != GraphicProtocol::Kitty);
-            }
-            KittyDeleteTarget::ByCellZ(x, y, z) => {
-                let cell = (x as usize, y as usize);
+                let cell = one_based_cell(x, y);
                 affected.extend(
                     store
                         .placements
                         .iter()
                         .filter(|g| {
-                            g.position == cell
+                            Some(g.position) == cell && g.protocol == GraphicProtocol::Kitty
+                        })
+                        .filter_map(|g| g.kitty_image_id),
+                );
+                store
+                    .placements
+                    .retain(|g| Some(g.position) != cell || g.protocol != GraphicProtocol::Kitty);
+            }
+            KittyDeleteTarget::ByCellZ(x, y, z) => {
+                let cell = one_based_cell(x, y);
+                affected.extend(
+                    store
+                        .placements
+                        .iter()
+                        .filter(|g| {
+                            Some(g.position) == cell
                                 && g.protocol == GraphicProtocol::Kitty
                                 && g.placement.z_index == z
                         })
                         .filter_map(|g| g.kitty_image_id),
                 );
                 store.placements.retain(|g| {
-                    g.position != cell
+                    Some(g.position) != cell
                         || g.protocol != GraphicProtocol::Kitty
                         || g.placement.z_index != z
                 });
             }
             KittyDeleteTarget::ByColumn(col) => {
-                let target_col = col as usize;
+                // `usize::MAX` is past every placement.
+                let target_col = (col as usize).checked_sub(1).unwrap_or(usize::MAX);
                 affected.extend(
                     store
                         .placements
@@ -165,7 +173,7 @@ impl KittyParser {
                 });
             }
             KittyDeleteTarget::ByRow(row) => {
-                let target_row = row as usize;
+                let target_row = (row as usize).checked_sub(1).unwrap_or(usize::MAX);
                 affected.extend(
                     store
                         .placements

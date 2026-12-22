@@ -4,6 +4,7 @@
 //! erase pen (the SGR pen's `bg`, for BCE, and its border id), and — for ED
 //! 2/3 — the graphics store and event broker, not `&mut Terminal`.
 
+use super::window::RectArea;
 use crate::cell::PackedColor;
 use crate::color::Color;
 use crate::debug;
@@ -195,32 +196,19 @@ pub(crate) fn handle_decsca(modes: &mut TerminalModes, params: &Params) {
 /// DECSERA - Selective Erase Rectangular Area
 /// CSI Pt ; Pl ; Pb ; Pr $ {
 /// Erases characters in the specified rectangle that are NOT protected (guarded)
-pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, border_id: u32, params: &Params) {
+pub(super) fn handle_decsera(
+    grid: &mut Grid,
+    area: RectArea,
+    bg: Color,
+    border_id: u32,
+    params: &Params,
+) {
     let params_vec: Vec<u16> = params
         .iter()
         .flat_map(|subparams| subparams.iter().copied())
         .collect();
 
-    // Parameters: top, left, bottom, right (1-indexed, default to full screen)
-    let top = params_vec.first().copied().unwrap_or(1).max(1) as usize - 1;
-    let left = params_vec.get(1).copied().unwrap_or(1).max(1) as usize - 1;
-    let bottom = params_vec
-        .get(2)
-        .copied()
-        .map(|v| if v == 0 { grid.rows() as u16 } else { v })
-        .unwrap_or(grid.rows() as u16) as usize
-        - 1;
-    let right = params_vec
-        .get(3)
-        .copied()
-        .map(|v| if v == 0 { grid.cols() as u16 } else { v })
-        .unwrap_or(grid.cols() as u16) as usize
-        - 1;
-
-    let rows = grid.rows();
-    let cols = grid.cols();
-    let bottom = bottom.min(rows - 1);
-    let right = right.min(cols - 1);
+    let [top, left, bottom, right] = area.bounds(&params_vec, 0);
 
     // An empty or off-grid rectangle (left/top beyond the grid, or inverted
     // bounds) erases nothing; the pair-edge pass below indexes `cells[left]`.
@@ -263,7 +251,7 @@ pub(crate) fn handle_decsera(grid: &mut Grid, bg: Color, border_id: u32, params:
                 cells[left - 1].bg = packed;
                 cells[left - 1].border_id = border_id;
             }
-            if right + 1 < cols
+            if right + 1 < cells.len()
                 && cells[right + 1].flags.wide_char_spacer()
                 && !cells[right + 1].flags.guarded()
                 && !cells[right].flags.wide_char()

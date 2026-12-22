@@ -448,6 +448,37 @@ impl Grid {
         last_significant
     }
 
+    /// One logical line (the rows it wraps over) with SGR styling, ending in
+    /// the reset state. Trailing unstyled blanks are dropped, and a control
+    /// character held by a cell is written as a space. Borders and links are
+    /// not carried.
+    pub(crate) fn styled_logical_line(&self, rows: &[&[Cell]]) -> String {
+        let mut cells: Vec<Cell> = rows.concat();
+        for cell in &mut cells {
+            if cell.c.is_control() {
+                cell.c = ' ';
+            }
+            if cell.combining().iter().any(|c| c.is_control()) {
+                cell.combining = None;
+            }
+        }
+        let last_sig = self.find_last_significant(&cells);
+        let mut result = String::new();
+        let mut state = SgrState::reset();
+        if push_styled_cells_inner(
+            &mut result,
+            &cells,
+            last_sig,
+            &mut state,
+            None,
+            None,
+            self.cols,
+        ) {
+            result.push_str("\x1b[0m");
+        }
+        result
+    }
+
     /// Export the entire buffer with ANSI styling. Cell borders are not
     /// carried: a bordered blank cell is still significant, but no pen
     /// commands are sent. See [`Self::export_styled_buffer_with_borders`].

@@ -11,6 +11,15 @@ use crate::terminal::notification::Urgency;
 use crate::terminal::progress::{ProgressBar, ProgressBarCommand, ProgressState};
 use crate::terminal::{EventBroker, Notification, NotificationState, ProgressBellState};
 
+/// cap: Unfinished OSC 99 notifications held at once; the oldest is dropped.
+const MAX_PENDING_NOTIFICATIONS: usize = 32;
+
+/// cap: Bytes of an OSC 99 id, or of one chunk's action list.
+const MAX_NOTIFICATION_KEY_BYTES: usize = 1024;
+
+/// cap: Title or body bytes collected for one unfinished OSC 99 notification.
+const MAX_PENDING_NOTIFICATION_BYTES: usize = 64 * 1024;
+
 pub(crate) fn handle_osc_notify(
     notifications: &mut NotificationState,
     progress: &mut ProgressBellState,
@@ -137,17 +146,36 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
         String::from_utf8_lossy(&payload_bytes).into_owned()
     };
 
+    let id_bytes = id.as_ref().map_or(0, String::len);
+    let action_bytes = actions
+        .as_ref()
+        .map_or(0, |list| list.iter().map(|a| a.len() + 1).sum());
+    if id_bytes > MAX_NOTIFICATION_KEY_BYTES || action_bytes > MAX_NOTIFICATION_KEY_BYTES {
+        return;
+    }
+
     let key = id.clone().unwrap_or_default();
+    // Chunks of a notification that never finishes must not accumulate.
+    if !notifications.osc99_pending.contains_key(&key) {
+        while notifications.osc99_order.len() >= MAX_PENDING_NOTIFICATIONS {
+            if let Some(oldest) = notifications.osc99_order.pop_front() {
+                notifications.osc99_pending.remove(&oldest);
+            }
+        }
+        notifications.osc99_order.push_back(key.clone());
+    }
     let entry = notifications.osc99_pending.entry(key.clone()).or_default();
 
     if id.is_some() {
         entry.id = id;
     }
-    if is_body {
-        entry.body.push_str(&payload_text);
+    let text = if is_body {
+        &mut entry.body
     } else {
-        entry.title.push_str(&payload_text);
-    }
+        &mut entry.title
+    };
+    let room = MAX_PENDING_NOTIFICATION_BYTES.saturating_sub(text.len());
+    text.push_str(&payload_text[..payload_text.floor_char_boundary(room)]);
     if let Some(u) = urgency {
         entry.urgency = u;
     }
@@ -159,6 +187,7 @@ pub(crate) fn handle_osc99(notifications: &mut NotificationState, params: &[&[u8
         return;
     }
 
+    notifications.osc99_order.retain(|k| *k != key);
     if let Some(partial) = notifications.osc99_pending.remove(&key) {
         // No explicit body chunk arrived: treat the accumulated title text
         // as the message, mirroring OSC 9/777's single-string semantics.

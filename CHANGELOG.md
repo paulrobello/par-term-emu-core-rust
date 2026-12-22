@@ -7,6 +7,216 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- C ABI version 8. `TermModeState` grew from 20 to 24 bytes when
+  `drop_target` was added while the version still read 7, so embedders must
+  recompile against the new header. (RC-038)
+- streaming: an empty API key is refused at startup instead of accepting an
+  empty `X-API-Key` header. (RC-110, RC-084)
+- streaming: `StreamingServer.start()` binds before it returns and raises
+  `OSError` when it cannot, and `shutdown()` is final: it closes the port
+  and the server cannot be started again. (RC-016, RC-083)
+- python: `RegexMatch` rows are signed, so a scrollback match has a negative
+  row (-1 is just above the screen). `search_scrollback` counts rows the
+  same way and `max_lines` searches the newest lines. (RC-066, RC-070)
+- python: calls that used to panic, abort or silently accept bad input now
+  raise. `ValueError`: grid sizes above 65535 per side or 4,000,000 cells, a
+  NaN timeout, unknown event kinds, an unknown coprocess restart policy, an
+  unknown coprocess id in stop, write and read calls (was `RuntimeError`;
+  `coprocess_status` still returns `None`), invalid screenshot settings (font
+  size 1-512, spacing multipliers 0.1-10, padding up to 4096, and 100 million
+  pixels for raster formats), and out-of-range integer keywords or unknown
+  keywords with a non-empty, non-zero value to
+  `encode_server_message`/`encode_client_message`. `RuntimeError`:
+  `import_graphics_json` data with a zero cell size. A non-callable observer
+  raises `TypeError`. (RC-086, RC-089, RC-090, RC-092, RC-101, RC-160,
+  RC-161, RC-164)
+- pty: a child killed by a signal reports the negated signal number, not 1,
+  also in par-mux's `%pane-exited`. `spawn` with a `cwd` that is missing or
+  is not a directory fails instead of starting in the home directory.
+  (RC-098, RC-162)
+
+### Security
+- graphics: a huge Kitty `r=`/`c=` placement no longer stalls the parser,
+  `screenshot()`, or every pane of par-mux and the streamer. Cursor
+  movement after a Kitty placement stops after 1024 line feeds. (RC-001, RC-013, RC-014)
+- terminal: crafted OSC colour specs, a cursor saved on the alternate
+  screen before a shrinking resize, and non-ASCII colour strings no longer
+  panic. A parser or callback panic no longer stops the PTY reader, and the
+  daemon and streamer logs record where a panic happened without its
+  message. (RC-002, RC-003, RC-036, RC-088)
+- terminal: bounded combining marks per cell (32), OSC 8 links, user
+  variables, pending OSC 99 notifications, named progress bars, the event
+  queue (by bytes) and unfinished synchronized updates. (RC-004, RC-020,
+  RC-040, RC-041, RC-072, RC-128)
+- terminal: `DECFRA` refuses control characters, so program output can no
+  longer store escape sequences that reappear in exports. (RC-022)
+- streaming: on the WebSocket-only listeners (without `enable_http`),
+  half-open connections can no longer lock out real viewers: the
+  pre-upgrade limit evicts the oldest pending handshake. (RC-112)
+- streaming: HTTP Basic Auth now challenges the page load, and a successful
+  page login issues a session cookie that opens the `/ws` upgrade from the
+  same origin, so WebKit, which sends no `Authorization` header on a
+  WebSocket, can connect too. (RC-031)
+- web: pastes can no longer end their own bracket, typed text is never
+  echoed locally (so passwords stay hidden), and another viewer's selection
+  no longer writes your clipboard. (RC-026, RC-027, RC-029, RC-126)
+- attach: new `[client] pane-clipboard` and `pane-hyperlinks` settings turn
+  off the pane's OSC 52 clipboard writes and OSC 8 links in render mode.
+  (RC-060)
+- mux: plugin manifest bytes can no longer drive the operator's terminal,
+  plugin installs copy only regular files inside the source (256 MiB and
+  10,000 entries at most), and a client that does not read its replies is
+  no longer read from. (RC-005, RC-007, RC-054)
+- pty: `PTY_SPAWN` log lines redact whole secret values, including quoted
+  values with spaces and substitutions. (RC-135)
+
+### Added
+- C FFI: `ptec_terminal_set_cell_borders` and
+  `ptec_terminal_set_accept_osc7`. (RC-043)
+- core: `add_output_listener` on `PtySession`, which does not replace the
+  output callback, and public `MAX_COMBINING_MARKS` and
+  `flush_synchronized_updates_deferred`.
+
+### Changed
+- attach: startup gives up after 5 seconds with a stopped daemon, the
+  render client reconnects after an eviction, TERM, HUP, INT and QUIT exit with 128 + N
+  through the terminal restore, and a panic exits 101 with its message
+  visible. (RC-056, RC-061, RC-063, RC-145, RC-146)
+- mux: ambiguous names are reported with their candidates, names that would
+  be stored empty or look like an id are refused, a value flag with no value
+  is a usage error, removing an unknown machine exits 2, and a resize
+  leaves every pane at least one cell while the window has room. (RC-062, RC-133, RC-134, RC-137, RC-142, RC-143)
+- mux: a window can no longer be split past 60 levels, and `load-layout`
+  refuses a deeper layout. (RC-006)
+- mux: the daemon list marks a silent server `(not responding)` after one
+  second. (RC-061)
+- web: keys and characters appear only when the server echoes them, a notice
+  says input is ignored while not connected, and the page forwards
+  `?session`, `?preset` and `?readonly=true` (or `=1`) to the server; a bare
+  `?readonly` is not read-only. A program that enables only the
+  1005 or 1015 mouse encoding gets the default encoding. (RC-026, RC-027, RC-028, RC-034, RC-125)
+- web: inflated frames up to 64 MiB are accepted (16 MiB compressed), and a
+  dropped frame is reported. (RC-025)
+
+### Fixed
+- terminal: synchronized updates end however the closing sequence arrives,
+  and recorded output is stored once. (RC-015, RC-020)
+- terminal: a UTF-8 character split across two reads is kept. (RC-021)
+- terminal: left and right margins (`DECSLRM`) now apply to wrapping,
+  editing, scrolling and cursor motion. Setting them homes the cursor,
+  turning mode 69 off or changing the width forgets them, and margins read
+  from a snapshot are clamped. (RC-115, RC-170)
+- terminal: `IND`, `NEL`, `RI` and the cursor-up and down sequences respect
+  the scroll region, unimplemented private-marker CSI forms are ignored, and
+  `VT` and `FF` act as line feeds. (RC-114, RC-116, RC-167)
+- terminal: rectangle operations are bounded by the grid and follow origin
+  mode, and `DECRC` after a shrinking resize stays on screen. (RC-091,
+  RC-119, RC-170)
+- terminal: palette and default-colour changes and `XTPOPCOLORS` report
+  damage, OSC 10/11 queries report the colours in use, SGR colour values
+  above 255 are ignored, wide cells stay paired, and a rejected wide
+  character no longer shifts the row. (RC-039, RC-046, RC-168, RC-169)
+- terminal: each command zone closes once, `SizeChanged` is now emitted,
+  OSC 52 writes reach the clipboard sync log, `record_clipboard_sync` no
+  longer panics on a multi-byte cut, and `RemoteHost` with no known
+  directory publishes none instead of `/`. `RemoteHostTransition` also
+  fires when only the user changes. (RC-042, RC-074, RC-078, RC-082, RC-132)
+- shell integration: bash sends `OSC 133;C` with the command text before the
+  command runs, not after its output. (RC-117)
+- search and export: `export_text()` and `export_styled()` write scrollback
+  oldest first with wrapped rows joined (`export_scrollback()` stays newest
+  first), `export_styled()` carries SGR styling, search and URL detection
+  report screen columns without panicking on non-ASCII text, `regex_search`
+  covers scrollback, and selections keep wide characters and their column
+  order. (RC-023, RC-065, RC-067, RC-068, RC-069, RC-081, RC-118, RC-147)
+- graphics: Kitty deletes by cell, column and row count from 1, image hit
+  tests cover the whole image, and cells are never zero-sized. (RC-113,
+  RC-120, RC-157, RC-159)
+- recording and macros: typed text keeps its case and is not turned into key
+  names, asciicast export keeps split characters and markers and writes v2
+  resize events as `"COLSxROWS"`, and delays no longer wrap around.
+  (RC-012, RC-099, RC-100, RC-102, RC-165)
+- query and key encoding: Alt sends an ESC prefix on Backspace, Enter, Tab
+  and Escape unless the Option mode is Normal, invalid code points encode to
+  nothing, command output stops before the next prompt, `Recent` and `Full`
+  semantic snapshots include zones, commands and cwd history, compliance tests run real checks,
+  benchmarks no longer write to the caller's terminal, colour helpers use the right formulas,
+  and damage merging keeps disjoint regions apart. (RC-071, RC-073, RC-075,
+  RC-079, RC-080, RC-130, RC-153, RC-154, RC-155, RC-159)
+- python: `PtyTerminal` works from any thread. No method is refused with
+  "Already borrowed" while another thread is in `wait()`, which follows a
+  child respawned meanwhile, and `wait()`, `kill()` and coprocess calls
+  release the GIL. (RC-017, RC-093)
+- pty: `kill()` ends a `write()` blocked on a child that reads nothing, also
+  in par-mux. The blocked write raises and queued input is dropped. (RC-093)
+- python: observers run by `process()`, `process_str()`, `resize()` and
+  `resize_pixels()` and `flush_synchronized_updates()` can call the terminal, observer exceptions
+  are reported (`KeyboardInterrupt` and `SystemExit` reach the caller),
+  async observers wake their loop, observer cycles are collected, and a
+  negative position returns `None`. (RC-094, RC-095, RC-096, RC-097, RC-163)
+- pty: `spawn(cwd=...)` applies to that spawn only, and a forked child no
+  longer kills the parent's process on exit. (RC-098, RC-103)
+- coprocess: it never blocks the terminal, keeps unread output (up to 10,000 lines or
+  8 MiB per stream, oldest dropped), bounds
+  lines at 1 MiB, survives invalid UTF-8, and restarts while the terminal is
+  quiet (at least 200 ms apart). (RC-018, RC-019, RC-085, RC-086, RC-087)
+- C FFI: feed and resize discard events after dispatch, rows wider than the
+  screen stay readable in scrollback, the alternate screen reports no
+  scrollback, and damage queries see edits after a capacity change made on
+  the alternate screen. (RC-037, RC-040, RC-047, RC-131)
+- streaming: a refresh keeps input modes, origin mode, the scroll region, the
+  cursor and scrollback, dropping the oldest lines to keep the snapshot within
+  1 MiB. `par-term-streamer` announces the terminal's actual size, including
+  resizes no client asked for, and no longer rebroadcasts a request that
+  changes nothing. A bad WebSocket version or key is answered on the
+  WebSocket-only listeners, a refused session is explained on the
+  `enable_http` `/ws` route, `send_output` calls too large for one frame
+  (about 9 MiB) return an error, and a non-UTF-8 environment variable no
+  longer panics startup. (RC-030, RC-042, RC-107, RC-109, RC-111, RC-149,
+  RC-173)
+- web: one WebSocket per page, one report per mouse click and key tap, the
+  URL box applies on Enter or Reconnect, images and split characters render,
+  terminal queries are left to the server, macros stop when stopped, keep
+  other tabs' saves and report failed ones, and the font recovers after a
+  narrow window. On-screen modifiers apply to special keys and device-keyboard
+  input, and macro templates expand without Enter. (RC-024, RC-028, RC-032, RC-033, RC-035, RC-121, RC-122,
+  RC-123, RC-124, RC-127, RC-171, RC-172)
+- attach: copy mode reads rows as cells and handles control keys, block and
+  multi-line selections and wide text; chrome no longer panics or drops wide
+  characters in small terminals; `y` without a selection yanks the
+  cursor line, and one yank writes the clipboard once.
+  (RC-009, RC-010, RC-011, RC-055, RC-057, RC-058, RC-059, RC-064, RC-139,
+  RC-140)
+- mux: one pane that cannot spawn no longer discards the saved session
+  tree, a state file or layout stays loadable, a FIFO at the state path does
+  not block startup, and a save past `RLIMIT_FSIZE` fails instead of killing
+  the daemon. (RC-006, RC-008, RC-053, RC-138)
+- mux: a full descriptor table still leaves room for control clients,
+  on Linux (glibc) the daemon keeps trimming after half of eight or more
+  panes close until their memory is returned, a persist worker that cannot
+  start is a startup error, and a deleted working directory falls back.
+  (RC-049, RC-106, RC-108, RC-136)
+- mux CLI: unless a state dir is already set, plugin commands and `--restart`
+  ask the daemon on the named socket for it. On Unix a plugin hook still
+  running at its timeout, a reload or a daemon stop is killed with its whole
+  process group. A failure to write command, machine, plugin, schema or
+  completion output is reported instead of panicking. (RC-050, RC-051,
+  RC-052, RC-141)
+- docs: the FFI, Python, streaming and macro documents match the code, and
+  the download example no longer writes to a path chosen by the remote
+  program. (RC-044, RC-045, RC-048, RC-077, RC-104, RC-105, RC-150, RC-158)
+- python: the type stubs declare setters only for writable properties, and
+  the docstrings say which `StreamingConfig` settings have no effect on a
+  Python server (`initial_cols`, `initial_rows`, the `system_stats`
+  broadcast). (RC-148, RC-152, RC-166)
+- streaming: a `StreamingServer` listens beside the terminal's output
+  callback instead of replacing it, two servers can share one terminal, and
+  the server keeps its `PtyTerminal` and child alive until `shutdown()` or
+  drop. (RC-076)
+- schema: `--print-schema` and `list-commands -J` list `send-keys` `-l` and
+  `-H`. (RC-144)
+
 ## [0.100.5] - 2026-12-21
 
 ### Fixed

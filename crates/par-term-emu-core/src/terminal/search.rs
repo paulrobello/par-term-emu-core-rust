@@ -44,7 +44,8 @@ pub enum DetectedItem {
 /// Regex match with position and captured groups
 #[derive(Debug, Clone)]
 pub struct RegexMatch {
-    /// Row where match starts
+    /// Row where match starts. A scrollback row is negative (-1 is directly
+    /// above the screen), stored two's-complement: read it as `row as isize`.
     pub row: usize,
     /// Column where match starts
     pub col: usize,
@@ -88,6 +89,7 @@ impl Default for RegexSearchOptions {
 }
 
 use crate::terminal::Terminal;
+use crate::text_utils::{cols_text, fold_case, RowText};
 
 impl Terminal {
     // === Feature 15: Regex Search in Scrollback ===
@@ -107,59 +109,61 @@ impl Terminal {
         let re = builder.build().map_err(|e| e.to_string())?;
         self.search.current_regex_pattern = Some(pattern.to_string());
 
-        let mut all_content = Vec::new();
         let grid = self.active_grid();
 
-        // Collect content based on options
         let start_row = if options.include_scrollback {
             -(grid.scrollback_len() as isize)
         } else {
             0
         };
-
-        for row in start_row..(grid.rows() as isize) {
-            let row_text = grid.row_text(row as usize);
-            all_content.push((row, row_text));
+        // Walk in result order so `max_matches` keeps the right end.
+        let mut rows: Vec<isize> = (start_row..grid.rows() as isize).collect();
+        if options.reverse {
+            rows.reverse();
         }
 
         let mut matches = Vec::new();
-        for (row_idx, text) in all_content {
-            for caps in re.captures_iter(&text) {
+        for row in rows {
+            let cells = match usize::try_from(row) {
+                Ok(screen_row) => grid.row(screen_row),
+                // Row -1 is the newest scrollback line.
+                Err(_) => grid.scrollback_line(grid.scrollback_len() - row.unsigned_abs()),
+            };
+            let line = RowText::new(cells.unwrap_or(&[]));
+            let mut row_matches = Vec::new();
+            for caps in re.captures_iter(&line.text) {
                 if let Some(m) = caps.get(0) {
-                    let mut captures = Vec::new();
-                    for i in 0..caps.len() {
-                        captures.push(
+                    let captures = (0..caps.len())
+                        .map(|i| {
                             caps.get(i)
                                 .map(|c| c.as_str().to_string())
-                                .unwrap_or_default(),
-                        );
-                    }
-
-                    let char_start = text[..m.start()].chars().count();
-                    let char_len = m.as_str().chars().count();
-
-                    matches.push(RegexMatch {
-                        row: row_idx as usize,
-                        col: char_start,
-                        end_row: row_idx as usize,
-                        end_col: char_start + char_len,
-                        length: char_len,
+                                .unwrap_or_default()
+                        })
+                        .collect();
+                    let col = line.col_at(m.start());
+                    row_matches.push(RegexMatch {
+                        row: row as usize,
+                        col,
+                        end_row: row as usize,
+                        end_col: if m.is_empty() {
+                            col
+                        } else {
+                            line.end_col_at(m.end())
+                        },
+                        length: m.as_str().chars().count(),
                         text: m.as_str().to_string(),
                         captures,
                     });
-
-                    if options.max_matches > 0 && matches.len() >= options.max_matches {
-                        break;
-                    }
                 }
             }
+            if options.reverse {
+                row_matches.reverse();
+            }
+            matches.append(&mut row_matches);
             if options.max_matches > 0 && matches.len() >= options.max_matches {
+                matches.truncate(options.max_matches);
                 break;
             }
-        }
-
-        if options.reverse {
-            matches.reverse();
         }
 
         self.search.regex_matches = matches.clone();
@@ -206,15 +210,8 @@ impl Terminal {
         self.search
             .regex_matches
             .iter()
-            .find(|m| {
-                if m.row > from_row {
-                    true
-                } else if m.row == from_row {
-                    m.col > from_col
-                } else {
-                    false
-                }
-            })
+            .filter(|m| (m.row as isize, m.col) > (from_row as isize, from_col))
+            .min_by_key(|m| (m.row as isize, m.col))
             .cloned()
     }
 
@@ -223,26 +220,38 @@ impl Terminal {
         self.search
             .regex_matches
             .iter()
-            .rev()
-            .find(|m| {
-                if m.row < from_row {
-                    true
-                } else if m.row == from_row {
-                    m.col < from_col
-                } else {
-                    false
-                }
-            })
+            .filter(|m| (m.row as isize, m.col) < (from_row as isize, from_col))
+            .max_by_key(|m| (m.row as isize, m.col))
             .cloned()
     }
 
     // === Search Methods ===
 
-    /// Convert a byte offset within a string to a character (grapheme) offset.
-    /// This is needed because `String::find()` returns byte offsets, but terminal
-    /// columns are based on character positions.
-    fn byte_offset_to_char_offset(s: &str, byte_offset: usize) -> usize {
-        s[..byte_offset].chars().count()
+    /// Non-overlapping occurrences of `query` in one row. `col` is the
+    /// screen column of the match and `length` its length in characters.
+    fn matches_in_row(
+        line: &[crate::cell::Cell],
+        row: isize,
+        query: &str,
+        case_sensitive: bool,
+        out: &mut Vec<SearchMatch>,
+    ) {
+        let (haystack, needle) = if case_sensitive {
+            (RowText::new(line), query.to_string())
+        } else {
+            (RowText::folded(line), fold_case(query))
+        };
+        let length = query.chars().count();
+        for (start, found) in haystack.text.match_indices(&needle) {
+            let col = haystack.col_at(start);
+            let end_col = haystack.end_col_at(start + found.len());
+            out.push(SearchMatch {
+                row,
+                col,
+                length,
+                text: cols_text(line, col, end_col),
+            });
+        }
     }
 
     /// Search for text in the visible screen area
@@ -260,46 +269,9 @@ impl Terminal {
         }
 
         let grid = self.active_grid();
-        let search_query = if case_sensitive {
-            query.to_string()
-        } else {
-            query.to_lowercase()
-        };
-
         for row in 0..grid.rows() {
             if let Some(line) = grid.row(row) {
-                let line_text = crate::text_utils::cells_to_text(line);
-                let search_text = if case_sensitive {
-                    line_text.clone()
-                } else {
-                    line_text.to_lowercase()
-                };
-
-                // Use byte offsets for String::find(), but convert to char offsets for results
-                let query_char_len = query.chars().count();
-                let mut start_byte = 0;
-                while let Some(pos) = search_text[start_byte..].find(&search_query) {
-                    let match_byte_offset = start_byte + pos;
-                    let char_column =
-                        Self::byte_offset_to_char_offset(&search_text, match_byte_offset);
-
-                    // Extract matched text using character iteration
-                    let matched_text: String = line_text
-                        .chars()
-                        .skip(char_column)
-                        .take(query_char_len)
-                        .collect();
-
-                    matches.push(SearchMatch {
-                        row: row as isize,
-                        col: char_column,
-                        length: query_char_len,
-                        text: matched_text,
-                    });
-
-                    // Advance by at least 1 byte (or the query length in bytes) to find next match
-                    start_byte = match_byte_offset + search_query.len().max(1);
-                }
+                Self::matches_in_row(line, row as isize, query, case_sensitive, &mut matches);
             }
         }
 
@@ -326,49 +298,14 @@ impl Terminal {
             return matches;
         }
 
-        let search_query = if case_sensitive {
-            query.to_string()
-        } else {
-            query.to_lowercase()
-        };
-
         let scrollback_len = self.grid().scrollback_len();
         let lines_to_search = max_lines.unwrap_or(scrollback_len).min(scrollback_len);
 
+        // Newest first: scrollback index `len - 1` is row -1.
         for i in 0..lines_to_search {
-            if let Some(line) = self.grid().scrollback_line(i) {
-                let line_text = crate::text_utils::cells_to_text(line);
-                let search_text = if case_sensitive {
-                    line_text.clone()
-                } else {
-                    line_text.to_lowercase()
-                };
-
-                // Use byte offsets for String::find(), but convert to char offsets for results
-                let query_char_len = query.chars().count();
-                let mut start_byte = 0;
-                while let Some(pos) = search_text[start_byte..].find(&search_query) {
-                    let match_byte_offset = start_byte + pos;
-                    let char_column =
-                        Self::byte_offset_to_char_offset(&search_text, match_byte_offset);
-
-                    // Extract matched text using character iteration
-                    let matched_text: String = line_text
-                        .chars()
-                        .skip(char_column)
-                        .take(query_char_len)
-                        .collect();
-
-                    matches.push(SearchMatch {
-                        row: -((i + 1) as isize), // Negative indices for scrollback
-                        col: char_column,
-                        length: query_char_len,
-                        text: matched_text,
-                    });
-
-                    // Advance by at least 1 byte (or the query length in bytes) to find next match
-                    start_byte = match_byte_offset + search_query.len().max(1);
-                }
+            if let Some(line) = self.grid().scrollback_line(scrollback_len - 1 - i) {
+                let row = -((i + 1) as isize);
+                Self::matches_in_row(line, row, query, case_sensitive, &mut matches);
             }
         }
 
@@ -381,7 +318,15 @@ impl Terminal {
     ///
     /// Returns a vector of detected URLs with their positions.
     pub fn detect_urls(&self) -> Vec<DetectedItem> {
-        let mut items = Vec::new();
+        self.url_spans()
+            .into_iter()
+            .map(|(url, col, _, row)| DetectedItem::Url(url, col, row))
+            .collect()
+    }
+
+    /// `(url, start column, end column, row)` of each URL on screen.
+    fn url_spans(&self) -> Vec<(String, usize, usize, usize)> {
+        let mut spans = Vec::new();
         let grid = self.active_grid();
 
         // Simple URL pattern: looks for http://, https://, ftp://, etc.
@@ -389,29 +334,32 @@ impl Terminal {
 
         for row in 0..grid.rows() {
             if let Some(line) = grid.row(row) {
-                let line_text = crate::text_utils::cells_to_text(line);
+                let line = RowText::new(line);
+                // ASCII folding keeps every byte offset of the original.
+                let lower = line.text.to_ascii_lowercase();
 
                 for prefix in &url_prefixes {
-                    let mut start_col = 0;
-                    while let Some(pos) = line_text[start_col..].to_lowercase().find(prefix) {
-                        let col = start_col + pos;
+                    let mut from = 0;
+                    while let Some(pos) = lower[from..].find(prefix) {
+                        let start = from + pos;
                         // Find end of URL (space, newline, or end of line)
-                        let end = line_text[col..]
+                        let end = line.text[start..]
                             .find(|c: char| c.is_whitespace())
-                            .map(|p| col + p)
-                            .unwrap_or(line_text.len());
+                            .map_or(line.text.len(), |p| start + p);
 
-                        if end > col {
-                            let url = line_text[col..end].to_string();
-                            items.push(DetectedItem::Url(url, col, row));
-                        }
-                        start_col = end.max(col + 1);
+                        spans.push((
+                            line.text[start..end].to_string(),
+                            line.col_at(start),
+                            line.end_col_at(end),
+                            row,
+                        ));
+                        from = end;
                     }
                 }
             }
         }
 
-        items
+        spans
     }
 
     /// Detect file paths in the visible screen
@@ -424,7 +372,8 @@ impl Terminal {
 
         for row in 0..grid.rows() {
             if let Some(line) = grid.row(row) {
-                let line_text = crate::text_utils::cells_to_text(line);
+                let line = RowText::new(line);
+                let line_text = &line.text;
 
                 // Simple detection: paths starting with / or ./ or ../
                 let path_patterns = ["/", "./", "../"];
@@ -443,9 +392,7 @@ impl Terminal {
                             let path_str = line_text[col..end].to_string();
 
                             // Check for line number suffix (e.g., ":123")
-                            let line_num = if end < line_text.len()
-                                && line_text.chars().nth(end) == Some(':')
-                            {
+                            let line_num = if line_text[end..].starts_with(':') {
                                 let num_start = end + 1;
                                 let num_end = line_text[num_start..]
                                     .find(|c: char| !c.is_numeric())
@@ -461,7 +408,12 @@ impl Terminal {
                                 None
                             };
 
-                            items.push(DetectedItem::FilePath(path_str, col, row, line_num));
+                            items.push(DetectedItem::FilePath(
+                                path_str,
+                                line.col_at(col),
+                                row,
+                                line_num,
+                            ));
                         }
                         start_col = end.max(col + 1);
                     }
@@ -481,13 +433,14 @@ impl Terminal {
 
         for row in 0..grid.rows() {
             if let Some(line) = grid.row(row) {
-                let line_text = crate::text_utils::cells_to_text(line);
+                let line = RowText::new(line);
+                let line_text = &line.text;
 
                 // Git hash pattern (40 hex chars)
                 for (i, window) in line_text.as_bytes().windows(40).enumerate() {
                     if window.iter().all(|&b| b.is_ascii_hexdigit()) {
                         let hash = String::from_utf8_lossy(window).to_string();
-                        items.push(DetectedItem::GitHash(hash, i, row));
+                        items.push(DetectedItem::GitHash(hash, line.col_at(i), row));
                     }
                 }
 
@@ -499,6 +452,7 @@ impl Terminal {
                     let nums: Vec<&str> = part.split('.').collect();
                     if nums.len() == 4 && nums.iter().all(|n| n.parse::<u8>().is_ok()) {
                         if let Some(col) = line_text.find(part) {
+                            let col = line.col_at(col);
                             items.push(DetectedItem::IpAddress(part.to_string(), col, row));
                         }
                     }
@@ -508,9 +462,9 @@ impl Terminal {
                 if let Some(at_pos) = line_text.find('@') {
                     // Find start of email
                     let start = line_text[..at_pos]
-                        .rfind(|c: char| c.is_whitespace())
-                        .map(|p| p + 1)
-                        .unwrap_or(0);
+                        .char_indices()
+                        .rfind(|(_, c)| c.is_whitespace())
+                        .map_or(0, |(p, c)| p + c.len_utf8());
 
                     // Find end of email
                     let end = line_text[at_pos..]
@@ -521,7 +475,7 @@ impl Terminal {
                     if end > start && line_text[start..end].contains('@') {
                         items.push(DetectedItem::Email(
                             line_text[start..end].to_string(),
-                            start,
+                            line.col_at(start),
                             row,
                         ));
                     }
@@ -538,15 +492,10 @@ impl Terminal {
 
     /// Get the URL at the given position
     pub fn get_url_at(&self, col: usize, row: usize) -> Option<String> {
-        let urls = self.detect_urls();
-        for item in urls {
-            if let DetectedItem::Url(url, c, r) = item {
-                if r == row && col >= c && col < c + url.len() {
-                    return Some(url);
-                }
-            }
-        }
-        None
+        self.url_spans()
+            .into_iter()
+            .find(|(_, start, end, r)| *r == row && col >= *start && col < *end)
+            .map(|(url, ..)| url)
     }
 
     /// Find text in the visible buffer
@@ -593,8 +542,7 @@ impl Terminal {
             for r in row..grid.rows() {
                 let start_c = if r == row { col } else { 0 };
                 if let Some(line) = grid.row(r) {
-                    let line_text = crate::text_utils::cells_to_text(line);
-                    for (c_idx, ch) in line_text.chars().enumerate().skip(start_c) {
+                    for (c_idx, ch) in line.iter().map(|cell| cell.c).enumerate().skip(start_c) {
                         if ch == open {
                             depth += 1;
                         } else if ch == close {
@@ -610,10 +558,8 @@ impl Terminal {
             for r in (0..=row).rev() {
                 let start_c = if r == row { col } else { grid.cols() - 1 };
                 if let Some(line) = grid.row(r) {
-                    let line_text = crate::text_utils::cells_to_text(line);
-                    let chars: Vec<char> = line_text.chars().collect();
                     for c_idx in (0..=start_c).rev() {
-                        if let Some(&ch) = chars.get(c_idx) {
+                        if let Some(ch) = line.get(c_idx).map(|cell| cell.c) {
                             if ch == open {
                                 depth += 1;
                             } else if ch == close {
@@ -659,3 +605,7 @@ impl Terminal {
         links.into_values().collect()
     }
 }
+
+#[cfg(test)]
+#[path = "query_fix_tests.rs"]
+mod query_fix_tests;

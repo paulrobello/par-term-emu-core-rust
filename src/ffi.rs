@@ -199,8 +199,12 @@ impl SharedState {
         let cell_count = u32::try_from(cells.len()).expect("grid cell count fits in u32");
         let cells = Box::into_raw(cells).cast::<SharedCell>();
 
-        // Scrollback stats
-        let sb = term.scrollback_stats();
+        // The alternate screen has no scrollback of its own.
+        let scrollback = if term.is_alt_screen_active() {
+            0
+        } else {
+            term.scrollback_stats().total_lines
+        };
 
         SharedState {
             cols: cols as u32,
@@ -216,8 +220,8 @@ impl SharedState {
             cwd_len,
             cells,
             cell_count,
-            scrollback_lines: sb.total_lines as u32,
-            total_lines: (sb.total_lines + rows) as u32,
+            scrollback_lines: scrollback as u32,
+            total_lines: (scrollback + rows) as u32,
         }
     }
 }
@@ -371,6 +375,7 @@ term_event_kinds! {
     ModeChanged = 4 => "TERM_EVENT_MODE_CHANGED",
     GraphicsAdded = 5 => "TERM_EVENT_GRAPHICS_ADDED",
     HyperlinkAdded = 6 => "TERM_EVENT_HYPERLINK_ADDED",
+    // Reserved: the core never emits this event.
     DirtyRegion = 7 => "TERM_EVENT_DIRTY_REGION",
     CwdChanged = 8 => "TERM_EVENT_CWD_CHANGED",
     TriggerMatched = 9 => "TERM_EVENT_TRIGGER_MATCHED",
@@ -810,8 +815,11 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_set_codepoint_widths`, `ptec_terminal_set_max_scrollback`,
 /// and `ptec_terminal_remove_graphic_everywhere`. Version 7 (additive):
 /// cell borders — the `TERM_ATTR_HAS_BORDERS` readback bit and
-/// `ptec_terminal_read_row_border_masks`.
-pub const TERM_CORE_ABI_VERSION: u32 = 7;
+/// `ptec_terminal_read_row_border_masks`. Version 8 (breaking):
+/// `TermModeState.drop_target` grew the struct from 20 to 24 bytes (shipped
+/// while the constant still read 7); adds `ptec_terminal_set_cell_borders`
+/// and `ptec_terminal_set_accept_osc7`.
+pub const TERM_CORE_ABI_VERSION: u32 = 8;
 
 /// The ABI version this library implements. A binary detects a mismatch
 /// by comparing this call's return against its compiled-in header macro.
@@ -863,6 +871,12 @@ pub unsafe extern "C" fn ptec_terminal_free(term: *mut Terminal) {
     }
 }
 
+/// Observers have already received these events, and the C API has no call
+/// that reads the queue, so keeping them would only hold memory.
+fn discard_dispatched_events(term: &mut Terminal) {
+    drop(term.poll_events());
+}
+
 /// Feed raw PTY/application output bytes into the terminal (VT parsing).
 ///
 /// # Safety
@@ -881,6 +895,7 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
         // it is valid for reads of `len` bytes.
         let data = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
         term_ref.process(data);
+        discard_dispatched_events(term_ref);
     });
 }
 
@@ -901,6 +916,7 @@ pub unsafe extern "C" fn ptec_terminal_resize(term: *mut Terminal, cols: u32, ro
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
         term_ref.resize(cols as usize, rows as usize);
+        discard_dispatched_events(term_ref);
     });
 }
 
@@ -923,6 +939,45 @@ pub unsafe extern "C" fn ptec_terminal_set_xterm_resize(term: *mut Terminal, on:
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
         term_ref.set_xterm_resize(on);
+    });
+}
+
+/// Apply `DCS 1 + b cell-border` commands from the byte stream
+/// (`Terminal::set_cell_borders`). Off by default: the commands are
+/// discarded and `ptec_terminal_read_row_border_masks` reports 0. The
+/// capability query is not answered.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_cell_borders(term: *mut Terminal, on: bool) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_cell_borders(on);
+    });
+}
+
+/// Track the working directory programs report with OSC 7 and OSC 1337
+/// `CurrentDir` (`Terminal::set_accept_osc7`), which fills
+/// `SharedState.cwd`. The value comes from untrusted program output.
+///
+/// # Safety
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_set_accept_osc7(term: *mut Terminal, on: bool) {
+    if term.is_null() {
+        return;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        term_ref.set_accept_osc7(on);
     });
 }
 
@@ -1157,7 +1212,8 @@ pub unsafe extern "C" fn ptec_terminal_read_row(
 
 /// Copy a run of scrollback cells into a caller-owned buffer.
 /// `line` indexes scrollback from the oldest (0) to the newest
-/// (`scrollback_count - 1`). Returns the number of cells written; with
+/// (`scrollback_count - 1`). A line stored before the screen narrowed is
+/// longer than the grid. Returns the number of cells written; with
 /// `out` NULL it returns the number of cells available from `col_start`
 /// (the sizing answer) instead.
 ///
@@ -1189,7 +1245,8 @@ pub unsafe extern "C" fn ptec_terminal_read_scrollback_row(
             copy_row(
                 term_ref,
                 line_cells,
-                grid.cols() as u32,
+                // A line stored before the screen narrowed stays readable.
+                grid.cols().max(line_cells.len()) as u32,
                 col_start,
                 out,
                 cap,
@@ -1329,8 +1386,9 @@ pub unsafe extern "C" fn ptec_terminal_scrollback_count(term: *const Terminal) -
 
 /// Total lines ever pushed into scrollback.
 ///
-/// Monotone within a buffer's lifetime; `clear_scrollback` resets it to 0
-/// together with the count. An embedder mirroring the scrollback window
+/// `clear_scrollback` resets it to 0 together with the count, and an
+/// xterm-mode resize recounts it, so it can go down. Re-read the whole window
+/// after a resize or a capacity change. An embedder mirroring the scrollback window
 /// pairs this with `ptec_terminal_scrollback_count`: the window holds lines
 /// `[total - count, total)`, so head evictions and tail appends are both
 /// derivable per frame, including when the ring is full and the count
@@ -2312,7 +2370,7 @@ mod tests {
         ))
         .expect("header readable");
         assert!(
-            header.contains("#define TERM_CORE_ABI_VERSION 7"),
+            header.contains("#define TERM_CORE_ABI_VERSION 8"),
             "header TERM_CORE_ABI_VERSION drifted from ptec_terminal_abi_version()"
         );
     }
@@ -3014,5 +3072,69 @@ mod tests {
         codes.sort_unstable();
         let want: Vec<u16> = (1..=TERM_EVENT_CODES.len() as u16).collect();
         assert_eq!(codes, want);
+    }
+}
+
+#[cfg(test)]
+mod embedder_surface_tests {
+    use super::*;
+
+    fn feed(term: &mut Terminal, bytes: &[u8]) {
+        term.process(bytes);
+    }
+
+    /// RC-043: a C host can turn on cell borders and cwd tracking.
+    #[test]
+    fn borders_and_cwd_can_be_enabled() {
+        let mut term = Terminal::new(20, 4);
+        // SAFETY: `term` is a live, exclusively borrowed `Terminal`.
+        unsafe {
+            ptec_terminal_set_cell_borders(&mut term, true);
+            ptec_terminal_set_accept_osc7(&mut term, true);
+        }
+        feed(
+            &mut term,
+            b"\x1bP1+bcell-border;set;3;16;fg;0;0;1;4\x1b\\\x1b]7;file:///tmp/x\x1b\\",
+        );
+        let mut mask = [0u16; 1];
+        // SAFETY: `mask` is valid for one write.
+        unsafe { ptec_terminal_read_row_border_masks(&term, 0, 0, mask.as_mut_ptr(), 1) };
+        assert_ne!(mask[0], 0);
+        assert_eq!(term.current_directory(), Some("/tmp/x"));
+    }
+
+    /// RC-047: narrowing the screen keeps long scrollback lines readable.
+    #[test]
+    fn narrowed_scrollback_lines_stay_readable() {
+        let mut term = Terminal::new(20, 2);
+        feed(&mut term, b"0123456789ABCDEFGHIJ\r\n\r\n\r\n");
+        term.resize(10, 2);
+        // SAFETY: a NULL `out` is the sizing call.
+        let size =
+            unsafe { ptec_terminal_read_scrollback_row(&term, 0, 10, std::ptr::null_mut(), 0) };
+        assert_eq!(size, 10);
+    }
+
+    /// RC-040: C has no call that drains events, so none may queue up.
+    #[test]
+    fn feed_and_resize_leave_no_queued_events() {
+        let mut term = Terminal::new(20, 4);
+        let title = b"\x1b]0;title\x07\x07";
+        // SAFETY: `term` is live and exclusively borrowed; `title` is valid
+        // for its length.
+        unsafe {
+            ptec_terminal_feed(&mut term, title.as_ptr(), title.len() as u32);
+            ptec_terminal_resize(&mut term, 30, 5);
+        }
+        assert!(term.poll_events().is_empty());
+    }
+
+    /// RC-131: the alternate screen reports no scrollback.
+    #[test]
+    fn alternate_screen_snapshot_has_no_scrollback() {
+        let mut term = Terminal::new(20, 2);
+        feed(&mut term, b"a\r\nb\r\nc\r\nd\x1b[?1049h");
+        let state = SharedState::from_terminal(&term);
+        assert_eq!((state.scrollback_lines, state.total_lines), (0, 2));
     }
 }

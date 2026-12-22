@@ -6,6 +6,7 @@ use crate::mux::layout::LayoutTree;
 use crate::mux::pane::MuxError;
 use par_term_emu_core::cell::Cell;
 use par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot;
+use par_term_emu_core::terminal::MAX_COMBINING_MARKS;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -61,6 +62,29 @@ pub(super) const MIN_RESTORED_ROWS: u16 = 1;
 pub(super) const MAX_RESTORED_COLS: u16 = 1_000;
 /// cap: Rows one restored window may claim from an untrusted state file.
 pub(super) const MAX_RESTORED_ROWS: u16 = 500;
+
+/// Truncate oversized cell clusters in a saved snapshot: one written by an
+/// older build or edited by hand is otherwise copied into every viewer's
+/// seed. The rest of the cell is kept.
+pub(super) fn clamp_restored_cell_clusters(snapshot: &mut TerminalSnapshot) {
+    for grid in [&mut snapshot.grid, &mut snapshot.alt_grid] {
+        for cell in grid.cells.iter_mut().chain(&mut grid.scrollback_cells) {
+            if cell.combining().len() <= MAX_COMBINING_MARKS {
+                continue;
+            }
+            // `Cell` has no public way to drop marks; its serde shape does.
+            let Ok(mut value) = serde_json::to_value(&*cell) else {
+                continue;
+            };
+            if let Some(marks) = value.get_mut("combining").and_then(|m| m.as_array_mut()) {
+                marks.truncate(MAX_COMBINING_MARKS);
+            }
+            if let Ok(clamped) = serde_json::from_value(value) {
+                *cell = clamped;
+            }
+        }
+    }
+}
 
 /// Clamp a state file's window size to the restore bounds: the size feeds
 /// the factory's grid allocation, so a corrupt or hostile `cols`/`rows`

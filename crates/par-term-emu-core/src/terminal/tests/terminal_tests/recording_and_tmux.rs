@@ -178,11 +178,7 @@ fn test_export_asciicast_v2_unchanged_shape() {
     let resize: serde_json::Value =
         serde_json::from_str(lines.next().expect("resize")).expect("json");
     assert_eq!(resize[1], "r");
-    assert_eq!(
-        resize[2], 120,
-        "v2 resize keeps the [cols, rows] array form"
-    );
-    assert_eq!(resize[3], 40);
+    assert_eq!(resize[2], "120x40");
 
     for line in lines {
         let v: serde_json::Value = serde_json::from_str(line).expect("json");

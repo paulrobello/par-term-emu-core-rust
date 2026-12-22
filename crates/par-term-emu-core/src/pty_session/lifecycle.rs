@@ -61,54 +61,243 @@ fn is_quote(c: char) -> bool {
     c == '\'' || c == '"'
 }
 
-/// Redact secret-shaped `NAME=value` assignments in one whitespace-token
-/// stream: a token whose shape is `NAME=value` with `NAME` matching the
-/// secret pattern prints as `NAME=<redacted>`. Leading quote characters
-/// are kept and skipped for the name check, and a closing quote the value
-/// ended with is kept, so the shell-quoted `'env' 'NAME=value'` spawner
-/// shape redacts as `'NAME=<redacted>'`. Every other byte passes through
-/// unchanged, and a string with nothing to redact is returned borrowed,
-/// so an unredacted line stays byte-identical.
+/// Bytes that end one shell word and may start the next.
+fn is_shell_break(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b'(' | b')' | b'<' | b'>' | b'`')
+}
+
+/// A construct still open inside a value.
+#[derive(PartialEq)]
+enum Span {
+    Single,
+    Double,
+    Backtick,
+    Paren,
+    Brace,
+}
+
+/// Where a value ends, and what around it may end it.
+struct ValueBounds {
+    /// A quote already open around the whole assignment.
+    enclosing: Option<u8>,
+    /// Whether the text is a `-c` script, where a shell break ends a value
+    /// even inside `enclosing`.
+    script: bool,
+    /// Whether a backtick span is open around the whole assignment.
+    in_backtick: bool,
+}
+
+/// Where the value starting at `start` ends: at the first shell break outside
+/// quotes and `$(...)`, `${...}`, `(...)` and backtick spans, or at the end of
+/// `input` if one of those never closes.
+fn value_end(input: &[u8], start: usize, bounds: &ValueBounds) -> usize {
+    let mut open: Vec<Span> = Vec::new();
+    let mut i = start;
+    while i < input.len() {
+        let b = input[i];
+        let top = open.last();
+        if top == Some(&Span::Single) {
+            if b == b'\'' {
+                open.pop();
+            }
+        } else if b == b'\\' {
+            i += 1;
+        } else if open.is_empty()
+            && (Some(b) == bounds.enclosing
+                || (bounds.in_backtick && b == b'`')
+                || (is_shell_break(b)
+                    && !matches!(b, b'(' | b'`')
+                    // `<(...)` and `>(...)` are process substitutions.
+                    && !(matches!(b, b'<' | b'>') && input.get(i + 1) == Some(&b'('))
+                    && (bounds.script || bounds.enclosing.is_none())))
+        {
+            return i;
+        } else if b == b'$' && matches!(input.get(i + 1), Some(b'(' | b'{')) {
+            open.push(if input[i + 1] == b'(' {
+                Span::Paren
+            } else {
+                Span::Brace
+            });
+            i += 1;
+        } else if b == b'`' || b == b'"' {
+            let span = if b == b'`' {
+                Span::Backtick
+            } else {
+                Span::Double
+            };
+            if top == Some(&span) {
+                open.pop();
+            } else {
+                open.push(span);
+            }
+        } else if top != Some(&Span::Double) {
+            match b {
+                b'\'' => open.push(Span::Single),
+                b'(' => open.push(Span::Paren),
+                b')' if top == Some(&Span::Paren) => drop(open.pop()),
+                b'}' if top == Some(&Span::Brace) => drop(open.pop()),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    input.len()
+}
+
+/// The value of every `NAME=value` whitespace token with a secret name, less
+/// closing punctuation. [`redact_secret_assignments`] always covers these:
+/// its quote and shell-break rules may only widen what a token redacts.
+fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
+    input
+        .split(|c: char| c.is_ascii_whitespace())
+        .filter_map(|token| {
+            let (name, value) = token.trim_start_matches(is_quote).split_once('=')?;
+            if !(is_env_name_shape(name) && is_secret_env_name(name)) {
+                return None;
+            }
+            let value_len = value
+                .trim_end_matches(|c: char| {
+                    is_quote(c) || (c.is_ascii() && is_shell_break(c as u8))
+                })
+                .len();
+            // `token` and `value` are subslices of `input`.
+            let from = value.as_ptr() as usize - input.as_ptr() as usize;
+            (value_len > 0).then_some((from, from + value_len))
+        })
+        .collect()
+}
+
+/// Redact the values of secret-shaped assignments (`NAME=value`,
+/// `NAME+=value`, `--name=value`) and of `--name value` options, wherever a
+/// shell word starts. The whole value goes, quoted spaces included; the
+/// name and any surrounding quotes stay. A string with nothing to redact is
+/// returned borrowed, so an unredacted line stays byte-identical.
 pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     let bytes = input.as_bytes();
-    let is_sep = |b: u8| b.is_ascii_whitespace();
-    let mut out = String::with_capacity(input.len());
-    let mut changed = false;
-    let mut i = 0usize;
-    loop {
-        let sep_start = i;
-        while i < bytes.len() && is_sep(bytes[i]) {
+    let mut ranges = token_value_ranges(input);
+    // Set by a `--secret-name` word: the next word is its value.
+    let mut value_next = false;
+    let mut in_backtick = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_shell_break(bytes[i]) && !(value_next && bytes[i] == b'`') {
+            in_backtick ^= bytes[i] == b'`';
+            value_next &= bytes[i].is_ascii_whitespace();
+            i += 1;
+            continue;
+        }
+        // Quotes opening the word; the innermost one encloses the value.
+        let mut enclosing = None;
+        let script = input[..i].trim_end().ends_with("-c");
+        while i < bytes.len() && is_quote(char::from(bytes[i])) {
+            enclosing = Some(bytes[i]);
             i += 1;
         }
-        out.push_str(&input[sep_start..i]);
-        if i >= bytes.len() {
-            break;
-        }
-        let tok_start = i;
-        while i < bytes.len() && !is_sep(bytes[i]) {
+        let start = i;
+        while i < bytes.len()
+            && !is_shell_break(bytes[i])
+            && !is_quote(char::from(bytes[i]))
+            && bytes[i] != b'='
+        {
             i += 1;
         }
-        let token = &input[tok_start..i];
-        let unquoted = token.trim_start_matches(is_quote);
-        let lead = &token[..token.len() - unquoted.len()];
-        match unquoted.split_once('=') {
-            Some((name, value)) if is_env_name_shape(name) && is_secret_env_name(name) => {
-                out.push_str(lead);
-                out.push_str(name);
-                out.push_str("=<redacted>");
-                let close = &value[value.trim_end_matches(is_quote).len()..];
-                out.push_str(close);
-                changed = true;
+        let word = &input[start..i];
+        let substitution = bytes.get(i) == Some(&b'`');
+        let secret_value =
+            if value_next && !word.starts_with('-') && (!word.is_empty() || substitution) {
+                Some(start)
+            } else if bytes.get(i) == Some(&b'=') {
+                let name = word.strip_suffix('+').unwrap_or(word);
+                (is_env_name_shape(name) && is_secret_env_name(name)).then_some(i + 1)
+            } else {
+                None
+            };
+        value_next = secret_value.is_none()
+            && word.starts_with("--")
+            && bytes.get(i) != Some(&b'=')
+            && is_env_name_shape(word)
+            && is_secret_env_name(word);
+        if let Some(from) = secret_value {
+            let bounds = ValueBounds {
+                enclosing,
+                script,
+                in_backtick,
+            };
+            let end = value_end(bytes, from, &bounds);
+            if end > from {
+                ranges.push((from, end));
             }
-            _ => out.push_str(token),
+            i = end;
+        }
+        // The rest of the word, its closing quote included.
+        while i < bytes.len() && !is_shell_break(bytes[i]) {
+            i += 1;
         }
     }
-    if changed {
-        Cow::Owned(out)
-    } else {
-        Cow::Borrowed(input)
+    if ranges.is_empty() {
+        return Cow::Borrowed(input);
     }
+    ranges.sort_unstable();
+    let mut out = String::new();
+    // The end of the last redacted range; overlapping ones merge into it.
+    let mut copied = 0;
+    for (from, end) in ranges {
+        if out.is_empty() || from > copied {
+            out.push_str(&input[copied..from]);
+            out.push_str("<redacted>");
+        }
+        copied = copied.max(end);
+    }
+    out.push_str(&input[copied..]);
+    Cow::Owned(out)
+}
+
+/// [`redact_secret_assignments`] over an argument vector. An argument that is
+/// itself a secret assignment has no shell to split it, so its whole value
+/// goes, and `--name` and its value can be separate arguments.
+pub(super) fn redact_args(args: &[&str]) -> Vec<String> {
+    let mut previous = "";
+    args.iter()
+        .map(|&arg| {
+            let is_value = previous.starts_with("--")
+                && is_env_name_shape(previous)
+                && is_secret_env_name(previous)
+                && !arg.starts_with('-');
+            let script = previous == "-c";
+            previous = arg;
+            let assigned = arg.split_once('=').filter(|(name, _)| {
+                let name = name.strip_suffix('+').unwrap_or(name);
+                !script && is_env_name_shape(name) && is_secret_env_name(name)
+            });
+            if is_value {
+                "<redacted>".to_string()
+            } else if let Some((name, _)) = assigned {
+                format!("{name}=<redacted>")
+            } else {
+                redact_secret_assignments(arg).into_owned()
+            }
+        })
+        .collect()
+}
+
+/// The code a reaped child is recorded under: its exit code, or the negated
+/// signal number when a signal killed it (portable-pty reports that as 1).
+fn exit_code_of(child: &mut (dyn Child + Send + Sync), status: &portable_pty::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if status.signal().is_some() {
+        use std::os::unix::process::ExitStatusExt;
+        let child: &mut dyn Child = child;
+        // std caches the reaped status, which still has the number.
+        if let Some(process) = child.downcast_mut::<std::process::Child>() {
+            if let Ok(Some(signal)) = process.try_wait().map(|s| s.and_then(|s| s.signal())) {
+                return -signal;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+    status.exit_code() as i32
 }
 
 /// Kill and reap a child whose session never finished starting, so a failed
@@ -342,7 +531,7 @@ impl PtySession {
             // Try to reap the child if it hasn't been reaped yet
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    *record = Some(status.exit_code() as i32);
+                    *record = Some(exit_code_of(child.as_mut(), &status));
                     debug::log(
                         debug::DebugLevel::Debug,
                         "PTY_CLEANUP",
@@ -363,7 +552,7 @@ impl PtySession {
                     );
                     let _ = child.kill();
                     if let Ok(status) = child.wait() {
-                        *record = Some(status.exit_code() as i32);
+                        *record = Some(exit_code_of(child.as_mut(), &status));
                     }
                 }
                 Err(e) => {
@@ -415,6 +604,20 @@ impl PtySession {
             ));
         }
 
+        // Priority: override_cwd > self.cwd
+        let effective_cwd = override_cwd
+            .map(|s| s.to_string())
+            .or_else(|| self.cwd.clone());
+        // Checked here: portable-pty runs the child in `$HOME` instead when
+        // the directory is missing or is not one.
+        if let Some(ref cwd) = effective_cwd {
+            if !Path::new(cwd).is_dir() {
+                return Err(PtyError::ProcessSpawnError(format!(
+                    "working directory is not a directory: {cwd}"
+                )));
+            }
+        }
+
         // Clean up any previous session resources before spawning
         // This ensures the old reader thread is finished and PTY is closed
         self.cleanup_previous_session();
@@ -422,10 +625,7 @@ impl PtySession {
         // Card 01a25824: the spawn line reaches the daemon log, which is
         // world-readable, so secret-shaped env assignment values are
         // redacted before they print; the rest of the line is unchanged.
-        let redacted_args: Vec<String> = args
-            .iter()
-            .map(|arg| redact_secret_assignments(arg).into_owned())
-            .collect();
+        let redacted_args = redact_args(args);
         debug::log(
             debug::DebugLevel::Info,
             "PTY_SPAWN",
@@ -568,10 +768,6 @@ impl PtySession {
         }
 
         // Set working directory
-        // Priority: override_cwd > self.cwd
-        let effective_cwd = override_cwd
-            .map(|s| s.to_string())
-            .or_else(|| self.cwd.clone());
         if let Some(ref cwd) = effective_cwd {
             cmd.cwd(cwd);
         }
@@ -658,6 +854,7 @@ impl PtySession {
         self.input_queue = Some(Arc::new(queue));
         self.running.store(true, Ordering::SeqCst);
         self.child_pid = child_pid;
+        self.owner_pid = std::process::id();
         // A fresh record, not a cleared one: a previous reader still
         // draining keeps the old child's record (SEC-125).
         self.reaped = Arc::new(Mutex::new(None));
@@ -807,7 +1004,8 @@ impl PtySession {
         self.observe_exit(|child| child.try_wait())
     }
 
-    /// Wait for the process to exit and return its exit code
+    /// Wait for the process to exit and return its exit code, or the negated
+    /// signal number if a signal killed it
     ///
     /// This blocks until the process exits. The reap record stays locked
     /// through the wait; the reader thread only `try_lock`s it, so a child
@@ -836,7 +1034,7 @@ impl PtySession {
             Some(code) => code,
             None => match query(child.as_mut()).map_err(PtyError::IoError)? {
                 Some(status) => {
-                    let code = status.exit_code() as i32;
+                    let code = exit_code_of(child.as_mut(), &status);
                     *record = Some(code);
                     code
                 }
@@ -858,8 +1056,19 @@ impl PtySession {
             // portable-pty's kill opens with a raw `kill(pid, SIGHUP)` that,
             // unlike std's `Child::kill`, does not check for a prior reap, so
             // it may only run while the record says unreaped.
+            // Senders wait while the kill runs: the dying child frees queue
+            // space, which would let a blocked write report success.
+            let queue = self.input_queue.as_deref();
+            if let Some(queue) = queue {
+                queue.hold();
+            }
             if record.is_none() {
-                child.kill().map_err(PtyError::IoError)?;
+                if let Err(e) = child.kill() {
+                    if let Some(queue) = queue {
+                        queue.release();
+                    }
+                    return Err(PtyError::IoError(e));
+                }
                 // portable-pty's kill escalates SIGHUP → SIGKILL but never
                 // waits, so a child that ignores SIGHUP (a shell that trapped
                 // it) would stay a zombie until this process exits. SIGKILL
@@ -870,7 +1079,7 @@ impl PtySession {
                 while std::time::Instant::now() < deadline {
                     match child.try_wait() {
                         Ok(Some(status)) => {
-                            *record = Some(status.exit_code() as i32);
+                            *record = Some(exit_code_of(child.as_mut(), &status));
                             break;
                         }
                         Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
@@ -879,6 +1088,9 @@ impl PtySession {
                 }
             }
             self.running.store(false, Ordering::SeqCst);
+            if let Some(queue) = queue {
+                queue.abort();
+            }
             self.notify_exit();
             Ok(())
         } else {

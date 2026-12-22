@@ -3442,3 +3442,23 @@ fn session_names_drop_bidi_and_invisible_format_characters() {
         assert_eq!(strip_controls(dirty).as_ref(), clean, "{dirty:?}");
     }
 }
+
+/// A name two windows hold is ambiguous, not "no such session".
+#[test]
+fn an_ambiguous_name_is_reported_by_the_split_and_listing_targets() {
+    let mut tree = tree();
+    let session = tree.new_session("s", 80, 24).unwrap();
+    for _ in 0..2 {
+        tree.new_window(session, "dup", 80, 24).unwrap();
+    }
+    let name = || AnyTarget::Name("dup".into());
+    for result in [
+        tree.resolve_split_target(name()).map(|_| ()),
+        tree.resolve_pane_listing_target(name()).map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(MuxError::AmbiguousWindowTarget(..))),
+            "{result:?}"
+        );
+    }
+}

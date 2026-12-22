@@ -75,7 +75,7 @@ pub enum TerminalEvent {
         /// Internal hyperlink ID
         id: Option<u32>,
     },
-    /// Dirty region (first_row, last_row)
+    /// Dirty region (first_row, last_row). Reserved: never emitted.
     DirtyRegion(usize, usize),
     /// Current working directory changed (from OSC 7 or manual record)
     CwdChanged(CwdChange),
@@ -306,7 +306,7 @@ pub enum TerminalEventKind {
     GraphicsAdded,
     /// Matches [`TerminalEvent::HyperlinkAdded`].
     HyperlinkAdded,
-    /// Matches [`TerminalEvent::DirtyRegion`].
+    /// Matches [`TerminalEvent::DirtyRegion`], which is reserved and never emitted.
     DirtyRegion,
     /// Matches [`TerminalEvent::CwdChanged`].
     CwdChanged,

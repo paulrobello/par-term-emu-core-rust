@@ -23,15 +23,20 @@ import {
   MODIFIER_ROW,
   NAV_ROW,
   SYMBOL_ROW,
-  getAltCode,
   getCtrlCode,
 } from '@/lib/keyboard-layouts';
 import type { KeyDefinition } from '@/lib/keyboard-layouts';
+import { armModifiers, withModifiers } from '@/lib/armed-modifiers';
 import { useStoredMacros, type Macro } from '@/lib/use-stored-macros';
 import { MacroEditor } from '@/components/MacroEditor';
 import { MacroList } from '@/components/MacroList';
 
 const MACRO_LINE_DELAY_MS = 200;
+
+// A key acts on pointerdown (once per press, mouse or touch). Cancelling the
+// mousedown that follows keeps the focus where it is, so the device's own
+// keyboard does not open.
+const keepFocus = (e: React.MouseEvent): void => e.preventDefault();
 
 
 export function OnscreenKeyboard({
@@ -51,15 +56,15 @@ export function OnscreenKeyboard({
   const [shiftActive, setShiftActive] = useState(false);
   const [showFunctionKeys, setShowFunctionKeys] = useState(false);
   const [showMacros, setShowMacros] = useState(false);
-  const { macros, saveMacros } = useStoredMacros();
+  const { macros, saveMacros, saveError } = useStoredMacros();
   const [showMacroEditor, setShowMacroEditor] = useState(false);
   const [editingMacro, setEditingMacro] = useState<Macro | null>(null);
   const [macroName, setMacroName] = useState('');
   const [macroScript, setMacroScript] = useState('');
   const [macroSendEnter, setMacroSendEnter] = useState(true);
   const [playingMacro, setPlayingMacro] = useState<string | null>(null);
-  const keyboardRef = useRef<HTMLDivElement>(null);
-  const macroAbortRef = useRef<boolean>(false);
+  // The playing macro's number; a run stops as soon as it no longer matches.
+  const macroRunRef = useRef(0);
 
   // Process macro template commands in a line
   // Returns the processed text (with templates replaced) and any delay to apply
@@ -118,17 +123,18 @@ export function OnscreenKeyboard({
 
     // For quick insert (no enter), just send immediately
     if (!shouldSendEnter) {
-      onInput(macro.script);
+      onInput(macro.script.split('\n').map(line => processMacroLine(line).text).join('\n'));
       return;
     }
 
-    macroAbortRef.current = false;
+    const run = ++macroRunRef.current;
+    const stopped = () => macroRunRef.current !== run;
     setPlayingMacro(macro.id);
 
     const lines = macro.script.split('\n').filter(line => line.length > 0);
 
     for (let i = 0; i < lines.length; i++) {
-      if (macroAbortRef.current) break;
+      if (stopped()) break;
 
       const line = lines[i];
 
@@ -138,7 +144,7 @@ export function OnscreenKeyboard({
       // Apply any delay from the template
       if (delayMs > 0) {
         await new Promise(resolve => setTimeout(resolve, delayMs));
-        if (macroAbortRef.current) break;
+        if (stopped()) break;
       }
 
       // Skip empty lines after template processing
@@ -150,7 +156,7 @@ export function OnscreenKeyboard({
       // Wait before sending enter
       await new Promise(resolve => setTimeout(resolve, MACRO_LINE_DELAY_MS));
 
-      if (macroAbortRef.current) break;
+      if (stopped()) break;
 
       // Send enter key
       onInput('\r');
@@ -161,12 +167,12 @@ export function OnscreenKeyboard({
       }
     }
 
-    setPlayingMacro(null);
+    if (!stopped()) setPlayingMacro(null);
   }, [playingMacro, onInput, processMacroLine]);
 
   // Stop macro playback
   const stopMacro = useCallback(() => {
-    macroAbortRef.current = true;
+    macroRunRef.current += 1;
     setPlayingMacro(null);
   }, []);
 
@@ -176,12 +182,13 @@ export function OnscreenKeyboard({
 
     if (editingMacro) {
       // Update existing macro
-      const updated = macros.map(m =>
-        m.id === editingMacro.id
-          ? { ...m, name: macroName.trim(), script: macroScript, sendEnter: macroSendEnter }
-          : m
+      const changed = { ...editingMacro, name: macroName.trim(), script: macroScript, sendEnter: macroSendEnter };
+      const saved = saveMacros(current =>
+        current.some(m => m.id === changed.id)
+          ? current.map(m => (m.id === changed.id ? changed : m))
+          : [...current, changed]
       );
-      saveMacros(updated);
+      if (!saved) return; // keep the editor, and what was typed, open
     } else {
       // Create new macro
       const newMacro: Macro = {
@@ -190,7 +197,7 @@ export function OnscreenKeyboard({
         script: macroScript,
         sendEnter: macroSendEnter,
       };
-      saveMacros([...macros, newMacro]);
+      if (!saveMacros(current => [...current, newMacro])) return;
     }
 
     // Reset editor state
@@ -199,18 +206,18 @@ export function OnscreenKeyboard({
     setMacroName('');
     setMacroSendEnter(true);
     setMacroScript('');
-  }, [macroName, macroScript, macroSendEnter, editingMacro, macros, saveMacros]);
+  }, [macroName, macroScript, macroSendEnter, editingMacro, saveMacros]);
 
   // Delete a macro
   const deleteMacro = useCallback((id: string) => {
-    saveMacros(macros.filter(m => m.id !== id));
+    saveMacros(current => current.filter(m => m.id !== id));
     if (editingMacro?.id === id) {
       setShowMacroEditor(false);
       setEditingMacro(null);
       setMacroName('');
       setMacroScript('');
     }
-  }, [macros, editingMacro, saveMacros]);
+  }, [editingMacro, saveMacros]);
 
   // Open macro editor for editing
   const editMacro = useCallback((macro: Macro) => {
@@ -245,6 +252,11 @@ export function OnscreenKeyboard({
     setShiftActive(false);
   }, []);
 
+  useEffect(() => {
+    armModifiers({ ctrl: ctrlActive, alt: altActive, shift: shiftActive }, resetModifiers);
+    return () => armModifiers({ ctrl: false, alt: false, shift: false }, resetModifiers);
+  }, [ctrlActive, altActive, shiftActive, resetModifiers]);
+
   const handleKeyPress = useCallback((key: KeyDefinition) => {
     if (key.isModifier) {
       // Toggle modifier state
@@ -262,23 +274,12 @@ export function OnscreenKeyboard({
       return;
     }
 
-    let codeToSend = key.code;
-
-    // Apply modifiers
-    if (ctrlActive && key.code.length === 1) {
-      codeToSend = getCtrlCode(key.code);
-    } else if (altActive) {
-      codeToSend = getAltCode(key.code);
-    } else if (shiftActive && key.code.length === 1) {
-      codeToSend = key.code.toUpperCase();
-    }
-
-    onInput(codeToSend);
+    onInput(withModifiers(key.code, { ctrl: ctrlActive, alt: altActive, shift: shiftActive }));
     resetModifiers();
   }, [ctrlActive, altActive, shiftActive, onInput, resetModifiers]);
 
   // Handle touch/click with haptic feedback if available
-  const handleInteraction = useCallback((key: KeyDefinition, e: React.MouseEvent | React.TouchEvent) => {
+  const handleInteraction = useCallback((key: KeyDefinition, e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -289,28 +290,6 @@ export function OnscreenKeyboard({
 
     handleKeyPress(key);
   }, [handleKeyPress]);
-
-  // Prevent keyboard from stealing focus from terminal and triggering native keyboard
-  useEffect(() => {
-    const keyboard = keyboardRef.current;
-    if (!keyboard) return;
-
-    const preventFocus = (e: Event) => {
-      e.preventDefault();
-      // Blur any currently focused element to prevent native keyboard from appearing
-      if (document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
-    };
-
-    keyboard.addEventListener('mousedown', preventFocus);
-    keyboard.addEventListener('touchstart', preventFocus, { passive: false });
-
-    return () => {
-      keyboard.removeEventListener('mousedown', preventFocus);
-      keyboard.removeEventListener('touchstart', preventFocus);
-    };
-  }, []);
 
   const renderKey = (key: KeyDefinition, index: number) => {
     const isActive = (key.modifierType === 'ctrl' && ctrlActive) ||
@@ -334,8 +313,8 @@ export function OnscreenKeyboard({
           }
           border backdrop-blur-sm
         `}
-        onMouseDown={(e) => handleInteraction(key, e)}
-        onTouchStart={(e) => handleInteraction(key, e)}
+        onPointerDown={(e) => handleInteraction(key, e)}
+        onMouseDown={keepFocus}
         type="button"
       >
         <span className="hidden sm:inline">{key.label}</span>
@@ -352,8 +331,8 @@ export function OnscreenKeyboard({
           select-none touch-manipulation transition-all duration-100 active:scale-95
           bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
           hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-        onMouseDown={(e) => handleInteraction({ label: '▲', code: ESCAPE_SEQUENCES.arrowUp }, e)}
-        onTouchStart={(e) => handleInteraction({ label: '▲', code: ESCAPE_SEQUENCES.arrowUp }, e)}
+        onPointerDown={(e) => handleInteraction({ label: '▲', code: ESCAPE_SEQUENCES.arrowUp }, e)}
+        onMouseDown={keepFocus}
         type="button"
       >
         ▲
@@ -365,8 +344,8 @@ export function OnscreenKeyboard({
             select-none touch-manipulation transition-all duration-100 active:scale-95
             bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
             hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-          onMouseDown={(e) => handleInteraction({ label: '◀', code: ESCAPE_SEQUENCES.arrowLeft }, e)}
-          onTouchStart={(e) => handleInteraction({ label: '◀', code: ESCAPE_SEQUENCES.arrowLeft }, e)}
+          onPointerDown={(e) => handleInteraction({ label: '◀', code: ESCAPE_SEQUENCES.arrowLeft }, e)}
+          onMouseDown={keepFocus}
           type="button"
         >
           ◀
@@ -377,8 +356,8 @@ export function OnscreenKeyboard({
             select-none touch-manipulation transition-all duration-100 active:scale-95
             bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
             hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-          onMouseDown={(e) => handleInteraction({ label: '▼', code: ESCAPE_SEQUENCES.arrowDown }, e)}
-          onTouchStart={(e) => handleInteraction({ label: '▼', code: ESCAPE_SEQUENCES.arrowDown }, e)}
+          onPointerDown={(e) => handleInteraction({ label: '▼', code: ESCAPE_SEQUENCES.arrowDown }, e)}
+          onMouseDown={keepFocus}
           type="button"
         >
           ▼
@@ -389,8 +368,8 @@ export function OnscreenKeyboard({
             select-none touch-manipulation transition-all duration-100 active:scale-95
             bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
             hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-          onMouseDown={(e) => handleInteraction({ label: '▶', code: ESCAPE_SEQUENCES.arrowRight }, e)}
-          onTouchStart={(e) => handleInteraction({ label: '▶', code: ESCAPE_SEQUENCES.arrowRight }, e)}
+          onPointerDown={(e) => handleInteraction({ label: '▶', code: ESCAPE_SEQUENCES.arrowRight }, e)}
+          onMouseDown={keepFocus}
           type="button"
         >
           ▶
@@ -410,18 +389,13 @@ export function OnscreenKeyboard({
             select-none touch-manipulation transition-all duration-100 active:scale-95
             bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
             hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-          onMouseDown={(e) => {
+          onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
             if ('vibrate' in navigator) navigator.vibrate(10);
             onInput(getCtrlCode(key.code));
           }}
-          onTouchStart={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if ('vibrate' in navigator) navigator.vibrate(10);
-            onInput(getCtrlCode(key.code));
-          }}
+          onMouseDown={keepFocus}
           type="button"
           title={key.tooltip}
         >
@@ -437,18 +411,13 @@ export function OnscreenKeyboard({
           select-none touch-manipulation transition-all duration-100 active:scale-95
           bg-[#252525]/90 text-[#e0e0e0] border border-red-500/50
           hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-        onMouseDown={(e) => {
+        onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
           if ('vibrate' in navigator) navigator.vibrate(10);
           sendDoubleKey(getCtrlCode('c'), 20);
         }}
-        onTouchStart={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if ('vibrate' in navigator) navigator.vibrate(10);
-          sendDoubleKey(getCtrlCode('c'), 20);
-        }}
+        onMouseDown={keepFocus}
         type="button"
         title="Send Ctrl+C twice with 20ms delay"
       >
@@ -463,18 +432,13 @@ export function OnscreenKeyboard({
           select-none touch-manipulation transition-all duration-100 active:scale-95
           bg-[#252525]/90 text-[#e0e0e0] border border-orange-500/50
           hover:bg-[#353535]/90 active:bg-[#454545]/90 backdrop-blur-sm"
-        onMouseDown={(e) => {
+        onPointerDown={(e) => {
           e.preventDefault();
           e.stopPropagation();
           if ('vibrate' in navigator) navigator.vibrate(10);
           sendDoubleKey(getCtrlCode('d'), 20);
         }}
-        onTouchStart={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if ('vibrate' in navigator) navigator.vibrate(10);
-          sendDoubleKey(getCtrlCode('d'), 20);
-        }}
+        onMouseDown={keepFocus}
         type="button"
         title="Send Ctrl+D twice with 20ms delay"
       >
@@ -514,7 +478,6 @@ export function OnscreenKeyboard({
 
   return (
     <div
-      ref={keyboardRef}
       className="fixed bottom-0 left-0 right-0 z-50
         bg-[#1a1a1a]/95 backdrop-blur-xl
         border-t border-[#2a2a2a]/80
@@ -528,6 +491,11 @@ export function OnscreenKeyboard({
         e.stopPropagation();
       }}
     >
+      {saveError && (
+        <div role="alert" className="px-2 py-1 text-xs text-white bg-red-700">
+          Macro not saved: {saveError}
+        </div>
+      )}
       {/* Header with mode toggles and close button */}
       <div className="flex items-center justify-between px-2 py-1.5 border-b border-[#2a2a2a]/50">
         <div className="flex gap-1">
@@ -743,18 +711,13 @@ export function OnscreenKeyboard({
                         select-none touch-manipulation transition-all duration-100 active:scale-95
                         bg-[#252525]/90 text-[#e0e0e0] border border-[#3a3a3a]/50
                         hover:bg-[#353535]/90 active:bg-[#454545]/90"
-                      onMouseDown={(e) => {
+                      onPointerDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         if ('vibrate' in navigator) navigator.vibrate(10);
                         handleKeyPress(key);
                       }}
-                      onTouchStart={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if ('vibrate' in navigator) navigator.vibrate(10);
-                        handleKeyPress(key);
-                      }}
+                      onMouseDown={keepFocus}
                       type="button"
                     >
                       {key.label}

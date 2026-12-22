@@ -5,14 +5,13 @@
 //! without injecting data back into the PTY.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 /// Unique coprocess identifier
 pub type CoprocessId = u64;
@@ -62,32 +61,238 @@ impl Default for CoprocessConfig {
     }
 }
 
+/// Longest buffered line. A longer one is split, so output with no newline
+/// cannot grow without bound.
+const MAX_LINE_BYTES: usize = 1 << 20;
+/// Byte cap of each stdout/stderr buffer; the oldest lines are dropped.
+const MAX_BUFFER_BYTES: usize = 8 << 20;
+/// Bytes queued for a coprocess that is not reading its stdin.
+const MAX_STDIN_BYTES: usize = 1 << 20;
+/// How long an exited coprocess may still be delivering output before it is
+/// reported as not running. A grandchild can hold the pipes open for ever.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// A run shorter than this waits at least `MIN_RESTART_DELAY` before its
+/// restart, so a command that fails at once is not respawned in a tight loop.
+const SHORT_RUN: Duration = Duration::from_secs(1);
+const MIN_RESTART_DELAY: Duration = Duration::from_millis(200);
+const SUPERVISE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Serialises coprocess spawns: macOS has no atomic close-on-exec pipe, so
+/// concurrent spawns can leak one child's pipe ends into another.
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Lines read from a coprocess and not yet drained by the caller.
+#[derive(Default)]
+struct LineBuffer {
+    lines: VecDeque<String>,
+    bytes: usize,
+}
+
+impl LineBuffer {
+    fn push(&mut self, line: String, max_lines: usize) {
+        while !self.lines.is_empty()
+            && (self.lines.len() >= max_lines || self.bytes + line.len() > MAX_BUFFER_BYTES)
+        {
+            if let Some(old) = self.lines.pop_front() {
+                self.bytes -= old.len();
+            }
+        }
+        self.bytes += line.len();
+        self.lines.push_back(line);
+    }
+
+    fn drain(&mut self) -> Vec<String> {
+        self.bytes = 0;
+        std::mem::take(&mut self.lines).into_iter().collect()
+    }
+}
+
+/// Split `source` into lines, replacing invalid UTF-8, until it ends.
+fn read_lines(source: impl Read, buffer: &Mutex<LineBuffer>, max_lines: usize) {
+    let emit = |line: &mut Vec<u8>| {
+        let text = String::from_utf8_lossy(line).into_owned();
+        line.clear();
+        buffer.lock().push(text, max_lines);
+    };
+    let mut reader = BufReader::new(source);
+    let mut line = Vec::new();
+    // Set after a split, so the newline ending a line of exactly the cap
+    // does not add an empty one.
+    let mut split = false;
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let wanted = newline.unwrap_or(chunk.len());
+        let take = wanted.min(MAX_LINE_BYTES - line.len());
+        line.extend_from_slice(&chunk[..take]);
+        let ended = newline.is_some() && take == wanted;
+        reader.consume(take + usize::from(ended));
+        if ended {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            if !(split && line.is_empty()) {
+                emit(&mut line);
+            }
+            split = false;
+        } else if line.len() >= MAX_LINE_BYTES {
+            emit(&mut line);
+            split = true;
+        }
+    }
+    if !line.is_empty() {
+        emit(&mut line);
+    }
+}
+
+/// The bounded hand-off to a coprocess's stdin writer thread, so that
+/// neither the PTY reader nor a caller ever blocks on the pipe.
+#[derive(Default)]
+struct StdinQueue {
+    state: Mutex<StdinState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct StdinState {
+    chunks: VecDeque<Vec<u8>>,
+    /// Bytes queued or being written.
+    bytes: usize,
+    closed: bool,
+    dropped: u64,
+}
+
+impl StdinQueue {
+    fn push(&self, data: &[u8]) -> Result<(), String> {
+        let mut state = self.state.lock();
+        if state.closed {
+            return Err("Write error: coprocess stdin is closed".to_string());
+        }
+        // An empty queue takes any size, so one large write still works.
+        if state.bytes > 0 && state.bytes + data.len() > MAX_STDIN_BYTES {
+            state.dropped += 1;
+            return Err("Write error: coprocess is not reading its stdin".to_string());
+        }
+        state.bytes += data.len();
+        state.chunks.push_back(data.to_vec());
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock();
+        state.closed = true;
+        state.chunks.clear();
+        self.ready.notify_one();
+    }
+
+    fn write_to(&self, mut pipe: impl Write) {
+        loop {
+            let chunk = {
+                let mut state = self.state.lock();
+                loop {
+                    if state.closed {
+                        return;
+                    }
+                    if let Some(chunk) = state.chunks.pop_front() {
+                        break chunk;
+                    }
+                    self.ready.wait(&mut state);
+                }
+            };
+            let written = pipe.write_all(&chunk).and_then(|()| pipe.flush());
+            let mut state = self.state.lock();
+            state.bytes -= chunk.len();
+            if written.is_err() {
+                state.closed = true;
+                state.chunks.clear();
+                return;
+            }
+        }
+    }
+}
+
+/// One incarnation of a coprocess's child.
+struct Run {
+    child: Child,
+    stdin: Arc<StdinQueue>,
+    /// Output pipes (stdout, stderr) not yet at end of file.
+    open_pipes: Arc<AtomicUsize>,
+    started: Instant,
+    /// When the exit was first observed, and whether it was a success.
+    exited: Option<(Instant, bool)>,
+}
+
+impl Run {
+    /// Reap without blocking.
+    fn poll_exit(&mut self) -> Option<(Instant, bool)> {
+        if self.exited.is_none() {
+            match self.child.try_wait() {
+                Ok(Some(status)) => self.exited = Some((Instant::now(), status.success())),
+                Ok(None) => {}
+                Err(_) => self.exited = Some((Instant::now(), false)),
+            }
+        }
+        self.exited
+    }
+
+    /// The child has exited and its output has been collected.
+    fn finished(&mut self) -> bool {
+        match self.poll_exit() {
+            Some((at, _)) => {
+                self.open_pipes.load(Ordering::SeqCst) == 0 || at.elapsed() >= DRAIN_GRACE
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for Run {
+    /// Ends the stdin writer thread.
+    fn drop(&mut self) {
+        self.stdin.close();
+    }
+}
+
+struct RunState {
+    run: Run,
+    stopped: bool,
+    restart_failed: bool,
+}
+
+impl RunState {
+    /// Whether the exit that was observed calls for another run.
+    fn wants_restart(&self, policy: RestartPolicy) -> bool {
+        if self.restart_failed {
+            return false;
+        }
+        match policy {
+            RestartPolicy::Never => false,
+            RestartPolicy::Always => true,
+            RestartPolicy::OnFailure => matches!(self.run.exited, Some((_, false))),
+        }
+    }
+}
+
+/// What a coprocess shares with its supervisor thread. The buffers outlive
+/// restarts.
+struct Shared {
+    state: Mutex<RunState>,
+    /// Signalled by `stop` to interrupt the supervisor's wait.
+    wake: Condvar,
+    output: Arc<Mutex<LineBuffer>>,
+    errors: Arc<Mutex<LineBuffer>>,
+}
+
 /// A running coprocess
 struct Coprocess {
     config: CoprocessConfig,
-    child: Child,
-    stdin_writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
-    reader_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<()>>,
-    running: Arc<AtomicBool>,
-    output_buffer: Arc<Mutex<VecDeque<String>>>,
-    error_buffer: Arc<Mutex<VecDeque<String>>>,
-    copy_terminal_output: bool,
-    restart_policy: RestartPolicy,
-    restart_delay_ms: u64,
-    /// When the process was first detected as dead (for delay tracking)
-    died_at: Option<Instant>,
-}
-
-/// Result of spawning a coprocess child
-struct SpawnResult {
-    child: Child,
-    stdin_writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
-    reader_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<()>>,
-    running: Arc<AtomicBool>,
-    output_buffer: Arc<Mutex<VecDeque<String>>>,
-    error_buffer: Arc<Mutex<VecDeque<String>>>,
+    shared: Arc<Shared>,
 }
 
 /// Manager for multiple coprocesses
@@ -96,6 +301,8 @@ pub struct CoprocessManager {
     next_id: CoprocessId,
     /// Maximum output buffer lines per coprocess
     max_buffer_lines: usize,
+    /// The creating process. A forked child must not signal these.
+    owner_pid: u32,
 }
 
 impl std::fmt::Debug for CoprocessManager {
@@ -113,6 +320,92 @@ impl Default for CoprocessManager {
     }
 }
 
+/// Spawn one child with its stdin writer and output reader threads.
+fn spawn_run(
+    config: &CoprocessConfig,
+    output: &Arc<Mutex<LineBuffer>>,
+    errors: &Arc<Mutex<LineBuffer>>,
+    max_lines: usize,
+) -> Result<Run, String> {
+    let mut cmd = Command::new(&config.command);
+    cmd.args(&config.args);
+
+    if let Some(ref cwd) = config.cwd {
+        cmd.current_dir(cwd);
+    }
+
+    for (key, value) in &config.env {
+        cmd.env(key, value);
+    }
+
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child = {
+        let _spawning = SPAWN_LOCK.lock();
+        cmd.spawn()
+            .map_err(|e| format!("Failed to spawn coprocess: {}", e))?
+    };
+
+    let stdin = Arc::new(StdinQueue::default());
+    match child.stdin.take() {
+        Some(pipe) => {
+            let queue = Arc::clone(&stdin);
+            std::thread::spawn(move || queue.write_to(pipe));
+        }
+        None => stdin.close(),
+    }
+
+    // The threads are never joined: a grandchild can hold a pipe open.
+    let open_pipes = Arc::new(AtomicUsize::new(0));
+    let collect = |pipe: Option<Box<dyn Read + Send>>, buffer: &Arc<Mutex<LineBuffer>>| {
+        let Some(pipe) = pipe else { return };
+        open_pipes.fetch_add(1, Ordering::SeqCst);
+        let buffer = Arc::clone(buffer);
+        let open_pipes = Arc::clone(&open_pipes);
+        std::thread::spawn(move || {
+            read_lines(pipe, &buffer, max_lines);
+            open_pipes.fetch_sub(1, Ordering::SeqCst);
+        });
+    };
+    collect(child.stdout.take().map(|p| Box::new(p) as _), output);
+    collect(child.stderr.take().map(|p| Box::new(p) as _), errors);
+
+    Ok(Run {
+        child,
+        stdin,
+        open_pipes,
+        started: Instant::now(),
+        exited: None,
+    })
+}
+
+/// Restart a coprocess according to its policy until it is stopped. Runs on
+/// its own thread so that restarts do not depend on terminal output.
+fn supervise(shared: Arc<Shared>, config: CoprocessConfig, max_lines: usize) {
+    let mut state = shared.state.lock();
+    while !state.stopped {
+        if let Some((at, _)) = state.run.poll_exit() {
+            if !state.wants_restart(config.restart_policy) {
+                return;
+            }
+            let mut delay = Duration::from_millis(config.restart_delay_ms);
+            if at.duration_since(state.run.started) < SHORT_RUN {
+                delay = delay.max(MIN_RESTART_DELAY);
+            }
+            if at.elapsed() >= delay && state.run.finished() {
+                // Spawned under the lock, so `stop` cannot miss the child.
+                match spawn_run(&config, &shared.output, &shared.errors, max_lines) {
+                    Ok(run) => state.run = run,
+                    Err(_) => state.restart_failed = true,
+                }
+            }
+        }
+        shared.wake.wait_for(&mut state, SUPERVISE_INTERVAL);
+    }
+}
+
 impl CoprocessManager {
     /// Create a new coprocess manager
     pub fn new() -> Self {
@@ -120,101 +413,8 @@ impl CoprocessManager {
             coprocesses: HashMap::new(),
             next_id: 1,
             max_buffer_lines: 10000,
+            owner_pid: std::process::id(),
         }
-    }
-
-    /// Spawn a child process with reader threads.
-    fn spawn_child(
-        config: &CoprocessConfig,
-        max_buffer_lines: usize,
-    ) -> Result<SpawnResult, String> {
-        let mut cmd = Command::new(&config.command);
-        cmd.args(&config.args);
-
-        if let Some(ref cwd) = config.cwd {
-            cmd.current_dir(cwd);
-        }
-
-        for (key, value) in &config.env {
-            cmd.env(key, value);
-        }
-
-        cmd.stdin(Stdio::piped());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to spawn coprocess: {}", e))?;
-
-        let stdin_writer: Option<Arc<Mutex<Box<dyn Write + Send>>>> = child.stdin.take().map(|s| {
-            let boxed: Box<dyn Write + Send> = Box::new(s);
-            Arc::new(Mutex::new(boxed))
-        });
-
-        let output_buffer: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let error_buffer: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let running = Arc::new(AtomicBool::new(true));
-
-        // Start stdout reader thread
-        let reader_thread = if let Some(stdout) = child.stdout.take() {
-            let buffer_clone = Arc::clone(&output_buffer);
-            let running_clone = Arc::clone(&running);
-            let max_lines = max_buffer_lines;
-
-            Some(std::thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
-                    match line {
-                        Ok(text) => {
-                            let mut buf = buffer_clone.lock();
-                            if buf.len() >= max_lines {
-                                buf.pop_front();
-                            }
-                            buf.push_back(text);
-                        }
-                        Err(_) => break,
-                    }
-                }
-                running_clone.store(false, Ordering::SeqCst);
-            }))
-        } else {
-            None
-        };
-
-        // Start stderr reader thread to capture error output
-        let stderr_thread = if let Some(stderr) = child.stderr.take() {
-            let err_buf_clone = Arc::clone(&error_buffer);
-            let max_lines = max_buffer_lines;
-
-            Some(std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines() {
-                    match line {
-                        Ok(text) => {
-                            let mut buf = err_buf_clone.lock();
-                            if buf.len() >= max_lines {
-                                buf.pop_front();
-                            }
-                            buf.push_back(text);
-                        }
-                        Err(_) => break,
-                    }
-                }
-            }))
-        } else {
-            None
-        };
-
-        Ok(SpawnResult {
-            child,
-            stdin_writer,
-            reader_thread,
-            stderr_thread,
-            running,
-            output_buffer,
-            error_buffer,
-        })
     }
 
     /// Start a new coprocess
@@ -261,43 +461,50 @@ impl CoprocessManager {
             }
         }
 
-        let spawn = Self::spawn_child(&config, self.max_buffer_lines)?;
+        let output = Arc::default();
+        let errors = Arc::default();
+        let run = spawn_run(&config, &output, &errors, self.max_buffer_lines)?;
+        let shared = Arc::new(Shared {
+            state: Mutex::new(RunState {
+                run,
+                stopped: false,
+                restart_failed: false,
+            }),
+            wake: Condvar::new(),
+            output,
+            errors,
+        });
+        if config.restart_policy != RestartPolicy::Never {
+            let shared = Arc::clone(&shared);
+            let config = config.clone();
+            let max_lines = self.max_buffer_lines;
+            std::thread::spawn(move || supervise(shared, config, max_lines));
+        }
 
         let id = self.next_id;
         self.next_id += 1;
-
-        let coprocess = Coprocess {
-            copy_terminal_output: config.copy_terminal_output,
-            restart_policy: config.restart_policy,
-            restart_delay_ms: config.restart_delay_ms,
-            config,
-            child: spawn.child,
-            stdin_writer: spawn.stdin_writer,
-            reader_thread: spawn.reader_thread,
-            stderr_thread: spawn.stderr_thread,
-            running: spawn.running,
-            output_buffer: spawn.output_buffer,
-            error_buffer: spawn.error_buffer,
-            died_at: None,
-        };
-
-        self.coprocesses.insert(id, coprocess);
+        self.coprocesses.insert(id, Coprocess { config, shared });
         Ok(id)
+    }
+
+    fn get(&self, id: CoprocessId) -> Result<&Coprocess, String> {
+        self.coprocesses
+            .get(&id)
+            .ok_or_else(|| format!("Coprocess {} not found", id))
     }
 
     /// Stop a coprocess by ID
     pub fn stop(&mut self, id: CoprocessId) -> Result<(), String> {
-        if let Some(mut coproc) = self.coprocesses.remove(&id) {
-            coproc.running.store(false, Ordering::SeqCst);
-            // Drop stdin to signal EOF to the child
-            coproc.stdin_writer = None;
-            // Kill the child process
-            let _ = coproc.child.kill();
-            let _ = coproc.child.wait();
-            Ok(())
-        } else {
-            Err(format!("Coprocess {} not found", id))
-        }
+        let Some(coproc) = self.coprocesses.remove(&id) else {
+            return Err(format!("Coprocess {} not found", id));
+        };
+        let mut state = coproc.shared.state.lock();
+        state.stopped = true;
+        state.run.stdin.close();
+        let _ = state.run.child.kill();
+        let _ = state.run.child.wait();
+        coproc.shared.wake.notify_all();
+        Ok(())
     }
 
     /// Stop all coprocesses
@@ -308,33 +515,21 @@ impl CoprocessManager {
         }
     }
 
-    /// Write data to a coprocess's stdin
+    /// Queue data for a coprocess's stdin without blocking.
+    ///
+    /// Fails when the coprocess has exited, or when it has stopped reading
+    /// and the queue is full.
     pub fn write(&self, id: CoprocessId, data: &[u8]) -> Result<(), String> {
-        let coproc = self
-            .coprocesses
-            .get(&id)
-            .ok_or_else(|| format!("Coprocess {} not found", id))?;
-
-        if let Some(ref writer) = coproc.stdin_writer {
-            let mut w = writer.lock();
-            w.write_all(data)
-                .map_err(|e| format!("Write error: {}", e))?;
-            w.flush().map_err(|e| format!("Flush error: {}", e))?;
-            Ok(())
-        } else {
-            Err("Coprocess stdin not available".to_string())
+        let mut state = self.get(id)?.shared.state.lock();
+        if state.run.poll_exit().is_some() {
+            return Err("Write error: coprocess has exited".to_string());
         }
+        state.run.stdin.push(data)
     }
 
     /// Read buffered output from a coprocess (drains the buffer)
     pub fn read(&self, id: CoprocessId) -> Result<Vec<String>, String> {
-        let coproc = self
-            .coprocesses
-            .get(&id)
-            .ok_or_else(|| format!("Coprocess {} not found", id))?;
-
-        let mut buf = coproc.output_buffer.lock();
-        Ok(std::mem::take(&mut *buf).into_iter().collect())
+        Ok(self.get(id)?.shared.output.lock().drain())
     }
 
     /// List all coprocess IDs
@@ -348,142 +543,43 @@ impl CoprocessManager {
     pub fn status(&self, id: CoprocessId) -> Option<bool> {
         self.coprocesses
             .get(&id)
-            .map(|c| c.running.load(Ordering::SeqCst))
+            .map(|c| !c.shared.state.lock().run.finished())
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
     pub fn read_errors(&self, id: CoprocessId) -> Result<Vec<String>, String> {
-        let coproc = self
-            .coprocesses
-            .get(&id)
-            .ok_or_else(|| format!("Coprocess {} not found", id))?;
-
-        let mut buf = coproc.error_buffer.lock();
-        Ok(std::mem::take(&mut *buf).into_iter().collect())
+        Ok(self.get(id)?.shared.errors.lock().drain())
     }
 
-    /// Determine if a dead coprocess should be restarted based on its exit status
-    fn should_restart(coproc: &mut Coprocess) -> bool {
-        match coproc.restart_policy {
-            RestartPolicy::Never => false,
-            RestartPolicy::Always => true,
-            RestartPolicy::OnFailure => {
-                // This is only called for a coprocess whose stdout reader thread has
-                // already hit EOF (running == false), so the child has exited or is
-                // exiting — a blocking wait() won't hang. try_wait() raced that: on a
-                // loaded runner the OS can be slower to reap the child than the reader
-                // thread is to observe EOF, so try_wait() returned Ok(None) and a clean
-                // exit was misread as "still running / treat as failure", restarting a
-                // process that should have been removed.
-                match coproc.child.wait() {
-                    Ok(status) => !status.success(),
-                    Err(_) => true,
-                }
-            }
-        }
-    }
-
-    /// Feed terminal output to all coprocesses that have copy_terminal_output enabled.
+    /// Feed terminal output to all coprocesses that have copy_terminal_output
+    /// enabled. Never blocks: a coprocess that is not reading loses chunks.
     ///
-    /// Also performs cleanup of dead coprocesses:
-    /// - Never policy: removes dead coprocesses from the map
-    /// - Always/OnFailure: restarts according to policy (with optional delay)
+    /// Also removes coprocesses that have exited, will not be restarted and
+    /// have no unread output.
     pub fn feed_output(&mut self, data: &[u8]) {
-        // Phase 1: Feed data to running coprocesses, collect dead IDs
-        let mut dead_ids: Vec<CoprocessId> = Vec::new();
-        for (&id, coproc) in &self.coprocesses {
-            if coproc.running.load(Ordering::SeqCst) {
-                if coproc.copy_terminal_output {
-                    if let Some(ref writer) = coproc.stdin_writer {
-                        let mut w = writer.lock();
-                        let _ = w.write_all(data);
-                        let _ = w.flush();
-                    }
+        self.coprocesses.retain(|_, coproc| {
+            let mut state = coproc.shared.state.lock();
+            if !state.run.finished() {
+                if coproc.config.copy_terminal_output {
+                    let _ = state.run.stdin.push(data);
                 }
-            } else {
-                dead_ids.push(id);
+                return true;
             }
-        }
-
-        // Phase 2: Handle dead coprocesses
-        let mut to_remove: Vec<CoprocessId> = Vec::new();
-        for id in dead_ids {
-            let coproc = match self.coprocesses.get_mut(&id) {
-                Some(c) => c,
-                None => continue,
-            };
-
-            if !Self::should_restart(coproc) {
-                to_remove.push(id);
-                continue;
-            }
-
-            // Handle restart delay
-            if coproc.restart_delay_ms > 0 {
-                let now = Instant::now();
-                match coproc.died_at {
-                    None => {
-                        // First detection — record time, skip restart this cycle
-                        coproc.died_at = Some(now);
-                        continue;
-                    }
-                    Some(died) => {
-                        let elapsed = now.duration_since(died).as_millis() as u64;
-                        if elapsed < coproc.restart_delay_ms {
-                            continue; // Delay not elapsed yet
-                        }
-                    }
-                }
-            }
-
-            // Attempt restart
-            self.restart_coprocess_by_id(id);
-        }
-
-        // Phase 3: Remove dead coprocesses with Never policy
-        for id in to_remove {
-            self.coprocesses.remove(&id);
-        }
-    }
-
-    /// Helper to restart a coprocess by ID (avoids borrow issues with &mut self + &mut coproc)
-    fn restart_coprocess_by_id(&mut self, id: CoprocessId) {
-        // We need to temporarily remove the coprocess to avoid borrow conflicts
-        if let Some(mut coproc) = self.coprocesses.remove(&id) {
-            // Join old threads
-            if let Some(t) = coproc.reader_thread.take() {
-                let _ = t.join();
-            }
-            if let Some(t) = coproc.stderr_thread.take() {
-                let _ = t.join();
-            }
-            let _ = coproc.child.wait();
-
-            match Self::spawn_child(&coproc.config, self.max_buffer_lines) {
-                Ok(spawn) => {
-                    coproc.child = spawn.child;
-                    coproc.stdin_writer = spawn.stdin_writer;
-                    coproc.reader_thread = spawn.reader_thread;
-                    coproc.stderr_thread = spawn.stderr_thread;
-                    coproc.running = spawn.running;
-                    coproc.output_buffer = spawn.output_buffer;
-                    coproc.error_buffer = spawn.error_buffer;
-                    coproc.died_at = None;
-                    self.coprocesses.insert(id, coproc);
-                }
-                Err(_) => {
-                    // Failed to restart — mark as permanently dead and put back
-                    coproc.restart_policy = RestartPolicy::Never;
-                    coproc.died_at = None;
-                    self.coprocesses.insert(id, coproc);
-                }
-            }
-        }
+            state.wants_restart(coproc.config.restart_policy)
+                || !coproc.shared.output.lock().lines.is_empty()
+                || !coproc.shared.errors.lock().lines.is_empty()
+        });
     }
 }
 
 impl Drop for CoprocessManager {
     fn drop(&mut self) {
+        if std::process::id() != self.owner_pid {
+            // A forked child: the processes are the parent's, and a lock may
+            // be held by a thread that does not exist here.
+            std::mem::forget(std::mem::take(&mut self.coprocesses));
+            return;
+        }
         self.stop_all();
     }
 }
@@ -736,6 +832,15 @@ mod tests {
         assert_eq!(mgr.status(id), None);
     }
 
+    /// Drain stdout until `runs` lines have arrived, one per run.
+    fn wait_for_runs(mgr: &CoprocessManager, id: CoprocessId, runs: usize) -> bool {
+        let mut seen = 0;
+        poll_until(5000, || {
+            seen += mgr.read(id).unwrap().len();
+            seen >= runs
+        })
+    }
+
     #[test]
     fn test_coprocess_restart_always_policy() {
         let mut mgr = CoprocessManager::new();
@@ -744,22 +849,8 @@ mod tests {
             ..script_child("echo restarted; exit 0", "echo restarted")
         };
         let id = mgr.start(config).unwrap();
-
-        // Wait for process to exit
-        assert!(
-            poll_until(2000, || mgr.status(id) == Some(false)),
-            "process never transitioned to dead"
-        );
-
-        // feed_output should restart the process (same ID preserved)
-        mgr.feed_output(b"data\n");
-
-        // Process should still exist with same ID (restarted in-place)
+        assert!(wait_for_runs(&mgr, id, 2), "not restarted");
         assert_eq!(mgr.list(), vec![id]);
-        // The restarted process exists — it may have already exited again since it's
-        // a short-lived command, but the key assertion is that it was restarted (still in map)
-        assert!(mgr.status(id).is_some());
-
         mgr.stop(id).unwrap();
     }
 
@@ -789,22 +880,11 @@ mod tests {
         let mut mgr = CoprocessManager::new();
         let config = CoprocessConfig {
             restart_policy: RestartPolicy::OnFailure,
-            ..exit_child(1)
+            ..script_child("echo run; exit 1", "echo run& exit 1")
         };
         let id = mgr.start(config).unwrap();
-
-        // Wait for process to exit with failure
-        assert!(
-            poll_until(2000, || mgr.status(id) == Some(false)),
-            "process never transitioned to dead"
-        );
-
-        // feed_output should restart it (non-zero exit, OnFailure policy)
-        mgr.feed_output(b"data\n");
-
-        // Process should still exist with same ID
+        assert!(wait_for_runs(&mgr, id, 2), "not restarted");
         assert_eq!(mgr.list(), vec![id]);
-
         mgr.stop(id).unwrap();
     }
 
@@ -813,38 +893,118 @@ mod tests {
         let mut mgr = CoprocessManager::new();
         let config = CoprocessConfig {
             restart_policy: RestartPolicy::Always,
-            restart_delay_ms: 300,
-            ..exit_child(0)
+            restart_delay_ms: 600,
+            ..script_child("echo run", "echo run")
         };
+        let start = Instant::now();
         let id = mgr.start(config).unwrap();
-
-        // Wait for the reader thread to observe the exit — a fixed sleep here
-        // raced the scheduler on loaded CI boxes (run 35640504786, Windows)
+        assert!(wait_for_runs(&mgr, id, 2), "not restarted");
         assert!(
-            poll_until(2000, || mgr.status(id) == Some(false)),
-            "process never transitioned to dead"
+            start.elapsed() >= Duration::from_millis(600),
+            "restarted before the delay: {:?}",
+            start.elapsed()
         );
-
-        // First feed_output should record died_at but NOT restart yet
-        mgr.feed_output(b"data\n");
-        // Process should still be in the map (not removed, not yet restarted)
-        assert_eq!(mgr.list(), vec![id]);
-        assert_eq!(mgr.status(id), Some(false)); // still dead
-
-        // Feed again immediately — well inside the delay window, so this must
-        // still not restart. Feeding right away (instead of after a fixed
-        // sleep) keeps the elapsed time near zero regardless of scheduler lag.
-        mgr.feed_output(b"data\n");
-        assert_eq!(mgr.status(id), Some(false)); // still dead
-
-        // Wait for the delay to elapse and feed again (overshoot only helps)
-        std::thread::sleep(std::time::Duration::from_millis(350));
-        mgr.feed_output(b"data\n");
-
-        // Now it should have restarted
-        assert_eq!(mgr.list(), vec![id]);
-        // The new process may have already exited (it's `true`), but it was restarted
-
         mgr.stop(id).unwrap();
+    }
+
+    /// Findings from adversarial round 2; the triggers are POSIX shell.
+    #[cfg(unix)]
+    mod round2 {
+        use super::*;
+
+        fn sh(script: &str) -> CoprocessConfig {
+            script_child(script, script)
+        }
+
+        #[test]
+        fn a_coprocess_that_ignores_stdin_does_not_block_the_feeder() {
+            let mut mgr = CoprocessManager::new();
+            let id = mgr.start(sh("exec sleep 5")).unwrap();
+            let chunk = [b'x'; 16 * 1024];
+            let start = Instant::now();
+            for _ in 0..256 {
+                mgr.feed_output(&chunk);
+            }
+            assert_eq!(mgr.list(), vec![id]);
+            mgr.stop(id).unwrap();
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "feeding a stalled coprocess took {:?}",
+                start.elapsed()
+            );
+        }
+
+        #[test]
+        fn invalid_utf8_is_replaced_and_reading_continues() {
+            let mut mgr = CoprocessManager::new();
+            let id = mgr
+                .start(sh(
+                    "printf 'first\\n'; printf 'a\\377b\\n'; printf 'third\\n'; exec sleep 5",
+                ))
+                .unwrap();
+            let mut lines = Vec::new();
+            poll_until(2000, || {
+                lines.extend(mgr.read(id).unwrap());
+                lines.len() >= 3
+            });
+            assert_eq!(lines, ["first", "a\u{fffd}b", "third"]);
+            assert_eq!(mgr.status(id), Some(true));
+            mgr.stop(id).unwrap();
+        }
+
+        #[test]
+        fn unread_output_of_a_finished_coprocess_survives_terminal_output() {
+            let mut mgr = CoprocessManager::new();
+            let id = mgr.start(sh("echo RESULT")).unwrap();
+            assert!(poll_until(2000, || mgr.status(id) == Some(false)));
+            mgr.feed_output(b"x\n");
+            mgr.feed_output(b"x\n");
+            assert_eq!(mgr.read(id).unwrap(), ["RESULT"]);
+            mgr.feed_output(b"x\n");
+            assert!(mgr.list().is_empty(), "drained and dead: removed");
+        }
+
+        #[test]
+        fn restart_needs_no_terminal_output() {
+            let mut mgr = CoprocessManager::new();
+            let config = CoprocessConfig {
+                restart_policy: RestartPolicy::Always,
+                ..sh("echo run; exit 1")
+            };
+            let id = mgr.start(config).unwrap();
+            let mut runs = 0;
+            let restarted = poll_until(3000, || {
+                runs += mgr.read(id).unwrap().len();
+                runs >= 3
+            });
+            mgr.stop(id).unwrap();
+            assert!(restarted, "only {runs} runs with a quiet terminal");
+        }
+
+        #[test]
+        fn output_without_newlines_is_bounded() {
+            let mut mgr = CoprocessManager::new();
+            let id = mgr
+                .start(sh(
+                    "head -c 20000000 /dev/zero; echo; echo END; exec sleep 5",
+                ))
+                .unwrap();
+            // The reader has seen everything once END arrives.
+            let mut lines: Vec<String> = Vec::new();
+            let mut largest_drain = 0;
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            assert!(poll_until(5000, || {
+                let drained = mgr.read(id).unwrap();
+                largest_drain = largest_drain.max(drained.iter().map(String::len).sum());
+                lines.extend(drained);
+                lines.last().is_some_and(|l| l == "END")
+            }));
+            mgr.stop(id).unwrap();
+            assert!(
+                lines.iter().all(|l| l.len() <= 1 << 20),
+                "a line exceeds the cap"
+            );
+            assert!(largest_drain <= 8 << 20, "buffered {largest_drain} bytes");
+        }
     }
 }

@@ -10,6 +10,28 @@ enum UploadAdmission {
     Refused(Box<ServerMessage>),
 }
 
+/// The bundled frontend rejects a snapshot above 1 MiB.
+const MAX_REFRESH_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// Shrink a screen restore sequence to `limit` bytes by dropping its oldest
+/// scrollback lines. The sequence opens with `ESC[H` and then one
+/// `CR line LF` per history line, oldest first.
+fn drop_oldest_history(mut sequence: String, limit: usize) -> String {
+    const HOME: &str = "\x1b[H";
+    if sequence.len() <= limit || !sequence.starts_with("\x1b[H\r") {
+        return sequence;
+    }
+    let mut end = HOME.len();
+    while sequence.len() - (end - HOME.len()) > limit && sequence[end..].starts_with('\r') {
+        match sequence[end..].find('\n') {
+            Some(newline) => end += newline + 1,
+            None => break,
+        }
+    }
+    sequence.replace_range(HOME.len()..end, "");
+    sequence
+}
+
 impl StreamingServer {
     /// Build the refresh reply from the session's current visible terminal
     /// state: the `Refresh` frame, and — for a connection that draws cell
@@ -23,7 +45,12 @@ impl StreamingServer {
         with_borders: bool,
     ) -> Vec<ServerMessage> {
         let terminal = terminal_for_refresh.read();
-        let content = terminal.export_visible_screen_styled();
+        // The client resets before applying a refresh, so the content must
+        // restore history, cursor and modes as `initial_screen` does.
+        let content = drop_oldest_history(
+            terminal.export_screen_restore_sequence(),
+            MAX_REFRESH_CONTENT_BYTES,
+        );
         let (cols, rows) = terminal.size();
         let mut replies = vec![ServerMessage::refresh(cols as u16, rows as u16, content)];
         if with_borders {

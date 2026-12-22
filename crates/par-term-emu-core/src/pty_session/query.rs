@@ -90,6 +90,17 @@ impl PtySession {
         }
     }
 
+    /// [`terminal_write`](Self::terminal_write) as a handle of its own, for a
+    /// caller that keeps the session behind a lock and must not wait for that
+    /// lock to change the terminal.
+    #[doc(hidden)]
+    pub fn terminal_writer(&self) -> TerminalWriter {
+        TerminalWriter {
+            terminal: Arc::clone(&self.terminal),
+            geometry: Arc::clone(&self.geometry),
+        }
+    }
+
     /// Get a borrowed reference to the underlying terminal `Arc`.
     ///
     /// Unlike [`terminal`](Self::terminal), this does not clone the `Arc`, so a

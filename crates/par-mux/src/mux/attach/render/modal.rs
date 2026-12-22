@@ -3,7 +3,8 @@
 //! menus, and the settings/layouts dialogs live in their modal_* siblings.
 
 use super::renderer::{cols_overlap, rows_overlap};
-use super::{copy_mode, Modal, WindowSession};
+use super::row_text::RowText;
+use super::{copy_mode, Modal, Selection, WindowSession};
 use par_term_emu_core::keyboard::TermKey;
 use par_term_emu_core::keyboard::TermKeyEvent;
 
@@ -183,30 +184,37 @@ impl WindowSession {
         let mut state = CopyModeState::new();
         state.enter(term.cursor().col, term.cursor().row, cols, rows, sb_len);
         // The frozen screen: the visible live rows at entry.
-        state.live_rows = (0..rows).map(|row| grid.row_text(row)).collect();
+        state.live_rows = (0..rows)
+            .map(|row| grid.row(row).map(RowText::from_cells).unwrap_or_default())
+            .collect();
         self.open_modal(Modal::Copy(state));
         self.draw_status_row();
     }
 
-    /// The text of absolute line `line` under copy mode: scrollback
-    /// lines read the grid (immutable history), screen lines the frozen
-    /// entry snapshot.
+    /// The text of absolute line `line` under copy mode.
+    #[cfg(test)]
     pub(super) fn copy_line_text(&self, line: usize) -> String {
+        self.copy_line_row(line).text()
+    }
+
+    /// Absolute line `line` under copy mode: scrollback lines read the
+    /// grid (immutable history), screen lines the frozen entry snapshot.
+    fn copy_line_row(&self, line: usize) -> RowText {
         let Modal::Copy(state) = &self.modals.current else {
-            return String::new();
+            return RowText::default();
         };
         let Some(pane) = self.renderer.focused() else {
-            return String::new();
+            return RowText::default();
         };
         let renderer = &self.renderer;
-        let grid_text = |grid_line: usize| -> Option<String> {
+        let grid_row = |grid_line: usize| -> Option<RowText> {
             renderer.pane_terminal(pane).and_then(|term| {
                 term.active_grid()
                     .scrollback_line(grid_line)
-                    .map(|cells| cells.iter().map(|c| c.c()).collect())
+                    .map(RowText::from_cells)
             })
         };
-        state.line_text(grid_text, line)
+        state.line_row(grid_row, line)
     }
 
     /// The search line's live prompt on the status row.
@@ -303,6 +311,13 @@ impl WindowSession {
             }
             match byte {
                 b'q' => self.leave_copy_mode(),
+                // Ctrl+B/D/F/U/V as a host without the kitty keyboard
+                // protocol sends them.
+                0x02 => self.copy_motion(CopyModeState::page_up),
+                0x04 => self.copy_motion(CopyModeState::half_page_down),
+                0x06 => self.copy_motion(CopyModeState::page_down),
+                0x15 => self.copy_motion(CopyModeState::half_page_up),
+                0x16 => self.copy_visual(VisualMode::Block),
                 b if b.is_ascii_graphic() => self.copy_mode_char(b as char),
                 _ => {}
             }
@@ -515,7 +530,7 @@ impl WindowSession {
     /// A motion over the cursor line's text (`^`, the word motions).
     fn copy_line_motion(&mut self, motion: impl FnOnce(&mut CopyModeState, &str)) {
         let line = self.modals.with_copy_state(|s| s.cursor_absolute_line);
-        let text = self.copy_line_text(line.unwrap_or(0));
+        let text = self.copy_line_row(line.unwrap_or(0)).cell_string();
         self.modals.with_copy_state(|s| motion(s, &text));
         self.after_copy_motion();
     }
@@ -587,7 +602,6 @@ impl WindowSession {
             return;
         };
         self.send_osc52(&text);
-        self.send_osc52(&text);
         let lines = text.lines().count();
         let chars = text.chars().count();
         let auto_exit = self.modals.copy_mode_auto_exit;
@@ -606,53 +620,19 @@ impl WindowSession {
         self.draw_status_row();
     }
 
-    /// The yank payload: the visual selection's rows/columns read
-    /// through the frozen-aware line accessor, per row trimmed and
-    /// newline joined (the mouse copy's text shape).
+    /// The yank payload: the highlighted selection, or the cursor line
+    /// without one, read through the frozen-aware line accessor.
     fn copy_yank_text(&mut self) -> Option<String> {
-        let (mode, anchor, cursor) = self.modals.with_copy_state(|s| {
-            (
-                s.visual_mode,
-                s.selection_anchor,
-                (s.cursor_absolute_line, s.cursor_col),
-            )
+        let pane = self.renderer.focused()?;
+        let selection = self.modals.with_copy_state(|s| {
+            let line = s.cursor_absolute_line;
+            s.selection(pane).unwrap_or(Selection::Lines {
+                pane,
+                a: line,
+                b: line,
+            })
         })?;
-        let anchor = anchor?;
-        let (top, bottom, left, right) = match mode {
-            VisualMode::Char => {
-                let ((a_line, a_col), (b_line, b_col)) = super::normalize_span(anchor, cursor);
-                (a_line, b_line, a_col, b_col)
-            }
-            VisualMode::Line => {
-                let (a, b) = (anchor.0.min(cursor.0), anchor.0.max(cursor.0));
-                (a, b, 0, usize::MAX)
-            }
-            VisualMode::Block => {
-                let top = anchor.0.min(cursor.0);
-                let bottom = anchor.0.max(cursor.0);
-                let left = anchor.1.min(cursor.1);
-                let right = anchor.1.max(cursor.1);
-                (top, bottom, left, right)
-            }
-            VisualMode::None => (cursor.0, cursor.0, 0, usize::MAX),
-        };
-        let mut text = String::new();
-        for line in top..=bottom {
-            let row: Vec<char> = self.copy_line_text(line).chars().collect();
-            let to = if line == bottom && right != usize::MAX {
-                (right + 1).min(row.len())
-            } else {
-                row.len()
-            };
-            let slice: String = if left < to {
-                row[left.min(row.len())..to].iter().collect()
-            } else {
-                String::new()
-            };
-            text.push_str(slice.trim_end());
-            text.push('\n');
-        }
-        Some(text)
+        Some(selection.text(|line| self.copy_line_row(line)))
     }
 
     /// `/` and `?`: the search line rides the status row's flash; typed
@@ -705,21 +685,14 @@ impl WindowSession {
     /// Every `(line, column)` where the query occurs (case-insensitive)
     /// across scrollback + the frozen screen.
     fn collect_copy_matches(&mut self, query: &str) -> Vec<(usize, usize)> {
-        let query_lower = query.to_lowercase();
         let total = self
             .modals
             .with_copy_state(|s| s.total_lines())
             .unwrap_or(0);
         let mut matches = Vec::new();
         for line in 0..total {
-            let text = self.copy_line_text(line);
-            let lowered = text.to_lowercase();
-            let mut from = 0;
-            while let Some(found) = lowered[from..].find(&query_lower) {
-                matches.push((line, from + found));
-                from += found + query_lower.chars().count();
-            }
-            let _ = text;
+            let cols = self.copy_line_row(line).find_all(query);
+            matches.extend(cols.into_iter().map(|col| (line, col)));
         }
         matches
     }

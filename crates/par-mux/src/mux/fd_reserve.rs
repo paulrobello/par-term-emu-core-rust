@@ -14,9 +14,10 @@
 
 #![cfg(unix)]
 
-/// Descriptors the reserve holds for the accept loop, a control client's
-/// streams, and the log — never spent on panes.
-pub(crate) const RESERVE: usize = 8;
+/// Descriptors the reserve holds back from panes, two per control client
+/// (the accepted socket and the writer's clone): eight clients can still be
+/// served on a pane-saturated table.
+pub(crate) const RESERVE: usize = 16;
 
 /// Headroom a pane must be able to draw besides the reserve before a
 /// spawn is admitted: a pane's PTY master, its child side, and the
@@ -27,20 +28,6 @@ use parking_lot::Mutex;
 use std::os::fd::AsRawFd;
 
 static POOL: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-
-/// The soft `RLIMIT_NOFILE`, or `None` when the call fails.
-fn soft_nofile() -> Option<u64> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: getrlimit(2) with a valid out-pointer.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
-        Some(limit.rlim_cur)
-    } else {
-        None
-    }
-}
 
 /// Duplicate one dummy descriptor (of a private /dev/null handle), or
 /// `None` when the table is exhausted.
@@ -71,11 +58,7 @@ pub(crate) fn arm() {
     if !pool.is_empty() {
         return;
     }
-    let target = soft_nofile()
-        .map(|soft| (soft / 8).clamp(8, 64) as usize)
-        .unwrap_or(RESERVE);
-    let target = target.min(RESERVE);
-    for _ in 0..target {
+    for _ in 0..RESERVE {
         match take_dummy() {
             Some(fd) => pool.push(fd),
             None => break,
@@ -88,6 +71,25 @@ pub(crate) fn arm() {
             pool.len()
         );
     }
+}
+
+/// Give the reserve up to whatever could not get a descriptor: the accept
+/// loop, a client's writer, the final save. Returns whether anything was
+/// held. [`admit_pane`] refills it, and admits no pane until it can.
+pub(crate) fn release() -> bool {
+    let mut pool = POOL.lock();
+    let held = !pool.is_empty();
+    for fd in pool.drain(..) {
+        drop_dummy(fd);
+    }
+    held
+}
+
+/// Whether the reserve has been given up and not yet refilled: descriptors
+/// are scarce, so optional ones are skipped.
+pub(crate) fn is_tight() -> bool {
+    let pool = POOL.lock();
+    pool.capacity() > 0 && pool.len() < RESERVE
 }
 
 /// Pool descriptors currently held (test observation only — admission is

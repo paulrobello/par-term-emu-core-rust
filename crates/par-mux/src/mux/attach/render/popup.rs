@@ -204,14 +204,17 @@ impl PaneRenderer {
         }
         let label = format!(" {} ", crate::mux::attach::chrome_safe(&title));
         let room = usize::from(outer.width.saturating_sub(4));
-        for (i, ch) in label.chars().take(room).enumerate() {
-            let x = outer.x + 2 + i as u16;
-            if x < width && outer.y < height {
-                let cell = self.frames.chrome_cell(x, outer.y);
-                cell.set_symbol(&ch.to_string());
+        let x = outer.x + 2;
+        self.frames.chrome_text(
+            x,
+            outer.y,
+            x.saturating_add(room as u16),
+            &label,
+            |cell, _, symbol| {
+                cell.set_symbol(symbol);
                 cell.set_style(accent);
-            }
-        }
+            },
+        );
         let Some(emulator) = self.popup.as_ref().and_then(|p| p.emulator.as_ref()) else {
             return;
         };

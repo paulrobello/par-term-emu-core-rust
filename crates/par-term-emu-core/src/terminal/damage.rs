@@ -11,6 +11,8 @@ pub(super) struct TrackedRows<'a> {
     pub(super) grid: &'a mut Grid,
     scan: TriggerScanCtx<'a>,
     border_id: u32,
+    /// Set when left/right margins confine row operations to some columns
+    columns: Option<(usize, usize)>,
 }
 
 pub(super) struct ScrollCtx<'a> {
@@ -42,6 +44,12 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
         margins,
         ..
     } = term;
+    let active = if *alt_screen_active {
+        &*alt_grid
+    } else {
+        &*grid
+    };
+    let columns = margins.partial_columns(active.cols());
     let ctx = ScrollCtx {
         rows: TrackedRows {
             grid: if *alt_screen_active { alt_grid } else { grid },
@@ -53,6 +61,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
                 badge: badge_state,
             },
             border_id: attrs.border_id,
+            columns,
         },
         graphics: &mut graphics.graphics_store,
     };
@@ -67,6 +76,10 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
 impl ScrollCtx<'_> {
     /// Scroll the active region up, preserving graphics and pending trigger rows.
     pub(super) fn scroll_region_up_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        // Graphics stay put: an image is not cut at a margin.
+        if self.rows.scroll_columns(n, top, bottom, true) {
+            return;
+        }
         self.rows.scan_departing_trigger_rows(false, n, top, bottom);
         self.rows
             .grid
@@ -77,6 +90,9 @@ impl ScrollCtx<'_> {
 
     /// Scroll the active region down, preserving graphics and pending trigger rows.
     pub(super) fn scroll_region_down_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        if self.rows.scroll_columns(n, top, bottom, false) {
+            return;
+        }
         self.rows.scan_departing_trigger_rows(true, n, top, bottom);
         self.rows
             .grid
@@ -87,6 +103,23 @@ impl ScrollCtx<'_> {
 }
 
 impl TrackedRows<'_> {
+    /// Do the row operation on the margin columns alone. `false` when whole
+    /// rows move and the caller must do it.
+    fn scroll_columns(&mut self, n: usize, top: usize, bottom: usize, up: bool) -> bool {
+        let Some(columns) = self.columns else {
+            return false;
+        };
+        let bottom = bottom.min(self.grid.rows().saturating_sub(1));
+        // Only some columns move, so a pending row has nowhere to follow its
+        // text to: scan all of the region's now.
+        if top <= bottom {
+            self.scan_departing_trigger_rows(false, bottom - top + 1, top, bottom);
+        }
+        self.grid
+            .scroll_columns(n, (top, bottom), columns, up, self.border_id);
+        true
+    }
+
     /// A departing row's match reports the visible row it occupied before
     /// the move (ARC-091).
     fn scan_departing_trigger_rows(&mut self, down: bool, n: usize, top: usize, bottom: usize) {
@@ -102,6 +135,9 @@ impl TrackedRows<'_> {
     }
 
     pub(super) fn insert_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
+        if self.scroll_columns(n, row, bottom, false) {
+            return;
+        }
         self.scan_departing_trigger_rows(true, n, row, bottom);
         self.grid
             .insert_lines_with_pen(n, row, bottom, self.border_id);
@@ -109,6 +145,9 @@ impl TrackedRows<'_> {
     }
 
     pub(super) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
+        if self.scroll_columns(n, row, bottom, true) {
+            return;
+        }
         self.scan_departing_trigger_rows(false, n, row, bottom);
         self.grid
             .delete_lines_with_pen(n, row, bottom, self.border_id);

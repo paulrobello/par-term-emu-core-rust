@@ -128,6 +128,16 @@ pub fn strip_controls(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// [`strip_controls`] for a multi-line message bound for a terminal: line
+/// breaks and tabs stay, every other control and spoofing character goes.
+pub fn strip_controls_keeping_lines(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            matches!(c, '\n' | '\t') || (!char::is_control(*c) && !is_spoofing_format_char(*c))
+        })
+        .collect()
+}
+
 /// Invisible format characters that reorder or hide text: the bidi
 /// embeddings/overrides (U+202A–U+202E), isolates (U+2066–U+2069),
 /// marks (U+200E, U+200F, U+061C), U+200B ZERO WIDTH SPACE and U+FEFF

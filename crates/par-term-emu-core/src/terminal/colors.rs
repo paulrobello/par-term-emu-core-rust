@@ -220,9 +220,12 @@ impl Terminal {
         Ok(())
     }
 
-    /// Set the faint/dim text alpha multiplier
+    /// Set the faint/dim text alpha multiplier, clamped to 0.0-1.0. NaN keeps
+    /// the current value.
     pub fn set_faint_text_alpha(&mut self, alpha: f32) {
-        self.theme.faint_text_alpha = alpha.clamp(0.0, 1.0);
+        if !alpha.is_nan() {
+            self.theme.faint_text_alpha = alpha.clamp(0.0, 1.0);
+        }
     }
 
     /// Get the faint/dim text alpha multiplier
@@ -667,6 +670,14 @@ mod tests {
 
         term.set_smart_cursor_color(original);
         assert_eq!(term.smart_cursor_color(), original);
+    }
+
+    #[test]
+    fn a_nan_faint_text_alpha_keeps_the_current_value() {
+        let mut term = Terminal::new(80, 24);
+        term.set_faint_text_alpha(0.3);
+        term.set_faint_text_alpha(f32::NAN);
+        assert_eq!(term.faint_text_alpha(), 0.3);
     }
 
     #[test]

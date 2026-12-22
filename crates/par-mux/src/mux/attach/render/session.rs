@@ -359,6 +359,13 @@ impl WindowSession {
         self.modals.copy_mode_auto_exit = chords.copy_mode_auto_exit;
         self.cursor.change_cursor_shape = chords.change_cursor_shape;
         self.set_kitty_enabled(chords.kitty_graphics);
+        if chords.pane_clipboard && !self.relay_clipboard {
+            // Writes made while the relay was off stay off the host.
+            self.renderer.forget_clipboards();
+            self.clipboard_bridge = None;
+        }
+        self.relay_clipboard = chords.pane_clipboard;
+        self.renderer.set_relay_links(chords.pane_hyperlinks);
         self.set_cell_borders(&chords.cell_borders);
         let eff = crate::mux::config::resolve(file, &crate::mux::config::Overrides::default());
         self.set_border_colors(
@@ -506,7 +513,10 @@ impl WindowSession {
     ) -> String {
         self.renderer
             .set_reserved_chrome(conn.has_command_feature("refresh-client", "chrome"));
+        // A host no wider than the side panel leaves no columns; the daemon
+        // refuses a zero size.
         let (cols, rows) = self.renderer.window_size();
+        let (cols, rows) = (cols.max(1), rows.max(1));
         super::trace_input(format_args!("size report {cols}x{rows} (pane {pane})"));
         format!(
             "refresh-client -t {pane} -C {cols}x{rows}{}{}",

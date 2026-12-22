@@ -1002,9 +1002,9 @@ notify = TriggerAction(
 # Register trigger
 term.add_trigger("error_detection", r"ERROR:\s+(.+)", [highlight, notify])
 
-# Process output (triggers are scanned automatically in PTY mode)
+# Process output, then scan it
 term.process_str("Compiling...\nERROR: Syntax error in main.rs\n")
-term.process_trigger_scans()  # Manual scan for non-PTY usage
+term.process_trigger_scans()
 
 # Poll results (for frontend integration)
 results = term.poll_action_results()
@@ -1092,14 +1092,15 @@ iTerm2-style badge support allows displaying a text overlay on the terminal with
 
 ```python
 # Set badge format with variables
-term.set_badge_format(r"\(session.username)@\(session.hostname)")
+term.set_badge_format(r"\(session.env)/\(session.branch)")
 
-# Set session variables (often done via OSC 1337 or shell integration)
-term.set_badge_session_variable("username", "alice")
-term.set_badge_session_variable("hostname", "prod-db-1")
+# Set custom variables. Built-in names such as username and hostname cannot
+# be set this way: the terminal fills them from OSC 1337 and shell integration.
+term.set_badge_session_variable("env", "prod")
+term.set_badge_session_variable("branch", "main")
 
 # Evaluate to get display text
-badge_text = term.evaluate_badge()  # "alice@prod-db-1"
+badge_text = term.evaluate_badge()  # "prod/main"
 ```
 
 ### Built-in Variables

@@ -40,8 +40,10 @@ header = """
  *   ptec_terminal_scrollback_count returns 0 — the alternate screen has no
  *   scrollback.
  * - Handles are single-threaded: no concurrent calls on one Terminal.
- * - No entry point catches a panic. A panic inside any call aborts the
- *   host process (Rust 1.81+ abort-on-FFI-unwind semantics, ARC-087).
+ * - A panic inside a call does not abort the host: every entry point catches
+ *   it, logs one line to stderr and returns the same value as its NULL guard
+ *   (0, false, NULL or nothing). State may be partly applied, so treat the
+ *   screen as unknown and re-read it.
  * - Allocation failure aborts the process; this surface has no error
  *   channel, so out-of-memory is fatal by design.
  *

@@ -1348,7 +1348,11 @@ pub(crate) fn compose_sidebar(
             kind,
         });
     };
-    let clip = |text: String| -> String { text.chars().take(text_width).collect() };
+    let clip = |text: String| -> String {
+        super::text_input::truncate_to_width(&text, text_width)
+            .0
+            .to_string()
+    };
     // The entries of one area written from `top` while below `end`:
     // each entry's first line carries the status glyph (a workspace
     // row's agents' most urgent state) in the marker column; an agent
@@ -1409,7 +1413,9 @@ pub(crate) fn compose_sidebar(
                     y,
                     x: 0,
                     x_end: content_end,
-                    text: text.chars().take(text_width).collect(),
+                    text: super::text_input::truncate_to_width(&text, text_width)
+                        .0
+                        .to_string(),
                     id: Some(row.id.clone()),
                     active: row.active,
                     kind: if i == 0 {

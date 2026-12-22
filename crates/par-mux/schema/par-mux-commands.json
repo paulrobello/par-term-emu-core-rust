@@ -493,9 +493,11 @@
       "features": [],
       "flags": [
         "--enter",
+        "-H",
+        "-l",
         "-t"
       ],
-      "synopsis": "-t <pane> <keys> [--enter]"
+      "synopsis": "-t <pane> [-l | -H] <keys> [--enter]"
     },
     {
       "name": "set-buffer",

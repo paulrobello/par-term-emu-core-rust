@@ -101,7 +101,7 @@ fn reader_dead(
     // The lock is released before the callback runs: it is embedder code.
     let callback = exit_callback.lock().clone();
     if let Some(callback) = callback {
-        callback();
+        super::isolate("exit callback", || callback());
     }
 }
 
@@ -123,6 +123,7 @@ impl PtySession {
         let output_callback = Arc::clone(&self.output_callback);
         let output_damage_callback = Arc::clone(&self.output_damage_callback);
         let exit_callback = Arc::clone(&self.exit_callback);
+        let output_listeners = Arc::clone(&self.output_listeners);
         let exit_seen_at = Arc::clone(&self.exit_seen_at);
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
@@ -133,6 +134,8 @@ impl PtySession {
         let signals_sent = Arc::clone(&self.signals_sent);
         #[cfg(test)]
         let first_read_delay = self.first_read_delay;
+        #[cfg(test)]
+        let panic_on_output = self.panic_on_output;
 
         let handle = super::spawn_worker("pty-reader", move || {
             let mut buffer = [0u8; 16384];
@@ -197,7 +200,7 @@ impl PtySession {
                         // Feed terminal output to coprocesses
                         {
                             let mut mgr = coprocess_manager.lock();
-                            mgr.feed_output(&buffer[..n]);
+                            super::isolate("coprocess feed", || mgr.feed_output(&buffer[..n]));
                         }
 
                         // Process the bytes through the terminal.
@@ -225,11 +228,25 @@ impl PtySession {
                         let dispatch_batch = {
                             let mut term = terminal.write();
                             let was_alt_screen = term.is_alt_screen_active();
-                            let batch = term.process_deferred(&buffer[..n]);
-                            // Record output for session recording
-                            term.record_output(&buffer[..n]);
+                            // A panic must not end this thread: the pane
+                            // would stay "running" and lose all later output.
+                            // The guard stays outside, so the bookkeeping
+                            // below still runs.
+                            let processed = super::isolate("terminal parser", || {
+                                #[cfg(test)]
+                                if let Some(marker) = panic_on_output {
+                                    if String::from_utf8_lossy(&buffer[..n]).contains(marker) {
+                                        panic!("injected parser panic");
+                                    }
+                                }
+                                term.process_deferred(&buffer[..n])
+                            });
+                            let parser_panicked = processed.is_none();
+                            let batch = processed.unwrap_or_default();
                             // Process trigger scans on dirty rows
-                            crate::terminal::TriggerEngine::process_trigger_scans(&mut term);
+                            super::isolate("trigger scan", || {
+                                crate::terminal::TriggerEngine::process_trigger_scans(&mut term)
+                            });
                             let is_alt_screen = term.is_alt_screen_active();
 
                             // Check for device query responses and stage them for
@@ -320,7 +337,10 @@ impl PtySession {
                             // (generation, ranges) pair for its first
                             // chunk.
                             damage_gen = term.damage_generation();
-                            damage_ranges = if damage_gen != last_damage_gen {
+                            damage_ranges = if parser_panicked {
+                                // Rows may have changed without being marked.
+                                vec![(0, term.size().1.saturating_sub(1) as u32)]
+                            } else if damage_gen != last_damage_gen {
                                 let mut ranges = Vec::new();
                                 // The grid-level iterator (the Terminal
                                 // forwarder is ffi-gated): maximal inclusive
@@ -376,14 +396,18 @@ impl PtySession {
                         {
                             let damage_callback_guard = output_damage_callback.lock().clone();
                             if let Some(ref callback) = damage_callback_guard {
-                                callback(&buffer[..n], damage_gen, stamp_gen, &damage_ranges);
+                                super::isolate("output callback", || {
+                                    callback(&buffer[..n], damage_gen, stamp_gen, &damage_ranges)
+                                });
                             } else {
                                 let callback_guard = output_callback.lock();
                                 if let Some(ref callback) = *callback_guard {
-                                    callback(&buffer[..n]);
+                                    super::isolate("output callback", || callback(&buffer[..n]));
                                 }
                             }
                         }
+
+                        super::notify_listeners(&output_listeners, &buffer[..n]);
 
                         // ARC-001: deliver observer callbacks now that the write
                         // guard is released, so slow/re-entrant observers don't

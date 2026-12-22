@@ -418,6 +418,18 @@ const GENERAL_ROWS: &[SettingSpec] = &[
         SettingKind::Toggle,
         |v, _| FieldVal::Bool(v.git_status),
     ),
+    SettingSpec::new(
+        "pane-clipboard",
+        "pane clipboard",
+        SettingKind::Toggle,
+        |v, _| FieldVal::Bool(v.pane_clipboard),
+    ),
+    SettingSpec::new(
+        "pane-hyperlinks",
+        "pane hyperlinks",
+        SettingKind::Toggle,
+        |v, _| FieldVal::Bool(v.pane_hyperlinks),
+    ),
 ];
 
 /// The notify section's rows: delivery, then the sound keys.
@@ -685,6 +697,8 @@ pub(super) struct SettingsValues {
     pub copy_mode_auto_exit: bool,
     pub change_cursor_shape: bool,
     pub kitty_graphics: bool,
+    pub pane_clipboard: bool,
+    pub pane_hyperlinks: bool,
     /// The cell border spelling in force (config `cell-borders`): `auto`,
     /// `on`, or `off`.
     pub cell_borders: String,
@@ -1020,6 +1034,8 @@ impl WindowSession {
             copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
             change_cursor_shape: self.cursor.change_cursor_shape,
             kitty_graphics: self.kitty.enabled,
+            pane_clipboard: self.relay_clipboard,
+            pane_hyperlinks: self.renderer.relays_links(),
             cell_borders: self.borders.setting.clone(),
             session_picker: self.session_picker,
             prefer_default_workspace: self.prefer_default_workspace,
@@ -1521,6 +1537,8 @@ mod tests {
             copy_mode_auto_exit: true,
             change_cursor_shape: false,
             kitty_graphics: true,
+            pane_clipboard: true,
+            pane_hyperlinks: true,
             cell_borders: "auto".to_string(),
             session_picker: false,
             prefer_default_workspace: false,

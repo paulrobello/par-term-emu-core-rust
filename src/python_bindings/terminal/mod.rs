@@ -38,6 +38,9 @@ type HyperlinkEntry = (String, Vec<(usize, usize)>, Option<String>);
 #[pyclass(name = "Terminal")]
 pub struct PyTerminal {
     pub(crate) inner: crate::terminal::Terminal,
+    /// The callbacks registered observers call, shared with them so the
+    /// garbage collector can see and break a callback-to-terminal cycle.
+    observer_callbacks: Vec<(u64, crate::python_bindings::observer::CallbackSlot)>,
 }
 
 // ARC-003/QA-001: unified Terminal access so shared methods can be emitted once
@@ -46,7 +49,11 @@ impl crate::python_bindings::common::TerminalAccess for PyTerminal {
     fn term_ref(&self) -> impl std::ops::Deref<Target = crate::terminal::Terminal> {
         &self.inner
     }
-    fn term_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::terminal::Terminal> {
+}
+
+impl PyTerminal {
+    /// What the shared setter macros write through.
+    fn term_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::terminal::Terminal> + '_ {
         &mut self.inner
     }
 }
@@ -76,20 +83,20 @@ impl PyTerminal {
         Ok((cursor.col, cursor.row))
     }
 }
-crate::python_bindings::common::impl_terminal_color_setters!(PyTerminal);
-crate::python_bindings::common::impl_terminal_state_setters!(PyTerminal);
+crate::python_bindings::common::impl_terminal_color_setters!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_state_setters!(PyTerminal, mut);
 crate::python_bindings::common::impl_terminal_static_helpers!(PyTerminal);
-crate::python_bindings::common::impl_terminal_sixel_graphics!(PyTerminal);
-crate::python_bindings::common::impl_terminal_kitty_file_media!(PyTerminal);
-crate::python_bindings::common::impl_terminal_badge_session!(PyTerminal);
-crate::python_bindings::common::impl_terminal_progress_notifications!(PyTerminal);
-crate::python_bindings::common::impl_terminal_recording!(PyTerminal);
+crate::python_bindings::common::impl_terminal_sixel_graphics!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_kitty_file_media!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_badge_session!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_progress_notifications!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_recording!(PyTerminal, mut);
 crate::python_bindings::common::impl_terminal_cell_line_queries!(PyTerminal);
-crate::python_bindings::common::impl_terminal_content_misc!(PyTerminal);
-crate::python_bindings::common::impl_terminal_search_select!(PyTerminal);
+crate::python_bindings::common::impl_terminal_content_misc!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_search_select!(PyTerminal, mut);
 crate::python_bindings::common::impl_terminal_debug_snapshots!(PyTerminal);
-crate::python_bindings::common::impl_terminal_file_transfer!(PyTerminal);
-crate::python_bindings::common::impl_terminal_exports!(PyTerminal);
+crate::python_bindings::common::impl_terminal_file_transfer!(PyTerminal, mut);
+crate::python_bindings::common::impl_terminal_exports!(PyTerminal, mut);
 crate::python_bindings::common::impl_terminal_screenshot_methods!(PyTerminal);
 crate::python_bindings::common::impl_terminal_resize_pixels!(
     PyTerminal,
@@ -102,17 +109,29 @@ crate::python_bindings::common::impl_terminal_resize_pixels!(
     ///     pixel_height: Text area height in pixels
 );
 
+impl crate::python_bindings::common::DeferredFlush for PyTerminal {
+    fn flush_deferred(
+        slf: &pyo3::Bound<'_, Self>,
+    ) -> PyResult<crate::terminal::ObserverDispatchBatch> {
+        Ok(slf
+            .try_borrow_mut()?
+            .inner
+            .flush_synchronized_updates_deferred())
+    }
+}
+
 impl crate::python_bindings::common::PixelResize for PyTerminal {
     fn apply_pixel_resize(
-        &mut self,
+        slf: &pyo3::Bound<'_, Self>,
         cols: usize,
         rows: usize,
         pixel_width: usize,
         pixel_height: usize,
-    ) -> PyResult<()> {
-        self.inner.resize(cols, rows);
-        self.inner.set_pixel_size(pixel_width, pixel_height);
-        Ok(())
+    ) -> PyResult<Option<crate::terminal::ObserverDispatchBatch>> {
+        let mut this = slf.try_borrow_mut()?;
+        let batch = this.inner.resize_deferred(cols, rows);
+        this.inner.set_pixel_size(pixel_width, pixel_height);
+        Ok(Some(batch))
     }
 }
 
@@ -136,6 +155,7 @@ impl PyTerminal {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
         Ok(Self {
             inner: crate::terminal::Terminal::with_scrollback(cols, rows, scrollback),
+            observer_callbacks: Vec::new(),
         })
     }
 
@@ -143,18 +163,18 @@ impl PyTerminal {
     ///
     /// Args:
     ///     data: Bytes or string to process
-    fn process(&mut self, data: &[u8]) -> PyResult<()> {
-        self.inner.process(data);
-        Ok(())
+    fn process(slf: &Bound<'_, Self>, data: &[u8]) -> PyResult<()> {
+        // Observers run after the borrow ends, so they can call the terminal.
+        let batch = slf.try_borrow_mut()?.inner.process_deferred(data);
+        crate::python_bindings::observer::deliver(batch)
     }
 
     /// Process a string (convenience method)
     ///
     /// Args:
     ///     text: String to process
-    fn process_str(&mut self, text: &str) -> PyResult<()> {
-        self.inner.process(text.as_bytes());
-        Ok(())
+    fn process_str(slf: &Bound<'_, Self>, text: &str) -> PyResult<()> {
+        Self::process(slf, text.as_bytes())
     }
 
     // content, __str__: provided by impl_terminal_content_misc! (ARC-003/QA-001)
@@ -170,10 +190,26 @@ impl PyTerminal {
     /// Args:
     ///     cols: New number of columns
     ///     rows: New number of rows
-    fn resize(&mut self, cols: usize, rows: usize) -> PyResult<()> {
+    fn resize(slf: &Bound<'_, Self>, cols: usize, rows: usize) -> PyResult<()> {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
-        self.inner.resize(cols, rows);
+        let batch = slf.try_borrow_mut()?.inner.resize_deferred(cols, rows);
+        crate::python_bindings::observer::deliver(batch)
+    }
+
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        for (_, slot) in &self.observer_callbacks {
+            if let Some(callback) = slot.try_lock().as_deref().and_then(Option::as_ref) {
+                visit.call(callback)?;
+            }
+        }
         Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        for (_, slot) in self.observer_callbacks.drain(..) {
+            let callback = slot.lock().take();
+            drop(callback);
+        }
     }
 
     // resize_pixels: provided by impl_terminal_resize_pixels! (ARC-006)
@@ -1060,7 +1096,8 @@ impl PyTerminal {
     /// Get the dirty region bounds
     ///
     /// Returns:
-    ///     Tuple of (first_row, last_row) inclusive, or None if no rows are dirty
+    ///     Tuple of (first_row, first_col, last_row, last_col), all inclusive,
+    ///     or None if no rows are dirty
     fn get_dirty_region(&self) -> PyResult<Option<(usize, usize, usize, usize)>> {
         Ok(self.inner.get_dirty_region())
     }
@@ -1221,18 +1258,22 @@ impl PyTerminal {
     #[pyo3(signature = (callback, kinds=None))]
     fn add_observer(
         &mut self,
+        py: Python<'_>,
         callback: Py<pyo3::types::PyAny>,
         kinds: Option<Vec<String>>,
     ) -> PyResult<u64> {
         use crate::python_bindings::observer::PyCallbackObserver;
-        let subs = kinds.map(|items| {
-            items
-                .into_iter()
-                .filter_map(|k| Self::parse_event_kind(&k))
-                .collect()
-        });
+        if !callback.bind(py).is_callable() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "callback must be callable",
+            ));
+        }
+        let subs = Self::parse_event_kinds(kinds)?;
         let observer = std::sync::Arc::new(PyCallbackObserver::new(callback, subs));
-        Ok(self.inner.add_observer(observer))
+        let slot = observer.slot();
+        let id = self.inner.add_observer(observer);
+        self.observer_callbacks.push((id, slot));
+        Ok(id)
     }
 
     /// Register an async observer using an asyncio.Queue
@@ -1257,17 +1298,17 @@ impl PyTerminal {
         kinds: Option<Vec<String>>,
     ) -> PyResult<(u64, Py<pyo3::types::PyAny>)> {
         use crate::python_bindings::observer::PyQueueObserver;
+        let subs = Self::parse_event_kinds(kinds)?;
         let asyncio = py.import("asyncio")?;
         let queue = asyncio.call_method0("Queue")?;
         let queue_obj: Py<pyo3::types::PyAny> = queue.unbind();
-        let subs = kinds.map(|items| {
-            items
-                .into_iter()
-                .filter_map(|k| Self::parse_event_kind(&k))
-                .collect()
-        });
+        // Absent outside a running loop, where the queue is only polled.
+        let event_loop = asyncio
+            .call_method0("get_running_loop")
+            .ok()
+            .map(Bound::unbind);
         let queue_clone = queue_obj.clone_ref(py);
-        let observer = std::sync::Arc::new(PyQueueObserver::new(queue_clone, subs));
+        let observer = std::sync::Arc::new(PyQueueObserver::new(queue_clone, event_loop, subs));
         let id = self.inner.add_observer(observer);
         Ok((id, queue_obj))
     }
@@ -1280,6 +1321,7 @@ impl PyTerminal {
     /// Returns:
     ///     bool: True if the observer was found and removed.
     fn remove_observer(&mut self, observer_id: u64) -> PyResult<bool> {
+        self.observer_callbacks.retain(|(id, _)| *id != observer_id);
         Ok(self.inner.remove_observer(observer_id))
     }
 
@@ -1578,6 +1620,31 @@ impl PyTerminal {
         crate::terminal::TerminalEventKind::ALL
             .into_iter()
             .find(|k| k.as_str() == kind)
+    }
+
+    /// The subscription set for `kinds`; an unknown name is an error.
+    fn parse_event_kinds(
+        kinds: Option<Vec<String>>,
+    ) -> PyResult<Option<std::collections::HashSet<crate::terminal::TerminalEventKind>>> {
+        let Some(kinds) = kinds else {
+            return Ok(None);
+        };
+        kinds
+            .into_iter()
+            .map(|kind| {
+                Self::parse_event_kind(&kind).ok_or_else(|| {
+                    let valid: Vec<&str> = crate::terminal::TerminalEventKind::ALL
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect();
+                    pyo3::exceptions::PyValueError::new_err(format!(
+                        "Unknown event kind {kind:?}; valid kinds: {}",
+                        valid.join(", ")
+                    ))
+                })
+            })
+            .collect::<PyResult<_>>()
+            .map(Some)
     }
 }
 

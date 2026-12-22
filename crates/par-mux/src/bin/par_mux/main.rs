@@ -922,14 +922,15 @@ fn integration_status_line(
 /// or `<agent> absent`, then the asset's version currency when there is
 /// an asset to grade (`v2`, `v1 → v2 outdated`, `asset missing`).
 fn run_agent_hooks_status() -> std::process::ExitCode {
+    let mut out = String::new();
     for status in par_mux::mux::integrations::hook_status() {
-        println!(
-            "{} {}",
+        out.push_str(&format!(
+            "{} {}\n",
             status.agent,
             integration_status_line(status.installed, &status.asset)
-        );
+        ));
     }
-    std::process::ExitCode::SUCCESS
+    runners::emit_stdout(&out)
 }
 
 /// `--integration-status`: the same grammar across EVERY bundled
@@ -937,28 +938,29 @@ fn run_agent_hooks_status() -> std::process::ExitCode {
 /// par-mux skill — so a script (or a human) can see not-installed and
 /// out-of-date in one place.
 fn run_integration_status() -> std::process::ExitCode {
+    let mut out = String::new();
     for status in par_mux::mux::integrations::hook_status() {
-        println!(
-            "hook {} {}",
+        out.push_str(&format!(
+            "hook {} {}\n",
             status.agent,
             integration_status_line(status.installed, &status.asset)
-        );
+        ));
     }
     for status in par_mux::mux::integrations::extension_status() {
-        println!(
-            "extension {} {}",
+        out.push_str(&format!(
+            "extension {} {}\n",
             status.agent,
             integration_status_line(status.installed, &status.asset)
-        );
+        ));
     }
     match par_mux::mux::skill_installer::skill_status() {
-        Ok(status) => println!(
-            "skill par-mux {}",
+        Ok(status) => out.push_str(&format!(
+            "skill par-mux {}\n",
             integration_status_line(status.installed, &status.asset)
-        ),
-        Err(err) => println!("skill par-mux unknown ({err})"),
+        )),
+        Err(err) => out.push_str(&format!("skill par-mux unknown ({err})\n")),
     }
-    std::process::ExitCode::SUCCESS
+    runners::emit_stdout(&out)
 }
 
 /// `--(un)install-agent-extensions`: drop or remove the pi and omp
@@ -1544,16 +1546,33 @@ gui/501/com.paulrobello.par-mux.probe-nr-9 = {
     fn the_job_own_instance_never_routes_its_restart_through_the_job() {
         let me = std::process::id();
         let other = me.wrapping_add(1);
-        assert!(restart_routes_through_job(&LaunchdJob::Loaded {
-            instance: None
-        }));
-        assert!(restart_routes_through_job(&LaunchdJob::Loaded {
-            instance: Some(other)
-        }));
-        assert!(!restart_routes_through_job(&LaunchdJob::Loaded {
-            instance: Some(me)
-        }));
-        assert!(!restart_routes_through_job(&LaunchdJob::NotLoaded));
+        assert!(restart_routes_through_job(
+            &LaunchdJob::Loaded { instance: None },
+            false
+        ));
+        assert!(restart_routes_through_job(
+            &LaunchdJob::Loaded {
+                instance: Some(other)
+            },
+            false
+        ));
+        assert!(!restart_routes_through_job(
+            &LaunchdJob::Loaded { instance: Some(me) },
+            false
+        ));
+        assert!(!restart_routes_through_job(&LaunchdJob::NotLoaded, false));
+        // A state dir adopted from the running daemon reaches an idle job
+        // by no route, so the bare restart carries it instead.
+        assert!(!restart_routes_through_job(
+            &LaunchdJob::Loaded { instance: None },
+            true
+        ));
+        assert!(restart_routes_through_job(
+            &LaunchdJob::Loaded {
+                instance: Some(other)
+            },
+            true
+        ));
     }
 
     /// The launchd restart route targets only the default instance — the

@@ -41,12 +41,18 @@ pub(super) fn reject_positionals(a: &Args<'_>, value_flags: &[&str]) -> Result<(
     Ok(())
 }
 
-/// Refuse a session, window, or workspace name spelled like an id (`$5`,
+/// Refuse a session, window, or workspace name that would be stored empty, or
+/// spelled like an id (`$5`,
 /// `@1`, `%0`, `+0`): a `-t` value of that shape always means the id, so such
 /// a name could never be addressed and `kill-session -t '$5'` would hit the
 /// object whose id is 5 instead.
 pub(super) fn refuse_id_lookalike(command: &str, name: &str) -> Result<(), String> {
-    let mut chars = name.chars();
+    // Judged as the tree will store it: control characters are dropped there.
+    let stored = crate::mux::strip_controls(name);
+    if stored.is_empty() {
+        return Err(format!("{command}: invalid name {name:?}: it is empty"));
+    }
+    let mut chars = stored.chars();
     let looks_like_id = matches!(chars.next(), Some('$' | '@' | '%' | '+'))
         && !chars.as_str().is_empty()
         && chars.all(|c| c.is_ascii_digit());

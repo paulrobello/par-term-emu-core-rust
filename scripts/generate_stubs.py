@@ -29,6 +29,7 @@ public ``dir()`` member of the module appears in the stub.
 from __future__ import annotations
 
 import ast
+import ctypes
 import inspect
 import keyword
 import re
@@ -305,6 +306,40 @@ def render_function(
     return "\n".join(lines)
 
 
+class _GetSetDef(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_char_p),
+        ("get", ctypes.c_void_p),
+        ("set", ctypes.c_void_p),
+    ]
+
+
+class _GetSetDescr(ctypes.Structure):
+    """CPython's PyGetSetDescrObject (GIL builds)."""
+
+    _fields_ = [
+        ("ob_refcnt", ctypes.c_ssize_t),
+        ("ob_type", ctypes.c_void_p),
+        ("d_type", ctypes.c_void_p),
+        ("d_name", ctypes.c_void_p),
+        ("d_qualname", ctypes.c_void_p),
+        ("d_getset", ctypes.POINTER(_GetSetDef)),
+    ]
+
+
+def has_setter(descriptor: object) -> bool:
+    """Whether a getset descriptor accepts assignment.
+
+    Python exposes no flag for this and probing needs an instance of every
+    class, so this reads the C definition.
+    """
+    getset = _GetSetDescr.from_address(id(descriptor)).d_getset.contents
+    # A wrong layout would yield a wrong name, not a silent wrong answer.
+    if getset.name.decode() != descriptor.__name__:  # type: ignore[attr-defined]
+        raise RuntimeError("unsupported CPython getset descriptor layout")
+    return getset.set is not None
+
+
 def render_class(cls: type, known: set[str]) -> list[str]:
     lines = [f"class {cls.__name__}:"]
     class_doc = render_docstring(cls.__doc__, "    ")
@@ -386,8 +421,9 @@ def render_class(cls: type, known: set[str]) -> list[str]:
                 lines.extend(prop_doc)
             else:
                 lines.append(f"    def {attr_name}(self) -> Any: ...")
-            lines.append(f"    @{attr_name}.setter")
-            lines.append(f"    def {attr_name}(self, value: Any) -> None: ...")
+            if has_setter(obj):
+                lines.append(f"    @{attr_name}.setter")
+                lines.append(f"    def {attr_name}(self, value: Any) -> None: ...")
             emitted_any = True
         elif kind == "str":
             continue
@@ -399,6 +435,10 @@ def render_class(cls: type, known: set[str]) -> list[str]:
                     # E.g. UnderlineStyle.None -- not representable in Python
                     # syntax; tracked in SKIPPED_MEMBERS for the report.
                     SKIPPED_MEMBERS.append(f"{cls.__name__}.{attr_name}")
+                    lines.append(
+                        f"    # {cls.__name__}.{attr_name} exists; reach it with"
+                        f' getattr({cls.__name__}, "{attr_name}").'
+                    )
                     continue
                 lines.append(f"    {attr_name}: {cls.__name__}")
                 emitted_any = True

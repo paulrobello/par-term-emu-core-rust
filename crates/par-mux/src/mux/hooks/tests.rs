@@ -2484,3 +2484,55 @@ fn a_superseded_pane_taking_a_different_session_becomes_the_owner() {
         "s-dup's owner is untouched by s-new"
     );
 }
+
+/// RC-008: the identity values reach a resume command line and the saved
+/// state, where a control character (a NUL fails the spawn) has no place.
+#[test]
+fn identity_values_with_control_characters_are_refused_and_not_stored() {
+    let (tree, pane_id) = tree_with_pane();
+    let reports = [
+        (
+            "pane.report_agent",
+            r#""state":"working","agent_session_id":"a\u0000b""#,
+        ),
+        (
+            "pane.report_agent",
+            r#""state":"working","agent_session_path":"a\u0007b""#,
+        ),
+        (
+            "pane.report_agent_session",
+            r#""agent_session_id":"a\u0000b""#,
+        ),
+        (
+            "pane.report_agent_session",
+            r#""agent_session_path":"a\u001bb""#,
+        ),
+        (
+            "pane.report_agent_session",
+            r#""agent_session_id":"ok","session_resume_argv":["pi","a\u0000b"]"#,
+        ),
+    ];
+    for (seq, (method, fields)) in (1_000u64..).zip(reports) {
+        let (reply, _) = handle_report(
+            &format!(
+                r#"{{"id":"t","method":"{method}","params":{{"pane_id":"{pane_id}","agent":"pi","seq":{seq},{fields},"source":"par-mux:pi"}}}}"#
+            ),
+            &tree,
+        );
+        assert!(
+            reply.contains("carries control characters"),
+            "{method} {fields}: {reply}"
+        );
+    }
+    let guard = tree.lock();
+    let pane = guard.pane(pane_id).expect("pane exists");
+    assert!(
+        !pane
+            .metadata()
+            .values()
+            .any(|value| value.chars().any(char::is_control)),
+        "{:?}",
+        pane.metadata()
+    );
+    assert!(!pane.metadata().contains_key("agent_session_id"));
+}

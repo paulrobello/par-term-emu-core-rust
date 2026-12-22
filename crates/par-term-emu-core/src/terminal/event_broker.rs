@@ -20,6 +20,66 @@ use std::sync::Arc;
 /// cap: Unpolled terminal events retained from processed output.
 pub(crate) const MAX_TERMINAL_EVENTS: usize = 10_000;
 
+/// Bytes of event text retained across the queue: a count bound alone lets a
+/// few thousand long titles or links hold hundreds of megabytes.
+/// cap: Unpolled terminal event text bytes retained from processed output.
+pub(crate) const MAX_TERMINAL_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// The text an event owns. Variants without unbounded strings count as zero.
+fn event_bytes(event: &TerminalEvent) -> usize {
+    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    match event {
+        TerminalEvent::TitleChanged(s) => s.len(),
+        TerminalEvent::PointerShapeChanged(s) | TerminalEvent::BadgeChanged(s) => opt(s),
+        TerminalEvent::HyperlinkAdded { url, .. } => url.len(),
+        TerminalEvent::CwdChanged(change) => {
+            change.new_cwd.len()
+                + opt(&change.old_cwd)
+                + opt(&change.hostname)
+                + opt(&change.username)
+        }
+        TerminalEvent::UserVarChanged {
+            name,
+            value,
+            old_value,
+        } => name.len() + value.len() + opt(old_value),
+        TerminalEvent::EnvironmentChanged {
+            key,
+            value,
+            old_value,
+        } => key.len() + value.len() + opt(old_value),
+        TerminalEvent::ShellIntegrationEvent { command, .. } => opt(command),
+        TerminalEvent::ProgressBarChanged { id, label, .. } => id.len() + opt(label),
+        TerminalEvent::TriggerMatched(m) => {
+            m.text.len() + m.captures.iter().map(String::len).sum::<usize>()
+        }
+        TerminalEvent::RemoteHostTransition {
+            hostname,
+            username,
+            old_hostname,
+            old_username,
+        } => hostname.len() + opt(username) + opt(old_hostname) + opt(old_username),
+        TerminalEvent::ModeChanged(name, _) => name.len(),
+        TerminalEvent::SubShellDetected { shell_type, .. } => opt(shell_type),
+        TerminalEvent::FileTransferStarted { filename, .. }
+        | TerminalEvent::FileTransferCompleted { filename, .. } => opt(filename),
+        TerminalEvent::FileTransferFailed { reason, .. }
+        | TerminalEvent::InlineImageDropped { reason } => reason.len(),
+        TerminalEvent::UploadRequested { format } => format.len(),
+        // Listed, not `_`: a new variant must say what it owns.
+        TerminalEvent::BellRang(_)
+        | TerminalEvent::SizeChanged(..)
+        | TerminalEvent::GraphicsAdded { .. }
+        | TerminalEvent::DirtyRegion(..)
+        | TerminalEvent::ZoneOpened { .. }
+        | TerminalEvent::ZoneClosed { .. }
+        | TerminalEvent::ZoneScrolledOut { .. }
+        | TerminalEvent::FileTransferProgress { .. }
+        | TerminalEvent::ScreenCleared { .. }
+        | TerminalEvent::OutputBudgetExceeded { .. } => 0,
+    }
+}
+
 /// Maximum number of undrained bell events retained (SEC-207). Past this the
 /// oldest bell is dropped, so a BEL flood into a terminal whose host never
 /// drains bells cannot grow memory without bound. `Terminal::bell_count`
@@ -36,6 +96,8 @@ pub(crate) struct EventBroker {
     pub(super) terminal_events: Vec<TerminalEvent>,
     /// Index of the next event to dispatch to observers (prevents duplicate dispatch)
     pub(super) events_dispatched_up_to: usize,
+    /// Sum of [`event_bytes`] over `terminal_events`
+    pending_bytes: usize,
     /// Registered observers for push-based event delivery
     observers: Vec<ObserverEntry>,
     /// Next observer ID to assign (monotonically increasing)
@@ -52,6 +114,7 @@ impl Default for EventBroker {
             bell_events: VecDeque::new(),
             terminal_events: Vec::new(),
             events_dispatched_up_to: 0,
+            pending_bytes: 0,
             observers: Vec::new(),
             next_observer_id: 1,
             next_zone_id: 0,
@@ -64,6 +127,7 @@ impl EventBroker {
     /// Queue a terminal event for polling and observer dispatch.
     #[inline]
     pub(crate) fn push(&mut self, event: TerminalEvent) {
+        self.pending_bytes += event_bytes(&event);
         self.terminal_events.push(event);
     }
 
@@ -156,6 +220,7 @@ impl EventBroker {
     /// Take every pending event and reset the dispatch index.
     pub(crate) fn take_all(&mut self) -> Vec<TerminalEvent> {
         self.events_dispatched_up_to = 0;
+        self.pending_bytes = 0;
         std::mem::take(&mut self.terminal_events)
     }
 
@@ -186,6 +251,7 @@ impl EventBroker {
                 Err(other) => remaining.push(other),
             }
         }
+        self.pending_bytes = remaining.iter().map(event_bytes).sum();
         self.terminal_events = remaining;
         self.events_dispatched_up_to = dispatched - removed_dispatched;
         extracted
@@ -204,13 +270,22 @@ impl EventBroker {
     /// (ARC-006), shifting `events_dispatched_up_to` so observer dispatch
     /// stays consistent with the moved positions.
     pub(crate) fn cap_pending(&mut self) {
-        let excess = self
+        let mut excess = self
             .terminal_events
             .len()
             .saturating_sub(MAX_TERMINAL_EVENTS);
-        if excess == 0 {
+        if excess == 0 && self.pending_bytes <= MAX_TERMINAL_EVENT_BYTES {
             return;
         }
+        let mut bytes = self.pending_bytes;
+        for (index, event) in self.terminal_events.iter().enumerate() {
+            if index >= excess && bytes <= MAX_TERMINAL_EVENT_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_sub(event_bytes(event));
+            excess = excess.max(index + 1);
+        }
+        self.pending_bytes = bytes;
         self.terminal_events.drain(..excess);
         self.events_dispatched_up_to = self.events_dispatched_up_to.saturating_sub(excess);
     }

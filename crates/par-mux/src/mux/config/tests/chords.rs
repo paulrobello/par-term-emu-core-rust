@@ -644,3 +644,21 @@ fn sidebar_on_launch_resolves_default_true_and_explicit_values() {
         "--gen-config documents the key"
     );
 }
+
+/// The two host relays a pane can drive are switchable (RC-060), and on
+/// unless the file says otherwise.
+#[test]
+fn pane_clipboard_and_hyperlinks_default_on_and_resolve_from_the_file() {
+    let defaults = Chords::with_defaults();
+    assert!(defaults.pane_clipboard && defaults.pane_hyperlinks);
+    let generated: ConfigFile = toml::from_str(&render(&EffectiveConfig::default())).unwrap();
+    assert_eq!(generated.client.pane_clipboard, Some(true));
+    assert_eq!(generated.client.pane_hyperlinks, Some(true));
+    let file: ConfigFile =
+        toml::from_str("[client]\npane-clipboard = false\npane-hyperlinks = false\n").unwrap();
+    let off = reload_client_chords(&file, &defaults).unwrap();
+    assert!(!off.pane_clipboard && !off.pane_hyperlinks);
+    // An absent key keeps the applied value.
+    let kept = reload_client_chords(&ConfigFile::default(), &off).unwrap();
+    assert!(!kept.pane_clipboard && !kept.pane_hyperlinks);
+}

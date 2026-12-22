@@ -17,8 +17,10 @@
  *   ptec_terminal_scrollback_count returns 0 — the alternate screen has no
  *   scrollback.
  * - Handles are single-threaded: no concurrent calls on one Terminal.
- * - No entry point catches a panic. A panic inside any call aborts the
- *   host process (Rust 1.81+ abort-on-FFI-unwind semantics, ARC-087).
+ * - A panic inside a call does not abort the host: every entry point catches
+ *   it, logs one line to stderr and returns the same value as its NULL guard
+ *   (0, false, NULL or nothing). State may be partly applied, so treat the
+ *   screen as unknown and re-read it.
  * - Allocation failure aborts the process; this surface has no error
  *   channel, so out-of-memory is fatal by design.
  *
@@ -531,6 +533,27 @@ void ptec_terminal_resize(Terminal *term, uint32_t cols, uint32_t rows);
 void ptec_terminal_set_xterm_resize(Terminal *term, bool on);
 
 /**
+ * Apply `DCS 1 + b cell-border` commands from the byte stream
+ * (`Terminal::set_cell_borders`). Off by default: the commands are
+ * discarded and `ptec_terminal_read_row_border_masks` reports 0. The
+ * capability query is not answered.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_cell_borders(Terminal *term, bool on);
+
+/**
+ * Track the working directory programs report with OSC 7 and OSC 1337
+ * `CurrentDir` (`Terminal::set_accept_osc7`), which fills
+ * `SharedState.cwd`. The value comes from untrusted program output.
+ *
+ * # Safety
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+void ptec_terminal_set_accept_osc7(Terminal *term, bool on);
+
+/**
  * Enable the opt-in per-code-point emoji width mode
  * (`Terminal::set_codepoint_widths`): ZWJ sequences and VS16 emoji take
  * one cell per code point instead of one wide cell per cluster, so a
@@ -647,7 +670,8 @@ uint32_t ptec_terminal_read_row(const Terminal *term,
 /**
  * Copy a run of scrollback cells into a caller-owned buffer.
  * `line` indexes scrollback from the oldest (0) to the newest
- * (`scrollback_count - 1`). Returns the number of cells written; with
+ * (`scrollback_count - 1`). A line stored before the screen narrowed is
+ * longer than the grid. Returns the number of cells written; with
  * `out` NULL it returns the number of cells available from `col_start`
  * (the sizing answer) instead.
  *
@@ -718,8 +742,9 @@ uint32_t ptec_terminal_scrollback_count(const Terminal *term);
 /**
  * Total lines ever pushed into scrollback.
  *
- * Monotone within a buffer's lifetime; `clear_scrollback` resets it to 0
- * together with the count. An embedder mirroring the scrollback window
+ * `clear_scrollback` resets it to 0 together with the count, and an
+ * xterm-mode resize recounts it, so it can go down. Re-read the whole window
+ * after a resize or a capacity change. An embedder mirroring the scrollback window
  * pairs this with `ptec_terminal_scrollback_count`: the window holds lines
  * `[total - count, total)`, so head evictions and tail appends are both
  * derivable per frame, including when the ring is full and the count

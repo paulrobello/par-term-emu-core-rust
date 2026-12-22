@@ -321,6 +321,7 @@ impl Terminal {
         self.host.bold_brightening = snap.bold_brightening;
         self.margins.scroll_region_top = snap.scroll_region_top;
         self.margins.scroll_region_bottom = snap.scroll_region_bottom;
+        self.clamp_restored_margins();
         self.tab_stops = snap.tab_stops;
         self.pending_wrap = snap.pending_wrap;
 
@@ -328,6 +329,20 @@ impl Terminal {
         // (QA-150), and the snapshot's alt-screen flag may have made the
         // lower-generation grid visible (ARC-092).
         self.invalidate_visible_screen();
+    }
+
+    /// Margins come from an untrusted state file: an inverted or off-screen
+    /// pair becomes the whole axis.
+    fn clamp_restored_margins(&mut self) {
+        let last_row = self.grid.rows().saturating_sub(1);
+        let last_col = self.grid.cols().saturating_sub(1);
+        let m = &mut self.margins;
+        if m.scroll_region_top > m.scroll_region_bottom || m.scroll_region_bottom > last_row {
+            (m.scroll_region_top, m.scroll_region_bottom) = (0, last_row);
+        }
+        if m.left_margin > m.right_margin || m.right_margin > last_col {
+            (m.left_margin, m.right_margin) = (0, last_col);
+        }
     }
 
     /// Restore a snapshot under a process that did not produce it (a pane

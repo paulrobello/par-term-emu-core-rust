@@ -219,3 +219,130 @@ fn yank_auto_exit_follows_the_setting() {
     );
     session.route_plain(b"q", &mut conn);
 }
+
+/// The decoded payload of each OSC 52 write waiting in the outbox.
+fn yanked(session: &WindowSession) -> Vec<String> {
+    use base64::Engine as _;
+    String::from_utf8_lossy(&session.notify.outbox)
+        .split("\x1b]52;c;")
+        .skip(1)
+        .map(|chunk| {
+            let encoded = chunk.split("\x1b\\").next().expect("terminator");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .expect("decodes");
+            String::from_utf8(bytes).expect("utf8")
+        })
+        .collect()
+}
+
+/// Copy mode, staying up after a yank, over a pane showing `output`.
+fn copying(
+    tag: &str,
+    output: &str,
+) -> (
+    std::sync::mpsc::Receiver<(String, String)>,
+    crate::mux::attach::conn::AttachConn,
+    WindowSession,
+) {
+    let (rx, mut conn, mut session) = two_pane_session(tag, FakeScript::default());
+    session.renderer.feed_output(1, output.as_bytes());
+    session.renderer.focus(1);
+    chord(&mut session, &mut conn, b'[');
+    assert!(session.is_copy());
+    session.modals.copy_mode_auto_exit = false;
+    (rx, conn, session)
+}
+
+/// Run `/query` Enter from the buffer top; the column the cursor lands on.
+fn search_col(output: &str, query: &str) -> usize {
+    let (_rx, mut conn, mut session) = copying("cm-find", output);
+    session.route_plain(b"gg", &mut conn);
+    session.route_plain(b"/", &mut conn);
+    session.route_plain(query.as_bytes(), &mut conn);
+    session.route_plain(b"\r", &mut conn);
+    session.copy_state().cursor_col
+}
+
+/// Non-ASCII searches land on the match's first cell instead of slicing
+/// inside a character.
+#[test]
+fn search_lands_on_the_match_cell_for_non_ascii_text() {
+    for (output, query, col) in [
+        ("a caf\u{e9} x", "caf\u{e9}", 2),
+        ("ab \u{e9} cd", "\u{e9}", 3),
+        ("ab \u{6f22} cd", "\u{6f22}", 3),
+        ("x \u{6f22}\u{5b57} y", "\u{6f22}\u{5b57}", 2),
+        ("\u{6f22}\u{5b57} foo bar", "foo", 5),
+        ("gro\u{df} \u{1e9e} z", "\u{1e9e}", 3),
+        ("\u{130}x \u{130}y", "\u{130}y", 3),
+        ("ab cafe\u{301} cafe\u{301}", "cafe\u{301}", 3),
+    ] {
+        assert_eq!(search_col(output, query), col, "/{query} in {output:?}");
+    }
+}
+
+/// The three visual modes yank what they highlight, and no selection
+/// yanks the cursor line, each as one OSC 52 write.
+#[test]
+fn yank_clips_each_visual_mode_like_its_highlight() {
+    const PANE: &str = "abcdefghij\r\nABCDEFGHIJ\r\n0123456789";
+    for (keys, want) in [
+        (&b"v2j2ly"[..], "defghij\nABCDEFGHIJ\n012345\n"),
+        (b"\x162j2ly", "def\nDEF\n345\n"),
+        (b"V2j2ly", "abcdefghij\nABCDEFGHIJ\n0123456789\n"),
+        (b"y", "abcdefghij\n"),
+    ] {
+        let (_rx, mut conn, mut session) = copying("cm-yank", PANE);
+        session.route_plain(b"gg03l", &mut conn);
+        session.route_plain(keys, &mut conn);
+        assert_eq!(yanked(&session), [want], "{keys:?}");
+    }
+}
+
+/// The plain control bytes a legacy terminal sends run their motions.
+#[test]
+fn control_bytes_run_the_copy_mode_chords() {
+    let (_rx, mut conn, mut session) = copying("cm-ctrl", &"x\r\n".repeat(100));
+    let line = |s: &WindowSession| s.copy_state().cursor_absolute_line;
+    let rows = session.copy_state().rows;
+    let start = line(&session);
+    session.route_plain(b"\x15", &mut conn);
+    assert_eq!(line(&session), start - rows / 2, "Ctrl+U");
+    session.route_plain(b"\x04", &mut conn);
+    assert_eq!(line(&session), start, "Ctrl+D");
+    session.route_plain(b"gg\x06", &mut conn);
+    assert_eq!(line(&session), rows, "Ctrl+F");
+    session.route_plain(b"\x16", &mut conn);
+    assert_eq!(session.copy_state().visual_mode, VisualMode::Block);
+}
+
+/// A wide, combined line reads the same from scrollback as from the
+/// screen, for the yank, the mouse sweep and the word motions.
+#[test]
+fn scrollback_copies_wide_and_combined_text_intact() {
+    const TEXT: &str =
+        "\u{6f22}\u{5b57} x e\u{301} \u{1f469}\u{200d}\u{1f4bb} \u{1f1fa}\u{1f1f8} z";
+    let output = format!("{TEXT}\r\n").repeat(60);
+    let (_rx, mut conn, mut session) = copying("cm-wide", &output);
+    session.route_plain(b"ggVy", &mut conn);
+    assert_eq!(yanked(&session), [format!("{TEXT}\n")]);
+
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (0, 0),
+        head: (0, 3),
+    }));
+    assert_eq!(
+        session.renderer.selection_text().as_deref(),
+        Some("\u{6f22}\u{5b57}\n")
+    );
+    session.renderer.set_selection(None);
+
+    session.route_plain(b"V0w", &mut conn);
+    assert_eq!(session.copy_state().cursor_col, 5, "w lands on x's cell");
+    session.route_plain(b"b", &mut conn);
+    assert_eq!(session.copy_state().cursor_col, 0, "b returns");
+    session.route_plain(b"e", &mut conn);
+    assert_eq!(session.copy_state().cursor_col, 3, "e ends the CJK word");
+}

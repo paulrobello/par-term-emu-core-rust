@@ -2677,3 +2677,21 @@ def test_pointer_shape_changed_subscription_filter():
     assert received, "filtered observer must receive pointer_shape_changed"
     assert received[-1]["type"] == "pointer_shape_changed"
     assert received[-1]["shape"] == "ew-resize"
+
+
+def test_search_ignores_scrollback():
+    """RC-066: search() is documented as visible-screen only."""
+    term = Terminal(80, 3)
+    term.process_str("needle\r\n" + "x\r\n" * 5)
+    assert term.search("needle") == []
+
+
+def test_regex_search_reports_negative_scrollback_rows():
+    """RC-066: a scrollback match has a negative row that can be passed back."""
+    term = Terminal(80, 3)
+    term.process_str("needle needle\r\n" + "x\r\n" * 5)
+    first, second = term.regex_search("needle")
+    assert first.row == first.end_row < 0
+    following = term.next_regex_match(first.row, first.col)
+    assert following is not None
+    assert following.col == second.col

@@ -82,6 +82,19 @@ fn wide_char_needs_wrap(char_width: usize, col: usize, cols: usize, auto_wrap: b
     char_width == 2 && col >= cols - 1 && auto_wrap
 }
 
+/// The most combining characters one cell holds, so that a run of marks
+/// costs bounded memory and time. Anything restoring saved cells bounds them
+/// to the same value.
+///
+/// cap: Combining characters kept in one cell; further ones are dropped.
+pub const MAX_COMBINING_MARKS: usize = 32;
+
+fn cell_is_full(cell: &Cell) -> bool {
+    cell.combining
+        .as_ref()
+        .is_some_and(|marks| marks.len() >= MAX_COMBINING_MARKS)
+}
+
 /// Whether a cell that took a combining mark should widen to two columns:
 /// its grapheme is wide, it is still narrow, and the spacer fits on the row.
 /// A wide pair must never end the row half-written.
@@ -116,6 +129,11 @@ impl Terminal {
     fn widen_cell_at(&mut self, col: usize, row: usize) -> Option<Cell> {
         let border_id = self.active_grid().get(col, row)?.border_id;
         let pair = self.wide_pair_for(border_id);
+        // The spacer may land on half of the next wide character.
+        let bg = self.active_grid().get(col, row)?.bg;
+        let pen_border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .split_wide_chars_with_pen(row, col + 1, col + 2, bg, pen_border_id);
         let cell = self.active_grid_mut().get_mut(col, row)?;
         Some(widen_with_spacer(cell, pair))
     }
@@ -252,9 +270,12 @@ impl Terminal {
             && (self.cursor.col < self.margins.left_margin
                 || self.cursor.col > self.margins.right_margin);
 
-        // Mark the current row as wrapped (line continues to next row)
+        // Mark the current row as wrapped (line continues to next row); a
+        // line between partial margins is not a whole row
         let current_row = self.cursor.row;
-        self.active_grid_mut().set_line_wrapped(current_row, true);
+        let whole_rows = self.margins.partial_columns(cols).is_none();
+        self.active_grid_mut()
+            .set_line_wrapped(current_row, whole_rows);
 
         // Move to left margin or column 0
         self.cursor.col = if self.margins.use_lr_margins {
@@ -331,24 +352,24 @@ impl Terminal {
         match c {
             '\r' => {
                 // Carriage return moves to left margin when DECLRMM is enabled
-                if self.margins.use_lr_margins {
-                    self.cursor.col = self.margins.left_margin.min(cols.saturating_sub(1));
-                } else {
-                    self.cursor.move_to_line_start();
-                }
+                self.cursor.col = self
+                    .margins
+                    .return_col(self.cursor.col, self.modes.origin_mode)
+                    .min(cols.saturating_sub(1));
                 // CR clears pending wrap
                 self.pending_wrap = false;
                 return;
             }
-            '\n' => {
+            '\n' | '\x0b' | '\x0c' => {
+                // Judged before LNM moves the column
+                let outside_lr_margin = self.margins.excludes_col(self.cursor.col);
                 // LNM (Line Feed/New Line Mode): when enabled, LF does CR+LF
                 if self.modes.line_feed_new_line_mode {
                     // Do carriage return first
-                    if self.margins.use_lr_margins {
-                        self.cursor.col = self.margins.left_margin.min(cols.saturating_sub(1));
-                    } else {
-                        self.cursor.move_to_line_start();
-                    }
+                    self.cursor.col = self
+                        .margins
+                        .return_col(self.cursor.col, self.modes.origin_mode)
+                        .min(cols.saturating_sub(1));
                 }
                 // VT spec behavior: Line feed moves cursor down. If at bottom of scroll region, scroll the region.
                 // Per VT220 manual: "Index (IND) moves the cursor down one line in the same column.
@@ -356,12 +377,8 @@ impl Terminal {
                 let (_, rows) = self.size();
                 let in_scroll_region = self.cursor.row >= self.margins.scroll_region_top
                     && self.cursor.row <= self.margins.scroll_region_bottom;
-                // If DECLRMM is enabled and the cursor is outside left/right margins,
-                // ignore the scroll (match iTerm2 behavior) to avoid corrupting panes/status bars.
-                let outside_lr_margin = self.margins.use_lr_margins
-                    && (self.cursor.col < self.margins.left_margin
-                        || self.cursor.col > self.margins.right_margin);
-
+                // Outside left/right margins the scroll is ignored (iTerm2), to
+                // avoid corrupting panes and status bars.
                 if in_scroll_region
                     && self.cursor.row == self.margins.scroll_region_bottom
                     && !outside_lr_margin
@@ -387,7 +404,8 @@ impl Terminal {
                 return;
             }
             '\t' => {
-                // Tab to next tab stop
+                // Tab to next tab stop, stopping at the right margin
+                let cols = self.margins.line_end(self.cursor.col, cols);
                 let mut next_col = self.cursor.col + 1;
                 while next_col < cols {
                     if self.tab_stops.get(next_col).copied().unwrap_or(false) {
@@ -402,7 +420,7 @@ impl Terminal {
             }
             '\x08' => {
                 // Backspace
-                if self.cursor.col > 0 {
+                if self.cursor.col > self.margins.line_start(self.cursor.col) {
                     self.cursor.col -= 1;
                 }
                 // Horizontal movement clears pending wrap
@@ -439,11 +457,18 @@ impl Terminal {
             self.resolve_pending_wrap();
         }
 
+        // Where this line ends: the right margin when the cursor is inside it
+        let end = self.margins.line_end(self.cursor.col, cols);
+
         // If wide character won't fit on current line, wrap first
-        if wide_char_needs_wrap(char_width, self.cursor.col, cols, self.modes.auto_wrap) {
+        if wide_char_needs_wrap(char_width, self.cursor.col, end, self.modes.auto_wrap) {
             // Mark the current row as wrapped (line continues to next row)
             let current_row = self.cursor.row;
-            self.active_grid_mut().set_line_wrapped(current_row, true);
+            let whole_rows = self.margins.partial_columns(cols).is_none();
+            self.active_grid_mut()
+                .set_line_wrapped(current_row, whole_rows);
+
+            let outside_lr_margin = self.margins.excludes_col(self.cursor.col);
 
             // Wrap to left margin if DECLRMM is enabled
             self.cursor.col = if self.margins.use_lr_margins {
@@ -453,9 +478,6 @@ impl Terminal {
             };
             // VT spec behavior: scroll if at scroll region bottom
             let (_, rows) = self.size();
-            let outside_lr_margin = self.margins.use_lr_margins
-                && (self.cursor.col < self.margins.left_margin
-                    || self.cursor.col > self.margins.right_margin);
             if self.cursor.row == self.margins.scroll_region_bottom && !outside_lr_margin {
                 let scroll_top = self.margins.scroll_region_top;
                 let scroll_bottom = self.margins.scroll_region_bottom;
@@ -503,13 +525,21 @@ impl Terminal {
 
         let cursor_col = self.cursor.col;
         let cursor_row = self.cursor.row;
+        let end = self.margins.line_end(cursor_col, cols);
+
+        // Without autowrap a wide character has no room in the last column,
+        // and half of one must never be stored.
+        if char_width == 2 && cursor_col + 1 >= end {
+            return;
+        }
 
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
-            self.active_grid_mut().insert_chars_with_pen(
+            self.active_grid_mut().insert_chars_before(
                 cursor_col,
                 cursor_row,
                 char_width,
+                end,
                 pen_border_id,
             );
         }
@@ -557,8 +587,8 @@ impl Terminal {
         // last column leaves the cursor there with the wrap pending, so the
         // next character starts the next row instead of overwriting it (a
         // wide character's spacer included).
-        if self.cursor.col >= cols {
-            self.cursor.col = cols - 1;
+        if self.cursor.col >= end {
+            self.cursor.col = end - 1;
             if self.modes.auto_wrap {
                 self.pending_wrap = true;
             }
@@ -617,12 +647,18 @@ impl Terminal {
                 return true;
             };
 
+            let end = self.margins.line_end(target_col, cols);
+
             // Copy normalization form before mutable borrow
             let norm_form = self.unicode_state.normalization_form;
 
             // Add combining character to the target cell
             let mut widen = false;
             if let Some(target_cell) = self.active_grid_mut().get_mut(target_col, target_row) {
+                // Every mark rescans the cluster, so the length must be bounded.
+                if cell_is_full(target_cell) {
+                    return true;
+                }
                 target_cell.combining_push(c);
 
                 // Fast path: Kitty TGP placeholder cells (base char U+10EEEE)
@@ -657,7 +693,7 @@ impl Terminal {
                 // half-written, so at the last column the mark still attaches
                 // but the cell keeps width 1. The widening itself runs once
                 // the cell borrow ends (it needs the border table).
-                widen = !codepoint_widths && cell_should_widen(target_cell, target_col, cols);
+                widen = !codepoint_widths && cell_should_widen(target_cell, target_col, end);
             }
 
             if widen {
@@ -679,8 +715,8 @@ impl Terminal {
                 // wrap clamp the normal write path uses, or the next
                 // character writes out of bounds and is silently
                 // dropped ("ab☺︎FE0Fb" on a 4-column grid).
-                if self.cursor.col >= cols {
-                    self.cursor.col = cols - 1;
+                if self.cursor.col >= end {
+                    self.cursor.col = end - 1;
                     if self.modes.auto_wrap {
                         self.pending_wrap = true;
                     }
@@ -707,16 +743,20 @@ impl Terminal {
             if !continues_zwj {
                 return false;
             }
+            let end = self.margins.line_end(target_col, cols);
             // Previous cell has ZWJ, add current char as combining
             let mut widen = false;
             if let Some(target_cell_mut) = self.active_grid_mut().get_mut(target_col, target_row) {
+                if cell_is_full(target_cell_mut) {
+                    return true;
+                }
                 target_cell_mut.combining_push(c);
 
                 // Recalculate width if needed. As in the combining
                 // path above, the cell only widens when the spacer
                 // still fits on the row; the widening runs after the
                 // borrow ends.
-                widen = cell_should_widen(target_cell_mut, target_col, cols);
+                widen = cell_should_widen(target_cell_mut, target_col, end);
             }
             if widen {
                 if let Some(spacer) = self.widen_cell_at(target_col, target_row) {
@@ -814,13 +854,14 @@ impl Terminal {
             }
 
             // Advance cursor past the spacer
+            let end = self.margins.line_end(cursor_col, cols);
             self.cursor.col += 1;
-            if self.cursor.col >= cols {
+            if self.cursor.col >= end {
                 if self.modes.auto_wrap {
-                    self.cursor.col = cols - 1;
+                    self.cursor.col = end - 1;
                     self.pending_wrap = true;
                 } else {
-                    self.cursor.col = cols - 1;
+                    self.cursor.col = end - 1;
                 }
             }
 
@@ -841,36 +882,7 @@ impl Terminal {
     fn write_regional_indicator_first(&mut self, c: char, cols: usize) {
         // If a wrap is pending from a prior write at the right margin, perform the wrap now
         if self.pending_wrap {
-            let (_cols, rows) = self.size();
-            let was_outside_lr = self.margins.use_lr_margins
-                && (self.cursor.col < self.margins.left_margin
-                    || self.cursor.col > self.margins.right_margin);
-
-            // Mark the current row as wrapped (line continues to next row)
-            let current_row = self.cursor.row;
-            self.active_grid_mut().set_line_wrapped(current_row, true);
-
-            // Move to left margin or column 0
-            self.cursor.col = if self.margins.use_lr_margins {
-                self.margins.left_margin.min(cols.saturating_sub(1))
-            } else {
-                0
-            };
-            if self.cursor.row == self.margins.scroll_region_bottom && !was_outside_lr {
-                let scroll_top = self.margins.scroll_region_top;
-                let scroll_bottom = self.margins.scroll_region_bottom;
-                debug::log_scroll("wrap-pending-regional", scroll_top, scroll_bottom, 1);
-                super::damage::row_operation_ctx(self)
-                    .scroll
-                    .scroll_region_up_tracked(1, scroll_top, scroll_bottom);
-                // Cursor remains at bottom of region
-            } else {
-                self.cursor.row += 1;
-                if self.cursor.row >= rows {
-                    self.cursor.row = rows - 1;
-                }
-            }
-            self.pending_wrap = false;
+            self.resolve_pending_wrap();
         }
 
         // Write the regional indicator as width 1 initially
@@ -894,10 +906,17 @@ impl Terminal {
         let cursor_col = self.cursor.col;
         let cursor_row = self.cursor.row;
 
+        let end = self.margins.line_end(cursor_col, cols);
+
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
-            self.active_grid_mut()
-                .insert_chars_with_pen(cursor_col, cursor_row, 1, pen_border_id);
+            self.active_grid_mut().insert_chars_before(
+                cursor_col,
+                cursor_row,
+                1,
+                end,
+                pen_border_id,
+            );
         }
 
         let bg = cell.bg;
@@ -915,11 +934,11 @@ impl Terminal {
         self.cursor.col += 1;
 
         // Handle delayed autowrap
-        if self.modes.auto_wrap && self.cursor.col >= cols {
-            self.cursor.col = cols - 1;
+        if self.modes.auto_wrap && self.cursor.col >= end {
+            self.cursor.col = end - 1;
             self.pending_wrap = true;
-        } else if self.cursor.col >= cols {
-            self.cursor.col = cols - 1;
+        } else if self.cursor.col >= end {
+            self.cursor.col = end - 1;
         }
     }
 }

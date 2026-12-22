@@ -380,14 +380,13 @@ impl PaneRenderer {
                     glyph
                 }
             });
-            for (j, ch) in line.text.chars().enumerate() {
-                let x = line.x + j as u16;
-                if x >= content_w {
-                    break;
-                }
-                let is_glyph = if rail { j == 1 } else { ch == STATE_ICON };
-                let cell = self.frames.chrome_cell(x, line.y);
-                cell.set_symbol(&ch.to_string());
+            let paint = |cell: &mut ratatui::buffer::Cell, x: u16, symbol: &str| {
+                let is_glyph = if rail {
+                    x == line.x + 1
+                } else {
+                    symbol.starts_with(STATE_ICON)
+                };
+                cell.set_symbol(symbol);
                 // The glyph cell carries the status's own shape, so the
                 // working half-circle shows on the rail, the workspace
                 // markers, and the agent state icons alike.
@@ -398,7 +397,9 @@ impl PaneRenderer {
                     Some(glyph) if is_glyph => glyph,
                     _ => style,
                 });
-            }
+            };
+            self.frames
+                .chrome_text(line.x, line.y, content_w, &line.text, paint);
         }
     }
 

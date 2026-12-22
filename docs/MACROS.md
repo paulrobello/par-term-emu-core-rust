@@ -551,7 +551,7 @@ while !playback.is_finished() {
 
 ### Speed Control
 
-> **Rust Only:** Speed control via `MacroPlayback` is only available in Rust. Python users must implement custom timing logic.
+**Python:** `PtyTerminal.set_macro_speed(speed)` sets the speed of the playing macro (0.1 to 10.0). The Rust API is `MacroPlayback`.
 
 **Setting Playback Speed:**
 ```rust
@@ -581,7 +581,7 @@ playback.set_speed(5.0);  // Fast to 5x
 
 ### Pause and Resume
 
-> **Rust Only:** Pause/resume control via `MacroPlayback` is only available in Rust. Python users must implement custom pause logic.
+**Python:** `PtyTerminal.pause_macro()` and `resume_macro()` control the playing macro. The Rust API is `MacroPlayback`.
 
 **Pause Control:**
 ```rust

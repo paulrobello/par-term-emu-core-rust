@@ -14,23 +14,30 @@ use par_mux::mux::plugins::{
 
 use super::{PluginArgs, PluginCommand};
 
-pub(super) fn run_plugin_command(args: PluginArgs) -> ExitCode {
-    match run_plugin(args.command) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
+pub(super) fn run_plugin_command(
+    args: PluginArgs,
+    socket: &std::path::Path,
+    socket_named: bool,
+) -> ExitCode {
+    match run_plugin(args.command, socket, socket_named) {
+        Ok(output) => super::runners::emit_stdout(&terminal_safe(&output)),
         Err(err) => {
-            eprintln!("par-mux: {err}");
+            eprintln!("par-mux: {}", terminal_safe(&err));
             ExitCode::from(2)
         }
     }
 }
 
+/// Plugin output carries third-party text (the manifest, git's stderr, file
+/// names), so nothing that drives a terminal leaves this command.
+fn terminal_safe(text: &str) -> String {
+    par_mux::mux::strip_controls_keeping_lines(text)
+}
+
 /// The plugins directory this CLI's `--state-dir` (else the running
 /// daemon's own, else the platform default) resolves — the same base the
 /// daemon reads.
-fn plugins_dir() -> Result<std::path::PathBuf, String> {
+fn plugins_dir(socket: &std::path::Path, socket_named: bool) -> Result<std::path::PathBuf, String> {
     // PM-020: argv is bytes; a non-UTF-8 argument elsewhere on the line
     // must not panic this scan (main already made UTF-8 a usage error).
     let mut args = std::env::args_os()
@@ -50,41 +57,41 @@ fn plugins_dir() -> Result<std::path::PathBuf, String> {
             None => {
                 // PT-047: without an explicit --state-dir, a running
                 // daemon's own state dir is the base whose plugins it
-                // actually loads — install where the daemon reads, not
-                // where a guess points. Best-effort: no daemon (or an
-                // old one without the key) falls back to the platform
-                // default, exactly as before.
-                break daemon_state_dir().unwrap_or_else(par_mux::mux::persist::platform_state_dir);
+                // actually loads. A socket the operator named must answer:
+                // guessing would act on a directory that daemon never reads.
+                let answer = match super::runners::daemon_state_dir(socket) {
+                    Ok(answer) => answer,
+                    Err(err) if socket_named => {
+                        return Err(format!(
+                            "cannot ask the daemon on {}: {err}",
+                            socket.display()
+                        ))
+                    }
+                    Err(_) => None,
+                };
+                break match answer {
+                    Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+                    None if socket_named => {
+                        return Err(format!(
+                            "no daemon answers on {}; start it, or name its directory \
+                             with --state-dir <DIR>",
+                            socket.display()
+                        ))
+                    }
+                    _ => par_mux::mux::persist::platform_state_dir(),
+                };
             }
         }
     };
     Ok(par_mux::mux::plugins::plugins_dir(&base.join("par-mux")))
 }
 
-/// Ask the daemon on the resolved socket for its `state-dir` through
-/// `show-options` (`state-dir=<path>`). `None` when nothing answers or
-/// the reply carries no key.
-fn daemon_state_dir() -> Option<std::path::PathBuf> {
-    let socket = par_mux::mux::ipc::resolve_socket_path(
-        None,
-        None,
-        std::env::var_os("PAR_MUX_SOCKET").as_deref(),
-    );
-    let mut client = par_mux::mux::client::MuxClient::connect(&socket).ok()?;
-    let reply = client.send_checked("show-options").ok()?;
-    if !reply.ok {
-        return None;
-    }
-    reply
-        .body
-        .iter()
-        .find_map(|line| line.strip_prefix("state-dir="))
-        .map(std::path::PathBuf::from)
-        .filter(|dir| !dir.as_os_str().is_empty())
-}
-
-fn run_plugin(command: PluginCommand) -> Result<String, String> {
-    let dir = plugins_dir()?;
+fn run_plugin(
+    command: PluginCommand,
+    socket: &std::path::Path,
+    socket_named: bool,
+) -> Result<String, String> {
+    let dir = plugins_dir(socket, socket_named)?;
     match command {
         PluginCommand::Install { source, trust } => install(&dir, &source, trust),
         PluginCommand::List => list(&dir),
@@ -308,6 +315,27 @@ mod tests {
             !preview("src", &silent).contains("env request"),
             "no request, no preview line"
         );
+    }
+
+    /// A TOML error quotes the source line, so raw bytes in a value, a
+    /// comment or a mistyped value must not survive into the message.
+    #[test]
+    fn manifest_parse_errors_carry_no_terminal_controls() {
+        for text in [
+            "name = \"bell\"\nversion = \"1 \u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[2J\"\n",
+            "name = \"bell\" # \u{1b}[2J\nversion = \"1\"\n",
+            "name = \"bell\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\n\
+             command = \"true\"\ntimeout-ms = \"\u{9b}2J\u{202e}\"\n",
+        ] {
+            let err = par_mux::mux::plugins::parse_manifest(text).expect_err("refused");
+            // Judged without `strip_controls`, which is what is under test.
+            assert!(
+                !err.chars()
+                    .any(|c| (c.is_control() && c != '\n' && c != '\t') || c == '\u{202e}'),
+                "{err:?}"
+            );
+            assert!(err.starts_with("manifest: "), "{err:?}");
+        }
     }
 
     /// PT-006: free-text manifest fields cannot carry live escape

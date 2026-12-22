@@ -180,6 +180,31 @@ pub(crate) fn handle_osc7(cwd: &mut CwdCapability<'_>, cwd_url: &str) {
     }
 }
 
+/// Close the newest zone at `close_row` and publish it, unless `D` closed it
+/// already: that close holds the zone's end row and exit code.
+fn close_open_zone(
+    shell_state: &ShellState,
+    grid: &mut Grid,
+    events: &mut EventBroker,
+    close_row: usize,
+) {
+    let Some(zone) = grid.zones().last() else {
+        return;
+    };
+    if shell_state.closed_zone_id == Some(zone.id) {
+        return;
+    }
+    let (zone_id, zone_type, abs_row_start) = (zone.id, zone.zone_type, zone.abs_row_start);
+    grid.close_current_zone(close_row);
+    events.push(crate::terminal::TerminalEvent::ZoneClosed {
+        zone_id,
+        zone_type,
+        abs_row_start,
+        abs_row_end: close_row,
+        exit_code: None,
+    });
+}
+
 /// OSC 133 shell-integration markers (A prompt start, B command start,
 /// C command executed, D command finished): updates shell-integration state,
 /// opens/closes semantic zones on the primary grid, and publishes the
@@ -223,21 +248,7 @@ fn handle_osc133(
                 shell_state.in_command_output = false;
                 if !alt_screen_active {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
-                    if let Some(zone) = grid.zones().last() {
-                        let closed_id = zone.id;
-                        let closed_type = zone.zone_type;
-                        let closed_start = zone.abs_row_start;
-                        grid.close_current_zone(close_row);
-                        events.push(crate::terminal::TerminalEvent::ZoneClosed {
-                            zone_id: closed_id,
-                            zone_type: closed_type,
-                            abs_row_start: closed_start,
-                            abs_row_end: close_row,
-                            exit_code: None,
-                        });
-                    } else {
-                        grid.close_current_zone(close_row);
-                    }
+                    close_open_zone(shell_state, grid, events, close_row);
                     let zone_id = events.alloc_zone_id();
                     grid.push_zone(crate::zone::Zone::new(
                         zone_id,
@@ -268,21 +279,7 @@ fn handle_osc133(
                 });
                 if !alt_screen_active {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
-                    if let Some(zone) = grid.zones().last() {
-                        let closed_id = zone.id;
-                        let closed_type = zone.zone_type;
-                        let closed_start = zone.abs_row_start;
-                        grid.close_current_zone(close_row);
-                        events.push(crate::terminal::TerminalEvent::ZoneClosed {
-                            zone_id: closed_id,
-                            zone_type: closed_type,
-                            abs_row_start: closed_start,
-                            abs_row_end: close_row,
-                            exit_code: None,
-                        });
-                    } else {
-                        grid.close_current_zone(close_row);
-                    }
+                    close_open_zone(shell_state, grid, events, close_row);
                     let zone_id = events.alloc_zone_id();
                     let mut zone = crate::zone::Zone::new(
                         zone_id,
@@ -334,21 +331,7 @@ fn handle_osc133(
 
                 if !alt_screen_active {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
-                    if let Some(zone) = grid.zones().last() {
-                        let closed_id = zone.id;
-                        let closed_type = zone.zone_type;
-                        let closed_start = zone.abs_row_start;
-                        grid.close_current_zone(close_row);
-                        events.push(crate::terminal::TerminalEvent::ZoneClosed {
-                            zone_id: closed_id,
-                            zone_type: closed_type,
-                            abs_row_start: closed_start,
-                            abs_row_end: close_row,
-                            exit_code: None,
-                        });
-                    } else {
-                        grid.close_current_zone(close_row);
-                    }
+                    close_open_zone(shell_state, grid, events, close_row);
                     let zone_id = events.alloc_zone_id();
                     let mut zone = crate::zone::Zone::new(
                         zone_id,
@@ -395,6 +378,7 @@ fn handle_osc133(
                         .zones()
                         .last()
                         .map(|z| (z.id, z.zone_type, z.abs_row_start));
+                    shell_state.closed_zone_id = closed_info.map(|(id, ..)| id);
                     grid.close_current_zone(abs_line);
                     if let Some(zone) = grid.zones_mut().last_mut() {
                         if zone.zone_type == crate::zone::ZoneType::Output {

@@ -19,6 +19,7 @@
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::pty_session;
 use crate::terminal::MacroEngine;
@@ -30,10 +31,46 @@ fn to_u16(name: &str, value: usize) -> PyResult<u16> {
         .map_err(|_| PyValueError::new_err(format!("{name} {value} exceeds {}", u16::MAX)))
 }
 
+/// An unknown id is a `ValueError`; any other coprocess failure is a
+/// `RuntimeError`.
+fn coprocess_error(message: String) -> PyErr {
+    if message.starts_with("Coprocess ") && message.ends_with(" not found") {
+        PyValueError::new_err(message)
+    } else {
+        PyRuntimeError::new_err(message)
+    }
+}
+
 /// Python wrapper for PtySession - a terminal with PTY support
-#[pyclass(name = "PtyTerminal", unsendable)]
+#[pyclass(name = "PtyTerminal", frozen)]
 pub struct PyPtyTerminal {
-    inner: pty_session::PtySession,
+    /// `PtySession` is not `Sync`; the lock lets any Python thread hold the
+    /// object. Never held across a Python call. The spawns and `kill()` hold
+    /// it with the GIL released, so wait for it through `session()`.
+    /// The class is `frozen`: no method takes an exclusive borrow, so none is
+    /// refused while another thread is inside a `wait*()` call.
+    inner: parking_lot::Mutex<pty_session::PtySession>,
+    /// The session's terminal, for reads that need no session lock.
+    terminal: std::sync::Arc<parking_lot::RwLock<crate::terminal::Terminal>>,
+    /// Pid of the process that spawned the child, 0 before any spawn.
+    spawner_pid: AtomicU32,
+    /// Terminal writes that do not wait for `inner`.
+    writer: pty_session::TerminalWriter,
+}
+
+impl PyPtyTerminal {
+    /// Lock the session, releasing the GIL while another thread holds it:
+    /// a write blocked on the tty must not freeze the interpreter.
+    fn session(&self) -> parking_lot::MutexGuard<'_, pty_session::PtySession> {
+        loop {
+            if let Some(guard) = self.inner.try_lock() {
+                return guard;
+            }
+            Python::attach(|py| {
+                py.detach(|| std::thread::sleep(std::time::Duration::from_millis(1)))
+            });
+        }
+    }
 }
 
 // ARC-003/QA-001: unified Terminal access so shared methods can be emitted once
@@ -43,21 +80,34 @@ impl crate::python_bindings::common::TerminalAccess for PyPtyTerminal {
         // Shared read access — multiple Python read queries can proceed
         // concurrently (ARC-009). Methods using term_ref are &self-only
         // (Deref, not DerefMut), so the compiler guarantees they don't mutate.
-        self.inner.terminal_ref().read()
-    }
-    fn term_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::terminal::Terminal> {
-        // Publishes the geometry mirror on drop (QA-195), so every
-        // macro-generated mutator keeps size()/cursor_position() current.
-        self.inner.terminal_write()
+        self.terminal.read()
     }
     fn export_text_full(&self) -> String {
-        self.inner.export_text()
+        self.session().export_text()
     }
     fn export_styled_full(&self) -> String {
-        self.inner.export_styled()
+        self.session().export_styled()
     }
     fn scrollback_full(&self) -> Vec<String> {
-        self.inner.scrollback()
+        self.session().scrollback()
+    }
+}
+
+impl PyPtyTerminal {
+    /// What the shared setter macros write through. It takes no session lock.
+    ///
+    /// The lock holder may need the GIL to finish (a getter building its
+    /// result can run a finalizer), so the GIL is released between short
+    /// waits. The bounded wait keeps this writer's place in the lock's queue,
+    /// which a plain try-lock would lose to the PTY reader.
+    fn term_mut(&self) -> impl std::ops::DerefMut<Target = crate::terminal::Terminal> + '_ {
+        let wait = std::time::Duration::from_millis(1);
+        loop {
+            if let Some(guard) = self.writer.write_within(wait) {
+                return guard;
+            }
+            Python::attach(|py| py.detach(|| std::thread::sleep(wait)));
+        }
     }
 }
 
@@ -81,7 +131,7 @@ impl PyPtyTerminal {
     ///     >>> pty.size()
     ///     (80, 24)
     fn size(&self) -> pyo3::PyResult<(usize, usize)> {
-        Ok(self.inner.size())
+        Ok(self.session().size())
     }
 
     /// Get the cursor position
@@ -93,7 +143,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).cursor_position()
     ///     (0, 0)
     fn cursor_position(&self) -> pyo3::PyResult<(usize, usize)> {
-        Ok(self.inner.cursor_position())
+        Ok(self.session().cursor_position())
     }
 }
 crate::python_bindings::common::impl_terminal_color_setters!(PyPtyTerminal);
@@ -122,37 +172,47 @@ crate::python_bindings::common::impl_terminal_resize_pixels!(
     ///     pixel_height: Text area height in pixels
 );
 
+impl crate::python_bindings::common::DeferredFlush for PyPtyTerminal {
+    fn flush_deferred(
+        slf: &pyo3::Bound<'_, Self>,
+    ) -> PyResult<crate::terminal::ObserverDispatchBatch> {
+        Ok(slf.get().term_mut().flush_synchronized_updates_deferred())
+    }
+}
+
 impl crate::python_bindings::common::PixelResize for PyPtyTerminal {
     fn apply_pixel_resize(
-        &mut self,
+        slf: &pyo3::Bound<'_, Self>,
         cols: usize,
         rows: usize,
         pixel_width: usize,
         pixel_height: usize,
-    ) -> PyResult<()> {
-        self.inner.resize_with_pixels(
-            to_u16("cols", cols)?,
-            to_u16("rows", rows)?,
-            to_u16("pixel_width", pixel_width)?,
-            to_u16("pixel_height", pixel_height)?,
-        )?;
-        Ok(())
+    ) -> PyResult<Option<crate::terminal::ObserverDispatchBatch>> {
+        let (cols, rows) = (to_u16("cols", cols)?, to_u16("rows", rows)?);
+        let width = to_u16("pixel_width", pixel_width)?;
+        let height = to_u16("pixel_height", pixel_height)?;
+        let inner = &slf.get().inner;
+        // The resize locks the terminal, so no GIL.
+        slf.py()
+            .detach(move || inner.lock().resize_with_pixels(cols, rows, width, height))?;
+        // The PTY session dispatches its own observers.
+        Ok(None)
     }
 }
 
-/// QA-224: PtySession's write_all can park on a full PTY buffer for as long
-/// as the child refuses to read, so the GIL must not be held across it
-/// (same contract as the wait_* methods). The session handle is Send; the
-/// Python-owned slice is not, hence the copy before detaching. A free
-/// function, not a helper method: every fn in a `#[pymethods]` block is
-/// exported to Python.
-fn write_pty_detached(
+/// Write `parts` to the child's input with the GIL released and no session
+/// lock held, so `kill()` can end a write the child is not reading.
+fn write_pty(
     py: pyo3::Python<'_>,
-    inner: &mut pty_session::PtySession,
-    data: &[u8],
+    input: Option<pty_session::PtyInputHandle>,
+    parts: &[&[u8]],
 ) -> PyResult<()> {
-    let data = data.to_vec();
-    py.detach(move || inner.write(&data).map_err(pyo3::PyErr::from))
+    let input = input.ok_or(crate::pty_error::PtyError::NotStartedError)?;
+    let parts: Vec<Vec<u8>> = parts.iter().map(|part| part.to_vec()).collect();
+    py.detach(move || {
+        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        input.write_parts(&parts).map_err(pyo3::PyErr::from)
+    })
 }
 
 #[pymethods]
@@ -173,8 +233,12 @@ impl PyPtyTerminal {
     #[pyo3(signature = (cols, rows, scrollback=10000))]
     fn new(cols: usize, rows: usize, scrollback: usize) -> PyResult<Self> {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
+        let inner = pty_session::PtySession::new(cols, rows, scrollback);
         Ok(Self {
-            inner: pty_session::PtySession::new(cols, rows, scrollback),
+            terminal: inner.terminal(),
+            writer: inner.terminal_writer(),
+            inner: parking_lot::Mutex::new(inner),
+            spawner_pid: AtomicU32::new(0),
         })
     }
 
@@ -190,13 +254,20 @@ impl PyPtyTerminal {
     ///     cwd: Optional working directory path for the shell.
     #[pyo3(signature = (env=None, cwd=None))]
     fn spawn_shell(
-        &mut self,
+        &self,
+        py: pyo3::Python<'_>,
         env: Option<HashMap<String, String>>,
         cwd: Option<String>,
     ) -> PyResult<()> {
-        self.inner
-            .spawn_shell_with_env(env.as_ref(), cwd.as_deref())?;
-        Ok(())
+        // Cleaning up the previous child can block, so no GIL.
+        py.detach(move || {
+            let mut session = self.inner.lock();
+            session.spawn_shell_with_env(env.as_ref(), cwd.as_deref())?;
+            // Stored under the lock, so `__exit__` never pairs the new child
+            // with the old pid.
+            self.spawner_pid.store(std::process::id(), Ordering::SeqCst);
+            Ok(())
+        })
     }
 
     /// Spawn a process with the specified command and arguments
@@ -215,32 +286,30 @@ impl PyPtyTerminal {
     ///     ```
     #[pyo3(signature = (command, args=None, env=None, cwd=None))]
     fn spawn(
-        &mut self,
+        &self,
+        py: pyo3::Python<'_>,
         command: &str,
         args: Option<Vec<String>>,
         env: Option<HashMap<String, String>>,
         cwd: Option<String>,
     ) -> PyResult<()> {
-        // Set environment variables if provided
-        if let Some(env_vars) = env {
-            for (key, value) in env_vars {
-                self.inner.set_env(&key, &value);
-            }
-        }
-
-        // Set working directory if provided
-        if let Some(cwd_path) = cwd {
-            self.inner.set_cwd(std::path::Path::new(&cwd_path));
-        }
-
         // Convert args to &[&str]
         let args_refs: Vec<&str> = args
             .as_ref()
             .map(|v| v.iter().map(|s| s.as_str()).collect())
             .unwrap_or_default();
 
-        self.inner.spawn(command, &args_refs)?;
-        Ok(())
+        py.detach(move || {
+            let mut session = self.inner.lock();
+            // Set environment variables if provided
+            for (key, value) in env.into_iter().flatten() {
+                session.set_env(&key, &value);
+            }
+            // `cwd` applies to this spawn only, not to later ones.
+            session.spawn_with_env(command, &args_refs, None, cwd.as_deref())?;
+            self.spawner_pid.store(std::process::id(), Ordering::SeqCst);
+            Ok(())
+        })
     }
 
     /// Write data to the PTY (send to the child process)
@@ -263,8 +332,9 @@ impl PyPtyTerminal {
     ///     assert pty.wait_for_text("hello", timeout=5.0)
     ///     pty.kill()
     ///     ```
-    fn write(&mut self, py: pyo3::Python<'_>, data: &[u8]) -> PyResult<()> {
-        write_pty_detached(py, &mut self.inner, data)
+    fn write(&self, py: pyo3::Python<'_>, data: &[u8]) -> PyResult<()> {
+        let input = self.session().input_handle();
+        write_pty(py, input, &[data])
     }
 
     /// Write a string to the PTY (convenience method)
@@ -282,8 +352,9 @@ impl PyPtyTerminal {
     ///     assert pty.wait_for_text("hello", timeout=5.0)
     ///     pty.kill()
     ///     ```
-    fn write_str(&mut self, py: pyo3::Python<'_>, s: &str) -> PyResult<()> {
-        write_pty_detached(py, &mut self.inner, s.as_bytes())
+    fn write_str(&self, py: pyo3::Python<'_>, s: &str) -> PyResult<()> {
+        let input = self.session().input_handle();
+        write_pty(py, input, &[s.as_bytes()])
     }
 
     /// Resize the PTY and terminal
@@ -299,9 +370,9 @@ impl PyPtyTerminal {
     ///     >>> pty.resize(100, 30)
     ///     >>> pty.size()
     ///     (100, 30)
-    fn resize(&mut self, cols: usize, rows: usize) -> PyResult<()> {
+    fn resize(&self, cols: usize, rows: usize) -> PyResult<()> {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
-        self.inner
+        self.session()
             .resize(to_u16("cols", cols)?, to_u16("rows", rows)?)?;
         Ok(())
     }
@@ -316,9 +387,10 @@ impl PyPtyTerminal {
     /// Example:
     ///     >>> pty = PtyTerminal(80, 24)
     ///     >>> pty.send_resize_pulse()
-    fn send_resize_pulse(&mut self) -> PyResult<()> {
-        let (cols, rows) = self.inner.size();
-        self.inner.resize(cols as u16, rows as u16)?;
+    fn send_resize_pulse(&self) -> PyResult<()> {
+        let mut session = self.session();
+        let (cols, rows) = session.size();
+        session.resize(cols as u16, rows as u16)?;
         Ok(())
     }
 
@@ -339,7 +411,7 @@ impl PyPtyTerminal {
     ///     assert pty.child_pid() is None  # released once the exit is observed
     ///     ```
     fn child_pid(&self) -> PyResult<Option<u32>> {
-        Ok(self.inner.child_pid())
+        Ok(self.session().child_pid())
     }
 
     /// Check if the process is still running
@@ -356,7 +428,7 @@ impl PyPtyTerminal {
     ///     assert not pty.is_running()
     ///     ```
     fn is_running(&self) -> PyResult<bool> {
-        Ok(self.inner.is_running())
+        Ok(self.session().is_running())
     }
 
     /// Wait for the process to exit and return its exit code
@@ -372,9 +444,20 @@ impl PyPtyTerminal {
     ///     pty.spawn("/bin/sh", args=["-c", "exit 3"])
     ///     assert pty.wait() == 3
     ///     ```
-    fn wait(&mut self) -> PyResult<i32> {
-        let code = self.inner.wait()?;
-        Ok(code)
+    fn wait(&self, py: pyo3::Python<'_>) -> PyResult<i32> {
+        // Polling rather than a blocking wait: the GIL is released between
+        // polls and signals (Ctrl-C) are still delivered.
+        let mut pause = std::time::Duration::from_millis(1);
+        loop {
+            // A statement of its own: the lock is released before the sleep.
+            let status = self.session().try_wait()?;
+            if let Some(code) = status {
+                return Ok(code);
+            }
+            py.check_signals()?;
+            py.detach(move || std::thread::sleep(pause));
+            pause = (pause * 2).min(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Try to get the exit status without blocking
@@ -390,8 +473,8 @@ impl PyPtyTerminal {
     ///     pty.kill()
     ///     assert pty.try_wait() is not None
     ///     ```
-    fn try_wait(&mut self) -> PyResult<Option<i32>> {
-        let status = self.inner.try_wait()?;
+    fn try_wait(&self) -> PyResult<Option<i32>> {
+        let status = self.session().try_wait()?;
         Ok(status)
     }
 
@@ -407,8 +490,10 @@ impl PyPtyTerminal {
     ///     pty.kill()
     ///     assert not pty.is_running()
     ///     ```
-    fn kill(&mut self) -> PyResult<()> {
-        self.inner.kill()?;
+    fn kill(&self, py: pyo3::Python<'_>) -> PyResult<()> {
+        // Reaping the killed child can take up to half a second.
+        let inner = &self.inner;
+        py.detach(|| inner.lock().kill())?;
         Ok(())
     }
 
@@ -465,7 +550,7 @@ impl PyPtyTerminal {
     ///     >>> isinstance(PtyTerminal(80, 24).update_generation(), int)
     ///     True
     fn update_generation(&self) -> PyResult<u64> {
-        Ok(self.inner.update_generation())
+        Ok(self.session().update_generation())
     }
 
     /// Check if the terminal has been updated since a given generation
@@ -486,7 +571,7 @@ impl PyPtyTerminal {
     ///     pty.wait()
     ///     ```
     fn has_updates_since(&self, last_generation: u64) -> PyResult<bool> {
-        Ok(self.inner.has_updates_since(last_generation))
+        Ok(self.session().has_updates_since(last_generation))
     }
 
     /// Block until the terminal updates past a given generation
@@ -523,10 +608,9 @@ impl PyPtyTerminal {
     ) -> PyResult<Option<u64>> {
         // PtySession is not Sync (Send-only PTY handle), so the detached
         // wait runs on a cloned waiter instead of a &self borrow.
-        let waiter = self.inner.update_waiter();
-        Ok(py.detach(move || {
-            waiter.wait_for_update(since, std::time::Duration::from_secs_f64(timeout))
-        }))
+        let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
+        let waiter = self.session().update_waiter();
+        Ok(py.detach(move || waiter.wait_for_update(since, timeout)))
     }
 
     /// Block until a string appears in the terminal content
@@ -559,9 +643,10 @@ impl PyPtyTerminal {
         timeout: f64,
         scrollback: bool,
     ) -> PyResult<bool> {
-        let waiter = self.inner.update_waiter();
+        let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
+        let waiter = self.session().update_waiter();
         Ok(py.detach(move || {
-            waiter.wait_until(std::time::Duration::from_secs_f64(timeout), move |t| {
+            waiter.wait_until(timeout, move |t| {
                 if scrollback {
                     use crate::terminal::ExportFormat;
                     t.export_scrollback(ExportFormat::Plain, None)
@@ -585,7 +670,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).bell_count()
     ///     0
     fn bell_count(&self) -> PyResult<u64> {
-        Ok(self.inner.bell_count())
+        Ok(self.session().bell_count())
     }
 
     // === Coprocess Management ===
@@ -610,7 +695,7 @@ impl PyPtyTerminal {
     ///     ```
     fn start_coprocess(&self, config: super::types::PyCoprocessConfig) -> PyResult<u64> {
         let rust_config = crate::coprocess::CoprocessConfig::from(&config);
-        self.inner
+        self.session()
             .start_coprocess(rust_config)
             .map_err(PyRuntimeError::new_err)
     }
@@ -628,9 +713,9 @@ impl PyPtyTerminal {
     ///     assert pty.list_coprocesses() == []
     ///     ```
     fn stop_coprocess(&self, coprocess_id: u64) -> PyResult<()> {
-        self.inner
+        self.session()
             .stop_coprocess(coprocess_id)
-            .map_err(PyRuntimeError::new_err)
+            .map_err(coprocess_error)
     }
 
     /// Write data to a coprocess's stdin
@@ -653,10 +738,15 @@ impl PyPtyTerminal {
     ///     assert lines == ["ping"]
     ///     pty.stop_coprocess(coproc_id)
     ///     ```
-    fn write_to_coprocess(&self, coprocess_id: u64, data: &[u8]) -> PyResult<()> {
-        self.inner
-            .write_to_coprocess(coprocess_id, data)
-            .map_err(PyRuntimeError::new_err)
+    fn write_to_coprocess(
+        &self,
+        py: pyo3::Python<'_>,
+        coprocess_id: u64,
+        data: &[u8],
+    ) -> PyResult<()> {
+        let data = data.to_vec();
+        py.detach(move || self.inner.lock().write_to_coprocess(coprocess_id, &data))
+            .map_err(coprocess_error)
     }
 
     /// Read buffered output from a coprocess (drains the buffer)
@@ -681,9 +771,9 @@ impl PyPtyTerminal {
     ///     pty.stop_coprocess(coproc_id)
     ///     ```
     fn read_from_coprocess(&self, coprocess_id: u64) -> PyResult<Vec<String>> {
-        self.inner
+        self.session()
             .read_from_coprocess(coprocess_id)
-            .map_err(PyRuntimeError::new_err)
+            .map_err(coprocess_error)
     }
 
     /// List all coprocess IDs
@@ -695,7 +785,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).list_coprocesses()
     ///     []
     fn list_coprocesses(&self) -> PyResult<Vec<u64>> {
-        Ok(self.inner.list_coprocesses())
+        Ok(self.session().list_coprocesses())
     }
 
     /// Check if a coprocess is still running
@@ -715,7 +805,7 @@ impl PyPtyTerminal {
     ///     pty.stop_coprocess(coproc_id)
     ///     ```
     fn coprocess_status(&self, coprocess_id: u64) -> PyResult<Option<bool>> {
-        Ok(self.inner.coprocess_status(coprocess_id))
+        Ok(self.session().coprocess_status(coprocess_id))
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
@@ -740,9 +830,9 @@ impl PyPtyTerminal {
     ///     pty.stop_coprocess(coproc_id)
     ///     ```
     fn read_coprocess_errors(&self, coprocess_id: u64) -> PyResult<Vec<String>> {
-        self.inner
+        self.session()
             .read_coprocess_errors(coprocess_id)
-            .map_err(PyRuntimeError::new_err)
+            .map_err(coprocess_error)
     }
 
     // mouse_mode: provided by impl_terminal_query_getters! (ARC-003/QA-001)
@@ -778,8 +868,8 @@ impl PyPtyTerminal {
     ///     >>> pty.force_set_keyboard_flags(0)  # Reset to normal mode
     ///     >>> pty.keyboard_flags()
     ///     0
-    fn force_set_keyboard_flags(&mut self, flags: u16) -> PyResult<()> {
-        let mut term = self.inner.terminal_write();
+    fn force_set_keyboard_flags(&self, flags: u16) -> PyResult<()> {
+        let mut term = self.term_mut();
         term.set_keyboard_flags(flags);
         Ok(())
     }
@@ -873,7 +963,7 @@ impl PyPtyTerminal {
     ///     assert pty.wait_for_text("hello", timeout=5.0)
     ///     pty.kill()
     ///     ```
-    fn paste(&mut self, py: pyo3::Python<'_>, content: &str) -> PyResult<()> {
+    fn paste(&self, py: pyo3::Python<'_>, content: &str) -> PyResult<()> {
         // QA-221: PtySession::write takes terminal.write() to record input
         // WHEN a recording is running (card 01a218f2), so a read guard held
         // across self.write() is a read-to-write self-deadlock on the
@@ -881,7 +971,7 @@ impl PyPtyTerminal {
         // starves the reader thread. Snapshot the sequences under a short
         // lock and write with no guard held.
         let (start, end) = {
-            let terminal = self.inner.terminal();
+            let terminal = std::sync::Arc::clone(&self.terminal);
             let term = terminal.read();
             (
                 term.bracketed_paste_start().to_vec(),
@@ -889,24 +979,16 @@ impl PyPtyTerminal {
             )
         };
 
-        // QA-224: each of the writes below can park on a full PTY buffer,
-        // so release the GIL across them (still with no guard held).
-        let content = content.to_owned();
-        py.detach(move || -> PyResult<()> {
-            // Write start sequence if in bracketed paste mode
-            if !start.is_empty() {
-                self.inner.write(&start)?;
-            }
-
-            // Write the actual content
-            self.inner.write_str(&content)?;
-
-            // Write end sequence if in bracketed paste mode
-            if !end.is_empty() {
-                self.inner.write(&end)?;
-            }
-            Ok(())
-        })
+        // QA-224: the write can park on a full PTY buffer. One multi-part
+        // write releases the GIL and keeps the brackets together.
+        let parts: Vec<&[u8]> = [&start[..], content.as_bytes(), &end[..]]
+            .into_iter()
+            .enumerate()
+            .filter(|(i, part)| *i == 1 || !part.is_empty())
+            .map(|(_, part)| part)
+            .collect();
+        let input = self.session().input_handle();
+        write_pty(py, input, &parts)
     }
 
     // synchronized_updates: provided by impl_terminal_query_getters! (ARC-003/QA-001)
@@ -956,7 +1038,7 @@ impl PyPtyTerminal {
     ///     >>> isinstance(PtyTerminal(80, 24).debug_info(), dict)
     ///     True
     fn debug_info(&self) -> PyResult<HashMap<String, String>> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
 
         let mut info = HashMap::new();
@@ -980,11 +1062,11 @@ impl PyPtyTerminal {
         info.insert("title".to_string(), term.title().to_string());
         info.insert(
             "pty_running".to_string(),
-            self.inner.is_running().to_string(),
+            self.session().is_running().to_string(),
         );
         info.insert(
             "update_generation".to_string(),
-            self.inner.update_generation().to_string(),
+            self.session().update_generation().to_string(),
         );
 
         Ok(info)
@@ -996,8 +1078,8 @@ impl PyPtyTerminal {
     // update_animations: provided by impl_terminal_exports! (ARC-003/QA-001)
 
     fn __repr__(&self) -> PyResult<String> {
-        let (cols, rows) = self.inner.size();
-        let running = if self.inner.is_running() {
+        let (cols, rows) = self.session().size();
+        let running = if self.session().is_running() {
             "running"
         } else {
             "stopped"
@@ -1016,14 +1098,17 @@ impl PyPtyTerminal {
     }
 
     fn __exit__(
-        &mut self,
+        &self,
         _exc_type: Option<&Bound<'_, PyAny>>,
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        // Kill process if still running
-        if self.inner.is_running() {
-            let _ = self.inner.kill();
+        // Kill process if still running. A forked child leaving the block
+        // shares the handle but does not own the process.
+        if self.spawner_pid.load(Ordering::SeqCst) == std::process::id()
+            && self.session().is_running()
+        {
+            let _ = self.session().kill();
         }
         Ok(false) // Don't suppress exceptions
     }
@@ -1082,7 +1167,7 @@ impl PyPtyTerminal {
     ///     ```
     fn load_macro(&self, name: String, macro_obj: &super::types::PyMacro) -> PyResult<()> {
         {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::load_macro(&mut term, name, macro_obj.inner.clone());
         }
         Ok(())
@@ -1104,7 +1189,7 @@ impl PyPtyTerminal {
     ///     assert pty.get_macro("missing") is None
     ///     ```
     fn get_macro(&self, name: String) -> PyResult<Option<super::types::PyMacro>> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::get_macro(&term, &name)
             .cloned()
@@ -1127,7 +1212,7 @@ impl PyPtyTerminal {
     ///     assert pty.list_macros() == []
     ///     ```
     fn remove_macro(&self, name: String) -> PyResult<Option<super::types::PyMacro>> {
-        let mut term = self.inner.terminal_write();
+        let mut term = self.term_mut();
         Ok(MacroEngine::remove_macro(&mut term, &name).map(super::types::PyMacro::from))
     }
 
@@ -1140,7 +1225,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).list_macros()
     ///     []
     fn list_macros(&self) -> PyResult<Vec<String>> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::list_macros(&term))
     }
@@ -1163,7 +1248,7 @@ impl PyPtyTerminal {
     ///     ```
     #[pyo3(signature = (name, speed=None))]
     fn play_macro(&self, name: String, speed: Option<f64>) -> PyResult<()> {
-        let mut term = self.inner.terminal_write();
+        let mut term = self.term_mut();
         MacroEngine::play_macro(&mut term, &name).map_err(PyValueError::new_err)?;
         if let Some(s) = speed {
             MacroEngine::set_macro_speed(&mut term, s);
@@ -1183,7 +1268,7 @@ impl PyPtyTerminal {
     ///     ```
     fn stop_macro(&self) -> PyResult<()> {
         {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::stop_macro(&mut term);
         }
         Ok(())
@@ -1204,7 +1289,7 @@ impl PyPtyTerminal {
     ///     ```
     fn pause_macro(&self) -> PyResult<()> {
         {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::pause_macro(&mut term);
         }
         Ok(())
@@ -1226,7 +1311,7 @@ impl PyPtyTerminal {
     ///     ```
     fn resume_macro(&self) -> PyResult<()> {
         {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::resume_macro(&mut term);
         }
         Ok(())
@@ -1242,7 +1327,7 @@ impl PyPtyTerminal {
     ///     >>> pty.set_macro_speed(2.0)
     fn set_macro_speed(&self, speed: f64) -> PyResult<()> {
         {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::set_macro_speed(&mut term, speed);
         }
         Ok(())
@@ -1257,7 +1342,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).is_macro_playing()
     ///     False
     fn is_macro_playing(&self) -> PyResult<bool> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::is_macro_playing(&term))
     }
@@ -1271,7 +1356,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).is_macro_paused()
     ///     False
     fn is_macro_paused(&self) -> PyResult<bool> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::is_macro_paused(&term))
     }
@@ -1294,7 +1379,7 @@ impl PyPtyTerminal {
     ///     pty.stop_macro()
     ///     ```
     fn get_macro_progress(&self) -> PyResult<Option<(usize, usize)>> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::get_macro_progress(&term))
     }
@@ -1313,7 +1398,7 @@ impl PyPtyTerminal {
     ///     pty.stop_macro()
     ///     ```
     fn get_current_macro_name(&self) -> PyResult<Option<String>> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(MacroEngine::get_current_macro_name(&term))
     }
@@ -1324,14 +1409,15 @@ impl PyPtyTerminal {
     ///
     /// Returns:
     ///     True if an event was processed, False otherwise
-    fn tick_macro(&mut self, py: pyo3::Python<'_>) -> PyResult<bool> {
+    fn tick_macro(&self, py: pyo3::Python<'_>) -> PyResult<bool> {
         let bytes = {
-            let mut term = self.inner.terminal_write();
+            let mut term = self.term_mut();
             MacroEngine::tick_macro(&mut term)
         };
 
         if let Some(bytes) = bytes {
-            write_pty_detached(py, &mut self.inner, &bytes)?;
+            let input = self.session().input_handle();
+            write_pty(py, input, &[&bytes])?;
             Ok(true)
         } else {
             Ok(false)
@@ -1347,7 +1433,7 @@ impl PyPtyTerminal {
     ///     >>> PtyTerminal(80, 24).get_macro_screenshot_triggers()
     ///     []
     fn get_macro_screenshot_triggers(&self) -> PyResult<Vec<String>> {
-        let mut term = self.inner.terminal_write();
+        let mut term = self.term_mut();
         Ok(MacroEngine::get_macro_screenshot_triggers(&mut term))
     }
 
@@ -1364,7 +1450,7 @@ impl PyPtyTerminal {
         session: &super::types::PyRecordingSession,
         name: String,
     ) -> PyResult<super::types::PyMacro> {
-        let terminal = self.inner.terminal();
+        let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
         Ok(super::types::PyMacro::from(
             MacroEngine::recording_to_macro(&term, &session.inner, name),
@@ -1392,14 +1478,29 @@ impl PyPtyTerminal {
     pub(crate) fn get_terminal_arc(
         &self,
     ) -> std::sync::Arc<parking_lot::RwLock<crate::terminal::Terminal>> {
-        self.inner.terminal()
+        std::sync::Arc::clone(&self.terminal)
     }
 
-    /// Set an output callback on the PtySession
-    ///
-    /// This is used internally to wire up streaming servers
-    pub(crate) fn set_output_callback(&mut self, callback: crate::pty_session::OutputCallback) {
-        self.inner.set_output_callback(callback);
+    /// Reach the locked session from another module's tests.
+    #[cfg(test)]
+    pub(crate) fn session_for_test<R>(
+        &self,
+        f: impl FnOnce(&mut pty_session::PtySession) -> R,
+    ) -> R {
+        f(&mut self.session())
+    }
+
+    /// Listen to raw output next to the session's callbacks, for a streaming
+    /// server.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn add_output_listener(&self, callback: crate::pty_session::OutputCallback) -> u64 {
+        self.session().add_output_listener(callback)
+    }
+
+    /// Undo [`Self::add_output_listener`]; `false` if `id` is not registered.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn remove_output_listener(&self, id: u64) -> bool {
+        self.session().remove_output_listener(id)
     }
 
     /// Get the PTY writer for streaming server input handling
@@ -1408,7 +1509,35 @@ impl PyPtyTerminal {
     pub(crate) fn get_pty_writer(
         &self,
     ) -> Option<std::sync::Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>>> {
-        self.inner.get_writer()
+        self.session().get_writer()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod gil_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// RC-017: another Python thread gets the GIL while `wait()` blocks.
+    #[test]
+    fn wait_releases_the_gil() {
+        Python::attach(|py| {
+            let mut term = PyPtyTerminal::new(80, 24, 100).expect("terminal");
+            term.inner
+                .get_mut()
+                .spawn("/bin/sh", &["-c", "sleep 1"])
+                .expect("spawn");
+            let ran = Arc::new(AtomicBool::new(false));
+            let other = std::thread::spawn({
+                let ran = Arc::clone(&ran);
+                move || Python::attach(|_| ran.store(true, Ordering::SeqCst))
+            });
+            assert_eq!(term.wait(py).expect("wait"), 0);
+            let ran_during_wait = ran.load(Ordering::SeqCst);
+            py.detach(|| other.join().expect("join"));
+            assert!(ran_during_wait, "wait() held the GIL");
+        });
     }
 }
 
@@ -1433,12 +1562,15 @@ mod tests {
     /// current without waiting for PTY output.
     #[test]
     fn term_mut_publishes_the_geometry_mirror() {
-        use crate::python_bindings::common::TerminalAccess;
-        let mut term = PyPtyTerminal {
-            inner: pty_session::PtySession::new(80, 24, 100),
+        let inner = pty_session::PtySession::new(80, 24, 100);
+        let term = PyPtyTerminal {
+            terminal: inner.terminal(),
+            writer: inner.terminal_writer(),
+            inner: parking_lot::Mutex::new(inner),
+            spawner_pid: AtomicU32::new(0),
         };
         term.term_mut().process(b"\x1b[5;10H");
-        assert_eq!(term.inner.cursor_position(), (9, 4));
+        assert_eq!(term.inner.lock().cursor_position(), (9, 4));
     }
 
     // -------------------------------------------------------------------------
@@ -1939,5 +2071,431 @@ mod tests {
     fn test_parse_sixel_mode_invalid() {
         let result = super::super::conversions::parse_sixel_mode("invalid_mode");
         assert!(result.is_err());
+    }
+
+    /// RC-093: the object works, and can be killed, from another thread
+    /// while its creator waits.
+    #[test]
+    fn usable_and_killable_from_another_thread() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.get()
+                .inner
+                .lock()
+                .spawn("/bin/sh", &["-c", "sleep 30"])
+                .expect("spawn");
+            let remote = term.clone_ref(py);
+            let other = std::thread::spawn(move || {
+                Python::attach(|py| {
+                    let remote = remote.bind(py);
+                    remote.call_method0("is_running").expect("is_running");
+                    remote.call_method0("kill").expect("kill");
+                })
+            });
+            term.bind(py).call_method0("wait").expect("wait");
+            py.detach(|| other.join().expect("join"));
+        });
+    }
+
+    /// A `cwd` argument does not stick to the session, and `__exit__` leaves
+    /// a process spawned by another process alone.
+    #[test]
+    fn cwd_is_per_spawn_and_exit_skips_a_foreign_child() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(200, 24, 100).expect("terminal")).expect("object");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                cr#"
+term.spawn("/bin/sh", args=["-c", "exit 0"], cwd="/usr")
+term.wait()
+term.spawn("/bin/sh", args=["-c", "echo cwd=$(pwd).; sleep 30"])
+import time
+for _ in range(500):
+    if "cwd=" in term.content():
+        break
+    time.sleep(0.01)
+assert "cwd=" in term.content() and "cwd=/usr." not in term.content()
+"#,
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            term.get()
+                .spawner_pid
+                .store(std::process::id().wrapping_add(1), Ordering::SeqCst);
+            py.run(
+                c"term.__exit__(None, None, None)\nassert term.is_running()\nterm.kill()",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        });
+    }
+
+    /// RC-093: writing and polling work while another thread is in `wait()`.
+    #[test]
+    fn write_during_wait() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.get()
+                .inner
+                .lock()
+                .spawn("/bin/sh", &["-c", "read x; exit 3"])
+                .expect("spawn");
+            let remote = term.clone_ref(py);
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Python::attach(|py| {
+                    let remote = remote.bind(py);
+                    remote.call_method0("try_wait").expect("try_wait");
+                    remote.call_method1("resize", (90, 30)).expect("resize");
+                    remote.call_method1("paste", ("",)).expect("paste");
+                    remote.call_method1("write_str", ("go\n",)).expect("write");
+                })
+            });
+            let code = term.bind(py).call_method0("wait").expect("wait");
+            assert_eq!(code.extract::<i32>().expect("int"), 3);
+            py.detach(|| other.join().expect("join"));
+        });
+    }
+
+    /// RC-093: while a `write()` is blocked on a child that reads nothing,
+    /// a call from another thread must wait without the GIL.
+    fn assert_interpreter_runs_during(call: &std::ffi::CStr) {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            globals
+                .set_item(
+                    "CoprocessConfig",
+                    py.get_type::<crate::python_bindings::types::PyCoprocessConfig>(),
+                )
+                .expect("bind");
+            py.run(
+                c"
+import threading, time
+term.spawn('/bin/sh', args=['-c', 'stty raw -echo; printf ready; exec sleep 4'])
+deadline = time.monotonic() + 5
+while 'ready' not in term.content() and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert 'ready' in term.content()
+pid = term.child_pid()
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            // Runs without the GIL, so it can end a frozen interpreter.
+            let pid: u32 = globals
+                .get_item("pid")
+                .expect("lookup")
+                .expect("pid")
+                .extract()
+                .expect("int");
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let watchdog = std::thread::spawn(move || {
+                let wait = finished.recv_timeout(std::time::Duration::from_secs(20));
+                if wait == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    let _ = std::process::Command::new("/bin/kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
+                }
+            });
+            globals
+                .set_item("call", py.eval(call, Some(&globals), None).expect("call"))
+                .expect("bind");
+            py.run(
+                c"
+sent = [0]
+def writer():
+    try:
+        for _ in range(200):
+            term.write(b'x' * 65536)
+            sent[0] += 1
+    except (OSError, RuntimeError):
+        pass  # the child exited
+
+def caller():
+    try:
+        call()
+    except (OSError, RuntimeError, ValueError):
+        pass
+
+gap = [0.0]
+stop = threading.Event()
+def ticker():
+    last = time.monotonic()
+    while not stop.is_set():
+        time.sleep(0.02)
+        now = time.monotonic()
+        gap[0] = max(gap[0], now - last)
+        last = now
+
+threads = [threading.Thread(target=writer, daemon=True)]
+threads[0].start()
+seen, deadline = -1, time.monotonic() + 3
+while seen != sent[0] and time.monotonic() < deadline:
+    seen = sent[0]
+    time.sleep(0.3)
+assert seen == sent[0] and threads[0].is_alive(), 'write never blocked: %d' % seen
+threads += [threading.Thread(target=f, daemon=True) for f in (ticker, caller)]
+for thread in threads[1:]:
+    thread.start()
+time.sleep(1.0)
+stop.set()
+for thread in threads:
+    thread.join(15)
+assert not any(thread.is_alive() for thread in threads), 'a thread is stuck'
+term.kill()
+assert gap[0] < 1.0, 'the interpreter froze for %.1fs' % gap[0]
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            done.send(()).ok();
+            py.detach(|| watchdog.join().expect("watchdog"));
+        });
+    }
+
+    #[test]
+    fn kill_interrupts_a_blocked_write_from_another_thread() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                c"
+import threading, time
+term.spawn('/bin/sh', args=['-c', 'stty raw -echo; printf ready; exec sleep 20'])
+deadline = time.monotonic() + 5
+while 'ready' not in term.content() and time.monotonic() < deadline:
+    time.sleep(0.01)
+assert 'ready' in term.content()
+sent, raised = [0], []
+def writer():
+    try:
+        for _ in range(200):
+            term.write(b'x' * 65536)
+            sent[0] += 1
+    except (OSError, RuntimeError) as error:
+        raised.append(error)
+blocked = threading.Thread(target=writer, daemon=True)
+blocked.start()
+seen, deadline = -1, time.monotonic() + 3
+while seen != sent[0] and time.monotonic() < deadline:
+    seen = sent[0]
+    time.sleep(0.3)
+assert seen == sent[0] and blocked.is_alive(), 'write never blocked: %d' % seen
+start = time.monotonic()
+term.kill()
+killed_in = time.monotonic() - start
+blocked.join(5)
+assert killed_in < 5, 'kill() waited %.1fs for the write' % killed_in
+assert not blocked.is_alive(), 'the write never returned'
+assert raised, 'the blocked write returned without an error'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        });
+    }
+
+    /// Call every method that needed an exclusive borrow while another thread
+    /// is inside `waiter`, and require that none is refused for the borrow.
+    fn assert_nothing_is_borrowed_during(waiter: &std::ffi::CStr) {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                c"
+import threading, time
+term.spawn('/bin/sh', args=['-c', 'exec sleep 20'])
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            globals
+                .set_item(
+                    "waiter",
+                    py.eval(waiter, Some(&globals), None).expect("waiter"),
+                )
+                .expect("bind");
+            py.run(
+                c"
+def run():
+    try:
+        waiter()
+    except (OSError, RuntimeError):
+        pass
+
+thread = threading.Thread(target=run, daemon=True)
+thread.start()
+time.sleep(0.3)
+borrowed = []
+calls = {
+    'set_link_color': lambda: term.set_link_color(1, 2, 3),
+    'set_max_transfer_size': lambda: term.set_max_transfer_size(1024),
+    'start_recording': lambda: term.start_recording('t'),
+    'flush_synchronized_updates': lambda: term.flush_synchronized_updates(),
+    'resize_pixels': lambda: term.resize_pixels(90, 30, 900, 600),
+    'tick_macro': lambda: term.tick_macro(),
+    'write_to_coprocess': lambda: term.write_to_coprocess(9, b'x'),
+    'spawn': lambda: term.spawn('/bin/sh', args=['-c', 'exec sleep 20']),
+    'spawn_shell': lambda: term.spawn_shell(),
+}
+try:
+    for name, call in calls.items():
+        assert thread.is_alive(), 'the waiter returned before ' + name
+        try:
+            call()
+        except (OSError, ValueError):
+            pass
+        except RuntimeError as error:
+            if 'borrowed' in str(error):
+                borrowed.append(name)
+finally:
+    term.kill()
+    thread.join(10)
+assert not thread.is_alive(), 'the waiter is stuck'
+assert not borrowed, 'Already borrowed: %s' % borrowed
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        });
+    }
+
+    #[test]
+    fn no_method_is_borrowed_during_wait() {
+        assert_nothing_is_borrowed_during(c"lambda: term.wait()");
+    }
+
+    #[test]
+    fn no_method_is_borrowed_during_wait_for_update() {
+        assert_nothing_is_borrowed_during(
+            c"lambda: term.wait_for_update(term.update_generation() + 10**9, timeout=4.0)",
+        );
+    }
+
+    #[test]
+    fn no_method_is_borrowed_during_wait_for_text() {
+        assert_nothing_is_borrowed_during(c"lambda: term.wait_for_text('never', timeout=4.0)");
+    }
+
+    #[test]
+    fn a_flush_delivers_with_the_terminal_unlocked() {
+        use crate::observer::TerminalObserver;
+        use crate::terminal::{Terminal, TerminalEvent};
+
+        struct Probe {
+            terminal: std::sync::Arc<parking_lot::RwLock<Terminal>>,
+            locked: std::sync::Mutex<Vec<bool>>,
+        }
+        impl TerminalObserver for Probe {
+            fn on_event(&self, event: &TerminalEvent) {
+                if matches!(event, TerminalEvent::BellRang(_)) {
+                    let locked = self.terminal.try_write().is_none();
+                    self.locked.lock().expect("probe").push(locked);
+                }
+            }
+        }
+
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 5, 100).expect("terminal")).expect("object");
+            let probe = std::sync::Arc::new(Probe {
+                terminal: term.get().terminal.clone(),
+                locked: Default::default(),
+            });
+            {
+                let mut t = term.get().terminal.write();
+                t.add_observer(probe.clone());
+                t.process(b"\x1b[?2026h");
+                t.process(b"\x07");
+                assert!(probe.locked.lock().expect("probe").is_empty());
+            }
+            term.bind(py)
+                .call_method0("flush_synchronized_updates")
+                .expect("flush");
+            assert_eq!(*probe.locked.lock().expect("probe"), [false]);
+        });
+    }
+
+    /// A terminal lock holder may need the GIL back before it lets go (a
+    /// finalizer run while a getter builds its result), so a setter must not
+    /// wait for that lock with the GIL held.
+    #[test]
+    fn a_setter_waits_for_the_terminal_lock_without_the_gil() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let terminal = term.get().terminal.clone();
+            let (locked, is_locked) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                let _guard = terminal.read();
+                locked.send(()).expect("signal");
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            });
+            is_locked.recv().expect("holder");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                c"
+import threading, time
+gap, stop = [0.0], threading.Event()
+def ticker():
+    last = time.monotonic()
+    while not stop.is_set():
+        time.sleep(0.02)
+        now = time.monotonic()
+        gap[0] = max(gap[0], now - last)
+        last = now
+thread = threading.Thread(target=ticker, daemon=True)
+thread.start()
+time.sleep(0.1)
+term.set_link_color(1, 2, 3)
+stop.set()
+thread.join(5)
+assert gap[0] < 1.0, 'the interpreter froze for %.1fs' % gap[0]
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            holder.join().expect("holder");
+        });
+    }
+
+    #[test]
+    fn start_coprocess_does_not_freeze_behind_a_blocked_write() {
+        assert_interpreter_runs_during(c"lambda: term.start_coprocess(CoprocessConfig('true'))");
+    }
+
+    #[test]
+    fn stop_coprocess_does_not_freeze_behind_a_blocked_write() {
+        assert_interpreter_runs_during(c"lambda: term.stop_coprocess(9)");
+    }
+
+    #[test]
+    fn read_from_coprocess_does_not_freeze_behind_a_blocked_write() {
+        assert_interpreter_runs_during(c"lambda: term.read_from_coprocess(9)");
+    }
+
+    #[test]
+    fn read_coprocess_errors_does_not_freeze_behind_a_blocked_write() {
+        assert_interpreter_runs_during(c"lambda: term.read_coprocess_errors(9)");
     }
 }

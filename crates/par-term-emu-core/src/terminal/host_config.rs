@@ -73,7 +73,11 @@ impl Terminal {
         self.pixels.height = height_px;
         let (cols, rows) = self.size();
         if cols > 0 && rows > 0 && width_px > 0 && height_px > 0 {
-            self.graphics.cell_dimensions = ((width_px / cols) as u32, (height_px / rows) as u32);
+            // A window smaller than one pixel per cell still has cells.
+            self.graphics.cell_dimensions = (
+                (width_px / cols).max(1) as u32,
+                (height_px / rows).max(1) as u32,
+            );
         }
     }
 

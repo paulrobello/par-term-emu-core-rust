@@ -523,7 +523,7 @@ impl PyTerminal {
 /// `TerminalClipboard(term).history("clipboard")` is
 /// `term.get_clipboard_history("clipboard")`. The flat methods stay for
 /// compatibility.
-#[pyclass(name = "TerminalClipboard", unsendable)]
+#[pyclass(name = "TerminalClipboard")]
 pub struct PyTerminalClipboard {
     terminal: Py<PyTerminal>,
 }

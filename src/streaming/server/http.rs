@@ -411,7 +411,11 @@ pub(super) async fn api_auth_middleware(
                                 auth_config.allow_legacy_password_hashes,
                             ) {
                                 auth_throttle.lock().record_success(peer_ip);
-                                return next.run(req).await;
+                                let mut response = next.run(req).await;
+                                response
+                                    .extensions_mut()
+                                    .insert(super::page_session::BasicAuthPassed);
+                                return response;
                             }
                         }
                     }
@@ -1245,8 +1249,13 @@ pub(super) async fn stats_ws_handler(
     ws.max_message_size(WS_MAX_MESSAGE_SIZE)
         .max_frame_size(WS_MAX_FRAME_SIZE)
         .on_upgrade(move |socket| async move {
-            if let Err(e) = handle_stats_websocket(socket, interval_secs).await {
-                crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
+            tokio::select! {
+                _ = server.shutdown_requested() => {}
+                result = handle_stats_websocket(socket, interval_secs) => {
+                    if let Err(e) = result {
+                        crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
+                    }
+                }
             }
         })
         .into_response()

@@ -40,7 +40,7 @@ pub(super) fn parse_report_state(a: &Args<'_>) -> Result<MuxCommand, String> {
     let pane = a.pane("-t")?;
     let agent = a.quoted_flag("-a")?;
     let message = a.quoted_flag("-m")?;
-    let state = match a.flag("-s") {
+    let state = match a.valued_flag("-s")? {
         Some(raw) => {
             let state = raw.trim();
             // PT-023: `unknown` is the hook vocabulary's explicit no-op
@@ -80,7 +80,7 @@ pub(super) const EVENTS_VALUE_FLAGS: &[&str] = &["--since"];
 pub(super) fn parse_events(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(EVENTS_VALUE_FLAGS);
     let since =
-        match a.flag("--since") {
+        match a.valued_flag("--since")? {
             Some(raw) => Some(raw.parse::<u64>().map_err(|_| {
                 format!("{}: --since expects a sequence number, got {raw:?}", a.name)
             })?),
@@ -120,7 +120,7 @@ pub(super) fn parse_refresh_client(a: &Args<'_>) -> Result<MuxCommand, String> {
         size: a.size_pair("-C", (MAX_CLIENT_COLS, MAX_CLIENT_ROWS))?,
         cell_pixels: a.size_pair("-p", (MAX_CELL_PIXELS, MAX_CELL_PIXELS))?,
         // `-I`: no tmux refresh-client flag uses the letter.
-        chrome: match a.flag("-I") {
+        chrome: match a.valued_flag("-I")? {
             Some(raw) => Some(
                 crate::mux::layout::PaneChrome::parse_wire(&raw)
                     .map_err(|err| format!("{}: {err}", a.name))?,
@@ -185,7 +185,7 @@ pub(super) fn parse_split_geometry(a: &Args<'_>) -> Result<(SplitDirection, u32)
     } else {
         SplitDirection::Horizontal
     };
-    let percent = match a.flag("-p") {
+    let percent = match a.valued_flag("-p")? {
         Some(raw) => {
             let percent: u32 = raw
                 .parse()

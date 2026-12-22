@@ -38,11 +38,13 @@ import * as pako from 'pako';
 /** Compression threshold in bytes (1KB) */
 const COMPRESSION_THRESHOLD = 1024;
 
-/** Maximum compressed payload size (256KB) - reject before decompression */
-const MAX_COMPRESSED_SIZE = 256 * 1024;
-
-/** Maximum decompressed payload size (2MB) - prevent zip bomb attacks */
-const MAX_DECOMPRESSED_SIZE = 2 * 1024 * 1024;
+/*
+ * The server sends its whole scrollback in the Connected frame and caps
+ * nothing, so these must hold a truecolor replay of the default 10,000 lines
+ * (tens of MiB inflated) while still bounding a hostile or broken peer.
+ */
+export const MAX_COMPRESSED_SIZE = 16 * 1024 * 1024;
+export const MAX_DECOMPRESSED_SIZE = 64 * 1024 * 1024;
 
 /** Wire format flags */
 const FLAG_UNCOMPRESSED = 0x00;
@@ -71,6 +73,32 @@ export function encodeClientMessage(msg: ClientMessage): ArrayBuffer {
   return result.buffer;
 }
 
+/** Inflate a zlib stream, giving up as soon as the output passes `limit`. */
+function inflateBounded(data: Uint8Array, limit: number): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const inflator = new pako.Inflate();
+  inflator.onData = (chunk) => {
+    const bytes = chunk as Uint8Array;
+    total += bytes.length;
+    if (total > limit) {
+      throw new Error(`Decompressed payload too large: over ${limit} bytes`);
+    }
+    chunks.push(bytes.slice());
+  };
+  inflator.push(data, true);
+  if (inflator.err || !inflator.ended) {
+    throw new Error(`Decompression failed: ${inflator.msg || 'truncated stream'}`);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
 /**
  * Decode a server message from binary format
  * Includes protection against zip bomb attacks via size limits
@@ -93,13 +121,7 @@ export function decodeServerMessage(data: ArrayBuffer): ServerMessage {
       throw new Error(`Compressed payload too large: ${payload.length} bytes (max ${MAX_COMPRESSED_SIZE})`);
     }
 
-    // Decompress with size limit check
-    decoded = pako.inflate(payload);
-
-    // Check decompressed size to prevent zip bomb attacks
-    if (decoded.length > MAX_DECOMPRESSED_SIZE) {
-      throw new Error(`Decompressed payload too large: ${decoded.length} bytes (max ${MAX_DECOMPRESSED_SIZE})`);
-    }
+    decoded = inflateBounded(payload, MAX_DECOMPRESSED_SIZE);
   } else {
     // Uncompressed payload - still enforce size limit
     if (payload.length > MAX_DECOMPRESSED_SIZE) {
@@ -130,13 +152,15 @@ export function createCellBorderSupportMessage(): ClientMessage {
 }
 
 export function createInputMessage(data: string): ClientMessage {
-  const encoder = new TextEncoder();
+  return createInputBytesMessage(new TextEncoder().encode(data));
+}
+
+/** Input that is already bytes (xterm's binary mouse reports). */
+export function createInputBytesMessage(data: Uint8Array): ClientMessage {
   return create(ClientMessageSchema, {
     message: {
       case: 'input',
-      value: create(InputSchema, {
-        data: encoder.encode(data),
-      }),
+      value: create(InputSchema, { data }),
     },
   });
 }

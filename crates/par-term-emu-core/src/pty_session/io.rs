@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::terminal::ObserverDispatchBatch;
-use std::sync::mpsc::{Receiver, SyncSender};
+use parking_lot::Condvar;
+use std::collections::VecDeque;
 
 /// Capacity of the per-session input queue: the number of `write` chunks a
 /// caller may run ahead of the tty before backpressure blocks it. 16 chunks
@@ -11,7 +12,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 const INPUT_QUEUE_CHUNKS: usize = 16;
 
 /// Per-session background input writer (card 01a218f2). `PtySession::write`
-/// and [`PtyInputHandle::write`] enqueue onto a bounded channel instead of
+/// and [`PtyInputHandle::write`] enqueue onto a bounded queue instead of
 /// blocking on the tty round trip under the writer mutex; a dedicated
 /// thread drains it into the PTY under the same writer mutex the reader
 /// thread's query forwarding and `get_writer()` consumers use, so all tty
@@ -21,13 +22,71 @@ const INPUT_QUEUE_CHUNKS: usize = 16;
 /// `stop_recording()` returns, every `write` that returned `Ok` before it
 /// is in the recording; byte-exact). A tty write failure latches a sticky
 /// error that the next `write` reports; the thread keeps consuming
-/// (discarding) so senders never block on a broken tty.
+/// (discarding) so senders never block on a broken tty. Closing the queue
+/// wakes a sender blocked on a full queue with an error, whatever the drain
+/// thread is doing: a tty another process holds open can block it for ever.
 pub(super) struct InputWriterQueue {
-    sender: Mutex<Option<SyncSender<Vec<u8>>>>,
+    shared: Arc<QueueShared>,
+    /// Held across record and enqueue, so recordings keep the queue order.
+    /// Its holder may be blocked on a full queue: closing must not take it.
+    turn: Mutex<()>,
     error: Arc<Mutex<Option<String>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     terminal: Arc<RwLock<Terminal>>,
     recording: Arc<AtomicBool>,
+}
+
+/// What the senders and the drain thread share. `state` is never held
+/// across a tty write or another lock.
+#[derive(Default)]
+struct QueueShared {
+    state: Mutex<QueueState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct QueueState {
+    chunks: VecDeque<Vec<u8>>,
+    /// No more chunks are accepted.
+    closed: bool,
+    /// A kill is in progress: senders wait for its outcome.
+    held: bool,
+}
+
+impl QueueShared {
+    fn update(&self, change: impl FnOnce(&mut QueueState)) {
+        change(&mut self.state.lock());
+        self.changed.notify_all();
+    }
+
+    /// Block while the queue is full or held. `false` once it is closed.
+    fn push(&self, chunk: Vec<u8>) -> bool {
+        let mut state = self.state.lock();
+        while !state.closed && (state.held || state.chunks.len() >= INPUT_QUEUE_CHUNKS) {
+            self.changed.wait(&mut state);
+        }
+        if state.closed {
+            return false;
+        }
+        state.chunks.push_back(chunk);
+        self.changed.notify_all();
+        true
+    }
+
+    /// The next chunk to write, or `None` once closed and empty.
+    fn pop(&self) -> Option<Vec<u8>> {
+        let mut state = self.state.lock();
+        loop {
+            if let Some(chunk) = state.chunks.pop_front() {
+                self.changed.notify_all();
+                return Some(chunk);
+            }
+            if state.closed {
+                return None;
+            }
+            self.changed.wait(&mut state);
+        }
+    }
 }
 
 impl InputWriterQueue {
@@ -41,11 +100,12 @@ impl InputWriterQueue {
         terminal: Arc<RwLock<Terminal>>,
         recording: Arc<AtomicBool>,
     ) -> std::io::Result<Self> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(INPUT_QUEUE_CHUNKS);
+        let shared = Arc::new(QueueShared::default());
+        let thread_shared = Arc::clone(&shared);
         let error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let thread_error = Arc::clone(&error);
         let handle = super::spawn_worker("pty-input-writer", move || {
-            input_writer_thread(receiver, writer, thread_error)
+            input_writer_thread(&thread_shared, writer, thread_error)
         })
         .inspect_err(|e| {
             debug::log(
@@ -55,7 +115,8 @@ impl InputWriterQueue {
             );
         })?;
         Ok(Self {
-            sender: Mutex::new(Some(sender)),
+            shared,
+            turn: Mutex::new(()),
             error,
             thread: Mutex::new(Some(handle)),
             terminal,
@@ -63,13 +124,32 @@ impl InputWriterQueue {
         })
     }
 
-    /// Close the queue's own sender clone and join the drain thread with a
-    /// bounded timeout — the drop/restart counterpart of the reader
-    /// thread's 2 s join. Channel closure + drain of pending bytes exits
-    /// the thread; a thread still blocked in `write_all` on a live tty is
-    /// detached (the master close that follows fails it fast).
+    /// Make senders wait until [`Self::release`] or [`Self::abort`].
+    pub(super) fn hold(&self) {
+        self.shared.update(|state| state.held = true);
+    }
+
+    /// Undo [`Self::hold`].
+    pub(super) fn release(&self) {
+        self.shared.update(|state| state.held = false);
+    }
+
+    /// Close and drop the pending chunks: the child they were for is gone.
+    /// Never waits on a blocked sender or the drain thread.
+    pub(super) fn abort(&self) {
+        self.shared.update(|state| {
+            state.closed = true;
+            state.chunks.clear();
+        });
+    }
+
+    /// Close the queue and join the drain thread with a bounded timeout —
+    /// the drop/restart counterpart of the reader thread's 2 s join. The
+    /// thread writes the pending chunks and exits; one still blocked in
+    /// `write_all` on a live tty is detached (the master close that follows
+    /// fails it fast).
     pub(super) fn shutdown(&self) {
-        *self.sender.lock() = None;
+        self.shared.update(|state| state.closed = true);
         let handle = self.thread.lock().take();
         if let Some(handle) = handle {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -91,8 +171,18 @@ impl InputWriterQueue {
     /// Enqueue `data` for the drain thread. Backpressure: blocks while
     /// [`INPUT_QUEUE_CHUNKS`] chunks are pending. A latched tty failure is
     /// reported sticky; a failed enqueue reports the latched error or, if
-    /// the drain thread is gone without one, a generic `IoError`.
+    /// the queue is closed without one, a generic `IoError`.
     pub(super) fn write(&self, data: &[u8]) -> Result<(), PtyError> {
+        self.write_parts(&[data])
+    }
+
+    /// [`Self::write`] for several chunks that no other writer may split.
+    pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
+        let _turn = self.turn.lock();
+        parts.iter().try_for_each(|data| self.enqueue(data))
+    }
+
+    fn enqueue(&self, data: &[u8]) -> Result<(), PtyError> {
         if let Some(err) = self.error.lock().clone() {
             return Err(PtyError::IoError(std::io::Error::other(err)));
         }
@@ -102,13 +192,9 @@ impl InputWriterQueue {
         if self.recording.load(Ordering::SeqCst) {
             self.terminal.write().record_input(data);
         }
-        let send_result = self.sender.lock().as_ref().map(|s| s.send(data.to_vec()));
-        match send_result {
-            None | Some(Err(_)) => {
-                let latched = self.error.lock().clone();
-                return Err(input_writer_gone_error(latched));
-            }
-            Some(Ok(())) => {}
+        if !self.shared.push(data.to_vec()) {
+            let latched = self.error.lock().clone();
+            return Err(input_writer_gone_error(latched));
         }
         // The documented write-side twin of the reader's `log_pty_read`
         // (QA-005): the drain thread logs nothing, so enqueue time is the
@@ -118,22 +204,38 @@ impl InputWriterQueue {
     }
 }
 
+impl Drop for InputWriterQueue {
+    fn drop(&mut self) {
+        // The drain thread owns its half of `shared` and would wait for ever.
+        self.shared.update(|state| state.closed = true);
+    }
+}
+
 /// Build the error for a failed enqueue — the latched tty failure when one
 /// exists, otherwise a generic "drain thread is gone" `IoError`.
 fn input_writer_gone_error(latched: Option<String>) -> PtyError {
     PtyError::IoError(std::io::Error::other(
-        latched.unwrap_or_else(|| "PTY input writer thread is gone".into()),
+        latched.unwrap_or_else(|| "PTY input is closed".into()),
     ))
 }
 
 /// The drain loop: FIFO order, tty-only work, sticky error latch with
 /// discard-on-error so senders never block on a broken tty.
 fn input_writer_thread(
-    receiver: Receiver<Vec<u8>>,
+    shared: &QueueShared,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     error: Arc<Mutex<Option<String>>>,
 ) {
-    while let Ok(data) = receiver.recv() {
+    /// Closes on any exit, a panic included, so no sender waits on a queue
+    /// nothing drains.
+    struct CloseOnExit<'a>(&'a QueueShared);
+    impl Drop for CloseOnExit<'_> {
+        fn drop(&mut self) {
+            self.0.update(|state| state.closed = true);
+        }
+    }
+    let _close = CloseOnExit(shared);
+    while let Some(data) = shared.pop() {
         if error.lock().is_some() {
             continue;
         }
@@ -152,7 +254,6 @@ fn input_writer_thread(
 /// broader lock held. [`PtyInputHandle::write`] mirrors
 /// [`PtySession::write`] exactly: same liveness check, same input
 /// recording, same errors.
-#[cfg(feature = "mux")]
 #[derive(Clone)]
 #[doc(hidden)]
 pub struct PtyInputHandle {
@@ -160,11 +261,11 @@ pub struct PtyInputHandle {
     running: Arc<AtomicBool>,
 }
 
-#[cfg(feature = "mux")]
 impl PtyInputHandle {
     /// Write input bytes to the PTY — [`PtySession::write`] without
     /// `&mut self`, for a caller holding a broader lock (the mux
-    /// dispatcher's tree mutex) that must release it before a write.
+    /// dispatcher's tree mutex, the Python bindings' session lock) that must
+    /// release it before a write.
     ///
     /// # Arguments
     /// * `data` - Bytes to write to the PTY
@@ -177,10 +278,17 @@ impl PtyInputHandle {
     /// write) or a gone drain thread.
     #[doc(hidden)]
     pub fn write(&self, data: &[u8]) -> Result<(), PtyError> {
+        self.write_parts(&[data])
+    }
+
+    /// [`Self::write`] for several chunks that no other writer may split,
+    /// such as a bracketed paste.
+    #[doc(hidden)]
+    pub fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
         if !self.running.load(Ordering::SeqCst) {
             return Err(PtyError::NotStartedError);
         }
-        self.queue.write(data)
+        self.queue.write_parts(parts)
     }
 }
 
@@ -262,6 +370,29 @@ impl PtySession {
         *self.output_callback.lock() = Some(callback);
     }
 
+    /// Add a raw-output listener next to whatever else receives the output,
+    /// for a consumer that must not replace another's callback. It runs on
+    /// the reader thread after the bytes are applied to the terminal, and
+    /// from [`Self::fire_output_callback`].
+    ///
+    /// Returns an id for [`Self::remove_output_listener`].
+    pub fn add_output_listener(&self, callback: OutputCallback) -> u64 {
+        let mut listeners = self.output_listeners.lock();
+        listeners.next_id += 1;
+        let id = listeners.next_id;
+        listeners.entries.push((id, callback));
+        id
+    }
+
+    /// Remove a listener added with [`Self::add_output_listener`]. Returns
+    /// `false` if it is not registered.
+    pub fn remove_output_listener(&self, id: u64) -> bool {
+        let mut listeners = self.output_listeners.lock();
+        let before = listeners.entries.len();
+        listeners.entries.retain(|(entry, _)| *entry != id);
+        listeners.entries.len() != before
+    }
+
     /// Set the damage-aware output callback
     /// ([`OutputDamageCallback`]). When set, the reader thread invokes it
     /// INSTEAD of any plain callback set with `set_output_callback`, with
@@ -298,7 +429,7 @@ impl PtySession {
     pub(super) fn notify_exit(&self) {
         let callback = self.exit_callback.lock().clone();
         if let Some(callback) = callback {
-            callback();
+            super::isolate("exit callback", || callback());
         }
     }
 
@@ -316,10 +447,13 @@ impl PtySession {
     /// embedders that feed daemon-sourced bytes into a mirror session call
     /// it (par-term's mux mirror, `process_mux_output`), so it is not dead.
     pub fn fire_output_callback(&self, data: &[u8]) {
-        let guard = self.output_callback.lock();
-        if let Some(ref callback) = *guard {
-            callback(data);
+        {
+            let guard = self.output_callback.lock();
+            if let Some(ref callback) = *guard {
+                callback(data);
+            }
         }
+        notify_listeners(&self.output_listeners, data);
     }
 
     /// Get a clone of the PTY writer for external use (e.g., streaming server)
@@ -367,11 +501,11 @@ impl PtySession {
         self.write(s.as_bytes())
     }
 
-    #[cfg(feature = "mux")]
     /// The input path detached from `&mut self`: the input queue and the
     /// liveness flag as shared handles, so a caller holding a broader lock
     /// (the mux dispatcher's tree mutex) can clone them under the lock,
-    /// release it, and only then write — the enqueue blocks only on the
+    /// release it, and only then write, leaving `kill` reachable while the
+    /// write is blocked — the enqueue blocks only on the
     /// queue's backpressure window, never on the tty round trip (QA-225,
     /// card 01a218f2). `None` when the session has no PTY input queue
     /// (never spawned), the same [`PtyError::NotStartedError`] condition

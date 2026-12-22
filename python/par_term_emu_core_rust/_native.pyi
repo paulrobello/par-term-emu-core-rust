@@ -43,13 +43,9 @@ class Attributes:
     @property
     def blink(self) -> Any:
         """Blink attribute (SGR 5)"""
-    @blink.setter
-    def blink(self, value: Any) -> None: ...
     @property
     def bold(self) -> Any:
         """Bold attribute (SGR 1)"""
-    @bold.setter
-    def bold(self, value: Any) -> None: ...
     @property
     def border_joint_mask(self) -> Any:
         """Bitmask of the cell border joints that are rounded, 0 when the cell
@@ -57,8 +53,6 @@ class Attributes:
         bottom-left corner joints, 4-7 the top-right, bottom-right,
         bottom-left and top-left centre joints.
         """
-    @border_joint_mask.setter
-    def border_joint_mask(self, value: Any) -> None: ...
     @property
     def border_segment_mask(self) -> Any:
         """Bitmask of the cell border segments that carry a stroke, 0 when the
@@ -68,216 +62,138 @@ class Attributes:
         of the left edge, 8-9 the left and right horizontal centreline arms
         and 10-11 the upper and lower vertical centreline arms.
         """
-    @border_segment_mask.setter
-    def border_segment_mask(self, value: Any) -> None: ...
     @property
     def dim(self) -> Any:
         """Dim/faint attribute (SGR 2)"""
-    @dim.setter
-    def dim(self, value: Any) -> None: ...
     @property
     def hidden(self) -> Any:
         """Hidden/concealed attribute (SGR 8)"""
-    @hidden.setter
-    def hidden(self, value: Any) -> None: ...
     @property
     def hyperlink_id(self) -> Any:
         """Hyperlink ID for OSC 8 links, if the cell is a link"""
-    @hyperlink_id.setter
-    def hyperlink_id(self, value: Any) -> None: ...
     @property
     def italic(self) -> Any:
         """Italic attribute (SGR 3)"""
-    @italic.setter
-    def italic(self, value: Any) -> None: ...
     @property
     def reverse(self) -> Any:
         """Reverse video attribute (SGR 7)"""
-    @reverse.setter
-    def reverse(self, value: Any) -> None: ...
     @property
     def strikethrough(self) -> Any:
         """Strikethrough attribute (SGR 9)"""
-    @strikethrough.setter
-    def strikethrough(self, value: Any) -> None: ...
     @property
     def underline(self) -> Any:
         """Underline attribute (SGR 4)"""
-    @underline.setter
-    def underline(self, value: Any) -> None: ...
     @property
     def underline_style(self) -> Any:
         """Underline style (curl, dotted, dashed, ...)"""
-    @underline_style.setter
-    def underline_style(self, value: Any) -> None: ...
     @property
     def wide_char(self) -> Any:
         """Whether the cell holds the first half of a double-width character"""
-    @wide_char.setter
-    def wide_char(self, value: Any) -> None: ...
     @property
     def wide_char_spacer(self) -> Any:
         """Whether the cell is the spacer following a double-width character"""
-    @wide_char_spacer.setter
-    def wide_char_spacer(self, value: Any) -> None: ...
 
 class BenchmarkResult:
     """Benchmark result"""
     @property
     def avg_time_us(self) -> Any:
         """Average iteration time, in microseconds"""
-    @avg_time_us.setter
-    def avg_time_us(self, value: Any) -> None: ...
     @property
     def category(self) -> Any:
         """Benchmark category (e.g. "parsing", "rendering")"""
-    @category.setter
-    def category(self, value: Any) -> None: ...
     @property
     def iterations(self) -> Any:
         """Number of iterations run"""
-    @iterations.setter
-    def iterations(self, value: Any) -> None: ...
     @property
     def max_time_us(self) -> Any:
         """Slowest iteration time, in microseconds"""
-    @max_time_us.setter
-    def max_time_us(self, value: Any) -> None: ...
     @property
     def memory_bytes(self) -> Any:
         """Peak memory used during the benchmark, in bytes (if measured)"""
-    @memory_bytes.setter
-    def memory_bytes(self, value: Any) -> None: ...
     @property
     def min_time_us(self) -> Any:
         """Fastest iteration time, in microseconds"""
-    @min_time_us.setter
-    def min_time_us(self, value: Any) -> None: ...
     @property
     def name(self) -> Any:
         """Benchmark name"""
-    @name.setter
-    def name(self, value: Any) -> None: ...
     @property
     def ops_per_sec(self) -> Any:
         """Throughput in operations per second"""
-    @ops_per_sec.setter
-    def ops_per_sec(self, value: Any) -> None: ...
     @property
     def total_time_us(self) -> Any:
         """Total benchmark time, in microseconds"""
-    @total_time_us.setter
-    def total_time_us(self, value: Any) -> None: ...
 
 class BenchmarkSuite:
     """Benchmark suite"""
     @property
     def results(self) -> Any:
         """Individual benchmark results"""
-    @results.setter
-    def results(self, value: Any) -> None: ...
     @property
     def suite_name(self) -> Any:
         """Suite name"""
-    @suite_name.setter
-    def suite_name(self, value: Any) -> None: ...
     @property
     def total_time_ms(self) -> Any:
         """Total suite wall time, in milliseconds"""
-    @total_time_ms.setter
-    def total_time_ms(self, value: Any) -> None: ...
 
 class Bookmark:
     """Bookmark"""
     @property
     def id(self) -> Any:
         """Bookmark ID"""
-    @id.setter
-    def id(self, value: Any) -> None: ...
     @property
     def label(self) -> Any:
         """Bookmark label"""
-    @label.setter
-    def label(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row index (negative for scrollback, 0+ for visible screen)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
 
 class ClipboardEntry:
     """Clipboard entry"""
     @property
     def content(self) -> Any:
         """Clipboard text content"""
-    @content.setter
-    def content(self, value: Any) -> None: ...
     @property
     def label(self) -> Any:
         """Optional source label"""
-    @label.setter
-    def label(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when captured"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class ClipboardHistoryEntry:
     """Clipboard history entry"""
     @property
     def content(self) -> Any:
         """Clipboard text content"""
-    @content.setter
-    def content(self, value: Any) -> None: ...
     @property
     def source(self) -> Any:
         """Optional origin description"""
-    @source.setter
-    def source(self, value: Any) -> None: ...
     @property
     def target(self) -> Any:
         """Clipboard target this entry came from"""
-    @target.setter
-    def target(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when captured"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class ClipboardSyncEvent:
     """Clipboard sync event"""
     @property
     def content(self) -> Any:
         """Clipboard content (None for clears/requests)"""
-    @content.setter
-    def content(self, value: Any) -> None: ...
     @property
     def is_remote(self) -> Any:
         """True if the sync originated from a remote host"""
-    @is_remote.setter
-    def is_remote(self, value: Any) -> None: ...
     @property
     def is_write(self) -> Any:
         """True for writes, False for reads"""
-    @is_write.setter
-    def is_write(self, value: Any) -> None: ...
     @property
     def operation(self) -> Any:
         """Sync operation kind (e.g. "set", "request")"""
-    @operation.setter
-    def operation(self, value: Any) -> None: ...
     @property
     def target(self) -> Any:
         """Clipboard target (e.g. "system", "terminal")"""
-    @target.setter
-    def target(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the event occurred"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class ColorHSL:
     """HSL color"""
@@ -285,18 +201,12 @@ class ColorHSL:
     @property
     def h(self) -> Any:
         """Hue in degrees (0.0-360.0)"""
-    @h.setter
-    def h(self, value: Any) -> None: ...
     @property
     def l(self) -> Any:
         """Lightness (0.0-1.0)"""
-    @l.setter
-    def l(self, value: Any) -> None: ...
     @property
     def s(self) -> Any:
         """Saturation (0.0-1.0)"""
-    @s.setter
-    def s(self, value: Any) -> None: ...
 
 class ColorHSV:
     """HSV color"""
@@ -304,150 +214,96 @@ class ColorHSV:
     @property
     def h(self) -> Any:
         """Hue in degrees (0.0-360.0)"""
-    @h.setter
-    def h(self, value: Any) -> None: ...
     @property
     def s(self) -> Any:
         """Saturation (0.0-1.0)"""
-    @s.setter
-    def s(self, value: Any) -> None: ...
     @property
     def v(self) -> Any:
         """Value/brightness (0.0-1.0)"""
-    @v.setter
-    def v(self, value: Any) -> None: ...
 
 class ColorPalette:
     """Color palette"""
     @property
     def base(self) -> Any:
         """Base color the palette was generated from (r, g, b)"""
-    @base.setter
-    def base(self, value: Any) -> None: ...
     @property
     def colors(self) -> Any:
         """Generated palette colors as (r, g, b) tuples"""
-    @colors.setter
-    def colors(self, value: Any) -> None: ...
     @property
     def mode(self) -> Any:
         """Palette generation mode"""
-    @mode.setter
-    def mode(self, value: Any) -> None: ...
 
 class CommandExecution:
     """Command execution record"""
     @property
     def command(self) -> Any:
         """The command line that was executed"""
-    @command.setter
-    def command(self, value: Any) -> None: ...
     @property
     def cwd(self) -> Any:
         """Working directory the command ran in, if known"""
-    @cwd.setter
-    def cwd(self, value: Any) -> None: ...
     @property
     def duration_ms(self) -> Any:
         """Wall-clock duration in milliseconds (None while running)"""
-    @duration_ms.setter
-    def duration_ms(self, value: Any) -> None: ...
     @property
     def end_time(self) -> Any:
         """Unix epoch milliseconds when the command finished (None while running)"""
-    @end_time.setter
-    def end_time(self, value: Any) -> None: ...
     @property
     def exit_code(self) -> Any:
         """Exit code (None while running)"""
-    @exit_code.setter
-    def exit_code(self, value: Any) -> None: ...
     @property
     def output_end_row(self) -> Any:
         """Last row of the command's output, if any"""
-    @output_end_row.setter
-    def output_end_row(self, value: Any) -> None: ...
     @property
     def output_start_row(self) -> Any:
         """First row of the command's output, if any"""
-    @output_start_row.setter
-    def output_start_row(self, value: Any) -> None: ...
     @property
     def start_time(self) -> Any:
         """Unix epoch milliseconds when the command started"""
-    @start_time.setter
-    def start_time(self, value: Any) -> None: ...
     @property
     def success(self) -> Any:
         """Whether the command succeeded (exit code 0; None while running)"""
-    @success.setter
-    def success(self, value: Any) -> None: ...
 
 class ComplianceReport:
     """Compliance report"""
     @property
     def compliance_percent(self) -> Any:
         """Percentage of tests passed (0.0-100.0)"""
-    @compliance_percent.setter
-    def compliance_percent(self, value: Any) -> None: ...
     @property
     def failed(self) -> Any:
         """Number of tests failed"""
-    @failed.setter
-    def failed(self, value: Any) -> None: ...
     @property
     def level(self) -> Any:
         """VT conformance level tested against"""
-    @level.setter
-    def level(self, value: Any) -> None: ...
     @property
     def passed(self) -> Any:
         """Number of tests passed"""
-    @passed.setter
-    def passed(self, value: Any) -> None: ...
     @property
     def terminal_info(self) -> Any:
         """Description of the terminal under test"""
-    @terminal_info.setter
-    def terminal_info(self, value: Any) -> None: ...
     @property
     def tests(self) -> Any:
         """Individual test results"""
-    @tests.setter
-    def tests(self, value: Any) -> None: ...
 
 class ComplianceTest:
     """Compliance test"""
     @property
     def actual(self) -> Any:
         """Actual value (rendered as string)"""
-    @actual.setter
-    def actual(self, value: Any) -> None: ...
     @property
     def category(self) -> Any:
         """Test category"""
-    @category.setter
-    def category(self, value: Any) -> None: ...
     @property
     def expected(self) -> Any:
         """Expected value (rendered as string)"""
-    @expected.setter
-    def expected(self, value: Any) -> None: ...
     @property
     def name(self) -> Any:
         """Test name"""
-    @name.setter
-    def name(self, value: Any) -> None: ...
     @property
     def notes(self) -> Any:
         """Additional notes about the test"""
-    @notes.setter
-    def notes(self, value: Any) -> None: ...
     @property
     def passed(self) -> Any:
         """Whether the test passed"""
-    @passed.setter
-    def passed(self, value: Any) -> None: ...
 
 class CoprocessConfig:
     """Coprocess configuration (constructable from Python)"""
@@ -514,133 +370,87 @@ class CwdChange:
     @property
     def hostname(self) -> Any:
         """Host the directory change occurred on, if reported"""
-    @hostname.setter
-    def hostname(self, value: Any) -> None: ...
     @property
     def new_cwd(self) -> Any:
         """New working directory"""
-    @new_cwd.setter
-    def new_cwd(self, value: Any) -> None: ...
     @property
     def old_cwd(self) -> Any:
         """Previous working directory (None for the first report)"""
-    @old_cwd.setter
-    def old_cwd(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the change was observed"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
     @property
     def username(self) -> Any:
         """User who changed directory, if reported"""
-    @username.setter
-    def username(self, value: Any) -> None: ...
 
 class DamageRegion:
     """Damage region"""
     @property
     def bottom(self) -> Any:
         """Bottom row of the damaged region (exclusive)"""
-    @bottom.setter
-    def bottom(self, value: Any) -> None: ...
     @property
     def left(self) -> Any:
         """Left column of the damaged region (inclusive)"""
-    @left.setter
-    def left(self, value: Any) -> None: ...
     @property
     def right(self) -> Any:
         """Right column of the damaged region (exclusive)"""
-    @right.setter
-    def right(self, value: Any) -> None: ...
     @property
     def top(self) -> Any:
         """Top row of the damaged region (inclusive)"""
-    @top.setter
-    def top(self, value: Any) -> None: ...
 
 class DetectedItem:
     """Detected semantic item"""
     @property
     def col(self) -> Any:
         """Column index"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def item_type(self) -> Any:
         """Item type: "url", "filepath", "git_hash", "ip", or "email\""""
-    @item_type.setter
-    def item_type(self, value: Any) -> None: ...
     @property
     def line_number(self) -> Any:
         """Optional line number (for file paths like "file.txt:123")"""
-    @line_number.setter
-    def line_number(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row index"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
     @property
     def text(self) -> Any:
         """The detected text"""
-    @text.setter
-    def text(self, value: Any) -> None: ...
 
 class EscapeSequenceProfile:
     """Escape sequence profile"""
     @property
     def avg_time_us(self) -> Any:
         """Average processing time, in microseconds"""
-    @avg_time_us.setter
-    def avg_time_us(self, value: Any) -> None: ...
     @property
     def count(self) -> Any:
         """Number of sequences of this category processed"""
-    @count.setter
-    def count(self, value: Any) -> None: ...
     @property
     def peak_time_us(self) -> Any:
         """Slowest single sequence, in microseconds"""
-    @peak_time_us.setter
-    def peak_time_us(self, value: Any) -> None: ...
     @property
     def total_time_us(self) -> Any:
         """Total processing time, in microseconds"""
-    @total_time_us.setter
-    def total_time_us(self, value: Any) -> None: ...
 
 class FrameTiming:
     """Frame timing"""
     @property
     def bytes_processed(self) -> Any:
         """Number of bytes processed in this frame"""
-    @bytes_processed.setter
-    def bytes_processed(self, value: Any) -> None: ...
     @property
     def cells_updated(self) -> Any:
         """Number of cells updated in this frame"""
-    @cells_updated.setter
-    def cells_updated(self, value: Any) -> None: ...
     @property
     def frame_number(self) -> Any:
         """Sequential frame index"""
-    @frame_number.setter
-    def frame_number(self, value: Any) -> None: ...
     @property
     def processing_us(self) -> Any:
         """Time to process this frame, in microseconds"""
-    @processing_us.setter
-    def processing_us(self, value: Any) -> None: ...
 
 class Graphic:
     """Graphics representation (Sixel, iTerm2, or Kitty)"""
     @property
     def cell_dimensions(self) -> Any:
         """Cell size (width, height) in pixels when the graphic was placed"""
-    @cell_dimensions.setter
-    def cell_dimensions(self, value: Any) -> None: ...
     def cell_size(self, cell_width: Any, cell_height: Any) -> Any:
         """Get size in terminal cells"""
     def get_pixel(self, x: Any, y: Any) -> Any:
@@ -656,23 +466,15 @@ class Graphic:
     @property
     def height(self) -> Any:
         """Displayed height in pixels (after scaling)"""
-    @height.setter
-    def height(self, value: Any) -> None: ...
     @property
     def id(self) -> Any:
         """Unique graphic identifier"""
-    @id.setter
-    def id(self, value: Any) -> None: ...
     @property
     def original_height(self) -> Any:
         """Original image height in pixels"""
-    @original_height.setter
-    def original_height(self, value: Any) -> None: ...
     @property
     def original_width(self) -> Any:
         """Original image width in pixels"""
-    @original_width.setter
-    def original_width(self, value: Any) -> None: ...
     def pixels(self) -> Any:
         """Get raw pixel data as bytes (RGBA format)
 
@@ -682,18 +484,12 @@ class Graphic:
     @property
     def placement(self) -> Any:
         """Placement metadata (sizing, offsets, z-index)"""
-    @placement.setter
-    def placement(self, value: Any) -> None: ...
     @property
     def position(self) -> Any:
         """Anchor position as (col, row)"""
-    @position.setter
-    def position(self, value: Any) -> None: ...
     @property
     def protocol(self) -> Any:
         """Source protocol: "sixel", "iterm", or "kitty\""""
-    @protocol.setter
-    def protocol(self, value: Any) -> None: ...
     def sample_half_block(
         self, cell_col: Any, cell_row: Any, cell_width: Any, cell_height: Any
     ) -> Any:
@@ -703,18 +499,12 @@ class Graphic:
     @property
     def scroll_offset_rows(self) -> Any:
         """Rows the graphic has scrolled up out of view"""
-    @scroll_offset_rows.setter
-    def scroll_offset_rows(self, value: Any) -> None: ...
     @property
     def was_compressed(self) -> Any:
         """Whether the pixel data was stored compressed"""
-    @was_compressed.setter
-    def was_compressed(self, value: Any) -> None: ...
     @property
     def width(self) -> Any:
         """Displayed width in pixels (after scaling)"""
-    @width.setter
-    def width(self, value: Any) -> None: ...
 
 class ImageDimension:
     """Image dimension with unit for sizing"""
@@ -723,13 +513,9 @@ class ImageDimension:
     @property
     def unit(self) -> Any:
         """Unit: "auto", "cells", "pixels", or "percent\""""
-    @unit.setter
-    def unit(self, value: Any) -> None: ...
     @property
     def value(self) -> Any:
         """Numeric value (0 means auto)"""
-    @value.setter
-    def value(self, value: Any) -> None: ...
 
 class ImageFormat:
     """Image format"""
@@ -748,48 +534,30 @@ class ImagePlacement:
     @property
     def columns(self) -> Any:
         """Number of columns to display (Kitty)"""
-    @columns.setter
-    def columns(self, value: Any) -> None: ...
     @property
     def display_mode(self) -> Any:
         """Display mode: "inline" or "download\""""
-    @display_mode.setter
-    def display_mode(self, value: Any) -> None: ...
     @property
     def preserve_aspect_ratio(self) -> Any:
         """Whether to preserve aspect ratio when scaling"""
-    @preserve_aspect_ratio.setter
-    def preserve_aspect_ratio(self, value: Any) -> None: ...
     @property
     def requested_height(self) -> Any:
         """Requested height dimension"""
-    @requested_height.setter
-    def requested_height(self, value: Any) -> None: ...
     @property
     def requested_width(self) -> Any:
         """Requested width dimension"""
-    @requested_width.setter
-    def requested_width(self, value: Any) -> None: ...
     @property
     def rows(self) -> Any:
         """Number of rows to display (Kitty)"""
-    @rows.setter
-    def rows(self, value: Any) -> None: ...
     @property
     def x_offset(self) -> Any:
         """X offset within the cell in pixels"""
-    @x_offset.setter
-    def x_offset(self, value: Any) -> None: ...
     @property
     def y_offset(self) -> Any:
         """Y offset within the cell in pixels"""
-    @y_offset.setter
-    def y_offset(self, value: Any) -> None: ...
     @property
     def z_index(self) -> Any:
         """Z-index for layering"""
-    @z_index.setter
-    def z_index(self, value: Any) -> None: ...
 
 class ImageProtocol:
     """Image protocol"""
@@ -817,99 +585,63 @@ class InlineImage:
     @property
     def data(self) -> Any:
         """Raw encoded image bytes"""
-    @data.setter
-    def data(self, value: Any) -> None: ...
     @property
     def display_cols(self) -> Any:
         """Display width in terminal columns"""
-    @display_cols.setter
-    def display_cols(self, value: Any) -> None: ...
     @property
     def display_rows(self) -> Any:
         """Display height in terminal rows"""
-    @display_rows.setter
-    def display_rows(self, value: Any) -> None: ...
     @property
     def format(self) -> Any:
         """Image format: "png", "jpeg", or "gif\""""
-    @format.setter
-    def format(self, value: Any) -> None: ...
     @property
     def height(self) -> Any:
         """Image height in pixels"""
-    @height.setter
-    def height(self, value: Any) -> None: ...
     @property
     def id(self) -> Any:
         """Image identifier (iTerm2 name / Kitty id), when present"""
-    @id.setter
-    def id(self, value: Any) -> None: ...
     @property
     def position(self) -> Any:
         """Anchor position as (col, row)"""
-    @position.setter
-    def position(self, value: Any) -> None: ...
     @property
     def protocol(self) -> Any:
         """Source protocol: "iterm2" or "kitty\""""
-    @protocol.setter
-    def protocol(self, value: Any) -> None: ...
     @property
     def width(self) -> Any:
         """Image width in pixels"""
-    @width.setter
-    def width(self, value: Any) -> None: ...
 
 class JoinedLines:
     """Joined lines result"""
     @property
     def end_row(self) -> Any:
         """Last row of the logical line"""
-    @end_row.setter
-    def end_row(self, value: Any) -> None: ...
     @property
     def lines_joined(self) -> Any:
         """Number of physical rows joined"""
-    @lines_joined.setter
-    def lines_joined(self, value: Any) -> None: ...
     @property
     def start_row(self) -> Any:
         """First row of the logical line"""
-    @start_row.setter
-    def start_row(self, value: Any) -> None: ...
     @property
     def text(self) -> Any:
         """The joined text of the wrapped lines"""
-    @text.setter
-    def text(self, value: Any) -> None: ...
 
 class LineDiff:
     """Line diff"""
     @property
     def change_type(self) -> Any:
         """Change kind: "added", "removed", or "modified\""""
-    @change_type.setter
-    def change_type(self, value: Any) -> None: ...
     @property
     def new_content(self) -> Any:
         """Current line content (None for removed lines)"""
-    @new_content.setter
-    def new_content(self, value: Any) -> None: ...
     @property
     def new_row(self) -> Any:
         """Row the line has in the new snapshot (None for removed lines)"""
-    @new_row.setter
-    def new_row(self, value: Any) -> None: ...
     @property
     def old_content(self) -> Any:
         """Previous line content (None for added lines)"""
-    @old_content.setter
-    def old_content(self, value: Any) -> None: ...
     @property
     def old_row(self) -> Any:
         """Row the line had in the old snapshot (None for added lines)"""
-    @old_row.setter
-    def old_row(self, value: Any) -> None: ...
 
 class Macro:
     """Macro recording"""
@@ -923,23 +655,15 @@ class Macro:
     @property
     def description(self) -> Any:
         """Get description"""
-    @description.setter
-    def description(self, value: Any) -> None: ...
     @property
     def duration(self) -> Any:
         """Get duration in milliseconds"""
-    @duration.setter
-    def duration(self, value: Any) -> None: ...
     @property
     def event_count(self) -> Any:
         """Get number of events"""
-    @event_count.setter
-    def event_count(self, value: Any) -> None: ...
     @property
     def events(self) -> Any:
         """Get all events"""
-    @events.setter
-    def events(self, value: Any) -> None: ...
     @staticmethod
     def from_yaml(yaml: Any) -> Macro:
         """Parse a macro from a YAML string
@@ -969,8 +693,6 @@ class Macro:
     @property
     def name(self) -> Any:
         """Get macro name"""
-    @name.setter
-    def name(self, value: Any) -> None: ...
     def save_yaml(self, path: Any) -> Any:
         """Save the macro to a YAML file
 
@@ -988,8 +710,6 @@ class Macro:
     @property
     def terminal_size(self) -> Any:
         """Get terminal size (cols, rows)"""
-    @terminal_size.setter
-    def terminal_size(self, value: Any) -> None: ...
     def to_yaml(self) -> str:
         """Serialize the macro to a YAML string
 
@@ -1005,28 +725,18 @@ class MacroEvent:
     @property
     def duration(self) -> Any:
         """Delay duration in milliseconds for "delay" events"""
-    @duration.setter
-    def duration(self, value: Any) -> None: ...
     @property
     def event_type(self) -> Any:
         """Event kind: "key", "delay", or "screenshot\""""
-    @event_type.setter
-    def event_type(self, value: Any) -> None: ...
     @property
     def key(self) -> Any:
         """Key name for "key" events (e.g. "enter", "ctrl+c")"""
-    @key.setter
-    def key(self, value: Any) -> None: ...
     @property
     def label(self) -> Any:
         """Label for "screenshot" events"""
-    @label.setter
-    def label(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Milliseconds since macro start"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class MouseEncoding:
     """Mouse encoding format for mouse event reporting"""
@@ -1043,61 +753,39 @@ class MouseEvent:
     @property
     def button(self) -> Any:
         """Button name (e.g. "left", "right", "middle", "wheel_up", "none")"""
-    @button.setter
-    def button(self, value: Any) -> None: ...
     @property
     def col(self) -> Any:
         """Column (0-indexed)"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def event_type(self) -> Any:
         """Event kind: "press", "release", or "motion\""""
-    @event_type.setter
-    def event_type(self, value: Any) -> None: ...
     @property
     def modifiers(self) -> Any:
         """Modifier bitflags (shift=1, alt=2, ctrl=4, etc.)"""
-    @modifiers.setter
-    def modifiers(self, value: Any) -> None: ...
     @property
     def pixel_x(self) -> Any:
         """X pixel coordinate, when the terminal reports one"""
-    @pixel_x.setter
-    def pixel_x(self, value: Any) -> None: ...
     @property
     def pixel_y(self) -> Any:
         """Y pixel coordinate, when the terminal reports one"""
-    @pixel_y.setter
-    def pixel_y(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row (0-indexed)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the event occurred"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class MousePosition:
     """Mouse position"""
     @property
     def col(self) -> Any:
         """Column (0-indexed)"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row (0-indexed)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the position was recorded"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class NormalizationForm:
     """Unicode normalization form for terminal text.
@@ -1128,28 +816,18 @@ class Notification:
     @property
     def actions(self) -> Any:
         """Requested Kitty OSC 99 actions (e.g. "focus", "report", "close")"""
-    @actions.setter
-    def actions(self, value: Any) -> None: ...
     @property
     def id(self) -> Any:
         """Kitty OSC 99 identifier used to group/update notifications; None otherwise"""
-    @id.setter
-    def id(self, value: Any) -> None: ...
     @property
     def message(self) -> Any:
         """Notification message/body"""
-    @message.setter
-    def message(self, value: Any) -> None: ...
     @property
     def title(self) -> Any:
         """Notification title (empty for OSC 9)"""
-    @title.setter
-    def title(self, value: Any) -> None: ...
     @property
     def urgency(self) -> Any:
         """Urgency: one of "low", "normal", "critical\""""
-    @urgency.setter
-    def urgency(self, value: Any) -> None: ...
 
 class NotificationConfig:
     """Notification configuration"""
@@ -1195,94 +873,60 @@ class NotificationEvent:
     @property
     def alert(self) -> Any:
         """Alert kind (e.g. "desktop", "sound", "visual")"""
-    @alert.setter
-    def alert(self, value: Any) -> None: ...
     @property
     def delivered(self) -> Any:
         """Whether the notification was delivered to the host"""
-    @delivered.setter
-    def delivered(self, value: Any) -> None: ...
     @property
     def message(self) -> Any:
         """Human-readable notification text, when present"""
-    @message.setter
-    def message(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the event occurred"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
     @property
     def trigger(self) -> Any:
         """What triggered the notification (e.g. "bell", "activity", "silence")"""
-    @trigger.setter
-    def trigger(self, value: Any) -> None: ...
 
 class PerformanceMetrics:
     """Performance metrics"""
     @property
     def bytes_processed(self) -> Any:
         """Total input bytes processed"""
-    @bytes_processed.setter
-    def bytes_processed(self, value: Any) -> None: ...
     @property
     def cells_updated(self) -> Any:
         """Total number of cells updated"""
-    @cells_updated.setter
-    def cells_updated(self, value: Any) -> None: ...
     @property
     def escape_sequences(self) -> Any:
         """Number of escape sequences processed"""
-    @escape_sequences.setter
-    def escape_sequences(self, value: Any) -> None: ...
     @property
     def frames_rendered(self) -> Any:
         """Number of frames (process() batches) rendered"""
-    @frames_rendered.setter
-    def frames_rendered(self, value: Any) -> None: ...
     @property
     def peak_frame_us(self) -> Any:
         """Slowest single frame, in microseconds"""
-    @peak_frame_us.setter
-    def peak_frame_us(self, value: Any) -> None: ...
     @property
     def scroll_count(self) -> Any:
         """Number of scroll operations performed"""
-    @scroll_count.setter
-    def scroll_count(self, value: Any) -> None: ...
     @property
     def total_processing_us(self) -> Any:
         """Total time spent processing, in microseconds"""
-    @total_processing_us.setter
-    def total_processing_us(self, value: Any) -> None: ...
     @property
     def wrap_count(self) -> Any:
         """Number of line wraps performed"""
-    @wrap_count.setter
-    def wrap_count(self, value: Any) -> None: ...
 
 class ProfilingData:
     """Profiling data"""
     @property
     def allocations(self) -> Any:
         """Total number of allocations"""
-    @allocations.setter
-    def allocations(self, value: Any) -> None: ...
     @property
     def bytes_allocated(self) -> Any:
         """Total bytes allocated"""
-    @bytes_allocated.setter
-    def bytes_allocated(self, value: Any) -> None: ...
     @property
     def categories(self) -> Any:
         """Per-category escape sequence profiles"""
-    @categories.setter
-    def categories(self, value: Any) -> None: ...
     @property
     def peak_memory(self) -> Any:
         """Peak memory usage in bytes"""
-    @peak_memory.setter
-    def peak_memory(self, value: Any) -> None: ...
 
 class ProgressBar:
     """Progress bar state from OSC 9;4 sequences (ConEmu/Windows Terminal style)
@@ -1313,13 +957,9 @@ class ProgressBar:
     @property
     def progress(self) -> Any:
         """Progress percentage (0-100)"""
-    @progress.setter
-    def progress(self, value: Any) -> None: ...
     @property
     def state(self) -> Any:
         """Current progress state"""
-    @state.setter
-    def state(self, value: Any) -> None: ...
     def to_escape_sequence(self) -> Any:
         """Generate the OSC 9;4 escape sequence for this progress bar"""
 
@@ -2614,6 +2254,12 @@ class PtyTerminal:
         Note:
             Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             System emoji/CJK fonts are automatically used as fallback when available.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
         """
     def screenshot_config(self, config: Any, scrollback_offset: Any = 0) -> Any:
         """Take a screenshot using a reusable `ScreenshotConfig` (QA-005).
@@ -2628,6 +2274,12 @@ class PtyTerminal:
         Args:
             config: A `ScreenshotConfig` (keyword-arg constructor).
             scrollback_offset: Lines to scroll back from current position.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
         """
     def screenshot_to_file(
         self,
@@ -2680,11 +2332,26 @@ class PtyTerminal:
         Note:
             Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             System emoji/CJK fonts are automatically used as fallback when available.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
+            OSError: If the file cannot be written
         """
     def screenshot_to_file_config(
         self, path: Any, config: Any, scrollback_offset: Any = 0
     ) -> Any:
-        """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005)."""
+        """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
+            OSError: If the file cannot be written
+        """
     def scrollback(self) -> Any:
         """Get scrollback content as a list of strings
 
@@ -2949,7 +2616,8 @@ class PtyTerminal:
         """Set faint/dim text alpha multiplier
 
         This value is applied to SGR 2 (dim/faint) text during rendering.
-        Values are clamped to the range 0.0-1.0.
+        Values are clamped to the range 0.0-1.0. NaN keeps the current
+        value.
 
         Args:
             alpha: Alpha multiplier (0.0 = fully transparent, 1.0 = fully opaque)
@@ -2962,7 +2630,9 @@ class PtyTerminal:
 
         Args:
             flags: Flags to set (1=disambiguate, 2=report events, 4=alternate keys, 8=report all, 16=associated text)
-            mode: 0=disable all, 1=set flags, 2=lock flags (default: 1)
+            mode: 1=replace the flags, 2=add to the current flags, 3=report
+                them without changing; any other value replaces (default: 1).
+                Pass flags=0 to disable.
 
         Sends: CSI = flags ; mode u
         """
@@ -3477,53 +3147,35 @@ class RecordingEvent:
     @property
     def data(self) -> Any:
         """Raw event payload bytes"""
-    @data.setter
-    def data(self, value: Any) -> None: ...
     @property
     def event_type(self) -> Any:
         """Event kind: "Input", "Output", "Resize", "Metadata", or "Marker\""""
-    @event_type.setter
-    def event_type(self, value: Any) -> None: ...
     def get_data_str(self) -> Any:
         """Get event data as string"""
     @property
     def metadata(self) -> Any:
         """Event-specific metadata, e.g. (cols, rows) for resize events"""
-    @metadata.setter
-    def metadata(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Milliseconds since recording start"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
 
 class RecordingSession:
     """Recording session"""
     @property
     def created_at(self) -> Any:
         """Unix epoch milliseconds when recording started"""
-    @created_at.setter
-    def created_at(self, value: Any) -> None: ...
     @property
     def duration(self) -> Any:
         """Recording duration in milliseconds"""
-    @duration.setter
-    def duration(self, value: Any) -> None: ...
     @property
     def env(self) -> Any:
         """Get captured environment variables"""
-    @env.setter
-    def env(self, value: Any) -> None: ...
     @property
     def event_count(self) -> Any:
         """Number of events in the recording"""
-    @event_count.setter
-    def event_count(self, value: Any) -> None: ...
     @property
     def events(self) -> Any:
         """Get all recorded events"""
-    @events.setter
-    def events(self, value: Any) -> None: ...
     def get_duration_seconds(self) -> Any:
         """Get duration in seconds"""
     def get_size(self) -> Any:
@@ -3531,69 +3183,47 @@ class RecordingSession:
     @property
     def initial_size(self) -> Any:
         """Terminal size when recording started, as (cols, rows)"""
-    @initial_size.setter
-    def initial_size(self, value: Any) -> None: ...
     @property
     def title(self) -> Any:
         """Recording title"""
-    @title.setter
-    def title(self, value: Any) -> None: ...
 
 class RegexMatch:
     """Regex match"""
     @property
     def captures(self) -> Any:
         """Regex capture groups"""
-    @captures.setter
-    def captures(self, value: Any) -> None: ...
     @property
     def col(self) -> Any:
         """Column where the match starts (0-indexed)"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def end_col(self) -> Any:
         """Column just past the end of the match"""
-    @end_col.setter
-    def end_col(self, value: Any) -> None: ...
     @property
     def end_row(self) -> Any:
-        """Row where the match ends (0-indexed)"""
-    @end_row.setter
-    def end_row(self, value: Any) -> None: ...
+        """Row where the match ends (0-indexed; negative in scrollback)"""
     @property
     def row(self) -> Any:
-        """Row where the match starts (0-indexed)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
+        """Row where the match starts (0-indexed; negative in scrollback,
+        -1 is directly above the screen)
+        """
     @property
     def text(self) -> Any:
         """The matched text"""
-    @text.setter
-    def text(self, value: Any) -> None: ...
 
 class RenderingHint:
     """Rendering hint"""
     @property
     def animation(self) -> Any:
         """Animation hint for the renderer (e.g. "none", "blink")"""
-    @animation.setter
-    def animation(self, value: Any) -> None: ...
     @property
     def damage(self) -> Any:
         """The dirty region that needs redrawing"""
-    @damage.setter
-    def damage(self, value: Any) -> None: ...
     @property
     def layer(self) -> Any:
         """Z-layer the content should be drawn on (e.g. "base", "overlay")"""
-    @layer.setter
-    def layer(self, value: Any) -> None: ...
     @property
     def priority(self) -> Any:
         """Update priority (0-255, higher redraws sooner)"""
-    @priority.setter
-    def priority(self, value: Any) -> None: ...
 
 class ScreenSnapshot:
     """Captures all lines, cursor state, and screen identity at a single point in time.
@@ -3603,23 +3233,15 @@ class ScreenSnapshot:
     @property
     def cursor_pos(self) -> Any:
         """Cursor position at snapshot time (col, row)"""
-    @cursor_pos.setter
-    def cursor_pos(self, value: Any) -> None: ...
     @property
     def cursor_style(self) -> Any:
         """Cursor style at snapshot time"""
-    @cursor_style.setter
-    def cursor_style(self, value: Any) -> None: ...
     @property
     def cursor_visible(self) -> Any:
         """Cursor visibility at snapshot time"""
-    @cursor_visible.setter
-    def cursor_visible(self, value: Any) -> None: ...
     @property
     def generation(self) -> Any:
         """Generation counter at snapshot time"""
-    @generation.setter
-    def generation(self, value: Any) -> None: ...
     def get_line(self, row: Any) -> Any:
         """Get line cells for a specific row from snapshot
 
@@ -3636,25 +3258,17 @@ class ScreenSnapshot:
     @property
     def is_alt_screen(self) -> Any:
         """Which screen buffer was active (true = alternate)"""
-    @is_alt_screen.setter
-    def is_alt_screen(self, value: Any) -> None: ...
     @property
     def lines(self) -> Any:
         """All screen lines captured atomically
         Format: Vec<Vec<(String, fg_rgb, bg_rgb, attributes)>>
         """
-    @lines.setter
-    def lines(self, value: Any) -> None: ...
     @property
     def size(self) -> Any:
         """Terminal dimensions at snapshot time (cols, rows)"""
-    @size.setter
-    def size(self, value: Any) -> None: ...
     @property
     def wrapped_lines(self) -> Any:
         """Wrapped state for each line (true = line continues to next row)"""
-    @wrapped_lines.setter
-    def wrapped_lines(self, value: Any) -> None: ...
 
 class ScreenshotConfig:
     """Reusable screenshot rendering options (QA-005).
@@ -3685,142 +3299,90 @@ class ScreenshotConfig:
     @property
     def background_color(self) -> Any:
         """Background color override (None = terminal background)."""
-    @background_color.setter
-    def background_color(self, value: Any) -> None: ...
     @property
     def bold_brightening(self) -> Any:
         """Bold brightening (ANSI 0-7 → bright 8-15 when bold)."""
-    @bold_brightening.setter
-    def bold_brightening(self, value: Any) -> None: ...
     @property
     def bold_color(self) -> Any:
         """Bold text color (None = foreground)."""
-    @bold_color.setter
-    def bold_color(self, value: Any) -> None: ...
     @property
     def cursor_color(self) -> Any:
         """Cursor color (None = white)."""
-    @cursor_color.setter
-    def cursor_color(self, value: Any) -> None: ...
     @property
     def faint_text_alpha(self) -> Any:
         """Faint/dim text alpha (0.0-1.0)."""
-    @faint_text_alpha.setter
-    def faint_text_alpha(self, value: Any) -> None: ...
     @property
     def font_path(self) -> Any:
         """Path to a .ttf/.otf font; None uses the embedded JetBrains Mono."""
-    @font_path.setter
-    def font_path(self, value: Any) -> None: ...
     @property
     def font_size(self) -> Any:
         """Font size in pixels."""
-    @font_size.setter
-    def font_size(self, value: Any) -> None: ...
     @property
     def format(self) -> Any:
         """Output image format: "png" | "jpeg" | "svg" | "bmp"."""
-    @format.setter
-    def format(self, value: Any) -> None: ...
     @property
     def include_scrollback(self) -> Any:
         """Include the scrollback buffer."""
-    @include_scrollback.setter
-    def include_scrollback(self, value: Any) -> None: ...
     @property
     def link_color(self) -> Any:
         """Hyperlink color (None = foreground)."""
-    @link_color.setter
-    def link_color(self, value: Any) -> None: ...
     @property
     def minimum_contrast(self) -> Any:
         """Minimum contrast adjustment (0.0-1.0)."""
-    @minimum_contrast.setter
-    def minimum_contrast(self, value: Any) -> None: ...
     @property
     def padding(self) -> Any:
         """Padding around the content in pixels."""
-    @padding.setter
-    def padding(self, value: Any) -> None: ...
     @property
     def quality(self) -> Any:
         """JPEG quality (1-100)."""
-    @quality.setter
-    def quality(self, value: Any) -> None: ...
     @property
     def render_cursor(self) -> Any:
         """Render the cursor."""
-    @render_cursor.setter
-    def render_cursor(self, value: Any) -> None: ...
     @property
     def sixel_mode(self) -> Any:
         """Sixel graphics mode: "disabled" | "pixels" | "halfblocks"."""
-    @sixel_mode.setter
-    def sixel_mode(self, value: Any) -> None: ...
     @property
     def use_bold_color(self) -> Any:
         """Whether `bold_color` overrides the cell color."""
-    @use_bold_color.setter
-    def use_bold_color(self, value: Any) -> None: ...
 
 class ScrollbackStats:
     """Scrollback statistics"""
     @property
     def has_wrapped(self) -> Any:
         """Whether the scrollback buffer has wrapped (cycled)"""
-    @has_wrapped.setter
-    def has_wrapped(self, value: Any) -> None: ...
     @property
     def memory_bytes(self) -> Any:
         """Estimated memory usage in bytes"""
-    @memory_bytes.setter
-    def memory_bytes(self, value: Any) -> None: ...
     @property
     def total_lines(self) -> Any:
         """Total number of scrollback lines"""
-    @total_lines.setter
-    def total_lines(self, value: Any) -> None: ...
 
 class SearchMatch:
     """Search match result"""
     @property
     def col(self) -> Any:
         """Column index"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def length(self) -> Any:
         """Length of the match"""
-    @length.setter
-    def length(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row index (negative for scrollback, 0+ for visible screen)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
     @property
     def text(self) -> Any:
         """Matched text"""
-    @text.setter
-    def text(self, value: Any) -> None: ...
 
 class Selection:
     """Selection state"""
     @property
     def end(self) -> Any:
         """End position (col, row)"""
-    @end.setter
-    def end(self, value: Any) -> None: ...
     @property
     def mode(self) -> Any:
         """Selection mode"""
-    @mode.setter
-    def mode(self, value: Any) -> None: ...
     @property
     def start(self) -> Any:
         """Start position (col, row)"""
-    @start.setter
-    def start(self, value: Any) -> None: ...
 
 class SelectionMode:
     """Selection mode"""
@@ -3836,99 +3398,63 @@ class ShellIntegration:
     @property
     def current_command(self) -> Any:
         """The command being executed or most recently finished"""
-    @current_command.setter
-    def current_command(self, value: Any) -> None: ...
     @property
     def cwd(self) -> Any:
         """Working directory reported by OSC 7 / OSC 1337;CurrentDir"""
-    @cwd.setter
-    def cwd(self, value: Any) -> None: ...
     @property
     def hostname(self) -> Any:
         """Remote hostname when tracking a remote session"""
-    @hostname.setter
-    def hostname(self, value: Any) -> None: ...
     @property
     def in_command_input(self) -> Any:
         """Whether the cursor is in the command-input line (OSC 133;B)"""
-    @in_command_input.setter
-    def in_command_input(self, value: Any) -> None: ...
     @property
     def in_command_output(self) -> Any:
         """Whether the cursor is in command output (OSC 133;C)"""
-    @in_command_output.setter
-    def in_command_output(self, value: Any) -> None: ...
     @property
     def in_prompt(self) -> Any:
         """Whether the cursor is currently in a shell prompt (OSC 133;A)"""
-    @in_prompt.setter
-    def in_prompt(self, value: Any) -> None: ...
     @property
     def last_exit_code(self) -> Any:
         """Exit code of the last finished command"""
-    @last_exit_code.setter
-    def last_exit_code(self, value: Any) -> None: ...
     @property
     def username(self) -> Any:
         """Username on the host"""
-    @username.setter
-    def username(self, value: Any) -> None: ...
 
 class ShellIntegrationStats:
     """Shell integration statistics"""
     @property
     def avg_duration_ms(self) -> Any:
         """Average command duration in milliseconds"""
-    @avg_duration_ms.setter
-    def avg_duration_ms(self, value: Any) -> None: ...
     @property
     def failed_commands(self) -> Any:
         """Number of commands that exited non-zero"""
-    @failed_commands.setter
-    def failed_commands(self, value: Any) -> None: ...
     @property
     def successful_commands(self) -> Any:
         """Number of commands that exited 0"""
-    @successful_commands.setter
-    def successful_commands(self, value: Any) -> None: ...
     @property
     def total_commands(self) -> Any:
         """Total number of tracked commands"""
-    @total_commands.setter
-    def total_commands(self, value: Any) -> None: ...
     @property
     def total_duration_ms(self) -> Any:
         """Total command time in milliseconds"""
-    @total_duration_ms.setter
-    def total_duration_ms(self, value: Any) -> None: ...
 
 class SnapshotDiff:
     """Snapshot diff"""
     @property
     def added(self) -> Any:
         """Number of added lines"""
-    @added.setter
-    def added(self, value: Any) -> None: ...
     @property
     def diffs(self) -> Any:
         """Per-line differences"""
-    @diffs.setter
-    def diffs(self, value: Any) -> None: ...
     @property
     def modified(self) -> Any:
         """Number of modified lines"""
-    @modified.setter
-    def modified(self, value: Any) -> None: ...
     @property
     def removed(self) -> Any:
         """Number of removed lines"""
-    @removed.setter
-    def removed(self, value: Any) -> None: ...
     @property
     def unchanged(self) -> Any:
         """Number of unchanged lines"""
-    @unchanged.setter
-    def unchanged(self, value: Any) -> None: ...
 
 class StreamingConfig:
     """Python wrapper for StreamingConfig"""
@@ -4111,6 +3637,10 @@ class StreamingConfig:
     def enable_system_stats(self) -> Any:
         """Get whether system stats collection is enabled
 
+        On a Python `StreamingServer` this only serves the `/stats` endpoint
+        (with `enable_http`). The `system_stats` broadcast to terminal viewers
+        is sent by the `par-term-streamer` binary.
+
         Returns:
             bool: True if CPU/memory stats are streamed to clients
 
@@ -4127,6 +3657,9 @@ class StreamingConfig:
     @property
     def initial_cols(self) -> Any:
         """Get initial terminal columns (0 = use terminal's current size)
+
+        Applies only to sessions the server creates itself, so it has no
+        effect on a `StreamingServer` built around a `PtyTerminal`.
 
         Returns:
             int: Initial column count, or 0 to adopt the terminal's size
@@ -4362,8 +3895,6 @@ class StreamingConfig:
             >>> StreamingConfig().tls_enabled
             False
         """
-    @tls_enabled.setter
-    def tls_enabled(self, value: Any) -> None: ...
     @property
     def web_root(self) -> Any:
         """Get the web root directory for static files
@@ -4398,8 +3929,6 @@ class StreamingServer:
             assert server.addr == "127.0.0.1:0"
             ```
         """
-    @addr.setter
-    def addr(self, value: Any) -> None: ...
     def client_count(self) -> int:
         """Get the number of connected clients
 
@@ -4430,7 +3959,8 @@ class StreamingServer:
             bright: List of 8 RGB tuples for bright ANSI colors 8-15
 
         Returns:
-            dict: Theme info dict accepted by set_theme()
+            dict: Theme info dict with the keys name, background, foreground,
+                normal and bright
 
         Raises:
             RuntimeError: If normal or bright does not contain exactly 8 tuples
@@ -4691,7 +4221,9 @@ class StreamingServer:
             None on success
 
         Raises:
-            RuntimeError: If the server has been stopped or the send fails
+            RuntimeError: If the server has been stopped, the output queue is
+                full, or data is too large for one frame (about 9 MiB; send it
+                in pieces)
         Example:
             ```python
             server = StreamingServer(PtyTerminal(80, 24), "127.0.0.1:0")
@@ -4845,6 +4377,9 @@ class StreamingServer:
     def shutdown(self, reason: Any) -> Any:
         """Shutdown the server and disconnect all clients
 
+        The listener is closed and every session ended before this returns.
+        The server cannot be started again.
+
         Args:
             reason: Reason for shutdown
 
@@ -4858,12 +4393,16 @@ class StreamingServer:
     def start(self) -> Any:
         """Start the streaming server (non-blocking)
 
-        This spawns the server in a background thread
+        The listener is bound before this returns, so `addr` then reports the
+        actual port (useful with port 0). Calling it again while running does
+        nothing.
 
         Returns:
             None on success
         Raises:
-            RuntimeError: If the server has been stopped
+            OSError: If the address cannot be parsed or bound
+            RuntimeError: If the server has been stopped or the TLS
+                certificate and key cannot be used
         """
 
 class Terminal:
@@ -6403,7 +5942,8 @@ class Terminal:
         """Get the dirty region bounds
 
         Returns:
-            Tuple of (first_row, last_row) inclusive, or None if no rows are dirty
+            Tuple of (first_row, first_col, last_row, last_col), all inclusive,
+            or None if no rows are dirty
         """
     def get_dirty_rows(self) -> list[int]:
         """Get all dirty row numbers
@@ -8262,6 +7802,12 @@ class Terminal:
         Note:
             Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             System emoji/CJK fonts are automatically used as fallback when available.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
         """
     def screenshot_config(self, config: Any, scrollback_offset: Any = 0) -> Any:
         """Take a screenshot using a reusable `ScreenshotConfig` (QA-005).
@@ -8276,6 +7822,12 @@ class Terminal:
         Args:
             config: A `ScreenshotConfig` (keyword-arg constructor).
             scrollback_offset: Lines to scroll back from current position.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
         """
     def screenshot_to_file(
         self,
@@ -8328,11 +7880,26 @@ class Terminal:
         Note:
             Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             System emoji/CJK fonts are automatically used as fallback when available.
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
+            OSError: If the file cannot be written
         """
     def screenshot_to_file_config(
         self, path: Any, config: Any, scrollback_offset: Any = 0
     ) -> Any:
-        """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005)."""
+        """Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
+
+        Raises:
+            ValueError: If a setting is out of range (font_size 1-512, line and
+                character multipliers 0.1-10, padding up to 4096, and 100
+                million pixels for raster formats) or a name is not recognized
+            RuntimeError: If rendering fails
+            OSError: If the file cannot be written
+        """
     def scroll_region(self) -> Any:
         """Get current scroll region
 
@@ -8782,7 +8349,8 @@ class Terminal:
         """Set faint/dim text alpha multiplier
 
         This value is applied to SGR 2 (dim/faint) text during rendering.
-        Values are clamped to the range 0.0-1.0.
+        Values are clamped to the range 0.0-1.0. NaN keeps the current
+        value.
 
         Args:
             alpha: Alpha multiplier (0.0 = fully transparent, 1.0 = fully opaque)
@@ -8804,7 +8372,9 @@ class Terminal:
 
         Args:
             flags: Flags to set (1=disambiguate, 2=report events, 4=alternate keys, 8=report all, 16=associated text)
-            mode: 0=disable all, 1=set flags, 2=lock flags (default: 1)
+            mode: 1=replace the flags, 2=add to the current flags, 3=report
+                them without changing; any other value replaces (default: 1).
+                Pass flags=0 to disable.
 
         Sends: CSI = flags ; mode u
         """
@@ -9680,175 +9250,115 @@ class TerminalClipboard:
             assert TerminalClipboard(term).terminal is term
             ```
         """
-    @terminal.setter
-    def terminal(self, value: Any) -> None: ...
 
 class TmuxNotification:
     """Tmux control protocol notification"""
     @property
     def client(self) -> Any:
         """Client name (for client-related notifications)"""
-    @client.setter
-    def client(self, value: Any) -> None: ...
     @property
     def command_number(self) -> Any:
         """Command number (for begin/end/error notifications)"""
-    @command_number.setter
-    def command_number(self, value: Any) -> None: ...
     @property
     def damage_generation(self) -> Any:
         """Damage generation (for `pane-damage`): the pane terminal's damage
         generation after the adjacent `%output` applied
         """
-    @damage_generation.setter
-    def damage_generation(self, value: Any) -> None: ...
     @property
     def damage_rows(self) -> Any:
         """Inclusive viewport row ranges (for `pane-damage`), 0-based and
         ascending, that the adjacent `%output` changed
         """
-    @damage_rows.setter
-    def damage_rows(self, value: Any) -> None: ...
     @property
     def data(self) -> Any:
         """Output data (for output notifications, as bytes)"""
-    @data.setter
-    def data(self, value: Any) -> None: ...
     @property
     def delay_ms(self) -> Any:
         """Delay in milliseconds (for extended-output notifications)"""
-    @delay_ms.setter
-    def delay_ms(self, value: Any) -> None: ...
     @property
     def exit_code(self) -> Any:
         """Exit code of the pane's process (for `pane-exited`); None on signal
         death, when unreadable, and for every other notification type
         """
-    @exit_code.setter
-    def exit_code(self, value: Any) -> None: ...
     @property
     def flags(self) -> Any:
         """Flags (for begin/end/error notifications)"""
-    @flags.setter
-    def flags(self, value: Any) -> None: ...
     @property
     def message(self) -> Any:
         """The agent state's message (the blocked reason, for
         `agent-state-changed`; the `notification` type's body rides here
         too). None when the daemon sent no `msg=` token or empty body
         """
-    @message.setter
-    def message(self, value: Any) -> None: ...
     @property
     def name(self) -> Any:
         """Name (for window/session rename notifications; the `notification`
         type's title rides here too)
         """
-    @name.setter
-    def name(self, value: Any) -> None: ...
     @property
     def notification_type(self) -> Any:
         """Notification type (e.g., "output", "window-add", "session-changed")"""
-    @notification_type.setter
-    def notification_type(self, value: Any) -> None: ...
     @property
     def pane_id(self) -> Any:
         """Pane ID (for notifications that involve a pane)"""
-    @pane_id.setter
-    def pane_id(self, value: Any) -> None: ...
     @property
     def raw_line(self) -> Any:
         """Raw line (for unknown notifications)"""
-    @raw_line.setter
-    def raw_line(self, value: Any) -> None: ...
     @property
     def session_id(self) -> Any:
         """Session ID (for notifications that involve a session)"""
-    @session_id.setter
-    def session_id(self, value: Any) -> None: ...
     @property
     def source(self) -> Any:
         """Provenance of an agent-state-changed state: "hook" (the agent claimed
         it) or "scrape" (a pattern matched pane content). None for every
         other notification type and for lines with no `source=` token.
         """
-    @source.setter
-    def source(self, value: Any) -> None: ...
     @property
     def subscription_name(self) -> Any:
         """Subscription name (for subscription-changed notifications)"""
-    @subscription_name.setter
-    def subscription_name(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Timestamp (for begin/end/error notifications)"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
     @property
     def value(self) -> Any:
         """Subscription value (for subscription-changed notifications)"""
-    @value.setter
-    def value(self, value: Any) -> None: ...
     @property
     def window_id(self) -> Any:
         """Window ID (for notifications that involve a window)"""
-    @window_id.setter
-    def window_id(self, value: Any) -> None: ...
     @property
     def window_layout(self) -> Any:
         """Window layout (for layout-change notifications)"""
-    @window_layout.setter
-    def window_layout(self, value: Any) -> None: ...
     @property
     def window_raw_flags(self) -> Any:
         """Window raw flags (for layout-change notifications)"""
-    @window_raw_flags.setter
-    def window_raw_flags(self, value: Any) -> None: ...
     @property
     def window_visible_layout(self) -> Any:
         """Window visible layout (for layout-change notifications)"""
-    @window_visible_layout.setter
-    def window_visible_layout(self, value: Any) -> None: ...
     @property
     def workspace_id(self) -> Any:
         """Owning workspace id `+N` (for `agent-state-changed`; None when the
         daemon sent no `ws=` token)
         """
-    @workspace_id.setter
-    def workspace_id(self, value: Any) -> None: ...
 
 class Trigger:
     """Trigger information (read-only view)"""
     @property
     def enabled(self) -> Any:
         """Whether the trigger is currently active"""
-    @enabled.setter
-    def enabled(self, value: Any) -> None: ...
     @property
     def fire_once_per_line(self) -> Any:
         """Whether the trigger fires at most once per line"""
-    @fire_once_per_line.setter
-    def fire_once_per_line(self, value: Any) -> None: ...
     @property
     def id(self) -> Any:
         """Unique trigger identifier"""
-    @id.setter
-    def id(self, value: Any) -> None: ...
     @property
     def match_count(self) -> Any:
         """Number of times this trigger has matched"""
-    @match_count.setter
-    def match_count(self, value: Any) -> None: ...
     @property
     def name(self) -> Any:
         """Human-readable trigger name"""
-    @name.setter
-    def name(self, value: Any) -> None: ...
     @property
     def pattern(self) -> Any:
         """Regex pattern the trigger matches against output lines"""
-    @pattern.setter
-    def pattern(self, value: Any) -> None: ...
 
 class TriggerAction:
     """Trigger action configuration (constructable from Python)"""
@@ -9858,51 +9368,33 @@ class TriggerAction:
         """Action type: "highlight", "notify", "mark_line", "set_variable",
         "run_command", "play_sound", "send_text", "split_pane", "stop"
         """
-    @action_type.setter
-    def action_type(self, value: Any) -> None: ...
     @property
     def params(self) -> Any:
         """Action parameters (key-value pairs, type-specific)"""
-    @params.setter
-    def params(self, value: Any) -> None: ...
 
 class TriggerMatch:
     """Trigger match result"""
     @property
     def captures(self) -> Any:
         """Regex capture groups (empty string for non-participating groups)"""
-    @captures.setter
-    def captures(self, value: Any) -> None: ...
     @property
     def col(self) -> Any:
         """Column where the match starts (0-indexed)"""
-    @col.setter
-    def col(self, value: Any) -> None: ...
     @property
     def end_col(self) -> Any:
         """Column just past the end of the match"""
-    @end_col.setter
-    def end_col(self, value: Any) -> None: ...
     @property
     def row(self) -> Any:
         """Row where the match starts (0-indexed)"""
-    @row.setter
-    def row(self, value: Any) -> None: ...
     @property
     def text(self) -> Any:
         """The matched text"""
-    @text.setter
-    def text(self, value: Any) -> None: ...
     @property
     def timestamp(self) -> Any:
         """Unix epoch milliseconds when the match occurred"""
-    @timestamp.setter
-    def timestamp(self, value: Any) -> None: ...
     @property
     def trigger_id(self) -> Any:
         """ID of the trigger that matched"""
-    @trigger_id.setter
-    def trigger_id(self, value: Any) -> None: ...
 
 class UnderlineStyle:
     """Underline style for text decoration (SGR 4:x)"""
@@ -9911,6 +9403,7 @@ class UnderlineStyle:
     Dashed: UnderlineStyle
     Dotted: UnderlineStyle
     Double: UnderlineStyle
+    # UnderlineStyle.None exists; reach it with getattr(UnderlineStyle, "None").
     Straight: UnderlineStyle
     def __int__(self, /) -> Any:
         """int(self)"""

@@ -152,6 +152,8 @@ Complete Python API documentation for par-term-emu-core-rust.
 
 ## Terminal Class
 
+A grid is at most 65535 cells per side and 4,000,000 cells in total; larger sizes raise `ValueError`.
+
 The main terminal emulator class for processing ANSI sequences.
 
 ### Constructor
@@ -231,7 +233,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 
 #### Keyboard Protocol (Kitty)
 - `keyboard_flags() -> int`: Get current Kitty Keyboard Protocol flags
-- `set_keyboard_flags(flags: int, mode: int = 1)`: Set flags (mode: 0=disable, 1=set, 2=lock)
+- `set_keyboard_flags(flags: int, mode: int = 1)`: Set flags (mode: 1=replace, 2=add to the current flags, 3=report without changing; any other value replaces). Pass `flags=0` to disable
 - `query_keyboard_flags()`: Query keyboard flags (response in drain_responses())
 - `push_keyboard_flags(flags: int)`: Push flags to stack and set new flags
 - `pop_keyboard_flags(count: int = 1)`: Pop flags from stack
@@ -249,7 +251,7 @@ all_vars = term.get_user_vars()  # {"hostname": "server1", "username": "alice"}
 **Note:** Mode resets to 0 on terminal reset and when exiting alternate screen.
 
 #### Key Encoding
-- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Empty bytes mean the key has no encoding.
+- `encode_key(key: int, modifiers: int, codepoint: int = 0, left_option: int = 2, right_option: int = 2) -> bytes`: Encode a key event into the bytes a terminal application expects, honoring the terminal's negotiated input state (application cursor keys, kitty flags, modifyOtherKeys mode). `key` is a `TERM_KEY_*`-style value (1 = character key; functional codes 9 Tab, 13 Enter, 27 Escape, 127 Backspace, 57428..57435 arrows/Home/End, 57376..57387 F1..F12). `modifiers` bits: shift=1, alt=2, ctrl=4, super=8, hyper=16, meta=32, alt_right=64 (side info selecting `right_option`). `codepoint` is the typed form for plain text, the base form when ctrl/alt drive the encoding. Option-key modes: 0 normal (passthrough), 1 meta (8th bit on ASCII bases), 2 esc (ESC prefix). Both sides default to 2 (esc), the same default as C `ptec_terminal_encode_key` and Rust `KeyEncodeOptions::default()`. Empty bytes mean the key has no encoding. Alt sends an ESC prefix on Escape, Enter, Tab and Backspace unless the Option mode is Normal.
 
 ```python
 term = Terminal(80, 24)
@@ -347,7 +349,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `query_default_bg()`: Query default background color (response in drain_responses())
 - `get_ansi_color(index: int) -> tuple[int, int, int] | None`: Get ANSI palette color (0-255)
 - `get_ansi_palette() -> list[tuple[int, int, int]]`: Get all 16 ANSI colors (indices 0-15)
-- `set_ansi_palette_color(index: int, r: int, g: int, b: int)`: Set ANSI palette color (0-255)
+- `set_ansi_palette_color(index: int, r: int, g: int, b: int)`: Set ANSI palette color (index 0-15; other values raise `ValueError`)
 
 #### Theme Colors
 - `link_color() -> tuple[int, int, int]`: Get hyperlink color (OSC 8)
@@ -373,7 +375,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `bold_brightening() -> bool`: Check if bold text with colors 0-7 is brightened to 8-15
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (legacy behavior)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
 
 #### Shell Integration (OSC 133 & OSC 7)
 - `current_directory() -> str | None`: Get current working directory (OSC 7)
@@ -389,16 +391,16 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `set_max_osc_data_length(max: int)`: Raise/lower the OSC payload cap. Raise it if you push larger inline images (iTerm2 OSC 1337 / Kitty base64 in OSC); lower it for tighter memory bounds
 
 #### Paste Operations
-- `get_paste_start() -> tuple[int, int] | None`: Get bracketed paste start position
-- `get_paste_end() -> tuple[int, int] | None`: Get bracketed paste end position
+- `get_paste_start() -> bytes`: Get the bracketed paste start sequence (empty when bracketed paste is off)
+- `get_paste_end() -> bytes`: Get the bracketed paste end sequence (empty when bracketed paste is off)
 - `paste(content: str)`: Simulate bracketed paste
 
 #### Focus Events
-- `get_focus_in_event() -> str`: Get focus-in event sequence
-- `get_focus_out_event() -> str`: Get focus-out event sequence
+- `get_focus_in_event() -> bytes`: Get focus-in event sequence
+- `get_focus_out_event() -> bytes`: Get focus-out event sequence
 
 #### Terminal Responses
-- `drain_responses() -> list[str]`: Drain all pending terminal responses (DA, DSR, etc.). Replies generated by processed output are capped at 64 KiB (`MAX_RESPONSE_BYTES`) pending between drains; replies generated past the cap are dropped. Bytes the host pushes itself (uploads) are never dropped.
+- `drain_responses() -> bytes`: Drain all pending terminal responses (DA, DSR, etc.). Replies generated by processed output are capped at 64 KiB (`MAX_RESPONSE_BYTES`) pending between drains; replies generated past the cap are dropped. Bytes the host pushes itself (uploads) are never dropped.
 - `has_pending_responses() -> bool`: Check if responses are pending
 
 **Device Queries:**
@@ -435,7 +437,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `graphics_at_row(row: int) -> list[Graphic]`: Get graphics at specific row
 - `clear_graphics()`: Clear all graphics
 - `export_graphics_json() -> str`: Export all graphics metadata as JSON for session persistence (includes placements, scrollback, animations with base64-encoded pixel data)
-- `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored)
+- `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored). Raises `RuntimeError` for invalid data, such as a zero cell size
 
 **Supported Protocols:**
 - **Sixel** (DCS): VT340 bitmap graphics via `DCS Pq ... ST`
@@ -464,6 +466,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 
 #### Screenshots
 - `screenshot(format="png", font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=0.5, minimum_contrast=0.5) -> bytes`: Take screenshot and return image bytes
+  - Limits (otherwise `ValueError`): font size 1-512, line and column spacing multipliers 0.1-10, padding up to 4096, and 100 million pixels for raster formats.
 - `screenshot_to_file(path, format=None, font_path=None, font_size=14.0, include_scrollback=False, padding=10, quality=90, render_cursor=False, cursor_color=None, sixel_mode="halfblocks", scrollback_offset=0, link_color=None, bold_color=None, use_bold_color=None, bold_brightening=None, background_color=None, faint_text_alpha=0.5, minimum_contrast=0.5)`: Take screenshot and save to file
 - `screenshot_config(config: ScreenshotConfig, scrollback_offset: int = 0) -> bytes`: Take a screenshot using a reusable `ScreenshotConfig` instead of repeating 16+ keyword args on every call (QA-005). Available on both `Terminal` and `PtyTerminal`.
 - `screenshot_to_file_config(path: str, config: ScreenshotConfig, scrollback_offset: int = 0)`: Take a screenshot to a file using a reusable `ScreenshotConfig`. Available on both `Terminal` and `PtyTerminal`.
@@ -488,7 +491,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 - `record_input(data: bytes)`: Record input event
 - `record_marker(label: str)`: Add marker/bookmark
 - `record_resize(cols: int, rows: int)`: Record resize event
-- `export_asciicast(session: RecordingSession | None = None) -> str`: Export to asciicast v2 format
+- `export_asciicast(session: RecordingSession | None = None) -> str`: Export to asciicast v2 format. Resize events are written as `"COLSxROWS"` and markers are exported
 - `export_asciicast_v3(session: RecordingSession | None = None) -> str`: Export to asciicast v3 format — nested `term` header, relative per-event intervals, `"COLSxROWS"` resize data, and a `g` graphics event per graphic in the store (live placements plus scrollback promotions) carrying protocol, geometry, position, and base64 RGBA pixels
 - `export_json(session: RecordingSession | None = None) -> str`: Export to JSON format
 
@@ -515,7 +518,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 
 ### Bookmarks
 
-- `add_bookmark(row: int, label: str | None = None)`: Add bookmark at row with optional label
+- `add_bookmark(row: int, label: str | None = None) -> int`: Add bookmark at row with optional label and return its id
 - `remove_bookmark(id: int)`: Remove bookmark by ID (returns `True` if found)
 - `get_bookmarks() -> list[Bookmark]`: Get all bookmarks
 - `clear_bookmarks()`: Remove all bookmarks
@@ -534,7 +537,7 @@ Register regex patterns to automatically match terminal output and execute actio
 
 #### Trigger Scanning & Matches
 
-- `process_trigger_scans()`: Scan dirty rows for trigger matches. Called automatically in PTY mode; call manually for non-PTY terminals. It covers the rows still on screen: rows that scrolled off during `process()` were already scanned as they left, with their actions run and their matches queued for `poll_trigger_matches()`, even if this is never called.
+- `process_trigger_scans()`: Scan dirty rows for trigger matches. In Python, triggers belong to `Terminal`: `PtyTerminal` has no trigger methods, so call this after `process()`. It covers the rows still on screen: rows that scrolled off during `process()` were already scanned as they left, with their actions run and their matches queued for `poll_trigger_matches()`, even if this is never called.
 - `poll_trigger_matches() -> list[TriggerMatch]`: Get and clear pending trigger matches.
 - `poll_action_results() -> list[dict]`: Get and clear pending frontend action results (Notify, MarkLine, RunCommand, PlaySound, SendText, SplitPane). Each dict always contains a `"type"` key; `"split_pane"` dicts include `trigger_id`, `direction` (`"horizontal"`/`"vertical"`), `focus_new_pane`, `target` (`"active"`/`"source"`), and optionally `source_pane_id`.
 
@@ -655,7 +658,7 @@ Returns a structured snapshot as a Python dict.
 - `cursor_col`, `cursor_row` (`int`): Cursor position (0-indexed)
 - `alt_screen_active` (`bool`): Whether alternate screen buffer is active
 - `visible_text` (`str`): Plain text of visible screen
-- `scrollback_text` (`str | None`): Scrollback text (Recent/Full scopes only)
+- `scrollback_text` (`str | None`): Scrollback text (`"full"` scope only)
 - `zones` (`list[dict]`): Semantic zones with `id`, `zone_type`, `abs_row_start`, `abs_row_end`, `text`, `command`, `exit_code`, `timestamp`
 - `commands` (`list[dict]`): Command history with `command`, `cwd`, `start_time`, `end_time`, `exit_code`, `duration_ms`, `success`, `output`
 - `cwd`, `hostname`, `username` (`str | None`): Current environment context
@@ -751,6 +754,8 @@ General-purpose file transfer support via OSC 1337 `File=` protocol with `inline
 - `take_completed_transfer(transfer_id: int) -> dict | None`: Remove a completed transfer from the buffer and return it with the raw file data. Returns `None` if not found. The returned dict includes all keys from `get_active_transfers()` plus:
   - `data` (`bytes`): The raw decoded file content
 
+> **Warning:** `filename` comes from the program that wrote the sequence, including a program on a remote host, and is returned unchanged. It can be an absolute path, contain `..` components, or contain control bytes. Never open it as a path or print it raw. Choose the destination yourself.
+
 #### Control Methods
 
 - `cancel_file_transfer(transfer_id: int) -> bool`: Cancel an active transfer. Returns `True` if the transfer was found and cancelled.
@@ -788,9 +793,11 @@ def on_transfer(event: dict) -> None:
     if event["type"] == "file_transfer_completed":
         transfer = term.take_completed_transfer(event["id"])
         if transfer:
-            with open(transfer["filename"] or "download.bin", "wb") as f:
+            # A local name: transfer["filename"] is untrusted program output.
+            path = f"download-{event['id']}.bin"
+            with open(path, "wb") as f:
                 f.write(transfer["data"])
-            print(f"Saved {transfer['filename']} ({len(transfer['data'])} bytes)")
+            print(f"Saved {path} ({len(transfer['data'])} bytes)")
 
 
 obs_id = term.add_observer(
@@ -837,7 +844,7 @@ For optimized rendering in frontends:
 - `clear_damage_regions()`: Clear damage tracking
 - `merge_damage_regions()`: Merge overlapping damage regions
 - `get_dirty_rows() -> list[int]`: Get rows that need redrawing
-- `get_dirty_region() -> DamageRegion | None`: Get bounding box of all dirty regions
+- `get_dirty_region() -> tuple[int, int, int, int] | None`: Bounding box of the dirty rows as `(first_row, 0, last_row, last_col)`, all inclusive
 - `mark_row_dirty(row: int)`: Mark specific row as dirty
 - `mark_clean()`: Mark all content as clean (advances the default consumer used by `get_dirty_rows`)
 - `damage_generation() -> int`: Get the current damage generation; independent consumers remember this value and pass it to `dirty_rows_since` so one consumer's `mark_clean` cannot hide damage from another
@@ -850,6 +857,8 @@ For optimized rendering in frontends:
 
 Performance measurement and optimization tools:
 
+The benchmarks leave this terminal unchanged. Profiling data and performance metrics are supplied by the host through the `record_*` methods: `process()` does not fill them.
+
 - `benchmark_rendering(iterations: int) -> BenchmarkResult`: Benchmark rendering performance
 - `benchmark_parsing(text: str, iterations: int) -> BenchmarkResult`: Benchmark ANSI parsing performance
 - `benchmark_grid_ops(iterations: int) -> BenchmarkResult`: Benchmark grid operations
@@ -857,13 +866,13 @@ Performance measurement and optimization tools:
 - `enable_profiling()`: Enable performance profiling
 - `disable_profiling()`: Disable performance profiling
 - `is_profiling_enabled() -> bool`: Check if profiling is active
-- `get_profiling_data() -> ProfilingData`: Get profiling data
+- `get_profiling_data() -> ProfilingData | None`: Get profiling data (`None` while profiling is disabled)
 - `reset_profiling_data()`: Reset profiling counters
 - `get_performance_metrics() -> PerformanceMetrics`: Get performance metrics
 - `reset_performance_metrics()`: Reset performance metrics
 - `get_frame_timings(count: int | None = None) -> list[FrameTiming]`: Get frame timing history (most recent `count` entries, or all if None)
 - `get_fps() -> float`: Get current FPS
-- `get_average_frame_time() -> float`: Get average frame time in milliseconds
+- `get_average_frame_time() -> int`: Get average frame time in microseconds
 - `record_frame_timing(processing_us: int, cells_updated: int, bytes_processed: int)`: Record frame timing
 - `record_escape_sequence(category: str, time_us: int)`: Record escape sequence processing time for profiling
 - `record_allocation(bytes: int)`: Record memory allocation for profiling
@@ -971,11 +980,11 @@ Single active progress bar state, separate from the multiple concurrent [Named P
 - `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was also cleared (ED 3J), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
 
 **Event types returned by `poll_events()` / `poll_subscribed_events()`:**
-`bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region`, `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
+`bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region` (reserved, never emitted), `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
 
 The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`None` when the variable is first set).
 - `update_animations()`: Update animation frames (for blinking cursor, text, etc.)
-- `debug_info() -> str`: Get debug information string
+- `debug_info() -> dict[str, str]`: Get debug information
 - `detect_urls() -> list[DetectedItem]`: Detect URLs in the visible screen
 - `detect_file_paths() -> list[DetectedItem]`: Detect file paths in the visible screen
 - `detect_semantic_items() -> list[DetectedItem]`: Detect semantic items (URLs, paths, emails) in the visible screen
@@ -1011,7 +1020,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 - `select_line(row: int)`: Select entire line
 
 #### Rectangle Operations (DECCRA/DECERA)
-- `get_rectangle(top: int, left: int, bottom: int, right: int) -> str | None`: Get text content of rectangular region
+- `get_rectangle(top: int, left: int, bottom: int, right: int) -> list[list[dict]]`: Get the cells of a rectangle (inclusive bounds) as rows of `{"char", "width"}` dicts, both values strings
 - `fill_rectangle(top: int, left: int, bottom: int, right: int, ch: str)`: Fill rectangular region with character (DECERA)
 - `erase_rectangle(top: int, left: int, bottom: int, right: int)`: Erase rectangular region (DECERA with space)
 
@@ -1020,7 +1029,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 - `search(query: str, case_sensitive: bool = False) -> list[SearchMatch]`: Search terminal content. `query` is a regular expression — escape metacharacters such as `.` or `(` to match them literally; an invalid pattern raises `RuntimeError`. **Note:** `search()` defaults to case-**insensitive** (`case_sensitive=False`), unlike `find_text()` which defaults to case-**sensitive** (`case_sensitive=True`).
 - `find_text(pattern: str, case_sensitive: bool = True) -> list[tuple[int, int]]`: Find all occurrences in visible screen
 - `find_next(pattern: str, from_col: int, from_row: int, case_sensitive: bool = True) -> tuple[int, int] | None`: Find next occurrence from position
-- `search_scrollback(query: str, case_sensitive: bool = False, max_lines: int | None = None) -> list[SearchMatch]`: Search the scrollback buffer. Returns `SearchMatch` objects with negative `row` indices for scrollback lines.
+- `search_scrollback(query: str, case_sensitive: bool = False, max_lines: int | None = None) -> list[SearchMatch]`: Search the scrollback buffer. Returns `SearchMatch` objects with negative `row` indices for scrollback lines (-1 is the newest, just above the screen). `max_lines` searches the newest lines.
 
 ### Buffer Statistics
 
@@ -1058,7 +1067,7 @@ Push-based event delivery for terminal state changes. Observers receive event di
 
 #### Registration Methods
 
-- `add_observer(callback, kinds=None) -> int`: Register a synchronous observer callback. The callback receives a `dict` for each matching event. Returns a unique observer ID.
+- `add_observer(callback, kinds=None) -> int`: Register a synchronous observer callback. The callback receives a `dict` for each matching event. Returns a unique observer ID. Raises `TypeError` if `callback` is not callable and `ValueError` for an unknown event kind. Observers can also call the terminal when `flush_synchronized_updates()` delivers the events.
   - `callback` (`Callable[[dict], None]`): Python callable accepting a single dict argument.
   - `kinds` (`list[str] | None`): Optional list of event type strings to filter on. When `None`, all events are delivered.
 - `add_async_observer(kinds=None) -> tuple[int, asyncio.Queue]`: Register an async observer backed by an `asyncio.Queue`. Events are pushed via `put_nowait()`. Returns `(observer_id, queue)`.
@@ -1073,7 +1082,7 @@ All observer events are delivered as Python dicts with a `"type"` key identifyin
 
 **Supported event types:**
 
-`bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region`, `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
+`bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region` (reserved, never emitted), `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
 
 #### Examples
 
@@ -1125,7 +1134,7 @@ These functions are also available as top-level imports from the package.
 
 - `on_command_complete(terminal, callback) -> int`: Register callback for command completion events. Fires when a shell integration `command_finished` event is received (OSC 133;D). Internally subscribes to `shell_integration` events and filters for `command_finished`.
 - `on_zone_change(terminal, callback) -> int`: Register callback for zone lifecycle events. Fires on `zone_opened`, `zone_closed`, and `zone_scrolled_out` events.
-- `on_cwd_change(terminal, callback) -> int`: Register callback for working directory changes. Fires when OSC 7 updates the current working directory (`cwd_changed` events).
+- `on_cwd_change(terminal, callback) -> int`: Register callback for working directory changes. Fires when OSC 7 updates the current working directory (`cwd_changed` events). OSC 7 is ignored until `set_accept_osc7(True)`.
 - `on_title_change(terminal, callback) -> int`: Register callback for terminal title changes. Fires when OSC 0/2 updates the terminal title (`title_changed` events).
 - `on_bell(terminal, callback) -> int`: Register callback for bell events. Fires when BEL (0x07) or other bell sequences are processed (`bell` events).
 
@@ -1160,13 +1169,13 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 ### PTY-Specific Methods
 
 #### Process Management
-- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments
+- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments A `cwd` that is missing or is not a directory makes the spawn fail.
 - `spawn_shell(env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a shell (auto-detected from environment; defaults to /bin/bash on Unix, cmd.exe on Windows)
 - `child_pid() -> int | None`: Return the PID of the spawned child process. `None` before spawn, and after `try_wait()`/`wait()`/`kill()` has observed the exit: the PID is released and may belong to another process
 - `is_running() -> bool`: Check if the child process is still running
-- `wait() -> int | None`: Wait for child process to exit and return exit code
+- `wait() -> int | None`: Wait for child process to exit and return exit code. A child killed by a signal reports the negated signal number (`-9` for `SIGKILL`). Other threads can use the terminal while it waits, and if one of them spawns a new child, `wait()` follows the new child.
 - `try_wait() -> int | None`: Non-blocking check if child has exited
-- `kill()`: Forcefully terminate the child process. A no-op once the exit has been observed
+- `kill()`: Forcefully terminate the child process. A no-op once the exit has been observed. It ends a `write()` blocked on a child that reads nothing: that call raises and the queued input is dropped
 - `get_default_shell() -> str`: Get the default shell path
 
 #### Keyboard Protocol (PTY-Specific)
@@ -1183,15 +1192,15 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 #### Update Tracking
 - `update_generation() -> int`: Get current update generation counter
 - `has_updates_since(last_generation: int) -> bool`: Check if terminal updated since generation
-- `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output
-- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking
+- `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output A NaN `timeout` raises `ValueError`.
+- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking A NaN `timeout` raises `ValueError`.
 - `send_resize_pulse()`: Send SIGWINCH to child process after resize
 - `bell_count() -> int`: Get bell event count (increments on BEL/\\x07)
 
 #### Appearance Settings (PTY-Specific)
 - `set_bold_brightening(enabled: bool)`: Enable/disable bold brightening (ANSI colors 0-7 → 8-15)
 - `faint_text_alpha() -> float`: Get alpha multiplier for SGR 2 (dim/faint) text (0.0-1.0, default 0.5)
-- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0)
+- `set_faint_text_alpha(alpha: float)`: Set alpha multiplier for dim text (clamped to 0.0-1.0; NaN is not clamped and is stored as is)
 
 **Note:** appearance settings such as `set_default_fg()`, `set_default_bg()`, and the other shared setters from the Terminal section are available on `PtyTerminal` too (shared definitions emit them for both classes). The [Method Availability](#method-availability) list covers the Terminal-only surface.
 
@@ -1222,9 +1231,9 @@ Run external processes alongside the terminal session, optionally feeding termin
 
 - `start_coprocess(config: CoprocessConfig) -> int`: Start a coprocess and return its ID.
 - `stop_coprocess(coprocess_id: int)`: Stop a coprocess by ID. Raises `ValueError` if not found.
-- `write_to_coprocess(coprocess_id: int, data: bytes)`: Write data to coprocess stdin. Raises `ValueError` if not found.
+- `write_to_coprocess(coprocess_id: int, data: bytes)`: Queue data for the coprocess's stdin without blocking. Raises `ValueError` if the id is unknown, and fails when data is already queued and the new data would take it past 1 MiB.
 - `read_from_coprocess(coprocess_id: int) -> list[str]`: Read buffered output lines from coprocess. Raises `ValueError` if not found.
-- `list_coprocesses() -> list[int]`: List active coprocess IDs.
+- `list_coprocesses() -> list[int]`: List active coprocess IDs. A finished coprocess stays listed until its output has been read.
 - `coprocess_status(coprocess_id: int) -> bool | None`: Check if coprocess is running. Returns `None` if not found.
 - `read_coprocess_errors(coprocess_id: int) -> list[str]`: Read buffered stderr lines from coprocess (drains the buffer). Raises `ValueError` if not found.
 
@@ -1605,7 +1614,7 @@ Command execution record from shell integration.
 - `duration_ms: int | None`: Command duration in milliseconds
 - `success: bool | None`: Whether command succeeded (exit code 0)
 - `output_start_row: int | None`: Absolute start row of the command's output zone
-- `output_end_row: int | None`: Absolute end row of the command's output zone
+- `output_end_row: int | None`: Absolute end row of the command's output zone (can be one less than the start row)
 
 ### CwdChange
 
@@ -1830,8 +1839,8 @@ OSC 9;4 progress bar state (ConEmu/Windows Terminal style). Also the return type
 - `ProgressBar(state: ProgressState = ProgressState.Hidden, progress: int = 0)`
 
 **Properties:**
-- `state: ProgressState`: Current progress state (assignable)
-- `progress: int`: Progress percentage 0-100 (assignable; clamped to 100)
+- `state: ProgressState`: Current progress state (read-only)
+- `progress: int`: Progress percentage 0-100 (read-only; the constructor clamps to 100)
 
 **Methods:**
 - `is_active() -> bool`: Whether the progress bar is currently visible (any state other than Hidden)
@@ -1849,10 +1858,10 @@ term.process_str(bar.to_escape_sequence())
 Regular expression match result.
 
 **Properties:**
-- `row: int`: Match start row
-- `col: int`: Match start column
-- `end_row: int`: Match end row
-- `end_col: int`: Match end column
+- `row: int`: Match start row. Negative for a scrollback match (-1 is just above the screen)
+- `col: int`: Match start screen column
+- `end_row: int`: Match end row, signed like `row`
+- `end_col: int`: Match end screen column
 - `text: str`: Matched text
 - `captures: list[str]`: Regex capture groups
 
@@ -1901,7 +1910,7 @@ Tmux control mode notification.
 - `session_id: str | None`: Session identifier
 - `name: str | None`: Session/window name; for `agent-state-changed`, `agent-released` and `agent-telemetry-changed`, the agent label; for `notification`, the title; for `pane-exited`, the exit code as a decimal string (deprecated — read `exit_code`; kept for one release)
 - `message: str | None`: For `agent-state-changed`, the decoded blocked/transition reason the agent's hook report carried (`msg=` token, base64-decoded); for `notification`, the body; `None` for every other notification type and for lines without a `msg=` token or body
-- `exit_code: int | None`: For `pane-exited`, the held pane's exit code; `None` when it was unreadable (signal death, or reaped before the daemon read it) and for every other notification type
+- `exit_code: int | None`: For `pane-exited`, the held pane's exit code; a child killed by a signal reports the negated signal number; `None` when it was unreadable (reaped before the daemon read it) and for every other notification type
 - `client: str | None`: Client name; for the par-mux `client-attached` and `client-left` types, the daemon's decimal connection id (only clients that reported a size are announced; `client-left` also sets `session_id`/`window_id` to the view the client was displaying)
 - `data: bytes | None`: Raw notification data
 - `damage_generation: int | None`: For `pane-damage`, the pane terminal's damage generation after the adjacent `%output` applied; `None` for every other notification type
@@ -1955,8 +1964,8 @@ A trigger match result from scanning terminal output.
 Unicode normalization form for terminal text storage.
 
 **Enum Values:**
-- `NormalizationForm.Disabled` (0): No normalization
-- `NormalizationForm.NFC` (1): Canonical Decomposition, followed by Canonical Composition (default)
+- `NormalizationForm.Disabled` (0): No normalization (default)
+- `NormalizationForm.NFC` (1): Canonical Decomposition, followed by Canonical Composition
 - `NormalizationForm.NFD` (2): Canonical Decomposition
 - `NormalizationForm.NFKC` (3): Compatibility Decomposition, followed by Canonical Composition
 - `NormalizationForm.NFKD` (4): Compatibility Decomposition
@@ -2022,7 +2031,7 @@ Configuration for starting a coprocess.
 - `cwd: str | None`: Working directory
 - `env: dict[str, str]`: Environment variables
 - `copy_terminal_output: bool`: Whether to pipe terminal output to coprocess stdin
-- `restart_policy: str`: Restart policy - `"never"` (default), `"always"`, or `"on_failure"` (restart on non-zero exit)
+- `restart_policy: str`: Restart policy - `"never"` (default), `"always"`, or `"on_failure"` (restart on non-zero exit). Any other value raises `ValueError`. Restarts are at least 200 ms apart
 - `restart_delay_ms: int`: Delay in milliseconds before restarting (default: 0 = immediate)
 
 ### ColorHSL
@@ -2113,7 +2122,7 @@ Text underline styles.
 
 **Values:**
 - `UnderlineStyle.None` (attribute name is the Python keyword `None`; access via `getattr(UnderlineStyle, "None")` or integer value `0`): No underline
-- `UnderlineStyle.Straight`: Straight underline (default)
+- `UnderlineStyle.Straight`: Straight underline
 - `UnderlineStyle.Double`: Double underline
 - `UnderlineStyle.Curly`: Curly underline (for spell check)
 - `UnderlineStyle.Dotted`: Dotted underline
@@ -2132,7 +2141,7 @@ Progress bar state (OSC 9;4).
 
 ### SelectionMode
 
-Text selection mode, used by `set_selection()`.
+Text selection mode, as reported by a selection. `set_selection()` takes the mode as a string (`"character"`, `"line"` or `"block"`), not this enum.
 
 **Values:**
 - `SelectionMode.Character`: Character-wise selection
@@ -2164,7 +2173,7 @@ WebSocket streaming server for broadcasting terminal state to connected clients.
 StreamingServer(pty_terminal: PtyTerminal, addr: str, config: StreamingConfig | None = None)
 ```
 
-Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Automatically sets up output callback and PTY writer on the terminal.
+Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches the terminal's PTY writer and adds an output listener of its own, so a callback set on the terminal keeps receiving output and two servers can share one terminal. The server keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
 
 ### Server Lifecycle
 
@@ -2186,7 +2195,7 @@ Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Automatica
 
 Methods for sending events to all connected clients:
 
-- `send_output(data: str)`: Send terminal output data. Raises `RuntimeError` if the session's output queue is full (backpressure: the chunk was dropped, not delivered; poll `dropped_messages` and slow the producer). `send_output_blocking`/`send_output_lossy` variants exist on the Rust side only.
+- `send_output(data: str)`: Send terminal output data. Raises `RuntimeError` if the data is too large for one frame (about 9 MiB), or if the session's output queue is full (backpressure: the chunk was dropped, not delivered; poll `dropped_messages` and slow the producer). `send_output_blocking`/`send_output_lossy` variants exist on the Rust side only.
 - `send_resize(cols: int, rows: int)`: Send terminal resize event
 - `send_title(title: str)`: Send title change
 - `send_bell()`: Send bell event

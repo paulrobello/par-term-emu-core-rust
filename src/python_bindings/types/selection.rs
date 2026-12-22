@@ -107,12 +107,13 @@ impl PySelection {
 #[pyclass(name = "RegexMatch", from_py_object)]
 #[derive(Clone)]
 pub struct PyRegexMatch {
-    /// Row where the match starts (0-indexed)
-    pub row: usize,
+    /// Row where the match starts (0-indexed; negative in scrollback,
+    /// -1 is directly above the screen)
+    pub row: isize,
     /// Column where the match starts (0-indexed)
     pub col: usize,
-    /// Row where the match ends (0-indexed)
-    pub end_row: usize,
+    /// Row where the match ends (0-indexed; negative in scrollback)
+    pub end_row: isize,
     /// Column just past the end of the match
     pub end_col: usize,
     /// The matched text
@@ -134,9 +135,10 @@ impl PyRegexMatch {
 impl From<&crate::terminal::RegexMatch> for PyRegexMatch {
     fn from(m: &crate::terminal::RegexMatch) -> Self {
         PyRegexMatch {
-            row: m.row,
+            // The core stores a scrollback row two's-complement.
+            row: m.row as isize,
             col: m.col,
-            end_row: m.end_row,
+            end_row: m.end_row as isize,
             end_col: m.end_col,
             text: m.text.clone(),
             captures: m.captures.clone(),

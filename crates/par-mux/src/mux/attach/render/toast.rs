@@ -4,6 +4,7 @@
 //! panes. A click on it focuses the agent's pane (an ad-hoc
 //! `show-notification` toast has none: the click only dismisses it).
 
+use super::super::text_input::display_width;
 use super::PaneRenderer;
 use crate::mux::attach::panels::AgentStatus;
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
@@ -51,12 +52,9 @@ impl PaneRenderer {
         let toast = self.toast.as_ref()?;
         let left = self.geometry.sidebar_w.min(self.frames.width);
         let area_w = self.frames.width - left;
-        let lines = toast
-            .title
-            .chars()
-            .count()
-            .max(toast.body.chars().count() + 2)
-            .max(toast.message.as_ref().map_or(0, |m| m.chars().count() + 2));
+        let lines = display_width(&toast.title)
+            .max(display_width(&toast.body) + 2)
+            .max(toast.message.as_ref().map_or(0, |m| display_width(m) + 2));
         let w = u16::try_from(lines + 6).unwrap_or(u16::MAX).min(area_w);
         let h = (4 + u16::from(toast.message.is_some())).min(self.frames.height);
         if w < 8 || h < 3 {
@@ -111,15 +109,11 @@ impl PaneRenderer {
             }
         }
         let mut put = |x: u16, y: u16, text: &str, style: RtStyle| {
-            for (j, ch) in text.chars().enumerate() {
-                let x = x + j as u16;
-                if x >= x0 + w - 1 {
-                    break;
-                }
-                let cell = self.frames.chrome_cell(x, y);
-                cell.set_symbol(&ch.to_string());
-                cell.set_style(style);
-            }
+            self.frames
+                .chrome_text(x, y, x0 + w - 1, text, |cell, _, symbol| {
+                    cell.set_symbol(symbol);
+                    cell.set_style(style);
+                });
         };
         let themed = self.palette.map(|p| match toast.status {
             AgentStatus::Blocked | AgentStatus::Question => p.red,

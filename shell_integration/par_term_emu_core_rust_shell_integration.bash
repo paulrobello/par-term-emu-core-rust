@@ -310,10 +310,20 @@ function __par_term_emu_prompt_command () {
 
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
-if [[ -n "$PROMPT_COMMAND" ]]; then
-    PROMPT_COMMAND+=$'\n'
+# __bp_interactive_mode must stay the last entry: the DEBUG trap treats
+# anything that runs after it as the user's command, finds it in
+# PROMPT_COMMAND and never calls preexec for what was actually typed.
+__par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
+if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
+    __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"
+    PROMPT_COMMAND="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"${__par_term_emu_tail}"
+else
+    if [[ -n "${PROMPT_COMMAND:-}" ]]; then
+        PROMPT_COMMAND+=$'\n'
+    fi
+    PROMPT_COMMAND+='__par_term_emu_prompt_command'
 fi
-PROMPT_COMMAND+='__par_term_emu_prompt_command'
+unset __par_term_emu_head __par_term_emu_tail
 
 # Send initial state
 par_term_emu_print_state_data

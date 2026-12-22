@@ -356,6 +356,18 @@ fn encode_legacy(
         return;
     }
 
+    // Alt on the control-character keys is an ESC prefix (Alt+Backspace
+    // deletes a word), unless the Option key is set to pass through.
+    if ev.alt()
+        && matches!(
+            ev.key(),
+            TermKey::Escape | TermKey::Enter | TermKey::Tab | TermKey::Backspace
+        )
+        && active_option_mode(ev, opts) != option_modes::NORMAL
+    {
+        out.push(0x1b);
+    }
+
     match ev.key() {
         TermKey::Char => encode_legacy_char(ev, opts, out),
         TermKey::Escape => out.push(0x1b),
@@ -430,7 +442,10 @@ fn encode_legacy(
 /// modifyOtherKeys form: plain text, Ctrl control bytes, and Alt per the
 /// option modes.
 fn encode_legacy_char(ev: &TermKeyEvent, opts: &KeyEncodeOptions, out: &mut Vec<u8>) {
-    let c = char::from_u32(ev.codepoint).unwrap_or('\0');
+    // A surrogate or out-of-range value is not a key, as in the kitty path.
+    let Some(c) = char::from_u32(ev.codepoint) else {
+        return;
+    };
     if ev.text_like() {
         push_utf8(c, out);
     } else if ev.ctrl() {

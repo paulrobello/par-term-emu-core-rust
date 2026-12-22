@@ -2,11 +2,17 @@
 Integration tests for PTY functionality
 """
 
+import contextlib
 import faulthandler
+import itertools
+import os
 import sys
+import threading
+import time
 
 import pytest
 from conftest import wait_for
+from par_term_emu_core_rust import PtyTerminal
 
 
 def test_import_pty_terminal():
@@ -820,3 +826,226 @@ def test_paste_large_content_output_processing_continues():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+def test_wait_releases_the_gil(tmp_path):
+    """RC-017: a child that needs another Python thread does not deadlock wait()."""
+    flag = tmp_path / "go"
+    term = PtyTerminal(80, 24)
+    term.spawn(
+        "/bin/sh",
+        args=["-c", 'while [ ! -e "$1" ]; do sleep .05; done; exit 7', "x", str(flag)],
+    )
+    timer = threading.Timer(0.3, flag.touch)
+    timer.start()
+    try:
+        assert term.wait() == 7
+    finally:
+        timer.cancel()
+
+
+@pytest.mark.parametrize("timeout", [-1.0, float("inf")])
+def test_wait_for_text_accepts_any_timeout(timeout):
+    """RC-089: no PanicException for a negative or infinite timeout."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "printf ready"])
+    term.wait()
+    assert wait_for(lambda: "ready" in term.content())
+    assert term.wait_for_text("ready", timeout=timeout)
+
+
+def test_wait_for_update_rejects_nan():
+    """RC-089."""
+    with pytest.raises(ValueError):
+        PtyTerminal(80, 24).wait_for_update(0, timeout=float("nan"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
+def test_usable_from_another_thread():
+    """RC-093: any thread may read and kill the terminal while one waits."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "sleep 30"])
+    errors = []
+
+    def stop():
+        try:
+            assert term.is_running()
+            term.kill()
+        except BaseException as exc:  # noqa: BLE001 - PanicException is no Exception
+            errors.append(exc)
+
+    worker = threading.Thread(target=stop)
+    worker.start()
+    term.wait()
+    worker.join()
+    assert errors == []
+
+
+def test_unknown_coprocess_id_is_a_value_error():
+    """RC-164."""
+    term = PtyTerminal(80, 24)
+    for call in (
+        lambda: term.stop_coprocess(9),
+        lambda: term.write_to_coprocess(9, b""),
+        lambda: term.read_from_coprocess(9),
+        lambda: term.read_coprocess_errors(9),
+    ):
+        with pytest.raises(ValueError):
+            call()
+
+
+@pytest.mark.parametrize("policy", ["zz", "Always", ""])
+def test_coprocess_config_rejects_unknown_restart_policy(policy):
+    """RC-086."""
+    from par_term_emu_core_rust import CoprocessConfig
+
+    with pytest.raises(ValueError):
+        CoprocessConfig("cat", restart_policy=policy)
+    config = CoprocessConfig("cat", restart_policy="always")
+    with pytest.raises(ValueError):
+        config.restart_policy = policy
+    assert config.restart_policy == "always"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
+def test_exit_in_a_forked_child_leaves_the_shell_running():
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "sleep 30"])
+    pid = os.fork()
+    if pid == 0:
+        term.__exit__(None, None, None)
+        os._exit(0)
+    os.waitpid(pid, 0)
+    assert term.is_running()
+    term.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
+def test_write_while_another_thread_waits():
+    """RC-093."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "read x; exit 3"])
+    codes = []
+    worker = threading.Thread(target=lambda: codes.append(term.wait()))
+    worker.start()
+    worker.join(0.3)
+    term.resize(90, 30)
+    assert term.try_wait() is None
+    term.write_str("go\n")
+    worker.join(10)
+    assert codes == [3]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific test")
+def test_coprocess_call_does_not_freeze_behind_a_blocked_write():
+    """RC-093: a call waiting on a blocked write() leaves the GIL free."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 4"])
+    assert wait_for(lambda: "ready" in term.content())
+    sent = [0]
+    ticks = []
+    stop = threading.Event()
+
+    def writer():
+        try:
+            for _ in range(200):
+                term.write(b"x" * 65536)
+                sent[0] += 1
+        except (OSError, RuntimeError):
+            pass  # the child exited
+
+    def ticker():
+        while not stop.wait(0.02):
+            ticks.append(time.monotonic())
+
+    write_thread = threading.Thread(target=writer, daemon=True)
+    write_thread.start()
+    seen = -1
+    for _ in range(10):
+        if seen == sent[0]:
+            break
+        seen = sent[0]
+        time.sleep(0.3)
+    assert seen == sent[0] and write_thread.is_alive(), "write never blocked"
+
+    def caller():
+        with contextlib.suppress(OSError, RuntimeError, ValueError):
+            term.read_from_coprocess(9)
+
+    others = [threading.Thread(target=f, daemon=True) for f in (ticker, caller)]
+    for thread in others:
+        thread.start()
+    time.sleep(1.0)
+    stop.set()
+    for thread in [write_thread, *others]:
+        thread.join(15)
+        assert not thread.is_alive()
+    term.kill()
+    assert max(b - a for a, b in itertools.pairwise(ticks)) < 1.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh and stty")
+def test_kill_ends_a_blocked_write_from_another_thread():
+    """RC-093: kill() returns, and the blocked write() raises."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "stty raw -echo; printf ready; exec sleep 20"])
+    assert term.wait_for_text("ready", timeout=5.0)
+    sent = [0]
+    raised = []
+
+    def writer():
+        try:
+            for _ in range(200):
+                term.write(b"x" * 65536)
+                sent[0] += 1
+        except (OSError, RuntimeError) as error:
+            raised.append(error)
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    seen = -1
+    for _ in range(10):
+        if seen == sent[0]:
+            break
+        seen = sent[0]
+        time.sleep(0.3)
+    assert seen == sent[0] and thread.is_alive(), "write never blocked"
+
+    start = time.monotonic()
+    term.kill()
+    assert time.monotonic() - start < 5.0
+    thread.join(5.0)
+    assert not thread.is_alive()
+    assert raised
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs /bin/sh")
+def test_no_method_is_already_borrowed_during_wait():
+    """RC-093: setters and spawn work while another thread is in wait()."""
+    term = PtyTerminal(80, 24)
+    term.spawn("/bin/sh", args=["-c", "exec sleep 20"])
+
+    def waiter():
+        with contextlib.suppress(OSError, RuntimeError):
+            term.wait()
+
+    thread = threading.Thread(target=waiter, daemon=True)
+    thread.start()
+    time.sleep(0.3)
+    try:
+        term.set_link_color(1, 2, 3)
+        term.resize_pixels(90, 30, 900, 600)
+        assert term.tick_macro() is False
+        with pytest.raises(ValueError):
+            term.write_to_coprocess(9, b"x")
+        # The child is still running, so both spawns are refused for that.
+        with pytest.raises(RuntimeError, match="Process is already running"):
+            term.spawn("/bin/sh", args=["-c", "exec sleep 20"])
+        with pytest.raises(RuntimeError, match="Process is already running"):
+            term.spawn_shell()
+        assert thread.is_alive()
+    finally:
+        term.kill()
+        thread.join(10.0)
+    assert not thread.is_alive()

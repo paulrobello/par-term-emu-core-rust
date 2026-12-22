@@ -35,6 +35,8 @@ export interface TerminalConnectionCallbacks {
   onConnectionClosed?(): void;
   /** Socket errored. */
   onConnectionError?(): void;
+  /** A server frame was dropped because it could not be decoded. */
+  onDecodeError?(reason: string): void;
   /** The configured URL was rejected by the WebSocket constructor. */
   onInvalidUrl?(url: string): void;
   /** Socket opened (after fitting the terminal, etc.). */
@@ -77,9 +79,6 @@ const debugLog = (...args: unknown[]): void => {
   }
 };
 
-// Shared TextDecoder instance - reuse instead of creating per message
-const sharedDecoder = new TextDecoder();
-
 export class TerminalConnection {
   private ws: WebSocket | null = null;
   private retryTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -89,6 +88,9 @@ export class TerminalConnection {
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   private lastPong = 0;
   private disposed = false;
+  // Output is a byte stream whose frames can split a character: one streaming
+  // decoder per socket holds the partial sequence.
+  private decoder = new TextDecoder();
 
   constructor(
     private readonly url: string,
@@ -105,12 +107,19 @@ export class TerminalConnection {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
-  /** Open the connection (closes an existing open socket first). */
+  /**
+   * Open the connection, replacing any socket it already holds. Only the
+   * current socket is listened to: a replaced one's late events are dropped.
+   */
   connect(): void {
     if (this.disposed) return;
 
-    // If already connected, close existing socket first
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.retryTimeout) {
+      clearTimeout(this.retryTimeout);
+      this.retryTimeout = null;
+    }
+    this.stopHeartbeat();
+    if (this.ws) {
       debugLog('Closing existing connection before reconnecting');
       this.ws.close();
       this.ws = null;
@@ -132,8 +141,10 @@ export class TerminalConnection {
 
     ws.binaryType = 'arraybuffer'; // Use binary protocol
     this.ws = ws;
+    this.decoder = new TextDecoder();
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       debugLog('WebSocket connected');
       this.callbacks.onStatus?.('connected');
       // Reset retry delay on successful connection
@@ -149,15 +160,18 @@ export class TerminalConnection {
     };
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       try {
         const msg = decodeServerMessage(event.data);
         this.dispatch(msg);
       } catch (err) {
         console.error('Failed to decode message:', err);
+        this.callbacks.onDecodeError?.(err instanceof Error ? err.message : String(err));
       }
     };
 
     ws.onerror = (error) => {
+      if (this.ws !== ws) return;
       console.error('WebSocket error:', error);
       this.stopHeartbeat();
       this.callbacks.onStatus?.('error');
@@ -165,6 +179,7 @@ export class TerminalConnection {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       debugLog('WebSocket disconnected');
       this.stopHeartbeat();
       this.ws = null;
@@ -277,7 +292,7 @@ export class TerminalConnection {
     switch (msg.message.case) {
       case 'output': {
         const output = msg.message.value;
-        this.callbacks.onOutput?.(sharedDecoder.decode(output.data));
+        this.callbacks.onOutput?.(this.decoder.decode(output.data, { stream: true }));
         break;
       }
 

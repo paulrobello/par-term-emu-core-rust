@@ -47,6 +47,9 @@ pub use snapshot::GraphicsStoreSnapshot;
 /// cap: Width or height accepted for a graphic decoded from a protocol payload.
 pub const MAX_IMAGE_DIMENSION: usize = 16384;
 
+/// cap: Line feeds one image placement may move the cursor (RC-001).
+pub(crate) const MAX_PLACEMENT_LINE_FEEDS: usize = 1024;
+
 /// Maximum allowed total pixel count (width * height) for a decoded image.
 ///
 /// Bounds worst-case RGBA allocation to `MAX_IMAGE_PIXELS * 4` bytes (256
@@ -494,8 +497,8 @@ pub fn cell_size_for(
     cell_height: u32,
 ) -> (usize, usize) {
     (
-        width.div_ceil(cell_width as usize),
-        height.div_ceil(cell_height as usize),
+        width.div_ceil(cell_width.max(1) as usize),
+        height.div_ceil(cell_height.max(1) as usize),
     )
 }
 
@@ -579,10 +582,23 @@ impl TerminalGraphic {
     /// only one of `c=`/`r=` is specified, the omitted axis is computed from
     /// the source aspect ratio per the Kitty graphics protocol so the image
     /// is displayed without distortion.
+    ///
+    /// Each axis is at most [`MAX_IMAGE_DIMENSION`] cells: `c=`/`r=` come from
+    /// program output, and callers loop over and add to the result.
     pub fn cell_span(&self, fallback_cell_width: u32, fallback_cell_height: u32) -> (usize, usize) {
+        let (cols, rows) = self.unclamped_cell_span(fallback_cell_width, fallback_cell_height);
+        (cols.min(MAX_IMAGE_DIMENSION), rows.min(MAX_IMAGE_DIMENSION))
+    }
+
+    fn unclamped_cell_span(
+        &self,
+        fallback_cell_width: u32,
+        fallback_cell_height: u32,
+    ) -> (usize, usize) {
         let (cell_w, cell_h) = self
             .cell_dimensions
-            .unwrap_or((fallback_cell_width.max(1), fallback_cell_height.max(1)));
+            .unwrap_or((fallback_cell_width, fallback_cell_height));
+        let (cell_w, cell_h) = (cell_w.max(1), cell_h.max(1));
         let cols = self.placement.columns.filter(|&c| c > 0);
         let rows = self.placement.rows.filter(|&r| r > 0);
 

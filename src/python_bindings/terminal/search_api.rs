@@ -41,6 +41,7 @@ impl PyTerminal {
         use crate::terminal::search::RegexSearchOptions;
         let options = RegexSearchOptions {
             case_insensitive: !case_sensitive,
+            include_scrollback: false,
             ..Default::default()
         };
         let matches = self
@@ -193,7 +194,7 @@ impl PyTerminal {
                         line_number: None,
                     }
                 }
-                DetectedItem::FilePath(text, row, col, line_num) => {
+                DetectedItem::FilePath(text, col, row, line_num) => {
                     crate::python_bindings::types::PyDetectedItem {
                         item_type: "filepath".to_string(),
                         text: text.clone(),
@@ -366,12 +367,12 @@ impl PyTerminal {
     ///     ```
     fn next_regex_match(
         &self,
-        from_row: usize,
+        from_row: isize,
         from_col: usize,
     ) -> PyResult<Option<crate::python_bindings::types::PyRegexMatch>> {
         Ok(self
             .inner
-            .next_regex_match(from_row, from_col)
+            .next_regex_match(from_row as usize, from_col)
             .map(|m| crate::python_bindings::types::PyRegexMatch::from(&m)))
     }
 
@@ -395,12 +396,12 @@ impl PyTerminal {
     ///     ```
     fn prev_regex_match(
         &self,
-        from_row: usize,
+        from_row: isize,
         from_col: usize,
     ) -> PyResult<Option<crate::python_bindings::types::PyRegexMatch>> {
         Ok(self
             .inner
-            .prev_regex_match(from_row, from_col)
+            .prev_regex_match(from_row as usize, from_col)
             .map(|m| crate::python_bindings::types::PyRegexMatch::from(&m)))
     }
 }

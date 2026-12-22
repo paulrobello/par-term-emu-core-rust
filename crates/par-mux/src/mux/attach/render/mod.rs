@@ -55,7 +55,9 @@ mod pane_chrome;
 mod pending_cmd;
 mod pointer;
 mod popup;
+mod reconnect;
 mod renderer;
+mod row_text;
 mod scrollback_edit;
 mod selection;
 mod session;
@@ -78,7 +80,7 @@ pub(crate) use entry::run_render_session;
 use entry::{screen_guard_drops, RenderScreenGuard};
 pub use glyphs::Glyphs;
 use hyperlinks::CellLink;
-use selection::{normalize_span, DragState, Selection, TextDrag};
+use selection::{DragState, Selection, TextDrag};
 use sidebar_state::SidebarState;
 use status_inflight::{SnapshotFlight, StatusInflight};
 pub(crate) use trace::{trace_cursor, trace_input, trace_none};
@@ -436,6 +438,8 @@ struct WindowSession {
     /// focused pane holds no clipboard content (a pane switch re-forwards
     /// the pane it lands on).
     clipboard_bridge: Option<(u32, String)>,
+    /// Whether that bridge forwards at all (`[client] pane-clipboard`).
+    relay_clipboard: bool,
     /// Whether the side panel is shown (toggled by the `sidebar`
     /// chord); its width is `render_opts.sidebar_width`.
     sidebar: SidebarState,
@@ -792,6 +796,7 @@ impl WindowSession {
         Self {
             window: String::new(),
             clipboard_bridge: None,
+            relay_clipboard: true,
             renderer: PaneRenderer::new(frame_w, frame_h, RenderOptions::default().glyphs),
             pending: PendingWork::default(),
             status: status::StatusState::default(),
@@ -871,6 +876,31 @@ impl WindowSession {
         let mut stdin = super::Stdin::new_with_primer(std::mem::take(&mut self.stdin_primer));
         let mut current_size = self.renderer.window_size();
         loop {
+            if let Err(err) = self.pump_connection(conn, sink, &mut stdin, &mut current_size) {
+                if !self.connection_lost(conn) {
+                    return Err(err);
+                }
+                self.end_reason = Some(EndReason::ServerLost);
+            }
+            if self.end_reason != Some(EndReason::ServerLost) || !self.reconnect(conn, sink) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The pump's steps over one daemon connection, until the view ends or
+    /// that connection does.
+    fn pump_connection(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        sink: &mut dyn FlushSink,
+        stdin: &mut super::Stdin,
+        current_size: &mut (u16, u16),
+    ) -> Result<(), String> {
+        loop {
+            if crate::mux::attach::lifecycle::pending_signal().is_some() {
+                return Ok(());
+            }
             // 0. This tick's frame geometry: every hit-test and paint
             //    below reads this snapshot rather than the live tty size.
             self.refresh_geometry();
@@ -881,6 +911,7 @@ impl WindowSession {
             }
             self.dispatch_replies(conn);
             self.drain_popup(conn);
+            self.flash_stalled_daemon(conn, std::time::Instant::now());
 
             // 2. Parked work the event handlers queued (a layout re-fit,
             //    shared-selection follows), so this tick's input routes
@@ -894,7 +925,7 @@ impl WindowSession {
             //    n/p/(/) switch windows/sessions), then keys/mouse to the
             //    focused pane.
             self.flush_stdin_backlog(conn);
-            if self.pump_stdin(conn, &mut stdin) {
+            if self.pump_stdin(conn, stdin) {
                 return Ok(());
             }
 
@@ -905,7 +936,7 @@ impl WindowSession {
             }
 
             // 5. Host resize (SIGWINCH): report the new grid, re-fit.
-            if self.pump_resize(conn, sink, &mut current_size)?.is_break() {
+            if self.pump_resize(conn, sink, current_size)?.is_break() {
                 return Ok(());
             }
 
@@ -927,7 +958,7 @@ impl WindowSession {
             self.apply_drag(conn);
 
             // 9. Frame whatever accumulated, then wait for the next push.
-            if self.pump_frame(conn, sink, &mut stdin).is_break() {
+            if self.pump_frame(conn, sink, stdin).is_break() {
                 return Ok(());
             }
         }
@@ -1011,6 +1042,9 @@ impl WindowSession {
     /// 52 policy applies, the same contract the scroll-mode yank rides.
     fn bridge_pane_clipboard(&mut self) {
         use base64::Engine as _;
+        if !self.relay_clipboard {
+            return;
+        }
         let Some(pane) = self.renderer.focused() else {
             self.clipboard_bridge = None;
             return;
@@ -1415,6 +1449,19 @@ impl WindowSession {
             // event, not immediately (the same storm rule).
             Err(_) => {}
             _ => self.status_inflight.end = true,
+        }
+    }
+
+    /// Keep the "daemon busy" cue up while the daemon owes replies and
+    /// sends none.
+    fn flash_stalled_daemon(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        now: std::time::Instant,
+    ) {
+        if conn.replies_stalled(now) && self.chrome.flash_text().is_none() {
+            self.chrome.flash("daemon busy".to_string());
+            self.draw_status_row();
         }
     }
 

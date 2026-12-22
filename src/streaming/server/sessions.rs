@@ -15,11 +15,15 @@ const SESSION_JOIN_POLL: Duration = Duration::from_millis(2);
 impl StreamingServer {
     /// Check if the server can accept more clients
     pub(super) fn can_accept_client(&self) -> bool {
-        self.client_count.load(Ordering::Relaxed) < self.config.max_clients
+        self.shutdown.borrow().is_none()
+            && self.client_count.load(Ordering::Relaxed) < self.config.max_clients
     }
 
     /// Increment the client count. Returns false if max_clients would be exceeded.
     pub(super) fn try_add_client(&self) -> bool {
+        if self.shutdown.borrow().is_some() {
+            return false;
+        }
         loop {
             let current = self.client_count.load(Ordering::Relaxed);
             if current >= self.config.max_clients {
@@ -348,7 +352,11 @@ impl StreamingServer {
     pub(super) fn spawn_idle_reaper(self: &Arc<Self>) {
         let server = Arc::clone(self);
         tokio::spawn(async move {
-            server.session_reaper().await;
+            let reaper = Arc::clone(&server).session_reaper();
+            tokio::select! {
+                _ = server.shutdown_requested() => {}
+                _ = reaper => {}
+            }
         });
     }
 

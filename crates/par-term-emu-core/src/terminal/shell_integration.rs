@@ -89,7 +89,11 @@ impl Terminal {
 
             // Only set end row if we had a start row (i.e. an Output zone was opened)
             if execution.output_start_row.is_some() {
-                execution.output_end_row = Some(self.grid.total_lines_scrolled() + self.cursor.row);
+                // At column 0 nothing is on the cursor row yet: it is where
+                // the next prompt goes, so the output ends on the row above.
+                let row = self.grid.total_lines_scrolled() + self.cursor.row;
+                execution.output_end_row =
+                    Some(row.saturating_sub(usize::from(self.cursor.col == 0)));
             }
 
             self.record_command(execution);
@@ -221,10 +225,6 @@ impl Terminal {
             _ => return None, // Missing output markers
         };
 
-        if start > end {
-            return None; // Invalid range
-        }
-
         // Check if output has been evicted from scrollback
         let floor = self
             .grid
@@ -234,9 +234,13 @@ impl Terminal {
             return None; // Output partially or fully evicted
         }
 
-        let output = self
-            .extract_text_from_row_range(start, end)
-            .unwrap_or_default();
+        // `end` before `start` means the command printed nothing.
+        let output = if start > end {
+            String::new()
+        } else {
+            self.extract_text_from_row_range(start, end)
+                .unwrap_or_default()
+        };
 
         Some(CommandOutput {
             command: execution.command.clone(),
@@ -254,6 +258,53 @@ impl Terminal {
     }
 }
 
+/// Make `hostname`/`username` current and publish what changed. The working
+/// directory is not touched.
+pub(crate) fn record_host_change(
+    shell: &mut ShellState,
+    badge: &mut BadgeState,
+    events: &mut EventBroker,
+    hostname: Option<String>,
+    username: Option<String>,
+) {
+    let old_hostname = std::mem::replace(&mut shell.last_hostname, hostname.clone());
+    let old_username = std::mem::replace(&mut shell.last_username, username.clone());
+    shell.shell_integration.set_hostname(hostname.clone());
+    shell.shell_integration.set_username(username.clone());
+
+    match hostname {
+        Some(ref h) => badge.session_variables.set_hostname(h.clone()),
+        None => badge.session_variables.hostname = None,
+    }
+    match username {
+        Some(ref u) => badge.session_variables.set_username(u.clone()),
+        None => badge.session_variables.username = None,
+    }
+
+    if hostname != old_hostname {
+        events.push(crate::terminal::TerminalEvent::EnvironmentChanged {
+            key: "hostname".to_string(),
+            value: hostname.clone().unwrap_or_default(),
+            old_value: old_hostname.clone(),
+        });
+    }
+    if hostname != old_hostname || username != old_username {
+        events.push(crate::terminal::TerminalEvent::RemoteHostTransition {
+            hostname: hostname.unwrap_or_else(|| "localhost".to_string()),
+            username: username.clone(),
+            old_hostname,
+            old_username: old_username.clone(),
+        });
+    }
+    if username != old_username {
+        events.push(crate::terminal::TerminalEvent::EnvironmentChanged {
+            key: "username".to_string(),
+            value: username.unwrap_or_default(),
+            old_value: old_username,
+        });
+    }
+}
+
 /// Apply a working-directory change: update shell-integration and badge
 /// session state, publish the CwdChanged / EnvironmentChanged /
 /// RemoteHostTransition events, and append to the capped CWD history.
@@ -268,33 +319,11 @@ pub(crate) fn record_cwd_change(
     max_cwd_history: usize,
     change: crate::terminal::CwdChange,
 ) {
-    let old_hostname = shell.last_hostname.clone();
-    let old_username = shell.last_username.clone();
     let old_cwd = shell.shell_integration.cwd().map(|s| s.to_string());
 
     // Update current state
-    shell.last_hostname = change.hostname.clone();
-    shell.last_username = change.username.clone();
     shell.shell_integration.set_cwd(change.new_cwd.clone());
-    shell
-        .shell_integration
-        .set_hostname(change.hostname.clone());
-    shell
-        .shell_integration
-        .set_username(change.username.clone());
-
-    // Update session variables for badges
     badge.session_variables.set_path(change.new_cwd.clone());
-    if let Some(ref h) = change.hostname {
-        badge.session_variables.set_hostname(h.clone());
-    } else {
-        badge.session_variables.hostname = None;
-    }
-    if let Some(ref u) = change.username {
-        badge.session_variables.set_username(u.clone());
-    } else {
-        badge.session_variables.username = None;
-    }
 
     // Emit CwdChanged event
     events.push(crate::terminal::TerminalEvent::CwdChanged(change.clone()));
@@ -306,34 +335,13 @@ pub(crate) fn record_cwd_change(
         old_value: old_cwd,
     });
 
-    // Emit EnvironmentChanged for hostname if changed
-    if change.hostname != old_hostname {
-        events.push(crate::terminal::TerminalEvent::EnvironmentChanged {
-            key: "hostname".to_string(),
-            value: change.hostname.clone().unwrap_or_default(),
-            old_value: old_hostname.clone(),
-        });
-
-        // Emit RemoteHostTransition event
-        events.push(crate::terminal::TerminalEvent::RemoteHostTransition {
-            hostname: change
-                .hostname
-                .clone()
-                .unwrap_or_else(|| "localhost".to_string()),
-            username: change.username.clone(),
-            old_hostname,
-            old_username: old_username.clone(),
-        });
-    }
-
-    // Emit EnvironmentChanged for username if changed
-    if change.username != old_username {
-        events.push(crate::terminal::TerminalEvent::EnvironmentChanged {
-            key: "username".to_string(),
-            value: change.username.clone().unwrap_or_default(),
-            old_value: old_username,
-        });
-    }
+    record_host_change(
+        shell,
+        badge,
+        events,
+        change.hostname.clone(),
+        change.username.clone(),
+    );
 
     history.cwd_changes.push(change);
     if history.cwd_changes.len() > max_cwd_history {

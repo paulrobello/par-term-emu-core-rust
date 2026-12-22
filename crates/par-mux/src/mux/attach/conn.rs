@@ -17,11 +17,15 @@ use par_term_emu_core::cell_borders::CellBorderFeatures;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a user-initiated render command waits before the view gives
 /// up on it (ARC-137).
 pub(crate) const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The one deadline startup's reads share: a daemon that answers nothing
+/// fails the attach here instead of after one reply timeout per read.
+pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Everything one attach session knows about its daemon connection.
 pub struct AttachConn {
@@ -35,6 +39,11 @@ pub struct AttachConn {
     /// rows, as `(command, token)` pairs.
     command_features: Vec<(String, String)>,
     warnings: HandshakeWarnings,
+    /// Commands written without waiting for their reply.
+    unwaited: usize,
+    /// When replies last arrived and how many of `unwaited` had then been
+    /// answered; `None` while none are owed.
+    owed_mark: Option<(Instant, usize)>,
 }
 
 /// Handshake findings for the caller to surface, per the client contract.
@@ -67,6 +76,8 @@ impl AttachConn {
             daemon_features: Vec::new(),
             command_features: Vec::new(),
             warnings: HandshakeWarnings::default(),
+            unwaited: 0,
+            owed_mark: None,
         };
         conn.run_handshake()?;
         Ok(conn)
@@ -96,10 +107,11 @@ impl AttachConn {
     fn run_handshake(&mut self) -> io::Result<()> {
         // 1. Version stamp. Both sides read crate::mux::build_stamp() — the
         //    daemon serves its own compile's value.
-        let served = match self.client.send_checked("version") {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        let served = match self.startup_read("version", deadline) {
             Ok(reply) => served_stamp(reply.ok, &reply.body),
-            // A daemon that never answers `version` is broken in a way the
-            // rest of the handshake surfaces; proceed and let it answer.
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),
+            // Any other failure surfaces again on the next read.
             Err(_) => None,
         };
         // An `%error` (or silent) `version` is a legacy daemon, version
@@ -111,7 +123,8 @@ impl AttachConn {
         self.daemon_stamp = served;
 
         // 2. Capability discovery.
-        match self.client.send_checked("list-commands") {
+        match self.startup_read("list-commands", deadline) {
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => return Err(err),
             Ok(reply) if reply.ok => {
                 self.daemon_features = parse_feature_tokens(&reply.body);
                 self.command_features = parse_command_features(&reply.body);
@@ -123,8 +136,7 @@ impl AttachConn {
         // 3. Client theme colors (contract: send on attach and on theme
         //    change; dark default when the host terminal is not probed yet).
         let (fg, bg) = host_colors();
-        self.client
-            .send_checked(&format!("set-client-colors -f {fg} -b {bg}"))
+        self.startup_read(&format!("set-client-colors -f {fg} -b {bg}"), deadline)
             .ok();
 
         // 4. Renderer size + cell pixels. Sent without -t: the daemon
@@ -133,11 +145,31 @@ impl AttachConn {
         //    there is one), sizing the shown pane to the renderer's grid.
         let (cols, rows) = terminal_grid();
         let (cw, ch) = cell_pixels();
-        let _ = self
-            .client
-            .send_checked(&format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"));
+        match self.startup_read(
+            &format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"),
+            deadline,
+        ) {
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => Err(err),
+            _ => Ok(()),
+        }
+    }
 
-        Ok(())
+    /// One handshake command within what is left of `deadline`.
+    fn startup_read(&mut self, command: &str, deadline: Instant) -> io::Result<Reply> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.client.send_checked_timeout(command, left)
+    }
+
+    /// Whether owed replies have made no progress for
+    /// [`INTERACTIVE_TIMEOUT`]: a write to a stopped daemon still succeeds,
+    /// so only the age of what it owes shows it.
+    pub(crate) fn replies_stalled(&mut self, now: Instant) -> bool {
+        let owed = self.client.outstanding();
+        let answered = self.unwaited.saturating_sub(owed);
+        let (since, before) = self.owed_mark.unwrap_or((now, answered));
+        let since = if answered > before { now } else { since };
+        self.owed_mark = (owed > 0).then_some((since, answered));
+        owed > 0 && now.saturating_duration_since(since) >= INTERACTIVE_TIMEOUT
     }
 
     /// The handshake's findings, for the caller to surface.
@@ -219,12 +251,16 @@ impl AttachConn {
     /// Write `command` without waiting; the reply comes back from
     /// [`Self::poll_replies`] under the returned token.
     pub fn send_nowait(&mut self, command: &str) -> io::Result<u64> {
-        self.client.send_nowait(command)
+        let token = self.client.send_nowait(command)?;
+        self.unwaited += 1;
+        Ok(token)
     }
 
     /// Write `command` without waiting and discard its reply.
     pub fn send_forget(&mut self, command: &str) -> io::Result<()> {
-        self.client.send_forget(command)
+        self.client.send_forget(command)?;
+        self.unwaited += 1;
+        Ok(())
     }
 
     /// Async replies that have arrived, in order. Never blocks.

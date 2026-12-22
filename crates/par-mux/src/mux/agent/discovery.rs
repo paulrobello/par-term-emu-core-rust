@@ -40,6 +40,8 @@ pub struct ServerInfo {
     pub pid: Option<u32>,
     /// The daemon's registration time (unix ms), from the same entry.
     pub started_unix_ms: Option<u64>,
+    /// Whether it answered each question within one second.
+    pub responding: bool,
 }
 
 /// What [`enumerate`] found under one state base: the servers that answered
@@ -301,6 +303,9 @@ pub fn describe_server(server: &ServerInfo, default_socket: Option<&Path>) -> St
     // A `$NN` label is a generated pid-shaped name (test harnesses pass
     // them), not a name a human chose — say so, so a leaked test daemon
     // is recognizable at a glance.
+    if !server.responding {
+        row.push_str("  (not responding)");
+    }
     if label.starts_with('$') && label[1..].chars().all(|c| c.is_ascii_digit()) {
         row.push_str("  (pid-named)");
     }
@@ -333,36 +338,40 @@ fn default_name_of(socket: &Path) -> Option<String> {
     (parent == default_socket_dir()).then(|| name_part.to_owned())
 }
 
+/// cap: How long a listing waits for each answer from one server.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Probe one socket: connect, ask `version` and `list-sessions`.
 ///
 /// `None` means nothing live owns the path. A connect that succeeds but
-/// never answers is bounded by the client's reply timeout, so a non-par-mux
-/// server squatting on a default-named path delays the list instead of
-/// hanging it.
+/// never answers is bounded by [`PROBE_TIMEOUT`], so a non-par-mux server
+/// squatting on a default-named path delays the list instead of hanging it.
 fn probe(socket: &Path) -> Option<ServerInfo> {
     let mut client = MuxClient::connect(socket).ok()?;
-    let stamp = client
-        .send_checked("version")
-        .ok()
-        .filter(|reply| reply.ok)
-        .map(|reply| reply.body.join("\n"));
-    let sessions = client
-        .send_checked("list-sessions")
-        .ok()
-        .filter(|reply| reply.ok)
-        .map(|reply| {
-            reply
-                .body
-                .iter()
-                .filter(|line| !line.trim().is_empty())
-                .count()
-        });
+    let mut responding = true;
+    let mut ask = |command: &str| {
+        // One unanswered command is enough: asking again only waits again.
+        if !responding {
+            return None;
+        }
+        match client.send_checked_timeout(command, PROBE_TIMEOUT) {
+            Ok(reply) => reply.ok.then_some(reply.body),
+            Err(err) => {
+                responding = err.kind() != io::ErrorKind::TimedOut;
+                None
+            }
+        }
+    };
+    let stamp = ask("version").map(|body| body.join("\n"));
+    let sessions =
+        ask("list-sessions").map(|body| body.iter().filter(|line| !line.trim().is_empty()).count());
     Some(ServerInfo {
         socket: socket.to_path_buf(),
         stamp,
         sessions,
         pid: None,
         started_unix_ms: None,
+        responding,
     })
 }
 
@@ -474,6 +483,22 @@ pub fn enumerate(base: &Path) -> Enumeration {
 mod tests {
     use super::*;
 
+    /// A daemon that accepts and never answers (stopped, wedged) is listed
+    /// as not responding after a short wait, not after two reply timeouts.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_server_is_reported_as_not_responding_quickly() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("silent.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let started = std::time::Instant::now();
+        let info = probe(&socket).expect("a silent server is still listed");
+        let waited = started.elapsed();
+        assert!(waited < std::time::Duration::from_secs(5), "{waited:?}");
+        let row = describe_server(&info, None);
+        assert!(row.contains("(not responding)"), "{row}");
+    }
+
     /// The roster row names everything a user needs to pick a server:
     /// label, socket path, pid, age, sessions, stamp, the default
     /// marker, and whether the label is a generated pid-shaped name —
@@ -487,6 +512,7 @@ mod tests {
             sessions: Some(5),
             pid: Some(50192),
             started_unix_ms: Some(now_unix_ms().saturating_sub(20 * 3600 * 1000)),
+            responding: true,
         };
         let row = describe_server(&named, Some(&named.socket));
         assert!(row.starts_with("default  "), "{row}");
@@ -504,6 +530,7 @@ mod tests {
             sessions: None,
             pid: None,
             started_unix_ms: None,
+            responding: true,
         };
         let row = describe_server(&leaked_test, Some(&named.socket));
         assert!(row.starts_with("$10  "), "{row}");

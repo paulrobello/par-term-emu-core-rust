@@ -191,9 +191,17 @@ impl MacroEngine {
                     macro_data.add_delay(delay);
                 }
 
-                // Convert raw bytes to a key string (basic conversion)
-                let key_string = String::from_utf8_lossy(&event.data).to_string();
-                macro_data.add_key(key_string);
+                // Playback reads a key string as a key name when it can. Text
+                // that would replay as other bytes ("enter", "ctrl+c") goes
+                // one character at a time, which names nothing.
+                let text = String::from_utf8_lossy(&event.data);
+                if crate::macros::KeyParser::parse_key(&text) == text.as_bytes() {
+                    macro_data.add_key(text.into_owned());
+                } else {
+                    for c in text.chars() {
+                        macro_data.add_key(c.to_string());
+                    }
+                }
 
                 last_timestamp = event.timestamp;
             }

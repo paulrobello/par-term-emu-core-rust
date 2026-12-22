@@ -290,8 +290,8 @@ pub fn emit(notification: &TmuxNotification) -> String {
             format!("%pane-border-color {pane_id}{tail}\n")
         }
         TmuxNotification::PaneExited { pane_id, exit_code } => {
-            // A missing code token means unreadable (signal death, reaped
-            // before the pass saw it) — the parser reads it back as None.
+            // A missing code token means unreadable (reaped before the pass
+            // saw it) — the parser reads it back as None.
             let tail = exit_code.map(|c| format!(" {c}")).unwrap_or_default();
             format!("%pane-exited {pane_id}{tail}\n")
         }

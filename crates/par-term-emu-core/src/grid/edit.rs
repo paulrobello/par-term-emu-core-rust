@@ -93,13 +93,27 @@ impl Grid {
         n: usize,
         border_id: u32,
     ) {
-        if row >= self.rows || col >= self.cols || n == 0 {
+        self.insert_chars_before(col, row, n, self.cols, border_id);
+    }
+
+    /// Insert within the columns before `end`, leaving the rest of the row.
+    pub(crate) fn insert_chars_before(
+        &mut self,
+        col: usize,
+        row: usize,
+        n: usize,
+        end: usize,
+        border_id: u32,
+    ) {
+        let cols = end.min(self.cols);
+        if row >= self.rows || col >= cols || n == 0 {
             return;
         }
-        let n = n.min(self.cols - col);
-        let cols = self.cols;
+        let n = n.min(cols - col);
+        self.cut_wide_pair(row, cols, border_id);
 
         if let Some(row_cells) = self.row_mut(row) {
+            let row_cells = &mut row_cells[..cols];
             // A wide character the insertion splits is blanked (both
             // halves), and so is one pushed half off the row, as in xterm.
             if col > 0 && row_cells[col - 1].flags.wide_char() {
@@ -131,13 +145,27 @@ impl Grid {
         n: usize,
         border_id: u32,
     ) {
-        if row >= self.rows || col >= self.cols || n == 0 {
+        self.delete_chars_before(col, row, n, self.cols, border_id);
+    }
+
+    /// Delete within the columns before `end`, leaving the rest of the row.
+    pub(crate) fn delete_chars_before(
+        &mut self,
+        col: usize,
+        row: usize,
+        n: usize,
+        end: usize,
+        border_id: u32,
+    ) {
+        let cols = end.min(self.cols);
+        if row >= self.rows || col >= cols || n == 0 {
             return;
         }
-        let n = n.min(self.cols - col);
-        let cols = self.cols;
+        let n = n.min(cols - col);
+        self.cut_wide_pair(row, cols, border_id);
 
         if let Some(row_cells) = self.row_mut(row) {
+            let row_cells = &mut row_cells[..cols];
             row_cells[col..].rotate_left(n);
             for cell in row_cells.iter_mut().skip(cols - n).take(n) {
                 blank_with_border(cell, border_id);
@@ -151,6 +179,68 @@ impl Grid {
                 blank_with_border(&mut row_cells[col], border_id);
             }
         }
+    }
+
+    /// Blank both halves of a wide pair that straddles the boundary before
+    /// column `col`.
+    fn cut_wide_pair(&mut self, row: usize, col: usize, border_id: u32) {
+        if col == 0 || col >= self.cols {
+            return;
+        }
+        if let Some(cells) = self.row_mut(row) {
+            if cells[col - 1].flags.wide_char() && cells[col].flags.wide_char_spacer() {
+                blank_with_border(&mut cells[col - 1], border_id);
+                blank_with_border(&mut cells[col], border_id);
+            }
+        }
+    }
+
+    /// Move the cells of columns `[left, right]` in rows `[top, bottom]` up
+    /// (when `up`) or down by `n` rows, blanking what is vacated. Rows are
+    /// not whole lines here, so nothing enters the scrollback and the rows
+    /// no longer continue one another.
+    pub(crate) fn scroll_columns(
+        &mut self,
+        n: usize,
+        (top, bottom): (usize, usize),
+        (left, right): (usize, usize),
+        up: bool,
+        border_id: u32,
+    ) {
+        if top > bottom || bottom >= self.rows || left > right || right >= self.cols {
+            return;
+        }
+        let height = bottom - top + 1;
+        let n = n.min(height);
+        if n == 0 {
+            return;
+        }
+        for row in top..=bottom {
+            self.cut_wide_pair(row, left, border_id);
+            self.cut_wide_pair(row, right + 1, border_id);
+        }
+        for step in 0..height {
+            let row = if up { top + step } else { bottom - step };
+            let cells: Vec<Cell> = if step + n < height {
+                let from = if up { row + n } else { row - n };
+                self.row(from)
+                    .map_or_else(Vec::new, |c| c[left..=right].to_vec())
+            } else {
+                let blank = Cell {
+                    border_id,
+                    ..Cell::default()
+                };
+                vec![blank; right - left + 1]
+            };
+            if let Some(target) = self.row_mut(row) {
+                if cells.len() == right - left + 1 {
+                    target[left..=right].clone_from_slice(&cells);
+                }
+            }
+            self.set_line_wrapped(row, false);
+        }
+        self.mark_rows_content(top, bottom);
+        self.mark_rows_damage(top, bottom);
     }
 
     /// Alias for insert_chars to satisfy CSI dispatcher

@@ -37,7 +37,8 @@ pub trait TerminalObserver: Send + Sync {
 
     /// Called for screen content events (BellRang, TitleChanged, SizeChanged,
     /// ModeChanged, GraphicsAdded, HyperlinkAdded, DirtyRegion, UserVarChanged,
-    /// ProgressBarChanged, BadgeChanged, TriggerMatched)
+    /// ProgressBarChanged, BadgeChanged, TriggerMatched). DirtyRegion is
+    /// reserved and never emitted.
     fn on_screen_event(&self, _event: &TerminalEvent) {}
 
     /// Called for ALL events (catch-all). Called after category-specific methods.

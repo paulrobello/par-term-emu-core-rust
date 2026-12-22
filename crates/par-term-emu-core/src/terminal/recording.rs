@@ -177,29 +177,9 @@ impl Terminal {
         output.push('\n');
 
         // 2. Event lines
-        for event in &session.events {
-            let timestamp = event.timestamp as f64 / 1_000.0; // milliseconds to seconds
-
-            let event_json = match event.event_type {
-                RecordingEventType::Output => {
-                    let text = String::from_utf8_lossy(&event.data);
-                    serde_json::json!([timestamp, "o", text])
-                }
-                RecordingEventType::Input => {
-                    let text = String::from_utf8_lossy(&event.data);
-                    serde_json::json!([timestamp, "i", text])
-                }
-                RecordingEventType::Resize => {
-                    if let Some((cols, rows)) = event.metadata {
-                        serde_json::json!([timestamp, "r", cols, rows])
-                    } else {
-                        continue;
-                    }
-                }
-                _ => continue, // Ignore other events for asciicast
-            };
-
-            output.push_str(&event_json.to_string());
+        for (timestamp_ms, code, data) in cast_events(&session.events) {
+            let timestamp = timestamp_ms as f64 / 1_000.0; // milliseconds to seconds
+            output.push_str(&serde_json::json!([timestamp, code, data]).to_string());
             output.push('\n');
         }
 
@@ -241,27 +221,11 @@ impl Terminal {
         }
         let mut timed: Vec<Timed> = Vec::new();
 
-        for event in &session.events {
-            let t_ms = event.timestamp;
-            let line = match event.event_type {
-                RecordingEventType::Output => {
-                    let text = String::from_utf8_lossy(&event.data);
-                    serde_json::json!([0.0, "o", text])
-                }
-                RecordingEventType::Input => {
-                    let text = String::from_utf8_lossy(&event.data);
-                    serde_json::json!([0.0, "i", text])
-                }
-                RecordingEventType::Resize => {
-                    if let Some((cols, rows)) = event.metadata {
-                        serde_json::json!([0.0, "r", format!("{}x{}", cols, rows)])
-                    } else {
-                        continue;
-                    }
-                }
-                _ => continue,
-            };
-            timed.push(Timed { t_ms, line });
+        for (t_ms, code, data) in cast_events(&session.events) {
+            timed.push(Timed {
+                t_ms,
+                line: serde_json::json!([0.0, code, data]),
+            });
         }
 
         // 3. Graphics events from the store. `added_at` is a unix-ms stamp
@@ -350,6 +314,66 @@ impl Terminal {
     pub fn record_marker(&mut self, label: String) {
         self.record_event(RecordingEventType::Marker, label.into_bytes());
     }
+}
+
+/// `(time in ms, asciicast code, data)` for the events both export versions
+/// carry. A UTF-8 character split across chunks is held until the chunk that
+/// completes it, separately for output and input.
+fn cast_events(events: &[RecordingEvent]) -> Vec<(u64, &'static str, String)> {
+    let mut lines = Vec::new();
+    let mut output_tail = Vec::new();
+    let mut input_tail = Vec::new();
+
+    for event in events {
+        let t = event.timestamp;
+        let (code, data) = match event.event_type {
+            RecordingEventType::Output => ("o", decode_chunk(&mut output_tail, &event.data)),
+            RecordingEventType::Input => ("i", decode_chunk(&mut input_tail, &event.data)),
+            RecordingEventType::Resize => match event.metadata {
+                Some((cols, rows)) => ("r", format!("{cols}x{rows}")),
+                None => continue,
+            },
+            RecordingEventType::Marker => ("m", String::from_utf8_lossy(&event.data).into_owned()),
+            RecordingEventType::Metadata => continue,
+        };
+        if !data.is_empty() || code == "m" {
+            lines.push((t, code, data));
+        }
+    }
+
+    // A recording that ends inside a character keeps its replacement mark.
+    let end = events.last().map_or(0, |e| e.timestamp);
+    for (code, tail) in [("o", output_tail), ("i", input_tail)] {
+        if !tail.is_empty() {
+            lines.push((end, code, String::from_utf8_lossy(&tail).into_owned()));
+        }
+    }
+
+    lines
+}
+
+/// Decode `tail` plus `data`, leaving an incomplete final character in `tail`.
+fn decode_chunk(tail: &mut Vec<u8>, data: &[u8]) -> String {
+    tail.extend_from_slice(data);
+    let mut text = String::new();
+    let mut used = 0;
+    for chunk in tail.utf8_chunks() {
+        text.push_str(chunk.valid());
+        used += chunk.valid().len();
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        let incomplete = used + invalid.len() == tail.len()
+            && std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none());
+        if incomplete {
+            break;
+        }
+        text.push(char::REPLACEMENT_CHARACTER);
+        used += invalid.len();
+    }
+    tail.drain(..used);
+    text
 }
 
 #[cfg(test)]
@@ -539,13 +563,12 @@ mod tests {
         assert_eq!(arr2[1], "o"); // Output event
         assert_eq!(arr2[2], "hello\n");
 
-        // Resize event should have 4 elements: [timestamp, "r", cols, rows]
+        // Resize data is "COLSxROWS".
         let event3: serde_json::Value = serde_json::from_str(lines[3]).unwrap();
         let arr3 = event3.as_array().unwrap();
-        assert_eq!(arr3.len(), 4);
+        assert_eq!(arr3.len(), 3);
         assert_eq!(arr3[1], "r");
-        assert_eq!(arr3[2], 100);
-        assert_eq!(arr3[3], 30);
+        assert_eq!(arr3[2], "100x30");
     }
 
     #[test]
@@ -672,12 +695,12 @@ mod tests {
     }
 
     #[test]
-    fn test_export_asciicast_ignores_marker_events() {
+    fn test_export_asciicast_keeps_marker_events() {
         let mut term = Terminal::new(80, 24);
         term.start_recording(None);
 
         term.record_input(b"cmd");
-        term.record_marker("This should be ignored".to_string());
+        term.record_marker("chapter".to_string());
         term.record_output(b"result");
 
         let session = term.stop_recording().unwrap();
@@ -685,7 +708,7 @@ mod tests {
 
         let lines: Vec<&str> = asciicast.lines().collect();
 
-        // Should have header + 2 events (input + output, marker ignored)
-        assert_eq!(lines.len(), 3);
+        // Header + input + marker + output.
+        assert_eq!(lines.len(), 4);
     }
 }

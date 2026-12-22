@@ -52,7 +52,13 @@ fn render_session_inner(
         client.chords.prefer_default_workspace,
     )
     .map_err(|err| err.unwrap_or_else(no_daemon))?;
-    let mut conn = crate::mux::attach::conn::AttachConn::connect(&path).map_err(|_| no_daemon())?;
+    let mut conn = crate::mux::attach::conn::AttachConn::connect(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            format!("the daemon on {} is not answering: {err}", path.display())
+        } else {
+            no_daemon()
+        }
+    })?;
     if let Some(warning) = &conn.warnings().stamp_mismatch {
         eprintln!("{warning}");
     }

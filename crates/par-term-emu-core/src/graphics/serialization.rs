@@ -180,6 +180,30 @@ impl From<&TerminalGraphic> for SerializableGraphic {
 }
 
 impl SerializableGraphic {
+    /// Reject values no placement can hold: callers divide by the cell size,
+    /// index the pixels by the image size and add to the position.
+    fn validate(&self, pixel_bytes: usize) -> Result<(), GraphicsSerializationError> {
+        let limit = u32::MAX as usize;
+        let expected = self
+            .width
+            .checked_mul(self.height)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if matches!(self.cell_dimensions, Some((0, _) | (_, 0)))
+            // A placement without pixel data draws nothing; a short buffer would
+            // be read past its end.
+            || expected.is_none_or(|bytes| pixel_bytes != 0 && bytes != pixel_bytes)
+            || self.position.0 > limit
+            || self.position.1 > limit
+            || self.scroll_offset_rows > limit
+        {
+            return Err(GraphicsSerializationError::SerdeError(format!(
+                "graphic {} has an invalid size or position",
+                self.id
+            )));
+        }
+        Ok(())
+    }
+
     /// Convert back to a TerminalGraphic by resolving the image data reference
     ///
     /// For `ImageDataRef::Inline`, decodes the base64 data directly.
@@ -188,6 +212,7 @@ impl SerializableGraphic {
     /// Returns an error if the data cannot be resolved.
     pub fn to_terminal_graphic(&self) -> Result<TerminalGraphic, GraphicsSerializationError> {
         let pixels = self.resolve_data()?;
+        self.validate(pixels.len())?;
         Ok(TerminalGraphic {
             id: self.id,
             protocol: self.protocol,

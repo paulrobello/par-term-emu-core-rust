@@ -226,16 +226,24 @@ impl TrimSchedule {
         }
     }
 
-    /// End the schedule: the allocator could not trim.
+    /// Whether later passes still have trimming to do.
+    pub fn is_active(&self) -> bool {
+        self.started.is_some()
+    }
+
+    /// End the schedule: this platform's allocator cannot trim.
     pub fn stop(&mut self) {
         self.started = None;
     }
 }
 
+/// Whether [`trim_memory`] does anything here.
+pub const TRIM_SUPPORTED: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
+
 /// Hand the free pages inside the allocator's arenas back to the system.
 /// glibc returns memory at the top of a heap on its own and keeps the rest
-/// until asked. Returns whether the allocator did it; other platforms have
-/// nothing to do.
+/// until asked. Returns whether this call released anything, which says
+/// nothing about the next one; other platforms have nothing to do.
 pub fn trim_memory() -> bool {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {

@@ -871,7 +871,7 @@ impl WindowSession {
     /// and apply them; returns the status-row text (`ok_text`, a display
     /// warning, or the error). Records the section either way, so the
     /// broadcast of this client's own reload never repeats its outcome.
-    fn apply_client_file(
+    pub(super) fn apply_client_file(
         &mut self,
         file: &crate::mux::config::ConfigFile,
         ok_text: &str,
@@ -894,6 +894,8 @@ impl WindowSession {
                 copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
                 change_cursor_shape: self.cursor.change_cursor_shape,
                 kitty_graphics: self.kitty.enabled,
+                pane_clipboard: self.relay_clipboard,
+                pane_hyperlinks: self.renderer.relays_links(),
                 cell_borders: self.borders.setting.clone(),
                 session_picker: self.session_picker,
                 prefer_default_workspace: self.prefer_default_workspace,

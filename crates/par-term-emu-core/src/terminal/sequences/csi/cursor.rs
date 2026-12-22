@@ -23,6 +23,24 @@ pub(crate) struct CursorCtx<'a> {
     pub size: (usize, usize),
 }
 
+/// CUU: a cursor at or below the top margin stops there.
+fn cursor_up(row: usize, n: usize, margins: &MarginState) -> usize {
+    let top = margins.scroll_region_top;
+    let limit = if row >= top { top } else { 0 };
+    row.saturating_sub(n).max(limit)
+}
+
+/// CUD: a cursor at or above the bottom margin stops there.
+fn cursor_down(row: usize, n: usize, margins: &MarginState, rows: usize) -> usize {
+    let bottom = margins.scroll_region_bottom;
+    let limit = if row <= bottom {
+        bottom
+    } else {
+        rows.saturating_sub(1)
+    };
+    row.saturating_add(n).min(limit)
+}
+
 /// Cursor motion sequences. Returns `false` (and changes nothing) for an
 /// action this function does not handle.
 pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Params) -> bool {
@@ -38,19 +56,21 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
     match action {
         'A' => {
             // Cursor up (CUU)
-            cursor.move_up(count_param(params));
+            cursor.row = cursor_up(cursor.row, count_param(params), margins);
         }
         'B' => {
             // Cursor down (CUD)
-            cursor.move_down(count_param(params), rows.saturating_sub(1));
+            cursor.row = cursor_down(cursor.row, count_param(params), margins, rows);
         }
         'C' => {
             // Cursor forward (CUF)
-            cursor.move_right(count_param(params), cols.saturating_sub(1));
+            let last = margins.line_end(cursor.col, cols).saturating_sub(1);
+            cursor.move_right(count_param(params), last);
         }
         'D' => {
             // Cursor back (CUB)
-            cursor.move_left(count_param(params));
+            let first = margins.line_start(cursor.col);
+            cursor.col = cursor.col.saturating_sub(count_param(params)).max(first);
         }
         'H' | 'f' => {
             // Cursor position (CUP/HVP)
@@ -68,7 +88,10 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
                     + 1;
                 let actual_row =
                     margins.scroll_region_top + row.min(region_height.saturating_sub(1));
-                let actual_col = col.min(cols.saturating_sub(1));
+                let actual_col = match margins.partial_columns(cols) {
+                    Some((left, right)) => left.saturating_add(col).min(right),
+                    None => col.min(cols.saturating_sub(1)),
+                };
                 cursor.goto(actual_col, actual_row);
             } else {
                 cursor.goto(
@@ -79,13 +102,13 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
         }
         'E' => {
             // Cursor next line (CNL)
-            cursor.move_down(count_param(params), rows.saturating_sub(1));
-            cursor.col = 0;
+            cursor.row = cursor_down(cursor.row, count_param(params), margins, rows);
+            cursor.col = margins.return_col(cursor.col, origin_mode);
         }
         'F' => {
             // Cursor preceding line (CPL)
-            cursor.move_up(count_param(params));
-            cursor.col = 0;
+            cursor.row = cursor_up(cursor.row, count_param(params), margins);
+            cursor.col = margins.return_col(cursor.col, origin_mode);
         }
         'G' | '`' => {
             // Cursor horizontal absolute (CHA/HPA)
@@ -95,7 +118,11 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
                 .and_then(|p| p.first())
                 .copied()
                 .unwrap_or(1) as usize;
-            cursor.col = col.saturating_sub(1).min(cols.saturating_sub(1));
+            let col = col.saturating_sub(1);
+            cursor.col = match margins.partial_columns(cols) {
+                Some((left, right)) if origin_mode => left.saturating_add(col).min(right),
+                _ => col.min(cols.saturating_sub(1)),
+            };
         }
         'd' => {
             // Line position absolute (VPA)
@@ -113,7 +140,7 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
                 let mut col = cursor.col;
                 if col > 0 {
                     col -= 1;
-                    while col > 0 && !tab_stops[col] {
+                    while col > 0 && !tab_stops.get(col).copied().unwrap_or(false) {
                         col -= 1;
                     }
                     cursor.col = col;
@@ -210,7 +237,11 @@ impl Terminal {
                     .copied()
                     .unwrap_or(0);
                 match n {
-                    0 => self.tab_stops[self.cursor.col] = false,
+                    0 => {
+                        if let Some(stop) = self.tab_stops.get_mut(self.cursor.col) {
+                            *stop = false;
+                        }
+                    }
                     3 => self.tab_stops.fill(false),
                     _ => {}
                 }

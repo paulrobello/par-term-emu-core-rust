@@ -168,7 +168,7 @@ class TestContentOperations:
         """Test getting line with invalid row returns None"""
         term = Terminal(80, 24)
         assert term.get_line(100) is None
-        # Note: negative indices raise OverflowError, not return None
+        assert term.get_line(-1) is None
 
     def test_get_line_unwrapped_with_wrapping(self):
         """Test get_line_unwrapped returns full logical line across wraps"""

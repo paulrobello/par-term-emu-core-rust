@@ -59,6 +59,7 @@ pub mod fuzz_support {
 // `Session` impl is split by concern into `pump`, `actions`, `navigate`,
 // and `status_row`.
 mod actions;
+mod lifecycle;
 mod navigate;
 mod panels;
 mod picker;
@@ -114,10 +115,10 @@ pub fn run_with_mode(options: &AttachOptions, mode: AttachMode) -> ExitCode {
         Ok(client) => client,
         Err(err) => return report_attach_error(err),
     };
-    match mode {
+    lifecycle::supervise(|| match mode {
         AttachMode::Passthrough => run_passthrough(options, &client),
         AttachMode::Render => render::run_render_session(options, &client),
-    }
+    })
 }
 
 /// The attach client's resolved configuration: the parsed config file
@@ -300,7 +301,13 @@ fn run_inner(
         Some(err) => AttachError::Handshake(std::io::Error::other(err)),
         None => AttachError::NoDaemon(path.clone()),
     })?;
-    let conn = conn::AttachConn::connect(&path).map_err(|_| AttachError::NoDaemon(path.clone()))?;
+    let conn = conn::AttachConn::connect(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::TimedOut {
+            AttachError::Handshake(err)
+        } else {
+            AttachError::NoDaemon(path.clone())
+        }
+    })?;
 
     // Client-contract warnings: stamp mismatch (warn-only). Written BEFORE
     // raw mode so they render as ordinary terminal lines.

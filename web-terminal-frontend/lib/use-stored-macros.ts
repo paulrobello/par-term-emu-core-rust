@@ -40,31 +40,50 @@ export function parseStoredMacros(raw: string): Macro[] {
 export function useStoredMacros() {
   const [macros, setMacros] = useState<Macro[]>([]);
 
-  // Load macros from localStorage after mount. See app/page.tsx for the
-  // rationale on preferring post-mount hydration over lazy initializers in
-  // a Next.js SSR context.
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Load macros from localStorage after mount, and again when another tab
+  // writes them. See app/page.tsx for the rationale on preferring post-mount
+  // hydration over lazy initializers in a Next.js SSR context.
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(MACROS_STORAGE_KEY);
-      if (stored) {
-        // SSR-safe localStorage hydration; see app/page.tsx / eslint.config.mjs
-        // for why this pattern is legitimate without the React Compiler.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setMacros(parseStoredMacros(stored));
-      }
-    } catch (e) {
-      console.error('Failed to load macros:', e);
-    }
+    const load = () => {
+      const stored = readStoredMacros();
+      if (stored) setMacros(stored);
+    };
+    load();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === MACROS_STORAGE_KEY) load();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const saveMacros = useCallback((newMacros: Macro[]) => {
-    setMacros(newMacros);
+  // `update` is applied to the stored list, not to this tab's copy of it, so
+  // another tab's changes survive.
+  const saveMacros = useCallback((update: (current: Macro[]) => Macro[]): boolean => {
+    const next = update(readStoredMacros() ?? []);
     try {
-      localStorage.setItem(MACROS_STORAGE_KEY, JSON.stringify(newMacros));
+      localStorage.setItem(MACROS_STORAGE_KEY, JSON.stringify(next));
+      setSaveError(null);
+      setMacros(next);
+      return true;
     } catch (e) {
       console.error('Failed to save macros:', e);
+      setSaveError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   }, []);
 
-  return { macros, saveMacros };
+  return { macros, saveMacros, saveError };
+}
+
+/** The stored list, `[]` when corrupted, `null` when storage cannot be read. */
+function readStoredMacros(): Macro[] | null {
+  try {
+    const stored = localStorage.getItem(MACROS_STORAGE_KEY);
+    return stored ? parseStoredMacros(stored) : [];
+  } catch (e) {
+    console.error('Failed to load macros:', e);
+    return null;
+  }
 }

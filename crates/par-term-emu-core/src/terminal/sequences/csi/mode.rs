@@ -147,11 +147,24 @@ impl Terminal {
             6 => {
                 // Origin mode homes the cursor in both directions.
                 self.modes.origin_mode = enabled;
-                self.cursor.goto(0, 0); // Goto (0,0) within scroll region
+                // Home: the region's corner when origin mode confines to it
+                let top = if enabled {
+                    self.margins.scroll_region_top
+                } else {
+                    0
+                };
+                self.cursor.goto(self.margins.return_col(0, enabled), top);
             }
             7 => self.modes.auto_wrap = enabled,
             25 => self.cursor.visible = enabled,
-            69 => self.margins.use_lr_margins = enabled,
+            69 => {
+                self.margins.use_lr_margins = enabled;
+                if !enabled {
+                    self.pending_wrap = false;
+                    self.margins.left_margin = 0;
+                    self.margins.right_margin = self.size().0.saturating_sub(1);
+                }
+            }
             9 if enabled => self.modes.mouse_mode = MouseMode::X10,
             1000 if enabled => self.modes.mouse_mode = MouseMode::Normal,
             1002 if enabled => self.modes.mouse_mode = MouseMode::ButtonEvent,
@@ -208,7 +221,8 @@ impl Terminal {
                 self.sync_state.synchronized_updates = enabled;
                 if !enabled {
                     self.sync_state.sync_update_explicitly_disabled = true;
-                    self.flush_synchronized_updates();
+                    // The entry point running this parse delivers the events
+                    self.replay_synchronized_buffer();
                 }
             }
             80 => self.modes.sixel_display_mode = enabled,

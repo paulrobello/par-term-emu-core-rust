@@ -19,10 +19,7 @@ fn config_path_or_err() -> Result<std::path::PathBuf, String> {
 /// success is one line on stdout.
 pub(super) fn run_machine_command(args: MachineArgs) -> ExitCode {
     match run_machine(args.command) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
+        Ok(output) => super::runners::emit_stdout(&output),
         Err(err) => {
             eprintln!("par-mux: {err}");
             ExitCode::from(2)
@@ -62,6 +59,10 @@ fn run_machine(command: MachineCommand) -> Result<String, String> {
             Ok(out)
         }
         MachineCommand::Remove { label } => {
+            let machines = machines_from(&text)?;
+            if !machines.contains_key(&label) {
+                return Err(unknown(&label, &machines));
+            }
             let updated = remove_machine(&text, &label)?;
             write_config(&path, &updated)?;
             Ok(format!("machine {label} removed\n"))

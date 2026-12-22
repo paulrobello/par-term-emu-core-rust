@@ -243,7 +243,7 @@ These settings control potentially sensitive or insecure terminal features at th
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `allow_clipboard_read` | `bool` | `false` | Allow OSC 52 clipboard queries (security risk) |
-| `accept_osc7` | `bool` | `true` | Accept OSC 7 directory tracking |
+| `accept_osc7` | `bool` | `false` | Accept OSC 7 directory tracking |
 | `disable_insecure_sequences` | `bool` | `false` | Block OSC 8, 52, 9, 99, 777, and Sixel graphics |
 | `max_osc_data_length` | `usize` | `1048576` (1 MiB) | Cap on a single OSC sequence's payload (`DEFAULT_MAX_OSC_DATA_LENGTH`, QA-012/SEC-003); enforced incrementally — bytes past the cap never reach the parser and the sequence is dropped at dispatch |
 | `answerback_string` | `Option<String>` | `None` | Optional ENQ answerback payload returned via response buffer |
@@ -804,7 +804,7 @@ exit_on_shell_exit: true                  # Exit TUI when shell exits
 
 # --- Security & Advanced ---
 disable_insecure_sequences: false         # Block risky escape sequences
-accept_osc7: true                         # Directory tracking (OSC 7)
+accept_osc7: false                        # Directory tracking (OSC 7); off by default
 ```
 
 ---
@@ -849,6 +849,8 @@ term.process(b"\x1b[?1006h")  # SGR mouse encoding
 This is the one table of every environment variable the library, the `par-mux` binary, the `par-term-streamer` binary, and the shipped par-mux agent integrations read. Each area's guide keeps its own detail: [SECURITY.md](SECURITY.md#xtwinops-query-response-control) for `PAR_TERM_REPLY_XTWINOPS`, [MUX.md](MUX.md#agent-hook-reports) for the variables par-mux sets inside panes, and [STREAMING.md](STREAMING.md#command-line-options-and-environment-variables) for the streaming server options.
 
 One `[streaming]` setting deserves its own note beyond the table: **`allow-pane-create`** (streamer option `--allow-pane-create`, env `PAR_TERM_ALLOW_PANE_CREATE`, one of the `PAR_TERM_*` variables counted below). It lets writable clients create real panes on the backing mux daemon (`pane_create_request` runs `new-window -t <session>`, default shell only — no command passthrough, no split-window). Fail-closed: the default `false` refuses with error code `pane_create_disabled`; a read-only connection is refused `pane_create_read_only` regardless of the flag. Uncertain response: a drop between the daemon create and the reply leaves the pane existing, so a client that saw neither `pane_created` nor an error re-queries the mux tree snapshot instead of retrying blind — the request's `correlation_id` matches a late reply. Consumed by mux-xr (browser/Quest clients). Message detail: [STREAMING.md](STREAMING.md#command-line-options-and-environment-variables).
+
+An empty or blank **`api_key`** (streamer option `--api-key` or `--api-key-file`, env `PAR_TERM_API_KEY`, Python `StreamingConfig(api_key=…)`) is refused at startup. Leave it unset to disable API key auth.
 
 The former **`csp-allow-blob-connect`** (env `PAR_TERM_CSP_ALLOW_BLOB_CONNECT`, Python `StreamingConfig(allow_blob_connect_src=…)`) was removed: the served policy's `connect-src` now carries `blob:` unconditionally, because three.js GLTFLoader's embedded-texture path fetches `blob:` URLs under `connect-src` (card 01a1ff9b, requested by mux-xr) and `blob:` URLs are same-page ephemeral objects with no cross-origin reach. Superseding security review: Paul, 2026-11-22; the original opt-in review is card 01a19895bd (2026-11-01). A script still passing the old flag or kwarg errors at startup naming the removed option (`unexpected argument --csp-allow-blob-connect` from the CLI, `TypeError` from Python).
 

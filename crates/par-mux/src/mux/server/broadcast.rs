@@ -128,18 +128,10 @@ pub(super) fn dispatch_contained(
         dispatch_command(command, ctx, persist, issuer)
     })) {
         Ok(reply) => reply,
-        Err(payload) => {
-            let message = if let Some(s) = payload.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "unknown panic".to_string()
-            };
-            log::error!(
-                "par-mux: command {} panicked: {message}",
-                ctx.command_number
-            );
+        Err(_) => {
+            // Not the panic's message: it can quote pane content. The panic
+            // hook has already recorded where it happened.
+            log::error!("par-mux: command {} panicked", ctx.command_number);
             emit_block(ctx.command_number, "internal error", false)
         }
     }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from par_term_emu_core_rust import Terminal
 from par_term_emu_core_rust.observers import (
     on_bell,
@@ -247,3 +248,71 @@ class TestConvenienceWrappers:
         term.process(b"\x07")
         assert any(e["type"] == "bell" for e in events)
         term.remove_observer(observer_id)
+
+
+def test_callback_can_call_the_terminal():
+    """RC-094: the download example's shape works inside a callback."""
+    term = Terminal(80, 24)
+    seen = []
+    term.add_observer(lambda _e: seen.append(term.title()), kinds=["title_changed"])
+    term.process(b"\x1b]0;hello\x07")
+    assert seen == ["hello"]
+
+
+def test_callback_exit_propagates():
+    """RC-095: SystemExit raised in a callback reaches the caller."""
+    term = Terminal(80, 24)
+
+    def leave(_event):
+        raise SystemExit(3)
+
+    term.add_observer(leave, kinds=["title_changed"])
+    with pytest.raises(SystemExit):
+        term.process(b"\x1b]0;x\x07")
+
+
+def test_add_observer_rejects_bad_arguments():
+    """RC-160."""
+    term = Terminal(80, 24)
+    with pytest.raises(ValueError, match="title_changed"):
+        term.add_observer(lambda _e: None, kinds=["Bell"])
+    with pytest.raises(TypeError):
+        term.add_observer(5)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_callback_can_call_the_terminal_during_a_synchronized_update(
+    explicit: bool,
+) -> None:
+    """RC-094: each event arrives once, in order, with the terminal unborrowed."""
+    term = Terminal(80, 24)
+    seen: list[str] = []
+
+    def callback(event: dict) -> None:
+        term.set_answerback_string("x")
+        seen.append(event.get("title", event["type"]))
+
+    term.add_observer(callback, kinds=["title_changed", "bell"])
+    term.process(b"\x1b[?2026h")
+    term.process(b"\x1b]0;one\x07\x07\x1b]0;two\x07")
+    assert seen == []
+    if explicit:
+        term.flush_synchronized_updates()
+    else:
+        term.process(b"\x1b[?2026l")
+    term.process(b"x")
+    assert seen == ["one", "bell", "two"]
+
+
+def test_callback_exit_propagates_from_an_explicit_flush() -> None:
+    """RC-094: SystemExit raised during a flush reaches the caller."""
+    term = Terminal(80, 24)
+
+    def callback(event: dict) -> None:
+        raise SystemExit(3)
+
+    term.add_observer(callback, kinds=["bell"])
+    term.process(b"\x1b[?2026h")
+    term.process(b"\x07")
+    with pytest.raises(SystemExit):
+        term.flush_synchronized_updates()

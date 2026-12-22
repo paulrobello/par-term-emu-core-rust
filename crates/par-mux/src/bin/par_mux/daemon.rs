@@ -20,6 +20,16 @@ const STOP_DEADLINE: std::time::Duration = par_mux::mux::client::REPLY_TIMEOUT;
 #[cfg(unix)]
 const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A daemon start refused because the saved state is unusable and could not be
+/// moved out of the way: serving would overwrite it.
+fn state_unmovable(from: &std::path::Path, reason: &str) -> std::io::Error {
+    std::io::Error::other(format!(
+        "cannot start: saved state {} is unusable and cannot be set aside ({reason}); \
+         move it away, then start again",
+        from.display()
+    ))
+}
+
 /// PM-037: a daemon start whose state directory cannot be prepared used
 /// to die with a bare `Permission denied (os error 13)` — indistinguishable
 /// from a socket, config, or log failure. Name the directory, the state
@@ -338,7 +348,7 @@ pub(super) fn run_daemon(
     // agrees on the bare name.
     #[cfg(windows)]
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
-    let launch = DaemonLaunch::new(cli, path);
+    let mut launch = DaemonLaunch::new(cli, path);
     if launch.cli.stop || launch.cli.restart {
         // macOS: a launchd-managed daemon restarts through its job, not
         // stop-and-fork (the route below refuses nothing — it declines and
@@ -425,6 +435,9 @@ pub(super) fn run_daemon(
             return Ok(code);
         }
     }
+    // Before any thread exists, and only in the serving process: the attach
+    // client keeps its own panic handling.
+    install_daemon_panic_hook();
     // The serving process sets its allocator before any thread exists, so
     // the lines reach the daemon log in both the foreground and the
     // detached shape.
@@ -514,9 +527,33 @@ impl DaemonLaunch {
         }
     }
 
+    /// `--restart` without a `--state-dir` of its own continues in the
+    /// running daemon's, or refuses while that daemon is still up.
+    fn adopt_running_state_dir(&mut self) -> std::io::Result<()> {
+        if self.state_dir_pinned {
+            return Ok(());
+        }
+        let dir = super::runners::daemon_state_dir(&self.path).map_err(|err| {
+            std::io::Error::other(format!(
+                "not restarting: the daemon on {} did not say which state directory it \
+                 uses ({err}); pass --state-dir <DIR>",
+                self.path.display()
+            ))
+        })?;
+        let Some(dir) = dir.filter(|dir| !dir.is_empty()) else {
+            return Ok(());
+        };
+        eprintln!("par-mux: keeping the running daemon's state directory {dir}");
+        self.state_path =
+            par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), &self.path);
+        self.eff.state_dir = dir;
+        self.state_dir_pinned = true;
+        Ok(())
+    }
+
     /// `--stop` / the stop half of `--restart`. `Some` is the finished
     /// exit (`--stop`); `None` falls through to the restart's fresh start.
-    fn stop_phase(&self) -> std::io::Result<Option<std::process::ExitCode>> {
+    fn stop_phase(&mut self) -> std::io::Result<Option<std::process::ExitCode>> {
         // The suicide guard (card 01a18000): a --stop typed inside a pane
         // kills the daemon hosting the caller's own shell. Refuse while
         // the caller sits in the pane of the daemon being stopped, unless
@@ -532,6 +569,11 @@ impl DaemonLaunch {
             ) {
                 return Err(std::io::Error::other(reason));
             }
+        }
+        // Before the stop: afterwards nobody can be asked which directory
+        // holds the tree the fresh daemon must restore.
+        if self.cli.restart {
+            self.adopt_running_state_dir()?;
         }
         // PM-029: the fallback pid source for a stop refused at the reader
         // limit — the registry entry this daemon keeps beside its state.
@@ -705,6 +747,11 @@ impl DaemonLaunch {
                     // is already in the wrapper and never hands off again.
                     cmd.arg("--par-mux-in-app-wrapper");
                     cmd.args(std::env::args_os().skip(1));
+                    // A directory adopted from the daemon just stopped is on
+                    // no command line yet.
+                    if self.cli.restart && self.state_dir_pinned {
+                        cmd.arg("--state-dir").arg(&self.eff.state_dir);
+                    }
                     let err = std::os::unix::process::CommandExt::exec(&mut cmd);
                     log::warn!("par-mux: app hand-off failed ({err}); starting the bare daemon");
                 }
@@ -748,18 +795,23 @@ impl DaemonLaunch {
     /// outcome fails loudly instead of reporting a restart that never
     /// happened.
     #[cfg(target_os = "macos")]
-    fn launchd_restart_phase(&self) -> std::io::Result<Option<std::process::ExitCode>> {
+    fn launchd_restart_phase(&mut self) -> std::io::Result<Option<std::process::ExitCode>> {
         if self.cli.foreground {
             return Ok(None);
         }
         let Some(job) = launchd_restart_job(&self.path) else {
             return Ok(None);
         };
+        // Before the route is chosen: a kickstarted job runs its own command
+        // line and never sees a directory adopted from the running daemon.
+        let pinned = self.state_dir_pinned;
+        self.adopt_running_state_dir()?;
+        let adopted = !pinned && self.state_dir_pinned;
         // The job's own instance takes the legacy restart below: a kickstart
         // would kill this process mid-route. The legacy path stops whatever
         // serves the socket, then serves in place (the detach phase knows
         // this process is the job's instance).
-        if !restart_routes_through_job(&launchd_job(&job)) {
+        if !restart_routes_through_job(&launchd_job(&job), adopted) {
             return Ok(None);
         }
         let pre_stamp = query_daemon_stamp(&self.path);
@@ -923,6 +975,7 @@ impl DaemonLaunch {
                                 ) {
                                     Ok(tree) => Some(tree),
                                     Err(retry_err) => {
+                                        par_mux::mux::persist::preserve_lastgood(&state_path);
                                         log::warn!(
                                             "par-mux: recovery-tier restore failed                                              ({retry_err}); starting fresh"
                                         );
@@ -930,12 +983,18 @@ impl DaemonLaunch {
                                     }
                                 }
                             }
+                            par_mux::mux::persist::Loaded::Unmovable { from, reason } => {
+                                return Err(state_unmovable(&from, &reason));
+                            }
                             _ => None,
                         }
                     }
                 }
             }
             par_mux::mux::persist::Loaded::Quarantined { .. } => None,
+            par_mux::mux::persist::Loaded::Unmovable { from, reason } => {
+                return Err(state_unmovable(&from, &reason));
+            }
         };
 
         // bind refuses a path a live server already owns, so a racing auto-spawn
@@ -1052,7 +1111,8 @@ impl Serving {
         }
 
         update_cli::start_auto_update(&path);
-        server.run_persisting(state_path);
+        let served = server.try_run_persisting(state_path);
+        par_mux::mux::plugins::kill_running_hooks();
         // PM-041: a clean stop leaves no endpoint sockets behind — a
         // connected endpoint client can hold a PaneEndpoint clone past the
         // tree's drop window, skipping its Drop's unlink before process
@@ -1073,6 +1133,7 @@ impl Serving {
         if let Some(guard) = &otel_guard {
             guard.shutdown();
         }
+        served?;
         Ok(std::process::ExitCode::SUCCESS)
     }
 }
@@ -1279,8 +1340,13 @@ impl LaunchdJob {
 /// loaded, and launchd does not run THIS process as it — its own instance
 /// would be killed by its own kickstart, mid-route.
 #[cfg(target_os = "macos")]
-pub(super) fn restart_routes_through_job(job: &LaunchdJob) -> bool {
-    matches!(job, LaunchdJob::Loaded { .. }) && !job.runs_this_process()
+pub(super) fn restart_routes_through_job(job: &LaunchdJob, adopted_state_dir: bool) -> bool {
+    // An adopted directory is safe with the job only when the job is what
+    // runs now, so that its command line already leads there.
+    let idle = matches!(job, LaunchdJob::Loaded { instance: None });
+    matches!(job, LaunchdJob::Loaded { .. })
+        && !job.runs_this_process()
+        && !(adopted_state_dir && idle)
 }
 
 /// Ask launchd about `job`. Best-effort, like the loaded probe it replaces:
@@ -1554,6 +1620,25 @@ extern "C" fn on_sigterm(_signum: i32) {
     }
 }
 
+/// Record a panic by thread and source location only. The default hook prints
+/// the message, and a string-slicing panic quotes the string: in the daemon
+/// that is terminal output, which may hold secrets, going into the log.
+fn install_daemon_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write as _;
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        let location = info
+            .location()
+            .map_or_else(|| "an unknown location".to_string(), ToString::to_string);
+        // Not eprintln!: a failed write there would panic inside the hook.
+        let _ = writeln!(
+            std::io::stderr(),
+            "par-mux: thread '{name}' panicked at {location} (message withheld)"
+        );
+    }));
+}
+
 /// Install the daemon's signal dispositions. SIGTERM requests the clean
 /// shutdown (it wakes the accept loop through the server's wake pipe, so
 /// no SA_RESTART subtleties are involved); the terminal-generated set is
@@ -1564,6 +1649,9 @@ extern "C" fn on_sigterm(_signum: i32) {
 /// client socket closing mid-write. SIGUSR1, SIGUSR2 and SIGALRM are
 /// ignored as well: nothing in the daemon uses them, and with the default
 /// disposition a stray one terminated the process without the final save.
+/// SIGXFSZ is caught and dropped rather than ignored: a save past
+/// `RLIMIT_FSIZE` then fails with `EFBIG`, and exec returns a caught signal
+/// to its default, so pane and hook processes keep theirs.
 #[cfg(unix)]
 fn install_signal_handlers() -> std::io::Result<()> {
     use nix::sys::signal::{self, SaFlags, SigAction, SigHandler};
@@ -1594,6 +1682,14 @@ fn install_signal_handlers() -> std::io::Result<()> {
         // requirement applies.
         unsafe { signal::sigaction(discarded, &ignore) }.map_err(std::io::Error::other)?;
     }
+    extern "C" fn on_file_size_limit(_: libc::c_int) {}
+    let caught = SigAction::new(
+        SigHandler::Handler(on_file_size_limit),
+        SaFlags::SA_RESTART,
+        signal::SigSet::empty(),
+    );
+    // SAFETY: the handler does nothing, so it is async-signal-safe.
+    unsafe { signal::sigaction(signal::SIGXFSZ, &caught) }.map_err(std::io::Error::other)?;
     Ok(())
 }
 
@@ -1748,6 +1844,7 @@ mod signal_tests {
             signal::SIGUSR1,
             signal::SIGUSR2,
             signal::SIGALRM,
+            signal::SIGXFSZ,
         ] {
             // SAFETY: raise takes only the signal number and cannot fail
             // for a delivered, ignored signal.
@@ -1976,5 +2073,62 @@ mod stop_daemon_tests {
         let err = mid_stop_connection_error(&gone, err)
             .expect_err("an unrelated error propagates untouched");
         assert_eq!(err.to_string(), "unrelated");
+    }
+}
+
+#[cfg(test)]
+mod panic_hook_tests {
+    use super::run_daemon;
+    use clap::Parser as _;
+
+    /// Run in a child: the hook is process-wide, and the panic message must
+    /// be looked for on the real stderr.
+    #[test]
+    fn a_daemon_panic_logs_the_location_and_not_the_message() {
+        const CHILD: &str = "PAR_MUX_TEST_PANIC_CHILD";
+        const MARKER: &str = "secret-terminal-output-7f3a";
+        if let Some(dir) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            // The real daemon start, stopped by a state directory that is a
+            // file: the hook must be in place by then.
+            let state = dir.join("not-a-directory");
+            std::fs::write(&state, b"").expect("file");
+            let socket = dir.join("panic.sock");
+            let cli = super::super::Cli::try_parse_from([
+                "par-mux".as_ref(),
+                "--foreground".as_ref(),
+                "--socket".as_ref(),
+                socket.as_os_str(),
+                "--state-dir".as_ref(),
+                state.as_os_str(),
+            ])
+            .expect("parses");
+            run_daemon(cli, socket).expect_err("the start fails");
+            let _ = std::thread::Builder::new()
+                .name("pty-reader".into())
+                .spawn(|| panic!("byte index 3 is not a char boundary of `{MARKER}`"))
+                .expect("thread spawns")
+                .join();
+            return;
+        }
+        let module = module_path!();
+        let filter = format!(
+            "{}::a_daemon_panic_logs_the_location_and_not_the_message",
+            module.split_once("::").map_or(module, |(_, rest)| rest)
+        );
+        let dir = tempfile::tempdir().expect("temp dir");
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([filter.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, dir.path())
+            .env("HOME", dir.path())
+            .env("PAR_MUX_CONFIG", dir.path().join("config.toml"))
+            .env("PAR_MUX_NO_APP_WRAPPER", "1")
+            .env_remove("PAR_MUX_SOCKET")
+            .output()
+            .expect("the child runs");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert!(log.contains("thread 'pty-reader' panicked at"), "{log}");
+        assert!(log.contains("daemon.rs:"), "{log}");
+        assert!(!log.contains(MARKER), "{log}");
     }
 }

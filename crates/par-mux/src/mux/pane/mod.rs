@@ -40,6 +40,9 @@ use std::sync::Arc;
 /// without changing this struct.
 pub struct MuxPane {
     id: PaneId,
+    /// The saved record of a pane a restore could not spawn. The pane is
+    /// held dead, and saves write this record back so a later start retries.
+    pub(crate) unrestored: Option<std::sync::Arc<crate::mux::persist::PersistPane>>,
     /// Windows: the threadpool wait that reports the session's exit, which
     /// the ConPTY reader never does. Declared before `session` so it is
     /// released first: the wait needs its handle of the process open until

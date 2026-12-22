@@ -184,6 +184,7 @@ parking_lot = { workspace = true }
 # (src/streaming/config.rs, auth paths). Optional so headless profiles
 # (sim/rust-only/mux) pull neither.
 subtle = { version = "2.6.1", optional = true }
+getrandom = { version = "0.3", optional = true }
 zeroize = { version = "1.8.2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -273,7 +274,7 @@ screenshot = ["par-term-emu-core/screenshot"]
 pty_session = ["par-term-emu-core/pty_session"]
 # Library streaming: WebSocket/protobuf server for embedders. Excludes the
 # binary-only deps (clap/anyhow/tracing/reqwest/tar) — see `streaming-bin`.
-streaming = ["par-term-emu-derive", "tokio", "tokio-tungstenite", "axum", "tower", "tower-http", "futures-util", "prost", "rustls", "tokio-rustls", "axum-server", "bcrypt", "md-5", "sha1", "sysinfo", "subtle", "zeroize"]
+streaming = ["par-term-emu-derive", "tokio", "tokio-tungstenite", "axum", "tower", "tower-http", "futures-util", "prost", "rustls", "tokio-rustls", "axum-server", "bcrypt", "md-5", "sha1", "sysinfo", "subtle", "zeroize", "getrandom"]
 
 # Standalone `par-term-streamer` binary only (ARC-015): CLI/logging/download
 # deps the library streaming module never uses. Depends on `streaming`.

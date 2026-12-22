@@ -10,6 +10,12 @@
 use super::metrics::{BenchmarkCategory, BenchmarkResult, BenchmarkSuite};
 use super::Terminal;
 
+/// A benchmark that writes runs here, never on the caller's screen.
+fn scratch_terminal(term: &Terminal) -> Terminal {
+    let (cols, rows) = term.size();
+    Terminal::new(cols, rows)
+}
+
 /// Benchmarks operations on a [`Terminal`] (rendering scan, parsing, grid ops).
 ///
 /// Stateless by construction — call as `TerminalBenchmarks::benchmark_parsing(&mut term, ...)`.
@@ -39,7 +45,7 @@ impl TerminalBenchmarks {
         }
 
         let total_time = start.elapsed().as_micros() as u64;
-        let avg_time = total_time / iterations;
+        let avg_time = total_time / iterations.max(1);
 
         BenchmarkResult {
             category: BenchmarkCategory::Rendering,
@@ -60,13 +66,14 @@ impl TerminalBenchmarks {
 
     /// Run parsing benchmark
     pub fn benchmark_parsing(term: &mut Terminal, text: &str, iterations: u64) -> BenchmarkResult {
+        let mut scratch = scratch_terminal(term);
         let start = std::time::Instant::now();
         let bytes = text.as_bytes();
         for _ in 0..iterations {
-            term.process(bytes);
+            scratch.process(bytes);
         }
         let total_time = start.elapsed().as_micros() as u64;
-        let avg_time = total_time / iterations;
+        let avg_time = total_time / iterations.max(1);
 
         BenchmarkResult {
             category: BenchmarkCategory::Parsing,
@@ -87,13 +94,14 @@ impl TerminalBenchmarks {
 
     /// Run grid operations benchmark
     pub fn benchmark_grid_ops(term: &mut Terminal, iterations: u64) -> BenchmarkResult {
+        let mut scratch = scratch_terminal(term);
         let start = std::time::Instant::now();
         for _ in 0..iterations {
             // Perform various grid ops
-            term.grid.clear();
+            scratch.grid.clear();
         }
         let total_time = start.elapsed().as_micros() as u64;
-        let avg_time = total_time / iterations;
+        let avg_time = total_time / iterations.max(1);
 
         BenchmarkResult {
             category: BenchmarkCategory::GridOps,

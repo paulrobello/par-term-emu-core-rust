@@ -431,7 +431,10 @@ pub(super) fn run(mut cli: Cli, mode: Mode) -> ExitCode {
         Mode::Status(path) => run_status(&path),
         Mode::Ls(path) => run_command(&path, "list-sessions"),
         Mode::Machine(args) => run_machine_command(args),
-        Mode::Plugin(args) => run_plugin_command(args),
+        Mode::Plugin(args) => {
+            let named = cli.socket.is_some() || cli.name.is_some();
+            run_plugin_command(args, &resolve_cli_socket(&cli), named)
+        }
         Mode::Update(args, socket) => run_update_command(args, socket),
         Mode::PaneStream { args, control } => run_pane_stream(&mut cli, args, control),
         #[cfg(feature = "attach")]

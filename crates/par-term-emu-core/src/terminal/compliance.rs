@@ -57,27 +57,185 @@ pub struct ComplianceReport {
     pub compliance_percent: f64,
 }
 
+/// What a check reads back after sending its sequences.
+enum Probe {
+    /// The replies the terminal sends.
+    Reply,
+    /// The text of the first screen row, trailing blanks removed.
+    Row,
+    /// The window title.
+    Title,
+}
+
+struct Check {
+    level: ComplianceLevel,
+    name: &'static str,
+    category: &'static str,
+    send: &'static str,
+    probe: Probe,
+    expected: &'static str,
+}
+
+impl Check {
+    fn run(&self) -> ComplianceTest {
+        let mut term = Terminal::new(80, 24);
+        term.process(self.send.as_bytes());
+        let actual = match self.probe {
+            Probe::Reply => String::from_utf8_lossy(&term.drain_responses()).into_owned(),
+            Probe::Row => term.active_grid().row_text(0).trim_end().to_string(),
+            Probe::Title => term.title().to_string(),
+        };
+        ComplianceTest {
+            name: self.name.to_string(),
+            category: self.category.to_string(),
+            passed: actual == self.expected,
+            expected: self.expected.escape_default().to_string(),
+            actual: actual.escape_default().to_string(),
+            notes: None,
+        }
+    }
+}
+
+macro_rules! check {
+    ($level:ident, $category:literal, $name:literal, $send:literal, $probe:ident, $expected:literal) => {
+        Check {
+            level: ComplianceLevel::$level,
+            name: $name,
+            category: $category,
+            send: $send,
+            probe: Probe::$probe,
+            expected: $expected,
+        }
+    };
+}
+
+const CHECKS: &[Check] = &[
+    check!(
+        VT52,
+        "Cursor",
+        "Direct cursor address",
+        "\x1b[?2l\x1bY !x",
+        Row,
+        " x"
+    ),
+    check!(
+        VT100,
+        "Cursor",
+        "Cursor Position",
+        "\x1b[5;10H\x1b[6n",
+        Reply,
+        "\x1b[5;10R"
+    ),
+    check!(
+        VT100,
+        "Erase",
+        "Erase in line",
+        "abcdef\x1b[1;4H\x1b[K",
+        Row,
+        "abc"
+    ),
+    check!(
+        VT100,
+        "Margins",
+        "Scroll region",
+        "\x1b[2;4r\x1b[4;1H\n\x1b[6n",
+        Reply,
+        "\x1b[4;1R"
+    ),
+    check!(
+        VT220,
+        "Editing",
+        "Insert characters",
+        "abc\r\x1b[2@",
+        Row,
+        "  abc"
+    ),
+    check!(
+        VT220,
+        "Erase",
+        "Erase characters",
+        "abcdef\r\x1b[2X",
+        Row,
+        "  cdef"
+    ),
+    check!(
+        VT320,
+        "Report",
+        "Request scroll region",
+        "\x1b[2;4r\x1bP$qr\x1b\\",
+        Reply,
+        "\x1bP1$r2;4r\x1b\\"
+    ),
+    check!(
+        VT420,
+        "Rectangle",
+        "Fill rectangle",
+        "\x1b[88;1;1;1;3$x",
+        Row,
+        "XXX"
+    ),
+    check!(
+        VT420,
+        "Margins",
+        "Return to left margin",
+        "\x1b[?69h\x1b[3;6s\x1b[1;5H\rX",
+        Row,
+        "  X"
+    ),
+    check!(
+        VT520,
+        "Report",
+        "Request cursor style",
+        "\x1b[4 q\x1bP$q q\x1b\\",
+        Reply,
+        "\x1bP1$r4 q\x1b\\"
+    ),
+    check!(
+        XTerm,
+        "OSC",
+        "Window title",
+        "\x1b]2;probe\x07",
+        Title,
+        "probe"
+    ),
+    check!(
+        XTerm,
+        "Screen",
+        "Alternate screen",
+        "main\x1b[?1049halt\x1b[?1049l",
+        Row,
+        "main"
+    ),
+];
+
 impl Terminal {
     // === Feature 29: Terminal Compliance Testing ===
 
     /// Run compliance tests for a specific VT level
+    ///
+    /// Each check sends its sequences to a new 80x24 terminal, so this one is
+    /// not changed. A level runs its own checks and those of the levels below
+    /// it (VT52 mode only at the VT52 level). The set is a smoke test of
+    /// representative sequences, not a full conformance suite.
     pub fn test_compliance(&mut self, level: ComplianceLevel) -> ComplianceReport {
-        // Add basic tests (all levels should support)
-        let tests = vec![ComplianceTest {
-            name: "Cursor Position".to_string(),
-            category: "Cursor".to_string(),
-            passed: true,
-            expected: "Success".to_string(),
-            actual: "Success".to_string(),
-            notes: None,
-        }];
+        let tests: Vec<ComplianceTest> = CHECKS
+            .iter()
+            .filter(|check| {
+                if check.level == ComplianceLevel::VT52 {
+                    level == ComplianceLevel::VT52
+                } else {
+                    check.level <= level
+                }
+            })
+            .map(Check::run)
+            .collect();
 
         let passed = tests.iter().filter(|t| t.passed).count();
         let failed = tests.len() - passed;
-        let compliance_percent = if !tests.is_empty() {
-            (passed as f64 / tests.len() as f64) * 100.0
+        let compliance_percent = if tests.is_empty() {
+            0.0
         } else {
-            100.0
+            (passed as f64 / tests.len() as f64) * 100.0
         };
 
         ComplianceReport {
@@ -132,7 +290,7 @@ mod tests {
     use crate::terminal::Terminal;
 
     #[test]
-    fn test_compliance_seeds_a_passing_report() {
+    fn test_compliance_reports_each_check() {
         let mut term = Terminal::new(80, 24);
         let report = term.test_compliance(ComplianceLevel::VT100);
 
@@ -140,9 +298,13 @@ mod tests {
         assert_eq!(report.level, ComplianceLevel::VT100);
         assert!(!report.tests.is_empty());
         assert_eq!(report.passed + report.failed, report.tests.len());
-        // The single seeded test passes, so the percentage is 100.
-        assert_eq!(report.compliance_percent, 100.0);
-        assert_eq!(report.failed, 0);
+        for test in &report.tests {
+            assert!(
+                test.passed,
+                "{}: {} != {}",
+                test.name, test.actual, test.expected
+            );
+        }
     }
 
     #[test]

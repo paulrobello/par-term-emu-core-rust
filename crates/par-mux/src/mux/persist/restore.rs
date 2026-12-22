@@ -3,10 +3,11 @@
 //! (D3.5: spawn first, restore second).
 
 use super::format::{
-    clamp_restored_grid_dims, clamp_restored_window_size, unix_ms, PersistAgentSession,
-    PersistError, PersistPane, PersistSession, PersistState, PersistWindow, FORMAT_VERSION,
-    RESTORABLE_FORMAT_VERSIONS,
+    clamp_restored_cell_clusters, clamp_restored_grid_dims, clamp_restored_window_size, unix_ms,
+    PersistAgentSession, PersistError, PersistPane, PersistSession, PersistState, PersistWindow,
+    FORMAT_VERSION, RESTORABLE_FORMAT_VERSIONS,
 };
+use super::read::{parse_state_json, read_state_bytes};
 use super::save::{kept_snapshots, lastgood_path, state_has_panes};
 use crate::mux::agent_resume::resume_invocation;
 use crate::mux::ids::{IdAllocator, PaneId, SessionId, WindowId, WorkspaceId};
@@ -211,7 +212,7 @@ impl MuxTree {
                          superseded by another pane; restored as a shell\r\n"
                             .to_string()
                     });
-                    let created = spawn_restored_pane(
+                    let mut created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
                         window.id,
@@ -222,13 +223,28 @@ impl MuxTree {
                         agent_resume_prompt,
                         &mut cwd_fallbacks,
                     )?;
+                    if let Some(error) = created.restore_error.take() {
+                        log::warn!(
+                            "par-mux: pane %{} could not be restored ({error}); it is held \
+                             dead and its saved state is kept for the next start",
+                            pane.id
+                        );
+                        let mut record = pane.clone();
+                        record.terminal = None;
+                        created.pane.unrestored = Some(std::sync::Arc::new(record));
+                        cwd_fallbacks.entry(pane.id).or_default().push_str(&format!(
+                            "\r\npar-mux: this pane could not be restored ({}); its saved \
+                             state is kept and the next daemon start retries it\r\n",
+                            crate::mux::strip_controls(&error)
+                        ));
+                    }
                     if let Some((_, note)) = demoted {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
                     if let Some(note) = superseded_note {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
-                    panes.insert(PaneId(pane.id), created);
+                    panes.insert(PaneId(pane.id), created.pane);
                 }
                 for pane in &window.panes {
                     let restored = panes.get(&PaneId(pane.id)).expect("just inserted above");
@@ -442,6 +458,26 @@ fn demote_duplicate_claim(pane: &PersistPane, winner: u32) -> (PersistPane, Stri
     (demoted, note)
 }
 
+/// One restored pane and, when no process could be spawned for it, why.
+struct Restored {
+    pane: crate::mux::pane::MuxPane,
+    restore_error: Option<String>,
+}
+
+/// Whether a spawn failed for want of a host resource. Such a failure says
+/// nothing about the command, so no other command is tried in its place.
+fn is_resource_shortage(error: &crate::mux::pane::MuxError) -> bool {
+    let text = error.to_string();
+    matches!(error, crate::mux::pane::MuxError::FdReserveSpent)
+        || [
+            "Too many open files",
+            "temporarily unavailable",
+            "allocate memory",
+        ]
+        .iter()
+        .any(|shortage| text.contains(shortage))
+}
+
 /// Spawn one persisted pane's replacement: a processless held-dead pane
 /// for a dead entry (ARC-114), else a live process — the agent's resume
 /// invocation when one builds, the original command otherwise — in the
@@ -459,7 +495,7 @@ fn spawn_restored_pane(
     agent_append: &crate::mux::config::AgentAppend,
     agent_resume_prompt: &str,
     cwd_fallbacks: &mut HashMap<u32, String>,
-) -> Result<crate::mux::pane::MuxPane, PersistError> {
+) -> Result<Restored, PersistError> {
     // The effective command (D6.3): a resumable agent session rewrites
     // what the pane respawns as. The start-command choice (the pane's own
     // `--restore start-command` flag, or its workspace's
@@ -568,6 +604,8 @@ fn spawn_restored_pane(
         .map(|env| super::format::strip_agent_env_for_persistence(env.clone()))
         .unwrap_or_default();
     spawn_env.extend(session.env.clone());
+    // A NUL cannot cross exec, and one bad value must not fail the spawn.
+    spawn_env.retain(|name, value| !name.contains('\0') && !value.contains('\0'));
     let resume_env = if via_start_command {
         pane.agent_session
             .as_ref()
@@ -591,25 +629,46 @@ fn spawn_restored_pane(
         // bytes land in the grid that clients seed from.
         output: None,
     };
+    let mut restore_error = None;
     let mut created = if pane.dead {
         factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, pane.exit_code)?
     } else {
-        match resume_argv {
-            Some(argv) => {
-                let mut created =
-                    factory.create_argv_pane(PaneId(pane.id), cols, rows, &argv, &context)?;
-                // The factory records the GENERATED wrapper it executed as
-                // the pane's start command; the respawn default must stay
-                // the pane's persisted ORIGINAL command (sanitized above),
-                // so a later restart without a live claim respawns the
-                // shell instead of the wrapper's frozen `--resume` id
-                // (card 01a1a75c).
-                created.set_spawn_command(spawn_command.map(str::to_string));
-                created
+        let resumed = resume_argv.map(|argv| {
+            factory
+                .create_argv_pane(PaneId(pane.id), cols, rows, &argv, &context)
+                .map(|mut created| {
+                    // The factory records the GENERATED wrapper it executed as
+                    // the pane's start command; the respawn default must stay
+                    // the pane's persisted ORIGINAL command (sanitized above),
+                    // so a later restart without a live claim respawns the
+                    // shell instead of the wrapper's frozen `--resume` id
+                    // (card 01a1a75c).
+                    created.set_spawn_command(spawn_command.map(str::to_string));
+                    created
+                })
+        });
+        let original = || factory.create_pane(PaneId(pane.id), cols, rows, spawn_command, &context);
+        let spawned = match resumed {
+            None => original(),
+            Some(Err(err)) if !is_resource_shortage(&err) => {
+                log::warn!(
+                    "par-mux: pane %{}'s agent could not be resumed ({err}); running its \
+                     original command",
+                    pane.id
+                );
+                original()
             }
-            None => factory.create_pane(PaneId(pane.id), cols, rows, spawn_command, &context)?,
+            Some(outcome) => outcome,
+        };
+        match spawned {
+            Ok(created) => created,
+            Err(err) => {
+                restore_error = Some(err.to_string());
+                factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, None)?
+            }
         }
     };
+    let held = pane.dead || restore_error.is_some();
     if let Some(agent_session) = &pane.agent_session {
         restore_agent_claim(&mut created, agent_session);
     } else if !pane.dead {
@@ -653,7 +712,7 @@ fn spawn_restored_pane(
     // persisted cwd the restore just used (None only when the state had
     // none and the factory default answered).
     created.set_spawn_cwd(cwd.as_deref());
-    if pane.dead {
+    if held {
         // `begin_respawn` reads the pane's cwd from the terminal's OSC 7
         // state (the dead pane has no child to ask), and the next save
         // captures it from the same place — so the persisted cwd is
@@ -666,7 +725,10 @@ fn spawn_restored_pane(
             });
         }
     }
-    Ok(created)
+    Ok(Restored {
+        pane: created,
+        restore_error,
+    })
 }
 
 /// The agent kind a restored pane's invocation names, when the scrape
@@ -820,7 +882,8 @@ fn restore_pane_screen(
         // like the window size, so clamp them before
         // `restore_for_new_process` adopts them.
         clamp_restored_grid_dims(&mut snapshot);
-        if pane.dead {
+        clamp_restored_cell_clusters(&mut snapshot);
+        if pane.dead || restored_pane.unrestored.is_some() {
             // No new process to protect: the frozen screen returns exactly
             // as the client saw it, modes and alt screen included.
             restored.restore_from_snapshot(snapshot);
@@ -865,10 +928,10 @@ fn restored_window(window: &PersistWindow, cols: u16, rows: u16) -> MuxWindow {
 /// persistence's third recovery tier, after the state file and `.lastgood`.
 fn load_newest_snapshot(target: &Path) -> Option<PersistState> {
     for path in kept_snapshots(target).into_iter().rev() {
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok(bytes) = read_state_bytes(&path) else {
             continue;
         };
-        let Ok(state) = serde_json::from_slice::<PersistState>(&bytes) else {
+        let Ok(state) = parse_state_json::<PersistState>(&bytes) else {
             continue;
         };
         if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state) {
@@ -889,6 +952,14 @@ pub enum Loaded {
     Fresh,
     /// A readable, current-version state a rebuild can start from.
     State(Box<PersistState>),
+    /// An unusable state file could not be moved aside, so a daemon serving
+    /// now would save over it.
+    Unmovable {
+        /// The state-file path.
+        from: PathBuf,
+        /// Why neither the read nor the move worked.
+        reason: String,
+    },
     /// A file existed but was corrupt or carried an unknown version; it has
     /// been renamed aside and the daemon starts fresh (D3.2: unreadable
     /// state never blocks startup — match tmux).
@@ -920,7 +991,7 @@ fn with_env_sidecars(mut state: PersistState, target: &Path) -> PersistState {
 /// daemon's stop, and the empty tree those deaths persisted is not the
 /// layout the user should lose.
 pub fn load_or_quarantine(target: &Path) -> Loaded {
-    let bytes = match fs::read(target) {
+    let bytes = match read_state_bytes(target) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
         // Unreadable is not absent: the file is evidence of a tree this
@@ -928,7 +999,7 @@ pub fn load_or_quarantine(target: &Path) -> Loaded {
         Err(err) => return quarantine(target, PersistError::Io(err)),
     };
 
-    let reason = match serde_json::from_slice::<PersistState>(&bytes) {
+    let reason = match parse_state_json::<PersistState>(&bytes) {
         Ok(state) if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) => {
             if !state_has_panes(&state) {
                 if let Some(good) = load_lastgood(target) {
@@ -969,6 +1040,7 @@ fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
     let to = PathBuf::from(name);
     match fs::rename(target, &to) {
         Ok(()) => {
+            preserve_sidecars(target, &to);
             log::warn!(
                 "par-mux: state {} was unreadable ({reason}); quarantined as {}",
                 target.display(),
@@ -996,8 +1068,61 @@ fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
                 "par-mux: state {} was unreadable ({reason}) and could not be quarantined: {err}",
                 target.display()
             );
-            Loaded::Fresh
+            Loaded::Unmovable {
+                from: target.to_path_buf(),
+                reason: format!("{reason}; quarantine failed: {err}"),
+            }
         }
+    }
+}
+
+/// Keep the grid and env files a quarantined state refers to: the next
+/// save's collection would delete them. Best-effort.
+fn preserve_sidecars(target: &Path, quarantined: &Path) {
+    let stores = [
+        (
+            super::grid_store::grid_store_dir(target),
+            super::grid_store::grid_store_dir(quarantined),
+        ),
+        (
+            super::env_store::env_store_dir(target),
+            super::env_store::env_store_dir(quarantined),
+        ),
+    ];
+    for (from, to) in stores {
+        let Ok(entries) = fs::read_dir(&from) else {
+            continue;
+        };
+        if let Err(err) = super::state_file::create_private_dir_all(&to) {
+            log::warn!("par-mux: cannot preserve {}: {err}", from.display());
+            continue;
+        }
+        for entry in entries.flatten() {
+            // Every store write renames a new file into place, so a hard
+            // link keeps these bytes.
+            let kept = to.join(entry.file_name());
+            if let Err(err) = fs::hard_link(entry.path(), &kept)
+                .or_else(|_| fs::copy(entry.path(), &kept).map(drop))
+            {
+                log::warn!("par-mux: cannot preserve {}: {err}", entry.path().display());
+            }
+        }
+    }
+}
+
+/// Move the last-good copy of `target` aside when a restore could not use it,
+/// so later saves neither replace nor remove it.
+pub fn preserve_lastgood(target: &Path) {
+    let lastgood = lastgood_path(target);
+    let mut name = target.as_os_str().to_os_string();
+    name.push(format!(".quarantine-{}.lastgood", unix_ms()));
+    match fs::rename(&lastgood, &name) {
+        Ok(()) => log::warn!(
+            "par-mux: the unused last-good state is kept as {}",
+            Path::new(&name).display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => log::warn!("par-mux: cannot set aside {}: {err}", lastgood.display()),
     }
 }
 
@@ -1005,8 +1130,8 @@ fn quarantine(target: &Path, reason: impl std::fmt::Display) -> Loaded {
 /// derived cache, not evidence: corrupt or missing degrades to `None`
 /// silently rather than quarantining.
 fn load_lastgood(target: &Path) -> Option<PersistState> {
-    let bytes = fs::read(lastgood_path(target)).ok()?;
-    let state = serde_json::from_slice::<PersistState>(&bytes).ok()?;
+    let bytes = read_state_bytes(&lastgood_path(target)).ok()?;
+    let state = parse_state_json::<PersistState>(&bytes).ok()?;
     (RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) && state_has_panes(&state))
         .then_some(state)
 }
@@ -1035,11 +1160,12 @@ pub enum StatePeek {
 /// without quarantining or otherwise mutating it. A read or parse failure
 /// here stays a classification, never an error.
 pub fn peek_state(target: &Path) -> StatePeek {
-    let bytes = match fs::read(target) {
+    let bytes = match read_state_bytes(target) {
         Ok(bytes) => bytes,
-        Err(_) => return StatePeek::Missing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return StatePeek::Missing,
+        Err(_) => return StatePeek::Unreadable,
     };
-    match serde_json::from_slice::<PersistState>(&bytes) {
+    match parse_state_json::<PersistState>(&bytes) {
         Ok(state) if RESTORABLE_FORMAT_VERSIONS.contains(&state.format_version) => {
             if state_has_panes(&state) || load_lastgood(target).is_some() {
                 StatePeek::Populated

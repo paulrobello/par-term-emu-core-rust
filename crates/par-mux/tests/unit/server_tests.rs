@@ -1036,7 +1036,7 @@ fn a_listener_fault_still_performs_the_final_save() {
             1,
             "the fault-exit save captured the session"
         ),
-        Loaded::Fresh | Loaded::Quarantined { .. } => panic!(
+        Loaded::Fresh | Loaded::Quarantined { .. } | Loaded::Unmovable { .. } => panic!(
             "no state was saved on the listener fault at {}",
             state_path.display()
         ),
@@ -1118,7 +1118,7 @@ fn a_listener_fault_exits_even_with_a_silent_connected_client() {
             1,
             "the fault-exit save captured the session"
         ),
-        Loaded::Fresh | Loaded::Quarantined { .. } => panic!(
+        Loaded::Fresh | Loaded::Quarantined { .. } | Loaded::Unmovable { .. } => panic!(
             "no state was saved on the listener fault at {}",
             state_path.display()
         ),
@@ -1172,7 +1172,7 @@ fn a_requested_shutdown_exits_even_with_a_silent_connected_client() {
             1,
             "the shutdown save captured the session"
         ),
-        Loaded::Fresh | Loaded::Quarantined { .. } => panic!(
+        Loaded::Fresh | Loaded::Quarantined { .. } | Loaded::Unmovable { .. } => panic!(
             "no state was saved on the requested shutdown at {}",
             state_path.display()
         ),
@@ -2414,7 +2414,7 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
     let dir = temp_dir();
     let target = dir.path().join("state.json");
 
-    let (tx, exit, worker) = spawn_persist_worker(target.clone());
+    let (tx, exit, worker) = spawn_persist_worker(target.clone()).expect("worker");
 
     dispatch("list-sessions", 1, &tree, &clients, Some(&tx));
     assert!(
@@ -3814,6 +3814,10 @@ fn exit_flush_survives_scripted_writer_delay() {
 fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
     let (tree, clients) = harness();
 
+    #[cfg(unix)]
+    let _window = crate::mux::test_log::lock_window();
+    #[cfg(unix)]
+    crate::mux::test_log::clear();
     crate::mux::dispatch::PANIC_ON_COMMAND.with(|flag| flag.set(true));
     let __output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
     let ctx = Ctx {
@@ -3836,6 +3840,22 @@ fn a_panicking_command_yields_an_error_block_and_the_next_command_survives() {
         "a panicked command answers with an error block: {reply}"
     );
     crate::mux::dispatch::PANIC_ON_COMMAND.with(|flag| flag.set(false));
+    // RC-036: a panic message can quote pane content, so the log names the
+    // command only.
+    #[cfg(unix)]
+    {
+        let lines = crate::mux::test_log::lines();
+        assert!(
+            lines.iter().any(|line| line.contains("command 1 panicked")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("injected dispatcher panic")),
+            "{lines:?}"
+        );
+    }
 
     // The tree lock unwound free; the next command on the same
     // connection dispatches normally.
@@ -4732,7 +4752,7 @@ fn an_accept_fault_on_windows_still_performs_the_final_save() {
             1,
             "the fault-exit save captured the session"
         ),
-        Loaded::Fresh | Loaded::Quarantined { .. } => panic!(
+        Loaded::Fresh | Loaded::Quarantined { .. } | Loaded::Unmovable { .. } => panic!(
             "no state was saved on the listener fault at {}",
             state_path.display()
         ),
@@ -5361,6 +5381,7 @@ fn an_idle_writer_thread_does_not_wake() {
                 Arc::default(),
                 evicted,
                 (Arc::default(), 0),
+                Arc::default(),
             )
         })
         .expect("spawns the probe writer");
@@ -5848,4 +5869,19 @@ fn a_mutating_command_after_the_shutdown_is_refused() {
         None,
     );
     assert!(!reply.contains("server shutting down"), "{reply}");
+}
+
+/// A persist worker that cannot start is a startup error, not a panic, and
+/// leaves no socket behind.
+#[test]
+fn a_persist_worker_that_cannot_start_releases_the_socket() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let socket = dir.path().join("noworker.sock");
+    let mut server = MuxServer::bind(&socket).expect("binds");
+    server.fail_worker_spawn = true;
+    let err = server
+        .try_run_persisting(dir.path().join("s.state.json"))
+        .expect_err("the server cannot start");
+    assert!(err.to_string().contains("persist worker"), "{err}");
+    assert!(!socket.exists() || cfg!(windows), "the socket is released");
 }

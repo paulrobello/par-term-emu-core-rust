@@ -2154,3 +2154,333 @@ async fn start_with_listener_serves_the_handed_listener() {
 
     handle.abort();
 }
+
+/// Read frames until the server closes the socket, returning whether a
+/// Shutdown message arrived first.
+async fn saw_shutdown_then_close<S>(ws: &mut S) -> bool
+where
+    S: futures_util::Stream<
+            Item = std::result::Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let mut saw = false;
+    while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+        match frame {
+            Message::Binary(bytes) => {
+                let msg = crate::streaming::proto::decode_server_message(&bytes).expect("decodes");
+                saw |= matches!(msg, ServerMessage::Shutdown { .. });
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    saw
+}
+
+/// RC-016: `shutdown()` closes the listener and ends connected sessions, on
+/// the WebSocket-only listener and the HTTP app alike.
+#[tokio::test]
+async fn shutdown_closes_the_listener_and_ends_clients() {
+    for enable_http in [false, true] {
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let addr = std_listener.local_addr().expect("local addr").to_string();
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            addr.clone(),
+            StreamingConfig {
+                enable_http,
+                api_key: Some("test-key".to_string()),
+                ..StreamingConfig::default()
+            },
+        ));
+        let serve = tokio::spawn(Arc::clone(&server).start_with_listener(std_listener));
+
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://{addr}/ws")
+            .into_client_request()
+            .expect("request");
+        request
+            .headers_mut()
+            .insert("X-API-Key", "test-key".parse().expect("header"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(request.clone())
+            .await
+            .expect("connects before shutdown");
+        {
+            use futures_util::StreamExt;
+            ws.next().await.expect("a Connected frame").expect("frame");
+        }
+
+        server.shutdown("done".to_string());
+
+        assert!(
+            saw_shutdown_then_close(&mut ws).await,
+            "http={enable_http}: the client must be told"
+        );
+        tokio::time::timeout(Duration::from_secs(5), serve)
+            .await
+            .unwrap_or_else(|_| panic!("http={enable_http}: the serve future must return"))
+            .expect("no panic")
+            .expect("clean return");
+        assert!(
+            tokio_tungstenite::connect_async(request).await.is_err(),
+            "http={enable_http}: a later connect must be refused"
+        );
+        std::net::TcpListener::bind(&addr).expect("the port is free again");
+        assert!(!server.try_add_client(), "no admission after shutdown");
+    }
+}
+
+/// RC-030: a refresh applied to a reset terminal keeps the modes, the cursor
+/// and the scrollback.
+#[test]
+fn refresh_restores_modes_cursor_and_scrollback() {
+    let mut source = Terminal::new(80, 24);
+    for i in 0..100 {
+        source.process(format!("line {i}\r\n").as_bytes());
+    }
+    source.process(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[10;20H");
+    let source = Arc::new(RwLock::new(source));
+    let replies = StreamingServer::build_refresh_replies(&source, false);
+    let ServerMessage::Refresh { screen_content, .. } = &replies[0] else {
+        panic!("first reply is the refresh");
+    };
+    let mut replay = Terminal::new(80, 24);
+    replay.process(screen_content.as_bytes());
+    let source = source.read();
+    assert!(replay.application_cursor());
+    assert!(replay.bracketed_paste());
+    assert_eq!(replay.mouse_mode(), source.mouse_mode());
+    assert_eq!(
+        (replay.cursor().col, replay.cursor().row),
+        (source.cursor().col, source.cursor().row)
+    );
+    assert_eq!(
+        replay.export_scrollback(crate::terminal::ExportFormat::Plain, None),
+        source.export_scrollback(crate::terminal::ExportFormat::Plain, None)
+    );
+}
+
+/// The refresh stays under the client's size limit by losing oldest lines.
+#[test]
+fn oversized_refresh_drops_oldest_history_first() {
+    let mut source = Terminal::with_scrollback(200, 24, 10_000);
+    for i in 0..9_000 {
+        source.process(format!("{i:0>180}\r\n").as_bytes());
+    }
+    let source = Arc::new(RwLock::new(source));
+    let replies = StreamingServer::build_refresh_replies(&source, false);
+    let ServerMessage::Refresh { screen_content, .. } = &replies[0] else {
+        panic!("first reply is the refresh");
+    };
+    assert!(screen_content.len() <= 1024 * 1024);
+    let mut replay = Terminal::with_scrollback(200, 24, 10_000);
+    replay.process(screen_content.as_bytes());
+    let history = replay.export_scrollback(crate::terminal::ExportFormat::Plain, None);
+    assert!(history.contains(&format!("{:0>180}", 8_900)));
+    assert!(!history.contains(&format!("{:0>180}", 0)));
+}
+
+/// RC-031: with Basic Auth the page load is challenged, which is what makes
+/// a browser ask for the password and reuse it on the WebSocket. An API key
+/// alone leaves the page open.
+#[tokio::test]
+async fn basic_auth_challenges_the_page_load() {
+    use tower::ServiceExt;
+    let root = tempfile::tempdir().expect("web root");
+    std::fs::write(root.path().join("index.html"), "<html></html>").expect("page");
+    let basic = HttpBasicAuthConfig::with_password("user".to_string(), "pass".to_string());
+
+    let app = |http_basic_auth, api_key| {
+        Arc::new(StreamingServer::with_config(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+            StreamingConfig {
+                enable_http: true,
+                web_root: root.path().to_string_lossy().into_owned(),
+                http_basic_auth,
+                api_key,
+                ..StreamingConfig::default()
+            },
+        ))
+        .build_http_app()
+    };
+    let get_path = |path: &str, authorization: Option<&str>| {
+        let mut request = axum::http::Request::builder().uri(path);
+        if let Some(value) = authorization {
+            request = request.header("authorization", value);
+        }
+        request.body(axum::body::Body::empty()).expect("request")
+    };
+    let get = |authorization: Option<&str>| get_path("/", authorization);
+
+    let asset = app(Some(basic.clone()), None)
+        .oneshot(get_path("/missing.js", None))
+        .await
+        .expect("response");
+    assert_eq!(asset.status(), 404, "assets are not challenged");
+    let challenged = app(Some(basic.clone()), None)
+        .oneshot(get(None))
+        .await
+        .expect("response");
+    assert_eq!(challenged.status(), 401);
+    assert!(challenged.headers().contains_key("www-authenticate"));
+    // "user:pass"
+    let allowed = app(Some(basic), None)
+        .oneshot(get(Some("Basic dXNlcjpwYXNz")))
+        .await
+        .expect("response");
+    assert_eq!(allowed.status(), 200);
+    let key_only = app(None, Some("key".to_string()))
+        .oneshot(get(None))
+        .await
+        .expect("response");
+    assert_eq!(key_only.status(), 200);
+}
+
+/// RC-110: an empty API key is refused at startup, on every embedder.
+#[tokio::test]
+async fn empty_api_key_is_refused_at_start() {
+    for key in ["", "  "] {
+        let server = Arc::new(StreamingServer::with_config(
+            Arc::new(RwLock::new(Terminal::new(80, 24))),
+            "127.0.0.1:0".to_string(),
+            StreamingConfig {
+                api_key: Some(key.to_string()),
+                ..StreamingConfig::default()
+            },
+        ));
+        let result = tokio::time::timeout(Duration::from_secs(5), server.start())
+            .await
+            .expect("start returns");
+        assert!(result.is_err(), "key {key:?} must be refused");
+    }
+}
+
+/// Start a WebSocket-only server on an ephemeral port.
+fn serve_ws_only(config: StreamingConfig) -> (Arc<StreamingServer>, std::net::SocketAddr) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+    let addr = listener.local_addr().expect("local addr");
+    let server = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        addr.to_string(),
+        config,
+    ));
+    tokio::spawn(Arc::clone(&server).start_with_listener(listener));
+    (server, addr)
+}
+
+/// Send a raw request and return the response head.
+async fn raw_upgrade(addr: std::net::SocketAddr, version: &str, key: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\n\
+         Upgrade: websocket\r\n{version}{key}\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.expect("write");
+    let mut head = [0u8; 256];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut head))
+        .await
+        .expect("answered")
+        .expect("read");
+    String::from_utf8_lossy(&head[..read]).into_owned()
+}
+
+/// RC-107/RC-111: the WebSocket-only listener answers a bad version or key.
+#[tokio::test]
+async fn ws_only_listener_answers_malformed_upgrades() {
+    let (server, addr) = serve_ws_only(StreamingConfig::default());
+    let version = "Sec-WebSocket-Version: 13\r\n";
+    let nonce = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 16]);
+    let key = format!("Sec-WebSocket-Key: {nonce}\r\n");
+    let key = key.as_str();
+    for bad in ["", "Sec-WebSocket-Version: 8\r\n"] {
+        let head = raw_upgrade(addr, bad, key).await;
+        assert!(head.starts_with("HTTP/1.1 426"), "{head:?}");
+        assert!(head.contains("Sec-WebSocket-Version: 13"), "{head:?}");
+    }
+    for bad in [
+        "",
+        "Sec-WebSocket-Key: \r\n",
+        "Sec-WebSocket-Key: c2hvcnQ=\r\n",
+    ] {
+        let head = raw_upgrade(addr, version, bad).await;
+        assert!(head.starts_with("HTTP/1.1 400"), "{head:?}");
+    }
+    let head = raw_upgrade(addr, version, key).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head:?}");
+    server.shutdown("done".to_string());
+}
+
+/// RC-112: half-open sockets do not take viewer slots, and the number of
+/// pending handshakes stays bounded.
+#[tokio::test]
+async fn half_open_sockets_do_not_lock_viewers_out() {
+    use tokio::io::AsyncReadExt;
+    let (server, addr) = serve_ws_only(StreamingConfig {
+        max_clients: 4,
+        ..StreamingConfig::default()
+    });
+    let mut idle = Vec::new();
+    for _ in 0..40 {
+        idle.push(tokio::net::TcpStream::connect(addr).await.expect("connect"));
+    }
+    let (mut ws, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(format!("ws://{addr}/ws")),
+    )
+    .await
+    .expect("not locked out")
+    .expect("upgrades");
+    {
+        use futures_util::StreamExt;
+        ws.next().await.expect("Connected").expect("frame");
+    }
+    // The oldest pending handshake was dropped, well before its 10 s timeout.
+    let mut buf = [0u8; 1];
+    let dropped = tokio::time::timeout(Duration::from_secs(3), idle[0].read(&mut buf))
+        .await
+        .expect("evicted");
+    assert!(matches!(dropped, Ok(0) | Err(_)));
+    server.shutdown("done".to_string());
+}
+
+/// RC-173: the axum route tells a refused viewer why, as the other listeners do.
+#[tokio::test]
+async fn axum_route_explains_a_refused_session() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let (server, addr) = serve_ws_only(StreamingConfig {
+        enable_http: true,
+        ..StreamingConfig::default()
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?session=absent"))
+        .await
+        .expect("upgrades");
+    let Some(Ok(Message::Binary(bytes))) = ws.next().await else {
+        panic!("an Error frame comes first");
+    };
+    let msg = crate::streaming::proto::decode_server_message(&bytes).expect("decodes");
+    assert!(matches!(msg, ServerMessage::Error { .. }), "{msg:?}");
+    let Some(Ok(Message::Close(Some(close)))) = ws.next().await else {
+        panic!("then a close frame");
+    };
+    assert_eq!(u16::from(close.code), 1013);
+    server.shutdown("done".to_string());
+}
+
+/// RC-149: a chunk no client could decode is refused.
+#[tokio::test]
+async fn oversized_output_chunk_is_refused() {
+    let server = StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    );
+    assert!(server.send_output("x".repeat(1024 * 1024)).is_ok());
+    assert!(server.send_output("x".repeat(10 * 1024 * 1024)).is_err());
+}

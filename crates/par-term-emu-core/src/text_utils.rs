@@ -159,13 +159,9 @@ pub fn select_semantic_region(
         return None;
     }
 
-    let line = grid.row_text(row);
-    if line.is_empty() {
-        return None;
-    }
-
-    let chars: Vec<char> = line.chars().collect();
-    let char_idx = line[..col.min(line.len())].chars().count();
+    let line = RowText::new(grid.row(row)?);
+    let chars: Vec<char> = line.text.chars().collect();
+    let char_idx = line.text[..line.byte_at_col(col)?].chars().count();
     if char_idx >= chars.len() {
         return None;
     }
@@ -275,8 +271,8 @@ pub fn cells_to_text(cells: &[Cell]) -> String {
 }
 
 /// Convert a row of cells to the text the program wrote: a wide character's
-/// spacer cell contributes nothing. Column-indexed readers (selection) use
-/// [`cells_to_text`], whose one-char-per-column shape they depend on.
+/// spacer cell contributes nothing. Slice the cells by column first: offsets
+/// into this text are not columns.
 pub fn cells_to_plain_text(cells: &[Cell]) -> String {
     let mut result = String::with_capacity(cells.len());
     for c in cells {
@@ -285,6 +281,89 @@ pub fn cells_to_plain_text(cells: &[Cell]) -> String {
         }
     }
     result
+}
+
+/// A row's text with a byte-to-screen-column map. A grid row holds one cell
+/// per column, so a column is a cell index; byte offsets into the text are
+/// not columns once wide or multi-byte characters appear.
+pub(crate) struct RowText {
+    pub(crate) text: String,
+    /// `(first byte, column, width)` of each non-spacer cell, ascending.
+    cells: Vec<(usize, usize, usize)>,
+}
+
+impl RowText {
+    pub(crate) fn new(cells: &[Cell]) -> Self {
+        Self::build(cells, false)
+    }
+
+    /// Lower-cased text for case-insensitive search. The map is built on the
+    /// folded bytes, so letters whose lower case differs in length stay
+    /// aligned with their columns.
+    pub(crate) fn folded(cells: &[Cell]) -> Self {
+        Self::build(cells, true)
+    }
+
+    fn build(cells: &[Cell], fold: bool) -> Self {
+        let mut text = String::with_capacity(cells.len());
+        let mut map = Vec::with_capacity(cells.len());
+        let mut grapheme = String::new();
+        for (col, cell) in cells.iter().enumerate() {
+            if cell.flags.wide_char_spacer() {
+                continue;
+            }
+            let wide = cells
+                .get(col + 1)
+                .is_some_and(|next| next.flags.wide_char_spacer());
+            map.push((text.len(), col, if wide { 2 } else { 1 }));
+            if fold {
+                grapheme.clear();
+                cell.push_grapheme(&mut grapheme);
+                text.push_str(&fold_case(&grapheme));
+            } else {
+                cell.push_grapheme(&mut text);
+            }
+        }
+        Self { text, cells: map }
+    }
+
+    fn entry(&self, byte: usize) -> Option<&(usize, usize, usize)> {
+        let after = self.cells.partition_point(|c| c.0 <= byte);
+        self.cells.get(after.checked_sub(1)?)
+    }
+
+    /// Column of the cell that holds the byte at `byte`.
+    pub(crate) fn col_at(&self, byte: usize) -> usize {
+        self.entry(byte).map_or(0, |c| c.1)
+    }
+
+    /// Column just past the text that ends (exclusive) at byte `end`.
+    pub(crate) fn end_col_at(&self, end: usize) -> usize {
+        end.checked_sub(1)
+            .and_then(|last| self.entry(last))
+            .map_or(0, |c| c.1 + c.2)
+    }
+
+    /// Byte offset of the text of the cell covering column `col`.
+    fn byte_at_col(&self, col: usize) -> Option<usize> {
+        self.cells.iter().find(|c| col < c.1 + c.2).map(|c| c.0)
+    }
+}
+
+/// Per-character lower case, applied to queries and rows alike.
+pub(crate) fn fold_case(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// The text written in columns `start..end`. A range that begins on a wide
+/// character's spacer column includes that character.
+pub(crate) fn cols_text(cells: &[Cell], start: usize, end: usize) -> String {
+    let mut start = start.min(cells.len());
+    if start < end && cells.get(start).is_some_and(|c| c.flags.wide_char_spacer()) {
+        start = start.saturating_sub(1);
+    }
+    let end = end.min(cells.len()).max(start);
+    cells_to_plain_text(&cells[start..end])
 }
 
 /// Escape HTML special characters (`<`, `>`, `&`, `"`, `'`).

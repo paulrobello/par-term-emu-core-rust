@@ -318,6 +318,20 @@ fn streamer_update_binary() -> par_term_emu_core::self_update::Binary {
 mod update_target_tests {
     use par_term_emu_core::self_update::Binary;
 
+    /// RC-109: a non-UTF-8 variable must not panic startup.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_environment_is_tolerated() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || OsString::from_vec(vec![0xff]);
+        let mut bad_name = b"PAR_TERM_".to_vec();
+        bad_name.push(0xff);
+        let vars = vec![(bad(), bad()), (OsString::from_vec(bad_name), bad())];
+        let unknown = super::unknown_par_term_env(vars.into_iter(), &Default::default());
+        assert_eq!(unknown, ["PAR_TERM_\u{fffd}"]);
+    }
+
     /// Only the active feature side compiles, so each gate run pins exactly
     /// the selection its build makes.
     #[cfg(feature = "mux")]
@@ -519,6 +533,43 @@ mod tls_eager_validation_tests {
             !msg.contains(env!("CARGO_MANIFEST_DIR")),
             "leaks no build-machine path: {msg}"
         );
+    }
+}
+
+#[cfg(test)]
+mod panic_hook_tests {
+    const CHILD: &str = "STREAMER_PANIC_HOOK_CHILD";
+
+    /// The panic message can quote terminal output; only its location is
+    /// reported. Runs in a child process because the hook is process-wide.
+    #[test]
+    fn panic_report_omits_the_message() {
+        if std::env::var_os(CHILD).is_some() {
+            super::install_panic_hook();
+            let worker = std::thread::Builder::new()
+                .name("pty-reader".to_string())
+                .spawn(|| panic!("{}", "secret-marker"));
+            assert!(worker.expect("spawn").join().is_err());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "panic_hook_tests::panic_report_omits_the_message",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("child");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("thread 'pty-reader' panicked at "), "{text}");
+        assert!(text.contains("main.rs:"), "{text}");
+        assert!(!text.contains("secret-marker"), "{text}");
     }
 }
 
@@ -737,7 +788,26 @@ use bootstrap::{run_macro_mode, BinarySessionFactory, RunMode};
 use cli::Args;
 use theme::Theme;
 
+/// Report a panic by thread and source location only. A panic message can
+/// quote terminal output (a string-slicing panic prints the string), which
+/// must not reach the server log.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info: &std::panic::PanicHookInfo<'_>| {
+        let thread = std::thread::current();
+        let location = info
+            .location()
+            .map_or_else(|| "an unknown location".to_string(), ToString::to_string);
+        // A failed write must not panic inside the hook.
+        let _ = writeln!(
+            std::io::stderr(),
+            "thread '{}' panicked at {location} (message withheld)",
+            thread.name().unwrap_or("<unnamed>")
+        );
+    }));
+}
+
 fn main() -> Result<()> {
+    install_panic_hook();
     tune_glibc_allocator();
     bootstrap_runtime()?.block_on(run())
 }
@@ -863,6 +933,19 @@ fn note_env_value_source(err: &clap::Error) {
     );
 }
 
+/// The `PAR_TERM_*` names in `vars` that are not in `known`, sorted.
+fn unknown_par_term_env(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    known: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut unknown: Vec<String> = vars
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .filter(|k| k.starts_with("PAR_TERM_") && !known.contains(k))
+        .collect();
+    unknown.sort();
+    unknown
+}
+
 /// IMP-009: warn about PAR_TERM_* variables this binary does not
 /// understand, instead of ignoring them silently. `PAR_TERM_READ_WRITE`
 /// lands here on purpose: the env twin is deliberately not honored (a
@@ -883,11 +966,8 @@ fn warn_unknown_par_term_env() {
             "PAR_TERM_MUX_CONTROL".to_string(),
         ])
         .collect();
-    let mut unknown: Vec<String> = std::env::vars()
-        .map(|(k, _)| k)
-        .filter(|k| k.starts_with("PAR_TERM_") && !known.contains(k))
-        .collect();
-    unknown.sort();
+    // `vars_os`: `vars` panics on any non-UTF-8 variable.
+    let unknown = unknown_par_term_env(std::env::vars_os(), &known);
     if !unknown.is_empty() {
         log::warn!(
             "ignoring unknown PAR_TERM_* environment variables: {}",

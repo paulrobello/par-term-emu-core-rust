@@ -40,8 +40,17 @@ mod render_reflow;
 #[path = "mux_attach/render_compaction_wave.rs"]
 mod render_compaction_wave;
 #[cfg(unix)]
+#[path = "mux_attach/render_evicted.rs"]
+mod render_evicted;
+#[cfg(unix)]
 #[path = "mux_attach/render_sessions.rs"]
 mod render_sessions;
+#[cfg(unix)]
+#[path = "mux_attach/render_signals.rs"]
+mod render_signals;
+#[cfg(unix)]
+#[path = "mux_attach/render_stalled.rs"]
+mod render_stalled;
 #[cfg(unix)]
 #[path = "mux_attach/render_switch_hole.rs"]
 mod render_switch_hole;

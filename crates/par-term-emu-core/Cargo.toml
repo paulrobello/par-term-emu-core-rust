@@ -104,7 +104,8 @@ macro-yaml = ["dep:serde_yaml_ng"]
 # par-mux's `otel` features; the per-binary instrument facades stay with
 # their consumers.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
-# The two hooks par-mux uses (PtyInputHandle, kitty temp-file retention).
+# Hooks only par-mux uses: the deferred PtySession resizes and kitty temp-file
+# retention.
 mux = ["pty_session"]
 # Dirty-range iteration + structured event fields for the C ABI.
 ffi = []

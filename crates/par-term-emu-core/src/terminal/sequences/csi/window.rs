@@ -73,7 +73,8 @@ pub(super) fn handle_csi_window(
 
     if intermediates.contains(&b'$') {
         let extent = modes.attribute_change_extent;
-        handle_rect_ops(grid, attrs, extent, size, action, params);
+        let area = RectArea::new(margins, modes.origin_mode, size);
+        handle_rect_ops(grid, attrs, extent, area, size, action, params);
         return;
     }
 
@@ -84,22 +85,106 @@ pub(super) fn handle_csi_window(
     }
 }
 
+/// The cells rectangle coordinates address: the screen, or the margins under
+/// origin mode.
+#[derive(Clone, Copy)]
+pub(super) struct RectArea {
+    pub(super) top: usize,
+    pub(super) left: usize,
+    pub(super) bottom: usize,
+    pub(super) right: usize,
+}
+
+impl RectArea {
+    /// The screen, or the margins under origin mode. `size` is `(cols, rows)`.
+    pub(super) fn new(margins: &MarginState, origin_mode: bool, size: (usize, usize)) -> Self {
+        let (cols, rows) = size;
+        let mut area = Self {
+            top: 0,
+            left: 0,
+            bottom: rows.saturating_sub(1),
+            right: cols.saturating_sub(1),
+        };
+        if origin_mode {
+            area.top = margins.scroll_region_top;
+            area.bottom = margins.scroll_region_bottom;
+            if margins.use_lr_margins {
+                area.left = margins.left_margin;
+                area.right = margins.right_margin;
+            }
+        }
+        area
+    }
+
+    /// A 1-based start row as a screen row. A start past the area stays past
+    /// it, so the operation does nothing.
+    pub(super) fn row_from(&self, p: usize) -> usize {
+        match self.top + p.saturating_sub(1) {
+            row if row > self.bottom => usize::MAX,
+            row => row,
+        }
+    }
+
+    pub(super) fn col_from(&self, p: usize) -> usize {
+        match self.left + p.saturating_sub(1) {
+            col if col > self.right => usize::MAX,
+            col => col,
+        }
+    }
+
+    /// A 1-based end row: it stops at the area.
+    pub(super) fn row_to(&self, p: usize) -> usize {
+        (self.top + p.saturating_sub(1)).min(self.bottom)
+    }
+
+    pub(super) fn col_to(&self, p: usize) -> usize {
+        (self.left + p.saturating_sub(1)).min(self.right)
+    }
+
+    /// `[top, left, bottom, right]` from the parameters at `index..`, where a
+    /// missing or zero value spans the area.
+    pub(super) fn bounds(&self, params: &[u16], index: usize) -> [usize; 4] {
+        let at = |i: usize| params.get(index + i).map_or(0, |&v| usize::from(v));
+        let end = |v: usize| if v == 0 { usize::from(u16::MAX) } else { v };
+        [
+            self.row_from(at(0)),
+            self.col_from(at(1)),
+            self.row_to(end(at(2))),
+            self.col_to(end(at(3))),
+        ]
+    }
+}
+
 /// DEC rectangular-area operations (`CSI … $ x/v/z/r/t`): DECFRA, DECCRA,
 /// DECERA, DECCARA, DECRARA. `size` is the active screen's `(cols, rows)`.
 fn handle_rect_ops(
     grid: &mut Grid,
     attrs: &TextAttributes,
     extent: AttributeChangeExtent,
+    area: RectArea,
     size: (usize, usize),
     action: char,
     params: &Params,
 ) {
-    let (cols, rows) = size;
+    let (cols, _) = size;
+    // Parameters are relative to the area and defaults span it.
+    let rows = area.bottom - area.top + 1;
+    let width = area.right - area.left + 1;
+    let row_from = |p| area.row_from(p);
+    let col_from = |p| area.col_from(p);
+    let row_to = |p| area.row_to(p);
+    let col_to = |p| area.col_to(p);
     match action {
         'x' => {
             // DECFRA - Fill Rectangular Area: CSI Pc ; Pt ; Pl ; Pb ; Pr $ x
             let mut iter = params.iter();
-            let pc = iter.next().and_then(|p| p.first()).copied().unwrap_or(0) as u8 as char;
+            // Only graphic characters: a control character in a cell would
+            // reach every export and renderer as a live escape.
+            let pc = match iter.next().and_then(|p| p.first()).copied().unwrap_or(0) {
+                0 => ' ',
+                pc @ (32..=126 | 160..=255) => pc as u8 as char,
+                _ => return,
+            };
             let pt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
             let pl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
             let pb = iter
@@ -111,12 +196,12 @@ fn handle_rect_ops(
                 .next()
                 .and_then(|p| p.first())
                 .copied()
-                .unwrap_or(cols as u16) as usize;
+                .unwrap_or(width as u16) as usize;
 
-            let top = pt.saturating_sub(1);
-            let left = pl.saturating_sub(1);
-            let bottom = pb.saturating_sub(1);
-            let right = pr.saturating_sub(1);
+            let top = row_from(pt);
+            let left = col_from(pl);
+            let bottom = row_to(pb);
+            let right = col_to(pr);
 
             let mut fill_cell = crate::cell::Cell::with_colors(pc, attrs.fg, attrs.bg);
             fill_cell.flags = attrs.flags;
@@ -138,17 +223,17 @@ fn handle_rect_ops(
                 .next()
                 .and_then(|p| p.first())
                 .copied()
-                .unwrap_or(cols as u16) as usize;
+                .unwrap_or(width as u16) as usize;
             let _pp = iter.next(); // Source page
             let dt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
             let dl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
 
-            let src_top = pt.saturating_sub(1);
-            let src_left = pl.saturating_sub(1);
-            let src_bottom = pb.saturating_sub(1);
-            let src_right = pr.saturating_sub(1);
-            let dst_top = dt.saturating_sub(1);
-            let dst_left = dl.saturating_sub(1);
+            let src_top = row_from(pt);
+            let src_left = col_from(pl);
+            let src_bottom = row_to(pb);
+            let src_right = col_to(pr);
+            let dst_top = row_from(dt);
+            let dst_left = col_from(dl);
 
             grid.copy_rectangle_with_pen(
                 src_top,
@@ -176,12 +261,12 @@ fn handle_rect_ops(
                 .next()
                 .and_then(|p| p.first())
                 .copied()
-                .unwrap_or(cols as u16) as usize;
+                .unwrap_or(width as u16) as usize;
 
-            let top = pt.saturating_sub(1);
-            let left = pl.saturating_sub(1);
-            let bottom = pb.saturating_sub(1);
-            let right = pr.saturating_sub(1);
+            let top = row_from(pt);
+            let left = col_from(pl);
+            let bottom = row_to(pb);
+            let right = col_to(pr);
 
             grid.erase_rectangle_unconditional_with_pen(top, left, bottom, right, attrs.border_id);
         }
@@ -200,12 +285,12 @@ fn handle_rect_ops(
                 .next()
                 .and_then(|p| p.first())
                 .copied()
-                .unwrap_or(cols as u16) as usize;
+                .unwrap_or(width as u16) as usize;
 
-            let top = pt.saturating_sub(1);
-            let left = pl.saturating_sub(1);
-            let bottom = pb.saturating_sub(1);
-            let right = pr.saturating_sub(1);
+            let top = row_from(pt);
+            let left = col_from(pl);
+            let bottom = row_to(pb);
+            let right = col_to(pr);
 
             let mut attributes = Vec::new();
             for param_slice in iter {
@@ -226,7 +311,7 @@ fn handle_rect_ops(
                 }
                 AttributeChangeExtent::Stream => {
                     let mut segs = vec![(top, left, top, cols - 1)];
-                    if bottom > top + 1 {
+                    if bottom > top.saturating_add(1) {
                         segs.push((top + 1, 0, bottom - 1, cols - 1));
                     }
                     segs.push((bottom, 0, bottom, right));
@@ -234,6 +319,10 @@ fn handle_rect_ops(
                 }
             };
 
+            // A start past the area addresses nothing.
+            let segments = segments
+                .into_iter()
+                .filter(|_| top != usize::MAX && left != usize::MAX);
             for (t, l, b, r) in segments {
                 if action == 'r' {
                     grid.change_attributes_in_rectangle(t, l, b, r, &attributes);
@@ -412,7 +501,11 @@ fn handle_margins(
             margins.scroll_region_top = top;
             margins.scroll_region_bottom = bottom;
             // Reset cursor to (0,0) relative to region if origin mode
-            cursor.goto(0, if origin_mode { top } else { 0 });
+            if origin_mode {
+                cursor.goto(margins.return_col(0, true), top);
+            } else {
+                cursor.goto(0, 0);
+            }
         }
     }
     's'
@@ -427,11 +520,17 @@ fn handle_margins(
                 .unwrap_or(cols as u16) as usize;
 
             let left = left.saturating_sub(1);
+            let right = if right == 0 { cols } else { right };
             let right = right.saturating_sub(1).min(cols.saturating_sub(1));
 
             if left < right {
                 margins.left_margin = left;
                 margins.right_margin = right;
+                if origin_mode {
+                    cursor.goto(left, margins.scroll_region_top);
+                } else {
+                    cursor.goto(0, 0);
+                }
             }
         }
         _ => {}

@@ -44,8 +44,16 @@ impl Terminal {
                     self.tab_stops[self.cursor.col] = true;
                 }
             (b'M' | b'D' | b'E', []) => {
+                let origin_mode = self.modes.origin_mode;
                 let ctx = row_operation_ctx(self);
-                handle_index(ctx.scroll, ctx.cursor, ctx.pending_wrap, ctx.margins, byte);
+                handle_index(
+                    ctx.scroll,
+                    ctx.cursor,
+                    ctx.pending_wrap,
+                    ctx.margins,
+                    origin_mode,
+                    byte,
+                );
             }
             (b'c', []) => {
                 // Reset to initial state (RIS)
@@ -103,15 +111,16 @@ fn handle_index(
     cursor: &mut Cursor,
     pending_wrap: &mut bool,
     margins: &MarginState,
+    origin_mode: bool,
     byte: u8,
 ) {
     match byte {
         b'M' => {
             // Reverse index (RI) - move cursor up one line, scroll if at top
             *pending_wrap = false;
-            if cursor.row > margins.scroll_region_top {
-                cursor.row -= 1;
-            } else {
+            if cursor.row != margins.scroll_region_top {
+                cursor.row = cursor.row.saturating_sub(1);
+            } else if !margins.excludes_col(cursor.col) {
                 // At top of scroll region, scroll down
                 let scroll_top = margins.scroll_region_top;
                 let scroll_bottom = margins.scroll_region_bottom;
@@ -125,7 +134,7 @@ fn handle_index(
             let rows = ctx.rows.grid.rows();
             let outside_lr_margin = margins.use_lr_margins
                 && (cursor.col < margins.left_margin || cursor.col > margins.right_margin);
-            if outside_lr_margin || cursor.row < margins.scroll_region_bottom {
+            if outside_lr_margin || cursor.row != margins.scroll_region_bottom {
                 cursor.row += 1;
                 if cursor.row >= rows {
                     cursor.row = rows - 1;
@@ -141,15 +150,10 @@ fn handle_index(
         b'E' => {
             // Next line (NEL): move to first column of next line; if at bottom of scroll region, scroll the region.
             *pending_wrap = false;
-            cursor.col = if margins.use_lr_margins {
-                margins.left_margin
-            } else {
-                0
-            };
             let rows = ctx.rows.grid.rows();
             let outside_lr_margin = margins.use_lr_margins
                 && (cursor.col < margins.left_margin || cursor.col > margins.right_margin);
-            if outside_lr_margin || cursor.row < margins.scroll_region_bottom {
+            if outside_lr_margin || cursor.row != margins.scroll_region_bottom {
                 cursor.row += 1;
                 if cursor.row >= rows {
                     cursor.row = rows - 1;
@@ -161,6 +165,8 @@ fn handle_index(
                 debug::log_scroll("nel-at-scroll-bottom", scroll_top, scroll_bottom, 1);
                 ctx.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
             }
+            // After the index, which looks at the column it started from
+            cursor.col = margins.return_col(cursor.col, origin_mode);
         }
         _ => unreachable!(),
     }

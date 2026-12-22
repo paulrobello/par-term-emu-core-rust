@@ -331,11 +331,11 @@ fn settings_popup_rows_add_edit_and_delete() {
     std::fs::write(&path, "[client]\nresize-step = 2\n").unwrap();
     session.settings_path = Some(path.clone());
     session.enter_settings();
-    // The general tab (two Tabs): its 9 fixed rows (the tab-width rows
-    // included), then the add row — reach it before asserting, the
+    // The general tab (two Tabs): its fixed rows (the tab-width and pane
+    // relay rows included), then the add row — reach it before asserting, the
     // panel scrolls.
     session.route_stdin_bytes(&mut conn, b"\t\t");
-    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjjjjjj");
+    session.route_stdin_bytes(&mut conn, b"jjjjjjjjjjjjjjjj");
     let rows = overlay_text(&session);
     assert!(
         rows.iter()

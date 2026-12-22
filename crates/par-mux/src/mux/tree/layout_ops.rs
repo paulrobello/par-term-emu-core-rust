@@ -4,7 +4,9 @@
 
 use super::{kill_detached, ClientView, FocusSource, MuxTree, MuxWindow, SeenFocus, SplitSpawn};
 use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
-use crate::mux::layout::{LayoutPreset, LayoutTree, PaneChrome, ResizeDirection, SplitDirection};
+use crate::mux::layout::{
+    LayoutPreset, LayoutTree, PaneChrome, ResizeDirection, SplitDirection, MAX_LAYOUT_DEPTH,
+};
 use crate::mux::pane::{MuxError, MuxPane};
 use par_term_emu_core::color::Color;
 use std::path::Path;
@@ -68,6 +70,8 @@ impl MuxTree {
         let window_id = self
             .window_of_pane(target)
             .ok_or(MuxError::NoSuchPane(target))?;
+        // Before anything spawns, so a refused split orphans no process.
+        self.check_split_depth(window_id, target, None)?;
         let (cols, rows) = {
             let window = self.windows.get(&window_id).expect("just found");
             (window.cols, window.rows)
@@ -124,6 +128,11 @@ impl MuxTree {
             kill_detached(pane);
             return Err(MuxError::NoSuchPane(target));
         }
+        // Another split may have deepened the target since the plan.
+        if let Err(err) = self.check_split_depth(window_id, target, None) {
+            kill_detached(pane);
+            return Err(err);
+        }
         self.panes.insert(pane_id, pane);
         // Through the choke point: it ends the zoom that would hide the
         // new pane, indexes the new pane (ARC-096), and re-fits every
@@ -144,6 +153,27 @@ impl MuxTree {
             Ok(())
         })?;
         Ok((pane_id, window_id))
+    }
+
+    /// Refuse a split at `target` that would push its window's layout past
+    /// [`MAX_LAYOUT_DEPTH`]; `leaving` is a pane removed first.
+    fn check_split_depth(
+        &self,
+        window_id: WindowId,
+        target: PaneId,
+        leaving: Option<PaneId>,
+    ) -> Result<(), MuxError> {
+        let Some(window) = self.windows.get(&window_id) else {
+            return Ok(());
+        };
+        let mut layout = window.layout.clone();
+        if let Some(pane) = leaving {
+            let _ = layout.remove_pane(pane);
+        }
+        match layout.leaf_depth(target) {
+            Some(depth) if depth >= MAX_LAYOUT_DEPTH => Err(MuxError::LayoutTooDeep(target)),
+            _ => Ok(()),
+        }
     }
 
     /// Make `pane` its window's active pane, returning the window — the
@@ -353,6 +383,10 @@ impl MuxTree {
             .expect("window_of_pane only returns live windows")
             .layout
             == LayoutTree::leaf(source);
+        // Refused before anything moves; `source` leaving the same window
+        // can make the target shallower.
+        let leaving = (source_window == target_window).then_some(source);
+        self.check_split_depth(target_window, target, leaving)?;
         let remove_source = |window: &mut MuxWindow| {
             window
                 .layout

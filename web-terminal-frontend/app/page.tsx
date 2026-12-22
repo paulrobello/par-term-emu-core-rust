@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import type { ConnectionStatus } from '@/types/terminal';
 import { OnscreenKeyboard } from '@/components/OnscreenKeyboard';
+import { withPageParams } from '@/lib/ws-url';
 
 // Load Terminal component only on client side to avoid SSR issues with xterm.js
 const Terminal = dynamic(() => import('@/components/Terminal'), {
@@ -109,20 +110,13 @@ export default function Home() {
       baseUrl = 'ws://localhost:8099/ws';
     }
 
-    // Pass through api_key from page URL to WebSocket URL
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const apiKey = params.get('api_key');
-      if (apiKey) {
-        const separator = baseUrl.includes('?') ? '&' : '?';
-        return `${baseUrl}${separator}api_key=${encodeURIComponent(apiKey)}`;
-      }
-    }
-
-    return baseUrl;
+    return typeof window === 'undefined' ? baseUrl : withPageParams(baseUrl, window.location.search);
   };
 
   const [wsUrl, setWsUrl] = useState(getDefaultWsUrl());
+  // The URL box is applied on Enter or Reconnect, never per keystroke.
+  const [urlDraft, setUrlDraft] = useState(wsUrl);
+  const [sessionId, setSessionId] = useState('');
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [terminalBgColor, setTerminalBgColor] = useState('#000000');
   const [showControls, setShowControls] = useState(true);
@@ -196,8 +190,11 @@ export default function Home() {
               <input
                 id="wsUrl"
                 type="text"
-                value={wsUrl}
-                onChange={(e) => setWsUrl(e.target.value)}
+                value={urlDraft}
+                onChange={(e) => setUrlDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setWsUrl(urlDraft);
+                }}
                 className="w-full px-2 py-1.5 pr-28 rounded-lg bg-terminal-bg border text-terminal-text placeholder-terminal-muted focus:outline-none focus:ring-2 transition-all text-xs sm:text-sm"
                 style={{
                   '--tw-ring-color': 'var(--terminal-primary, #ff9500)',
@@ -207,7 +204,10 @@ export default function Home() {
                 onBlur={(e) => e.target.style.borderColor = 'var(--terminal-border)'}
                 placeholder="ws://127.0.0.1:8080"
               />
-              <div className="absolute right-2 top-1/2 -translate-y-1/2">
+              <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-2">
+                {status === 'connected' && sessionId && (
+                  <span className="text-xs text-terminal-muted" title="Session">{sessionId}</span>
+                )}
                 <StatusIndicator status={status} showText={true} />
               </div>
             </div>
@@ -237,7 +237,11 @@ export default function Home() {
                 </button>
               ) : (
                 <button
-                  onClick={() => connectControl?.connect()}
+                  onClick={() => {
+                    // A new URL connects by itself once applied.
+                    if (urlDraft !== wsUrl) setWsUrl(urlDraft);
+                    else connectControl?.connect();
+                  }}
                   className="group relative p-1.5 sm:px-3 sm:py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-terminal-text font-medium shadow-sm hover:shadow-md transition-all duration-200 flex items-center gap-2 backdrop-blur-sm"
                   aria-label="Reconnect"
                 >
@@ -278,6 +282,7 @@ export default function Home() {
           wsUrl={wsUrl}
           fontSize={fontSize}
           onStatusChange={setStatus}
+          onSessionChange={setSessionId}
           onThemeChange={setTerminalBgColor}
           onRefit={(fn) => setRefitTerminal(() => fn)}
           onFocus={(fn) => setFocusTerminal(() => fn)}

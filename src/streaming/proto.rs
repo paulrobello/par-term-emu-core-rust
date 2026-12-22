@@ -43,7 +43,7 @@ const COMPRESSION_THRESHOLD: usize = 256;
 /// frame, an 8 MiB [`MAX_INLINE_IMAGE_BYTES`] inline image plus protobuf
 /// framing overhead.
 /// cap: Decompressed bytes accepted from one zlib-compressed streaming frame.
-const MAX_DECOMPRESSED_SIZE: usize = 9 * 1024 * 1024;
+pub(crate) const MAX_DECOMPRESSED_SIZE: usize = 9 * 1024 * 1024;
 
 /// Wire format flags
 const FLAG_UNCOMPRESSED: u8 = 0x00;

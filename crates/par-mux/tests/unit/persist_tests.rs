@@ -5474,3 +5474,374 @@ fn a_superseded_claim_does_not_steal_the_duplicate_slot_from_its_owner() {
         factory.command_for(winner)
     );
 }
+
+/// A window split `splits` times, always at the newest pane.
+fn chained_state(splits: usize) -> (MuxTree, Result<(), MuxError>) {
+    let mut tree = quiet_tree();
+    let session = tree.new_session("work", 80, 24).expect("session");
+    let window = tree.session(session).expect("session").windows[0];
+    let mut newest = tree.window(window).expect("window").active;
+    let mut outcome = Ok(());
+    for _ in 0..splits {
+        match tree.split_pane(newest, SplitDirection::Vertical, 0.5, None) {
+            Ok(pane) => newest = pane,
+            Err(err) => {
+                outcome = Err(err);
+                break;
+            }
+        }
+    }
+    (tree, outcome)
+}
+
+#[test]
+fn a_split_past_the_depth_cap_is_refused() {
+    let (tree, outcome) = chained_state(crate::mux::layout::MAX_LAYOUT_DEPTH + 1);
+    assert!(
+        matches!(outcome, Err(MuxError::LayoutTooDeep(_))),
+        "got {outcome:?}"
+    );
+    // At the cap the saved file parses under serde_json's default limit,
+    // which is what earlier releases read it with.
+    let json = serde_json::to_vec(&tree.to_persist_state()).expect("serialize");
+    serde_json::from_slice::<PersistState>(&json).expect("default-limit reader");
+}
+
+#[test]
+fn a_state_deeper_than_the_default_limit_still_loads() {
+    let (_dir, target) = temp_target("deep");
+    let (tree, _) = chained_state(2);
+    let mut state = tree.to_persist_state();
+    // What an earlier release could write: 150 nested splits.
+    let window = &mut state.sessions[0].windows[0];
+    let template = window.panes[0].clone();
+    for id in 100..250u32 {
+        window
+            .layout
+            .split_pane(
+                window.layout.pane_ids().last().copied().expect("leaf"),
+                PaneId(id),
+                SplitDirection::Vertical,
+                0.5,
+            )
+            .expect("leaf");
+        let mut pane = template.clone();
+        pane.id = id;
+        window.panes.push(pane);
+    }
+    fs::write(&target, serde_json::to_vec(&state).expect("serialize")).expect("write");
+    let Loaded::State(loaded) = load_or_quarantine(&target) else {
+        panic!("a deep state must load");
+    };
+    assert_eq!(
+        loaded.sessions[0].windows[0].panes.len(),
+        window_panes(&state)
+    );
+}
+
+fn window_panes(state: &PersistState) -> usize {
+    state.sessions[0].windows[0].panes.len()
+}
+
+#[test]
+fn presets_over_many_panes_stay_within_the_depth_cap() {
+    use crate::mux::layout::{LayoutPreset, LayoutTree, MAX_LAYOUT_DEPTH};
+    let panes: Vec<PaneId> = (0..200).map(PaneId).collect();
+    for preset in [
+        "even-horizontal",
+        "even-vertical",
+        "main-horizontal",
+        "main-vertical",
+        "tiled",
+    ] {
+        let preset = LayoutPreset::parse(preset).expect("preset");
+        let tree = LayoutTree::for_preset(&panes, preset);
+        assert!(tree.depth() <= MAX_LAYOUT_DEPTH, "{preset:?}");
+        assert_eq!(tree.pane_ids(), panes, "{preset:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_state_path_is_quarantined_not_opened() {
+    let (_dir, target) = temp_target("fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&target)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = target.clone();
+    std::thread::spawn(move || tx.send(load_or_quarantine(&path)));
+    let loaded = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the load must not block on a FIFO");
+    assert!(matches!(loaded, Loaded::Quarantined { .. }), "{loaded:?}");
+}
+
+/// Refuses to spawn the panes in `fail`, as a host short of a resource does.
+struct FailingFactory {
+    inner: ShellPaneFactory,
+    fail: Vec<PaneId>,
+    fail_argv: bool,
+}
+
+impl PaneFactory for FailingFactory {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        if self.fail.contains(&id) {
+            return Err(MuxError::FdReserveSpent);
+        }
+        self.inner.create_pane(id, cols, rows, command, context)
+    }
+
+    fn create_argv_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        argv: &[String],
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        if self.fail_argv {
+            return Err(MuxError::NoSuchPane(id));
+        }
+        self.inner.create_argv_pane(id, cols, rows, argv, context)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        self.inner
+            .create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// A one-pane state whose pane carries an agent claim with `resume_argv`.
+fn state_with_claim(env: Option<std::collections::BTreeMap<String, String>>) -> PersistState {
+    let mut tree = quiet_tree();
+    tree.new_session("work", 80, 24).expect("session");
+    let mut state = tree.to_persist_state();
+    let pane = &mut state.sessions[0].windows[0].panes[0];
+    pane.spawn_command = Some("sleep 30".to_string());
+    pane.agent_session = Some(PersistAgentSession {
+        agent: "pi".to_string(),
+        session_id: Some("s-1".to_string()),
+        session_path: None,
+        source: Some("par-mux:pi".to_string()),
+        resume_argv: Some(r#"["sleep","31"]"#.to_string()),
+        agent_pid: None,
+        superseded: false,
+        agent_cwd: None,
+        state: None,
+        state_source: None,
+        message: None,
+        env,
+    });
+    state
+}
+
+#[test]
+fn an_agent_that_cannot_be_resumed_runs_the_original_command() {
+    let state = state_with_claim(None);
+    let tree = MuxTree::from_persist_state_with_policy(
+        &state,
+        Box::new(FailingFactory {
+            inner: ShellPaneFactory::default(),
+            fail: Vec::new(),
+            fail_argv: true,
+        }),
+        false,
+        &crate::mux::config::AgentAppend::default(),
+        "",
+    )
+    .expect("restores");
+    let pane = tree
+        .pane(PaneId(state.sessions[0].windows[0].panes[0].id))
+        .expect("pane");
+    assert!(!pane.dead(), "the original command runs instead");
+}
+
+/// A NUL cannot cross exec: one bad saved variable must not cost the pane.
+#[cfg(unix)]
+#[test]
+fn a_nul_in_a_saved_variable_does_not_stop_the_pane_spawning() {
+    let env = [("PAR_TEST_NUL".to_string(), "a\0b".to_string())]
+        .into_iter()
+        .collect();
+    let state = state_with_claim(Some(env));
+    let tree = MuxTree::from_persist_state_with_policy(
+        &state,
+        Box::new(ShellPaneFactory::default()),
+        false,
+        &crate::mux::config::AgentAppend::default(),
+        "",
+    )
+    .expect("restores");
+    let pane = tree
+        .pane(PaneId(state.sessions[0].windows[0].panes[0].id))
+        .expect("pane");
+    assert!(!pane.dead());
+}
+
+/// A state file that is unusable and cannot be moved must stop the start:
+/// serving would save over it.
+#[cfg(unix)]
+#[test]
+fn an_unusable_state_that_cannot_be_moved_is_reported_unmovable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, target) = temp_target("unmovable");
+    fs::write(&target, b"{ not json").expect("corrupt");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).expect("read-only");
+    let loaded = load_or_quarantine(&target);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("restore");
+    assert!(matches!(loaded, Loaded::Unmovable { .. }), "{loaded:?}");
+}
+
+#[test]
+fn a_named_layout_past_the_depth_cap_is_refused_on_load() {
+    let (dir, _) = temp_target("deep-layout");
+    let (tree, _) = chained_state(2);
+    let mut state = tree.to_persist_state();
+    let window = &mut state.sessions[0].windows[0];
+    let template = window.panes[0].clone();
+    for id in 100..100 + crate::mux::layout::MAX_LAYOUT_DEPTH as u32 {
+        window
+            .layout
+            .split_pane(
+                window.layout.pane_ids().last().copied().expect("leaf"),
+                PaneId(id),
+                SplitDirection::Vertical,
+                0.5,
+            )
+            .expect("leaf");
+        let mut pane = template.clone();
+        pane.id = id;
+        window.panes.push(pane);
+    }
+    crate::mux::persist::save_layout_state_in_dir(dir.path(), &state, "deep").expect("save");
+    let loaded = crate::mux::persist::load_layout_in_dir(dir.path(), "deep");
+    assert!(
+        matches!(&loaded, Err(err) if err.to_string().contains("splits deep")),
+        "a layout past the cap loaded"
+    );
+}
+
+#[test]
+fn a_pane_that_cannot_spawn_keeps_its_saved_state_for_the_next_start() {
+    let (_dir, target) = temp_target("unrestored");
+    let mut tree = quiet_tree();
+    tree.new_session("work", 80, 24).expect("session");
+    tree.new_session("bystander", 80, 24).expect("session");
+    let mut state = tree.to_persist_state();
+    let failing = state.sessions[0].windows[0].panes[0].id;
+    state.sessions[0].windows[0].panes[0].spawn_command = Some("sleep 30".to_string());
+
+    let boot = |state: &PersistState, fail: Vec<PaneId>| {
+        MuxTree::from_persist_state_with_policy(
+            state,
+            Box::new(FailingFactory {
+                inner: ShellPaneFactory::default(),
+                fail,
+                fail_argv: false,
+            }),
+            false,
+            &crate::mux::config::AgentAppend::default(),
+            "",
+        )
+        .expect("one failing pane must not fail the restore")
+    };
+    let first = boot(&state, vec![PaneId(failing)]);
+    assert_eq!(first.sessions().len(), 2);
+    assert!(first.pane(PaneId(failing)).expect("kept").dead());
+
+    // A save while the pane is held must not turn it into a dead entry,
+    // which the next start would drop.
+    write_state(&first.to_persist_state(), &target).expect("save");
+    let Loaded::State(loaded) = load_or_quarantine(&target) else {
+        panic!("the saved state loads");
+    };
+    let second = boot(&loaded, Vec::new());
+    assert_eq!(second.sessions().len(), 2);
+    let pane = second.pane(PaneId(failing)).expect("still there");
+    assert!(!pane.dead());
+    assert_eq!(pane.spawn_command(), Some("sleep 30"));
+}
+
+#[test]
+fn quarantine_keeps_the_grid_files_it_refers_to() {
+    let (dir, target) = temp_target("keep-grids");
+    let mut tree = quiet_tree();
+    tree.new_session("work", 80, 24).expect("session");
+    write_state(&tree.to_persist_state(), &target).expect("save");
+    fs::write(&target, b"{ not json").expect("corrupt");
+    let _ = load_or_quarantine(&target);
+    let preserved = fs::read_dir(dir.path())
+        .expect("dir")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .any(|name| name.contains(".quarantine-") && name.ends_with(".panes"));
+    assert!(preserved, "the quarantined state's grid files are kept");
+}
+
+/// A grid saved by an older build (or edited by hand) may hold a huge cell
+/// cluster; restore truncates it rather than re-seeding it to every viewer.
+#[test]
+fn an_oversized_saved_cell_cluster_is_truncated_on_restore() {
+    let mut tree = quiet_tree();
+    tree.new_session("work", 80, 24).expect("session");
+    let mut state = tree.to_persist_state();
+    let saved = &mut state.sessions[0].windows[0].panes[0];
+    let id = PaneId(saved.id);
+    let snapshot = saved.terminal.as_mut().expect("a saved grid");
+    use par_term_emu_core::cell::Cell;
+    let huge = Cell::from_grapheme(&format!("e{}", "\u{301}".repeat(100_000)));
+    snapshot.grid.cells[0] = huge.clone();
+    snapshot.alt_grid.cells[0] = huge.clone();
+    snapshot.grid.scrollback_cells = vec![Cell::default(); snapshot.grid.cols];
+    snapshot.grid.scrollback_cells[0] = huge;
+    snapshot.grid.scrollback_wrapped = vec![false];
+    snapshot.grid.scrollback_lines = 1;
+
+    let restored = MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default()))
+        .expect("the state restores");
+    let terminal = restored.pane(id).expect("the pane survives").terminal();
+    let text = terminal.read().export_text();
+    assert!(text.contains("e\u{301}"), "the base and its marks remain");
+    assert!(text.len() < 8 * 1024, "seeded text is {} bytes", text.len());
+}
+
+/// A move nests the destination the way a split does, so it obeys the cap.
+#[test]
+fn a_join_past_the_depth_cap_is_refused() {
+    let (mut tree, outcome) = chained_state(crate::mux::layout::MAX_LAYOUT_DEPTH);
+    outcome.expect("splits up to the cap");
+    let session = tree.sessions()[0];
+    let window = tree.session(session).expect("session").windows[0];
+    let deepest = tree
+        .window(window)
+        .expect("window")
+        .layout
+        .pane_ids()
+        .last()
+        .copied()
+        .expect("leaf");
+    let other = tree.new_window(session, "other", 80, 24).expect("window");
+    let source = tree.window(other).expect("window").active;
+    let moved = tree.join_pane(source, deepest, SplitDirection::Vertical, 0.5);
+    assert!(
+        matches!(moved, Err(MuxError::LayoutTooDeep(_))),
+        "got {moved:?}"
+    );
+}

@@ -459,9 +459,14 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
             }
             StreamEvent::Exited(_) | StreamEvent::Respawned => Ok(()),
         };
-        // A closed stdout (`| head`) ends the stream quietly.
-        if wrote.and_then(|()| stdout.flush()).is_err() {
-            return 0;
+        // A closed stdout (`| head`) ends the stream quietly; any other
+        // write failure is reported.
+        if let Err(err) = wrote.and_then(|()| stdout.flush()) {
+            if err.kind() == std::io::ErrorKind::BrokenPipe {
+                return 0;
+            }
+            eprintln!("par-mux: write error: {err}");
+            return 2;
         }
         if draining && outstanding(&written, answered) == 0 {
             return i32::from(refused);

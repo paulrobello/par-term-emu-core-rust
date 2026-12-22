@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { InlineImageSchema, type InlineImage } from '@/lib/proto/terminal_pb';
-import { inlineImageSequence } from '@/lib/inline-image';
+import { inlineImageSequence, LiveImages } from '@/lib/inline-image';
 
 /** A 2x2 RGBA frame with a distinctive byte pattern. */
 function makeFrame(overrides: MessageInitShape<typeof InlineImageSchema> = {}): InlineImage {
@@ -77,6 +77,8 @@ describe('inlineImageSequence', () => {
     expect(seq?.startsWith('\x1b7\x1b[1;1H\x1b]1337;File=')).toBe(true);
     expect(seq?.endsWith(':cG5nLXB5dGhvbg==\x07\x1b8')).toBe(true);
     expect(seq).toContain('inline=1');
+    // The addon ignores a File= without the decoded byte length.
+    expect(seq).toContain(`;size=${atob('cG5nLXB5dGhvbg==').length};`);
     expect(seq).toContain('width=2px;height=2px');
     expect(drawn?.width).toBe(2);
     expect(drawn?.height).toBe(2);
@@ -107,5 +109,55 @@ describe('inlineImageSequence', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(inlineImageSequence(makeFrame({ data: new Uint8Array(8) }))).toBeNull();
     expect(warn).toHaveBeenCalled();
+  });
+});
+
+// The server sends a frame for most images, also for ones xterm.js has drawn
+// from the output, and none for some. Losing an image is worse than a redraw.
+describe('LiveImages', () => {
+  const SIXEL = '\x1bPq#0~~\x1b\\';
+  const KITTY = '\x1b_Ga=T;AAAA\x1b\\';
+
+  it('claims the frame of a Sixel or sized PNG the output carried, even split', () => {
+    const images = new LiveImages();
+    expect(images.claimFrame()).toBe(false);
+    images.sawOutput(`a${SIXEL}b`);
+    expect([images.claimFrame(), images.claimFrame()]).toEqual([true, false]);
+    images.sawOutput('\x1b]1337;Fi');
+    images.sawOutput('le=inline=1;size=4:iVBORw0K\x07');
+    expect(images.claimFrame()).toBe(true);
+  });
+
+  it('a Sixel that got no frame does not hide a later Kitty image', () => {
+    const images = new LiveImages();
+    images.sawOutput(SIXEL);
+    images.sawOutput(KITTY);
+    expect(images.claimFrame()).toBe(false);
+  });
+
+  it('claims nothing once an image only the server can draw has appeared', () => {
+    for (const undrawable of [
+      KITTY,
+      '\x1b]1337;File=inline=1:iVBOR\x07',
+      '\x1b]1337;MultipartFile=inline=1;size=4\x07',
+      '\x1b]1337;File=inline=1;size=4:UklGR\x07', // WebP
+    ]) {
+      const images = new LiveImages();
+      images.sawOutput(undrawable);
+      images.claimFrame();
+      images.sawOutput(SIXEL); // its own frame may still be on the way
+      expect(images.claimFrame(), JSON.stringify(undrawable)).toBe(false);
+    }
+  });
+
+  it('forgets drawn images on a screen reset, and everything on a new session', () => {
+    const images = new LiveImages();
+    images.sawOutput(SIXEL);
+    images.screenReset();
+    expect(images.claimFrame()).toBe(false);
+    images.sawOutput(KITTY);
+    images.reset();
+    images.sawOutput(SIXEL);
+    expect(images.claimFrame()).toBe(true);
   });
 });

@@ -297,10 +297,32 @@ impl StreamingServer {
             None
         };
 
+        // Pinned outside the loop, so busy arms cannot restart its delay.
+        let shutdown_backstop = async {
+            self.shutdown_requested().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
+        tokio::pin!(shutdown_backstop);
+
         loop {
             tokio::select! {
+                // Backstop for a connection whose session the shutdown sweep
+                // missed (admitted while it ran). The delay lets the normal
+                // broadcast arm deliver queued output and Shutdown first.
+                _ = &mut shutdown_backstop => {
+                    if let Some(reason) = self.shutdown_reason() {
+                        let _ = client.send(ServerMessage::shutdown(reason)).await;
+                    }
+                    break;
+                }
+
                 msg = client.recv() => {
                     last_inbound = std::time::Instant::now();
+                    // Nothing a client sends is acted on after shutdown.
+                    if let Some(reason) = self.shutdown_reason() {
+                        let _ = client.send(ServerMessage::shutdown(reason)).await;
+                        break;
+                    }
                     match msg {
                         Err(e) => {
                             let text = e.to_string();
@@ -577,9 +599,30 @@ impl StreamingServer {
                 .await;
             return Err(StreamingError::MaxClientsReached);
         }
-        let (session, _global_guard, _session_guard, read_only) = self
+        let prepared = self
             .prepare_ws_session(&params, GlobalClientGuard { server: self })
-            .await?;
+            .await;
+        let (session, _global_guard, _session_guard, read_only) = match prepared {
+            Ok(prepared) => prepared,
+            Err(prepare_err) => {
+                // IMP-002, as on the tungstenite path: say why, then close.
+                use axum::extract::ws::Message as AxumMessage;
+                let refusal = ServerMessage::Error {
+                    message: dial_failure_reason(&prepare_err.to_string()),
+                    code: Some("session_refused".to_string()),
+                };
+                if let Ok(bytes) = encode_server_message(&refusal) {
+                    let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
+                }
+                let _ = socket
+                    .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1013,
+                        reason: "session refused".into(),
+                    })))
+                    .await;
+                return Err(prepare_err);
+            }
+        };
         let transport = AxumTransport {
             id: uuid::Uuid::new_v4(),
             socket,

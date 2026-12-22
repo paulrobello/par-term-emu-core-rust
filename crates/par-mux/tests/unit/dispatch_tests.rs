@@ -3727,6 +3727,23 @@ fn list_commands_j_replies_with_the_embedded_schema() {
     );
 }
 
+/// RC-144: the schema is how an agent discovers the literal (`-l`) and hex
+/// (`-H`) forms, the only ways to type text a key name would swallow.
+#[test]
+fn schema_lists_every_send_keys_flag() {
+    let schema: serde_json::Value = serde_json::from_str(COMMAND_SCHEMA_JSON).expect("JSON");
+    let send_keys = schema["commands"]
+        .as_array()
+        .expect("commands")
+        .iter()
+        .find(|c| c["name"] == "send-keys")
+        .expect("send-keys row");
+    assert_eq!(
+        send_keys["flags"],
+        serde_json::json!(["--enter", "-H", "-l", "-t"])
+    );
+}
+
 /// Named-layout commands serve the dispatch layouts dir when one is set —
 /// the persisting server's `--state-dir` seam — and never the platform
 /// state dir in that case. `None` keeps the platform default, the shape

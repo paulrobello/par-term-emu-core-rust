@@ -27,7 +27,7 @@ pub(super) fn parse_capture_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
 /// (`-S`) and "end of screen" (`-E`), which resolve against the buffer by
 /// clamping. Anything else is a usage error naming the raw value.
 fn capture_offset(a: &Args<'_>, flag: &str) -> Result<Option<i64>, String> {
-    a.flag(flag)
+    a.valued_flag(flag)?
         .map(|raw| {
             parse_capture_offset(&raw, flag)
                 .ok_or_else(|| format!("{}: invalid {flag}: {raw}", a.name))
@@ -195,11 +195,11 @@ pub(super) fn parse_set_client_cell_borders(a: &Args<'_>) -> Result<MuxCommand, 
 }
 
 pub(super) fn parse_set_client_colors(a: &Args<'_>) -> Result<MuxCommand, String> {
-    let fg = match a.flag("-f") {
+    let fg = match a.valued_flag("-f")? {
         Some(raw) => Some(parse_hex_color(&raw, "-f")?),
         None => None,
     };
-    let bg = match a.flag("-b") {
+    let bg = match a.valued_flag("-b")? {
         Some(raw) => Some(parse_hex_color(&raw, "-b")?),
         None => None,
     };

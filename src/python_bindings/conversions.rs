@@ -6,15 +6,59 @@
 
 use pyo3::prelude::*;
 
+/// Largest grid a constructor or resize accepts. Both screens are allocated
+/// eagerly and a failed allocation aborts the interpreter.
+const MAX_GRID_CELLS: usize = 4_000_000;
+
 /// The size check every `Terminal`/`PtyTerminal` constructor and resize
-/// binding applies: both dimensions must be non-zero (QA-214).
+/// binding applies: both dimensions must be non-zero (QA-214), no more than
+/// `u16::MAX`, and their product at most [`MAX_GRID_CELLS`].
 pub(crate) fn check_positive_dims(cols: usize, rows: usize) -> PyResult<()> {
     if cols == 0 || rows == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Dimensions must be greater than 0",
         ));
     }
+    let limit = usize::from(u16::MAX);
+    if cols > limit || rows > limit || cols.saturating_mul(rows) > MAX_GRID_CELLS {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Dimensions {cols}x{rows} are too large: each must be at most {limit} \
+             and cols * rows at most {MAX_GRID_CELLS}"
+        )));
+    }
     Ok(())
+}
+
+/// A row or column argument. A value no grid can hold, negative included,
+/// becomes an index past the end, so getters answer `None` for it.
+pub(crate) struct Pos(pub(crate) usize);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for Pos {
+    type Error = PyErr;
+
+    fn extract(obj: pyo3::Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let past_end = u32::MAX as usize;
+        match obj.extract::<i64>() {
+            Ok(value) => Ok(Self(
+                usize::try_from(value).map_or(past_end, |v| v.min(past_end)),
+            )),
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(obj.py()) => {
+                Ok(Self(past_end))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// A `timeout` in seconds as a `Duration`: negative means do not wait, and
+/// infinity (or anything past about 30 years) waits without limit.
+pub(crate) fn timeout_duration(timeout: f64) -> PyResult<std::time::Duration> {
+    if timeout.is_nan() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "timeout must not be NaN",
+        ));
+    }
+    Ok(std::time::Duration::from_secs_f64(timeout.clamp(0.0, 1e9)))
 }
 
 /// Parse sixel rendering mode from string
@@ -183,5 +227,22 @@ mod tests {
                 variant
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    /// RC-089: a timeout no `Duration` can hold must not panic.
+    #[test]
+    fn timeouts_are_clamped() {
+        for (given, secs) in [(-1.0, 0.0), (f64::INFINITY, 1e9), (0.5, 0.5)] {
+            assert_eq!(
+                timeout_duration(given).expect("accepted").as_secs_f64(),
+                secs
+            );
+        }
+        assert!(timeout_duration(f64::NAN).is_err());
     }
 }

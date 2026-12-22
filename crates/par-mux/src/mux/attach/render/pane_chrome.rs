@@ -1,5 +1,6 @@
 //! Pane chrome: shared dividers (tmux half rule), per-pane border boxes, and their embedded labels.
 
+use super::super::text_input::{display_width, truncate_to_width};
 use super::{PaneRect, PaneRenderer};
 use ratatui::style::{Color as RtColor, Modifier as RtModifier, Style as RtStyle};
 
@@ -266,8 +267,8 @@ impl PaneRenderer {
     /// truncated to fit (herdr's exact treatment); label cells are not
     /// drag handles ([`Self::label_cell_at`]).
     pub(super) fn paint_pane_borders(&mut self) {
-        // (x, y, label chars, owning pane) per pane with a label.
-        let mut labels: Vec<(u16, u16, Vec<char>, u32)> = Vec::new();
+        // (x, y, label text, owning pane) per pane with a label.
+        let mut labels: Vec<(u16, u16, String, u32)> = Vec::new();
         let (active, plain) = self.border_colors();
         for layout_rect in &self.layout {
             let rect = self.display_rect(layout_rect);
@@ -304,30 +305,38 @@ impl PaneRenderer {
                     cell.set_style(style);
                 }
             }
-            if self.show_label_in_border && rect.width > 4 {
-                let title = self.border_label(rect.pane);
-                if !title.is_empty() {
-                    let max = rect.width.saturating_sub(4) as usize;
-                    let chars: Vec<char> =
-                        format!(" {} ", title.chars().take(max).collect::<String>())
-                            .chars()
-                            .collect();
-                    labels.push((rect.x + 1, rect.y, chars, rect.pane));
-                }
+            if let Some(label) = self.border_label_text(rect.pane, rect.width) {
+                labels.push((rect.x + 1, rect.y, label, rect.pane));
             }
         }
-        for (x, y, chars, pane) in labels {
+        for (x, y, label, pane) in labels {
             let style = self.pane_border_style(pane, active, plain);
-            for (j, ch) in chars.into_iter().enumerate() {
-                let cell = self.frames.chrome_cell(x + j as u16, y);
-                cell.reset();
-                if let Some(bg) = self.bg {
-                    cell.set_bg(bg);
-                }
-                cell.set_symbol(&ch.to_string());
-                cell.set_style(style);
-            }
+            let bg = self.bg;
+            self.frames
+                .chrome_text(x, y, self.frames.width, &label, |cell, _, symbol| {
+                    cell.reset();
+                    if let Some(bg) = bg {
+                        cell.set_bg(bg);
+                    }
+                    cell.set_symbol(symbol);
+                    cell.set_style(style);
+                });
         }
+    }
+
+    /// The space-padded label embedded in the top border of a pane
+    /// `width` columns wide: `None` when labels are off, the pane is too
+    /// narrow, or it has no title. A wide title truncates by cells.
+    fn border_label_text(&self, pane: u32, width: u16) -> Option<String> {
+        if !self.show_label_in_border || width <= 4 {
+            return None;
+        }
+        let title = self.border_label(pane);
+        if title.is_empty() {
+            return None;
+        }
+        let (head, _) = truncate_to_width(&title, usize::from(width - 4));
+        Some(format!(" {head} "))
     }
 
     /// Whether window-relative `(x, y)` sits on a label's text cells (the
@@ -340,18 +349,13 @@ impl PaneRenderer {
         }
         for layout_rect in &self.layout {
             let rect = self.display_rect(layout_rect);
-            if y != rect.y || rect.width <= 4 {
+            if y != rect.y {
                 continue;
             }
-            let title = self.border_label(rect.pane);
-            if title.is_empty() {
+            let Some(label) = self.border_label_text(rect.pane, rect.width) else {
                 continue;
-            }
-            let max = rect.width.saturating_sub(4) as usize;
-            let len = format!(" {} ", title.chars().take(max).collect::<String>())
-                .chars()
-                .count();
-            if x > rect.x && x < rect.x + 1 + len as u16 {
+            };
+            if x > rect.x && x < rect.x + 1 + display_width(&label) as u16 {
                 return true;
             }
         }

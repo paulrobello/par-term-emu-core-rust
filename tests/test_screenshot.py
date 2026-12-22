@@ -5,7 +5,7 @@ import tempfile
 from typing import cast
 
 import pytest
-from par_term_emu_core_rust import PtyTerminal, Terminal
+from par_term_emu_core_rust import PtyTerminal, ScreenshotConfig, Terminal
 
 
 class TestScreenshotFormats:
@@ -92,6 +92,27 @@ class TestScreenshotFormats:
 
         with pytest.raises(ValueError, match="Invalid format"):
             term.screenshot(format="invalid")
+
+    @pytest.mark.parametrize("cls", [Terminal, PtyTerminal])
+    @pytest.mark.parametrize(
+        ("field", "kwargs"),
+        [("font_size", {"font_size": 0.0}), ("padding_px", {"padding": 5000})],
+    )
+    def test_invalid_setting_is_value_error(self, cls, field, kwargs, tmp_path):
+        """An out-of-range setting is a ValueError on every render and save path"""
+        term = cls(80, 24)
+        config = ScreenshotConfig(**kwargs)
+        path = str(tmp_path / "shot.png")
+
+        for call in (
+            lambda: term.screenshot(**kwargs),
+            lambda: term.screenshot_to_file(path, **kwargs),
+            lambda: term.screenshot_config(config),
+            lambda: term.screenshot_to_file_config(path, config),
+        ):
+            with pytest.raises(ValueError, match=field):
+                call()
+        assert not os.path.exists(path)
 
 
 class TestScreenshotConfiguration:

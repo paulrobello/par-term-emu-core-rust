@@ -167,6 +167,10 @@ impl Terminal {
     /// Restore previously saved cursor state
     pub fn restore_cursor(&mut self) {
         self.saved_state.restore(&mut self.cursor, &mut self.attrs);
+        // The screen may have shrunk since the save.
+        let (cols, rows) = self.size();
+        self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
+        self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
     }
 
     /// Check if bracketed paste is enabled

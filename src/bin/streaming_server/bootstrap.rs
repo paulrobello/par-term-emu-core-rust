@@ -52,6 +52,41 @@ const EVENT_IDLE_WAKE: Duration = Duration::from_secs(1);
 /// continuously costs at most the old 20 Hz of terminal-lock takes.
 const EVENT_MIN_SPACING: Duration = Duration::from_millis(50);
 
+/// The terminal size last announced to a session's clients. The resize
+/// handler and the event forwarder both announce through it, so each resize
+/// is broadcast once. A handler holds the lock across its resize.
+type AnnouncedSize = Arc<Mutex<(usize, usize)>>;
+
+fn announced_size(session: &PtySession) -> AnnouncedSize {
+    Arc::new(Mutex::new(session.terminal().read().size()))
+}
+
+/// Broadcast the terminal's current size and record it.
+fn announce_size(
+    announced: &mut (usize, usize),
+    terminal: &parking_lot::RwLock<par_term_emu_core_rust::terminal::Terminal>,
+    deliver: impl FnOnce(ServerMessage),
+) {
+    let (cols, rows) = terminal.read().size();
+    *announced = (cols, rows);
+    deliver(ServerMessage::resize(cols as u16, rows as u16));
+}
+
+/// Announce the outcome of a client's resize request, if it is news. A client
+/// answers each `Resize` with a `Refresh` that repaints the whole screen.
+fn announce_resize(
+    announced: &mut (usize, usize),
+    terminal: &parking_lot::RwLock<par_term_emu_core_rust::terminal::Terminal>,
+    requested: (u16, u16),
+    deliver: impl FnOnce(ServerMessage),
+) {
+    let size = terminal.read().size();
+    // An adjusted request is answered so that client learns the real size.
+    if size != *announced || size != (usize::from(requested.0), usize::from(requested.1)) {
+        announce_size(announced, terminal, deliver);
+    }
+}
+
 /// Forward a PTY session's terminal events to clients on a named thread.
 ///
 /// Woken by the PTY's applied-output signal instead of a timer: an idle
@@ -62,9 +97,15 @@ const EVENT_MIN_SPACING: Duration = Duration::from_millis(50);
 /// `process()`/`apply_action(s)`, so the drain here is the bound, not the
 /// event source). `deliver` gets
 /// each converted message; the thread exits once `keep_running` is false.
+///
+/// Resizes are announced from the terminal's size, not from its
+/// `SizeChanged` events: an event can carry a size that is already stale.
+/// A resize made outside the client resize handler is announced within one
+/// wake.
 fn spawn_event_forwarder(
     name: String,
     session: &PtySession,
+    announced: AnnouncedSize,
     keep_running: impl Fn() -> bool + Send + 'static,
     deliver: impl Fn(ServerMessage) + Send + 'static,
 ) -> std::io::Result<()> {
@@ -88,8 +129,14 @@ fn spawn_event_forwarder(
             last_poll = Instant::now();
             for event in events {
                 for msg in inline_image::event_messages(&terminal, event, None) {
-                    deliver(msg);
+                    if !matches!(msg, ServerMessage::Resize { .. }) {
+                        deliver(msg);
+                    }
                 }
+            }
+            let mut announced = announced.lock();
+            if *announced != terminal.read().size() {
+                announce_size(&mut announced, &terminal, &deliver);
             }
         }
     })?;
@@ -163,12 +210,14 @@ impl ServerState {
     }
 
     /// Handle resize requests from clients
-    async fn handle_resize_requests(&self) {
+    async fn handle_resize_requests(&self, announced: AnnouncedSize) {
+        let terminal = self.pty_session.lock().terminal();
         let mut rx = self.resize_rx.lock().await;
 
         while let Some((cols, rows)) = rx.recv().await {
             info!("Resizing terminal to {}x{}", cols, rows);
 
+            let mut announced = announced.lock();
             // Resize the PTY session (this also resizes the terminal)
             {
                 let mut session = self.pty_session.lock();
@@ -179,7 +228,9 @@ impl ServerState {
             }
 
             // Broadcast resize to all clients
-            self.streaming_server.send_resize(cols, rows);
+            announce_resize(&mut announced, &terminal, (cols, rows), |msg| {
+                self.streaming_server.broadcast(msg)
+            });
         }
     }
 
@@ -269,10 +320,12 @@ impl ServerState {
 
     /// Run the main event loop
     async fn run(&self) -> Result<()> {
+        let announced = announced_size(&self.pty_session.lock());
         let resize_handle = {
             let state = self.clone_state();
+            let announced = Arc::clone(&announced);
             tokio::spawn(async move {
-                state.handle_resize_requests().await;
+                state.handle_resize_requests(announced).await;
             })
         };
 
@@ -290,6 +343,7 @@ impl ServerState {
             spawn_event_forwarder(
                 "term-events-macro".to_string(),
                 &self.pty_session.lock(),
+                announced,
                 move || !stop.load(Ordering::Relaxed),
                 move |msg| server.broadcast(msg),
             )
@@ -481,15 +535,19 @@ impl SessionFactory for BinarySessionFactory {
         let pty_clone = Arc::clone(&pty_session);
         let session_id_clone = session_id.to_string();
         let server_ref = self.streaming_server.read().clone();
+        let announced = announced_size(&pty_session.lock());
+        let announced_by_handler = Arc::clone(&announced);
         tokio::spawn(async move {
+            let terminal = pty_clone.lock().terminal();
             let mut rx = resize_rx.lock().await;
             while let Some((cols, rows)) = rx.recv().await {
                 info!(
                     "Resizing session '{}' to {}x{}",
                     session_id_clone, cols, rows
                 );
-                let mut ps = pty_clone.lock();
-                if let Err(e) = ps.resize(cols, rows) {
+                let mut announced = announced_by_handler.lock();
+                let resized = pty_clone.lock().resize(cols, rows);
+                if let Err(e) = resized {
                     error!(
                         "Failed to resize PTY for session '{}': {}",
                         session_id_clone, e
@@ -498,12 +556,9 @@ impl SessionFactory for BinarySessionFactory {
                 }
                 // Broadcast resize to clients in this session
                 if let Some(ref server) = server_ref {
-                    server.send_to_session(
-                        &session_id_clone,
-                        par_term_emu_core_rust::streaming::protocol::ServerMessage::resize(
-                            cols, rows,
-                        ),
-                    );
+                    announce_resize(&mut announced, &terminal, (cols, rows), |msg| {
+                        server.send_to_session(&session_id_clone, msg)
+                    });
                 }
             }
         });
@@ -597,6 +652,7 @@ impl SessionFactory for BinarySessionFactory {
             spawn_event_forwarder(
                 format!("term-events-{session_id}"),
                 &pty_session.lock(),
+                announced,
                 move || {
                     sessions
                         .read()
@@ -858,6 +914,9 @@ pub(crate) fn escape_ctl(text: &str) -> String {
 /// (SEC-009/SEC-201).
 pub fn resolve_api_key(args: &Args) -> Result<Option<String>> {
     let Some(path) = &args.api_key_file else {
+        if args.api_key.as_ref().is_some_and(|k| k.trim().is_empty()) {
+            anyhow::bail!("API key is empty: check --api-key / PAR_TERM_API_KEY");
+        }
         return Ok(args.api_key.clone());
     };
 
@@ -1030,6 +1089,7 @@ mod tests {
             spawn_event_forwarder(
                 "term-events-test".to_string(),
                 &session,
+                announced_size(&session),
                 move || running.load(Ordering::Relaxed),
                 move |msg| {
                     let _ = tx.send(msg);
@@ -1063,6 +1123,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// RC-042: each resize is announced once, with the current size, whether
+    /// or not a client asked for it.
+    #[test]
+    fn each_resize_is_announced_once() {
+        let mut session = PtySession::new(80, 24, 100);
+        let announced = announced_size(&session);
+        let terminal = session.terminal();
+        let running = Arc::new(AtomicBool::new(true));
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let running = Arc::clone(&running);
+            let tx = tx.clone();
+            spawn_event_forwarder(
+                "term-events-resize".to_string(),
+                &session,
+                Arc::clone(&announced),
+                move || running.load(Ordering::Relaxed),
+                move |msg| {
+                    let _ = tx.send(msg);
+                },
+            )
+            .expect("forwarder thread");
+        }
+        let sizes = |wait: Duration| {
+            let end = Instant::now() + wait;
+            let mut seen = Vec::new();
+            while let Ok(msg) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                if let ServerMessage::Resize { cols, rows } = msg {
+                    seen.push((cols, rows));
+                }
+            }
+            seen
+        };
+
+        // Not from a client: the forwarder announces it.
+        terminal.write().resize(100, 30);
+        assert_eq!(sizes(EVENT_IDLE_WAKE * 3), [(100, 30)]);
+
+        // The handler's path: the forwarder must not repeat it.
+        {
+            let mut announced = announced.lock();
+            terminal.write().resize(90, 20);
+            announce_size(&mut announced, &terminal, |msg| {
+                let _ = tx.send(msg);
+            });
+        }
+        assert_eq!(sizes(EVENT_IDLE_WAKE * 3), [(90, 20)]);
+        running.store(false, Ordering::Relaxed);
+        session.kill().ok();
+    }
+}
+
+#[cfg(test)]
+mod resize_announcement_tests {
+    use super::*;
+
+    /// RC-042: a client answers each Resize with a Refresh, which repaints
+    /// every viewer, so only news is broadcast.
+    #[test]
+    fn only_a_changed_or_adjusted_size_is_announced() {
+        let session = PtySession::new(80, 24, 100);
+        let announced = announced_size(&session);
+        let terminal = session.terminal();
+        let request = |cols: u16, rows: u16, result: (usize, usize)| {
+            terminal.write().resize(result.0, result.1);
+            let mut sent = None;
+            announce_resize(&mut announced.lock(), &terminal, (cols, rows), |msg| {
+                if let ServerMessage::Resize { cols, rows } = msg {
+                    sent = Some((cols, rows));
+                }
+            });
+            sent
+        };
+        assert_eq!(request(80, 24, (80, 24)), None, "the current size");
+        assert_eq!(request(100, 30, (100, 30)), Some((100, 30)), "a change");
+        assert_eq!(request(100, 30, (100, 30)), None, "the same again");
+        assert_eq!(request(900, 30, (100, 30)), Some((100, 30)), "adjusted");
     }
 }
 
@@ -1235,6 +1374,14 @@ mod require_bcrypt_tests {
             Some("inline".to_string())
         );
         assert_eq!(resolve_api_key(&args(&[])).expect("no key resolves"), None);
+    }
+
+    #[test]
+    fn empty_api_key_is_refused() {
+        for key in ["--api-key=", "--api-key=  "] {
+            let err = resolve_api_key(&args(&[key])).expect_err("empty key refused");
+            assert!(err.to_string().contains("PAR_TERM_API_KEY"), "{err}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! of the same grid functions, so the live and snapshot paths cannot drift.
 
 use super::Terminal;
+use crate::cell::Cell;
 use crate::grid::Grid;
 
 /// The grid state a text export reads, detached from the live terminal.
@@ -35,7 +36,7 @@ impl TextExportSnapshot {
 
     /// Same as [`Terminal::export_styled`], built from the copy.
     pub fn export_styled(&self) -> String {
-        self.export_text()
+        export_styled(&self.primary, self.active())
     }
 
     /// Same as [`Terminal::scrollback`], built from the copy.
@@ -64,45 +65,59 @@ pub(super) fn scrollback_lines(grid: &Grid) -> Vec<String> {
         .collect()
 }
 
-/// Visible rows of `grid` as logical lines: soft-wrapped rows joined, each
-/// line's trailing whitespace trimmed.
-pub(super) fn logical_lines(grid: &Grid) -> Vec<String> {
+/// The logical lines of an export, each as the cells of the rows it wraps
+/// over: scrollback of `primary` oldest first, then the visible lines of
+/// `active`. The newest scrollback row may continue on the primary screen.
+fn export_lines<'a>(primary: &'a Grid, active: &'a Grid) -> Vec<Vec<&'a [Cell]>> {
     let mut lines = Vec::new();
-    let mut row = 0;
-    while row < grid.rows() {
-        let Some(first) = grid.row(row) else {
-            row += 1;
+    let mut line: Vec<&[Cell]> = Vec::new();
+    for i in 0..primary.scrollback_len() {
+        let Some(cells) = primary.scrollback_line(i) else {
             continue;
         };
-        let mut text = crate::text_utils::cells_to_plain_text(first);
-        while row < grid.rows() - 1 && grid.is_line_wrapped(row) {
-            row += 1;
-            match grid.row(row) {
-                Some(next) => text.push_str(&crate::text_utils::cells_to_plain_text(next)),
-                None => break,
-            }
+        line.push(cells);
+        if !primary.is_scrollback_wrapped(i) {
+            lines.push(std::mem::take(&mut line));
         }
-        lines.push(text.trim_end().to_string());
-        row += 1;
+    }
+    if !line.is_empty() && !std::ptr::eq(primary, active) {
+        lines.push(std::mem::take(&mut line));
+    }
+    for row in 0..active.rows() {
+        let Some(cells) = active.row(row) else {
+            continue;
+        };
+        line.push(cells);
+        if row + 1 == active.rows() || !active.is_line_wrapped(row) {
+            lines.push(std::mem::take(&mut line));
+        }
     }
     lines
 }
 
-/// Scrollback of `primary` newest-first, then the visible logical lines of
-/// `active` — the historical `Terminal::export_text` shape.
+/// [`export_lines`] as plain text, each line's trailing whitespace trimmed.
 pub(super) fn export_text(primary: &Grid, active: &Grid) -> String {
-    let mut output = String::new();
-    for i in (0..primary.scrollback_len()).rev() {
-        if let Some(line) = primary.scrollback_line(i) {
-            output.push_str(&crate::text_utils::cells_to_plain_text(line));
-            output.push('\n');
-        }
-    }
-    if !output.is_empty() && !output.ends_with('\n') {
-        output.push('\n');
-    }
-    output.push_str(&logical_lines(active).join("\n"));
-    output
+    let lines: Vec<String> = export_lines(primary, active)
+        .into_iter()
+        .map(|rows| {
+            let text: String = rows
+                .into_iter()
+                .map(crate::text_utils::cells_to_plain_text)
+                .collect();
+            text.trim_end().to_string()
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// [`export_lines`] with SGR styling. Every line ends in the reset state, and
+/// only printable characters are written beside the SGR sequences.
+pub(super) fn export_styled(primary: &Grid, active: &Grid) -> String {
+    let lines: Vec<String> = export_lines(primary, active)
+        .into_iter()
+        .map(|rows| active.styled_logical_line(&rows))
+        .collect();
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -140,6 +155,7 @@ mod tests {
         let live = term.export_text();
         assert!(live.contains("alt screen text"));
         assert_eq!(snap.export_text(), live);
+        assert_eq!(snap.export_styled(), term.export_styled());
         assert_eq!(snap.scrollback(), term.scrollback());
     }
 
@@ -151,15 +167,5 @@ mod tests {
         term.process(b"\r\nlater output\r\n");
         assert_eq!(snap.export_text(), before);
         assert!(!before.contains("later output"));
-    }
-
-    /// The grid-level `logical_lines` must equal the Terminal-level
-    /// `get_logical_lines` it replaced inside `content()`.
-    #[test]
-    fn logical_lines_match_get_logical_lines() {
-        let mut term = busy_terminal();
-        assert_eq!(logical_lines(term.active_grid()), term.get_logical_lines());
-        term.process(b"\x1b[?1049hx");
-        assert_eq!(logical_lines(term.active_grid()), term.get_logical_lines());
     }
 }

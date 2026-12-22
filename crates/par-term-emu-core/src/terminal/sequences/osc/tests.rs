@@ -1447,9 +1447,39 @@ fn test_remote_host_localhost_case_insensitive() {
 }
 
 #[test]
+fn test_remote_host_without_a_directory_publishes_no_cwd() {
+    use crate::terminal::TerminalEvent as E;
+    let mut term = Terminal::new(80, 24);
+
+    term.process(b"\x1b]1337;RemoteHost=alice@remote-server\x1b\\");
+
+    assert_eq!(term.shell_state.shell_integration.cwd(), None);
+    assert!(term.get_cwd_history().is_empty());
+    let events = term.poll_events();
+    assert!(!events.iter().any(|e| matches!(e, E::CwdChanged(_))
+        || matches!(e, E::EnvironmentChanged { key, .. } if key == "cwd")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        E::RemoteHostTransition { hostname, username, .. }
+        if hostname == "remote-server" && username.as_deref() == Some("alice")
+    )));
+
+    // A user change alone is still observable.
+    term.process(b"\x1b]1337;RemoteHost=bob@remote-server\x1b\\");
+    assert!(term.poll_events().iter().any(|e| matches!(
+        e,
+        E::RemoteHostTransition { username, old_username, .. }
+        if username.as_deref() == Some("bob") && old_username.as_deref() == Some("alice")
+    )));
+}
+
+#[test]
 fn test_remote_host_emits_cwd_changed_event() {
     let mut term = Terminal::new(80, 24);
 
+    term.set_accept_osc7(true);
+    term.process(b"\x1b]1337;CurrentDir=/srv\x1b\\");
+    term.poll_events();
     term.process(b"\x1b]1337;RemoteHost=alice@remote-server\x1b\\");
 
     let events = term.poll_events();
@@ -1459,6 +1489,7 @@ fn test_remote_host_emits_cwd_changed_event() {
             crate::terminal::TerminalEvent::CwdChanged(change)
             if change.hostname.as_deref() == Some("remote-server")
                 && change.username.as_deref() == Some("alice")
+                && change.new_cwd == "/srv"
         )),
         "CwdChanged event with hostname and username should be emitted",
     );

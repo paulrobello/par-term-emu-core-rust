@@ -3,8 +3,8 @@
 //! variant for agents whose hooks run with a cleared environment.
 
 use super::{
-    check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, stale_reply,
-    AgentClaim, ReplyId,
+    check_identity_value, check_value_len, error_reply, is_stale, ok_reply, parse_header,
+    record_seq, stale_reply, AgentClaim, ReplyId,
 };
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -72,7 +72,12 @@ pub(super) fn handle_state_report(
     // report would poison the pane's ordering for its seq (SEC-105).
     for field in ["agent_session_id", "agent_session_path", "message"] {
         if let Some(value) = params.get(field).and_then(serde_json::Value::as_str) {
-            if let Err(message) = check_value_len(field, value) {
+            let check = if field == "message" {
+                check_value_len
+            } else {
+                check_identity_value
+            };
+            if let Err(message) = check(field, value) {
                 return (error_reply(id, &message), None);
             }
         }
@@ -231,12 +236,12 @@ pub(super) fn handle_session_report(
         );
     }
     if let Some(value) = session_id {
-        if let Err(message) = check_value_len("agent_session_id", value) {
+        if let Err(message) = check_identity_value("agent_session_id", value) {
             return (error_reply(id, &message), None);
         }
     }
     if let Some(value) = session_path {
-        if let Err(message) = check_value_len("agent_session_path", value) {
+        if let Err(message) = check_identity_value("agent_session_path", value) {
             return (error_reply(id, &message), None);
         }
     }
@@ -521,6 +526,9 @@ fn parse_resume_argv(params: &serde_json::Value) -> Result<Option<Vec<String>>, 
     let encoded =
         serde_json::to_string(&argv).map_err(|err| format!("session_resume_argv: {err}"))?;
     check_value_len("session_resume_argv", &encoded)?;
+    for part in &argv {
+        check_identity_value("session_resume_argv", part)?;
+    }
     Ok(Some(argv))
 }
 

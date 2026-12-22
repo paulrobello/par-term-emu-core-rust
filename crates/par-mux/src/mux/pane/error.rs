@@ -59,6 +59,9 @@ pub enum MuxError {
     /// would starve the accept loop, so the spawn is refused with the
     /// named contract instead of eating the last descriptors.
     FdReserveSpent,
+    /// Splitting at this pane would nest the window's layout deeper than
+    /// [`crate::mux::layout::MAX_LAYOUT_DEPTH`].
+    LayoutTooDeep(PaneId),
 }
 
 impl std::fmt::Display for MuxError {
@@ -126,6 +129,14 @@ impl std::fmt::Display for MuxError {
                     f,
                     "workspace {id} has linked worktree workspaces ({}); use -g to close the group",
                     linked.join(", ")
+                )
+            }
+            MuxError::LayoutTooDeep(id) => {
+                write!(
+                    f,
+                    "pane {id} is already {} splits deep; split another pane, or \
+                     rearrange the window with select-layout",
+                    crate::mux::layout::MAX_LAYOUT_DEPTH
                 )
             }
             MuxError::FdReserveSpent => {

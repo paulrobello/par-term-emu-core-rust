@@ -196,15 +196,20 @@ fn parse_extended_color(param_slice: &[u16], iter: &mut ParamsIter) -> Option<Co
         parse_extended_color_subparams(param_slice)
     } else if let Some(next) = iter.next() {
         match next.first().copied() {
-            Some(2) => Some(Color::Rgb(
-                iter.next().and_then(|p| p.first()).copied().unwrap_or(0) as u8,
-                iter.next().and_then(|p| p.first()).copied().unwrap_or(0) as u8,
-                iter.next().and_then(|p| p.first()).copied().unwrap_or(0) as u8,
-            )),
+            Some(2) => {
+                let mut component = || {
+                    let value = iter.next().and_then(|p| p.first()).copied();
+                    u8::try_from(value.unwrap_or(0)).ok()
+                };
+                // All three are consumed even when one is out of range.
+                let (r, g, b) = (component(), component(), component());
+                Some(Color::Rgb(r?, g?, b?))
+            }
             Some(5) => iter
                 .next()
                 .and_then(|p| p.first())
-                .map(|&idx| Color::from_ansi_code(idx as u8)),
+                .and_then(|&idx| u8::try_from(idx).ok())
+                .map(Color::from_ansi_code),
             _ => None,
         }
     } else {
@@ -222,13 +227,15 @@ fn parse_extended_color_subparams(param_slice: &[u16]) -> Option<Color> {
     match param_slice.get(1).copied() {
         Some(2) => {
             let first = if param_slice.len() >= 6 { 3 } else { 2 };
-            let component =
-                |offset: usize| param_slice.get(first + offset).copied().unwrap_or(0) as u8;
-            Some(Color::Rgb(component(0), component(1), component(2)))
+            let component = |offset: usize| {
+                u8::try_from(param_slice.get(first + offset).copied().unwrap_or(0)).ok()
+            };
+            Some(Color::Rgb(component(0)?, component(1)?, component(2)?))
         }
         Some(5) => param_slice
             .get(2)
-            .map(|&idx| Color::from_ansi_code(idx as u8)),
+            .and_then(|&idx| u8::try_from(idx).ok())
+            .map(Color::from_ansi_code),
         _ => None,
     }
 }

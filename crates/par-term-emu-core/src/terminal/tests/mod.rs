@@ -1,6 +1,8 @@
 //! Terminal implementation tests
 
 #[cfg(test)]
+mod adversarial;
+#[cfg(test)]
 mod arc001_observer_dispatch;
 #[cfg(test)]
 mod attributes;
@@ -34,6 +36,7 @@ mod grid_integration_tests;
 mod keyboard;
 #[cfg(test)]
 mod kitty_apc;
+mod lr_margins;
 #[cfg(test)]
 mod modes;
 #[cfg(test)]
@@ -53,6 +56,7 @@ mod scrolling;
 mod search;
 #[cfg(test)]
 mod shell_integration;
+mod sync_dispatch;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]

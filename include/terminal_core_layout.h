@@ -33,8 +33,10 @@
  * ptec_terminal_set_codepoint_widths, ptec_terminal_set_max_scrollback, and
  * ptec_terminal_remove_graphic_everywhere. Version 7 (additive): cell
  * borders — the TERM_ATTR_HAS_BORDERS readback bit and
- * ptec_terminal_read_row_border_masks. */
-#define TERM_CORE_ABI_VERSION 7
+ * ptec_terminal_read_row_border_masks. Version 8 (breaking):
+ * TermModeState.drop_target grew the struct from 20 to 24 bytes; adds
+ * ptec_terminal_set_cell_borders and ptec_terminal_set_accept_osc7. */
+#define TERM_CORE_ABI_VERSION 8
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */
 #define TERM_CELL_BOLD 1u             /* bit 0 */

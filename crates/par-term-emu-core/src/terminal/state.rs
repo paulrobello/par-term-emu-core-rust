@@ -26,6 +26,7 @@ use crate::shell_integration::ShellIntegration;
 use crate::sixel;
 use crate::terminal::sequences::dcs::DcsKind;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -226,6 +227,8 @@ pub(crate) struct NotificationState {
     /// In-progress Kitty OSC 99 notifications awaiting a `d=1` (done) chunk,
     /// keyed by `i=` id (empty string key for id-less notifications).
     pub(crate) osc99_pending: HashMap<String, notification::PartialNotification>,
+    /// Keys of `osc99_pending`, oldest first
+    pub(crate) osc99_order: VecDeque<String>,
 }
 
 impl Default for NotificationState {
@@ -241,6 +244,7 @@ impl Default for NotificationState {
             max_notifications: DEFAULT_MAX_NOTIFICATIONS,
             custom_triggers: HashMap::new(),
             osc99_pending: HashMap::new(),
+            osc99_order: VecDeque::new(),
         }
     }
 }
@@ -316,6 +320,96 @@ pub(crate) struct SyncState {
     pub(crate) update_buffer: Vec<u8>,
     /// Flag to track if synchronized updates were explicitly disabled during a flush
     pub(crate) sync_update_explicitly_disabled: bool,
+    /// Progress through a sequence that ends the update, kept across reads
+    pub(crate) end_scan: SyncEndScan,
+    /// When the first byte of the buffered update arrived
+    pub(crate) buffering_since: Option<std::time::Instant>,
+}
+
+/// cap: Bytes of one synchronized update buffered before it is shown anyway.
+pub(crate) const MAX_SYNC_UPDATE_BYTES: usize = 2 * 1024 * 1024;
+
+/// cap: Age of a buffered synchronized update before the next read shows it.
+pub(crate) const MAX_SYNC_UPDATE_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Recognizes `CSI ? .. 2026 .. l` and RIS in a byte stream, one byte at a
+/// time, so a marker may arrive in any number of pieces.
+#[derive(Default, Clone, Copy)]
+pub(crate) enum SyncEndScan {
+    #[default]
+    Ground,
+    Escape,
+    Bracket,
+    Params {
+        value: u32,
+        in_subparam: bool,
+        found: bool,
+    },
+}
+
+impl SyncEndScan {
+    /// Advance by one byte; `true` when it completes a sequence that ends
+    /// synchronized updates.
+    pub(crate) fn step(&mut self, byte: u8) -> bool {
+        use SyncEndScan::{Bracket, Escape, Ground, Params};
+        let mut ended = false;
+        *self = match (*self, byte) {
+            (_, 0x1b) => Escape,
+            (_, 0x18 | 0x1a) => Ground,
+            // Other controls run without interrupting the sequence.
+            (state, 0x00..=0x1f | 0x7f) => state,
+            (Escape, b'[') => Bracket,
+            (Escape, b'c') => {
+                ended = true;
+                Ground
+            }
+            (Bracket, b'?') => Params {
+                value: 0,
+                in_subparam: false,
+                found: false,
+            },
+            (
+                Params {
+                    value,
+                    in_subparam,
+                    found,
+                },
+                byte,
+            ) => {
+                let matches = found || (!in_subparam && value == 2026);
+                match byte {
+                    b'0'..=b'9' => Params {
+                        value: if in_subparam {
+                            value
+                        } else {
+                            value
+                                .saturating_mul(10)
+                                .saturating_add(u32::from(byte - b'0'))
+                        },
+                        in_subparam,
+                        found,
+                    },
+                    b';' => Params {
+                        value: 0,
+                        in_subparam: false,
+                        found: matches,
+                    },
+                    b':' => Params {
+                        value: 0,
+                        in_subparam: true,
+                        found: matches,
+                    },
+                    _ => {
+                        // `value` is already 0 inside a subparameter.
+                        ended = byte == b'l' && matches;
+                        Ground
+                    }
+                }
+            }
+            _ => Ground,
+        };
+        ended
+    }
 }
 
 /// Window title, title stack, and answerback string.
@@ -361,6 +455,8 @@ pub(crate) struct ShellState {
     pub(crate) shell_depth: usize,
     /// Whether we are currently inside command output (between OSC 133 C and D)
     pub(crate) in_command_output: bool,
+    /// The zone `OSC 133;D` closed, so the next marker does not close it again
+    pub(crate) closed_zone_id: Option<usize>,
 }
 
 /// Bookmark registry for quick navigation.
@@ -411,6 +507,51 @@ pub(crate) struct HyperlinkState {
     pub(crate) current_hyperlink_id: Option<NonZeroU32>,
     /// Next available hyperlink ID
     pub(crate) next_hyperlink_id: u32,
+    /// URL -> ID, the inverse of `hyperlinks`
+    ids_by_url: HashMap<String, u32>,
+    /// Sum of the URL lengths in `hyperlinks`
+    url_bytes: usize,
+    /// When dead links were last swept
+    pub(crate) last_sweep: Option<std::time::Instant>,
+}
+
+/// cap: Distinct OSC 8 links kept while cells still use them.
+pub(crate) const MAX_HYPERLINKS: usize = 16 * 1024;
+
+/// cap: Total bytes of the kept OSC 8 URLs.
+pub(crate) const MAX_HYPERLINK_BYTES: usize = 4 * 1024 * 1024;
+
+impl HyperlinkState {
+    pub(crate) fn id_of(&self, url: &str) -> Option<u32> {
+        self.ids_by_url.get(url).copied()
+    }
+
+    /// Whether storing `url` needs dead links swept out first.
+    pub(crate) fn is_full_for(&self, url: &str) -> bool {
+        self.hyperlinks.len() >= MAX_HYPERLINKS
+            || self.url_bytes.saturating_add(url.len()) > MAX_HYPERLINK_BYTES
+    }
+
+    /// Store a new link; `None` when the table has no room. IDs are never
+    /// reused, so a stale ID can only resolve to nothing.
+    pub(crate) fn insert(&mut self, url: &str) -> Option<u32> {
+        if self.is_full_for(url) {
+            return None;
+        }
+        let id = self.next_hyperlink_id;
+        self.next_hyperlink_id = id.checked_add(1)?;
+        self.hyperlinks.insert(id, url.to_string());
+        self.ids_by_url.insert(url.to_string(), id);
+        self.url_bytes += url.len();
+        Some(id)
+    }
+
+    /// Drop every link `is_live` rejects.
+    pub(crate) fn retain(&mut self, is_live: impl Fn(u32) -> bool) {
+        self.hyperlinks.retain(|&id, _| is_live(id));
+        self.ids_by_url.retain(|_, id| is_live(*id));
+        self.url_bytes = self.hyperlinks.values().map(String::len).sum();
+    }
 }
 
 impl Default for HyperlinkState {
@@ -421,6 +562,9 @@ impl Default for HyperlinkState {
             // Start at 1: hyperlink IDs are `NonZeroU32` on cells (ARC-010
             // niche optimization), so 0 is reserved for "no link" (None).
             next_hyperlink_id: 1,
+            ids_by_url: HashMap::new(),
+            url_bytes: 0,
+            last_sweep: None,
         }
     }
 }
@@ -504,6 +648,49 @@ pub(crate) struct MarginState {
 }
 
 impl MarginState {
+    /// The column a line ends before for a cursor at `col`: past the right
+    /// margin when the cursor is inside it, else the screen width.
+    pub(crate) fn line_end(&self, col: usize, cols: usize) -> usize {
+        if self.use_lr_margins && col <= self.right_margin {
+            (self.right_margin + 1).min(cols)
+        } else {
+            cols
+        }
+    }
+
+    /// The column leftward motion stops at for a cursor at `col`.
+    pub(crate) fn line_start(&self, col: usize) -> usize {
+        if self.use_lr_margins && col >= self.left_margin {
+            self.left_margin
+        } else {
+            0
+        }
+    }
+
+    /// Where a carriage return takes a cursor at `col`: the left margin,
+    /// except that a cursor already left of it goes to the first column
+    /// unless origin mode holds it inside.
+    pub(crate) fn return_col(&self, col: usize, origin_mode: bool) -> usize {
+        if self.use_lr_margins && (origin_mode || col >= self.left_margin) {
+            self.left_margin
+        } else {
+            0
+        }
+    }
+
+    /// Whether left/right margins exclude a cursor at `col`.
+    pub(crate) fn excludes_col(&self, col: usize) -> bool {
+        self.use_lr_margins && (col < self.left_margin || col > self.right_margin)
+    }
+
+    /// The `[left, right]` columns scrolling is confined to, or `None` when
+    /// whole rows move.
+    pub(crate) fn partial_columns(&self, cols: usize) -> Option<(usize, usize)> {
+        let (left, right) = (self.left_margin, self.right_margin);
+        (self.use_lr_margins && left <= right && right < cols && (left > 0 || right + 1 < cols))
+            .then_some((left, right))
+    }
+
     /// Full-screen margins for a `cols`×`rows` terminal — the geometry the
     /// constructor and every margin reset return to.
     pub(crate) fn new(cols: usize, rows: usize) -> Self {
@@ -577,6 +764,13 @@ pub(crate) struct ColorThemeState {
     pub(crate) smart_cursor_color: bool,
     /// Faint/dim text alpha multiplier (0.0-1.0, default 0.5)
     pub(crate) faint_text_alpha: f32,
+}
+
+impl ColorThemeState {
+    /// The colours cells are resolved through: default pair and ANSI palette.
+    pub(crate) fn cell_colors(&self) -> (Color, Color, [Color; 16]) {
+        (self.default_fg, self.default_bg, self.ansi_palette)
+    }
 }
 
 impl Default for ColorThemeState {
@@ -1035,9 +1229,17 @@ pub(crate) struct ProgressBellState {
     pub(crate) progress_bar: ProgressBar,
     /// Named progress bars from OSC 934 sequences (keyed by ID)
     pub(crate) named_progress_bars: HashMap<String, NamedProgressBar>,
+    /// Keys of `named_progress_bars`, oldest first
+    pub(crate) named_progress_order: VecDeque<String>,
     /// Bell event counter - incremented each time bell (BEL/\x07) is received
     pub(crate) bell_count: u64,
 }
+
+/// cap: Named progress bars kept at once; the oldest is removed.
+const MAX_NAMED_PROGRESS_BARS: usize = 128;
+
+/// cap: Bytes of a progress bar id or label; longer bars are ignored.
+const MAX_PROGRESS_TEXT_BYTES: usize = 1024;
 
 impl ProgressBellState {
     /// Set or update a named progress bar and publish the change.
@@ -1046,6 +1248,22 @@ impl ProgressBellState {
         let state = bar.state;
         let percent = bar.percent;
         let label = bar.label.clone();
+        if id.len() > MAX_PROGRESS_TEXT_BYTES
+            || label
+                .as_ref()
+                .is_some_and(|l| l.len() > MAX_PROGRESS_TEXT_BYTES)
+        {
+            return;
+        }
+        if !self.named_progress_bars.contains_key(&id) {
+            while self.named_progress_bars.len() >= MAX_NAMED_PROGRESS_BARS {
+                let Some(oldest) = self.named_progress_order.pop_front() else {
+                    break;
+                };
+                self.remove_named(&oldest, events);
+            }
+            self.named_progress_order.push_back(id.clone());
+        }
         self.named_progress_bars.insert(id.clone(), bar);
         events.push(TerminalEvent::ProgressBarChanged {
             action: ProgressBarAction::Set,
@@ -1059,6 +1277,7 @@ impl ProgressBellState {
     /// Remove a named progress bar; publishes and returns true only when it existed.
     pub(crate) fn remove_named(&mut self, id: &str, events: &mut EventBroker) -> bool {
         if self.named_progress_bars.remove(id).is_some() {
+            self.named_progress_order.retain(|k| k != id);
             events.push(TerminalEvent::ProgressBarChanged {
                 action: ProgressBarAction::Remove,
                 id: id.to_string(),
@@ -1076,6 +1295,7 @@ impl ProgressBellState {
     pub(crate) fn remove_all_named(&mut self, events: &mut EventBroker) {
         if !self.named_progress_bars.is_empty() {
             self.named_progress_bars.clear();
+            self.named_progress_order.clear();
             events.push(TerminalEvent::ProgressBarChanged {
                 action: ProgressBarAction::RemoveAll,
                 id: String::new(),
@@ -1118,6 +1338,10 @@ pub(crate) struct ParseBuffers {
     /// before any other parser callback and before a parse pass returns, so
     /// no code ever observes it pending.
     pub(crate) print_run: Vec<u8>,
+    /// The start of a UTF-8 character the last read cut off, held back until
+    /// the rest arrives.
+    pub(crate) utf8_tail: [u8; 4],
+    pub(crate) utf8_tail_len: u8,
 }
 
 /// Kitty TGP APC pre-filter state (ARC-001 sub-struct). vte 0.15 does not
@@ -1204,6 +1428,12 @@ pub(crate) struct BadgeState {
     pub(crate) session_variables: crate::badge::SessionVariables,
 }
 
+/// cap: Distinct user variables (OSC 1337 SetUserVar) kept.
+const MAX_USER_VARS: usize = 256;
+
+/// cap: Total bytes of user variable names and values.
+const MAX_USER_VAR_BYTES: usize = 1024 * 1024;
+
 impl BadgeState {
     /// The badge format evaluated against the session variables, or `None`
     /// when no format is set.
@@ -1215,7 +1445,18 @@ impl BadgeState {
 
     /// Set a user variable, publishing `UserVarChanged` only when the value changed.
     pub(crate) fn set_user_var(&mut self, name: String, value: String, events: &mut EventBroker) {
-        let old_value = self.session_variables.custom.get(&name).cloned();
+        let custom = &self.session_variables.custom;
+        let old_value = custom.get(&name).cloned();
+        let others: usize = custom
+            .iter()
+            .filter(|(key, _)| **key != name)
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        if (old_value.is_none() && custom.len() >= MAX_USER_VARS)
+            || others + name.len() + value.len() > MAX_USER_VAR_BYTES
+        {
+            return;
+        }
         let changed = old_value.as_deref() != Some(&value);
         self.session_variables
             .custom

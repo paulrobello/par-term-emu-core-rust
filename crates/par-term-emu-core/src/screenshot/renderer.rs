@@ -10,7 +10,7 @@ use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
 
 use super::config::{ScreenshotConfig, SixelRenderMode};
-use super::error::ScreenshotResult;
+use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
@@ -27,6 +27,9 @@ struct GlyphDraw {
     clip_right: u32,
     clip_bottom: u32,
 }
+
+/// Largest canvas rendered: 400 MB of RGBA.
+const MAX_CANVAS_PIXELS: u64 = 100_000_000;
 
 /// Screenshot renderer
 pub struct Renderer {
@@ -47,11 +50,20 @@ impl Renderer {
         let (base_width, base_height) = font_cache.cell_dimensions();
 
         // Apply multipliers
-        let cell_width = (base_width as f32 * config.char_width_multiplier) as u32;
-        let cell_height = (base_height as f32 * config.line_height_multiplier) as u32;
+        let cell_width = ((base_width as f32 * config.char_width_multiplier) as u32).max(1);
+        let cell_height = ((base_height as f32 * config.line_height_multiplier) as u32).max(1);
 
-        let canvas_width = cols as u32 * cell_width + config.padding_px * 2;
-        let canvas_height = rows as u32 * cell_height + config.padding_px * 2;
+        let extent = |cells: usize, cell: u32| {
+            cells as u64 * u64::from(cell) + u64::from(config.padding_px) * 2
+        };
+        let (width, height) = (extent(cols, cell_width), extent(rows, cell_height));
+        if width.saturating_mul(height) > MAX_CANVAS_PIXELS {
+            return Err(ScreenshotError::InvalidConfig(format!(
+                "a {width}x{height} image exceeds {MAX_CANVAS_PIXELS} pixels; \
+                 reduce font_size, padding_px or the terminal size"
+            )));
+        }
+        let (canvas_width, canvas_height) = (width as u32, height as u32);
 
         // Initialize text shaper with font data
         let shaper = Self::create_text_shaper(&mut font_cache).ok();
@@ -1254,8 +1266,18 @@ impl Renderer {
         // otherwise falls back to the screenshot's cell dimensions
         let (cells_wide, cells_high) = graphic.cell_span(self.cell_width, self.cell_height);
 
-        for cell_row in 0..cells_high {
-            for cell_col in 0..cells_wide {
+        // A placement can span billions of cells; visit only those that
+        // start inside the canvas. The full span still drives the pixel
+        // mapping below.
+        let pad = self.config.padding_px;
+        let visible = |canvas: u32, cell: u32, base: usize| {
+            (canvas.saturating_sub(pad).div_ceil(cell) as usize).saturating_sub(base)
+        };
+        let shown_wide = cells_wide.min(visible(self.canvas_width, self.cell_width, base_col));
+        let shown_high = cells_high.min(visible(self.canvas_height, self.cell_height, base_row));
+
+        for cell_row in 0..shown_high {
+            for cell_col in 0..shown_wide {
                 let col = base_col + cell_col;
                 let row = base_row + cell_row;
 

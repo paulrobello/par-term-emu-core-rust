@@ -66,6 +66,12 @@ pub struct Chords {
     /// Kitty graphics drawn on a kitty-capable host (config
     /// `kitty-graphics`). Default on.
     pub kitty_graphics: bool,
+    /// A pane's OSC 52 clipboard writes reach the host (config
+    /// `pane-clipboard`). Default on.
+    pub pane_clipboard: bool,
+    /// A pane's OSC 8 links reach the host (config `pane-hyperlinks`).
+    /// Default on.
+    pub pane_hyperlinks: bool,
     /// Cell borders on the host (config `cell-borders`): `auto` (only
     /// when the host answers the capability query), `on`, or `off`.
     /// Default `auto`. Live on reload.
@@ -221,6 +227,8 @@ impl Chords {
             copy_mode_auto_exit: true,
             change_cursor_shape: true,
             kitty_graphics: true,
+            pane_clipboard: true,
+            pane_hyperlinks: true,
             cell_borders: "auto".to_string(),
             session_picker: false,
             prefer_default_workspace: false,

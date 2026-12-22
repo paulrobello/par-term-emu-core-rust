@@ -24,7 +24,7 @@ pub struct PyCoprocessConfig {
     #[pyo3(get, set)]
     pub copy_terminal_output: bool,
     /// Restart policy: "never" (default), "always", or "on_failure"
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub restart_policy: String,
     /// Delay in milliseconds before restarting (0 = immediate)
     #[pyo3(get, set)]
@@ -47,6 +47,9 @@ impl PyCoprocessConfig {
     /// Returns:
     ///     A new CoprocessConfig instance
     ///
+    /// Raises:
+    ///     ValueError: If restart_policy is not one of the three values
+    ///
     /// Example:
     ///     >>> config = CoprocessConfig("grep", args=["ERROR"])
     ///     >>> config = CoprocessConfig("cat", copy_terminal_output=True)
@@ -61,8 +64,9 @@ impl PyCoprocessConfig {
         copy_terminal_output: bool,
         restart_policy: &str,
         restart_delay_ms: u64,
-    ) -> Self {
-        PyCoprocessConfig {
+    ) -> PyResult<Self> {
+        check_restart_policy(restart_policy)?;
+        Ok(PyCoprocessConfig {
             command,
             args: args.unwrap_or_default(),
             cwd,
@@ -70,7 +74,18 @@ impl PyCoprocessConfig {
             copy_terminal_output,
             restart_policy: restart_policy.to_string(),
             restart_delay_ms,
-        }
+        })
+    }
+
+    /// Set the restart policy
+    ///
+    /// Args:
+    ///     restart_policy: "never", "always", or "on_failure"
+    #[setter]
+    fn set_restart_policy(&mut self, restart_policy: &str) -> PyResult<()> {
+        check_restart_policy(restart_policy)?;
+        self.restart_policy = restart_policy.to_string();
+        Ok(())
     }
 
     fn __repr__(&self) -> String {
@@ -78,6 +93,15 @@ impl PyCoprocessConfig {
             "CoprocessConfig(command={}, args={:?}, copy_output={}, restart_policy={}, restart_delay_ms={})",
             self.command, self.args, self.copy_terminal_output, self.restart_policy, self.restart_delay_ms
         )
+    }
+}
+
+fn check_restart_policy(policy: &str) -> PyResult<()> {
+    match policy {
+        "never" | "always" | "on_failure" => Ok(()),
+        _ => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "restart_policy must be \"never\", \"always\" or \"on_failure\", not {policy:?}"
+        ))),
     }
 }
 

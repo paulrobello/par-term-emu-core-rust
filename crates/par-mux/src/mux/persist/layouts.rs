@@ -129,8 +129,8 @@ fn corrupt_layout(reason: String) -> PersistError {
 /// not the daemon's boot state.
 pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, PersistError> {
     let target = layout_file_in_dir(dir, name)?;
-    let text = fs::read_to_string(&target)?;
-    let mut state: PersistState = serde_json::from_str(&text)?;
+    let bytes = super::read::read_state_bytes(&target)?;
+    let mut state: PersistState = super::read::parse_state_json(&bytes)?;
     if state.format_version != FORMAT_VERSION {
         return Err(PersistError::UnsupportedVersion {
             found: state.format_version,
@@ -138,6 +138,16 @@ pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, Persis
         });
     }
     check_layout_references(&state)?;
+    for window in state.sessions.iter().flat_map(|s| s.windows.iter()) {
+        if window.layout.depth() > crate::mux::layout::MAX_LAYOUT_DEPTH {
+            return Err(corrupt_layout(format!(
+                "window {} nests its layout {} splits deep (limit {})",
+                window.id,
+                window.layout.depth(),
+                crate::mux::layout::MAX_LAYOUT_DEPTH
+            )));
+        }
+    }
     // Layouts save through the same write path as the boot state, so their
     // env and grids ride the sidecar stores beside the layout file.
     super::env_store::attach_env_sidecars(&mut state, &target);

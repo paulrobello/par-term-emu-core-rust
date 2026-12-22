@@ -240,7 +240,9 @@ pub(super) fn handle_client(
     // The reader's wake. A connection that could not get a pipe keeps the
     // recv-timeout poll (a leaked pipe would cost two descriptors).
     #[cfg(unix)]
-    let reader_wake = crate::mux::server::wake::WakePipe::new().ok().map(Arc::new);
+    let reader_wake = (!crate::mux::fd_reserve::is_tight())
+        .then(|| crate::mux::server::wake::WakePipe::new().ok().map(Arc::new))
+        .flatten();
     #[cfg(unix)]
     let poll_input = reader_wake
         .clone()
@@ -258,6 +260,8 @@ pub(super) fn handle_client(
         live_pane_output: true,
     };
 
+    let replies = Arc::new(ReplyLedger::default());
+
     let Ok(writer_join) = spawn_writer(
         &stream,
         rx,
@@ -265,6 +269,7 @@ pub(super) fn handle_client(
         Arc::clone(&queued),
         Arc::clone(&evicted),
         (Arc::clone(&clients), client_id),
+        Arc::clone(&replies),
     ) else {
         return;
     };
@@ -297,6 +302,7 @@ pub(super) fn handle_client(
         tx,
         queued: Arc::clone(&queued),
         evicted,
+        replies,
         registration,
         command_number: 0,
         stream: None,
@@ -392,15 +398,22 @@ fn spawn_writer(
     queued: Arc<AtomicUsize>,
     evicted: Arc<AtomicBool>,
     owner: (Clients, u64),
+    replies: Arc<ReplyLedger>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     use interprocess::local_socket::traits::Stream as _;
 
-    let mut writer = stream.try_clone()?;
+    let mut writer = stream.try_clone().or_else(|err| {
+        #[cfg(unix)]
+        if crate::mux::fd_reserve::release() {
+            return stream.try_clone();
+        }
+        Err(err)
+    })?;
     let _ = writer.set_send_timeout(Some(EVICTION_POLL));
     std::thread::Builder::new()
         .stack_size_opt(CLIENT_WRITER_STACK)
         .name("par-mux-client-writer".into())
-        .spawn(move || write_client_queue(&mut writer, rx, evict, queued, evicted, owner))
+        .spawn(move || write_client_queue(&mut writer, rx, evict, queued, evicted, owner, replies))
 }
 
 /// A connection's writer loop: it drains the client's queue to `writer`
@@ -421,6 +434,7 @@ fn write_queued_item(
     queued: &AtomicUsize,
     stream_pane: &mut Option<String>,
     owner: &(Clients, u64),
+    replies: &ReplyLedger,
 ) -> bool {
     if evicted.load(Ordering::Relaxed) {
         return false;
@@ -441,6 +455,7 @@ fn write_queued_item(
             queued.fetch_sub(drained, Ordering::Relaxed);
         }
     }
+    let reply_bytes = replies.dequeued(&line);
     let (last, line) = take_final_marker(line);
     let line = match take_stream_marker(line) {
         (Some(pane), rest) => {
@@ -457,6 +472,7 @@ fn write_queued_item(
     } else {
         Ok(())
     };
+    replies.written(reply_bytes);
     // The cancel waits until the final line is written: it aborts every
     // pending call on the pipe, the writer's own `WriteFile` included.
     // The eviction flag goes up HERE, after the bytes are on the wire —
@@ -480,7 +496,10 @@ pub(super) fn write_client_queue(
     queued: Arc<AtomicUsize>,
     evicted: Arc<AtomicBool>,
     owner: (Clients, u64),
+    replies: Arc<ReplyLedger>,
 ) {
+    // A reader parked on the backlog must not outlive this loop.
+    let _close = CloseLedger(Arc::clone(&replies));
     // The pane a raw stream narrowed this connection to — set by the
     // stream marker in queue order, so everything queued before the
     // stream's reply is delivered unfiltered and everything after it is
@@ -509,6 +528,7 @@ pub(super) fn write_client_queue(
                     &queued,
                     &mut stream_pane,
                     &owner,
+                    &replies,
                 ) {
                     break;
                 }
@@ -538,6 +558,7 @@ pub(super) fn write_client_queue(
                         &queued,
                         &mut stream_pane,
                         &owner,
+                        &replies,
                     ) {
                         break;
                     }
@@ -768,6 +789,91 @@ fn stabilize_seed_export<'a, T>(
     }
 }
 
+/// The replies queued for one connection and not yet written. Broadcasts have
+/// their own byte bound at the fan-out; this one stops the connection's
+/// reader, so a client that pipelines commands without reading cannot queue
+/// replies without limit.
+#[derive(Default)]
+pub(super) struct ReplyLedger {
+    backlog: Mutex<ReplyBacklog>,
+    drained: parking_lot::Condvar,
+}
+
+#[derive(Default)]
+struct ReplyBacklog {
+    /// Each unwritten reply's heap address and length, in queue order. The
+    /// address tells the writer's reply items from broadcast lines.
+    pending: std::collections::VecDeque<(usize, usize)>,
+    bytes: usize,
+    /// The writer is gone: nothing more will drain.
+    closed: bool,
+}
+
+impl ReplyLedger {
+    fn queued(&self, item: &str) {
+        if item.is_empty() {
+            return;
+        }
+        let mut backlog = self.backlog.lock();
+        backlog
+            .pending
+            .push_back((item.as_ptr() as usize, item.len()));
+        backlog.bytes += item.len();
+    }
+
+    /// The length to give back once `item` is written; 0 for a broadcast.
+    fn dequeued(&self, item: &str) -> usize {
+        let mut backlog = self.backlog.lock();
+        match backlog.pending.front() {
+            Some(&(address, len)) if address == item.as_ptr() as usize && len == item.len() => {
+                backlog.pending.pop_front();
+                len
+            }
+            _ => 0,
+        }
+    }
+
+    fn written(&self, len: usize) {
+        if len > 0 {
+            self.backlog.lock().bytes -= len;
+            self.drained.notify_all();
+        }
+    }
+
+    fn close(&self) {
+        self.backlog.lock().closed = true;
+        self.drained.notify_all();
+    }
+
+    /// Park until the backlog is within budget, the writer is gone or the
+    /// connection is evicted. `tick` runs between waits.
+    fn wait_for_room(&self, evicted: &AtomicBool, mut tick: impl FnMut()) {
+        loop {
+            {
+                let mut backlog = self.backlog.lock();
+                if backlog.bytes <= CLIENT_QUEUE_BYTES
+                    || backlog.closed
+                    || evicted.load(Ordering::Relaxed)
+                {
+                    return;
+                }
+                // Timed: eviction raises its flag without this condvar.
+                self.drained.wait_for(&mut backlog, EVICTION_POLL);
+            }
+            tick();
+        }
+    }
+}
+
+/// Closes a ledger on every writer exit path.
+struct CloseLedger(Arc<ReplyLedger>);
+
+impl Drop for CloseLedger {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// One control connection's reader-side state: what every line handler
 /// needs to register, number, dispatch, and reply.
 struct Connection {
@@ -783,6 +889,7 @@ struct Connection {
     tx: ClientTx,
     queued: Arc<AtomicUsize>,
     evicted: Arc<AtomicBool>,
+    replies: Arc<ReplyLedger>,
     registration: Registration,
     command_number: u32,
     stream: Option<PaneStreamMode>,
@@ -825,6 +932,7 @@ impl Connection {
     /// until the connection closes or a handler ends it.
     fn serve<R: BufRead>(&mut self, reader: &mut R) -> Flow {
         loop {
+            self.wait_for_reply_room();
             self.watch_stream_if_due();
             // A fresh handle: the wake callback borrows the rest of this
             // connection while the line reader holds the flag.
@@ -858,6 +966,7 @@ impl Connection {
         wake: &WakePipe,
     ) -> Flow {
         loop {
+            self.wait_for_reply_room();
             self.watch_stream_if_due();
             let evicted = Arc::clone(&self.evicted);
             // A raw pane stream's watch keeps its cadence; any other
@@ -893,6 +1002,13 @@ impl Connection {
                 return flow;
             }
         }
+    }
+
+    /// Leave the socket unread while the client is behind on its replies.
+    fn wait_for_reply_room(&mut self) {
+        let replies = Arc::clone(&self.replies);
+        let evicted = Arc::clone(&self.evicted);
+        replies.wait_for_room(&evicted, || self.watch_stream_if_due());
     }
 
     /// The raw pane stream's watch, between two lines. A reader busy with
@@ -950,6 +1066,7 @@ impl Connection {
         if self.tx.len() >= CLIENT_QUEUE_MAX_ITEMS {
             return Err(());
         }
+        self.replies.queued(&item);
         self.tx.send(item).map_err(|_| ())
     }
 
@@ -1720,6 +1837,7 @@ mod output_subscription_tests {
                 tx,
                 queued: Arc::default(),
                 evicted: Arc::default(),
+                replies: Arc::default(),
                 registration: Registration {
                     done: false,
                     announced: false,
@@ -1917,6 +2035,7 @@ mod writer_queue_tests {
                     Arc::new(AtomicUsize::new(0)),
                     evicted_for_writer,
                     (Arc::default(), 1),
+                    Arc::default(),
                 );
             });
 
@@ -1937,5 +2056,69 @@ mod writer_queue_tests {
                 "round {round}: a drain is not an eviction — the flag stays down"
             );
         }
+    }
+
+    /// A client that pipelines large replies and reads none stops being read
+    /// at the reply budget, and is served again as its queue drains.
+    #[test]
+    fn replies_to_a_client_that_does_not_read_stop_at_the_byte_budget() {
+        const REQUESTS: usize = 40;
+        const PAYLOAD: usize = 1024 * 1024;
+        let mut tree = MuxTree::new(Box::new(crate::mux::dispatch::tests::DeadPaneFactory));
+        tree.set_buffer("default", "x".repeat(PAYLOAD));
+        let (tx, rx) = client_channel();
+        let replies = Arc::new(ReplyLedger::default());
+        let mut connection = Connection {
+            client_id: 7,
+            tree: Arc::new(Mutex::new(tree)),
+            clients: Arc::default(),
+            persist: None,
+            shutdown: None,
+            config: None,
+            layouts_dir: None,
+            tx,
+            queued: Arc::default(),
+            evicted: Arc::default(),
+            replies: Arc::clone(&replies),
+            registration: Registration {
+                done: false,
+                announced: false,
+                abort: Some(ConnectionAbort::none()),
+                live_pane_output: false,
+            },
+            command_number: 0,
+            stream: None,
+            #[cfg(unix)]
+            poll_input: None,
+            #[cfg(not(windows))]
+            stream_ended_at: None,
+            #[cfg(not(windows))]
+            stream_checked_at: std::time::Instant::now(),
+            hook_only: false,
+            output_epoch: Arc::default(),
+            peer: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let input = "show-buffer\n".repeat(REQUESTS);
+        let reader = std::thread::spawn(move || {
+            connection.serve(&mut std::io::Cursor::new(input.into_bytes()));
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let queued = replies.backlog.lock().bytes;
+        assert!(
+            queued <= CLIENT_QUEUE_BYTES + 2 * PAYLOAD,
+            "queued {queued} bytes of replies"
+        );
+        assert!(!reader.is_finished(), "the reader must be parked");
+
+        let mut answered = 0;
+        while let Ok(item) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            answered += usize::from(item.len() > PAYLOAD);
+            let len = replies.dequeued(&item);
+            replies.written(len);
+        }
+        assert_eq!(answered, REQUESTS, "every request is answered once");
+        reader.join().expect("the reader ends at end of input");
     }
 }

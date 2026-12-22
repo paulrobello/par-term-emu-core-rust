@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+use super::row_text::RowText;
 use super::Selection;
 
 /// Visual selection mode in copy mode.
@@ -67,7 +68,7 @@ pub(crate) struct CopyModeState {
     pub(crate) scrollback_len: usize,
     /// The visible live rows at entry — the frozen screen lines read
     /// past the scrollback.
-    pub(crate) live_rows: Vec<String>,
+    pub(crate) live_rows: Vec<RowText>,
     /// Current search query
     pub(crate) search_query: String,
     /// Search direction
@@ -188,14 +189,14 @@ impl CopyModeState {
         self.cursor_absolute_line = self.cursor_absolute_line.min(self.max_line());
     }
 
-    /// The text of absolute line `line`: scrollback lines come from the
-    /// live grid (immutable history), screen lines from the frozen
-    /// entry snapshot. `grid_line` supplies a scrollback line's text.
-    pub(crate) fn line_text(
+    /// Absolute line `line`: scrollback lines come from the live grid
+    /// (immutable history), screen lines from the frozen entry snapshot.
+    /// `grid_line` supplies a scrollback line.
+    pub(crate) fn line_row(
         &self,
-        grid_line: impl Fn(usize) -> Option<String>,
+        grid_line: impl Fn(usize) -> Option<RowText>,
         line: usize,
-    ) -> String {
+    ) -> RowText {
         if line < self.scrollback_len {
             grid_line(line).unwrap_or_default()
         } else {
@@ -591,14 +592,16 @@ impl CopyModeState {
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyModeState, SearchDirection, VisualMode};
+    use super::{CopyModeState, RowText, SearchDirection, VisualMode};
 
     /// A fresh state entered at scroll position 0 of a 80x24 screen
     /// over `scrollback` history lines.
     fn entered(scrollback: usize) -> CopyModeState {
         let mut cm = CopyModeState::new();
         cm.enter(0, 0, 80, 24, scrollback);
-        cm.live_rows = (0..24).map(|r| format!("live-{r:02}")).collect();
+        cm.live_rows = (0..24)
+            .map(|r| RowText::plain(&format!("live-{r:02}")))
+            .collect();
         cm
     }
 
@@ -790,14 +793,22 @@ mod tests {
     }
 
     #[test]
-    fn line_text_reads_grid_below_and_snapshot_at_or_above() {
+    fn line_row_reads_grid_below_and_snapshot_at_or_above() {
         let mut cm = entered(3);
-        cm.live_rows = vec!["screen-0".into(), "screen-1".into()];
-        let grid_line = |line: usize| Some(format!("hist-{line}"));
-        assert_eq!(cm.line_text(grid_line, 1), "hist-1");
-        assert_eq!(cm.line_text(grid_line, 3), "screen-0", "first live row");
-        assert_eq!(cm.line_text(grid_line, 4), "screen-1");
-        assert_eq!(cm.line_text(grid_line, 9), "", "past the screen is blank");
+        cm.live_rows = vec![RowText::plain("screen-0"), RowText::plain("screen-1")];
+        let grid_line = |line: usize| Some(RowText::plain(&format!("hist-{line}")));
+        assert_eq!(cm.line_row(grid_line, 1).text(), "hist-1");
+        assert_eq!(
+            cm.line_row(grid_line, 3).text(),
+            "screen-0",
+            "first live row"
+        );
+        assert_eq!(cm.line_row(grid_line, 4).text(), "screen-1");
+        assert_eq!(
+            cm.line_row(grid_line, 9).text(),
+            "",
+            "past the screen is blank"
+        );
     }
 
     #[test]

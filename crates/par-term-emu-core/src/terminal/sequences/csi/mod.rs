@@ -42,6 +42,27 @@ const KITTY_KEYBOARD_INTERMEDIATES: &[u8] = b"=?><";
 /// DECSTR (`!`), and DECRQM (`$`).
 const REPORT_P_INTERMEDIATES: &[u8] = b"\"!$";
 
+/// Whether a sequence with these intermediates (private marker included) and
+/// final byte has a handler. A handler added for a new form is listed here.
+fn is_implemented_form(intermediates: &[u8], action: char) -> bool {
+    let finals = match intermediates {
+        [] => return true,
+        b"?" => "hlJKncqmu",
+        b">" => "cqmu",
+        b"=" | b"<" => "u",
+        b" " => "qtu",
+        b"\"" => "qp",
+        b"!" => "p",
+        b"$" => "prtvxz{",
+        b"*" => "xy",
+        b"#" => "PQR",
+        b"?$" => "p",
+        b"?\"" => "q",
+        _ => return false,
+    };
+    finals.contains(action)
+}
+
 /// True when any byte of `wanted` appears among the sequence's intermediates.
 fn has_any_intermediate(intermediates: &[u8], wanted: &[u8]) -> bool {
     intermediates.iter().any(|b| wanted.contains(b))
@@ -77,6 +98,13 @@ impl Terminal {
                 .collect();
 
             debug::log_csi_dispatch(&params_vec, intermediates, action);
+        }
+
+        // A private marker or intermediate makes a different command; running
+        // the plain one for it corrupts the screen.
+        if !is_implemented_form(intermediates, action) {
+            log_unsupported_csi(action);
+            return;
         }
 
         match action {
@@ -138,7 +166,12 @@ impl Terminal {
                     } else {
                         &self.grid
                     };
-                    report::handle_decrqcra(grid, &mut self.response_buffer, params);
+                    let area = window::RectArea::new(
+                        &self.margins,
+                        self.modes.origin_mode,
+                        (grid.cols(), grid.rows()),
+                    );
+                    report::handle_decrqcra(grid, area, &mut self.response_buffer, params);
                 } else {
                     report::handle_csi_report(
                         report::report_ctx(self),
@@ -176,6 +209,7 @@ impl Terminal {
                         params,
                         intermediates,
                     );
+                    self.pending_wrap = false;
                 } else {
                     self.handle_csi_cursor(action, params, intermediates);
                 }
@@ -216,7 +250,9 @@ impl Terminal {
                 // { with $ is DECSERA (Selective Erase Rectangular Area)
                 if intermediates.contains(&b'$') {
                     let (bg, border_id) = (self.attrs.bg, self.attrs.border_id);
-                    erase::handle_decsera(self.active_grid_mut(), bg, border_id, params);
+                    let area =
+                        window::RectArea::new(&self.margins, self.modes.origin_mode, self.size());
+                    erase::handle_decsera(self.active_grid_mut(), area, bg, border_id, params);
                 }
             }
             'L' | 'M' | '@' => {
@@ -232,6 +268,7 @@ impl Terminal {
                 // With #: XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS. Bare Q
                 // is unused and bare R is the CPR reply an application would
                 // echo, not something we act on.
+                let before = self.theme.cell_colors();
                 handle_csi_color_stack(
                     &mut self.theme,
                     &mut self.response_buffer,
@@ -239,6 +276,9 @@ impl Terminal {
                     params,
                     intermediates,
                 );
+                if before != self.theme.cell_colors() {
+                    self.invalidate_visible_screen();
+                }
             }
             'p' => {
                 // p can be DECSCL (with "), DECSTR (with !), or DECRQM (with $)

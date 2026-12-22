@@ -360,6 +360,9 @@ impl Session {
         const STATUS_REDRAW_POLLS: u32 = 32;
         let mut status_polls = 0u32;
         loop {
+            if super::lifecycle::pending_signal().is_some() {
+                return PumpOutcome::Detached;
+            }
             // 1. Drain daemon pushes.
             loop {
                 match self.conn.try_recv() {

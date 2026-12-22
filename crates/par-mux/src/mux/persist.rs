@@ -19,6 +19,7 @@ mod env_store;
 mod format;
 mod grid_store;
 mod layouts;
+mod read;
 mod restore;
 mod save;
 mod state_file;
@@ -32,7 +33,9 @@ pub use layouts::{
     layouts_dir_in, list_layouts_in, list_layouts_in_dir, load_layout_in, load_layout_in_dir,
     save_layout_in, save_layout_state_in, save_layout_state_in_dir, valid_layout_name,
 };
-pub use restore::{load_or_quarantine, peek_state, quarantine_and_recover, Loaded, StatePeek};
+pub use restore::{
+    load_or_quarantine, peek_state, preserve_lastgood, quarantine_and_recover, Loaded, StatePeek,
+};
 pub(crate) use save::save_owned_state;
 #[allow(deprecated)]
 pub use save::save_to_with_origin;

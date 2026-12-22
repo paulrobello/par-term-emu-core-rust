@@ -119,8 +119,9 @@ pub fn validate_plugin_name(name: &str) -> Result<(), String> {
 /// Parse and validate a manifest: the name is a safe directory name, every
 /// hook names a known event, no command is empty, timeouts are in range.
 pub fn parse_manifest(text: &str) -> Result<PluginManifest, String> {
-    let manifest: PluginManifest =
-        toml::from_str(text).map_err(|err| format!("manifest: {err}"))?;
+    // The parse error quotes the offending source line, escapes and all.
+    let manifest: PluginManifest = toml::from_str(text)
+        .map_err(|err| crate::mux::strip_controls_keeping_lines(&format!("manifest: {err}")))?;
     validate_plugin_name(&manifest.name)?;
     if manifest.version.is_empty() {
         return Err("plugin version is required".to_string());
@@ -389,8 +390,7 @@ impl PluginEngine {
                 // PT-046: the timeout kill is logged like any other
                 // failure, naming the hook that was killed.
                 log::warn!("par-mux: {label} timed out; killed at its deadline");
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_hook(child);
                 return false;
             }
             // PT-046: a non-success exit is logged, never dropped
@@ -405,6 +405,48 @@ impl PluginEngine {
                 Ok(None) | Err(_) => true,
             }
         });
+    }
+}
+
+/// Kill a running hook and everything it started: on Unix the hook leads its
+/// own process group, signalled before the leader is reaped so the group id
+/// cannot have been reused.
+fn kill_hook(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg(2) on the group of a child not yet reaped.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+impl PluginEngine {
+    /// Kill every hook still running: the daemon is stopping, or a reload is
+    /// replacing this engine and nothing would enforce the deadlines.
+    pub fn kill_running(&self) {
+        for (child, _, label) in &mut *self.running.lock() {
+            if matches!(child.try_wait(), Ok(None)) {
+                log::warn!("par-mux: {label} killed: the daemon stopped or reloaded plugins");
+                kill_hook(child);
+            }
+        }
+        self.running.lock().clear();
+    }
+}
+
+impl Drop for PluginEngine {
+    fn drop(&mut self) {
+        self.kill_running();
+    }
+}
+
+/// [`PluginEngine::kill_running`] on the loaded engine.
+pub fn kill_running_hooks() {
+    if let Some(engine) = engine_slot().read().clone() {
+        engine.kill_running();
     }
 }
 
@@ -465,8 +507,9 @@ fn hook_env_allowed(name: &str) -> bool {
 fn hook_command(command_line: &str) -> std::process::Command {
     #[cfg(unix)]
     {
+        use std::os::unix::process::CommandExt as _;
         let mut command = std::process::Command::new("/bin/sh");
-        command.arg("-c").arg(command_line);
+        command.arg("-c").arg(command_line).process_group(0);
         command
     }
     #[cfg(windows)]
@@ -652,46 +695,101 @@ pub fn write_installations(
     std::fs::rename(&temp, &path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// cap: Bytes one plugin install copies into the state dir.
+const MAX_PLUGIN_BYTES: u64 = 256 * 1024 * 1024;
+/// cap: Files and directories one plugin install copies.
+const MAX_PLUGIN_ENTRIES: usize = 10_000;
+
+/// What is left of one install's budget.
+struct CopyBudget {
+    bytes: u64,
+    entries: usize,
+}
+
 /// Copy a plugin source tree into the state tree with the owner-only
 /// posture (PM-028): directories 0700 whatever the umask, files 0600 —
 /// a plain `fs::copy` preserves the source's mode instead.
+///
+/// The source is third-party content, so only regular files and directories
+/// are copied, streamed, within the entry and byte limits. A symlink is
+/// followed only to a regular file inside the source; anything else is
+/// refused by name, and a refused copy leaves nothing behind.
 pub fn copy_tree_private(from: &Path, to: &Path) -> Result<(), String> {
-    crate::mux::persist::create_private_dir_all(to)
-        .map_err(|err| format!("{}: {err}", to.display()))?;
-    for entry in std::fs::read_dir(from)
-        .map_err(|err| format!("{}: {err}", from.display()))?
-        .flatten()
-    {
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree_private(&entry.path(), &target)?;
-        } else {
-            let body = std::fs::read(entry.path())
-                .map_err(|err| format!("{}: {err}", entry.path().display()))?;
-            {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .mode(0o600)
-                        .open(&target)
-                }
-                #[cfg(not(unix))]
-                {
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .open(&target)
-                }
-            }
-            .and_then(|mut file| std::io::Write::write_all(&mut file, &body))
-            .map_err(|err| format!("{}: {err}", target.display()))?;
-        }
+    let root = from
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", from.display()))?;
+    let mut budget = CopyBudget {
+        bytes: MAX_PLUGIN_BYTES,
+        entries: MAX_PLUGIN_ENTRIES,
+    };
+    let existed = to.exists();
+    let copied = copy_dir(&root, &root, to, &mut budget);
+    if copied.is_err() && !existed {
+        let _ = std::fs::remove_dir_all(to);
     }
+    copied
+}
+
+fn copy_dir(root: &Path, from: &Path, to: &Path, budget: &mut CopyBudget) -> Result<(), String> {
+    let named = |path: &Path, what: String| format!("{}: {what}", path.display());
+    crate::mux::persist::create_private_dir_all(to).map_err(|err| named(to, err.to_string()))?;
+    for entry in std::fs::read_dir(from).map_err(|err| named(from, err.to_string()))? {
+        let entry = entry.map_err(|err| named(from, err.to_string()))?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        budget.entries = budget.entries.checked_sub(1).ok_or_else(|| {
+            named(
+                &source,
+                format!("the plugin holds more than {MAX_PLUGIN_ENTRIES} entries"),
+            )
+        })?;
+        let kind = entry
+            .file_type()
+            .map_err(|err| named(&source, err.to_string()))?;
+        if kind.is_dir() {
+            copy_dir(root, &source, &target, budget)?;
+            continue;
+        }
+        let file = if kind.is_symlink() {
+            let resolved = source
+                .canonicalize()
+                .map_err(|err| named(&source, format!("broken symlink: {err}")))?;
+            if !resolved.starts_with(root) {
+                return Err(named(&source, "symlink leaves the plugin source".into()));
+            }
+            resolved
+        } else {
+            source.clone()
+        };
+        let metadata =
+            std::fs::symlink_metadata(&file).map_err(|err| named(&source, err.to_string()))?;
+        if !metadata.is_file() {
+            return Err(named(&source, "not a regular file".into()));
+        }
+        copy_file(&file, &target, budget).map_err(|what| named(&source, what))?;
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path, budget: &mut CopyBudget) -> Result<(), String> {
+    use std::io::Read as _;
+
+    let source = std::fs::File::open(from).map_err(|err| err.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut target = options.open(to).map_err(|err| err.to_string())?;
+    // One byte past the budget tells a file that fits from one that does not.
+    let copied = std::io::copy(&mut source.take(budget.bytes + 1), &mut target)
+        .map_err(|err| err.to_string())?;
+    budget.bytes = budget
+        .bytes
+        .checked_sub(copied)
+        .ok_or_else(|| format!("the plugin is larger than {MAX_PLUGIN_BYTES} bytes"))?;
     Ok(())
 }
 
@@ -703,6 +801,60 @@ mod tests {
         format!(
             "name = \"{name}\"\nversion = \"1\"\ndescription = \"test\"\n[[hook]]\nevent = \"{event}\"\ncommand = \"{command}\"\n"
         )
+    }
+
+    /// The deadline kill reaches the command the hook's shell started, not
+    /// only the shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_past_its_deadline_takes_its_commands_with_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        let command = format!("sleep 20 & echo $! > {}; wait", pidfile.display());
+        let engine = PluginEngine::default();
+        let mut child = hook_command(&command).spawn().expect("hook spawns");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let pid: libc::pid_t = loop {
+            let text = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                break pid;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("the hook never started its command");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        engine
+            .running
+            .lock()
+            .push((child, std::time::Instant::now(), "hook".to_string()));
+        engine.reap_expired();
+        // SAFETY: signal 0 only asks whether the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the hook's command outlived its deadline"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A reload replaces the engine and nothing would then enforce the old
+    /// hooks' deadlines, so dropping it kills them.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_engine_kills_its_running_hooks() {
+        let engine = PluginEngine::default();
+        let child = hook_command("sleep 20").spawn().expect("hook spawns");
+        let pid = libc::pid_t::try_from(child.id()).expect("pid");
+        engine
+            .running
+            .lock()
+            .push((child, std::time::Instant::now(), "hook".to_string()));
+        drop(engine);
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the hook outlived it");
     }
 
     #[test]
@@ -885,7 +1037,10 @@ mod tests {
         dispatch_notification(&par_term_emu_core::tmux_control::TmuxNotification::SessionsChanged);
         // The hook writes synchronously in the test command; wait bounded.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !out.exists() && std::time::Instant::now() < deadline {
+        // The shell creates the file before printf fills it.
+        while std::fs::read_to_string(&out).unwrap_or_default().is_empty()
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         swap_engine(previous);
@@ -1070,6 +1225,63 @@ mod tests {
         assert_eq!(mode(&dir.path().join("par-mux")), 0o700, "state root");
         assert_eq!(mode(&plugins), 0o700, "plugins dir");
         assert_eq!(mode(&plugins.join("installed.json")), 0o600, "record");
+    }
+
+    /// A hostile source cannot pull in a device, a FIFO, a file from outside
+    /// itself or more than the byte limit, and leaves no partial install.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_copy_refuses_what_is_not_its_own_bounded_files() {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::write(base.path().join("outside.txt"), b"outside").unwrap();
+        let case = |name: &str, plant: &dyn Fn(&Path)| {
+            let source = base.path().join(name);
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("ok.txt"), b"ok").unwrap();
+            plant(&source.join("data"));
+            let target = base.path().join(format!("{name}-installed"));
+            // Bounded: copying a FIFO would block for ever.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let to = target.clone();
+            std::thread::spawn(move || tx.send(copy_tree_private(&source, &to)));
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("{name}: the copy blocked"));
+            (result, target)
+        };
+        let link = |to: &'static str| {
+            move |at: &Path| std::os::unix::fs::symlink(to, at).expect("symlink")
+        };
+        for (name, plant) in [
+            ("device", &link("/dev/zero") as &dyn Fn(&Path)),
+            ("outside", &link("../outside.txt")),
+            ("fifo", &|at: &Path| {
+                assert!(std::process::Command::new("mkfifo")
+                    .arg(at)
+                    .status()
+                    .expect("mkfifo")
+                    .success());
+            }),
+            ("crowded", &|at: &Path| {
+                std::fs::create_dir_all(at).unwrap();
+                for n in 0..MAX_PLUGIN_ENTRIES {
+                    std::fs::File::create(at.join(n.to_string())).expect("entry");
+                }
+            }),
+            ("huge", &|at: &Path| {
+                std::fs::File::create(at)
+                    .and_then(|file| file.set_len(MAX_PLUGIN_BYTES + 1))
+                    .expect("sparse file");
+            }),
+        ] {
+            let (result, target) = case(name, plant);
+            let err = result.expect_err(name);
+            assert!(err.contains("data"), "{name}: {err}");
+            assert!(!target.exists(), "{name}: partial install removed");
+        }
+        let (result, target) = case("inside", &link("ok.txt"));
+        result.expect("a link within the source copies");
+        assert_eq!(std::fs::read(target.join("data")).unwrap(), b"ok");
     }
 
     /// PM-028: a copied plugin tree lands owner-only whatever the umask —

@@ -371,29 +371,26 @@ impl Terminal {
         &self.rendering.damage_regions
     }
 
-    /// Merge all damage regions into a single bounding box
+    /// Merge overlapping damage regions; disjoint ones stay separate
     pub fn merge_damage_regions(&mut self) {
-        if self.rendering.damage_regions.is_empty() {
-            return;
+        let mut merged: Vec<DamageRegion> = Vec::new();
+        for mut region in std::mem::take(&mut self.rendering.damage_regions) {
+            // A grown region can reach ones it did not touch before.
+            while let Some(i) = merged.iter().position(|other| {
+                region.left < other.right
+                    && other.left < region.right
+                    && region.top < other.bottom
+                    && other.top < region.bottom
+            }) {
+                let other = merged.swap_remove(i);
+                region.left = region.left.min(other.left);
+                region.top = region.top.min(other.top);
+                region.right = region.right.max(other.right);
+                region.bottom = region.bottom.max(other.bottom);
+            }
+            merged.push(region);
         }
-        let mut min_left = usize::MAX;
-        let mut min_top = usize::MAX;
-        let mut max_right = 0;
-        let mut max_bottom = 0;
-
-        for region in &self.rendering.damage_regions {
-            min_left = min_left.min(region.left);
-            min_top = min_top.min(region.top);
-            max_right = max_right.max(region.right);
-            max_bottom = max_bottom.max(region.bottom);
-        }
-
-        self.rendering.damage_regions = vec![DamageRegion {
-            left: min_left,
-            top: min_top,
-            right: max_right,
-            bottom: max_bottom,
-        }];
+        self.rendering.damage_regions = merged;
     }
 
     /// Clear all damage regions
@@ -446,63 +443,44 @@ impl Terminal {
         let sel = self.selection.as_ref()?;
         let grid = self.active_grid();
 
-        let (start_row, start_col) = (sel.start.1.min(sel.end.1), sel.start.0.min(sel.end.0));
-        let (end_row, end_col) = (sel.start.1.max(sel.end.1), sel.start.0.max(sel.end.0));
+        // Points are (col, row). A block spans the column range on every
+        // row; a character selection runs from the earlier point to the
+        // later one in reading order.
+        let ((start_col, start_row), (end_col, end_row)) = match sel.mode {
+            SelectionMode::Block => (
+                (sel.start.0.min(sel.end.0), sel.start.1.min(sel.end.1)),
+                (sel.start.0.max(sel.end.0), sel.start.1.max(sel.end.1)),
+            ),
+            _ if (sel.end.1, sel.end.0) < (sel.start.1, sel.start.0) => (sel.end, sel.start),
+            _ => (sel.start, sel.end),
+        };
 
-        match sel.mode {
-            SelectionMode::Character => {
-                let mut text = String::new();
-                for row in start_row..=end_row {
-                    if let Some(line) = grid.row(row) {
-                        let line_text = crate::text_utils::cells_to_text(line);
-                        let row_start = if row == start_row { start_col } else { 0 };
-                        let row_end = if row == end_row { end_col } else { usize::MAX };
-
-                        let (start_byte, end_byte) =
-                            cols_to_byte_range(&line_text, row_start, row_end);
-                        if start_byte < line_text.len() {
-                            text.push_str(&line_text[start_byte..end_byte]);
-                            if row < end_row {
-                                text.push('\n');
-                            }
-                        }
+        let mut text = String::new();
+        for row in start_row..=end_row {
+            let Some(line) = grid.row(row) else {
+                continue;
+            };
+            match sel.mode {
+                SelectionMode::Character => {
+                    let row_start = if row == start_row { start_col } else { 0 };
+                    let row_end = if row == end_row { end_col } else { usize::MAX };
+                    if row_start >= line.len() {
+                        continue;
                     }
+                    text.push_str(&crate::text_utils::cols_text(line, row_start, row_end));
                 }
-                Some(text)
+                SelectionMode::Line => {
+                    text.push_str(&crate::text_utils::cells_to_plain_text(line));
+                }
+                SelectionMode::Block => {
+                    text.push_str(&crate::text_utils::cols_text(line, start_col, end_col));
+                }
             }
-            SelectionMode::Line => {
-                let mut text = String::new();
-                for row in start_row..=end_row {
-                    if let Some(line) = grid.row(row) {
-                        text.push_str(&crate::text_utils::cells_to_text(line));
-                        if row < end_row {
-                            text.push('\n');
-                        }
-                    }
-                }
-                Some(text)
-            }
-            SelectionMode::Block => {
-                let mut text = String::new();
-                for row in start_row..=end_row {
-                    if let Some(line) = grid.row(row) {
-                        let line_text = crate::text_utils::cells_to_text(line);
-                        let (start_byte, end_byte) =
-                            cols_to_byte_range(&line_text, start_col, end_col);
-                        let row_text = if start_byte < line_text.len() {
-                            &line_text[start_byte..end_byte]
-                        } else {
-                            ""
-                        };
-                        text.push_str(row_text);
-                        if row < end_row {
-                            text.push('\n');
-                        }
-                    }
-                }
-                Some(text)
+            if row < end_row {
+                text.push('\n');
             }
         }
+        Some(text)
     }
 
     /// Select the word at the given position
@@ -609,7 +587,7 @@ impl Terminal {
 
         for r in start_row..=end_row {
             if let Some(line) = grid.row(r) {
-                lines.push(crate::text_utils::cells_to_text(line));
+                lines.push(crate::text_utils::cells_to_plain_text(line));
             }
         }
 
@@ -627,7 +605,9 @@ impl Terminal {
         let mut start_row = row;
         while start_row > 0 {
             if let Some(line) = grid.row(start_row - 1) {
-                let text = crate::text_utils::cells_to_text(line).trim().to_string();
+                let text = crate::text_utils::cells_to_plain_text(line)
+                    .trim()
+                    .to_string();
                 if text.is_empty() {
                     break;
                 }
@@ -641,7 +621,9 @@ impl Terminal {
         let mut end_row = row;
         while end_row < grid.rows() - 1 {
             if let Some(line) = grid.row(end_row + 1) {
-                let text = crate::text_utils::cells_to_text(line).trim().to_string();
+                let text = crate::text_utils::cells_to_plain_text(line)
+                    .trim()
+                    .to_string();
                 if text.is_empty() {
                     break;
                 }
@@ -654,39 +636,12 @@ impl Terminal {
         // Collect paragraph lines
         for r in start_row..=end_row {
             if let Some(line) = grid.row(r) {
-                lines.push(crate::text_utils::cells_to_text(line));
+                lines.push(crate::text_utils::cells_to_plain_text(line));
             }
         }
 
         lines.join("\n")
     }
-}
-
-/// Map display-column bounds to UTF-8 byte offsets that land on char
-/// boundaries.
-///
-/// Columns count `char`s of the `cells_to_text` output, not bytes: a column
-/// landing inside a multi-byte grapheme must never become a slice index
-/// (SEC-002). Bounds past the end of the text clamp to its length; callers
-/// pass `usize::MAX` for a whole-line remainder.
-fn cols_to_byte_range(line_text: &str, start_col: usize, end_col: usize) -> (usize, usize) {
-    let mut start_byte = line_text.len();
-    let mut end_byte = line_text.len();
-    for (idx, (byte, _)) in line_text.char_indices().enumerate() {
-        if idx == start_col {
-            start_byte = byte;
-        }
-        if idx == end_col {
-            end_byte = byte;
-            break;
-        }
-    }
-    // Callers normalize start <= end, but client-supplied coordinates reach
-    // this function: never hand back an inverted range.
-    if start_byte > end_byte {
-        return (end_byte, end_byte);
-    }
-    (start_byte, end_byte)
 }
 
 #[cfg(test)]
@@ -703,17 +658,12 @@ mod selection_tests {
     }
 
     #[test]
-    fn wide_char_column_never_splits_a_char_boundary() {
-        // 日 occupies two display columns but is one char / three bytes.
-        let line = "日x";
-        // Selecting display columns 0..1 lands inside 日: the whole char is
-        // returned, never a byte index that would panic on slicing.
-        assert_eq!(cols_to_byte_range(line, 0, 1), (0, 3));
-        // Column 1..2 covers x only.
-        assert_eq!(cols_to_byte_range(line, 1, 2), (3, 4));
-        // Past-the-end columns clamp to the text length.
-        assert_eq!(cols_to_byte_range(line, 5, 9), (4, 4));
-        // An inverted client-supplied range comes back non-inverted.
-        assert_eq!(cols_to_byte_range(line, 2, 1), (3, 3));
+    fn wide_char_column_selects_the_whole_character() {
+        let mut term = Terminal::new(6, 1);
+        term.process("日x".as_bytes());
+        for (cols, expected) in [((0, 1), "日"), ((1, 2), "日"), ((2, 3), "x")] {
+            term.set_selection((cols.0, 0), (cols.1, 0), SelectionMode::Character);
+            assert_eq!(term.get_selected_text().as_deref(), Some(expected));
+        }
     }
 }

@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Refuse a chunk whose frame no client could decode. The margin covers the
+/// frame's own fields and the text the broadcaster may batch ahead of it.
+fn check_output_size(data: &str) -> Result<()> {
+    let limit = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 64 * 1024;
+    if data.len() > limit {
+        return Err(StreamingError::InvalidMessage(format!(
+            "output chunk of {} bytes exceeds the {limit} byte limit; send it in pieces",
+            data.len()
+        )));
+    }
+    Ok(())
+}
+
 impl StreamingServer {
     /// Send terminal output to all connected clients.
     ///
@@ -11,6 +24,7 @@ impl StreamingServer {
     /// The legacy drop-and-count behavior is [`Self::send_output_lossy`];
     /// to wait for capacity instead, [`Self::send_output_blocking`].
     pub fn send_output(&self, data: String) -> Result<()> {
+        check_output_size(&data)?;
         let Some(session) = self.default_session() else {
             return Err(StreamingError::ServerError(
                 "No default session".to_string(),
@@ -40,6 +54,7 @@ impl StreamingServer {
     /// context (tokio's `blocking_send`); call it from a dedicated
     /// reader thread, the way the PTY producer runs.
     pub fn send_output_blocking(&self, data: String) -> Result<()> {
+        check_output_size(&data)?;
         let Some(session) = self.default_session() else {
             return Err(StreamingError::ServerError(
                 "No default session".to_string(),
@@ -57,6 +72,7 @@ impl StreamingServer {
     /// accept output loss under backpressure; prefer [`Self::send_output`]
     /// so a drop is at least observable.
     pub fn send_output_lossy(&self, data: String) -> Result<()> {
+        check_output_size(&data)?;
         let Some(session) = self.default_session() else {
             return Err(StreamingError::ServerError(
                 "No default session".to_string(),
@@ -209,11 +225,17 @@ impl StreamingServer {
         self.broadcast(msg);
     }
 
-    /// Shutdown the server and disconnect all clients
+    /// Shutdown the server: stop listening, refuse new clients and end
+    /// every session. A shut down server cannot be restarted.
     pub fn shutdown(&self, reason: String) {
         crate::debug_info!("STREAMING", "Shutting down server: {}", reason);
-        let msg = ServerMessage::shutdown(reason);
-        self.broadcast(msg);
-        self.shutdown.notify_waiters();
+        // Set the flag before the sweep: a session loop that subscribes
+        // after its session's Shutdown broadcast reads the flag instead.
+        self.shutdown.send_replace(Some(reason.clone()));
+        for info in self.sessions.list_sessions() {
+            if let Some(session) = self.sessions.get(&info.id) {
+                session.shutdown(reason.clone());
+            }
+        }
     }
 }

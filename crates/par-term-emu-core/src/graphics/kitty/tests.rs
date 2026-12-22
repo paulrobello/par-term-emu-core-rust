@@ -1393,19 +1393,19 @@ fn test_build_graphic_delete_by_column_and_row() {
     }
     assert_eq!(store.placements.len(), 2);
 
-    // ByColumn(0): placement at col=0 spans col 0 -> removed.
+    // ByColumn(1): placement at col=0 spans col 0 -> removed.
     // Placement at col=5 stays.
     let mut del_col = KittyParser::new();
     del_col.action = KittyAction::Delete;
-    del_col.delete_target = Some(KittyDeleteTarget::ByColumn(0));
+    del_col.delete_target = Some(KittyDeleteTarget::ByColumn(1));
     let _ = del_col.build_graphic((0, 0), &mut store).unwrap();
     assert_eq!(store.placements.len(), 1);
     assert_eq!(store.placements[0].position.0, 5);
 
-    // ByRow(5): remaining placement is at row=5 -> removed.
+    // ByRow(6): remaining placement is at row=5 -> removed.
     let mut del_row = KittyParser::new();
     del_row.action = KittyAction::Delete;
-    del_row.delete_target = Some(KittyDeleteTarget::ByRow(5));
+    del_row.delete_target = Some(KittyDeleteTarget::ByRow(6));
     let _ = del_row.build_graphic((0, 0), &mut store).unwrap();
     assert!(store.placements.is_empty());
 }
@@ -2891,18 +2891,24 @@ fn delete_by_cell_column_and_row_hit_only_the_targeted_placements() {
     transmit_and_add(&mut store, 1, Some(1), (0, 0));
     place_only(&mut store, 1, 2, (5, 3));
 
-    // d=p at cell (0,0)
+    // Cells are 1-based: x=0 names none.
     kitty_command(&mut store, "a=d,d=p,x=0,y=0;").unwrap();
+    kitty_command(&mut store, "a=d,d=x,x=0;").unwrap();
+    kitty_command(&mut store, "a=d,d=y,y=0;").unwrap();
+    assert_eq!(store.all_graphics().len(), 2);
+
+    // d=p at the cell holding (0,0)
+    kitty_command(&mut store, "a=d,d=p,x=1,y=1;").unwrap();
     assert_eq!(store.all_graphics().len(), 1);
     assert_eq!(store.all_graphics()[0].position, (5, 3));
 
-    // d=x column 5
-    kitty_command(&mut store, "a=d,d=x,x=5;").unwrap();
+    // d=x column index 5
+    kitty_command(&mut store, "a=d,d=x,x=6;").unwrap();
     assert!(store.all_graphics().is_empty());
 
-    // d=y row 0
+    // d=y row index 0
     transmit_and_add(&mut store, 2, Some(1), (7, 0));
-    kitty_command(&mut store, "a=d,d=y,y=0;").unwrap();
+    kitty_command(&mut store, "a=d,d=y,y=1;").unwrap();
     assert!(store.all_graphics().is_empty());
 }
 
@@ -2924,10 +2930,10 @@ fn delete_by_zindex_and_by_cell_z_select_on_z() {
     assert_eq!(store.all_graphics()[0].position, (0, 0));
 
     // d=q at cell (0,0) with a z that does not match deletes nothing.
-    kitty_command(&mut store, "a=d,d=q,x=0,y=0,z=3;").unwrap();
+    kitty_command(&mut store, "a=d,d=q,x=1,y=1,z=3;").unwrap();
     assert_eq!(store.all_graphics().len(), 1);
     // d=q with the matching z deletes it.
-    kitty_command(&mut store, "a=d,d=q,x=0,y=0,z=0;").unwrap();
+    kitty_command(&mut store, "a=d,d=q,x=1,y=1,z=0;").unwrap();
     assert!(store.all_graphics().is_empty());
 }
 

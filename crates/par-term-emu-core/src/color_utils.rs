@@ -201,7 +201,8 @@ impl Color {
     /// Create color from hex string
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.trim_start_matches('#');
-        if hex.len() != 6 {
+        // Byte slicing below needs ASCII, and `from_str_radix` accepts a sign.
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
 
@@ -216,24 +217,34 @@ impl Color {
     pub fn to_ansi_256(&self) -> u8 {
         let (r, g, b) = self.to_rgb();
 
-        // Check if it's a grayscale color
-        if r == g && g == b {
-            if r < 8 {
-                return 16; // Black
-            }
-            if r > 248 {
-                return 231; // White
-            }
-            // Grayscale ramp (232-255)
-            return 232 + ((r - 8) / 10);
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        let distance = |other: (u8, u8, u8)| {
+            let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+            d(r, other.0) + d(g, other.1) + d(b, other.2)
+        };
+        let level = |v: u8| {
+            (0..6u8)
+                .min_by_key(|&i| v.abs_diff(LEVELS[usize::from(i)]))
+                .unwrap_or(0)
+        };
+
+        // Nearest entry of the 6x6x6 cube (16-231) against the nearest step of
+        // the grey ramp (232-255, values 8 + 10i).
+        let (ri, gi, bi) = (level(r), level(g), level(b));
+        let cube = (
+            LEVELS[usize::from(ri)],
+            LEVELS[usize::from(gi)],
+            LEVELS[usize::from(bi)],
+        );
+        let mean = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+        let step = (mean.saturating_sub(3) / 10).min(23) as u8;
+        let grey = 8 + 10 * step;
+
+        if distance((grey, grey, grey)) < distance(cube) {
+            232 + step
+        } else {
+            16 + 36 * ri + 6 * gi + bi
         }
-
-        // Convert to 6x6x6 color cube (16-231)
-        let r_idx = (r as f32 / 255.0 * 5.0).round() as u8;
-        let g_idx = (g as f32 / 255.0 * 5.0).round() as u8;
-        let b_idx = (b as f32 / 255.0 * 5.0).round() as u8;
-
-        16 + 36 * r_idx + 6 * g_idx + b_idx
     }
 
     /// Lighten color by amount (0.0 to 1.0)
@@ -264,11 +275,17 @@ impl Color {
     pub fn luminance(&self) -> f32 {
         let (r, g, b) = self.to_rgb();
 
-        let r = (r as f32 / 255.0).powf(2.2);
-        let g = (g as f32 / 255.0).powf(2.2);
-        let b = (b as f32 / 255.0).powf(2.2);
+        // The WCAG 2 (sRGB) transfer function.
+        let linear = |v: u8| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
 
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        (0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)) as f32
     }
 
     /// Check if color is dark (luminance < 0.5)

@@ -16,8 +16,10 @@
 //! Layout of this file, top to bottom:
 //!
 //! - `TerminalAccess`: the trait both wrappers implement. Every macro below
-//!   reaches the terminal only through `term_ref()` (read) or `term_mut()`
-//!   (write), which is why one macro body serves both classes.
+//!   reaches the terminal only through `term_ref()` (read) or each class's
+//!   inherent `term_mut()` (write), which is why one macro body serves both.
+//!   A macro with setters takes `mut` for `PyTerminal`: `PyPtyTerminal` is
+//!   frozen, so its methods all take `&self`.
 //! - [`WordSelectionBounds`], [`ScrollbackCell`]: shared return-type aliases.
 //! - The `impl_*` macros, in source order (table below).
 //! - `PixelResize` plus the `pub(crate) use { ... }` block at the bottom,
@@ -63,18 +65,15 @@
 
 use crate::terminal::Terminal;
 
-/// Unified read/write access to the underlying [`Terminal`] for both Python
-/// wrapper types.
+/// Unified read access to the underlying [`Terminal`] for both Python
+/// wrapper types. Writes go through each class's own inherent `term_mut`.
 ///
-/// `term_ref` / `term_mut` return opaque `Deref`/`DerefMut` guards so each impl
-/// can return its native borrow form (`&Terminal` for `PyTerminal`,
-/// `MutexGuard<Terminal>` for `PyPtyTerminal`) while callers see a uniform
-/// `Deref<Target = Terminal>`.
+/// `term_ref` returns an opaque `Deref` so each impl can return its native
+/// borrow form (`&Terminal` for `PyTerminal`, an `RwLock` read guard for
+/// `PyPtyTerminal`) while callers see a uniform `Deref<Target = Terminal>`.
 pub(crate) trait TerminalAccess {
     /// Shared (immutable) access to the terminal.
     fn term_ref(&self) -> impl std::ops::Deref<Target = Terminal>;
-    /// Exclusive (mutable) access to the terminal.
-    fn term_mut(&mut self) -> impl std::ops::DerefMut<Target = Terminal>;
 
     /// Full-buffer plain-text export. A lock-shared wrapper overrides this to
     /// build the text from a copy taken under the lock (ARC-004).
@@ -404,9 +403,9 @@ macro_rules! impl_terminal_query_getters {
 }
 
 /// Emit the custom rendering-hint color setters for `$ty`, using
-/// [`TerminalAccess::term_mut`]. (ARC-003/QA-001 scaling batch 2.)
+/// each class's `term_mut`. (ARC-003/QA-001 scaling batch 2.)
 macro_rules! impl_terminal_color_setters {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Set link/hyperlink color
@@ -415,8 +414,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_link_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_link_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_link_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -427,8 +426,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_bold_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_bold_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_bold_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -439,8 +438,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_cursor_guide_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_cursor_guide_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_cursor_guide_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -451,8 +450,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_badge_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_badge_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_badge_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -463,8 +462,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_match_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_match_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_match_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -475,8 +474,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_selection_bg_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_selection_bg_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_selection_bg_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -487,8 +486,8 @@ macro_rules! impl_terminal_color_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_selection_fg_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_selection_fg_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_selection_fg_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -499,8 +498,8 @@ macro_rules! impl_terminal_color_setters {
             ///
             /// Args:
             ///     use_bold: Whether to use custom bold color
-            fn set_use_bold_color(&mut self, use_bold: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_use_bold_color(& $($m)? self, use_bold: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_use_bold_color(use_bold);
                 Ok(())
             }
@@ -511,8 +510,8 @@ macro_rules! impl_terminal_color_setters {
             ///
             /// Args:
             ///     use_underline: Whether to use custom underline color
-            fn set_use_underline_color(&mut self, use_underline: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_use_underline_color(& $($m)? self, use_underline: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_use_underline_color(use_underline);
                 Ok(())
             }
@@ -524,8 +523,8 @@ macro_rules! impl_terminal_color_setters {
             ///
             /// Args:
             ///     enabled: True to enable bold brightening, False to disable
-            fn set_bold_brightening(&mut self, enabled: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_bold_brightening(& $($m)? self, enabled: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_bold_brightening(enabled);
                 Ok(())
             }
@@ -533,10 +532,10 @@ macro_rules! impl_terminal_color_setters {
     };
 }
 
-/// Emit core state/config setters for `$ty`, using [`TerminalAccess::term_mut`].
+/// Emit core state/config setters for `$ty`, using its `term_mut`.
 /// (ARC-003/QA-001 scaling batch 3.)
 macro_rules! impl_terminal_state_setters {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Set clipboard content programmatically
@@ -546,8 +545,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Args:
             ///     content: Content to set (None to clear)
-            fn set_clipboard(&mut self, content: Option<String>) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_clipboard(& $($m)? self, content: Option<String>) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_clipboard(content);
                 Ok(())
             }
@@ -559,8 +558,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Args:
             ///     allow: True to allow clipboard read, False to block (default)
-            fn set_allow_clipboard_read(&mut self, allow: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_allow_clipboard_read(& $($m)? self, allow: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_allow_clipboard_read(allow);
                 Ok(())
             }
@@ -582,8 +581,8 @@ macro_rules! impl_terminal_state_setters {
             ///     >>> term.set_allow_clipboard_write(False)
             ///     >>> term.allow_clipboard_write()
             ///     False
-            fn set_allow_clipboard_write(&mut self, allow: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_allow_clipboard_write(& $($m)? self, allow: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_allow_clipboard_write(allow);
                 Ok(())
             }
@@ -594,8 +593,8 @@ macro_rules! impl_terminal_state_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_default_fg(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_default_fg(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_default_fg($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -606,8 +605,8 @@ macro_rules! impl_terminal_state_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_default_bg(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_default_bg(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_default_bg($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -618,8 +617,8 @@ macro_rules! impl_terminal_state_setters {
             ///     r: Red component (0-255)
             ///     g: Green component (0-255)
             ///     b: Blue component (0-255)
-            fn set_cursor_color(&mut self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_cursor_color(& $($m)? self, r: u8, g: u8, b: u8) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_cursor_color($crate::color::Color::Rgb(r, g, b));
                 Ok(())
             }
@@ -627,15 +626,16 @@ macro_rules! impl_terminal_state_setters {
             /// Set faint/dim text alpha multiplier
             ///
             /// This value is applied to SGR 2 (dim/faint) text during rendering.
-            /// Values are clamped to the range 0.0-1.0.
+            /// Values are clamped to the range 0.0-1.0. NaN keeps the current
+            /// value.
             ///
             /// Args:
             ///     alpha: Alpha multiplier (0.0 = fully transparent, 1.0 = fully opaque)
             ///
             /// Example:
             ///     >>> term.set_faint_text_alpha(0.3)  # 30% opacity for dim text
-            fn set_faint_text_alpha(&mut self, alpha: f32) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_faint_text_alpha(& $($m)? self, alpha: f32) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_faint_text_alpha(alpha);
                 Ok(())
             }
@@ -647,10 +647,10 @@ macro_rules! impl_terminal_state_setters {
             /// Args:
             ///     style: CursorStyle enum value (e.g., CursorStyle.BlinkingBlock)
             fn set_cursor_style(
-                &mut self,
+                & $($m)? self,
                 style: $crate::python_bindings::enums::PyCursorStyle,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 // Send DECSCUSR escape sequence (CSI <n> SP q)
                 let sequence = format!(
                     "\x1b[{} q",
@@ -671,10 +671,11 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// This is useful for flushing buffered updates without disabling synchronized mode.
             /// Note: The buffer is automatically flushed when synchronized mode is disabled via CSI ? 2026 l
-            fn flush_synchronized_updates(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
-                t.flush_synchronized_updates();
-                Ok(())
+            fn flush_synchronized_updates(slf: &pyo3::Bound<'_, Self>) -> pyo3::PyResult<()> {
+                // Observers run after the borrow and the lock are released,
+                // so they can call the terminal.
+                let batch = <Self as $crate::python_bindings::common::DeferredFlush>::flush_deferred(slf)?;
+                $crate::python_bindings::observer::deliver(batch)
             }
 
             /// Set the answerback string sent in response to ENQ (0x05)
@@ -685,8 +686,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Args:
             ///     answerback: Custom string to return, or None to disable
-            fn set_answerback_string(&mut self, answerback: Option<String>) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_answerback_string(& $($m)? self, answerback: Option<String>) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_answerback_string(answerback);
                 Ok(())
             }
@@ -700,10 +701,10 @@ macro_rules! impl_terminal_state_setters {
             /// Args:
             ///     config: WidthConfig with unicode_version and ambiguous_width settings
             fn set_width_config(
-                &mut self,
+                & $($m)? self,
                 config: $crate::python_bindings::enums::PyWidthConfig,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_width_config(config.into());
                 Ok(())
             }
@@ -716,10 +717,10 @@ macro_rules! impl_terminal_state_setters {
             /// Args:
             ///     width: AmbiguousWidth.Narrow (1 cell) or AmbiguousWidth.Wide (2 cells)
             fn set_ambiguous_width(
-                &mut self,
+                & $($m)? self,
                 width: $crate::python_bindings::enums::PyAmbiguousWidth,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_ambiguous_width(width.into());
                 Ok(())
             }
@@ -732,10 +733,10 @@ macro_rules! impl_terminal_state_setters {
             /// Args:
             ///     version: UnicodeVersion enum value (e.g., UnicodeVersion.Auto)
             fn set_unicode_version(
-                &mut self,
+                & $($m)? self,
                 version: $crate::python_bindings::enums::PyUnicodeVersion,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_unicode_version(version.into());
                 Ok(())
             }
@@ -749,8 +750,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Args:
             ///     accept: True to accept OSC 7, False to ignore (default)
-            fn set_accept_osc7(&mut self, accept: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_accept_osc7(& $($m)? self, accept: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_accept_osc7(accept);
                 Ok(())
             }
@@ -768,8 +769,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Example:
             ///     >>> term.set_window_position(100, 50)
-            fn set_window_position(&mut self, x: i32, y: i32) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_window_position(& $($m)? self, x: i32, y: i32) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_window_position(x, y);
                 Ok(())
             }
@@ -785,8 +786,8 @@ macro_rules! impl_terminal_state_setters {
             ///
             /// Example:
             ///     >>> term.set_window_iconified(True)
-            fn set_window_iconified(&mut self, iconified: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_window_iconified(& $($m)? self, iconified: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_window_iconified(iconified);
                 Ok(())
             }
@@ -854,7 +855,7 @@ macro_rules! impl_terminal_static_helpers {
 /// Emit the Sixel resource-limit / graphics-query methods for `$ty`.
 /// (ARC-003/QA-001 batch: sixel + graphics.)
 macro_rules! impl_terminal_sixel_graphics {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Get graphics that overlap the specified row
@@ -899,8 +900,8 @@ macro_rules! impl_terminal_sixel_graphics {
             }
 
             /// Clear all graphics
-            fn clear_graphics(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn clear_graphics(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.clear_graphics();
                 Ok(())
             }
@@ -924,12 +925,12 @@ macro_rules! impl_terminal_sixel_graphics {
             ///
             /// Limits are clamped to safe hard maxima at the Rust layer.
             fn set_sixel_limits(
-                &mut self,
+                & $($m)? self,
                 max_width: usize,
                 max_height: usize,
                 max_repeat: usize,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_sixel_limits(max_width, max_height, max_repeat);
                 Ok(())
             }
@@ -950,8 +951,8 @@ macro_rules! impl_terminal_sixel_graphics {
             ///
             /// Oldest graphics are dropped if the new limit is lower than the
             /// current number of graphics. The value is clamped to a safe range.
-            fn set_sixel_graphics_limit(&mut self, max_graphics: usize) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_sixel_graphics_limit(& $($m)? self, max_graphics: usize) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_max_sixel_graphics(max_graphics);
                 Ok(())
             }
@@ -999,7 +1000,7 @@ macro_rules! impl_terminal_sixel_graphics {
 /// definitions moved here from `PyTerminal`'s image_api so both classes emit
 /// them from one definition.)
 macro_rules! impl_terminal_kitty_file_media {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Control whether Kitty graphics may load image payloads from
@@ -1021,7 +1022,7 @@ macro_rules! impl_terminal_kitty_file_media {
             /// Example:
             ///     >>> terminal.set_allow_file_media("all")
             ///     >>> terminal.set_allow_file_media("off")
-            fn set_allow_file_media(&mut self, mode: &str) -> pyo3::PyResult<()> {
+            fn set_allow_file_media(& $($m)? self, mode: &str) -> pyo3::PyResult<()> {
                 let parsed = $crate::graphics::kitty::FileMediaMode::from_name(mode).ok_or_else(
                     || {
                         pyo3::exceptions::PyValueError::new_err(format!(
@@ -1030,7 +1031,7 @@ macro_rules! impl_terminal_kitty_file_media {
                         ))
                     },
                 )?;
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_allow_file_media(parsed);
                 Ok(())
             }
@@ -1055,7 +1056,7 @@ macro_rules! impl_terminal_kitty_file_media {
 /// Emit badge / session-variable methods for `$ty`. (ARC-003/QA-001 batch:
 /// badge API.) `set_badge_color` already lives in `impl_terminal_color_setters!`.
 macro_rules! impl_terminal_badge_session {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Get the current badge format template
@@ -1077,8 +1078,8 @@ macro_rules! impl_terminal_badge_session {
             ///
             /// Args:
             ///     format: The badge format template string, or None to clear
-            fn set_badge_format(&mut self, format: Option<String>) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_badge_format(& $($m)? self, format: Option<String>) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_badge_format(format);
                 Ok(())
             }
@@ -1086,8 +1087,8 @@ macro_rules! impl_terminal_badge_session {
             /// Clear the badge format
             ///
             /// Removes any previously set badge format template.
-            fn clear_badge_format(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn clear_badge_format(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.clear_badge_format();
                 Ok(())
             }
@@ -1127,11 +1128,11 @@ macro_rules! impl_terminal_badge_session {
             ///     name: Variable name
             ///     value: Variable value
             fn set_badge_session_variable(
-                &mut self,
+                & $($m)? self,
                 name: &str,
                 value: &str,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.session_variables_mut().set_custom(name, value);
                 Ok(())
             }
@@ -1204,7 +1205,7 @@ macro_rules! impl_terminal_badge_session {
 /// Emit progress-bar (OSC 9;4) and notification (OSC 9 / OSC 777) methods
 /// plus device-query response drainers for `$ty`. (ARC-003/QA-001 batch.)
 macro_rules! impl_terminal_progress_notifications {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Drain and return pending device query responses
@@ -1214,8 +1215,8 @@ macro_rules! impl_terminal_progress_notifications {
             ///
             /// Returns:
             ///     Bytes containing all pending responses
-            fn drain_responses(&mut self) -> pyo3::PyResult<Vec<u8>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn drain_responses(& $($m)? self) -> pyo3::PyResult<Vec<u8>> {
+                let mut t = self.term_mut();
                 Ok(t.drain_responses())
             }
 
@@ -1245,8 +1246,8 @@ macro_rules! impl_terminal_progress_notifications {
             ///
             /// Returns:
             ///     List of (title, message) tuples
-            fn take_notifications(&mut self) -> pyo3::PyResult<Vec<(String, String)>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn take_notifications(& $($m)? self) -> pyo3::PyResult<Vec<(String, String)>> {
+                let mut t = self.term_mut();
                 let notifications = t.take_notifications();
                 Ok(notifications
                     .into_iter()
@@ -1261,7 +1262,7 @@ macro_rules! impl_terminal_progress_notifications {
             ///
             /// Returns:
             ///     List of (title, message) tuples
-            fn drain_notifications(&mut self) -> pyo3::PyResult<Vec<(String, String)>> {
+            fn drain_notifications(& $($m)? self) -> pyo3::PyResult<Vec<(String, String)>> {
                 self.take_notifications()
             }
 
@@ -1279,9 +1280,9 @@ macro_rules! impl_terminal_progress_notifications {
             ///     >>> for n in term.take_notifications_detailed():
             ///     ...     print(n.title, n.urgency, n.actions)
             fn take_notifications_detailed(
-                &mut self,
+                & $($m)? self,
             ) -> pyo3::PyResult<Vec<$crate::python_bindings::types::PyNotification>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 let notifications = t.take_notifications();
                 Ok(notifications
                     .iter()
@@ -1345,11 +1346,11 @@ macro_rules! impl_terminal_progress_notifications {
             ///     state: ProgressState enum value
             ///     progress: Progress percentage (0-100, clamped if out of range)
             fn set_progress(
-                &mut self,
+                & $($m)? self,
                 state: $crate::python_bindings::enums::PyProgressState,
                 progress: u8,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_progress(state.into(), progress);
                 Ok(())
             }
@@ -1357,8 +1358,8 @@ macro_rules! impl_terminal_progress_notifications {
             /// Clear/hide the progress bar
             ///
             /// Equivalent to receiving OSC 9;4;0 (hidden state).
-            fn clear_progress(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn clear_progress(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.clear_progress();
                 Ok(())
             }
@@ -1374,15 +1375,15 @@ macro_rules! impl_terminal_progress_notifications {
 /// behavior is unchanged (PyO3 does not enforce `&mut self` at the Python
 /// level — the GIL already provides exclusive access).
 macro_rules! impl_terminal_recording {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Start recording a terminal session
             ///
             /// Args:
             ///     title: Optional session title
-            fn start_recording(&mut self, title: Option<String>) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn start_recording(& $($m)? self, title: Option<String>) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.start_recording(title);
                 Ok(())
             }
@@ -1392,9 +1393,9 @@ macro_rules! impl_terminal_recording {
             /// Returns:
             ///     RecordingSession object if recording was active, None otherwise
             fn stop_recording(
-                &mut self,
+                & $($m)? self,
             ) -> pyo3::PyResult<Option<$crate::python_bindings::types::PyRecordingSession>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 Ok(t.stop_recording()
                     .map($crate::python_bindings::types::PyRecordingSession::from))
             }
@@ -1403,8 +1404,8 @@ macro_rules! impl_terminal_recording {
             ///
             /// Args:
             ///     data: Output data bytes
-            fn record_output(&mut self, data: &[u8]) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn record_output(& $($m)? self, data: &[u8]) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.record_output(data);
                 Ok(())
             }
@@ -1413,8 +1414,8 @@ macro_rules! impl_terminal_recording {
             ///
             /// Args:
             ///     data: Input data bytes
-            fn record_input(&mut self, data: &[u8]) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn record_input(& $($m)? self, data: &[u8]) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.record_input(data);
                 Ok(())
             }
@@ -1424,8 +1425,8 @@ macro_rules! impl_terminal_recording {
             /// Args:
             ///     cols: Number of columns
             ///     rows: Number of rows
-            fn record_resize(&mut self, cols: usize, rows: usize) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn record_resize(& $($m)? self, cols: usize, rows: usize) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.record_resize(cols, rows);
                 Ok(())
             }
@@ -1434,8 +1435,8 @@ macro_rules! impl_terminal_recording {
             ///
             /// Args:
             ///     label: Marker label
-            fn record_marker(&mut self, label: String) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn record_marker(& $($m)? self, label: String) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.record_marker(label);
                 Ok(())
             }
@@ -1478,7 +1479,13 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     Tuple of (r, g, b) values, or None if out of bounds
-            fn get_fg_color(&self, col: usize, row: usize) -> pyo3::PyResult<Option<(u8, u8, u8)>> {
+            fn get_fg_color(
+                &self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<(u8, u8, u8)>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     Ok(Some(t.resolve_cell_colors(cell).fg))
@@ -1495,7 +1502,13 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     Tuple of (r, g, b) values, or None if out of bounds
-            fn get_bg_color(&self, col: usize, row: usize) -> pyo3::PyResult<Option<(u8, u8, u8)>> {
+            fn get_bg_color(
+                &self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<(u8, u8, u8)>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     Ok(Some(t.resolve_cell_colors(cell).bg))
@@ -1514,9 +1527,11 @@ macro_rules! impl_terminal_cell_line_queries {
             ///     Tuple of (r, g, b) values, or None if no underline color set or out of bounds
             fn get_underline_color(
                 &self,
-                col: usize,
-                row: usize,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
             ) -> pyo3::PyResult<Option<(u8, u8, u8)>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     Ok(cell.underline_color().map(|c| t.resolve_color(&c)))
@@ -1536,9 +1551,11 @@ macro_rules! impl_terminal_cell_line_queries {
             ///     border masks, or None if out of bounds
             fn get_attributes(
                 &self,
-                col: usize,
-                row: usize,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
             ) -> pyo3::PyResult<Option<$crate::python_bindings::types::PyAttributes>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     Ok(Some(
@@ -1557,7 +1574,13 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     URL string if the cell has a hyperlink, or None if no hyperlink or out of bounds
-            fn get_hyperlink(&self, col: usize, row: usize) -> pyo3::PyResult<Option<String>> {
+            fn get_hyperlink(
+                &self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<String>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     if let Some(id) = cell.flags().hyperlink_id {
@@ -1574,7 +1597,11 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     True if the line wraps to the next row, False otherwise
-            fn is_line_wrapped(&self, row: usize) -> pyo3::PyResult<bool> {
+            fn is_line_wrapped(
+                &self,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<bool> {
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.active_grid().is_line_wrapped(row))
             }
@@ -1592,8 +1619,9 @@ macro_rules! impl_terminal_cell_line_queries {
             ///     or empty list if row is out of bounds
             fn get_line_cells(
                 &self,
-                row: usize,
+                row: $crate::python_bindings::conversions::Pos,
             ) -> pyo3::PyResult<$crate::python_bindings::types::LineCellData> {
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 let grid = t.active_grid();
                 let rows = grid.rows();
@@ -1632,10 +1660,12 @@ macro_rules! impl_terminal_cell_line_queries {
             #[pyo3(signature = (col, row, word_chars = None))]
             fn get_word_at(
                 &self,
-                col: usize,
-                row: usize,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
                 word_chars: Option<&str>,
             ) -> pyo3::PyResult<Option<String>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.get_word_at(col, row, word_chars))
             }
@@ -1650,7 +1680,13 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     URL at position or None if not on a URL
-            fn get_url_at(&self, col: usize, row: usize) -> pyo3::PyResult<Option<String>> {
+            fn get_url_at(
+                &self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<String>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.get_url_at(col, row))
             }
@@ -1662,7 +1698,11 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     Complete unwrapped line or None if row is invalid
-            fn get_line_unwrapped(&self, row: usize) -> pyo3::PyResult<Option<String>> {
+            fn get_line_unwrapped(
+                &self,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<String>> {
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.get_line_unwrapped(row))
             }
@@ -1673,7 +1713,7 @@ macro_rules! impl_terminal_cell_line_queries {
 /// Emit content, clipboard, cursor-style, shell-integration, insecure-sequence,
 /// and focus/paste event-sequence methods for `$ty`. (ARC-003/QA-001 batch.)
 macro_rules! impl_terminal_content_misc {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Get the terminal content as a string
@@ -1788,8 +1828,8 @@ macro_rules! impl_terminal_content_misc {
             ///
             /// Args:
             ///     disable: True to block insecure sequences, False to allow (default)
-            fn set_disable_insecure_sequences(&mut self, disable: bool) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_disable_insecure_sequences(& $($m)? self, disable: bool) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_disable_insecure_sequences(disable);
                 Ok(())
             }
@@ -1813,8 +1853,8 @@ macro_rules! impl_terminal_content_misc {
             ///
             /// Args:
             ///     max: New cap in bytes (e.g. 16 * 1024 * 1024 for 16 MiB)
-            fn set_max_osc_data_length(&mut self, max: usize) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_max_osc_data_length(& $($m)? self, max: usize) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_max_osc_data_length(max);
                 Ok(())
             }
@@ -1825,7 +1865,7 @@ macro_rules! impl_terminal_content_misc {
 /// Emit search / selection / scrollback-line-query methods for `$ty`.
 /// (ARC-003/QA-001 batch: search & selection.)
 macro_rules! impl_terminal_search_select {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Find all occurrences of text in the visible screen
@@ -1884,9 +1924,11 @@ macro_rules! impl_terminal_search_select {
             ///     (col, row) position of matching bracket, or None
             fn find_matching_bracket(
                 &self,
-                col: usize,
-                row: usize,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
             ) -> pyo3::PyResult<Option<(usize, usize)>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 Ok(t.find_matching_bracket(col, row))
             }
@@ -1902,12 +1944,14 @@ macro_rules! impl_terminal_search_select {
             ///     ((start_col, start_row), (end_col, end_row)) or None if not on a word
             #[pyo3(signature = (col, row, word_chars = None))]
             fn select_word(
-                &mut self,
-                col: usize,
-                row: usize,
+                & $($m)? self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
                 word_chars: Option<&str>,
             ) -> pyo3::PyResult<Option<$crate::python_bindings::common::WordSelectionBounds>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let col = col.0;
+                let row = row.0;
+                let mut t = self.term_mut();
                 Ok(t.select_word(col, row, word_chars))
             }
 
@@ -1924,12 +1968,12 @@ macro_rules! impl_terminal_search_select {
             /// Returns:
             ///     Content between delimiters, or None if not inside delimiters
             fn select_semantic_region(
-                &mut self,
+                & $($m)? self,
                 col: usize,
                 row: usize,
                 delimiters: &str,
             ) -> pyo3::PyResult<Option<String>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 Ok(t.select_semantic_region(col, row, Some(delimiters)))
             }
 
@@ -1943,8 +1987,9 @@ macro_rules! impl_terminal_search_select {
             ///     or None if index is out of bounds
             fn scrollback_line(
                 &self,
-                index: usize,
+                index: $crate::python_bindings::conversions::Pos,
             ) -> pyo3::PyResult<Option<Vec<$crate::python_bindings::common::ScrollbackCell>>> {
+                let index = index.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 let grid = t.grid();
                 if let Some(line) = grid.scrollback_line(index) {
@@ -2031,7 +2076,7 @@ macro_rules! impl_terminal_debug_snapshots {
 /// Uses `transfer_to_py_dict` defined in `python_bindings::terminal::mod` (pub(crate),
 /// visible to both the `terminal::*` submodules and the sibling `pty` module).
 macro_rules! impl_terminal_file_transfer {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Get all active (in-progress) file transfers
@@ -2110,11 +2155,12 @@ macro_rules! impl_terminal_file_transfer {
             ///     Transfer dictionary with "data" key (bytes) if found, None otherwise
             #[pyo3(text_signature = "($self, transfer_id)")]
             fn take_completed_transfer(
-                &mut self,
+                & $($m)? self,
                 transfer_id: u64,
             ) -> pyo3::PyResult<Option<pyo3::Py<pyo3::types::PyDict>>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
-                match t.take_completed_transfer(transfer_id) {
+                // The guard drops here: building the dict can run Python code.
+                let transfer = self.term_mut().take_completed_transfer(transfer_id);
+                match transfer {
                     Some(transfer) => pyo3::Python::attach(|py| {
                         Ok(Some(
                             $crate::python_bindings::terminal::transfer_to_py_dict(
@@ -2134,8 +2180,8 @@ macro_rules! impl_terminal_file_transfer {
             /// Returns:
             ///     True if the transfer was found and cancelled, False otherwise
             #[pyo3(text_signature = "($self, transfer_id)")]
-            fn cancel_file_transfer(&mut self, transfer_id: u64) -> pyo3::PyResult<bool> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn cancel_file_transfer(& $($m)? self, transfer_id: u64) -> pyo3::PyResult<bool> {
+                let mut t = self.term_mut();
                 Ok(t.cancel_file_transfer(transfer_id))
             }
 
@@ -2144,16 +2190,16 @@ macro_rules! impl_terminal_file_transfer {
             /// Args:
             ///     data: Raw file data bytes to upload
             #[pyo3(text_signature = "($self, data)")]
-            fn send_upload_data(&mut self, data: &[u8]) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn send_upload_data(& $($m)? self, data: &[u8]) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.send_upload_data(data);
                 Ok(())
             }
 
             /// Cancel an upload request
             #[pyo3(text_signature = "($self)")]
-            fn cancel_upload(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn cancel_upload(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.cancel_upload();
                 Ok(())
             }
@@ -2163,8 +2209,8 @@ macro_rules! impl_terminal_file_transfer {
             /// Args:
             ///     max_bytes: Maximum transfer size in bytes
             #[pyo3(text_signature = "($self, max_bytes)")]
-            fn set_max_transfer_size(&mut self, max_bytes: usize) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn set_max_transfer_size(& $($m)? self, max_bytes: usize) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.set_max_transfer_size(max_bytes);
                 Ok(())
             }
@@ -2185,7 +2231,7 @@ macro_rules! impl_terminal_file_transfer {
 /// Emit text/html export + animation-tick methods for `$ty`.
 /// (ARC-003/QA-001 batch: exports + animations.)
 macro_rules! impl_terminal_exports {
-    ($ty:ty) => {
+    ($ty:ty $(, $m:tt)?) => {
         #[pymethods]
         impl $ty {
             /// Export entire buffer (scrollback + current screen) as plain text
@@ -2228,8 +2274,8 @@ macro_rules! impl_terminal_exports {
             ///
             /// Returns:
             ///     List of image IDs that changed frames
-            fn update_animations(&mut self) -> pyo3::PyResult<Vec<u32>> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn update_animations(& $($m)? self) -> pyo3::PyResult<Vec<u32>> {
+                let mut t = self.term_mut();
                 Ok(t.update_animations())
             }
 
@@ -2326,7 +2372,11 @@ macro_rules! impl_terminal_exports {
             ///
             /// Returns:
             ///     String content of the specified row, or None if row is out of bounds
-            fn get_line(&self, row: usize) -> pyo3::PyResult<Option<String>> {
+            fn get_line(
+                &self,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<String>> {
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(line) = t.grid().row(row) {
                     Ok(Some(
@@ -2349,7 +2399,13 @@ macro_rules! impl_terminal_exports {
             ///
             /// Returns:
             ///     Character (grapheme cluster) at the position, or None if out of bounds
-            fn get_char(&self, col: usize, row: usize) -> pyo3::PyResult<Option<String>> {
+            fn get_char(
+                &self,
+                col: $crate::python_bindings::conversions::Pos,
+                row: $crate::python_bindings::conversions::Pos,
+            ) -> pyo3::PyResult<Option<String>> {
+                let col = col.0;
+                let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
                 if let Some(cell) = t.active_grid().get(col, row) {
                     Ok(Some(cell.get_grapheme()))
@@ -2479,13 +2535,15 @@ macro_rules! impl_terminal_exports {
             ///
             /// Args:
             ///     flags: Flags to set (1=disambiguate, 2=report events, 4=alternate keys, 8=report all, 16=associated text)
-            ///     mode: 0=disable all, 1=set flags, 2=lock flags (default: 1)
+            ///     mode: 1=replace the flags, 2=add to the current flags, 3=report
+            ///         them without changing; any other value replaces (default: 1).
+            ///         Pass flags=0 to disable.
             ///
             /// Sends: CSI = flags ; mode u
             #[pyo3(signature = (flags, mode=1))]
-            fn set_keyboard_flags(&mut self, flags: u16, mode: u8) -> pyo3::PyResult<()> {
+            fn set_keyboard_flags(& $($m)? self, flags: u16, mode: u8) -> pyo3::PyResult<()> {
                 let sequence = format!("\x1b[={};{}u", flags, mode);
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.process(sequence.as_bytes());
                 Ok(())
             }
@@ -2494,8 +2552,8 @@ macro_rules! impl_terminal_exports {
             ///
             /// Returns:
             ///     Query sequence sent to terminal (response will be in drain_responses())
-            fn query_keyboard_flags(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn query_keyboard_flags(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.process(b"\x1b[?u");
                 Ok(())
             }
@@ -2506,9 +2564,9 @@ macro_rules! impl_terminal_exports {
             ///     flags: New flags to set
             ///
             /// Sends: CSI > flags u
-            fn push_keyboard_flags(&mut self, flags: u16) -> pyo3::PyResult<()> {
+            fn push_keyboard_flags(& $($m)? self, flags: u16) -> pyo3::PyResult<()> {
                 let sequence = format!("\x1b[>{}u", flags);
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.process(sequence.as_bytes());
                 Ok(())
             }
@@ -2520,9 +2578,9 @@ macro_rules! impl_terminal_exports {
             ///
             /// Sends: CSI < count u
             #[pyo3(signature = (count=1))]
-            fn pop_keyboard_flags(&mut self, count: usize) -> pyo3::PyResult<()> {
+            fn pop_keyboard_flags(& $($m)? self, count: usize) -> pyo3::PyResult<()> {
                 let sequence = format!("\x1b[<{}u", count);
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.process(sequence.as_bytes());
                 Ok(())
             }
@@ -2531,8 +2589,8 @@ macro_rules! impl_terminal_exports {
             ///
             /// Sends OSC 10 ; ? ST query and returns response in drain_responses().
             /// Response format: ESC ] 10 ; rgb:rrrr/gggg/bbbb ESC \
-            fn query_default_fg(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn query_default_fg(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.process(b"\x1b]10;?\x1b\\");
                 Ok(())
             }
@@ -2541,8 +2599,8 @@ macro_rules! impl_terminal_exports {
             ///
             /// Sends OSC 11 ; ? ST query and returns response in drain_responses().
             /// Response format: ESC ] 11 ; rgb:rrrr/gggg/bbbb ESC \
-            fn query_default_bg(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn query_default_bg(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.process(b"\x1b]11;?\x1b\\");
                 Ok(())
             }
@@ -2551,8 +2609,8 @@ macro_rules! impl_terminal_exports {
             ///
             /// Sends OSC 12 ; ? ST query and returns response in drain_responses().
             /// Response format: ESC ] 12 ; rgb:rrrr/gggg/bbbb ESC \
-            fn query_cursor_color(&mut self) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+            fn query_cursor_color(& $($m)? self) -> pyo3::PyResult<()> {
+                let mut t = self.term_mut();
                 t.process(b"\x1b]12;?\x1b\\");
                 Ok(())
             }
@@ -2568,13 +2626,13 @@ macro_rules! impl_terminal_exports {
             /// Raises:
             ///     ValueError: If index is not in range 0-15
             fn set_ansi_palette_color(
-                &mut self,
+                & $($m)? self,
                 index: usize,
                 r: u8,
                 g: u8,
                 b: u8,
             ) -> pyo3::PyResult<()> {
-                let mut t = $crate::python_bindings::common::TerminalAccess::term_mut(self);
+                let mut t = self.term_mut();
                 t.set_ansi_palette_color(index, $crate::color::Color::Rgb(r, g, b))
                     .map_err(pyo3::PyErr::new::<pyo3::exceptions::PyValueError, _>)?;
                 Ok(())
@@ -2586,7 +2644,7 @@ macro_rules! impl_terminal_exports {
 /// Render one snapshot to encoded bytes with the GIL released (QA-003): the
 /// render can process an entire grid plus scrollback, and no Python object
 /// is touched during it — the same contract the PTY write paths hold
-/// (`write_pty_detached`). A free function, not a helper method: every fn
+/// (`write_pty`). A free function, not a helper method: every fn
 /// in a `#[pymethods]` block is exported to Python.
 pub(crate) fn render_snapshot_detached(
     py: pyo3::Python<'_>,
@@ -2594,8 +2652,10 @@ pub(crate) fn render_snapshot_detached(
     config: crate::screenshot::ScreenshotConfig,
 ) -> pyo3::PyResult<Vec<u8>> {
     py.detach(move || {
-        crate::screenshot::render_terminal_from_snapshot(snap, config).map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("Screenshot error: {}", e))
+        use crate::screenshot::ScreenshotError;
+        crate::screenshot::render_terminal_from_snapshot(snap, config).map_err(|e| match e {
+            e @ ScreenshotError::InvalidConfig(_) => pyo3::PyErr::from(e),
+            e => pyo3::exceptions::PyRuntimeError::new_err(format!("Screenshot error: {}", e)),
         })
     })
 }
@@ -2640,6 +2700,12 @@ macro_rules! impl_terminal_screenshot_methods {
             /// Note:
             ///     Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             ///     System emoji/CJK fonts are automatically used as fallback when available.
+            ///
+            /// Raises:
+            ///     ValueError: If a setting is out of range (font_size 1-512, line and
+            ///         character multipliers 0.1-10, padding up to 4096, and 100
+            ///         million pixels for raster formats) or a name is not recognized
+            ///     RuntimeError: If rendering fails
             #[pyo3(signature = (
                                                                         format = "png",
                                                                         font_path = None,
@@ -2729,8 +2795,14 @@ macro_rules! impl_terminal_screenshot_methods {
                     use_bold_color: use_bold_color.unwrap_or(false),
                     bold_brightening: bold_brightening.unwrap_or(term_bold_brightening),
                     background_color: background_color.or(Some(term_bg_color)),
-                    minimum_contrast: minimum_contrast.clamp(0.0, 1.0),
-                    faint_text_alpha: faint_text_alpha.unwrap_or(0.5).clamp(0.0, 1.0),
+                    minimum_contrast: $crate::python_bindings::screenshot_config::unit_or(
+                        minimum_contrast,
+                        0.5,
+                    ),
+                    faint_text_alpha: $crate::python_bindings::screenshot_config::unit_or(
+                        f64::from(faint_text_alpha.unwrap_or(0.5)),
+                        0.5,
+                    ) as f32,
                     ..Default::default()
                 };
 
@@ -2767,6 +2839,13 @@ macro_rules! impl_terminal_screenshot_methods {
             /// Note:
             ///     Fonts: Embedded JetBrains Mono + Noto Emoji (monochrome) are used by default.
             ///     System emoji/CJK fonts are automatically used as fallback when available.
+            ///
+            /// Raises:
+            ///     ValueError: If a setting is out of range (font_size 1-512, line and
+            ///         character multipliers 0.1-10, padding up to 4096, and 100
+            ///         million pixels for raster formats) or a name is not recognized
+            ///     RuntimeError: If rendering fails
+            ///     OSError: If the file cannot be written
             #[pyo3(signature = (
                                                                         path,
                                                                         format = None,
@@ -2858,6 +2937,12 @@ macro_rules! impl_terminal_screenshot_methods {
             /// Args:
             ///     config: A `ScreenshotConfig` (keyword-arg constructor).
             ///     scrollback_offset: Lines to scroll back from current position.
+            ///
+            /// Raises:
+            ///     ValueError: If a setting is out of range (font_size 1-512, line and
+            ///         character multipliers 0.1-10, padding up to 4096, and 100
+            ///         million pixels for raster formats) or a name is not recognized
+            ///     RuntimeError: If rendering fails
             #[pyo3(signature = (config, scrollback_offset=0))]
             fn screenshot_config(
                 &self,
@@ -2874,6 +2959,13 @@ macro_rules! impl_terminal_screenshot_methods {
             }
 
             /// Take a screenshot to a file using a reusable `ScreenshotConfig` (QA-005).
+            ///
+            /// Raises:
+            ///     ValueError: If a setting is out of range (font_size 1-512, line and
+            ///         character multipliers 0.1-10, padding up to 4096, and 100
+            ///         million pixels for raster formats) or a name is not recognized
+            ///     RuntimeError: If rendering fails
+            ///     OSError: If the file cannot be written
             #[pyo3(signature = (path, config, scrollback_offset=0))]
             fn screenshot_to_file_config(
                 &self,
@@ -2891,19 +2983,29 @@ macro_rules! impl_terminal_screenshot_methods {
     };
 }
 
+/// The type-specific half of `flush_synchronized_updates`.
+pub(crate) trait DeferredFlush: pyo3::PyClass {
+    /// Apply the buffered update and return its undelivered observer events,
+    /// with the object no longer borrowed or locked.
+    fn flush_deferred(
+        slf: &pyo3::Bound<'_, Self>,
+    ) -> pyo3::PyResult<crate::terminal::ObserverDispatchBatch>;
+}
+
 /// The type-specific half of `resize_pixels` (ARC-006): `PyTerminal` resizes
 /// the grid and records the pixel size; `PyPtyTerminal` also narrows to the
 /// PTY's `u16` winsize fields and signals the child.
-pub(crate) trait PixelResize {
+pub(crate) trait PixelResize: pyo3::PyClass {
     /// Resize to `cols`×`rows` with a `pixel_width`×`pixel_height` text area.
-    /// Called after the shared non-zero dimension check.
+    /// Called after the shared non-zero dimension check. Returns observer
+    /// callbacks to run once the object is no longer borrowed.
     fn apply_pixel_resize(
-        &mut self,
+        slf: &pyo3::Bound<'_, Self>,
         cols: usize,
         rows: usize,
         pixel_width: usize,
         pixel_height: usize,
-    ) -> pyo3::PyResult<()>;
+    ) -> pyo3::PyResult<Option<crate::terminal::ObserverDispatchBatch>>;
 }
 
 /// Emit the `resize_pixels` pymethod for `$ty` once: the Python signature and
@@ -2916,20 +3018,24 @@ macro_rules! impl_terminal_resize_pixels {
             $(#[$doc])*
             #[pyo3(signature = (cols, rows, pixel_width, pixel_height))]
             fn resize_pixels(
-                &mut self,
+                slf: &pyo3::Bound<'_, Self>,
                 cols: usize,
                 rows: usize,
                 pixel_width: usize,
                 pixel_height: usize,
             ) -> pyo3::PyResult<()> {
                 $crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
-                $crate::python_bindings::common::PixelResize::apply_pixel_resize(
-                    self,
+                let batch = <Self as $crate::python_bindings::common::PixelResize>::apply_pixel_resize(
+                    slf,
                     cols,
                     rows,
                     pixel_width,
                     pixel_height,
-                )
+                )?;
+                match batch {
+                    Some(batch) => $crate::python_bindings::observer::deliver(batch),
+                    None => Ok(()),
+                }
             }
         }
     };

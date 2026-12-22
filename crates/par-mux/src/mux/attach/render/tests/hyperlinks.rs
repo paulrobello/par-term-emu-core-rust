@@ -134,3 +134,112 @@ fn a_link_in_the_replay_seed_reaches_the_host() {
     assert_eq!(link_at(&host, 2, 0), None);
     assert_eq!(link_at(&host, 11, 0), None);
 }
+
+/// A session on a two-pane layout, its frames fed to one host terminal.
+fn relay_session() -> (WindowSession, Terminal) {
+    let mut session = WindowSession::new(80, 25);
+    session
+        .renderer
+        .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    (session, Terminal::new(80, 24))
+}
+
+fn paint_onto(session: &mut WindowSession, host: &mut Terminal) {
+    host.process(encoded(&mut session.renderer).as_bytes());
+}
+
+fn reload(session: &mut WindowSession, client: &str) {
+    let file = toml::from_str(&format!("[client]\n{client}")).expect("config parses");
+    session.apply_client_file(&file, "reloaded");
+}
+
+/// `pane-hyperlinks = false` on reload takes the links already on the host
+/// off it, spaces inside a label included, and `true` brings them back.
+#[test]
+fn hyperlinks_off_clears_the_links_on_the_host() {
+    let (mut session, mut host) = relay_session();
+    session.renderer.feed_output(
+        1,
+        b"\x1b[1;1H\x1b]8;;https://example.com/docs\x1b\\the docs\x1b]8;;\x1b\\",
+    );
+    paint_onto(&mut session, &mut host);
+    assert!(link_at(&host, 0, 0).is_some(), "linked by default");
+
+    reload(&mut session, "pane-hyperlinks = false\n");
+    paint_onto(&mut session, &mut host);
+    for col in 0..8 {
+        assert_eq!(link_at(&host, col, 0), None, "col {col}");
+    }
+
+    reload(&mut session, "pane-hyperlinks = true\n");
+    paint_onto(&mut session, &mut host);
+    assert!(link_at(&host, 0, 0).is_some(), "linked again");
+}
+
+/// `pane-clipboard = false` keeps a pane's OSC 52 write off the host, and
+/// turning it back on does not replay the write made while it was off.
+#[test]
+fn pane_clipboard_off_keeps_pane_writes_off_the_host() {
+    let (mut session, _host) = relay_session();
+    let relayed =
+        |session: &WindowSession| session.notify.outbox.windows(7).any(|w| w == b"\x1b]52;c;");
+    reload(&mut session, "pane-clipboard = false\n");
+    session.renderer.focus(1);
+    session.renderer.feed_output(1, b"\x1b]52;c;aGVsbG8=\x07");
+    session.bridge_pane_clipboard();
+    assert!(!relayed(&session), "off");
+
+    reload(&mut session, "pane-clipboard = true\n");
+    session.bridge_pane_clipboard();
+    assert!(!relayed(&session), "the held write stays held");
+    session.renderer.feed_output(1, b"\x1b]52;c;d29ybGQ=\x07");
+    session.bridge_pane_clipboard();
+    assert!(relayed(&session), "a later write goes through");
+}
+
+/// Both relays have a settings-dialog row on the general tab that writes
+/// the key and applies it live.
+#[test]
+fn both_relays_toggle_from_the_settings_dialog() {
+    let (_rx, mut conn, mut session) = two_pane_session("relay-rows", FakeScript::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\n").unwrap();
+    session.settings_path = Some(path.clone());
+    for (key, label) in [
+        ("pane-clipboard", "pane clipboard"),
+        ("pane-hyperlinks", "pane hyperlinks"),
+    ] {
+        session.enter_settings();
+        session.route_stdin_bytes(&mut conn, b"\t\t");
+        let mut shown = false;
+        for _ in 0..30 {
+            let Modal::Settings(state) = &session.modals.current else {
+                panic!("dialog open");
+            };
+            let row = state.selected;
+            if overlay_text(&session)
+                .iter()
+                .any(|r| r.contains(label) && r.contains('▸'))
+            {
+                shown = true;
+            }
+            if shown {
+                break;
+            }
+            session.route_stdin_bytes(&mut conn, b"j");
+            let Modal::Settings(state) = &session.modals.current else {
+                panic!("dialog open");
+            };
+            assert_ne!(state.selected, row, "no {label} row");
+        }
+        assert!(shown, "no {label} row");
+        session.route_stdin_bytes(&mut conn, b"\r");
+        settle(&mut session, &mut conn);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains(&format!("{key} = false")), "{written}");
+        session.modals.close();
+    }
+    assert!(!session.relay_clipboard);
+    assert!(!session.renderer.relays_links());
+}

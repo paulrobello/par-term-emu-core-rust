@@ -1,0 +1,391 @@
+//! Regression tests for the adversarial round 2 query and utility findings.
+
+use crate::terminal::{DetectedItem, RegexSearchOptions, SelectionMode, Terminal};
+
+fn term(cols: usize, rows: usize, input: &str) -> Terminal {
+    let mut t = Terminal::new(cols, rows);
+    t.process(input.as_bytes());
+    t
+}
+
+fn urls(t: &Terminal) -> Vec<(String, usize)> {
+    t.detect_urls()
+        .into_iter()
+        .filter_map(|i| match i {
+            DetectedItem::Url(u, c, _) => Some((u, c)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// RC-065: no row content or column makes a text helper panic.
+#[test]
+fn rc065_text_helpers_accept_any_row() {
+    let rows = [
+        "été \"x\"",
+        "漢字 \"x\"",
+        "Name\u{a0}x@y.z",
+        "İİ… http://漢.jp",
+        "\u{212a} HTTP://é.io /tmp/é:12",
+        "e\u{301} (漢) 1.2.3.4 é/é",
+    ];
+    for row in rows {
+        let mut t = term(40, 2, row);
+        for col in 0..40 {
+            t.select_semantic_region(col, 0, Some("\"'()[]"));
+            t.get_url_at(col, 0);
+        }
+        t.detect_semantic_items();
+    }
+    let mut t = term(60, 3, "été \"x\"");
+    assert_eq!(
+        t.select_semantic_region(5, 0, Some("\"")).as_deref(),
+        Some("x")
+    );
+    let t = term(60, 2, "İstanbul… http://漢.jp");
+    assert_eq!(urls(&t), [("http://漢.jp".to_string(), 10)]);
+    assert_eq!(t.get_url_at(10, 0).as_deref(), Some("http://漢.jp"));
+}
+
+/// RC-067: every search and detect function reports screen columns.
+#[test]
+fn rc067_columns_are_screen_columns() {
+    for (line, col) in [("漢字 bar", 5), ("e\u{301}e\u{301} bar", 3), ("İİ bar", 3)] {
+        let mut t = term(40, 2, line);
+        let re = t
+            .regex_search("bar", RegexSearchOptions::default())
+            .unwrap();
+        assert_eq!((re[0].col, re[0].end_col), (col, col + 3), "regex {line}");
+        for case in [true, false] {
+            let m = &t.find_text("bar", case)[0];
+            assert_eq!((m.col, m.text.as_str()), (col, "bar"), "find {line}");
+        }
+        t.process(b"\r\n\r\n");
+        let m = &t.search_scrollback("BAR", false, None)[0];
+        assert_eq!((m.col, m.text.as_str()), (col, "bar"), "scrollback {line}");
+    }
+    assert_eq!(urls(&term(40, 2, "漢 http://x.y"))[0].1, 3);
+    assert_eq!(urls(&term(40, 2, "é http://x.y"))[0].1, 2);
+    let t = term(40, 2, "漢 a@b.c");
+    assert!(t
+        .detect_semantic_items()
+        .contains(&DetectedItem::Email("a@b.c".into(), 3, 0)));
+}
+
+/// RC-068: wide characters are copied and found without spacer spaces.
+#[test]
+fn rc068_wide_characters_have_no_spacer_spaces() {
+    let mut t = term(20, 3, "漢字テスト ok");
+    t.select_line(0);
+    let line = t.get_selected_text().unwrap();
+    assert_eq!(line.trim_end(), "漢字テスト ok");
+    assert_eq!(t.get_paragraph_at(0).trim_end(), "漢字テスト ok");
+    assert_eq!(t.get_line_context(0, 0, 0)[0].trim_end(), "漢字テスト ok");
+    assert_eq!(t.find_text("漢字", true).len(), 1);
+    t.set_selection((0, 0), (4, 0), SelectionMode::Block);
+    assert_eq!(t.get_selected_text().as_deref(), Some("漢字"));
+    t.process(b"\r\n\r\n\r\n");
+    assert_eq!(t.search_scrollback("漢字", true, None).len(), 1);
+}
+
+/// RC-069: a character selection runs in reading order.
+#[test]
+fn rc069_character_selection_over_rows() {
+    let mut t = term(12, 2, "0123456789AB\r\nabcdefghijkl");
+    for (start, end) in [((8, 0), (3, 1)), ((3, 1), (8, 0))] {
+        t.set_selection(start, end, SelectionMode::Character);
+        assert_eq!(t.get_selected_text().as_deref(), Some("89AB\nabc"));
+    }
+}
+
+/// RC-070: row -1 is the line directly above the screen.
+#[test]
+fn rc070_scrollback_rows_count_from_the_screen() {
+    let mut t = Terminal::with_scrollback(20, 2, 100);
+    for n in 0..6 {
+        t.process(format!("n{n} hit\r\n").as_bytes());
+    }
+    assert_eq!(t.search_scrollback("n4", true, None)[0].row, -1);
+    assert_eq!(t.search_scrollback("n0", true, None)[0].row, -5);
+    assert_eq!(t.search_scrollback("n4", true, Some(1)).len(), 1);
+    assert!(t.search_scrollback("n0", true, Some(1)).is_empty());
+}
+
+/// RC-081: `reverse` with a limit returns the last matches.
+#[test]
+fn rc081_reverse_limit_keeps_the_newest() {
+    let mut t = term(20, 3, "a1 a2\r\na3");
+    let options = RegexSearchOptions {
+        reverse: true,
+        max_matches: 2,
+        ..Default::default()
+    };
+    let found: Vec<String> = t
+        .regex_search(r"a\d", options)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(found, ["a3", "a2"]);
+}
+
+/// RC-066: `include_scrollback` searches the scrollback.
+#[test]
+fn rc066_regex_search_reads_the_scrollback() {
+    let mut t = Terminal::with_scrollback(20, 2, 100);
+    for n in 0..6 {
+        t.process(format!("n{n}\r\n").as_bytes());
+    }
+    let found = t
+        .regex_search(r"n\d", RegexSearchOptions::default())
+        .unwrap();
+    let rows: Vec<isize> = found.iter().map(|m| m.row as isize).collect();
+    assert_eq!(rows, [-5, -4, -3, -2, -1, 0]);
+    assert_eq!(found[4].text, "n4");
+    assert!(t.next_regex_match(0, 0).is_none());
+    assert_eq!(t.prev_regex_match(0, 0).unwrap().text, "n4");
+    let options = RegexSearchOptions {
+        include_scrollback: false,
+        ..Default::default()
+    };
+    assert!(t.regex_search("n0", options).unwrap().is_empty());
+}
+
+/// RC-088: a six-byte non-ASCII or signed string is not a hex colour.
+#[test]
+fn rc088_from_hex_rejects_non_hex() {
+    for bad in ["漢漢", "#漢漢", "+f+f+f", "aé000"] {
+        assert!(crate::color::Color::from_hex(bad).is_none(), "{bad}");
+    }
+}
+
+/// RC-080: the nearest palette entry; fixed entries map to themselves.
+#[test]
+fn rc080_ansi_256_is_nearest() {
+    use crate::color::Color;
+    let levels = [0u8, 95, 135, 175, 215, 255];
+    for index in 16..=255u8 {
+        let (r, g, b) = if index < 232 {
+            let i = usize::from(index - 16);
+            (levels[i / 36], levels[i / 6 % 6], levels[i % 6])
+        } else {
+            let v = 8 + 10 * (index - 232);
+            (v, v, v)
+        };
+        assert_eq!(Color::Rgb(r, g, b).to_ansi_256(), index);
+    }
+    assert_eq!(Color::Rgb(35, 30, 26).to_ansi_256(), 234);
+}
+
+/// RC-153: the WCAG 2 contrast formula.
+#[test]
+fn rc153_wcag_contrast() {
+    use crate::color::Color;
+    let (a, b) = (Color::Rgb(234, 118, 142), Color::Rgb(31, 57, 57));
+    assert!((a.contrast_ratio(&b) - 4.394).abs() < 0.005);
+    assert!(!a.meets_wcag_aa(&b));
+}
+
+/// RC-075: Alt prefixes ESC on the control-character keys.
+#[test]
+fn rc075_alt_prefixes_control_keys() {
+    let t = Terminal::new(80, 24);
+    for (name, bytes) in [
+        ("alt+backspace", &b"\x1b\x7f"[..]),
+        ("alt+enter", b"\x1b\r"),
+        ("alt+tab", b"\x1b\t"),
+        ("alt+escape", b"\x1b\x1b"),
+        ("backspace", b"\x7f"),
+    ] {
+        assert_eq!(
+            crate::macros::KeyParser::encode_key(name, &t),
+            bytes,
+            "{name}"
+        );
+    }
+}
+
+/// RC-130: an invalid code point encodes to nothing.
+#[test]
+fn rc130_invalid_code_point_is_empty() {
+    use crate::keyboard::{encode_key_default, TermKey, TermKeyEvent};
+    for codepoint in [0xD800, 0x11_0000, u32::MAX] {
+        let mut ev = TermKeyEvent::functional(TermKey::Char, 0);
+        ev.codepoint = codepoint;
+        assert!(encode_key_default(&ev).is_empty(), "{codepoint:#x}");
+    }
+}
+
+/// RC-073: command output stops before the next prompt.
+#[test]
+fn rc073_command_output_excludes_the_next_prompt() {
+    let mut t = Terminal::new(40, 12);
+    for (cmd, output) in [("echo hi", "hi\r\n"), ("false", ""), ("ls", "a\r\n")] {
+        t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        t.start_command_execution(cmd.to_string());
+        t.process(format!("{cmd}\r\n\x1b]133;C\x07{output}\x1b]133;D;0\x07").as_bytes());
+        t.end_command_execution(Some(0));
+    }
+    t.process(b"$ next");
+    let outputs: Vec<String> = t
+        .get_command_outputs()
+        .into_iter()
+        .map(|c| c.output)
+        .collect();
+    assert_eq!(outputs, ["a", "", "hi"]);
+}
+
+/// RC-071: the snapshot carries zones, commands and cwd history by scope.
+#[test]
+fn rc071_snapshot_is_filled_by_scope() {
+    use crate::terminal::semantic_snapshot::SnapshotScope;
+    let mut t = Terminal::new(40, 12);
+    t.set_accept_osc7(true);
+    t.process(b"\x1b]7;file://host/tmp\x07");
+    for cmd in ["one", "two"] {
+        t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        t.start_command_execution(cmd.to_string());
+        t.process(format!("{cmd}\r\n\x1b]133;C\x07out-{cmd}\r\n\x1b]133;D;0\x07").as_bytes());
+        t.end_command_execution(Some(0));
+    }
+    let full = t.get_semantic_snapshot(SnapshotScope::Full);
+    assert_eq!(full.commands.len(), 2);
+    assert_eq!(full.commands[0].output.as_deref(), Some("out-one"));
+    assert_eq!(full.zones.len(), t.get_zones().len());
+    assert!(!full.cwd_history.is_empty());
+    assert_eq!(full.hostname.as_deref(), Some("host"));
+    let recent = t.get_semantic_snapshot(SnapshotScope::Recent(1));
+    assert_eq!(recent.commands.len(), 1);
+    assert_eq!(recent.commands[0].command, "two");
+    assert!(!recent.zones.is_empty() && recent.zones.len() < full.zones.len());
+    let json = t.get_semantic_snapshot_json(SnapshotScope::Visible);
+    assert!(json.contains("\"commands\":[]"));
+}
+
+/// RC-099 and RC-100: split characters survive export; resize and marker
+/// events have the asciicast forms.
+#[test]
+fn rc099_rc100_asciicast_events() {
+    let mut t = Terminal::new(80, 24);
+    t.start_recording(None);
+    let bytes = "漢".as_bytes();
+    t.record_output(&bytes[..1]);
+    t.record_input(b"k");
+    t.record_output(&bytes[1..2]);
+    t.record_output(&bytes[2..]);
+    t.record_output(b"\xffz");
+    t.record_marker("mark".to_string());
+    t.record_resize(100, 30);
+    t.record_output(&bytes[..2]);
+    let session = t.stop_recording().unwrap();
+    for cast in [
+        t.export_asciicast(&session),
+        t.export_asciicast_v3(&session),
+    ] {
+        let events: Vec<(String, String)> = cast
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let (_, code, data): (f64, String, String) = serde_json::from_str(line).unwrap();
+                (code, data)
+            })
+            .collect();
+        let expected = [
+            ("i", "k"),
+            ("o", "漢"),
+            ("o", "\u{fffd}z"),
+            ("m", "mark"),
+            ("r", "100x30"),
+            ("o", "\u{fffd}"),
+        ];
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(c, d)| (c.to_string(), d.to_string()))
+            .collect();
+        assert_eq!(events, expected);
+    }
+}
+
+/// RC-079: the report comes from sequences run on a private terminal.
+#[test]
+fn rc079_compliance_runs_checks() {
+    use crate::terminal::compliance::ComplianceLevel;
+    let mut t = term(20, 2, "keep");
+    let vt100 = t.test_compliance(ComplianceLevel::VT100);
+    let xterm = t.test_compliance(ComplianceLevel::XTerm);
+    assert!(vt100.tests.len() >= 3 && xterm.tests.len() > vt100.tests.len());
+    for test in &xterm.tests {
+        assert!(
+            test.passed,
+            "{}: {} != {}",
+            test.name, test.actual, test.expected
+        );
+    }
+    assert!(t.content().starts_with("keep"));
+}
+
+/// RC-154: no benchmark changes the caller's screen.
+#[test]
+fn rc154_benchmarks_leave_the_screen() {
+    use crate::terminal::benchmarks::TerminalBenchmarks;
+    let mut t = term(20, 3, "keep me");
+    let before = (t.content(), t.cursor().col);
+    TerminalBenchmarks::benchmark_parsing(&mut t, "zz\x1b[2J", 1);
+    TerminalBenchmarks::benchmark_grid_ops(&mut t, 1);
+    TerminalBenchmarks::run_benchmark_suite(&mut t, "s".to_string());
+    assert_eq!((t.content(), t.cursor().col), before);
+}
+
+/// RC-155: only overlapping damage regions are merged.
+#[test]
+fn rc155_disjoint_damage_stays_separate() {
+    let mut t = Terminal::new(80, 24);
+    t.add_damage_region(0, 0, 2, 2);
+    t.add_damage_region(70, 20, 72, 22);
+    t.merge_damage_regions();
+    assert_eq!(t.get_damage_regions().len(), 2);
+    // The third bridges both into one.
+    t.add_damage_region(1, 1, 71, 21);
+    t.merge_damage_regions();
+    let r = t.get_damage_regions();
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        (r[0].left, r[0].top, r[0].right, r[0].bottom),
+        (0, 0, 72, 22)
+    );
+}
+
+/// RC-068, same class: the HTML scrollback export.
+#[test]
+fn rc068_html_export_has_no_spacer_spaces() {
+    use crate::terminal::semantic_snapshot::ExportFormat;
+    let t = term(20, 1, "漢字\r\nx");
+    assert!(t
+        .export_scrollback(ExportFormat::Html, None)
+        .contains("漢字"));
+}
+
+/// RC-102: typed text that spells a key name replays as that text.
+#[test]
+fn rc102_typed_key_names_stay_text() {
+    use crate::terminal::macros::MacroEngine;
+    let mut t = Terminal::new(80, 24);
+    t.start_recording(None);
+    for chunk in ["enter", "|", "up", "|", "ctrl+c", "|", "word"] {
+        t.record_input(chunk.as_bytes());
+    }
+    let session = t.stop_recording().unwrap();
+    let recorded = MacroEngine::recording_to_macro(&t, &session, "m".to_string());
+    let replayed: Vec<u8> = recorded
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            crate::macros::MacroEvent::KeyPress { key, .. } => {
+                Some(crate::macros::KeyParser::parse_key(key))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(replayed, b"enter|up|ctrl+c|word");
+}

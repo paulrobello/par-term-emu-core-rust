@@ -801,14 +801,9 @@ fn restart_and_stop_honor_the_env_socket() {
     let mut first = daemon_with_session(&fixture, "envrestart");
     let socket = fixture.socket();
 
-    // --state-dir mirrors the stopped daemon's, so the successor loads the
-    // save the stop just wrote instead of the platform state dir's tree.
-    let state_dir = fixture
-        .state_dir()
-        .to_str()
-        .expect("utf-8 state dir")
-        .to_string();
-    let restart = par_mux_env(socket, &["--restart", "--state-dir", state_dir.as_str()]);
+    // No --state-dir: the successor takes the running daemon's, so it loads
+    // the save the stop just wrote instead of the platform state dir's tree.
+    let restart = par_mux_env(socket, &["--restart"]);
     assert_eq!(
         restart.code,
         Some(0),
@@ -2162,7 +2157,12 @@ fn machine_profiles_round_trip_through_the_config() {
     assert!(!run.stdout.contains("workshop"), "{}", run.stdout);
 
     let run = par_mux_with(&["machine", "remove", "nope"], &env);
-    assert_eq!(run.code, Some(0), "an absent machine removes as a no-op");
+    assert_eq!(
+        run.code,
+        Some(2),
+        "an absent machine is an error: {}",
+        run.stdout
+    );
 }
 
 /// The plugin lifecycle: install previews the source and every command
@@ -2325,6 +2325,66 @@ fn plugin_install_refuses_invalid_manifests() {
     );
     assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
     assert!(run.stderr.contains("carries no par-mux-plugin.toml"));
+}
+
+/// A file name is third-party text too: the refusal that names it must not
+/// carry its escape bytes to the terminal (RC-005).
+#[cfg(unix)]
+#[test]
+fn plugin_install_errors_carry_no_terminal_controls() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let state = root.path().join("state");
+    let source = root.path().join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("par-mux-plugin.toml"),
+        "name = \"esc\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("/dev/null", source.join("x\u{1b}[2Jy")).unwrap();
+    let run = par_mux_with(
+        &[
+            "--state-dir",
+            state.to_str().expect("utf-8"),
+            "plugin",
+            "install",
+            source.to_str().expect("utf-8"),
+            "--trust",
+        ],
+        &[],
+    );
+    assert_eq!(run.code, Some(2), "stderr: {}", run.stderr);
+    assert!(run.stderr.contains("x[2Jy"), "{:?}", run.stderr);
+    assert!(!run.stderr.contains('\u{1b}'), "{:?}", run.stderr);
+}
+
+/// The preview prints the source as typed, which is as untrusted as the
+/// manifest when it was pasted from somewhere (RC-005).
+#[cfg(unix)]
+#[test]
+fn plugin_preview_output_carries_no_terminal_controls() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let state = root.path().join("state");
+    let source = root.path().join("p\u{1b}[2Jq");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("par-mux-plugin.toml"),
+        "name = \"esc\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    let run = par_mux_with(
+        &[
+            "--state-dir",
+            state.to_str().expect("utf-8"),
+            "plugin",
+            "install",
+            source.to_str().expect("utf-8"),
+        ],
+        &[],
+    );
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(run.stdout.contains("p[2Jq"), "{:?}", run.stdout);
+    assert!(!run.stdout.contains('\u{1b}'), "{:?}", run.stdout);
 }
 
 /// A plugin name is one directory name under `plugins/`. `..` once let an
@@ -3615,4 +3675,95 @@ fn cmd_doctor_is_tree_free() {
         par_mux::mux::build_stamp(),
         "the daemon still serves after doctor"
     );
+}
+
+/// `plugin` subcommands act on the state dir of the daemon on `--socket`, and
+/// refuse to guess one when that socket does not answer.
+#[cfg(unix)]
+#[test]
+fn plugin_install_follows_the_named_daemons_state_dir() {
+    let fixture = MuxFixture::new("plugsock");
+    let mut daemon = daemon_with_session(&fixture, "plugsock");
+    let root = tempfile::tempdir().expect("temp dir");
+    let source = root.path().join("bell");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("par-mux-plugin.toml"),
+        "name = \"bell\"\nversion = \"1\"\n[[hook]]\nevent = \"notification\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    let socket = fixture.socket().to_str().expect("utf-8 socket");
+    let source = source.to_str().expect("utf-8 source");
+
+    let run = par_mux(&["--socket", socket, "plugin", "install", source, "--trust"]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    assert!(
+        fixture.state_dir().join("par-mux/plugins/bell").exists(),
+        "installed where the daemon reads: {}",
+        run.stdout
+    );
+
+    let missing = root.path().join("nobody.sock");
+    let run = par_mux(&[
+        "--socket",
+        missing.to_str().expect("utf-8 socket"),
+        "plugin",
+        "list",
+    ]);
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("no daemon answers"), "{}", run.stderr);
+
+    let _ = par_mux(&["--socket", socket, "--stop"]);
+    let _ = daemon.wait();
+}
+
+/// The listing commands write through the checked writer: a closed stdout
+/// ends them quietly instead of panicking.
+#[cfg(unix)]
+#[test]
+fn listing_commands_do_not_panic_on_a_closed_stdout() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let config = home.path().join("config.toml");
+    std::fs::write(&config, "").expect("config");
+    for args in [
+        &["machine", "list"][..],
+        &["plugin", "list"],
+        &["--integration-status"],
+        &["--agent-hooks-status"],
+    ] {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_par-mux"))
+            .arg("--state-dir")
+            .arg(home.path())
+            .args(args)
+            .env("HOME", home.path())
+            .env("PAR_MUX_CONFIG", &config)
+            .env_remove("PAR_MUX_SOCKET")
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("par-mux runs");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// Removing a machine that was never saved is an error, not a success.
+#[test]
+fn removing_an_unknown_machine_fails() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let config = home.path().join("config.toml");
+    std::fs::write(&config, "").expect("config");
+    let run = par_mux_with(
+        &["machine", "remove", "nosuch"],
+        &[("PAR_MUX_CONFIG", config.to_str().expect("utf-8 path"))],
+    );
+    assert_eq!(run.code, Some(2), "stdout: {}", run.stdout);
+    assert!(run.stderr.contains("nosuch"), "{}", run.stderr);
 }

@@ -392,7 +392,12 @@ impl ShellPaneFactory {
 
         // The per-spawn cwd (a restore re-landing a pane where it left off)
         // outranks the factory-wide default.
-        let cwd = context.cwd.or(self.cwd.as_deref());
+        // A directory that is gone is skipped: the PTY layer refuses it, and
+        // the spawn (a restore, a respawn) must not be lost to that.
+        let cwd = context
+            .cwd
+            .filter(|dir| dir.is_dir())
+            .or_else(|| self.cwd.as_deref().filter(|dir| dir.is_dir()));
         if let Some(cwd) = cwd {
             session.set_cwd(cwd);
         }
@@ -519,6 +524,7 @@ impl ShellPaneFactory {
         };
         MuxPane {
             id,
+            unrestored: None,
             #[cfg(windows)]
             exit_wait,
             session,
@@ -594,7 +600,7 @@ impl PaneFactory for ShellPaneFactory {
         // The spawn cwd is the persistence floor: recorded before the
         // child exists, so a capture that can read neither OSC 7 nor the
         // child's live cwd still names a directory (card 01a17f7511).
-        created.set_spawn_cwd(context.cwd);
+        created.set_spawn_cwd(context.cwd.filter(|dir| dir.is_dir()));
         Ok(created)
     }
 
@@ -949,6 +955,73 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
+    }
+
+    /// A spawn cwd that no longer exists falls back to the factory's
+    /// directory instead of reaching the PTY layer, which refuses it.
+    #[test]
+    fn a_deleted_spawn_cwd_falls_back_to_the_factory_directory() {
+        let fallback = tempfile::tempdir().unwrap();
+        let deleted = tempfile::tempdir().unwrap().path().to_path_buf();
+        let factory = ShellPaneFactory {
+            cwd: Some(fallback.path().to_path_buf()),
+            ..ShellPaneFactory::default()
+        };
+        let context = SpawnContext {
+            cwd: Some(&deleted),
+            ..SpawnContext::default()
+        };
+        #[cfg(unix)]
+        let probe = "pwd";
+        #[cfg(windows)]
+        let probe = "cd";
+        let leaf = fallback
+            .path()
+            .file_name()
+            .expect("tempdir path has a leaf")
+            .to_string_lossy()
+            .to_string();
+        let mut pane = factory
+            .create_pane(PaneId(12), 80, 24, Some(probe), &context)
+            .expect("the pane spawns");
+        let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        pane.on_output(move |bytes: &[u8]| sink.lock().extend_from_slice(bytes));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !String::from_utf8_lossy(&seen.lock()).contains(&leaf) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child never ran in the fallback ({leaf}): {}",
+                String::from_utf8_lossy(&seen.lock())
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    /// `respawn-pane -k` in a pane whose directory was deleted gets no cwd,
+    /// so the factory default applies.
+    #[cfg(unix)]
+    #[test]
+    fn respawn_cwd_skips_a_deleted_process_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = SpawnContext {
+            cwd: Some(dir.path()),
+            ..SpawnContext::default()
+        };
+        let pane = ShellPaneFactory::default()
+            .create_pane(PaneId(13), 80, 24, Some("sleep 20"), &context)
+            .expect("the pane spawns");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let want = dir.path().canonicalize().unwrap();
+        while pane.respawn_cwd().and_then(|d| d.canonicalize().ok()) != Some(want.clone()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child never showed its cwd"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        std::fs::remove_dir(dir.path()).unwrap();
+        assert_eq!(pane.respawn_cwd(), None);
     }
 
     #[test]

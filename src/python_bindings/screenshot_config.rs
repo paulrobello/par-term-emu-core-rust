@@ -14,6 +14,15 @@ use crate::screenshot::ScreenshotConfig;
 
 use super::conversions::parse_sixel_mode;
 
+/// Clamp to 0.0-1.0, with `default` for NaN, which `clamp` passes through.
+pub(crate) fn unit_or(value: f64, default: f64) -> f64 {
+    if value.is_nan() {
+        default
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
 /// Reusable screenshot rendering options (QA-005).
 ///
 /// Pass to ``screenshot_config(config, scrollback_offset=0)`` /
@@ -158,8 +167,8 @@ impl PyScreenshotConfig {
             use_bold_color: self.use_bold_color,
             bold_brightening: self.bold_brightening,
             background_color: self.background_color,
-            minimum_contrast: self.minimum_contrast.clamp(0.0, 1.0),
-            faint_text_alpha: self.faint_text_alpha.clamp(0.0, 1.0),
+            minimum_contrast: unit_or(self.minimum_contrast, 0.5),
+            faint_text_alpha: unit_or(f64::from(self.faint_text_alpha), 0.5) as f32,
             ..Default::default()
         })
     }
@@ -169,4 +178,52 @@ impl PyScreenshotConfig {
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScreenshotConfig>()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod nan_tests {
+    use super::*;
+    use pyo3::types::PyDict;
+
+    #[test]
+    fn a_nan_alpha_or_contrast_falls_back_to_the_default() {
+        Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("faint_text_alpha", f32::NAN).expect("set");
+            kwargs.set_item("minimum_contrast", f64::NAN).expect("set");
+            let object = py
+                .get_type::<PyScreenshotConfig>()
+                .call((), Some(&kwargs))
+                .expect("config");
+            let config = object
+                .cast::<PyScreenshotConfig>()
+                .expect("type")
+                .borrow()
+                .to_screenshot_config()
+                .expect("core config");
+            assert_eq!(config.faint_text_alpha, 0.5);
+            assert_eq!(config.minimum_contrast, 0.5);
+        });
+    }
+
+    #[test]
+    fn a_nan_contrast_keyword_renders_like_the_default() {
+        Python::attach(|py| {
+            let globals = PyDict::new(py);
+            let class = py.get_type::<crate::python_bindings::terminal::PyTerminal>();
+            globals.set_item("Terminal", class).expect("bind");
+            py.run(
+                c"
+term = Terminal(20, 3)
+term.process(b'\\x1b[38;2;20;20;20mdark text')
+default = term.screenshot()
+assert term.screenshot(minimum_contrast=0.0) != default, 'contrast is not visible'
+assert term.screenshot(minimum_contrast=float('nan')) == default, 'NaN'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        });
+    }
 }

@@ -198,7 +198,10 @@ impl MuxPane {
         if let Some(dir) = reported.filter(|dir| dir.is_dir()) {
             return Some(dir);
         }
-        self.session.child_pid().and_then(process_cwd)
+        self.session
+            .child_pid()
+            .and_then(process_cwd)
+            .filter(|dir| dir.is_dir())
     }
 
     /// The pane's persistence snapshot, reusing the cached capture while the

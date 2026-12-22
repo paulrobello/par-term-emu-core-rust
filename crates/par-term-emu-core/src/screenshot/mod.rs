@@ -78,6 +78,8 @@ fn render_raster(
     borders: Option<(&BorderStore, (u8, u8, u8))>,
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
+    config.validate()?;
+
     // SVG doesn't support cursor, borders or sixel rendering yet
     if config.format == ImageFormat::Svg {
         return formats::svg::encode(grid, config.font_size, config.padding_px);
@@ -284,6 +286,81 @@ mod tests {
         if let Ok(bytes) = result {
             assert!(!bytes.is_empty());
             assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
+        }
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn a_graphic_spanning_billions_of_rows_renders() {
+        let (done, rendered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut term = Terminal::new(80, 24);
+            term.process(b"\x1b_Ga=T,C=1,f=24,s=1,v=1,r=4294967295;/wAA\x1b\\");
+            assert_eq!(term.all_graphics().len(), 1);
+            let ok = render_terminal(&term, ScreenshotConfig::default(), 0).is_ok();
+            let _ = done.send(ok);
+        });
+        assert!(rendered
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the renderer must visit only on-canvas cells"));
+    }
+
+    #[test]
+    fn out_of_range_settings_are_rejected() {
+        let grid = Grid::new(80, 24, 0);
+        // Ordered so that an unvalidated renderer fails the assert on a
+        // harmless value before reaching one that allocates without bound.
+        let font_sizes = [0.0, f32::NAN, 0.5, 513.0, -1.0, f32::INFINITY, 1e6];
+        let mut bad: Vec<ScreenshotConfig> = font_sizes
+            .iter()
+            .map(|&font_size| ScreenshotConfig {
+                font_size,
+                ..Default::default()
+            })
+            .collect();
+        for multiplier in [0.0, f32::NAN, 100.0] {
+            bad.push(ScreenshotConfig {
+                line_height_multiplier: multiplier,
+                ..Default::default()
+            });
+            bad.push(ScreenshotConfig {
+                char_width_multiplier: multiplier,
+                ..Default::default()
+            });
+        }
+        for padding_px in [100_000, 1_000_000_000, u32::MAX] {
+            bad.push(ScreenshotConfig {
+                padding_px,
+                ..Default::default()
+            });
+        }
+        for config in bad {
+            for format in [ImageFormat::Png, ImageFormat::Svg] {
+                let config = ScreenshotConfig {
+                    format,
+                    ..config.clone()
+                };
+                let what = format!(
+                    "{format:?} font {} padding {} multipliers {} {}",
+                    config.font_size,
+                    config.padding_px,
+                    config.line_height_multiplier,
+                    config.char_width_multiplier
+                );
+                // SVG has no multipliers or canvas, so only Png must reject all.
+                let result = render_grid(&grid, None, &[], config);
+                if format == ImageFormat::Png {
+                    assert!(
+                        matches!(result, Err(ScreenshotError::InvalidConfig(_))),
+                        "{what}: {:?}",
+                        result.map(|b| b.len())
+                    );
+                }
+            }
         }
     }
 }

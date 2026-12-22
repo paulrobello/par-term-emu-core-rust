@@ -105,7 +105,11 @@ impl Terminal {
         self.inline_image_state
             .inline_images
             .iter()
-            .filter(|img| img.position == (col, row))
+            .filter(|img| {
+                let (left, top) = img.position;
+                (left..left.saturating_add(img.display_cols.max(1))).contains(&col)
+                    && (top..top.saturating_add(img.display_rows.max(1))).contains(&row)
+            })
             .cloned()
             .collect()
     }

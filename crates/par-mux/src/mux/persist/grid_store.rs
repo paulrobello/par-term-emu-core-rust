@@ -131,7 +131,8 @@ pub(crate) fn gc_grid_files(target: &Path, keep: &HashSet<String>) {
 /// the caller then skips the whole GC pass rather than dropping files an
 /// unreadable recovery tier might still restore.
 fn collect_grid_refs(metadata_json: &str, into: &mut HashSet<String>) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(metadata_json) else {
+    let Ok(value) = super::read::parse_state_json::<serde_json::Value>(metadata_json.as_bytes())
+    else {
         return false;
     };
     let Some(sessions) = value["sessions"].as_array() else {
@@ -186,6 +187,6 @@ pub(crate) fn attach_grids(state: &mut PersistState, target: &Path) {
 
 /// Read and parse one grid file; `None` on any read or parse failure.
 fn read_grid_file(path: &Path) -> Option<TerminalSnapshot> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = super::read::read_state_bytes(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }

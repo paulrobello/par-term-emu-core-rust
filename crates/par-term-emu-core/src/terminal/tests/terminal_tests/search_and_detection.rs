@@ -90,9 +90,8 @@ fn test_search_unicode_byte_offset() {
     let matches = term.search("World", options).unwrap();
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].text, "World");
-    // "World" should be at character position 6 (5 Japanese chars + 1 space)
-    // NOT byte position 16 (15 bytes for Japanese + 1 for space)
-    assert_eq!(matches[0].col, 6);
+    // Screen column: 5 wide characters + 1 space, not the byte offset 16.
+    assert_eq!(matches[0].col, 11);
     assert_eq!(matches[0].length, 5);
 }
 
@@ -127,8 +126,8 @@ fn test_search_unicode_multiple_matches() {
     assert_eq!(matches.len(), 2);
     assert_eq!(matches[0].col, 0); // First occurrence at start
     assert_eq!(matches[0].length, 2);
-    // "日本 is Japan " = 2 + 1 + 2 + 1 + 5 + 1 = 12 chars, so second "日本" is at col 12
-    assert_eq!(matches[1].col, 12);
+    // "日本 is Japan " fills columns 0..14 (each kanji is two columns).
+    assert_eq!(matches[1].col, 14);
     assert_eq!(matches[1].length, 2);
 }
 

@@ -165,6 +165,7 @@ struct PaneCapture {
     dead: bool,
     exit_code: Option<i32>,
     restore_start_command: bool,
+    unrestored: Option<std::sync::Arc<PersistPane>>,
 }
 
 impl PersistCapture {
@@ -343,7 +344,7 @@ impl PersistCapture {
                                             .cwd()
                                             .map(|dir| dir.to_string_lossy().into_owned());
                                         let cwd_host = pane.parts.cwd_host();
-                                        Ok(PersistPane {
+                                        let mut saved = PersistPane {
                                             id: pane.id.0,
                                             // The grid revision is filled by the
                                             // write from the same snapshot key the
@@ -363,7 +364,23 @@ impl PersistCapture {
                                             dead: pane.dead,
                                             exit_code: pane.exit_code,
                                             restore_start_command: pane.restore_start_command,
-                                        })
+                                        };
+                                        // A pane the restore could not spawn
+                                        // keeps what the file said about its
+                                        // process, so the next start retries it.
+                                        if let Some(record) = pane.unrestored {
+                                            saved.dead = record.dead;
+                                            saved.exit_code = record.exit_code;
+                                            saved.spawn_command = record.spawn_command.clone();
+                                            saved.agent_session = record.agent_session.clone();
+                                            saved.agent_launch_argv =
+                                                record.agent_launch_argv.clone();
+                                            saved.cwd = record.cwd.clone();
+                                            saved.cwd_host = record.cwd_host.clone();
+                                            saved.restore_start_command =
+                                                record.restore_start_command;
+                                        }
+                                        Ok(saved)
                                     })
                                     .collect::<Result<Vec<_>, PersistError>>()?,
                             })
@@ -486,6 +503,7 @@ impl MuxTree {
                         dead: pane.dead(),
                         exit_code: pane.exit_code(),
                         restore_start_command: pane.restore_start_command(),
+                        unrestored: pane.unrestored.clone(),
                     })
                 })
                 .collect(),

@@ -1070,3 +1070,20 @@ fn frame_edits_and_frame_switches_freeze_the_scrollback_copy() {
         "scrollback copy still frozen at its original frame"
     );
 }
+
+/// RC-001: `r=`/`c=` come from program output and must not size a loop.
+#[test]
+fn huge_kitty_placement_span_is_bounded() {
+    let mut term = Terminal::with_scrollback(80, 24, 100_000);
+    term.process(b"\x1b_Ga=T,f=24,i=1,s=1,v=1,r=60000,c=60000;AAAA\x1b\\");
+
+    assert!(
+        term.grid().scrollback_len() <= crate::graphics::MAX_PLACEMENT_LINE_FEEDS,
+        "scrolled {} lines",
+        term.grid().scrollback_len()
+    );
+    let graphic = &term.graphics.graphics_store.all_graphics()[0];
+    let (cols, rows) = graphic.cell_span(10, 20);
+    assert!(cols <= crate::graphics::MAX_IMAGE_DIMENSION);
+    assert!(rows <= crate::graphics::MAX_IMAGE_DIMENSION);
+}

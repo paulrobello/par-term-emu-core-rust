@@ -2,6 +2,7 @@
 //! shapes the paint path highlights, and the two drag state machines
 //! (divider grab, text sweep) the pointer routes through.
 
+use super::row_text::RowText;
 use super::DividerHit;
 
 /// A divider drag in flight. `Pending` is a press near a divider that has
@@ -68,39 +69,70 @@ pub(crate) enum Selection {
 }
 
 impl Selection {
-    /// Whether the selection covers cell `(line, col)` of `pane` — the
-    /// paint path's highlight test.
-    pub(crate) fn covers(&self, pane: u32, line: usize, col: usize) -> bool {
+    /// The inclusive columns selected on absolute line `line` (a
+    /// whole line ends at `usize::MAX`), `None` outside the selection.
+    fn row_span(&self, line: usize) -> Option<(usize, usize)> {
         match *self {
-            Selection::Lines { pane: p, a, b } => p == pane && line >= a && line <= b,
-            Selection::Chars {
-                pane: p,
-                anchor,
-                head,
-            } => {
-                if p != pane {
-                    return false;
-                }
+            Selection::Lines { a, b, .. } => (line >= a && line <= b).then_some((0, usize::MAX)),
+            Selection::Chars { anchor, head, .. } => {
                 let ((first_line, first_col), (last_line, last_col)) = normalize_span(anchor, head);
-                if line < first_line || line > last_line {
-                    return false;
-                }
-                match (line == first_line, line == last_line) {
-                    (true, true) => col >= first_col && col <= last_col,
-                    (true, false) => col >= first_col,
-                    (false, true) => col <= last_col,
-                    // A middle line is covered whole.
-                    (false, false) => true,
-                }
+                (line >= first_line && line <= last_line).then_some((
+                    if line == first_line { first_col } else { 0 },
+                    if line == last_line {
+                        last_col
+                    } else {
+                        usize::MAX
+                    },
+                ))
             }
             Selection::Block {
-                pane: p,
                 top,
                 bottom,
                 left,
                 right,
-            } => p == pane && line >= top && line <= bottom && col >= left && col <= right,
+                ..
+            } => (line >= top && line <= bottom).then_some((left, right)),
         }
+    }
+
+    /// The pane the selection is in.
+    pub(crate) fn pane(&self) -> u32 {
+        match *self {
+            Selection::Lines { pane, .. }
+            | Selection::Chars { pane, .. }
+            | Selection::Block { pane, .. } => pane,
+        }
+    }
+
+    /// Whether the selection covers cell `(line, col)` of `pane` — the
+    /// paint path's highlight test.
+    pub(crate) fn covers(&self, pane: u32, line: usize, col: usize) -> bool {
+        self.pane() == pane
+            && self
+                .row_span(line)
+                .is_some_and(|(left, right)| col >= left && col <= right)
+    }
+
+    /// The selected text, the clipboard shape every copy shares: each
+    /// line's selected columns, right-trimmed and newline ended. `row`
+    /// reads an absolute line.
+    pub(crate) fn text(&self, row: impl Fn(usize) -> RowText) -> String {
+        let (top, bottom) = match *self {
+            Selection::Lines { a, b, .. } => (a, b),
+            Selection::Chars { anchor, head, .. } => {
+                let (first, last) = normalize_span(anchor, head);
+                (first.0, last.0)
+            }
+            Selection::Block { top, bottom, .. } => (top, bottom),
+        };
+        let mut text = String::new();
+        for line in top..=bottom {
+            if let Some((left, right)) = self.row_span(line) {
+                text.push_str(row(line).slice(left, right).trim_end());
+                text.push('\n');
+            }
+        }
+        text
     }
 }
 

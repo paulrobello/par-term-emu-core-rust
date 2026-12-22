@@ -115,8 +115,7 @@ mod updates;
 pub use io::pixel_extent;
 #[cfg(unix)]
 use io::send_sigwinch;
-// mux is the only consumer of the cloneable input handle.
-#[cfg(feature = "mux")]
+// The cloneable input handle par-mux and the Python bindings write through.
 #[doc(hidden)]
 pub use io::PtyInputHandle;
 
@@ -200,6 +199,42 @@ impl GeometryMirror {
     }
 }
 
+/// Listeners added with [`PtySession::add_output_listener`].
+#[derive(Default)]
+struct OutputListeners {
+    next_id: u64,
+    entries: Vec<(u64, OutputCallback)>,
+}
+
+/// Call every listener with `data`, without holding the lock, so a listener
+/// may add or remove listeners.
+fn notify_listeners(listeners: &Mutex<OutputListeners>, data: &[u8]) {
+    let current: Vec<OutputCallback> = listeners
+        .lock()
+        .entries
+        .iter()
+        .map(|(_, callback)| Arc::clone(callback))
+        .collect();
+    for callback in current {
+        isolate("output listener", || callback(data));
+    }
+}
+
+/// Run `f`, turning a panic into an error log and `None`. The panic message
+/// is not logged: it can quote terminal output, which can hold secrets.
+fn isolate<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+    if result.is_none() {
+        log::error!("par-term-emu: {what} panicked; the PTY reader continues");
+        debug::log(
+            debug::DebugLevel::Error,
+            "PTY_PANIC",
+            &format!("{what} panicked; the PTY reader continues"),
+        );
+    }
+    result
+}
+
 /// A PTY session that manages a shell process and terminal state
 pub struct PtySession {
     terminal: Arc<RwLock<Terminal>>,
@@ -267,6 +302,9 @@ pub struct PtySession {
     /// Optional damage-aware output callback (see [`OutputDamageCallback`]).
     /// When set, the reader calls it instead of `output_callback`.
     output_damage_callback: Arc<Mutex<Option<OutputDamageCallback>>>,
+    /// Additional raw-output listeners, keyed by the id
+    /// `add_output_listener` returned.
+    output_listeners: Arc<Mutex<OutputListeners>>,
     /// Optional callback for the child's exit (see [`ExitCallback`]).
     /// Shared with the reader thread, which is usually the first to see it.
     exit_callback: Arc<Mutex<Option<ExitCallback>>>,
@@ -274,6 +312,9 @@ pub struct PtySession {
     coprocess_manager: Arc<Mutex<CoprocessManager>>,
     /// PID of the spawned child process (shell or command), set after spawn
     child_pid: Option<u32>,
+    /// The process that spawned the child. A forked copy of this session
+    /// must not signal it.
+    owner_pid: u32,
     /// Exit code once `try_wait`/`wait`/`kill` (or a respawn's cleanup) has
     /// reaped the child (SEC-125). `Some` means the PID is released to the
     /// OS and may be recycled, so nothing may signal it again. Every reap
@@ -286,6 +327,9 @@ pub struct PtySession {
     /// so a test can make the child exit before any output is read.
     #[cfg(test)]
     first_read_delay: Option<std::time::Duration>,
+    /// Test seam: processing a chunk that contains this marker panics.
+    #[cfg(test)]
+    panic_on_output: Option<&'static str>,
     /// Test seam: the parent environment a spawn inherits, in place of the
     /// real process env, so env-drop tests need no process-global `set_var`
     /// (QA-196).
@@ -308,6 +352,25 @@ pub struct PtySession {
 pub struct TerminalWriteGuard<'a> {
     guard: parking_lot::RwLockWriteGuard<'a, Terminal>,
     geometry: &'a GeometryMirror,
+}
+
+/// The handles one [`TerminalWriteGuard`] needs, cloned out of a session by
+/// [`PtySession::terminal_writer`].
+#[doc(hidden)]
+pub struct TerminalWriter {
+    terminal: Arc<RwLock<Terminal>>,
+    geometry: Arc<GeometryMirror>,
+}
+
+impl TerminalWriter {
+    /// Lock the terminal as [`PtySession::terminal_write`] does, giving up
+    /// after `wait`, for a caller that holds another lock while it waits.
+    pub fn write_within(&self, wait: std::time::Duration) -> Option<TerminalWriteGuard<'_>> {
+        Some(TerminalWriteGuard {
+            guard: self.terminal.try_write_for(wait)?,
+            geometry: &self.geometry,
+        })
+    }
 }
 
 impl std::ops::Deref for TerminalWriteGuard<'_> {
@@ -381,12 +444,16 @@ impl PtySession {
             geometry: Arc::new(GeometryMirror::default()),
             output_callback: Arc::new(Mutex::new(None)),
             output_damage_callback: Arc::new(Mutex::new(None)),
+            output_listeners: Arc::default(),
             exit_callback: Arc::new(Mutex::new(None)),
             coprocess_manager: Arc::new(Mutex::new(CoprocessManager::new())),
             child_pid: None,
+            owner_pid: std::process::id(),
             reaped: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             first_read_delay: None,
+            #[cfg(test)]
+            panic_on_output: None,
             #[cfg(test)]
             parent_env_override: None,
             #[cfg(all(test, unix))]
@@ -403,6 +470,22 @@ impl PtySession {
 
 impl Drop for PtySession {
     fn drop(&mut self) {
+        // A forked child: the process, tty and threads are the parent's.
+        // Killing, locking or joining would reach them or hang, and dropping
+        // the writer types an end-of-file into the shared tty. Leak them all;
+        // the coprocess manager guards its own drop the same way.
+        if std::process::id() != self.owner_pid {
+            std::mem::forget((
+                self.writer.take(),
+                self.pty_master.take(),
+                self.held_slave.take(),
+                self.child.take(),
+                self.input_queue.take(),
+                self.reader_thread.take(),
+            ));
+            return;
+        }
+
         // Stop all coprocesses
         {
             let mut mgr = self.coprocess_manager.lock();

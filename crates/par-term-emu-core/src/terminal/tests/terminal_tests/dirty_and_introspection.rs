@@ -440,8 +440,7 @@ fn test_asciicast_resize_schema() {
     let resize_line = lines.next().expect("resize event");
     let value: serde_json::Value = serde_json::from_str(resize_line).expect("valid json");
     assert_eq!(value[1], "r");
-    assert_eq!(value[2], 120);
-    assert_eq!(value[3], 40);
+    assert_eq!(value[2], "120x40");
 }
 
 #[test]

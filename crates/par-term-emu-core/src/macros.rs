@@ -124,9 +124,9 @@ impl Macro {
         let timestamp = self.events.last().map(|e| e.timestamp()).unwrap_or(0);
         self.events.push(MacroEvent::Delay {
             duration: duration_ms,
-            timestamp: timestamp + duration_ms,
+            timestamp: timestamp.saturating_add(duration_ms),
         });
-        self.duration = timestamp + duration_ms;
+        self.duration = timestamp.saturating_add(duration_ms);
         self
     }
 
@@ -256,6 +256,15 @@ impl KeyParser {
         // Single-byte (ASCII) key. A multi-byte character is not a key
         // name, so it is sent as the original bytes.
         if let [byte] = *main_key.as_bytes() {
+            // Only modifier and key names are case-insensitive: a character
+            // keeps its case unless Ctrl or Shift names the key itself.
+            // `original` is not single-byte when lowercasing shortened it
+            // (U+212A KELVIN SIGN folds to `k`).
+            let original = key.rsplit('+').next().map(str::as_bytes);
+            let byte = match original {
+                Some(&[typed]) if mods & (modifiers::CTRL | modifiers::SHIFT) == 0 => typed,
+                _ => byte,
+            };
             return Some(TermKeyEvent::char_(char::from(byte), mods));
         }
 
@@ -381,9 +390,11 @@ impl MacroPlayback {
         }
     }
 
-    /// Set playback speed
+    /// Set playback speed, clamped to 0.1x-10x. NaN keeps the current speed.
     pub fn set_speed(&mut self, speed: f64) {
-        self.speed = speed.clamp(0.1, 10.0); // Clamp between 0.1x and 10x
+        if !speed.is_nan() {
+            self.speed = speed.clamp(0.1, 10.0);
+        }
     }
 
     /// Check if playback is finished
@@ -412,12 +423,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_nan_speed_keeps_the_current_speed() {
+        let mut playback = MacroPlayback::with_speed(Macro::new("m"), 2.0);
+        playback.set_speed(f64::NAN);
+        assert_eq!(playback.speed, 2.0);
+    }
+
+    #[test]
     fn test_macro_creation() {
         let mut macro_seq = Macro::new("Test");
         macro_seq.add_key("ctrl+c").add_delay(100).add_screenshot();
 
         assert_eq!(macro_seq.events.len(), 3);
         assert_eq!(macro_seq.name, "Test");
+    }
+
+    #[test]
+    fn delay_arithmetic_saturates() {
+        let mut macro_seq = Macro::new("Test");
+        macro_seq.add_delay(u64::MAX).add_delay(5);
+        assert_eq!(macro_seq.duration, u64::MAX);
+        assert_eq!(macro_seq.events[1].timestamp(), u64::MAX);
     }
 
     #[test]
@@ -440,6 +466,33 @@ mod tests {
         // Multi-byte characters are passed through as the original key bytes
         assert_eq!(KeyParser::parse_key("é"), "é".as_bytes().to_vec());
         assert_eq!(KeyParser::parse_key("alt+é"), "alt+é".as_bytes().to_vec());
+    }
+
+    #[test]
+    fn single_ascii_characters_replay_as_themselves() {
+        for byte in 0u8..=0x7f {
+            let key = char::from(byte).to_string();
+            assert_eq!(KeyParser::parse_key(&key), vec![byte], "byte {byte:#x}");
+        }
+        assert_eq!(KeyParser::parse_key("alt+X"), vec![0x1b, b'X']);
+        assert_eq!(KeyParser::parse_key("shift+A"), vec![b'a']);
+        assert_eq!(KeyParser::parse_key("CTRL+Z"), vec![26]);
+    }
+
+    /// RC-102: the recorder stores typed text whole when it parses to itself
+    /// and one character at a time otherwise, so both must keep case.
+    #[test]
+    fn typed_text_keeps_case_and_key_names_ignore_it() {
+        for text in ["Hello", "A", "+", "B", "Word"] {
+            assert_eq!(KeyParser::parse_key(text), text.as_bytes(), "{text}");
+        }
+        for name in ["Enter", "F1", "CTRL+C", "Shift+Tab", "PgUp"] {
+            assert_eq!(
+                KeyParser::parse_key(name),
+                KeyParser::parse_key(&name.to_lowercase()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -13,6 +13,8 @@ import * as pako from 'pako';
 import {
   encodeClientMessage,
   decodeServerMessage,
+  MAX_COMPRESSED_SIZE,
+  MAX_DECOMPRESSED_SIZE,
   createInputMessage,
   createResizeMessage,
   createPingMessage,
@@ -26,6 +28,7 @@ import {
   ClientMessageSchema,
   ServerMessageSchema,
   OutputSchema,
+  ConnectedSchema,
   TitleSchema,
   ErrorSchema,
   ShutdownSchema,
@@ -214,30 +217,51 @@ describe('decodeServerMessage', () => {
     expect(() => decodeServerMessage(new ArrayBuffer(0))).toThrow(/Empty message/);
   });
 
-  it('rejects uncompressed payloads over 2MB', () => {
-    const oversized = new Uint8Array(2 * 1024 * 1024 + 2);
+  // RC-025: the server replays its whole scrollback (10,000 lines by default)
+  // in one Connected frame; the limits must hold that, not just a screen.
+  it('decodes a truecolor replay of a full default scrollback', () => {
+    let screen = '';
+    for (let line = 0; line < 10_000; line++) {
+      for (let col = 0; col < 80; col++) {
+        screen += `\x1b[38;2;${(line + col) % 256};${(col * 3) % 256};9mX`;
+      }
+      screen += '\r\n';
+    }
+    const msg: ServerMessage = create(ServerMessageSchema, {
+      message: { case: 'connected', value: create(ConnectedSchema, { initialScreen: encoder.encode(screen) }) },
+    });
+
+    expect(decodeServerMessage(frameServerMessage(msg, true))).toEqual(msg);
+  });
+
+  it('rejects uncompressed payloads over the output limit', () => {
+    const oversized = new Uint8Array(MAX_DECOMPRESSED_SIZE + 2);
     oversized[0] = FLAG_UNCOMPRESSED;
 
     expect(() => decodeServerMessage(oversized.buffer)).toThrow(/Payload too large/);
   });
 
-  it('rejects compressed payloads over 256KB before inflating', () => {
-    // Incompressible bytes so deflate output stays above the compressed limit.
-    const raw = new Uint8Array(300 * 1024);
-    let seed = 0x2f6e2b1;
-    for (let i = 0; i < raw.length; i++) {
-      // xorshift32
-      seed ^= seed << 13;
-      seed ^= seed >>> 17;
-      seed ^= seed << 5;
-      raw[i] = seed & 0xff;
-    }
-    const compressed = pako.deflate(raw);
-    expect(compressed.length).toBeGreaterThan(256 * 1024);
-
-    const frame = new Uint8Array(compressed.length + 1);
+  it('stops inflating once the output passes the limit', () => {
+    const bomb = pako.deflate(new Uint8Array(MAX_DECOMPRESSED_SIZE + 1024 * 1024));
+    const frame = new Uint8Array(bomb.length + 1);
     frame[0] = FLAG_COMPRESSED;
-    frame.set(compressed, 1);
+    frame.set(bomb, 1);
+
+    expect(() => decodeServerMessage(frame.buffer)).toThrow(/Decompressed payload too large/);
+  });
+
+  it('rejects a truncated compressed frame', () => {
+    const whole = pako.deflate(encoder.encode('data '.repeat(600)));
+    const frame = new Uint8Array(whole.length - 4);
+    frame[0] = FLAG_COMPRESSED;
+    frame.set(whole.subarray(0, whole.length - 5), 1);
+
+    expect(() => decodeServerMessage(frame.buffer)).toThrow();
+  });
+
+  it('rejects oversized compressed payloads before inflating', () => {
+    const frame = new Uint8Array(MAX_COMPRESSED_SIZE + 2);
+    frame[0] = FLAG_COMPRESSED;
 
     expect(() => decodeServerMessage(frame.buffer)).toThrow(/Compressed payload too large/);
   });

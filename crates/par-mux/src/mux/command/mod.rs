@@ -1116,6 +1116,15 @@ impl<'a> Args<'a> {
             .map(str::to_string)
     }
 
+    /// [`Self::flag`] for a flag that takes a value: present with no
+    /// following token is a usage error, never a silent default.
+    fn valued_flag(&self, flag: &str) -> Result<Option<String>, String> {
+        match self.flag(flag) {
+            None if self.has_flag(flag) => Err(format!("{}: {flag} requires a value", self.name)),
+            value => Ok(value),
+        }
+    }
+
     /// The shell word after the first word that IS `flag`, as
     /// `(start, end, unquoted)`. Words are read with [`next_shell_word`],
     /// so a `-t` inside another flag's quoted value (`-n 'a -t b'`) is
@@ -1402,14 +1411,14 @@ impl<'a> Args<'a> {
     /// path can ask for a grid big enough to abort the daemon on
     /// allocation.
     fn size(&self, flag_name: &str, max: u16) -> Result<Option<u16>, String> {
-        parse_size_flag(&self.flag(flag_name), flag_name, self.name, max)
+        parse_size_flag(&self.valued_flag(flag_name)?, flag_name, self.name, max)
     }
 
     /// A `WxH` size-pair flag (`-C 120x40`) — the renderer-report form —
     /// with each axis in `1..=max` (QA-182: an unbounded grid report can
     /// abort the daemon on allocation).
     fn size_pair(&self, flag_name: &str, max: (u16, u16)) -> Result<Option<(u16, u16)>, String> {
-        let Some(raw) = self.flag(flag_name) else {
+        let Some(raw) = self.valued_flag(flag_name)? else {
             return Ok(None);
         };
         let (width, height) = raw
@@ -1995,3 +2004,54 @@ fn bounded_echo(name: &str) -> String {
 #[cfg(test)]
 #[path = "../../../tests/unit/command_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod value_flag_tests {
+    use super::parse_command;
+
+    /// An unset shell variable at the end of a line must not read as an
+    /// omitted flag: `report-state -s $STATE` would report idle.
+    #[test]
+    fn a_value_flag_with_no_value_is_a_usage_error() {
+        for (line, flag) in [
+            ("capture-pane -t %0 -S", "-S"),
+            ("capture-pane -t %0 -E", "-E"),
+            ("report-state -t %0 -s", "-s"),
+            ("events --since", "--since"),
+            ("refresh-client -C", "-C"),
+            ("refresh-client -p", "-p"),
+            ("refresh-client -I", "-I"),
+            ("set-client-colors -b", "-b"),
+            ("set-client-colors -f", "-f"),
+        ] {
+            let err = parse_command(line).expect_err(line);
+            assert!(
+                err.to_string()
+                    .contains(&format!("{flag} requires a value")),
+                "{line}: {err}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod stored_name_tests {
+    use super::parse_command;
+
+    /// The name guard sees what gets stored: stripped of controls, a name may
+    /// be empty or spelled like an id, and neither can be addressed.
+    #[test]
+    fn a_name_that_would_be_stored_empty_or_as_an_id_is_refused() {
+        for line in [
+            "rename-session -t $0 \"\"",
+            "rename-workspace -t +0 \"\"",
+            "rename-session -t $0 '\u{1}'",
+            "new-session -s '$\u{1}5'",
+            "new-session -s '\u{1}'",
+            "new-workspace -n '+\u{1}0'",
+            "rename-workspace -t +0 '$\u{1}5'",
+        ] {
+            assert!(parse_command(line).is_err(), "{line:?}");
+        }
+    }
+}

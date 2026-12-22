@@ -14,11 +14,13 @@
 //! which drops the cell's border: a cell the chrome owns never carries a
 //! pane's borders.
 
+use super::super::text_input::cluster_width;
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
-use ratatui::buffer::{Buffer, Cell as RtCell};
+use ratatui::buffer::{Buffer, Cell as RtCell, CellDiffOption};
 use ratatui::layout::Rect as RtRect;
 use ratatui::style::{Color as RtColor, Style as RtStyle};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 pub(super) struct FrameBuffers {
     pub(super) width: u16,
@@ -38,7 +40,11 @@ pub(super) struct FrameBuffers {
     /// Whether `links` / `prev_links` hold any link: the diff skips the
     /// per-cell link scan while neither does.
     any_links: bool,
+    /// Whether links are recorded at all (`[client] pane-hyperlinks`).
+    relay_links: bool,
     prev_any_links: bool,
+    /// Where a chrome paint outside the frame lands.
+    scratch: RtCell,
     /// The composite is stale — the next frame repaints it.
     pub(super) dirty: bool,
 }
@@ -56,7 +62,9 @@ impl FrameBuffers {
             links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
             prev_links: vec![LinkRef::default(); usize::from(width) * usize::from(height)],
             any_links: false,
+            relay_links: true,
             prev_any_links: false,
+            scratch: RtCell::default(),
             dirty: true,
         }
     }
@@ -136,9 +144,22 @@ impl FrameBuffers {
     /// Record the OSC 8 link of the pane cell painted into frame cell
     /// `(x, y)`. Out of range: nothing.
     pub(super) fn set_link(&mut self, x: u16, y: u16, link: LinkRef) {
-        if x < self.width && y < self.height {
+        if self.relay_links && x < self.width && y < self.height {
             self.links[Self::index(x, y, self.width)] = link;
             self.any_links |= link.id != 0;
+        }
+    }
+
+    pub(super) fn relays_links(&self) -> bool {
+        self.relay_links
+    }
+
+    /// Stop or resume recording links. The next diff re-emits every cell
+    /// whose link this changes, so the host drops the ones it holds.
+    pub(super) fn set_relay_links(&mut self, on: bool) {
+        if self.relay_links != on {
+            self.relay_links = on;
+            self.dirty = true;
         }
     }
 
@@ -163,13 +184,52 @@ impl FrameBuffers {
     }
 
     /// The frame cell `(x, y)` for the chrome to paint into, its border
-    /// dropped: whatever pane cell was there no longer shows. Panics out
-    /// of range exactly as indexing the buffer does.
+    /// dropped: whatever pane cell was there no longer shows. Out of
+    /// range is a scratch cell, so no chrome painter can index past a
+    /// host terminal smaller than its box.
     pub(super) fn chrome_cell(&mut self, x: u16, y: u16) -> &mut RtCell {
+        if x >= self.width || y >= self.height {
+            return &mut self.scratch;
+        }
         let index = Self::index(x, y, self.width);
         self.borders[index] = BorderRef::default();
         self.links[index] = LinkRef::default();
         &mut self.buffer[(x, y)]
+    }
+
+    /// Paint chrome text from `(x, y)` up to column `end`, cluster by
+    /// cluster: `paint` gets each cell with its symbol, and a space for
+    /// the right half of a wide cluster. A cluster that would cross
+    /// `end` or the frame edge is left out with everything after it.
+    pub(super) fn chrome_text(
+        &mut self,
+        x: u16,
+        y: u16,
+        end: u16,
+        text: &str,
+        mut paint: impl FnMut(&mut RtCell, u16, &str),
+    ) {
+        let end = usize::from(end.min(self.width));
+        let mut at = usize::from(x);
+        for cluster in text.graphemes(true) {
+            let width = cluster_width(cluster);
+            if width == 0 {
+                continue;
+            }
+            if at + width > end {
+                break;
+            }
+            for half in 0..width {
+                let column = (at + half) as u16;
+                let symbol = if half == 0 { cluster } else { " " };
+                let cell = self.chrome_cell(column, y);
+                paint(cell, column, symbol);
+                if half > 0 {
+                    cell.set_diff_option(CellDiffOption::Skip);
+                }
+            }
+            at += width;
+        }
     }
 
     fn index(x: u16, y: u16, width: u16) -> usize {
@@ -212,8 +272,7 @@ impl FrameBuffers {
             .filter(|(_, (now, old))| now != old)
             .map(|(index, _)| {
                 let (mut x, y) = ((index % width) as u16, (index / width) as u16);
-                if self.buffer[(x, y)].diff_option == ratatui::buffer::CellDiffOption::Skip && x > 0
-                {
+                if self.buffer[(x, y)].diff_option == CellDiffOption::Skip && x > 0 {
                     x -= 1;
                 }
                 (x, y)
@@ -253,8 +312,7 @@ impl FrameBuffers {
             })
             .map(|(index, _)| {
                 let (mut x, y) = ((index % width) as u16, (index / width) as u16);
-                if self.buffer[(x, y)].diff_option == ratatui::buffer::CellDiffOption::Skip && x > 0
-                {
+                if self.buffer[(x, y)].diff_option == CellDiffOption::Skip && x > 0 {
                     x -= 1;
                 }
                 (x, y)

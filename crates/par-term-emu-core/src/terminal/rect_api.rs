@@ -16,7 +16,9 @@ impl Terminal {
         let mut checksum: u32 = 0;
         let grid = self.active_grid();
 
-        for row in top..=bottom {
+        let (cols, rows) = self.size();
+        let right = right.min(cols.saturating_sub(1));
+        for row in top..=bottom.min(rows.saturating_sub(1)) {
             if let Some(line) = grid.row(row) {
                 for col in left..=right {
                     if let Some(cell) = line.get(col) {
@@ -40,6 +42,9 @@ impl Terminal {
     ) -> Vec<Vec<Cell>> {
         let mut rows = Vec::new();
         let grid = self.active_grid();
+        let (cols, screen_rows) = self.size();
+        let bottom = bottom.min(screen_rows.saturating_sub(1));
+        let right = right.min(cols.saturating_sub(1));
 
         for row in top..=bottom {
             let mut cells = Vec::new();
@@ -71,7 +76,9 @@ impl Terminal {
             ..cell
         };
 
-        for row in top..=bottom {
+        let (cols, rows) = self.size();
+        let right = right.min(cols.saturating_sub(1));
+        for row in top..=bottom.min(rows.saturating_sub(1)) {
             for col in left..=right {
                 self.active_grid_mut().set(col, row, cell.clone());
             }
@@ -94,7 +101,7 @@ impl Terminal {
     pub fn get_row_range(&self, start: usize, end: usize) -> Vec<Vec<Cell>> {
         let mut rows = Vec::new();
         let grid = self.active_grid();
-        for r in start..end {
+        for r in start..end.min(grid.rows()) {
             if let Some(line) = grid.row(r) {
                 rows.push(line.to_vec());
             }

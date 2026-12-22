@@ -207,6 +207,18 @@ fn check_value_len(field: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// [`check_value_len`] plus no control characters: these values reach a
+/// resume command line and the saved state, where a NUL fails the spawn.
+fn check_identity_value(field: &str, value: &str) -> Result<(), String> {
+    check_value_len(field, value)?;
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "{field} carries control characters, report rejected"
+        ));
+    }
+    Ok(())
+}
+
 fn parse_header(params: &serde_json::Value) -> Result<ReportHeader, String> {
     let pane_id = params
         .get("pane_id")
