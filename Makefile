@@ -881,6 +881,11 @@ release-signature-check:
 # @next/eslint-plugin-next > fast-glob > micromatch), never in the static
 # build or runtime. Remove the ignore once a patched braces ships, then add
 # "braces": ">=<patched>" to web-terminal-frontend/package.json overrides.
+# pip-audit ignores CVE-2026-137940: a crafted TIFF crashes ImageMath integer
+# division in pillow 13.0.0, with no patched release (checked 2026-12-22).
+# Nothing here uses ImageMath, and pillow is only the optional `image` extra
+# for tests and examples. Remove the ignore and raise the floor once a
+# patched pillow ships.
 audit-deps:
 	@command -v cargo-deny >/dev/null 2>&1 || { echo "ERROR: cargo-deny not found — cargo install cargo-deny --locked"; exit 1; }
 	@command -v bun >/dev/null 2>&1 || { echo "ERROR: bun not found — install from https://bun.sh"; exit 1; }
@@ -889,7 +894,7 @@ audit-deps:
 	cd web-terminal-frontend && bun audit --ignore=GHSA-vfj7-8cjw-p6xm
 	@reqs=$$(mktemp); \
 	uv export --frozen --no-emit-project --no-hashes --all-extras --format requirements-txt -o $$reqs && \
-	uvx --python-preference only-system pip-audit --strict -r $$reqs; \
+	uvx --python-preference only-system pip-audit --strict --ignore-vuln CVE-2026-137940 -r $$reqs; \
 	status=$$?; rm -f $$reqs; exit $$status
 
 # Leg order is fail-fast ascending cost (audit ARC-006): cheap

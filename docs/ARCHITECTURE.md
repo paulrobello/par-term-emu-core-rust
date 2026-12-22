@@ -2,7 +2,7 @@
 
 Comprehensive internal architecture documentation for par-term-emu-core-rust, a high-performance terminal emulator library written in Rust with Python bindings.
 
-> **Last verified against v0.100.4 (2026-12-20).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
+> **Last verified against v0.101.0 (2026-12-22).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
 
 ## Table of Contents
 
@@ -243,6 +243,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - `screen.rs` - Screen buffer management
 - `search.rs` - Text search functionality
 - `semantic_snapshot.rs` - Semantic (prompt/command/output) snapshot capture
+- `unfinished.rs` - The bytes of the escape sequence the parser is in the middle of, which a screen snapshot does not show
 - `state.rs` - `Terminal` state sub-structs (`TerminalModes`, `TmuxState`, `HostConfig`, `GraphicsState`, …; ARC-003)
 - `sequences/` - VTE sequence handlers, split into `csi/`, `osc/`, `dcs/` directories plus `esc.rs`
 - `shell_integration.rs` - OSC 133 markers
@@ -268,6 +269,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - **Submodules**:
   - `mod.rs` - Core graphics types and `GraphicsStore`
   - `animation.rs` - Animation control and frame management
+  - `ledger.rs` - Running totals of the pixel bytes a `GraphicsStore` retains
   - `budget.rs` - Unified untrusted-output memory budget (ENH-062): one aggregate cap (`DEFAULT_OUTPUT_MEMORY_BUDGET`, 320 MiB) over the graphics store, the iTerm2 multipart buffer, and the file-transfer manager. Each store reconciles its slice after mutations; growth is admitted against the aggregate total and refusals/evictions publish the single `OutputBudgetExceeded` event. The per-manager SEC-001 caps stay independent underneath
   - `kitty/` - Kitty graphics protocol: `mod.rs` (`KittyParser`), `parse.rs` (chunk accumulation, key/value parsing, payload assembly), `dispatch.rs` (delete/placement/transmit/frame/animation commands), `decode.rs` (transmission media with filesystem safety gates, pixel formats)
   - `iterm.rs` - iTerm2 inline images implementation
@@ -324,6 +326,8 @@ The main terminal emulator that ties everything together, organized into submodu
   - `shutdown_inhibit.rs` - logind shutdown inhibitor (Linux, `shutdown-inhibit` feature): holds a delay lock and requests an immediate state save when logind announces `PrepareForShutdown`
   - `theme.rs` - render-mode color themes (`[client] theme` / `theme-dark` / `theme-light`): built-in presets resolved to the colors the attach chrome paints with
   - `popup.rs` - the `[[client.popup]]` config shape, its validation, and the floating box geometry (the attach renderer's overlay lives in `attach/render/popup.rs`)
+  - `fd_reserve.rs` - the file-descriptor reserve that keeps the accept loop alive under a low `RLIMIT_NOFILE`
+  - `host_reset.rs` - what par-mux writes to a terminal to take back the modes a pane turned on there
   - `test_wait.rs` - load-independent test waits shared by the lib's unit tests and the `tests/` integration suites (test-only, never part of the published API)
 
   The directory is authoritative: `ls crates/par-mux/src/mux/` for the current set.
@@ -356,7 +360,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - **WebSocket-based terminal streaming with Protocol Buffers**
 - **Submodules**:
   - `mod.rs` - Core streaming types
-  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`)
+  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`), `page_session.rs` (the page-login session cookie for the WebSocket under HTTP Basic Auth), `busy_ids.rs` (session ids whose teardown is still pending)
   - `config.rs` - `StreamingConfig` and TLS/auth configuration (ARC-004)
   - `session.rs` - Multi-session lifecycle management and idle-session reaping (ARC-004); `build_connect_message()` assembles `Connected`
   - `rate_limit.rs` - Per-session input rate limiting (ARC-004)
@@ -1110,6 +1114,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `axum-server` - TLS server support
 - `bcrypt` + `md-5` + `sha1` - HTTP Basic Auth hash verification (SEC-003; replaced the unmaintained `rustls-pemfile` per RUSTSEC-2025-0134)
 - `sysinfo` - System resource statistics for `SystemStats` events (streamer) and pane child-process CPU samples (`par-mux`)
+- `getrandom` - Random bytes for the page-login session cookie
 - `subtle` + `zeroize` - Constant-time credential comparison and secret wiping
 - `sha2` - Release-asset checksum verification (binary-only, via `streaming-bin`)
 - `opentelemetry` + `opentelemetry_sdk` + `opentelemetry-otlp` - OTLP metrics export (feature `otel`, default off; the three release in lockstep, versions declared once in the workspace dependency table and compiled by the par-term-emu-core member's shared otel module)

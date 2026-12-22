@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.101.0] - 2026-12-22
+
 ### Breaking
 - C ABI version 8. `TermModeState` grew from 20 to 24 bytes when
   `drop_target` was added while the version still read 7, so embedders must
@@ -46,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - graphics: a huge Kitty `r=`/`c=` placement no longer stalls the parser,
   `screenshot()`, or every pane of par-mux and the streamer. Cursor
-  movement after a Kitty placement stops after 1024 line feeds. (RC-001, RC-013, RC-014)
+  movement after a Kitty placement stops after 1024 line feeds. (RC-001,
+  RC-013, RC-014; this and the other `RC-` entries: `c55cb6ef`)
 - terminal: crafted OSC colour specs, a cursor saved on the alternate
   screen before a shrinking resize, and non-ASCII colour strings no longer
   panic. A parser or callback panic no longer stops the PTY reader, and the
@@ -54,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message. (RC-002, RC-003, RC-036, RC-088)
 - streaming: on a streamer connected to par-mux, a line break in an upload
   file name from a viewer with write access could run any par-mux command.
-  Releases 0.68.0 to 0.100.5 are affected.
+  Releases 0.68.0 to 0.100.5 are affected. (`a88ffa8f`)
 - terminal: at most 10,000 command zones are kept per screen, and scrolling no
   longer slows down with their number. (P2-015)
 - terminal: bounded combining marks per cell (32), OSC 8 links, user
@@ -133,7 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - terminal: a shorter terminal keeps the cursor's line. Rows below it are
   dropped first, then the top rows move into scrollback (the alternate screen
   keeps none, including when the width changes too). Previously the bottom
-  rows, often the shell prompt, were deleted.
+  rows, often the shell prompt, were deleted. (`c2768876`)
 - attach: a pane no longer ends up showing a different screen from the daemon
   when it is resized while printing, and in passthrough mode resizing the
   terminal now resizes the shown pane and redraws it.
@@ -141,7 +144,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when output arrives during a resize.
 - par-mux: switching workspace, session or window no longer resizes the
   target pane twice. The daemon applied an attached TUI's old size to the
-  new window before the TUI reported the new one.
+  new window before the TUI reported the new one. (`dd00cdbd`)
 - streaming: `par-term-streamer` shell sessions keep characters split across
   two reads, send resizes in order with the output around them, and no longer
   repeat output to a viewer who joins while the shell prints. (P2-001, P2-004,
@@ -175,7 +178,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - mux: temporary files left by failed or killed saves are removed. (P2-014)
 - streaming: joining or refreshing while the terminal is receiving an escape
   sequence no longer shows the rest of it as text. An image over 64 KiB that is
-  cut this way is left out for that viewer until the next redraw.
+  cut this way is left out for that viewer until the next redraw. (`99d60406`)
 - terminal: `DECSC` and `DECRC` (also `CSI s`, `CSI u` and modes 1048 and 1049)
   save and restore the G0 and G1 character sets, pending wrap, origin mode and
   the selective erase attribute. Restoring with nothing saved homes the cursor
@@ -4462,7 +4465,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...HEAD
+[0.101.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...v0.101.0
 [0.100.5]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...v0.100.5
 [0.100.4]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...v0.100.4
 [0.100.3]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.2...v0.100.3
