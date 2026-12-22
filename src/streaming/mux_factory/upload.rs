@@ -125,6 +125,13 @@ impl UploadWorker {
                 "an upload is already in progress on this session",
             ));
         }
+        // The name is the client's and rides a line-based control channel.
+        if filename.contains(['\n', '\r']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "upload filename must not contain line breaks",
+            ));
+        }
         let mut fresh = self.connect()?;
         let reply = command(
             &mut fresh.writer,

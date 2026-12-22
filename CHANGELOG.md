@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - python: `RegexMatch` rows are signed, so a scrollback match has a negative
   row (-1 is just above the screen). `search_scrollback` counts rows the
   same way and `max_lines` searches the newest lines. (RC-066, RC-070)
+- streaming: a blank `--http-user` or HTTP Basic Auth password, or a password
+  hash that cannot be parsed, is refused at startup. (P2-009)
+- streaming: `/stats` viewers count toward `--max-clients`. (P2-007)
+- streaming: `?preset=` without `?session=` starts its own session instead of
+  joining the default one, and an unknown preset is refused by name. (P2-012)
+- streaming: in Rust, `OutputChunk` can no longer be built with a struct literal
+  outside the crate; use its constructors. (P2-004)
 - python: calls that used to panic, abort or silently accept bad input now
   raise. `ValueError`: grid sizes above 65535 per side or 4,000,000 cells, a
   NaN timeout, unknown event kinds, an unknown coprocess restart policy, an
@@ -45,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panic. A parser or callback panic no longer stops the PTY reader, and the
   daemon and streamer logs record where a panic happened without its
   message. (RC-002, RC-003, RC-036, RC-088)
+- streaming: on a streamer connected to par-mux, a line break in an upload
+  file name from a viewer with write access could run any par-mux command.
+  Releases 0.68.0 to 0.100.5 are affected.
+- terminal: at most 10,000 command zones are kept per screen, and scrolling no
+  longer slows down with their number. (P2-015)
 - terminal: bounded combining marks per cell (32), OSC 8 links, user
   variables, pending OSC 99 notifications, named progress bars, the event
   queue (by bytes) and unfinished synchronized updates. (RC-004, RC-020,
@@ -58,6 +70,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page login issues a session cookie that opens the `/ws` upgrade from the
   same origin, so WebKit, which sends no `Authorization` header on a
   WebSocket, can connect too. (RC-031)
+- streaming: that login covers every way to reach a page, including directory
+  paths, percent-encoded extensions, `.htm` and `.xhtml`. (P2-006)
+- streaming: a silent `/stats` viewer is dropped, a full descriptor table no
+  longer makes the accept loop spin and flood the log, a very large
+  `--keepalive` no longer panics each connection, and a malformed origin such
+  as `http://[::1].evil.example` is not taken for loopback. (P2-007, P2-008,
+  P2-017, P2-IMP-01)
+- streaming: closing a session ends its whole process tree, with up to two
+  seconds to clean up, and never restarts the shell. Jobs left by a shell that
+  had already exited are not ended. A new session that reuses the id is no
+  longer ended by the old one's cleanup, and two first connections to one id
+  start one shell. (P2-002)
 - web: pastes can no longer end their own bracket, typed text is never
   echoed locally (so passwords stay hidden), and another viewer's selection
   no longer writes your clipboard. (RC-026, RC-027, RC-029, RC-126)
@@ -74,6 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - C FFI: `ptec_terminal_set_cell_borders` and
   `ptec_terminal_set_accept_osc7`. (RC-043)
+- streaming, core: `OutputProducer`, `OutputChunk::resize` and
+  `PtySession::set_applied_output_callback`. (P2-001, P2-004)
 - core: `add_output_listener` on `PtySession`, which does not replace the
   output callback, and public `MAX_COMBINING_MARKS` and
   `flush_synchronized_updates_deferred`.
@@ -87,6 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   be stored empty or look like an id are refused, a value flag with no value
   is a usage error, removing an unknown machine exits 2, and a resize
   leaves every pane at least one cell while the window has room. (RC-062, RC-133, RC-134, RC-137, RC-142, RC-143)
+- streaming: keepalive and system-stats intervals above 24 hours are cut to 24
+  hours. (P2-017)
+- terminal: the screen-restore sequence ends with the current pen instead of
+  `SGR 0`. (P2-011)
 - mux: a window can no longer be split past 60 levels, and `load-layout`
   refuses a deeper layout. (RC-006)
 - mux: the daemon list marks a silent server `(not responding)` after one
@@ -103,6 +133,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: switching workspace, session or window no longer resizes the
   target pane twice. The daemon applied an attached TUI's old size to the
   new window before the TUI reported the new one.
+- streaming: `par-term-streamer` shell sessions keep characters split across
+  two reads, send resizes in order with the output around them, and no longer
+  repeat output to a viewer who joins while the shell prints. (P2-001, P2-004,
+  P2-010)
+- streaming: `--macro-file` starts a shell, plays into it and keeps serving.
+  The server used to stop within a second. (P2-003)
+- streaming: a viewer that joins, refreshes or falls behind gets the saved
+  cursor, margins, tab stops, character sets, pen, underline styles, overline
+  and modes too, so later output draws the same. One that fell behind is reset
+  first and gets its images again. (P2-011)
+- streaming: a `?preset=` session whose program exits runs that program again,
+  not the default shell.
+- streaming: refreshing a viewer, or recovering one that fell behind, no longer
+  repeats output already on its screen.
+- streaming: switching panes, refreshing a viewer, or recovering one that fell
+  behind no longer leaves the previous screen's custom tab stops in place.
+- mux: `par-mux attach` resets its terminal before it redraws a pane, so modes
+  a program has turned off do not come back and history is not repeated. In
+  passthrough mode it also returns your terminal to normal on exit: margins,
+  insert mode, character sets, the alternate screen, mouse and paste modes, tab
+  stops and keyboard reporting.
+- streaming: `/stats` interface names are strings, stale cookies no longer
+  block the WebSocket upgrade, and an upload file name that is too long is
+  reported as such. (P2-005, P2-IMP-02, P2-IMP-03)
+- python: `StreamingServer` calls that overlap `shutdown()` in another thread
+  no longer raise borrow errors. (P2-018)
+- terminal: leaving the alternate screen and `DECRC` keep the cursor's
+  visibility and style, and `RIS` on a large screen is cheaper. (P2-013,
+  P2-020)
+- graphics: adding a Kitty image no longer recounts every stored one. (P2-016)
+- mux: temporary files left by failed or killed saves are removed. (P2-014)
 - terminal: synchronized updates end however the closing sequence arrives,
   and recorded output is stored once. (RC-015, RC-020)
 - terminal: a UTF-8 character split across two reads is kept. (RC-021)

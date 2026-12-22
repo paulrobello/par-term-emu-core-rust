@@ -68,6 +68,17 @@ fn filter_xtwinops_replies(responses: &[u8]) -> Vec<u8> {
     filtered
 }
 
+fn end_of_output(
+    applied_output: &Mutex<Option<super::AppliedOutputCallback>>,
+    terminal: &parking_lot::RwLock<crate::terminal::Terminal>,
+) {
+    let callback = applied_output.lock().clone();
+    if let Some(callback) = callback {
+        let size = terminal.read().size();
+        super::isolate("applied output callback", || callback(None, size));
+    }
+}
+
 /// Shared exit path for a dead PTY (a zero-byte read or a terminal read
 /// error): publish the exit, wake anyone blocked on the update signal,
 /// then advance the generation. The notify must come first — `running` is
@@ -125,6 +136,7 @@ impl PtySession {
         let exit_callback = Arc::clone(&self.exit_callback);
         let output_listeners = Arc::clone(&self.output_listeners);
         let exit_seen_at = Arc::clone(&self.exit_seen_at);
+        let applied_output = Arc::clone(&self.applied_output_callback);
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
@@ -155,6 +167,7 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) => {
                         // EOF - process has exited
+                        end_of_output(&applied_output, &terminal);
                         reader_dead(
                             &running,
                             &update_signal,
@@ -326,6 +339,13 @@ impl PtySession {
                             // `cursor_position()` track processed output
                             // without ever taking this lock (ENH-023).
                             geometry.publish(&term);
+                            let applied = applied_output.lock().clone();
+                            if let Some(callback) = applied {
+                                let size = term.size();
+                                super::isolate("applied output callback", || {
+                                    callback(Some(&buffer[..n]), size)
+                                });
+                            }
 
                             // Damage for this chunk (card 01a19ca4),
                             // computed while the write guard still covers
@@ -422,6 +442,7 @@ impl PtySession {
                         // `read_error_is_terminal`), mean the pty is dead:
                         // exit like EOF rather than spinning on retries.
                         if read_error_is_terminal(&e) {
+                            end_of_output(&applied_output, &terminal);
                             reader_dead(
                                 &running,
                                 &update_signal,

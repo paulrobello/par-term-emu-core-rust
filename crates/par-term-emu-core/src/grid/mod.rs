@@ -11,6 +11,7 @@ use crate::zone::Zone;
 mod edit;
 mod erase;
 mod export;
+pub(crate) use export::pen_sequence;
 mod rect;
 mod reflow;
 mod scroll;
@@ -138,6 +139,12 @@ pub struct Grid {
     /// Cumulative count of scrollback lines whose storage could not be
     /// allocated at runtime ([`Grid::scrollback_alloc_failures`]).
     pub(in crate::grid) scrollback_alloc_failures: usize,
+    /// No zone begins before this absolute row, so a floor at or below it
+    /// evicts nothing without looking at them
+    pub(in crate::grid) zones_min_row: usize,
+    /// Whether `zones` is known to ascend by row without overlap, so the
+    /// oldest ones alone decide an eviction
+    pub(in crate::grid) zones_ordered: bool,
 }
 
 impl Grid {
@@ -166,6 +173,31 @@ impl Grid {
             last_buffer_reflow: None,
             scrollback_evictions: 0,
             scrollback_alloc_failures: 0,
+            zones_min_row: usize::MAX,
+            zones_ordered: true,
+        }
+    }
+
+    /// What [`Grid::new`] with this grid's dimensions returns, reusing the
+    /// screen rows. Only cells that were written are touched.
+    pub(crate) fn into_blank(mut self) -> Self {
+        let (cols, rows) = (self.cols, self.rows);
+        if self.screen.len() != rows || self.row_used.len() != rows {
+            return Self::new(cols, rows, self.max_scrollback);
+        }
+        for (row, used) in self.screen.iter_mut().zip(&mut self.row_used) {
+            let end = (*used).min(row.len());
+            row[..end].fill(Cell::default());
+            *used = 0;
+        }
+        Self {
+            rows,
+            screen: self.screen,
+            row_used: self.row_used,
+            wrapped: vec![false; rows],
+            row_gen: vec![0u64; rows],
+            row_content_gen: vec![0u64; rows],
+            ..Self::new(cols, 0, self.max_scrollback)
         }
     }
 
@@ -658,7 +690,7 @@ impl Grid {
         self.wrapped = snap.wrapped.clone();
         self.wrapped.resize(snap.rows, false);
         self.scrollback_wrapped = snap.scrollback_wrapped.iter().copied().collect();
-        self.zones = snap.zones.clone();
+        self.restore_zones(&snap.zones);
         self.evicted_zones.clear();
         self.total_lines_scrolled = snap.total_lines_scrolled;
         // `gen` is kept, never lowered: the fresh stamps land above every

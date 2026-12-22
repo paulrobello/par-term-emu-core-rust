@@ -341,6 +341,8 @@ test-rust:
 	@echo "Running Rust tests (lib unit tests + integration tests in tests/)..."
 	@n=`cargo test -p par-mux --features attach -- --list --ignored 2>/dev/null | grep -c ': test'`; echo "Deferred $$n load-sensitive tests (run via make test-rust-sensitive; checkall-ci still covers them)"
 	cargo test --no-default-features --features pyo3/auto-initialize,ffi
+	@echo "Running par-term-streamer binary tests (bin unit + end-to-end; the binary needs streaming-bin, so no other run builds them)..."
+	cargo test --no-default-features --features rust-only,streaming-bin,mux --bin par-term-streamer --test test_streamer_binary
 	@echo "Running python_bindings unit tests (python-test: python minus extension-module, so tests link a real interpreter)..."
 	cargo test --lib --no-default-features --features python-test
 	@echo "Running serde-feature tests (replay-snapshot round-trip; rust-only keeps the dep tree small)..."

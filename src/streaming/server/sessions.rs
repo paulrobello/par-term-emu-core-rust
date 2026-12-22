@@ -12,7 +12,16 @@ const SESSION_JOIN_WAIT: Duration = Duration::from_secs(2);
 /// How often that dial looks at the registry while it waits.
 const SESSION_JOIN_POLL: Duration = Duration::from_millis(2);
 
+/// A session gone from the registry whose factory teardown is still due.
+pub(super) struct ClosedSession(super::busy_ids::Hold, String);
+
 impl StreamingServer {
+    #[cfg(test)]
+    pub(super) fn set_teardown_wait(&self, wait: Duration) {
+        let ms = wait.as_millis() as u64;
+        self.busy_ids.wait_ms.store(ms, Ordering::SeqCst);
+    }
+
     /// Check if the server can accept more clients
     pub(super) fn can_accept_client(&self) -> bool {
         self.shutdown.borrow().is_none()
@@ -126,36 +135,52 @@ impl StreamingServer {
     /// streamer down instead of closing the session (server.rs:551 in
     /// 0.61.x).
     pub fn close_session(&self, session_id: &str, reason: String) -> bool {
-        if let Some(session) = self.sessions.remove(session_id) {
-            crate::streaming::metrics::Metrics::global().session_closed();
-            session.shutdown(reason);
-            if let Some(ref factory) = self.session_factory {
-                if factory.close_on_last_disconnect() {
-                    factory.teardown_session(session_id);
-                    return true;
-                }
-                let factory = Arc::clone(factory);
-                let id = session_id.to_string();
-                // The 500ms delay before teardown is load-bearing in both
-                // shapes: clients need it to receive the shutdown message
-                // before the mirror's sink closes.
-                let teardown = move || {
-                    std::thread::sleep(Duration::from_millis(500));
-                    factory.teardown_session(&id);
-                };
-                match tokio::runtime::Handle::try_current() {
-                    Ok(handle) => {
-                        handle.spawn_blocking(teardown);
-                    }
-                    Err(_) => {
-                        std::thread::spawn(teardown);
-                    }
-                }
+        match self.remove_session(session_id, reason) {
+            Some(closed) => {
+                self.tear_down(closed);
+                true
             }
-            crate::debug_info!("STREAMING", "Closed session: {}", session_id);
-            true
-        } else {
-            false
+            None => false,
+        }
+    }
+
+    /// The first half of [`close_session`](Self::close_session): unregister
+    /// the session, tell its clients, and hold its id until
+    /// [`tear_down`](Self::tear_down) has run.
+    pub(super) fn remove_session(&self, session_id: &str, reason: String) -> Option<ClosedSession> {
+        let (session, hold) = self
+            .busy_ids
+            .hold_after(session_id, || self.sessions.remove(session_id))?;
+        crate::streaming::metrics::Metrics::global().session_closed();
+        session.shutdown(reason);
+        crate::debug_info!("STREAMING", "Closed session: {}", session_id);
+        Some(ClosedSession(hold, session_id.to_string()))
+    }
+
+    /// Release the factory's resources for a removed session.
+    pub(super) fn tear_down(&self, ClosedSession(hold, id): ClosedSession) {
+        let Some(factory) = self.session_factory.clone() else {
+            return;
+        };
+        if factory.close_on_last_disconnect() {
+            factory.teardown_session(&id);
+            drop(hold);
+            return;
+        }
+        // The 500ms delay before teardown is load-bearing: clients need it
+        // to receive the shutdown message before the session's sink closes.
+        let teardown = move || {
+            std::thread::sleep(Duration::from_millis(500));
+            factory.teardown_session(&id);
+            drop(hold);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(teardown);
+            }
+            Err(_) => {
+                std::thread::spawn(teardown);
+            }
         }
     }
 
@@ -170,6 +195,7 @@ impl StreamingServer {
         params: &ConnectionParams,
     ) -> Result<Arc<StreamSessionState>> {
         let session_id = &params.session_id;
+        self.check_preset(params)?;
 
         // Check if session already exists
         if let Some(session) = self.sessions.get(session_id) {
@@ -178,6 +204,13 @@ impl StreamingServer {
 
         // Try to create via factory
         if let Some(ref factory) = self.session_factory {
+            // Held until this dial has registered the session. Another may
+            // have done so while this one waited.
+            let _turn = self.busy_ids.wait_to_create(session_id)?;
+            if let Some(session) = self.sessions.get(session_id) {
+                return Ok(session);
+            }
+
             // Resolve shell command from preset if specified
             let shell_command = if let Some(ref preset_name) = params.preset {
                 let cmd = self
@@ -274,6 +307,21 @@ impl StreamingServer {
         Err(StreamingError::SessionNotFound(session_id.clone()))
     }
 
+    /// Refuse a preset the server does not have, whether or not the session
+    /// exists. The name is client input, echoed to logs and the client, so it
+    /// is cut and escaped.
+    fn check_preset(&self, params: &ConnectionParams) -> Result<()> {
+        match &params.preset {
+            Some(name) if !self.config.presets.contains_key(name) => {
+                let shown: String = name.chars().take(64).collect();
+                Err(StreamingError::InvalidPreset(
+                    shown.escape_default().to_string(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Wait for the session a concurrent dial is registering and return it.
     ///
     /// A factory answers `SessionExists` once the other dial's handshake is
@@ -313,6 +361,7 @@ impl StreamingServer {
         let this = Arc::clone(self);
         let params = params.clone();
         tokio::task::spawn_blocking(move || {
+            this.check_preset(&params)?;
             // Fast path under the narrow lock (ARC-003): an existing
             // session admits with just the viewer-slot claim — no daemon
             // contact, so a stalled daemon's handshake can no longer

@@ -821,16 +821,26 @@ crate::python_bindings::common::impl_repr!(PyStreamingConfig, |s| {
 
 /// Python wrapper for StreamingServer
 #[cfg(feature = "streaming")]
-#[pyclass(name = "StreamingServer")]
+#[pyclass(name = "StreamingServer", frozen)]
 pub struct PyStreamingServer {
+    /// Never held across a GIL release or acquire.
+    state: parking_lot::Mutex<ServerState>,
+    /// Held for a whole `shutdown()`, so a second caller returns only once
+    /// the first has finished. Taken only without the GIL.
+    stopping: parking_lot::Mutex<()>,
+    resize_rx: Option<ResizeReceiver>,
+}
+
+/// What `start()` and `shutdown()` change.
+#[cfg(feature = "streaming")]
+struct ServerState {
     server: Option<Arc<StreamingServer>>,
-    /// Taken (and torn down) by `stop()`.
+    /// Taken (and torn down) by `shutdown()`.
     runtime: Option<tokio::runtime::Runtime>,
     serve_task: Option<tokio::task::JoinHandle<()>>,
     /// TLS setup to validate at `start()` time.
     tls: Option<crate::streaming::TlsConfig>,
     addr: String,
-    resize_rx: Option<ResizeReceiver>,
     /// The terminal and this server's output listener on it, until stopped.
     /// No cycle: a `PtyTerminal` holds no Python object.
     listener: Option<(Py<crate::python_bindings::pty::PyPtyTerminal>, u64)>,
@@ -955,13 +965,16 @@ impl PyStreamingServer {
         let listener = pty.add_output_listener(callback);
 
         Ok(Self {
-            server: Some(server),
-            runtime: Some(runtime),
-            serve_task: None,
-            tls,
-            addr,
+            state: parking_lot::Mutex::new(ServerState {
+                server: Some(server),
+                runtime: Some(runtime),
+                serve_task: None,
+                tls,
+                addr,
+                listener: Some((pty_terminal.clone().unbind(), listener)),
+            }),
+            stopping: parking_lot::Mutex::new(()),
             resize_rx: Some(resize_rx),
-            listener: Some((pty_terminal.clone().unbind(), listener)),
         })
     }
 
@@ -977,36 +990,41 @@ impl PyStreamingServer {
     ///     OSError: If the address cannot be parsed or bound
     ///     RuntimeError: If the server has been stopped or the TLS
     ///         certificate and key cannot be used
-    fn start(&mut self) -> PyResult<()> {
-        let (Some(server), Some(runtime)) = (&self.server, &self.runtime) else {
+    fn start(&self) -> PyResult<()> {
+        // Held throughout: nothing here releases the GIL.
+        let mut state = self.state.lock();
+        let (Some(server), Some(runtime)) = (
+            state.server.clone(),
+            state.runtime.as_ref().map(|r| r.handle().clone()),
+        ) else {
             return Err(PyRuntimeError::new_err("Server has been stopped"));
         };
-        if self
+        if state
             .serve_task
             .as_ref()
             .is_some_and(|task| !task.is_finished())
         {
             return Ok(());
         }
-        if let Some(tls) = &self.tls {
+        if let Some(tls) = &state.tls {
             tls.build_rustls_config()
                 .map_err(|e| PyRuntimeError::new_err(format!("Invalid TLS setup: {}", e)))?;
         }
-        let listener = std::net::TcpListener::bind(&self.addr).map_err(|e| {
-            pyo3::exceptions::PyOSError::new_err(format!("Failed to bind '{}': {}", self.addr, e))
+        let listener = std::net::TcpListener::bind(&state.addr).map_err(|e| {
+            pyo3::exceptions::PyOSError::new_err(format!("Failed to bind '{}': {}", state.addr, e))
         })?;
         if let Ok(local) = listener.local_addr() {
             // Keep the caller's spelling unless the port was left open.
-            if self.addr.ends_with(":0") {
-                self.addr = local.to_string();
+            if state.addr.ends_with(":0") {
+                state.addr = local.to_string();
             }
         }
-        let server = server.clone();
-        self.serve_task = Some(runtime.spawn(async move {
+        let task = runtime.spawn(async move {
             if let Err(e) = server.start_with_listener(listener).await {
                 crate::debug_error!("STREAMING", "Streaming server error: {}", e);
             }
-        }));
+        });
+        state.serve_task = Some(task);
         Ok(())
     }
 
@@ -1021,7 +1039,7 @@ impl PyStreamingServer {
     ///     assert server.client_count() == 0
     ///     ```
     fn client_count(&self) -> PyResult<usize> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             Ok(server.client_count())
         } else {
             Ok(0)
@@ -1041,7 +1059,7 @@ impl PyStreamingServer {
     ///     assert server.max_clients() == 0
     ///     ```
     fn max_clients(&self) -> PyResult<usize> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             Ok(server.max_clients())
         } else {
             Ok(0)
@@ -1126,7 +1144,7 @@ impl PyStreamingServer {
     ///     server.send_output("\x1b[1mhello\x1b[0m\r\n")
     ///     ```
     fn send_output(&self, data: String) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server
                 .send_output(data)
                 .map_err(|e| PyRuntimeError::new_err(format!("Failed to send output: {}", e)))
@@ -1158,7 +1176,7 @@ impl PyStreamingServer {
     ///     server.send_input(b"ls -la\n")
     ///     ```
     fn send_input(&self, data: &[u8]) -> PyResult<()> {
-        let Some(server) = &self.server else {
+        let Some(server) = self.server() else {
             return Err(PyRuntimeError::new_err("Server has been stopped"));
         };
         match server.get_session("default") {
@@ -1188,7 +1206,7 @@ impl PyStreamingServer {
     ///     server.send_resize(120, 40)
     ///     ```
     fn send_resize(&self, cols: u16, rows: u16) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_resize(cols, rows);
             Ok(())
         } else {
@@ -1237,7 +1255,7 @@ impl PyStreamingServer {
     ///     server.send_title("build: running")
     ///     ```
     fn send_title(&self, title: String) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_title(title);
             Ok(())
         } else {
@@ -1259,7 +1277,7 @@ impl PyStreamingServer {
     ///     server.send_bell()
     ///     ```
     fn send_bell(&self) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_bell();
             Ok(())
         } else {
@@ -1285,7 +1303,7 @@ impl PyStreamingServer {
     ///     server.send_mode_changed("alt_screen", True)
     ///     ```
     fn send_mode_changed(&self, mode: String, enabled: bool) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_mode_changed(mode, enabled);
             Ok(())
         } else {
@@ -1310,7 +1328,7 @@ impl PyStreamingServer {
     ///     server.send_graphics_added(0)
     ///     ```
     fn send_graphics_added(&self, row: u16) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_graphics_added(row);
             Ok(())
         } else {
@@ -1345,7 +1363,7 @@ impl PyStreamingServer {
         col: u16,
         id: Option<String>,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_hyperlink_added(url, row, col, id);
             Ok(())
         } else {
@@ -1378,7 +1396,7 @@ impl PyStreamingServer {
         value: String,
         old_value: Option<String>,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_user_var_changed(name, value, old_value);
             Ok(())
         } else {
@@ -1405,7 +1423,7 @@ impl PyStreamingServer {
     ///     server.send_cursor_position(0, 0, True)
     ///     ```
     fn send_cursor_position(&self, col: u16, row: u16, visible: bool) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_cursor_position(col, row, visible);
             Ok(())
         } else {
@@ -1432,7 +1450,7 @@ impl PyStreamingServer {
     ///     ```
     #[pyo3(signature = (badge=None))]
     fn send_badge_changed(&self, badge: Option<String>) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_badge_changed(badge);
             Ok(())
         } else {
@@ -1460,7 +1478,7 @@ impl PyStreamingServer {
     ///     ```
     #[pyo3(signature = (shape=None))]
     fn send_pointer_shape_changed(&self, shape: Option<String>) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_pointer_shape_changed(shape);
             Ok(())
         } else {
@@ -1487,7 +1505,7 @@ impl PyStreamingServer {
     ///     server.send_action_notify(1, "Build", "finished")
     ///     ```
     fn send_action_notify(&self, trigger_id: u64, title: String, message: String) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_action_notify(trigger_id, title, message);
             Ok(())
         } else {
@@ -1522,7 +1540,7 @@ impl PyStreamingServer {
         label: Option<String>,
         color: Option<(u8, u8, u8)>,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_action_mark_line(trigger_id, row, label, color);
             Ok(())
         } else {
@@ -1559,7 +1577,7 @@ impl PyStreamingServer {
         username: Option<String>,
         timestamp: u64,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_cwd_changed(old_cwd, new_cwd, hostname, username, timestamp);
             Ok(())
         } else {
@@ -1604,7 +1622,7 @@ impl PyStreamingServer {
         captures: Vec<String>,
         timestamp: u64,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             server.send_trigger_matched(trigger_id, row, col, end_col, text, captures, timestamp);
             Ok(())
         } else {
@@ -1644,7 +1662,7 @@ impl PyStreamingServer {
         percent: Option<u8>,
         label: Option<String>,
     ) -> PyResult<()> {
-        if let Some(server) = &self.server {
+        if let Some(server) = self.server() {
             let action = match action.as_str() {
                 "set" => crate::terminal::ProgressBarAction::Set,
                 "remove" => crate::terminal::ProgressBarAction::Remove,
@@ -1678,10 +1696,13 @@ impl PyStreamingServer {
     ///     server.shutdown("maintenance")
     ///     assert server.client_count() == 0
     ///     ```
-    fn shutdown(&mut self, py: Python<'_>, reason: String) -> PyResult<()> {
-        if let Some(stop) = self.take_running(reason) {
-            py.detach(stop);
-        }
+    fn shutdown(&self, py: Python<'_>, reason: String) -> PyResult<()> {
+        py.detach(|| {
+            let _turn = self.stopping.lock();
+            if let Some(stop) = self.take_running(reason) {
+                stop();
+            }
+        });
         Ok(())
     }
 
@@ -1697,14 +1718,14 @@ impl PyStreamingServer {
     ///     ```
     #[getter]
     fn addr(&self) -> String {
-        self.addr.clone()
+        self.state.lock().addr.clone()
     }
 
     fn __repr__(&self) -> String {
         format!(
             "StreamingServer(addr='{}', clients={})",
-            self.addr,
-            if self.server.is_some() {
+            self.addr(),
+            if self.server().is_some() {
                 "active"
             } else {
                 "stopped"
@@ -1715,14 +1736,24 @@ impl PyStreamingServer {
 
 #[cfg(feature = "streaming")]
 impl PyStreamingServer {
+    fn server(&self) -> Option<Arc<StreamingServer>> {
+        self.state.lock().server.clone()
+    }
+
     /// Signal shutdown and hand back the blocking teardown: wait for the
     /// listener to close and clients to get the Shutdown message, then drop
     /// the runtime with every task still on it. `None` once stopped.
-    fn take_running(&mut self, reason: String) -> Option<impl FnOnce() + Send> {
-        let server = self.server.take()?;
-        let runtime = self.runtime.take()?;
-        let serve_task = self.serve_task.take();
-        if let Some((terminal, id)) = self.listener.take() {
+    fn take_running(&self, reason: String) -> Option<impl FnOnce() + Send> {
+        let (server, runtime, serve_task, listener) = {
+            let mut state = self.state.lock();
+            (
+                state.server.take()?,
+                state.runtime.take()?,
+                state.serve_task.take(),
+                state.listener.take(),
+            )
+        };
+        if let Some((terminal, id)) = listener {
             terminal.get().remove_output_listener(id);
         }
         server.shutdown(reason);
@@ -2276,7 +2307,14 @@ assert term.wait_for_text('ready', timeout=5.0)
             let references = refcnt(&term);
             for stop_with_shutdown in [true, false] {
                 let server = server(py, &term);
-                let id = server.borrow().listener.as_ref().expect("listener").1;
+                let id = server
+                    .get()
+                    .state
+                    .lock()
+                    .listener
+                    .as_ref()
+                    .expect("listener")
+                    .1;
                 assert_eq!(refcnt(&term), references + 1);
                 if stop_with_shutdown {
                     server
@@ -2304,5 +2342,95 @@ assert term.wait_for_text('ready', timeout=5.0)
                 [true, true]
             );
         });
+    }
+}
+
+#[cfg(all(test, feature = "streaming"))]
+mod overlap_tests {
+    use super::*;
+    use crate::python_bindings::pty::PyPtyTerminal;
+
+    fn started(py: Python<'_>) -> Py<PyStreamingServer> {
+        let term = py
+            .get_type::<PyPtyTerminal>()
+            .call1((80, 24))
+            .expect("terminal");
+        let server = py
+            .get_type::<PyStreamingServer>()
+            .call1((term, "127.0.0.1:0"))
+            .expect("server")
+            .cast_into::<PyStreamingServer>()
+            .expect("type");
+        server.call_method0("start").expect("start");
+        server.unbind()
+    }
+
+    /// sb-08: calls that overlap `shutdown()` succeed or say the server has
+    /// stopped, and every `shutdown()` returns only once serving has ended.
+    #[test]
+    fn calls_overlapping_shutdown_report_nothing_borrowed() {
+        Python::initialize();
+        for _ in 0..8 {
+            let server = Python::attach(started);
+            // Finished means the listener is closed. A port probe would not
+            // do: on macOS a child another test is spawning holds it briefly.
+            let serving = server
+                .get()
+                .state
+                .lock()
+                .serve_task
+                .as_ref()
+                .expect("serving")
+                .abort_handle();
+            let barrier = std::sync::Barrier::new(9);
+            let errors = parking_lot::Mutex::new(Vec::<String>::new());
+            std::thread::scope(|scope| {
+                for worker in 0..9 {
+                    let (server, serving, barrier, errors) = (&server, &serving, &barrier, &errors);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let record = |result: PyResult<()>| {
+                            if let Err(e) = result {
+                                errors.lock().push(e.to_string());
+                            }
+                        };
+                        if worker < 4 {
+                            for _ in 0..50 {
+                                Python::attach(|py| {
+                                    let server = server.bind(py);
+                                    record(server.call_method0("client_count").map(drop));
+                                    record(server.call_method0("send_bell").map(drop));
+                                });
+                            }
+                        } else if worker < 8 {
+                            Python::attach(|py| {
+                                record(
+                                    server
+                                        .bind(py)
+                                        .call_method1("shutdown", ("done",))
+                                        .map(drop),
+                                );
+                            });
+                            if !serving.is_finished() {
+                                errors
+                                    .lock()
+                                    .push("returned while still serving".to_string());
+                            }
+                        } else {
+                            Python::attach(|py| {
+                                record(server.bind(py).call_method0("start").map(drop));
+                            });
+                        }
+                    });
+                }
+            });
+            let unexpected: Vec<_> = errors
+                .into_inner()
+                .into_iter()
+                .filter(|e| !e.contains("Server has been stopped"))
+                .collect();
+            assert!(unexpected.is_empty(), "{unexpected:?}");
+            Python::attach(|py| drop(server.into_bound(py)));
+        }
     }
 }

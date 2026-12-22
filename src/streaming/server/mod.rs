@@ -68,6 +68,7 @@ const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 // `StreamingServer` by concern (ARC-003): client/session bookkeeping,
 // listeners, per-message handlers, the WebSocket session loop, and the
 // `send_*` broadcast API. Construction and `start` stay here.
+mod busy_ids;
 mod listen;
 mod messages;
 #[cfg(feature = "streaming")]
@@ -246,10 +247,17 @@ fn is_valid_session_id(id: &str) -> bool {
 impl ConnectionParams {
     /// Parse connection parameters from a query string map
     pub fn from_query(params: &HashMap<String, String>) -> Self {
+        let preset = params.get("preset").cloned();
+        // A preset runs in a session of its own unless one is named: joining
+        // `default` would hand the client the shared shell instead.
         let session_id = params
             .get("session")
+            .filter(|id| !id.is_empty())
             .cloned()
-            .unwrap_or_else(|| "default".to_string());
+            .unwrap_or_else(|| match preset {
+                Some(_) => format!("preset-{}", uuid::Uuid::new_v4().simple()),
+                None => "default".to_string(),
+            });
         // SEC-011: session ids are registry keys and factory arguments —
         // restrict them to a bounded `[A-Za-z0-9_-]` charset so malformed
         // ids (path-ish strings, oversized values) never reach the session
@@ -269,7 +277,6 @@ impl ConnectionParams {
             .get("readonly")
             .map(|v| v == "true" || v == "1")
             .unwrap_or(false);
-        let preset = params.get("preset").cloned();
 
         Self {
             session_id,
@@ -317,8 +324,9 @@ struct SessionClientGuard {
 
 impl Drop for SessionClientGuard {
     fn drop(&mut self) {
-        let _lifecycle = self.server.session_lifecycle.lock();
+        let lifecycle = self.server.session_lifecycle.lock();
         self.session.remove_client();
+        let mut closed = None;
         if self.session.client_count() == 0
             && self
                 .server
@@ -330,8 +338,14 @@ impl Drop for SessionClientGuard {
                 .as_ref()
                 .is_some_and(|f| f.close_on_last_disconnect())
         {
-            self.server
-                .close_session(&self.session.id, "Last viewer disconnected".to_string());
+            closed = self
+                .server
+                .remove_session(&self.session.id, "Last viewer disconnected".to_string());
+        }
+        // The factory call can take long; other ids must not wait for it.
+        drop(lifecycle);
+        if let Some(closed) = closed {
+            self.server.tear_down(closed);
         }
     }
 }
@@ -532,6 +546,8 @@ pub struct StreamingServer {
     sessions: SessionRegistry,
     /// Serializes viewer admission with last-viewer teardown.
     session_lifecycle: Mutex<()>,
+    /// Ids whose factory teardown is pending
+    busy_ids: Arc<busy_ids::BusyIds>,
     /// Factory for creating new sessions on demand
     session_factory: Option<Arc<dyn SessionFactory>>,
     /// Optional theme information to send to clients
@@ -601,6 +617,7 @@ impl StreamingServer {
             config,
             sessions,
             session_lifecycle: Mutex::new(()),
+            busy_ids: Arc::default(),
             session_factory: None,
             theme: None,
             pending_handshakes: Mutex::default(),
@@ -629,6 +646,7 @@ impl StreamingServer {
             config,
             sessions,
             session_lifecycle: Mutex::new(()),
+            busy_ids: Arc::default(),
             session_factory: Some(factory),
             theme: None,
             pending_handshakes: Mutex::default(),
@@ -1022,3 +1040,12 @@ impl std::fmt::Debug for StreamingServer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pass2_tests;
+
+#[cfg(test)]
+pub(crate) mod refresh_tests;
+
+#[cfg(test)]
+mod teardown_tests;

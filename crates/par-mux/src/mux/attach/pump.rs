@@ -70,7 +70,19 @@ impl Session {
         // host write below keeps its per-line newlines; the draw's
         // absolute CUP re-places the host cursor regardless.
         let bytes = reply.body.join("\n").into_bytes();
+        // The replay describes a fresh terminal: the shadow starts one, and
+        // the host is put back below. The old shadow saw what the host did,
+        // so it says whether a pane moved the tab stops.
+        let reset_tabs = has_custom_tab_stops(self.emulator.terminal());
+        let (shadow_cols, shadow_rows) = if rows >= 2 && cols >= 2 {
+            super::status_row::pane_grid(cols, rows)
+        } else {
+            let (cols, rows) = self.emulator.terminal().size();
+            (cols as u16, rows as u16)
+        };
+        self.emulator = render::PaneEmulator::new(shadow_cols, shadow_rows);
         self.emulator.feed(&bytes);
+        self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
         // 01a20644); a reply without one (a pre-fence daemon) proves no
         // coverage, so the feed stays unfenced rather than trusting a
@@ -83,13 +95,18 @@ impl Session {
         // this re-clears per pane-show. The reset rides along: a pane app's
         // DECSTBM reaches the host through passthrough bytes and outlives
         // the daemon that pane ran under — the clear alone leaves it set.
-        let _ = write_all_blocking(&mut stdout, HOST_TERMINAL_RESET);
-        let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
-        for line in &reply.body {
-            let _ = write_all_blocking(&mut stdout, line.as_bytes());
-            let _ = write_all_blocking(&mut stdout, b"\n");
-        }
+        HOST_SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let replay = passthrough_replay(&reply.body, cols, shadow_rows, reset_tabs);
+        let _ = write_all_blocking(&mut stdout, &replay);
         let _ = stdout.flush();
+    }
+
+    /// Record that a pane moved the host's tab stops.
+    pub(super) fn note_host_tabs(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !HOST_TABS_CHANGED.load(Relaxed) && has_custom_tab_stops(self.emulator.terminal()) {
+            HOST_TABS_CHANGED.store(true, Relaxed);
+        }
     }
 
     /// Whether the replay already painted a chunk stamped `generation`:
@@ -323,7 +340,11 @@ impl Session {
     /// passthrough bytes) left borrowed, on every exit path.
     pub(super) fn restore_region(&self) {
         let mut stdout = std::io::stdout().lock();
-        let _ = write_all_blocking(&mut stdout, HOST_TERMINAL_RESET);
+        let reset = passthrough_exit_reset(
+            conn::terminal_grid().0,
+            has_custom_tab_stops(self.emulator.terminal()),
+        );
+        let _ = write_all_blocking(&mut stdout, &reset);
         let _ = stdout.flush();
     }
 

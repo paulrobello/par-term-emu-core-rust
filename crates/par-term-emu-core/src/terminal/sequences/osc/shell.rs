@@ -380,7 +380,7 @@ fn handle_osc133(
                         .map(|z| (z.id, z.zone_type, z.abs_row_start));
                     shell_state.closed_zone_id = closed_info.map(|(id, ..)| id);
                     grid.close_current_zone(abs_line);
-                    if let Some(zone) = grid.zones_mut().last_mut() {
+                    if let Some(zone) = grid.last_zone_mut() {
                         if zone.zone_type == crate::zone::ZoneType::Output {
                             zone.exit_code = parsed_code;
                         }

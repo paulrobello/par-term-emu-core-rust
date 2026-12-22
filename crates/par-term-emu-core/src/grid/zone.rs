@@ -11,6 +11,9 @@ use crate::zone::Zone;
 /// cap: Evicted zones buffered per grid before they become events.
 pub(crate) const MAX_EVICTED_ZONES: usize = 10_000;
 
+/// cap: Command zones kept per screen; the oldest tenth is dropped at the cap.
+pub(crate) const MAX_ZONES: usize = 10_000;
+
 impl Grid {
     /// Get all semantic zones
     pub fn zones(&self) -> &[Zone] {
@@ -19,12 +22,49 @@ impl Grid {
 
     /// Get all semantic zones mutably
     pub fn zones_mut(&mut self) -> &mut Vec<Zone> {
+        // The caller may move them.
+        self.forget_zone_order();
         &mut self.zones
     }
 
-    /// Push a new zone
+    /// The newest zone, for changes that leave its rows alone
+    pub(crate) fn last_zone_mut(&mut self) -> Option<&mut Zone> {
+        self.zones.last_mut()
+    }
+
+    /// Push a new zone. At the cap the oldest ones leave as if they had
+    /// scrolled out.
     pub fn push_zone(&mut self, zone: Zone) {
+        if self.zones.len() >= MAX_ZONES {
+            let oldest: Vec<Zone> = self.zones.drain(..MAX_ZONES / 10).collect();
+            self.retire_zones(oldest);
+        }
+        self.zones_min_row = self.zones_min_row.min(zone.abs_row_start);
+        match self.zones.last() {
+            Some(last) => self.zones_ordered &= zone.abs_row_start >= last.abs_row_end,
+            None => self.zones_ordered = true,
+        }
         self.zones.push(zone);
+    }
+
+    /// Replace the zones with those of a snapshot, which may come from a file.
+    pub(in crate::grid) fn restore_zones(&mut self, zones: &[Zone]) {
+        self.zones = zones[zones.len().saturating_sub(MAX_ZONES)..].to_vec();
+        self.forget_zone_order();
+    }
+
+    /// The zones' rows changed in a way eviction cannot rely on.
+    pub(in crate::grid) fn forget_zone_order(&mut self) {
+        self.zones_min_row = 0;
+        self.zones_ordered = false;
+    }
+
+    fn retire_zones(&mut self, zones: impl IntoIterator<Item = Zone>) {
+        self.evicted_zones.extend(zones);
+        let excess = self.evicted_zones.len().saturating_sub(MAX_EVICTED_ZONES);
+        if excess > 0 {
+            self.evicted_zones.drain(..excess);
+        }
     }
 
     /// Close the current zone at the given row
@@ -41,37 +81,56 @@ impl Grid {
 
     /// Evict zones whose entire range is before the given floor
     pub fn evict_zones(&mut self, floor: usize) {
-        // Runs on every line that reaches the scrollback: when every zone
-        // starts at or past the floor, none is evicted or clamped, so skip
-        // the rebuild below.
-        if self
-            .zones
-            .iter()
-            .all(|z| z.abs_row_start >= floor && z.abs_row_end >= floor)
-        {
+        // Runs on every line that reaches the scrollback, so the usual
+        // case must not depend on the number of zones. A zone never ends
+        // before it starts.
+        if floor <= self.zones_min_row {
+            return;
+        }
+        if self.zones_ordered {
+            let gone = self
+                .zones
+                .iter()
+                .position(|z| z.abs_row_end >= floor)
+                .unwrap_or(self.zones.len());
+            if gone > 0 {
+                let evicted: Vec<Zone> = self.zones.drain(..gone).collect();
+                self.retire_zones(evicted);
+            }
+            for zone in self
+                .zones
+                .iter_mut()
+                .take_while(|z| z.abs_row_start < floor)
+            {
+                zone.abs_row_start = floor;
+            }
+            self.zones_min_row = self.zones.first().map_or(usize::MAX, |z| z.abs_row_start);
             return;
         }
         let (evicted, mut remaining): (Vec<_>, Vec<_>) =
             self.zones.drain(..).partition(|z| z.abs_row_end < floor);
-        self.evicted_zones.extend(evicted);
-        let excess = self.evicted_zones.len().saturating_sub(MAX_EVICTED_ZONES);
-        if excess > 0 {
-            self.evicted_zones.drain(..excess);
-        }
+        self.retire_zones(evicted);
 
         // Clamp start of remaining zones
+        let mut min_row = usize::MAX;
         for zone in &mut remaining {
             if zone.abs_row_start < floor {
                 zone.abs_row_start = floor;
             }
+            min_row = min_row.min(zone.abs_row_start);
         }
 
+        self.zones_min_row = min_row;
+        self.zones_ordered = remaining
+            .windows(2)
+            .all(|w| w[1].abs_row_start >= w[0].abs_row_end);
         self.zones = remaining;
     }
 
     /// Clear all zones
     pub fn clear_zones(&mut self) {
         self.zones.clear();
+        self.zones_min_row = usize::MAX;
     }
 
     /// Drain evicted zones

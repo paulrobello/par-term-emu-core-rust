@@ -866,3 +866,69 @@ describe('TerminalConnection output decoding', () => {
     conn.dispose();
   });
 });
+
+// sb-05: the server gives each `?preset=` connection without a session its own.
+describe('TerminalConnection preset session', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal('WebSocket', MockWebSocket);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const connected = (sessionId: string) =>
+    serverFrame({ case: 'connected', value: create(ConnectedSchema, { cols: 80, rows: 24, sessionId }) });
+
+  /** Open `url`, be told a session id, drop, and return the retry's URL. */
+  const retryUrl = (url: string, sessionId = 'preset-abc') => {
+    const conn = new TerminalConnection(url, createCallbacks());
+    conn.connect();
+    sockets[0].simulateOpen();
+    sockets[0].simulateMessage(connected(sessionId));
+    sockets[0].simulateClose();
+    vi.advanceTimersByTime(10_000);
+    expect(conn.getUrl()).toBe(url);
+    conn.dispose();
+    return sockets[1].url;
+  };
+
+  it('returns to its session on an automatic reconnect, still naming the preset', () => {
+    expect(retryUrl('ws://x/ws?preset=vim')).toBe('ws://x/ws?preset=vim&session=preset-abc');
+  });
+
+  it('replaces an empty session parameter', () => {
+    expect(retryUrl('ws://x/ws?session=&preset=vim')).toBe(
+      'ws://x/ws?session=&preset=vim&session=preset-abc',
+    );
+  });
+
+  it('keeps the id through a failed retry', () => {
+    const conn = new TerminalConnection('ws://x/ws?preset=vim', createCallbacks());
+    conn.connect();
+    sockets[0].simulateMessage(connected('preset-abc'));
+    sockets[0].simulateClose();
+    vi.advanceTimersByTime(10_000);
+    sockets[1].simulateClose();
+    vi.advanceTimersByTime(10_000);
+    expect(sockets[2].url).toBe('ws://x/ws?preset=vim&session=preset-abc');
+    conn.dispose();
+  });
+
+  it.each(['ws://x/ws', 'ws://x/ws?session=mine&preset=vim', 'ws://x/ws?readonly=1'])(
+    'leaves %s as it was',
+    (url) => {
+      expect(retryUrl(url)).toBe(url);
+    },
+  );
+
+  it('does not carry the id to another connection', () => {
+    retryUrl('ws://x/ws?preset=vim');
+    const next = new TerminalConnection('ws://x/ws?preset=vim', createCallbacks());
+    next.connect();
+    expect(sockets[2].url).toBe('ws://x/ws?preset=vim');
+    next.dispose();
+  });
+});

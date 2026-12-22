@@ -80,6 +80,14 @@ pub(super) fn command_with_generation(
     line: &str,
     timeout: Duration,
 ) -> io::Result<(Vec<String>, Option<u64>)> {
+    // One call is one command: a line break would start a second one. The
+    // line is not echoed, since it may carry text from a viewer.
+    if line.contains(['\n', '\r']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "control command contains a line break",
+        ));
+    }
     writeln!(writer, "{line}")?;
     writer.flush()?;
     let deadline = Instant::now() + timeout;

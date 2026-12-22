@@ -16,8 +16,9 @@ const TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_SESSIONS: usize = 256;
 /// Base64 of 32 bytes.
 const TOKEN_LEN: usize = 43;
-/// Same-named cookies tried per request; anyone can send this header.
-const MAX_CANDIDATES: usize = 4;
+/// Same-named cookies tried per request; anyone can send this header. A
+/// browser can hold several from stale paths and subdomains.
+const MAX_CANDIDATES: usize = 64;
 
 /// Response extension: the request passed HTTP Basic Auth.
 #[derive(Clone, Copy)]
@@ -60,14 +61,25 @@ impl PageSessions {
         Some(token)
     }
 
-    /// Compares against every session, so timing does not depend on which one
-    /// matched.
-    fn is_live(&self, token: &str) -> bool {
+    /// Whether any candidate is a live token. Every candidate is compared
+    /// with every session, so timing does not depend on which one matched;
+    /// the clocks are read only for a match.
+    fn any_live<'a>(&self, candidates: impl Iterator<Item = &'a str>) -> bool {
+        let sessions = self.0.lock();
         let mut found = false;
-        for session in self.0.lock().iter() {
-            found |= bool::from(session.token.as_bytes().ct_eq(token.as_bytes())) & session.live();
+        for token in candidates {
+            for session in sessions.iter() {
+                if bool::from(session.token.as_bytes().ct_eq(token.as_bytes())) {
+                    found |= session.live();
+                }
+            }
         }
         found
+    }
+
+    #[cfg(test)]
+    fn is_live(&self, token: &str) -> bool {
+        self.any_live(std::iter::once(token))
     }
 
     /// The `Set-Cookie` value for a page response to a request for `authority`.
@@ -106,15 +118,16 @@ impl PageSessions {
             return false;
         }
         let name = cookie_name(authority, tls);
-        headers
+        let candidates = headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
             .flat_map(|value| value.split(';'))
             .filter_map(|pair| pair.trim().split_once('='))
             .filter(|(key, token)| *key == name && token.len() == TOKEN_LEN)
-            .take(MAX_CANDIDATES)
-            .any(|(_, token)| self.is_live(token))
+            .map(|(_, token)| token)
+            .take(MAX_CANDIDATES);
+        self.any_live(candidates)
     }
 }
 

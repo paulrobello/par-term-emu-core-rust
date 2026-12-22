@@ -290,3 +290,47 @@ fn a_respawn_clears_the_fence() {
         .collect();
     assert_eq!(row.trim_end(), "X", "the respawned pane feeds unfenced");
 }
+
+/// Copy mode counts lines from the oldest one, so history that a replay
+/// adds has to move its cursor with the text.
+#[test]
+fn a_replay_that_adds_history_keeps_copy_mode_on_its_line() {
+    let history = |lines: usize| {
+        let mut pane = par_term_emu_core::terminal::Terminal::new(40, 24);
+        for line in 0..lines {
+            pane.process(format!("line {line}\r\n").as_bytes());
+        }
+        pane.export_screen_restore_sequence()
+    };
+    let replay = |session: &mut WindowSession, tag: &str, lines: usize| {
+        let (_rx, mut conn) = fake_daemon(
+            tag,
+            FakeScript {
+                replies: [("refresh-client -t %1".to_string(), history(lines))]
+                    .into_iter()
+                    .collect(),
+                ..FakeScript::default()
+            },
+        );
+        assert!(session.replay_panes(&mut conn, &[1]));
+    };
+    let mut session = WindowSession::new(80, 25);
+    session
+        .renderer
+        .apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    session.renderer.focus(1);
+    replay(&mut session, "replay-copy-first", 40);
+    session.enter_copy_mode();
+    let line_of = |session: &mut WindowSession| {
+        session
+            .modals
+            .with_copy_state(|state| state.cursor_absolute_line)
+            .expect("copy mode is open")
+    };
+    let at = line_of(&mut session);
+
+    replay(&mut session, "replay-copy-same", 40);
+    assert_eq!(line_of(&mut session), at, "nothing new, nothing moves");
+    replay(&mut session, "replay-copy-more", 45);
+    assert_eq!(line_of(&mut session), at + 5);
+}

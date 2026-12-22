@@ -52,7 +52,7 @@ impl StreamingServer {
                 use futures_util::SinkExt;
                 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
                 use tokio_tungstenite::tungstenite::Message;
-                let short = dial_failure_reason(&prepare_err.to_string());
+                let short = refusal_reason(&prepare_err);
                 crate::debug_error!(
                     "STREAMING",
                     "{} session refused before the session loop: {}",
@@ -265,19 +265,10 @@ impl StreamingServer {
         }
 
         // Setup keepalive timer
-        let keepalive_interval = if self.config.keepalive_interval > 0 {
-            Some(Duration::from_secs(self.config.keepalive_interval))
-        } else {
-            None
-        };
+        let timing = keepalive_timing(self.config.keepalive_interval);
+        let keepalive_interval = timing.map(|(interval, _)| interval);
         let mut keepalive_timer = keepalive_interval.map(|d| tokio::time::interval(d));
-        // IMP-003: a client that never answers the keepalive ping is
-        // disconnected after `max(2× interval, 10 s)` of silence, so a
-        // dead viewer cannot hold a client slot until TCP itself gives up
-        // (RFC 6455 §5.5.1 lets an endpoint fail the connection on a
-        // missing Pong).
-        let keepalive_deadline =
-            keepalive_interval.map(|d| d.mul_f64(2.0).max(Duration::from_secs(10)));
+        let keepalive_deadline = timing.map(|(_, deadline)| deadline);
         let mut last_inbound = std::time::Instant::now();
         // IMP-001: a read-only connection that sends a write-class frame is
         // told so once per connection, instead of every frame vanishing
@@ -347,7 +338,19 @@ impl StreamingServer {
                         }
                         Ok(msg_opt) => match msg_opt {
                         Some(client_msg) => {
-                            let replies = self
+                            let replies = if matches!(
+                                client_msg,
+                                crate::streaming::protocol::ClientMessage::RequestRefresh
+                            ) {
+                                let (replies, cut) = Self::refresh_replies(
+                                    &session,
+                                    session.viewer_declares_cell_borders(client_id),
+                                    &output_rx,
+                                );
+                                output_cut = cut;
+                                replies
+                            } else {
+                            self
                                 .handle_client_message(
                                     &session,
                                     ConnCtx {
@@ -360,7 +363,8 @@ impl StreamingServer {
                                     &mut read_only_notified,
                                     client_msg,
                                 )
-                                .await;
+                                .await
+                            };
                             for reply in replies {
                                 if let Err(e) = client.send(reply).await {
                                     crate::debug_error!(
@@ -383,9 +387,11 @@ impl StreamingServer {
 
                 output_msg = output_rx.recv() => {
                     let msg = match output_msg {
-                        Ok(msg) => msg,
+                        Ok(msg) => match output_cut.apply(msg) {
+                            Some(msg) => msg,
+                            None => continue,
+                        },
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            output_cut.reset();
                             // Dropped frames may include pane output, and a
                             // lost output frame is the bare-ESC corruption:
                             // an escape byte riding the dropped chunk never
@@ -393,9 +399,9 @@ impl StreamingServer {
                             // tail paints as literal text. Push the current
                             // screen as an in-band resync (the same
                             // screen-restore vehicle a workspace retarget
-                            // uses); frames still queued behind the lag
-                            // replay over it, which is the convergence shape
-                            // the roster/tree resync below already relies on.
+                            // uses). The new cut drops the output and
+                            // resizes it already holds, still queued behind
+                            // the lag or not yet broadcast.
                             // The lag resync (card 01a1ce56): screen, mux
                             // pane-size status, the pane's process
                             // lifecycle, viewer presence. Every frame is a
@@ -408,7 +414,9 @@ impl StreamingServer {
                             // transition.
                             let draws_borders =
                                 session.viewer_declares_cell_borders(client_id);
-                            for frame in session.lag_resync_frames() {
+                            let (frames, cut) = session.lag_resync(&output_rx);
+                            output_cut = cut;
+                            for frame in frames {
                                 if !draws_borders && is_border_frame(&frame) {
                                     continue;
                                 }
@@ -431,9 +439,6 @@ impl StreamingServer {
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    };
-                    let Some(msg) = output_cut.apply(msg) else {
-                        continue;
                     };
                     // ST-008: the session-end broadcast is the last message
                     // a client receives from this session. Deliver it, then
@@ -608,7 +613,7 @@ impl StreamingServer {
                 // IMP-002, as on the tungstenite path: say why, then close.
                 use axum::extract::ws::Message as AxumMessage;
                 let refusal = ServerMessage::Error {
-                    message: dial_failure_reason(&prepare_err.to_string()),
+                    message: refusal_reason(&prepare_err),
                     code: Some("session_refused".to_string()),
                 };
                 if let Ok(bytes) = encode_server_message(&refusal) {
@@ -630,6 +635,19 @@ impl StreamingServer {
         self.run_ws_session(transport, session, read_only, "Axum WebSocket", peer)
             .await
     }
+}
+
+/// Longest keepalive interval honoured; larger settings are cut to it.
+const MAX_KEEPALIVE_SECS: u64 = 24 * 60 * 60;
+
+/// The ping interval and the silence deadline for a `keepalive_interval`
+/// setting, `None` when it is 0. A client that never answers the ping is
+/// disconnected after `max(2× interval, 10 s)` of silence, so a dead viewer
+/// cannot hold a client slot until TCP itself gives up (IMP-003; RFC 6455
+/// §5.5.1 lets an endpoint fail the connection on a missing Pong).
+pub(super) fn keepalive_timing(secs: u64) -> Option<(Duration, Duration)> {
+    let interval = Duration::from_secs(secs.min(MAX_KEEPALIVE_SECS));
+    (secs > 0).then(|| (interval, (interval * 2).max(Duration::from_secs(10))))
 }
 
 /// Whether `msg` is a cell border frame: sent only to viewers that
@@ -671,12 +689,21 @@ fn ws_close_code_for(err: &str) -> Option<(u16, &'static str)> {
     }
 }
 
+pub(super) fn refusal_reason(error: &StreamingError) -> String {
+    match error {
+        StreamingError::InvalidPreset(name) => format!("unknown preset '{name}'"),
+        other => dial_failure_reason(&other.to_string()),
+    }
+}
+
 /// The short client-facing reason for a session refused before the session
 /// loop (IMP-002): a dial that can never answer mirrors the daemon's raw
 /// refusal in the server log, but the client gets one short Error with a
 /// machine-readable code instead of a bare TCP drop.
 fn dial_failure_reason(raw: &str) -> String {
-    if raw.contains("no such pane") {
+    if raw.contains("is still closing") {
+        "session is closing, retry".to_string()
+    } else if raw.contains("no such pane") {
         "mux pane does not exist".to_string()
     } else if raw.contains("is out of range") {
         "session id is out of range".to_string()

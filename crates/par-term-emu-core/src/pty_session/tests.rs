@@ -2931,7 +2931,8 @@ fn pty_recording_holds_each_output_chunk_once() {
     let mut session = PtySession::new(80, 24, 100);
     session.terminal().write().start_recording(None);
     session.spawn("/bin/sh", &["-c", "echo ONE"]).unwrap();
-    session.wait().unwrap();
+    // Before wait(): reaping marks the session stopped, and wait_until then
+    // gives up on output the reader has not applied yet.
     assert!(
         session
             .update_waiter()
@@ -2940,6 +2941,7 @@ fn pty_recording_holds_each_output_chunk_once() {
                 .contains("ONE")),
         "no output"
     );
+    session.wait().unwrap();
     let recording = session.terminal().write().stop_recording().unwrap();
     let output: Vec<u8> = recording
         .events
@@ -3233,4 +3235,39 @@ mod blocked_input {
         });
         assert_writer_fails(pid, &failure, blocked_at);
     }
+}
+
+/// The applied-output hook sees each chunk with the terminal still
+/// write-locked, then the end of output with no lock held.
+#[cfg(unix)]
+#[test]
+fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
+    let mut session = PtySession::new(80, 24, 100);
+    let terminal = session.terminal();
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.set_applied_output_callback(std::sync::Arc::new(move |data, size| {
+        let locked = terminal.try_read().is_none();
+        let _ = tx.send((data.map(<[u8]>::to_vec), locked, size));
+    }));
+    session
+        .spawn("/bin/sh", &["-c", "printf hello"])
+        .expect("spawn");
+    let mut seen = Vec::new();
+    loop {
+        let (data, locked, size) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("end of output");
+        assert_eq!(size, (80, 24));
+        match data {
+            Some(data) => {
+                assert!(locked, "applied output reported without the lock");
+                seen.extend(data);
+            }
+            None => {
+                assert!(!locked, "the end was reported under the lock");
+                break;
+            }
+        }
+    }
+    assert_eq!(seen, b"hello");
 }

@@ -103,6 +103,22 @@ impl FrameBuffers {
         (self.width, self.height)
     }
 
+    /// Mark the border and link ids painted from `pane` as unknown: its
+    /// terminal was replaced, and the new one numbers its own from the
+    /// start, so the next diff must re-emit those cells.
+    pub(super) fn forget_pane_refs(&mut self, pane: u32) {
+        for border in &mut self.borders {
+            if border.pane == pane && border.id != 0 {
+                border.id = u32::MAX;
+            }
+        }
+        for link in &mut self.links {
+            if link.pane == pane && link.id != 0 {
+                link.id = u32::MAX;
+            }
+        }
+    }
+
     /// Open the next frame: `false` when the composite is clean (the
     /// caller hands back an empty diff). Otherwise consume the stale
     /// mark and make `buffer` the painting surface: the last frame

@@ -176,16 +176,17 @@ impl PaneRenderer {
         self.frames.dirty = true;
     }
 
-    /// Feed a pane's `refresh-client -t` replay. The replay rebuilds the
-    /// grid from the daemon's screen state, which carries no images, so
-    /// the graphics the mirror held are dropped first — kept, they would
-    /// sit at their pre-replay rows over the rebuilt (scrolled, reflowed)
-    /// text.
-    pub(crate) fn feed_replay(&mut self, pane: u32, bytes: &[u8]) {
-        if let Some(emulator) = self.emulators.get_mut(&pane) {
-            emulator.clear_graphics();
-        }
-        self.feed_output(pane, bytes);
+    /// Feed a pane's `refresh-client -t` replay ([`PaneEmulator::replay`]):
+    /// the rebuilt emulator holds no images, since the replay carries none.
+    /// Returns the lines a held view's history grew by.
+    pub(crate) fn feed_replay(&mut self, pane: u32, bytes: &[u8]) -> usize {
+        let Some(emulator) = self.emulators.get_mut(&pane) else {
+            return 0;
+        };
+        let grew = emulator.replay(bytes);
+        self.frames.forget_pane_refs(pane);
+        self.frames.dirty = true;
+        grew
     }
 
     /// Drop every mirror's graphics (a re-seed replaced the view): the

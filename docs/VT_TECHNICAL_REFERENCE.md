@@ -697,6 +697,7 @@ ESC (Escape) sequences follow the pattern: `ESC final`
 **DECRC (ESC 8) restores:**
 - The saved cursor state (position and SGR attributes)
 - If nothing was saved, DECRC is a no-op
+- Cursor style (DECSCUSR) and visibility (DECTCEM) are not saved, so DECRC and leaving the alternate screen keep the current ones
 
 Character set, origin mode, and wrap flag are not part of the saved snapshot in this implementation.
 

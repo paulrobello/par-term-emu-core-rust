@@ -223,6 +223,7 @@ impl Grid {
                 None => abs,
             }
         };
+        self.forget_zone_order();
         for zone in &mut self.zones {
             zone.abs_row_start = follow(zone.abs_row_start);
             zone.abs_row_end = follow(zone.abs_row_end).max(zone.abs_row_start);

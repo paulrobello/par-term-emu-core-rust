@@ -12,6 +12,7 @@ mod basic;
 mod bookmarks;
 #[cfg(test)]
 mod border_reclaim;
+mod bounded_costs;
 #[cfg(test)]
 mod cell_border_export;
 #[cfg(test)]
@@ -22,6 +23,7 @@ mod clipboard;
 mod coverage_gaps;
 #[cfg(test)]
 mod cursor;
+mod cursor_look;
 #[cfg(test)]
 mod damage_props;
 #[cfg(test)]
@@ -50,6 +52,7 @@ mod replay_hyperlinks;
 mod replay_snapshot_tests;
 #[cfg(test)]
 mod resize_cursor;
+mod restore_round_trip;
 #[cfg(test)]
 mod scrolling;
 #[cfg(test)]

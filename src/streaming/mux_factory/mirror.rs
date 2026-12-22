@@ -7,12 +7,12 @@ use super::control::{
     MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
-use super::stream::forward;
+use super::stream::{forward, send_chunk};
 use crate::mux::{connect_local_stream, LocalStream};
 use crate::streaming::apply_inline_image;
 use crate::streaming::protocol::{ServerMessage, MAX_INLINE_IMAGE_BYTES};
 use crate::streaming::server::StreamingServer;
-use crate::streaming::session::{OutputChunk, StreamSessionState};
+use crate::streaming::session::{default_tab_stops, OutputChunk, StreamSessionState, RESIZE_UNIT};
 use crate::terminal::Terminal;
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
@@ -624,9 +624,14 @@ fn apply_workspace_target(
         term.reset();
         if term.size() != (target.cols, target.rows) {
             resized = true;
+            // Counted under the lock, for a joiner's cut.
+            link.output_applied
+                .fetch_add(RESIZE_UNIT, Ordering::Release);
             batches.push(term.resize_deferred(target.cols, target.rows));
         }
-        batches.push(term.process_deferred(target.screen.as_bytes()));
+        // After the resize, so the default stops cover the new width.
+        let seeded = default_tab_stops(target.cols) + &target.screen;
+        batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         // The re-seed's export generation re-arms the fence: chunks the
@@ -738,16 +743,16 @@ fn apply_workspace_target(
     }
     let restore = link.terminal.read().export_screen_restore_sequence();
     if resized {
-        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
-            server.send_to_session(
-                session_id,
-                ServerMessage::resize(target.cols as u16, target.rows as u16),
-            );
-        }
+        // Queued behind any output and resize still on its way out.
+        send_chunk(
+            link,
+            OutputChunk::resize(target.cols as u16, target.rows as u16),
+        );
     }
     // The old pane's partial UTF-8 and parser state cannot carry over.
     link.pending_utf8.lock().clear();
-    forward(link, format!("\x1bc{restore}").as_bytes(), None);
+    let tabs = default_tab_stops(target.cols);
+    forward(link, format!("\x1bc{tabs}{restore}").as_bytes(), None);
 }
 
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave
@@ -805,5 +810,252 @@ pub(super) fn reseed_after_respawn(
             publish_process_state(link, &format!("%{pane}"), false, None);
             crate::debug_error!("STREAMING", "respawn re-seed failed: {err}")
         }
+    }
+}
+
+#[cfg(test)]
+mod retarget_tests {
+    use super::super::stream::tests::buffering_link;
+    use super::*;
+    use crate::streaming::session::OutputCut;
+    use tokio::sync::broadcast::Receiver;
+
+    struct Viewer {
+        screen: Terminal,
+        rx: Receiver<ServerMessage>,
+        cut: OutputCut,
+    }
+
+    impl Viewer {
+        fn join(session: &StreamSessionState) -> Self {
+            let (connect, rx, cut) = session.join_output("viewer", false, false);
+            let ServerMessage::Connected {
+                cols,
+                rows,
+                initial_screen,
+                ..
+            } = connect
+            else {
+                panic!("connect message");
+            };
+            let mut screen = Terminal::new(cols.into(), rows.into());
+            screen.process(initial_screen.unwrap_or_default().as_bytes());
+            Self { screen, rx, cut }
+        }
+
+        /// Apply messages until the retargeted screen has arrived.
+        async fn catch_up(&mut self) {
+            loop {
+                let msg = tokio::time::timeout(Duration::from_secs(10), self.rx.recv())
+                    .await
+                    .expect("the restore arrives")
+                    .expect("broadcast open");
+                match self.cut.apply(msg) {
+                    Some(ServerMessage::Resize { cols, rows }) => {
+                        self.screen.resize(cols.into(), rows.into());
+                    }
+                    Some(ServerMessage::Output { data, .. }) => {
+                        self.screen.process(data.as_bytes());
+                        if data.contains("retargeted") {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The drain's shape for a mirror: apply under the lock, then forward.
+    fn printed(link: &MirrorLink, text: &str) {
+        link.terminal.write().process(text.as_bytes());
+        super::super::stream::forward(link, text.as_bytes(), None);
+    }
+
+    fn resized(link: &MirrorLink, cols: u16, rows: u16) {
+        {
+            let mut term = link.terminal.write();
+            link.output_applied
+                .fetch_add(RESIZE_UNIT, Ordering::Release);
+            term.resize(cols.into(), rows.into());
+        }
+        send_chunk(link, OutputChunk::resize(cols, rows));
+    }
+
+    /// A mirror's refresh cuts output and resizes still unsent, and those
+    /// already waiting in the viewer's receiver.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mirror_refresh_draws_nothing_twice() {
+        use crate::streaming::server::refresh_tests::Viewer;
+        for broadcast_first in [false, true] {
+            let link = buffering_link();
+            let server = Arc::new(StreamingServer::new(
+                Arc::clone(&link.terminal),
+                "127.0.0.1:0".to_string(),
+            ));
+            let session = server.get_session("default").expect("session");
+            *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
+            *link.sink.lock() = Sink::Live(session.get_output_sender());
+            let mut viewer = Viewer::join(&session);
+            let broadcast = || {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await });
+            };
+            if broadcast_first {
+                broadcast();
+            }
+            let producer = Arc::clone(&link);
+            tokio::task::spawn_blocking(move || {
+                for n in 0..40 {
+                    printed(&producer, &format!("line {n}\r\n"));
+                }
+                resized(&producer, 100, 30);
+                printed(&producer, "after\r\n");
+            })
+            .await
+            .expect("producer");
+            if broadcast_first {
+                while viewer.rx.len() < 3 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            viewer.refresh(&session);
+            if !broadcast_first {
+                broadcast();
+            }
+            let producer = Arc::clone(&link);
+            tokio::task::spawn_blocking(move || printed(&producer, "END\r\n"))
+                .await
+                .expect("producer");
+            viewer.catch_up(&session).await;
+            viewer.assert_matches(&link.terminal);
+        }
+    }
+
+    /// A retarget's resize stays behind a layout resize still queued, for a
+    /// viewer already there and for one joining between the two.
+    #[test]
+    fn a_retarget_resize_does_not_overtake_a_queued_layout_resize() {
+        let link = buffering_link();
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&link.terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.get_session("default").expect("session");
+        *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
+        *link.session.write() = Some(Arc::downgrade(&session));
+        *link.sink.lock() = Sink::Live(session.get_output_sender());
+        let mut early = Viewer::join(&session);
+
+        // A layout resize, queued as the drain queues it.
+        {
+            let mut term = link.terminal.write();
+            link.output_applied
+                .fetch_add(RESIZE_UNIT, Ordering::Release);
+            term.resize(100, 30);
+        }
+        send_chunk(&link, OutputChunk::resize(100, 30));
+        let mut between = Viewer::join(&session);
+
+        apply_workspace_target(
+            &link,
+            "default",
+            &Some(Arc::downgrade(&server)),
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 2,
+                window: "@1".to_string(),
+                cols: 60,
+                rows: 20,
+                status_line: String::new(),
+                screen: "retargeted".to_string(),
+                graphics: Vec::new(),
+                generation: None,
+            },
+        );
+
+        // Joining after the retarget, with all of it still queued.
+        let mut late = Viewer::join(&session);
+        forward(&link, b"END", None);
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let broadcaster = {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await })
+            };
+            let mut sizes = Vec::new();
+            for (name, viewer) in [("early", &mut early), ("between", &mut between)] {
+                viewer.catch_up().await;
+                sizes.push((name, viewer.screen.size()));
+                assert!(viewer.screen.content().contains("retargeted"), "{name}");
+            }
+            assert_eq!(sizes, [("early", (60, 20)), ("between", (60, 20))]);
+            // Its snapshot holds everything queued but the sentinel.
+            let next = loop {
+                let msg = tokio::time::timeout(Duration::from_secs(10), late.rx.recv())
+                    .await
+                    .expect("the sentinel arrives")
+                    .expect("broadcast open");
+                match late.cut.apply(msg) {
+                    Some(ServerMessage::Resize { cols, rows }) => break format!("{cols}x{rows}"),
+                    Some(ServerMessage::Output { data, .. }) => break data,
+                    _ => {}
+                }
+            };
+            assert_eq!(next, "END");
+            session.shutdown("done".into());
+            broadcaster.await.expect("broadcaster");
+        });
+    }
+
+    /// Tab stops one pane set do not follow the viewers to the next.
+    #[test]
+    fn a_retarget_drops_the_old_panes_tab_stops() {
+        let link = buffering_link();
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&link.terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.get_session("default").expect("session");
+        *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
+        *link.session.write() = Some(Arc::downgrade(&session));
+        *link.sink.lock() = Sink::Live(session.get_output_sender());
+        link.terminal.write().process(b"\x1b[3g\x1b[5G\x1bH\r");
+        let mut viewer = Viewer::join(&session);
+
+        apply_workspace_target(
+            &link,
+            "default",
+            &Some(Arc::downgrade(&server)),
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 2,
+                window: "@1".to_string(),
+                cols: 100,
+                rows: 24,
+                status_line: String::new(),
+                screen: "retargeted".to_string(),
+                graphics: Vec::new(),
+                generation: None,
+            },
+        );
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let broadcaster = {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await })
+            };
+            viewer.catch_up().await;
+            session.shutdown("done".into());
+            broadcaster.await.expect("broadcaster");
+        });
+        // Default stops, up to the new width.
+        let pane = Terminal::new(100, 24).get_tab_stops();
+        assert_eq!(link.terminal.read().get_tab_stops(), pane, "mirror");
+        assert_eq!(viewer.screen.get_tab_stops(), pane, "viewer");
+        viewer.screen.process(b"\r\t");
+        assert_eq!(viewer.screen.cursor().col, 8);
     }
 }

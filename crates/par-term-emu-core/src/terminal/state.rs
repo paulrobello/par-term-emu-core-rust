@@ -961,7 +961,9 @@ impl SavedCursorState {
     /// DECRC row).
     pub(crate) fn restore(&self, cursor: &mut Cursor, attrs: &mut TextAttributes) {
         if let Some(saved) = self.saved_cursor {
-            *cursor = saved;
+            // Visibility and style are the terminal's, as in xterm: DECRC
+            // does not bring back what they were at the save.
+            (cursor.col, cursor.row) = (saved.col, saved.row);
             attrs.fg = self.saved_fg;
             attrs.bg = self.saved_bg;
             attrs.underline_color = self.saved_underline_color;

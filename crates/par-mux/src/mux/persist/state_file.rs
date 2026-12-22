@@ -101,9 +101,41 @@ pub fn state_file_in(base: &Path, socket_path: &Path) -> PathBuf {
 pub struct StateLock {
     /// Keeps the `flock` alive; dropping it releases the claim.
     _file: Option<fs::File>,
+    /// The claimed state file, listed in [`HELD_STATE_LOCKS`] while held.
+    path: PathBuf,
+}
+
+/// State files this process holds the lock of. A second `flock` attempt
+/// cannot tell our own claim from another daemon's, so it is recorded.
+static HELD_STATE_LOCKS: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::Mutex::new(Vec::new());
+
+/// Whether this process holds `state_path`'s lock, which makes it the only
+/// daemon writing that state and its sidecar stores.
+pub(super) fn holds_state_lock(state_path: &Path) -> bool {
+    HELD_STATE_LOCKS
+        .lock()
+        .iter()
+        .any(|path| path == state_path)
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let mut held = HELD_STATE_LOCKS.lock();
+        if let Some(index) = held.iter().position(|path| *path == self.path) {
+            held.swap_remove(index);
+        }
+    }
 }
 
 impl StateLock {
+    fn claimed(file: fs::File, state_path: &Path) -> Self {
+        HELD_STATE_LOCKS.lock().push(state_path.to_path_buf());
+        Self {
+            _file: Some(file),
+            path: state_path.to_path_buf(),
+        }
+    }
+
     /// Name the current process as the holder. A lock taken before a fork
     /// names the parent until the serving child calls this.
     pub fn record_current_pid(&mut self) -> std::io::Result<()> {
@@ -184,7 +216,7 @@ fn acquire_state_lock_inner(state_path: &Path, wait: bool) -> std::io::Result<St
     let mut held = try_lock_exclusive(&file);
     if !wait {
         held?;
-        return Ok(StateLock { _file: Some(file) });
+        return Ok(StateLock::claimed(file, state_path));
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while held.is_err() && std::time::Instant::now() < deadline {
@@ -194,7 +226,7 @@ fn acquire_state_lock_inner(state_path: &Path, wait: bool) -> std::io::Result<St
     if held.is_err() {
         return Err(state_lock_refusal(state_path));
     }
-    let mut lock = StateLock { _file: Some(file) };
+    let mut lock = StateLock::claimed(file, state_path);
     lock.record_current_pid()?;
     Ok(lock)
 }
@@ -240,5 +272,30 @@ fn try_lock_exclusive(file: &fs::File) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Remove temp files a killed save left in one of `target`'s sidecar stores.
+/// Only under the state lock, only regular files (never through a symlink,
+/// the store directory included) whose names `is_ours` recognizes.
+pub(super) fn remove_leftover_temps(target: &Path, store: &Path, is_ours: fn(&str) -> bool) {
+    if !holds_state_lock(target) || !fs::symlink_metadata(store).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(store) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_str().is_some_and(is_ours)
+            && entry.file_type().is_ok_and(|kind| kind.is_file());
+        if !ours {
+            continue;
+        }
+        if let Err(err) = fs::remove_file(entry.path()) {
+            log::warn!(
+                "par-mux: leftover temp file {} could not be removed: {err}",
+                entry.path().display()
+            );
+        }
     }
 }

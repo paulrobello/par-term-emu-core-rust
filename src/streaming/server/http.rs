@@ -485,14 +485,28 @@ pub(super) fn is_local_origin(origin: &str) -> bool {
 }
 
 /// Extract the host portion of a URL authority, stripping the port.
-/// Handles IPv6 literals (`[::1]:8099` → `::1`).
+/// Handles IPv6 literals (`[::1]:8099` → `::1`). An authority that is not
+/// `host` or `host:port` (trailing bytes after `]`, userinfo, a port that is
+/// not digits) has no host: the empty string, which no allowlist holds.
 pub(super) fn host_of_authority(authority: &str) -> &str {
-    if let Some(rest) = authority.strip_prefix('[') {
-        rest.split(']').next().unwrap_or(rest)
-    } else if let Some((host, _port)) = authority.rsplit_once(':') {
+    let split = match authority.strip_prefix('[') {
+        Some(rest) => rest.split_once(']'),
+        None => {
+            let end = authority.find(':').unwrap_or(authority.len());
+            Some(authority.split_at(end))
+        }
+    };
+    let Some((host, rest)) = split else {
+        return "";
+    };
+    let port_ok = rest.is_empty()
+        || rest
+            .strip_prefix(':')
+            .is_some_and(|port| port.bytes().all(|b| b.is_ascii_digit()));
+    if port_ok {
         host
     } else {
-        authority
+        ""
     }
 }
 
@@ -585,7 +599,13 @@ impl StaticHostGuard {
     /// Build the guard for a bind address string (`host:port`). Active
     /// only when that address is loopback.
     pub(super) fn from_bind_addr(addr: &str) -> Self {
-        let bind_host = host_of_authority(addr).to_ascii_lowercase();
+        // Not `host_of_authority`: a bind string may name IPv6 unbracketed.
+        let bind_host = addr
+            .rsplit_once(':')
+            .map_or(addr, |(host, _)| host)
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
         let is_loopback = match addr.parse::<std::net::SocketAddr>() {
             Ok(socket) => socket.ip().is_loopback(),
             Err(_) => matches!(bind_host.as_str(), "localhost" | "127.0.0.1" | "::1"),
@@ -856,6 +876,56 @@ pub(super) async fn add_security_headers(
     res
 }
 
+/// What a request path names under the web root.
+#[cfg(feature = "streaming")]
+#[derive(Debug, Clone, Default)]
+pub(super) struct ResolvedWebFile {
+    file: Option<std::path::PathBuf>,
+    directory_index: bool,
+}
+
+/// Decode `path` and resolve it under `web_root`, following a directory to
+/// its `index.html` and refusing anything outside the root (ST-009).
+#[cfg(feature = "streaming")]
+pub(super) fn resolve_web_file(web_root: &str, path: &str) -> ResolvedWebFile {
+    let mut resolved = ResolvedWebFile::default();
+    let Ok(root) = std::fs::canonicalize(web_root) else {
+        return resolved;
+    };
+    let inside = |candidate: std::path::PathBuf| {
+        std::fs::canonicalize(candidate)
+            .ok()
+            .filter(|path| path.starts_with(&root))
+    };
+    let decoded = percent_decode_query_component(path);
+    let mut file = inside(root.join(decoded.trim_start_matches('/')));
+    if let Some(directory) = file.as_ref().filter(|path| path.is_dir()) {
+        resolved.directory_index = true;
+        file = inside(directory.join("index.html"));
+    }
+    resolved.file = file;
+    resolved
+}
+
+/// Whether the page login covers this request: an HTML document, judged on
+/// the decoded path and on the file it resolves to, never on the raw path
+/// alone.
+#[cfg(feature = "streaming")]
+pub(super) fn is_document(path: &str, resolved: &ResolvedWebFile) -> bool {
+    let html = |path: &std::path::Path| {
+        path.extension().is_some_and(|ext| {
+            ["html", "htm", "xhtml"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+    };
+    let decoded = percent_decode_query_component(path);
+    decoded.ends_with('/')
+        || resolved.directory_index
+        || html(std::path::Path::new(&decoded))
+        || resolved.file.as_deref().is_some_and(html)
+}
+
 /// The confined static file service for the web root (ST-009): tower-http's
 /// `ServeDir` follows symlinks, so a link planted in the web root published
 /// any file the server could read to unauthenticated clients. Here every
@@ -875,30 +945,15 @@ pub(super) async fn serve_web_root_file(
     if req.method() != axum::http::Method::GET {
         return (StatusCode::METHOD_NOT_ALLOWED, "GET only").into_response();
     }
-    let root_canon = match std::fs::canonicalize(&server.config.web_root) {
-        Ok(root) => root,
-        Err(_) => return not_found(),
+    // The page-auth layer resolves first, so the file it judged is the file
+    // served.
+    let resolved = match req.extensions().get::<ResolvedWebFile>() {
+        Some(resolved) => resolved.clone(),
+        None => resolve_web_file(&server.config.web_root, req.uri().path()),
     };
-    let decoded = percent_decode_query_component(req.uri().path());
-    let rel = decoded.trim_start_matches('/');
-    let mut full = root_canon.join(rel);
-    let mut canonical = match std::fs::canonicalize(&full) {
-        Ok(path) => path,
-        Err(_) => return not_found(),
-    };
-    if !canonical.starts_with(&root_canon) {
+    let Some(canonical) = resolved.file else {
         return not_found();
-    }
-    if canonical.is_dir() {
-        full = canonical.join("index.html");
-        canonical = match std::fs::canonicalize(&full) {
-            Ok(path) => path,
-            Err(_) => return not_found(),
-        };
-        if !canonical.starts_with(&root_canon) {
-            return not_found();
-        }
-    }
+    };
     let Ok(meta) = std::fs::metadata(&canonical) else {
         return not_found();
     };
@@ -1238,9 +1293,22 @@ pub(super) async fn stats_ws_handler(
     }
 
     // Note: API key auth is handled by the basic_auth middleware if configured
-    let interval_secs = server.config.system_stats_interval_secs.max(1);
+    let interval_secs = server
+        .config
+        .system_stats_interval_secs
+        .clamp(1, MAX_STATS_INTERVAL_SECS);
 
     let peer = connect_info.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr);
+    // A stats viewer is a client like any other: same cap, same 503.
+    if server.client_count() >= server.max_clients() {
+        log::warn!(
+            "[STREAMING] Max clients reached ({}), rejecting stats connection from {}",
+            server.max_clients(),
+            peer_display(peer)
+        );
+        return (StatusCode::SERVICE_UNAVAILABLE, "server full").into_response();
+    }
+    let timing = super::ws_session::keepalive_timing(server.config.keepalive_interval);
     log::info!(
         "[STREAMING] stats WebSocket connection accepted: peer={}",
         peer_display(peer)
@@ -1248,10 +1316,24 @@ pub(super) async fn stats_ws_handler(
 
     ws.max_message_size(WS_MAX_MESSAGE_SIZE)
         .max_frame_size(WS_MAX_FRAME_SIZE)
-        .on_upgrade(move |socket| async move {
+        .on_upgrade(move |mut socket| async move {
+            // Another connection may have taken the last slot since the check.
+            if !server.try_add_client() {
+                let _ = socket
+                    .send(axum::extract::ws::Message::Close(Some(
+                        axum::extract::ws::CloseFrame {
+                            code: 1013,
+                            reason: "server full".into(),
+                        },
+                    )))
+                    .await;
+                return;
+            }
+            // Only after the slot is taken: the guard's drop gives it back.
+            let _slot = GlobalClientGuard { server: &server };
             tokio::select! {
                 _ = server.shutdown_requested() => {}
-                result = handle_stats_websocket(socket, interval_secs) => {
+                result = handle_stats_websocket(socket, interval_secs, timing) => {
                     if let Err(e) = result {
                         crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
                     }
@@ -1261,11 +1343,16 @@ pub(super) async fn stats_ws_handler(
         .into_response()
 }
 
+/// Longest stats interval honoured; larger settings are cut to it.
+#[cfg(feature = "streaming")]
+const MAX_STATS_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
 /// Handle stats-only WebSocket connection
 #[cfg(feature = "streaming")]
 pub(super) async fn handle_stats_websocket(
     socket: axum::extract::ws::WebSocket,
     interval_secs: u64,
+    keepalive: Option<(std::time::Duration, std::time::Duration)>,
 ) -> Result<()> {
     use axum::extract::ws::Message as AxumMessage;
     use futures_util::{SinkExt, StreamExt};
@@ -1294,6 +1381,12 @@ pub(super) async fn handle_stats_websocket(
 
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
     interval.tick().await; // Skip first tick
+
+    // A send to a client that stopped reading blocks; without a bound it
+    // would also stop the deadline below from being checked.
+    let send_limit = keepalive.map_or(std::time::Duration::from_secs(30), |(_, limit)| limit);
+    let mut ping = keepalive.map(|(every, _)| tokio::time::interval(every));
+    let mut last_inbound = tokio::time::Instant::now();
 
     loop {
         tokio::select! {
@@ -1330,7 +1423,7 @@ pub(super) async fn handle_stats_websocket(
                         "is_removable": d.is_removable(),
                     })).collect::<Vec<_>>(),
                     "networks": networks.iter().map(|(name, data)| serde_json::json!({
-                        "name": name,
+                        "name": name.to_string_lossy(),
                         "received_bytes": data.received(),
                         "transmitted_bytes": data.transmitted(),
                         "total_received_bytes": data.total_received(),
@@ -1357,17 +1450,26 @@ pub(super) async fn handle_stats_websocket(
                 });
 
                 let json = serde_json::to_string(&stats).unwrap_or_default();
-                if sender.send(AxumMessage::Text(json.into())).await.is_err() {
-                    break; // Client disconnected
+                let send = sender.send(AxumMessage::Text(json.into()));
+                if !matches!(tokio::time::timeout(send_limit, send).await, Ok(Ok(()))) {
+                    break; // Disconnected or not reading
+                }
+            }
+            _ = async { ping.as_mut().expect("guarded").tick().await }, if ping.is_some() => {
+                if last_inbound.elapsed() > send_limit {
+                    break;
+                }
+                let send = sender.send(AxumMessage::Ping(Default::default()));
+                if !matches!(tokio::time::timeout(send_limit, send).await, Ok(Ok(()))) {
+                    break;
                 }
             }
             msg = receiver.next() => {
+                last_inbound = tokio::time::Instant::now();
                 match msg {
-                    Some(Ok(AxumMessage::Close(_))) | None => break,
-                    Some(Ok(AxumMessage::Ping(data))) => {
-                        let _ = sender.send(AxumMessage::Pong(data)).await;
-                    }
-                    _ => {} // Ignore other messages
+                    Some(Ok(AxumMessage::Close(_))) | Some(Err(_)) | None => break,
+                    // The WebSocket layer answers pings itself.
+                    _ => {}
                 }
             }
         }

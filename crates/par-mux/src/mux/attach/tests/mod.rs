@@ -20,6 +20,7 @@ mod panels_and_reload;
 mod passthrough_switching;
 mod prefix_and_resync;
 mod replay_fence;
+mod replay_reset;
 mod status_snapshot_and_targets;
 mod targets;
 

@@ -2235,6 +2235,32 @@ async fn shutdown_closes_the_listener_and_ends_clients() {
     }
 }
 
+/// A viewer's reset keeps its custom tab stops; a refresh and a join must
+/// both put the session's back.
+#[tokio::test]
+async fn a_reused_viewer_gets_the_sessions_tab_stops() {
+    let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+    let session = StreamSessionState::new("tabs".to_string(), Arc::clone(&terminal), None, true);
+    let ServerMessage::Connected { initial_screen, .. } = session.join_output("v", false, false).0
+    else {
+        panic!("connect message");
+    };
+    let replies = StreamingServer::build_refresh_replies(&terminal.read(), false);
+    let ServerMessage::Refresh { screen_content, .. } = &replies[0] else {
+        panic!("first reply is the refresh");
+    };
+    for content in [
+        initial_screen.expect("initial screen"),
+        screen_content.clone(),
+    ] {
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(b"\x1b[3g\x1b[5G\x1bH\r\x1bc");
+        viewer.process(content.as_bytes());
+        viewer.process(b"\r\t");
+        assert_eq!(viewer.cursor().col, 8);
+    }
+}
+
 /// RC-030: a refresh applied to a reset terminal keeps the modes, the cursor
 /// and the scrollback.
 #[test]
@@ -2245,7 +2271,7 @@ fn refresh_restores_modes_cursor_and_scrollback() {
     }
     source.process(b"\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[10;20H");
     let source = Arc::new(RwLock::new(source));
-    let replies = StreamingServer::build_refresh_replies(&source, false);
+    let replies = StreamingServer::build_refresh_replies(&source.read(), false);
     let ServerMessage::Refresh { screen_content, .. } = &replies[0] else {
         panic!("first reply is the refresh");
     };
@@ -2273,7 +2299,7 @@ fn oversized_refresh_drops_oldest_history_first() {
         source.process(format!("{i:0>180}\r\n").as_bytes());
     }
     let source = Arc::new(RwLock::new(source));
-    let replies = StreamingServer::build_refresh_replies(&source, false);
+    let replies = StreamingServer::build_refresh_replies(&source.read(), false);
     let ServerMessage::Refresh { screen_content, .. } = &replies[0] else {
         panic!("first reply is the refresh");
     };

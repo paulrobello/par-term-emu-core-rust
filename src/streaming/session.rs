@@ -16,7 +16,7 @@ use crate::streaming::protocol::{
 };
 use crate::terminal::Terminal;
 use parking_lot::{Mutex, RwLock};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,15 +133,27 @@ pub struct OutputChunk {
     /// the damage authoritative (empty `damage` = no viewport row
     /// changed); `None` = no damage information.
     pub damage_generation: Option<u64>,
+    /// A size change, queued in order with the output around it. A chunk
+    /// that carries one carries no output.
+    pub(crate) resize: Option<(u16, u16)>,
 }
 
 impl OutputChunk {
+    /// The terminal changed size here in the output stream.
+    pub fn resize(cols: u16, rows: u16) -> Self {
+        Self {
+            resize: Some((cols, rows)),
+            ..Self::plain(String::new())
+        }
+    }
+
     /// A chunk without damage information.
     pub fn plain(data: String) -> Self {
         Self {
             data,
             damage: Vec::new(),
             damage_generation: None,
+            resize: None,
         }
     }
 
@@ -155,6 +167,7 @@ impl OutputChunk {
                 .map(|(start_row, end_row)| DamageRange { start_row, end_row })
                 .collect(),
             damage_generation: Some(generation),
+            resize: None,
         }
     }
 
@@ -195,6 +208,109 @@ impl OutputChunk {
 /// chunk carried damage.
 type DamageBatch = Option<Option<(u64, Vec<DamageRange>)>>;
 
+/// The one path from a locally owned terminal to a session's broadcaster.
+///
+/// [`Self::applied`] and [`Self::resize`] only queue, so they can run under
+/// the terminal's write lock: queue order is then apply order. [`Self::pump`]
+/// sends the queue on and may block.
+#[derive(Debug)]
+pub struct OutputProducer {
+    sender: mpsc::Sender<OutputChunk>,
+    /// Shared with the session: the text queued so far, for a joiner's cut.
+    applied: Arc<AtomicU64>,
+    state: Mutex<ProducerState>,
+    /// Held across a pop and its send, so two pumps cannot reorder.
+    pump: Mutex<()>,
+}
+
+#[derive(Debug)]
+struct ProducerState {
+    queue: VecDeque<OutputChunk>,
+    /// The trailing bytes of a UTF-8 sequence the last read cut in two.
+    pending_utf8: Vec<u8>,
+    size: (usize, usize),
+}
+
+impl OutputProducer {
+    /// Queue the output just applied to the terminal, now `size` large.
+    pub fn applied(&self, data: &[u8], size: (usize, usize)) {
+        let mut state = self.state.lock();
+        if !data.is_empty() {
+            state.pending_utf8.extend_from_slice(data);
+            let text = take_complete_utf8(&mut state.pending_utf8);
+            self.push_text(&mut state, text);
+        }
+        if state.size != size {
+            self.push_resize(&mut state, size);
+        }
+    }
+
+    /// Queue an announcement of `size` even though it did not change.
+    pub fn resize(&self, size: (usize, usize)) {
+        let mut state = self.state.lock();
+        self.push_resize(&mut state, size);
+    }
+
+    /// The output ended: a held partial sequence becomes U+FFFD.
+    pub fn finish(&self) {
+        let mut state = self.state.lock();
+        let tail = std::mem::take(&mut state.pending_utf8);
+        self.push_text(&mut state, String::from_utf8_lossy(&tail).into_owned());
+    }
+
+    fn push_resize(&self, state: &mut ProducerState, size: (usize, usize)) {
+        state.size = size;
+        self.applied.fetch_add(RESIZE_UNIT, Ordering::Release);
+        state
+            .queue
+            .push_back(OutputChunk::resize(size.0 as u16, size.1 as u16));
+    }
+
+    fn push_text(&self, state: &mut ProducerState, text: String) {
+        if !text.is_empty() {
+            self.applied.fetch_add(text.len() as u64, Ordering::Release);
+            state.queue.push_back(OutputChunk::plain(text));
+        }
+    }
+
+    /// Send everything queued, waiting while the channel is full. Never call
+    /// this from an async task or with the terminal locked.
+    pub fn pump(&self) {
+        let _order = self.pump.lock();
+        loop {
+            let next = self.state.lock().queue.pop_front();
+            let Some(chunk) = next else { break };
+            if self.sender.blocking_send(chunk).is_err() {
+                self.state.lock().queue.clear();
+                break;
+            }
+        }
+    }
+}
+
+/// Decode all of `pending` except an unfinished sequence at its end.
+fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
+    let mut end = 0;
+    for chunk in pending.utf8_chunks() {
+        end += chunk.valid().len();
+        let invalid = chunk.invalid();
+        // An error at the very end that more bytes could still complete.
+        let unfinished = !invalid.is_empty()
+            && end + invalid.len() == pending.len()
+            && std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none());
+        if !unfinished {
+            end += invalid.len();
+        }
+    }
+    let text = String::from_utf8_lossy(&pending[..end]).into_owned();
+    pending.drain(..end);
+    text
+}
+
+/// One resize in the `output_applied` / `output_sent` counts, which hold the
+/// number of queued resizes above the text bytes so one atomic read sees both.
+pub(crate) const RESIZE_UNIT: u64 = 1 << 40;
+
 /// The output text a joining viewer's snapshot already holds, still to
 /// arrive on its subscription. [`StreamSessionState::join_output`] sizes it;
 /// [`OutputCut::apply`] drops it from the head of the stream so the first
@@ -202,6 +318,11 @@ type DamageBatch = Option<Option<(u64, Vec<DamageRange>)>>;
 #[derive(Debug, Default)]
 pub(crate) struct OutputCut {
     skip: u64,
+    /// Resizes still to arrive that the snapshot's size already reflects.
+    resizes: u64,
+    /// Messages already in the viewer's receiver when the snapshot was
+    /// taken: their output and resizes are all in it. They come first.
+    queued: usize,
 }
 
 impl OutputCut {
@@ -209,6 +330,18 @@ impl OutputCut {
     /// trimmed frame loses its damage fields (the client full-scans); a
     /// frame the snapshot covers whole is dropped.
     pub(crate) fn apply(&mut self, msg: ServerMessage) -> Option<ServerMessage> {
+        if self.queued > 0 {
+            self.queued -= 1;
+            let covered = matches!(
+                msg,
+                ServerMessage::Output { .. } | ServerMessage::Resize { .. }
+            );
+            return (!covered).then_some(msg);
+        }
+        if self.resizes > 0 && matches!(msg, ServerMessage::Resize { .. }) {
+            self.resizes -= 1;
+            return None;
+        }
         if self.skip == 0 {
             return Some(msg);
         }
@@ -230,11 +363,6 @@ impl OutputCut {
             None,
             Vec::new(),
         ))
-    }
-
-    /// A lag resync replaces the screen outright: nothing is left to cut.
-    pub(crate) fn reset(&mut self) {
-        self.skip = 0;
     }
 }
 
@@ -338,6 +466,16 @@ pub struct StreamSessionState {
     upload_owner: parking_lot::Mutex<Option<uuid::Uuid>>,
     /// Per-session metrics
     pub metrics: SessionMetrics,
+}
+
+/// Puts default tab stops back after a reset: our terminal keeps custom ones
+/// across RIS, and a restore sequence names only stops that differ.
+pub(crate) fn default_tab_stops(cols: usize) -> String {
+    let stops: String = (0..cols)
+        .step_by(8)
+        .map(|col| format!("\x1b[{}G\x1bH", col + 1))
+        .collect();
+    format!("\x1b[3g{stops}\r")
 }
 
 impl StreamSessionState {
@@ -724,7 +862,8 @@ impl StreamSessionState {
         let (cols, rows) = terminal.size();
 
         let initial_screen = if self.send_initial_screen {
-            Some(terminal.export_screen_restore_sequence())
+            // A client may reuse a reset terminal, which keeps its tab stops.
+            Some(default_tab_stops(cols) + &terminal.export_screen_restore_sequence())
         } else {
             None
         };
@@ -755,34 +894,7 @@ impl StreamSessionState {
         };
         let mok_mode = Some(terminal.modify_other_keys_mode() as u32);
 
-        let store = terminal.all_graphics();
-        let graphics_panes = self.graphics_panes.read().clone();
-        let mut graphics: Vec<InlineImageFrame> = Vec::new();
-        let mut replay_bytes = 0usize;
-        for graphic in store.iter().rev() {
-            if graphics.len() >= MAX_CONNECT_REPLAY_FRAMES {
-                break;
-            }
-            let Some(mut frame) = inline_image_frame_struct(&terminal, graphic.id, None) else {
-                continue;
-            };
-            if let Some(panes) = &graphics_panes {
-                frame.pane = panes.lock().get(&graphic.id).cloned();
-            }
-            if replay_bytes + frame.data.len() > MAX_CONNECT_REPLAY_BYTES {
-                break;
-            }
-            replay_bytes += frame.data.len();
-            graphics.push(frame);
-        }
-        let skipped = store.len() - graphics.len();
-        if skipped > 0 {
-            crate::debug_error!(
-                "STREAMING",
-                "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {MAX_CONNECT_REPLAY_BYTES})",
-                store.len()
-            );
-        }
+        let graphics = self.graphics_replay(&terminal);
 
         let handshake_id = match &*self.connected_pane.read() {
             Some(pane) => format!("pane-{}", *pane.lock()),
@@ -831,8 +943,112 @@ impl StreamSessionState {
             (self.broadcast_tx.subscribe(), *sent)
         };
         let (connect, applied) = self.connect_message_at(client_id, readonly, allow_pane_create);
-        let skip = applied.map_or(0, |applied| applied.saturating_sub(sent));
-        (connect, rx, OutputCut { skip })
+        // The counts wrap, so only their difference means anything; a
+        // negative one (output sent without being counted) cuts nothing.
+        let covered = applied
+            .map(|applied| applied.wrapping_sub(sent))
+            .filter(|&covered| covered <= u64::MAX / 2)
+            .unwrap_or(0);
+        let cut = OutputCut {
+            skip: covered % RESIZE_UNIT,
+            resizes: covered / RESIZE_UNIT,
+            queued: 0,
+        };
+        (connect, rx, cut)
+    }
+
+    /// Snapshot the terminal again for a viewer that keeps its subscription
+    /// `rx` (a refresh, a lag resync), with the cut that replaces its old
+    /// one: everything already in `rx`, then the output applied but not yet
+    /// broadcast. `snapshot` runs under the terminal lock.
+    ///
+    /// The broadcast position is read first, so nothing sent in between can
+    /// be lost. A receiver that has lagged reports more than it holds, and
+    /// its next `recv` fails with `Lagged`, which replaces this cut.
+    pub(crate) fn resnapshot<T>(
+        &self,
+        rx: &broadcast::Receiver<ServerMessage>,
+        snapshot: impl FnOnce(&Terminal) -> T,
+    ) -> (T, OutputCut) {
+        let (sent, queued) = {
+            let sent = self.output_sent.lock();
+            (*sent, rx.len())
+        };
+        let terminal = self.terminal.read();
+        let cut = self
+            .output_applied
+            .read()
+            .as_ref()
+            .map(|applied| applied.load(Ordering::Acquire).wrapping_sub(sent))
+            .filter(|&covered| covered <= u64::MAX / 2)
+            .map(|covered| OutputCut {
+                skip: covered % RESIZE_UNIT,
+                resizes: covered / RESIZE_UNIT,
+                queued,
+            })
+            .unwrap_or_default();
+        (snapshot(&terminal), cut)
+    }
+
+    /// The frames for a viewer that lagged, and the cut for what follows. A
+    /// counted session leads with the size, since the covered resizes are
+    /// dropped and the restore carries none.
+    pub(crate) fn lag_resync(
+        &self,
+        rx: &broadcast::Receiver<ServerMessage>,
+    ) -> (Vec<ServerMessage>, OutputCut) {
+        self.resnapshot(rx, |terminal| {
+            let mut frames = Vec::new();
+            if self.output_applied.read().is_some() {
+                let (cols, rows) = terminal.size();
+                frames.push(ServerMessage::resize(cols as u16, rows as u16));
+            }
+            frames.extend(self.lag_resync_frames_locked(terminal));
+            frames
+        })
+    }
+
+    /// Everything applied has been broadcast.
+    #[cfg(test)]
+    pub(crate) fn all_sent(&self) -> bool {
+        let sent = *self.output_sent.lock();
+        let applied = self.output_applied.read();
+        applied
+            .as_ref()
+            .is_some_and(|applied| applied.load(Ordering::Acquire) == sent)
+    }
+
+    /// The stored graphics as frames, newest first, within the connect caps.
+    fn graphics_replay(&self, terminal: &Terminal) -> Vec<InlineImageFrame> {
+        let store = terminal.all_graphics();
+        let graphics_panes = self.graphics_panes.read().clone();
+        let mut graphics: Vec<InlineImageFrame> = Vec::new();
+        let mut replay_bytes = 0usize;
+        for graphic in store.iter().rev() {
+            if graphics.len() >= MAX_CONNECT_REPLAY_FRAMES {
+                break;
+            }
+            let Some(mut frame) = inline_image_frame_struct(terminal, graphic.id, None) else {
+                continue;
+            };
+            if let Some(panes) = &graphics_panes {
+                frame.pane = panes.lock().get(&graphic.id).cloned();
+            }
+            if replay_bytes + frame.data.len() > MAX_CONNECT_REPLAY_BYTES {
+                break;
+            }
+            replay_bytes += frame.data.len();
+            graphics.push(frame);
+        }
+        let skipped = store.len() - graphics.len();
+        if skipped > 0 {
+            crate::debug_error!(
+                "STREAMING",
+                "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {MAX_CONNECT_REPLAY_BYTES})",
+                store.len()
+            );
+        }
+        graphics
     }
 
     /// The full-screen resync frame a client that lost broadcast frames
@@ -847,15 +1063,19 @@ impl StreamSessionState {
     /// damage generation, so the client full-scans instead of trusting a
     /// stale row map.
     pub fn screen_resync_frame(&self) -> ServerMessage {
-        ServerMessage::output_with_damage(
-            self.terminal.read().export_screen_restore_sequence(),
-            None,
-            Vec::new(),
-        )
+        Self::screen_resync_locked(&self.terminal.read())
+    }
+
+    fn screen_resync_locked(terminal: &Terminal) -> ServerMessage {
+        // The restore describes a fresh terminal, so reset the stale one
+        // first: modes turned off in the lost frames would otherwise stay.
+        let restore = terminal.export_screen_restore_sequence();
+        let tabs = default_tab_stops(terminal.size().0);
+        ServerMessage::output_with_damage(format!("\x1bc{tabs}{restore}"), None, Vec::new())
     }
 
     /// The whole-replacement frames a client that lagged the broadcast
-    /// receives before the queued replay resumes (card 01a1ce56): the
+    /// receives before the rest of the stream (card 01a1ce56): the
     /// screen, its borders, the mux pane-size status, the pane's process
     /// lifecycle, and viewer presence. Every frame is a whole replacement or
     /// a stored snapshot, so send-then-overwrite converges — dropped
@@ -863,9 +1083,15 @@ impl StreamSessionState {
     /// snapshots.
     #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub fn lag_resync_frames(&self) -> Vec<ServerMessage> {
-        let mut frames = Vec::with_capacity(5);
-        frames.push(self.screen_resync_frame());
-        if let Some(borders) = self.border_snapshot_message() {
+        self.lag_resync_frames_locked(&self.terminal.read())
+    }
+
+    fn lag_resync_frames_locked(&self, terminal: &Terminal) -> Vec<ServerMessage> {
+        let mut frames = vec![Self::screen_resync_locked(terminal)];
+        // The reset dropped the viewer's images too.
+        let graphics = self.graphics_replay(terminal);
+        frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
+        if let Some(borders) = Self::border_snapshot_message_locked(terminal) {
             frames.push(borders);
         }
         if let Some(status) = self.pane_size_status() {
@@ -1199,6 +1425,23 @@ impl StreamSessionState {
         }
     }
 
+    /// The producer for a session that owns its terminal. It counts output
+    /// for joining viewers, so route all of the session's output through it.
+    pub fn output_producer(&self) -> Arc<OutputProducer> {
+        let applied = Arc::new(AtomicU64::new(0));
+        *self.output_applied.write() = Some(Arc::clone(&applied));
+        Arc::new(OutputProducer {
+            sender: self.output_tx.clone(),
+            applied,
+            state: Mutex::new(ProducerState {
+                queue: VecDeque::new(),
+                pending_utf8: Vec::new(),
+                size: self.terminal.read().size(),
+            }),
+            pump: Mutex::new(()),
+        })
+    }
+
     /// Get a clone of the output sender channel. Chunks may carry damage
     /// ([`OutputChunk::with_damage`]); damage-less chunks are the
     /// conservative default (no damage fields on the wire).
@@ -1266,6 +1509,19 @@ impl StreamSessionState {
                 msg = rx.recv() => {
                     match msg {
                         Some(chunk) => {
+                            if let Some((cols, rows)) = chunk.resize {
+                                // Output applied before the resize goes first.
+                                if !buffer.is_empty() || batch.is_some() {
+                                    self.flush_output_batch(&mut buffer, &mut batch);
+                                    last_flush = tokio::time::Instant::now();
+                                }
+                                {
+                                    let mut sent = self.output_sent.lock();
+                                    self.broadcast(ServerMessage::resize(cols, rows));
+                                    *sent = sent.wrapping_add(RESIZE_UNIT);
+                                }
+                                continue;
+                            }
                             if !chunk.data.is_empty() || chunk.damage_generation.is_some() {
                                 #[cfg(feature = "mux")]
                                 if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
@@ -1276,7 +1532,7 @@ impl StreamSessionState {
                                     {
                                         let mut sent = self.output_sent.lock();
                                         self.broadcast(ServerMessage::output_with_damage(chunk.data, None, Vec::new()));
-                                        *sent += ris_len;
+                                        *sent = sent.wrapping_add(ris_len);
                                     }
                                     // RIS invalidates the old border table and rows even when
                                     // the replacement screen has no borders.
@@ -1330,6 +1586,9 @@ impl StreamSessionState {
                 }
             }
         }
+        // Nothing drains the queue now: fail the producers' sends rather
+        // than leave them parked on a full channel.
+        rx.close();
     }
 
     /// Emit `buffer` as one `output` frame with the batch's merged damage,
@@ -1346,7 +1605,7 @@ impl StreamSessionState {
         {
             let mut sent = self.output_sent.lock();
             self.broadcast(msg);
-            *sent += data_len as u64;
+            *sent = sent.wrapping_add(data_len as u64);
         }
         if let Some(msg) = self.border_update_message() {
             self.broadcast(msg);
@@ -1714,6 +1973,366 @@ mod tests {
 
     /// Highest and lowest `L<n>` counter in `text`, plus whether the
     /// counters it holds run consecutively.
+    #[test]
+    fn a_split_character_waits_and_a_bad_byte_does_not() {
+        let cases: [(&[u8], &str, &[u8]); 6] = [
+            (b"a\xe2\x94", "a", b"\xe2\x94"),
+            (b"a\xff", "a\u{FFFD}", b""),
+            (b"\xffz", "\u{FFFD}z", b""),
+            (b"\xe2z", "\u{FFFD}z", b""),
+            (b"\xc0\xaf", "\u{FFFD}\u{FFFD}", b""),
+            (b"\xf0\x9f\x98", "", b"\xf0\x9f\x98"),
+        ];
+        for (input, text, held) in cases {
+            let mut pending = input.to_vec();
+            assert_eq!(take_complete_utf8(&mut pending), text, "{input:?}");
+            assert_eq!(pending, held, "{input:?}");
+        }
+    }
+
+    fn producing_session() -> (Arc<StreamSessionState>, Arc<RwLock<Terminal>>) {
+        let terminal = Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 10_000)));
+        let session = Arc::new(StreamSessionState::new(
+            "producer".into(),
+            Arc::clone(&terminal),
+            None,
+            true,
+        ));
+        (session, terminal)
+    }
+
+    /// Output text and resizes as a viewer receives them, neighbouring text
+    /// joined.
+    async fn received(rx: &mut broadcast::Receiver<ServerMessage>, until: &str) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut text = false;
+        while !seen.last().is_some_and(|s| s.ends_with(until)) {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {until:?}: {seen:?}"))
+                .expect("broadcast open");
+            match msg {
+                ServerMessage::Output { data, .. } => {
+                    match seen.last_mut().filter(|_| text) {
+                        Some(last) => last.push_str(&data),
+                        None => seen.push(data),
+                    }
+                    text = true;
+                }
+                ServerMessage::Resize { cols, rows } => {
+                    seen.push(format!("{cols}x{rows}"));
+                    text = false;
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// Output, a resize and the tail of a cut character reach the viewer in
+    /// the order they happened. Everything is queued before the broadcaster
+    /// starts, so no timing decides the order.
+    #[tokio::test]
+    async fn resizes_and_held_tails_keep_their_place_in_the_stream() {
+        let (session, _terminal) = producing_session();
+        let producer = session.output_producer();
+        let mut rx = session.broadcast_tx.subscribe();
+        producer.applied(b"before\xe2\x94", (80, 24));
+        producer.applied(b"\x80", (80, 24));
+        producer.applied(&[], (100, 30));
+        producer.applied(b"cut\xe2", (100, 30));
+        producer.finish();
+        producer.applied(b"next", (100, 30));
+        let pump = Arc::clone(&producer);
+        tokio::task::spawn_blocking(move || pump.pump())
+            .await
+            .expect("pump");
+        let broadcaster = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.output_broadcaster_loop().await })
+        };
+        assert_eq!(
+            received(&mut rx, "next").await,
+            ["before\u{2500}", "100x30", "cut\u{FFFD}next"]
+        );
+        session.shutdown("done".into());
+        broadcaster.await.expect("broadcaster");
+    }
+
+    /// More reads than the channel holds are delivered late, never dropped,
+    /// so the count a joiner's cut relies on stays exact.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_full_channel_delays_output_and_a_later_join_loses_nothing() {
+        const READS: usize = 3_000;
+        let (session, terminal) = producing_session();
+        let producer = session.output_producer();
+        let reader = {
+            let producer = Arc::clone(&producer);
+            tokio::task::spawn_blocking(move || {
+                for n in 1..=READS {
+                    let line = format!("L{n}\r\n");
+                    {
+                        let mut term = terminal.write();
+                        term.process(line.as_bytes());
+                        producer.applied(line.as_bytes(), term.size());
+                    }
+                    producer.pump();
+                }
+            })
+        };
+        // Let the producer fill the channel before anything drains it.
+        while session.output_tx.capacity() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let broadcaster = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.output_broadcaster_loop().await })
+        };
+        reader.await.expect("reader");
+        let (_, mut rx, mut cut) = session.join_output("viewer", false, false);
+        producer.applied(b"END", (80, 24));
+        let pump = Arc::clone(&producer);
+        tokio::task::spawn_blocking(move || pump.pump())
+            .await
+            .expect("pump");
+        let mut streamed = String::new();
+        while !streamed.ends_with("END") {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the tail arrives")
+                .expect("broadcast open");
+            if let Some(ServerMessage::Output { data, .. }) = cut.apply(msg) {
+                streamed.push_str(&data);
+            }
+        }
+        assert_eq!(streamed, "END");
+        session.shutdown("done".into());
+        broadcaster.await.expect("broadcaster");
+    }
+
+    /// A refresh's cut is the difference of two counts that wrap.
+    #[test]
+    fn a_refresh_cut_survives_the_counts_wrapping() {
+        let (session, _terminal) = producing_session();
+        session.output_producer();
+        *session.output_sent.lock() = u64::MAX - 1;
+        if let Some(applied) = &*session.output_applied.read() {
+            applied.store(3, Ordering::Release);
+        }
+        let rx = session.broadcast_tx.subscribe();
+        let (_, mut cut) = session.resnapshot(&rx, |_| ());
+        assert!(cut
+            .apply(ServerMessage::output("12345".to_string()))
+            .is_none());
+        assert!(cut.apply(ServerMessage::output("6".to_string())).is_some());
+    }
+
+    /// Resizes the snapshot already reflects are dropped with the covered
+    /// text, the one at the very end of it included; later ones arrive.
+    #[tokio::test]
+    async fn a_joiner_is_not_resized_back_through_what_its_snapshot_holds() {
+        for text_after_last_resize in ["c", ""] {
+            let (session, terminal) = producing_session();
+            let producer = session.output_producer();
+            let apply = |text: &str, size: (usize, usize)| {
+                let mut term = terminal.write();
+                term.resize(size.0, size.1);
+                term.process(text.as_bytes());
+                producer.applied(text.as_bytes(), size);
+            };
+            apply("a", (80, 24));
+            apply("", (60, 20));
+            apply("b", (60, 20));
+            apply("", (100, 30));
+            apply(text_after_last_resize, (100, 30));
+            let (_, mut rx, mut cut) = session.join_output("viewer", false, false);
+            apply("", (90, 25));
+            apply("NEW", (90, 25));
+            let pump = Arc::clone(&producer);
+            tokio::task::spawn_blocking(move || pump.pump())
+                .await
+                .expect("pump");
+            let broadcaster = {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await })
+            };
+            let mut seen = Vec::new();
+            while seen.last().map(String::as_str) != Some("NEW") {
+                let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                    .await
+                    .expect("the new output arrives")
+                    .expect("broadcast open");
+                match cut.apply(msg) {
+                    Some(ServerMessage::Output { data, .. }) => seen.push(data),
+                    Some(ServerMessage::Resize { cols, rows }) => {
+                        seen.push(format!("{cols}x{rows}"))
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, ["90x25", "NEW"], "{text_after_last_resize:?}");
+            session.shutdown("done".into());
+            broadcaster.await.expect("broadcaster");
+        }
+    }
+
+    #[test]
+    fn a_lag_resync_replays_the_images_its_reset_clears() {
+        let (session, terminal) = producing_session();
+        terminal
+            .write()
+            .process(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;/wAA\x1b\\");
+        assert_eq!(terminal.read().all_graphics().len(), 1);
+        let frames = session.lag_resync_frames();
+        assert!(frames
+            .iter()
+            .any(|f| matches!(f, ServerMessage::InlineImage { .. })));
+    }
+
+    /// A viewer that lagged is not a fresh terminal: the resync must end
+    /// every mode that was turned off while its frames were lost.
+    #[test]
+    fn a_lag_resync_converges_a_viewer_with_stale_modes() {
+        let (session, terminal) = producing_session();
+        let history: String = (1..=60).map(|n| format!("L{n}\r\n")).collect();
+        terminal.write().process(history.as_bytes());
+        let mut viewer = Terminal::with_scrollback(80, 24, 10_000);
+        let join = |viewer: &mut Terminal| {
+            let restore = terminal.read().export_screen_restore_sequence();
+            viewer.process(restore.as_bytes());
+        };
+        join(&mut viewer);
+        let stale: &[u8] = b"\x1b[?1049h\x1b[4h\x1b[?69h\x1b[10;20s\x1b[3;10r\x1b[?6h\x1b(0";
+        viewer.process(stale);
+        terminal.write().process(b"\x1b]2;now\x07after\r\n");
+
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                viewer.process(data.as_bytes());
+            }
+        }
+
+        let probe = "\x1b[1;1Hqqqq\x1b[1;1Hxx";
+        viewer.process(probe.as_bytes());
+        terminal.write().process(probe.as_bytes());
+        let term = terminal.read();
+        assert!(!viewer.is_alt_screen_active(), "alternate screen");
+        assert_eq!(viewer.content(), term.content());
+        assert_eq!(
+            viewer.grid().scrollback_len(),
+            term.grid().scrollback_len(),
+            "history"
+        );
+        assert_eq!(
+            viewer.export_screen_restore_sequence(),
+            term.export_screen_restore_sequence()
+        );
+    }
+
+    /// The pane's tab stops went back to default while the viewer lagged.
+    #[test]
+    fn a_lag_resync_drops_tab_stops_the_pane_no_longer_has() {
+        let (session, terminal) = producing_session();
+        let mut viewer = Terminal::new(80, 24);
+        viewer.process(b"\x1b[3g\x1b[5G\x1bH\r");
+
+        for frame in session.lag_resync_frames() {
+            if let ServerMessage::Output { data, .. } = frame {
+                viewer.process(data.as_bytes());
+            }
+        }
+
+        viewer.process(b"\r\tx");
+        terminal.write().process(b"\r\tx");
+        let term = terminal.read();
+        assert_eq!(viewer.cursor().col, term.cursor().col);
+        assert_eq!(viewer.get_tab_stops(), term.get_tab_stops());
+    }
+
+    /// Millions of resizes wrap the shared counts; the cut stays exact.
+    #[tokio::test]
+    async fn a_joiners_cut_survives_the_counts_wrapping() {
+        let (session, _terminal) = producing_session();
+        let producer = session.output_producer();
+        producer.applied.store(u64::MAX - 1, Ordering::Release);
+        *session.output_sent.lock() = u64::MAX - 1;
+        producer.resize((100, 30));
+        producer.applied(b"held", (100, 30));
+        let (_, _rx, cut) = session.join_output("viewer", false, false);
+        assert_eq!((cut.skip, cut.resizes), (4, 1));
+    }
+
+    /// The forwarder reports the size on every wake: only a change queues.
+    #[test]
+    fn a_size_is_announced_when_it_changes_or_is_asked_for() {
+        let (session, _terminal) = producing_session();
+        let producer = session.output_producer();
+        producer.applied(&[], (80, 24));
+        producer.applied(&[], (100, 30));
+        producer.applied(&[], (100, 30));
+        producer.resize((100, 30));
+        let queued: Vec<_> = producer
+            .state
+            .lock()
+            .queue
+            .iter()
+            .map(|c| c.resize)
+            .collect();
+        assert_eq!(queued, [Some((100, 30)), Some((100, 30))]);
+    }
+
+    /// A resize waiting in the queue does not move a joiner's cut.
+    #[tokio::test]
+    async fn a_queued_resize_leaves_the_joiners_cut_exact() {
+        let (session, _terminal) = producing_session();
+        let producer = session.output_producer();
+        producer.applied(b"old", (80, 24));
+        producer.applied(b"older", (100, 30));
+        let (_, mut rx, mut cut) = session.join_output("viewer", false, false);
+        producer.applied(b"NEW", (100, 30));
+        let pump = Arc::clone(&producer);
+        tokio::task::spawn_blocking(move || pump.pump())
+            .await
+            .expect("pump");
+        let broadcaster = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move { session.output_broadcaster_loop().await })
+        };
+        let mut streamed = String::new();
+        while !streamed.ends_with("NEW") {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the new output arrives")
+                .expect("broadcast open");
+            if let Some(ServerMessage::Output { data, .. }) = cut.apply(msg) {
+                streamed.push_str(&data);
+            }
+        }
+        assert_eq!(streamed, "NEW");
+        session.shutdown("done".into());
+        broadcaster.await.expect("broadcaster");
+    }
+
+    /// A closed session's producer must not stay parked on a full channel.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_releases_a_producer_waiting_on_a_full_channel() {
+        let (session, _terminal) = producing_session();
+        let producer = session.output_producer();
+        for _ in 0..1_500 {
+            producer.applied(b"x", (80, 24));
+        }
+        let pump = tokio::task::spawn_blocking(move || producer.pump());
+        while session.output_tx.capacity() > 0 {
+            tokio::task::yield_now().await;
+        }
+        session.shutdown("closed".into());
+        session.output_broadcaster_loop().await;
+        tokio::time::timeout(Duration::from_secs(10), pump)
+            .await
+            .expect("pump returns")
+            .expect("pump");
+    }
+
     fn counter_span(text: &str) -> Option<(u64, u64, bool)> {
         let mut nums = Vec::new();
         let bytes = text.as_bytes();
@@ -1837,7 +2456,11 @@ mod tests {
             None => None,
         };
 
-        let mut cut = OutputCut { skip: 7 };
+        let mut cut = OutputCut {
+            skip: 7,
+            resizes: 0,
+            queued: 0,
+        };
         assert_eq!(data_of(cut.apply(frame("abc"))), None, "whole frame");
         assert!(
             cut.apply(ServerMessage::title("t".into())).is_some(),
@@ -1850,16 +2473,16 @@ mod tests {
         );
         assert_eq!(data_of(cut.apply(frame("ij"))).as_deref(), Some("ij"));
 
-        let mut cut = OutputCut { skip: 1 };
+        let mut cut = OutputCut {
+            skip: 1,
+            resizes: 0,
+            queued: 0,
+        };
         assert_eq!(
             data_of(cut.apply(frame("éa"))).as_deref(),
             Some("a"),
             "a cut inside a character moves to the next boundary"
         );
-
-        let mut cut = OutputCut { skip: 9 };
-        cut.reset();
-        assert_eq!(data_of(cut.apply(frame("kept"))).as_deref(), Some("kept"));
     }
 
     /// ST-001: a shutdown that lands before the broadcaster loop is parked in

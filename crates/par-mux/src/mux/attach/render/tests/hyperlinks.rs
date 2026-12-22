@@ -243,3 +243,18 @@ fn both_relays_toggle_from_the_settings_dialog() {
     assert!(!session.relay_clipboard);
     assert!(!session.renderer.relays_links());
 }
+
+/// A replay builds a fresh terminal whose link ids start over, so an equal
+/// id on an unchanged glyph can name another link: the cells re-emit.
+#[test]
+fn a_replay_that_changes_only_a_link_target_re_emits_the_cells() {
+    let link = |uri: &str| format!("\x1b[1;1H\x1b]8;;{uri}\x1b\\go\x1b]8;;\x1b\\").into_bytes();
+    let mut renderer = PaneRenderer::new(80, 24, Glyphs::Unicode);
+    renderer.apply_layout(parse_layout(TWO_PANE_LAYOUT).expect("parses"));
+    renderer.feed_output(1, &link("https://one.example"));
+    let first = encoded(&mut renderer);
+    assert!(first.contains("https://one.example"));
+    renderer.feed_replay(1, &link("https://two.example"));
+    let second = encoded(&mut renderer);
+    assert!(second.contains("https://two.example"), "{second:?}");
+}

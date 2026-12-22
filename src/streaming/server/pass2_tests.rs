@@ -1,0 +1,470 @@
+//! Socket-level regressions for the second adversarial pass.
+
+use super::*;
+use crate::streaming::HttpBasicAuthConfig;
+use futures_util::{SinkExt, StreamExt};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const BASIC: &str = "Authorization: Basic dXNlcjpwYXNz\r\n"; // user:pass
+
+struct Running {
+    server: Arc<StreamingServer>,
+    port: u16,
+    _root: tempfile::TempDir,
+}
+
+fn start(change: impl FnOnce(&mut StreamingConfig)) -> Running {
+    let root = tempfile::tempdir().expect("web root");
+    for (path, body) in [
+        ("index.html", "<html>ROOT</html>"),
+        ("sub/index.html", "<html>SUB</html>"),
+        ("sub/deep/a.html", "<html>A</html>"),
+        ("UP.HTML", "<html>UP</html>"),
+        ("old.htm", "<html>OLD</html>"),
+        ("x.xhtml", "<html>X</html>"),
+        ("a.js", "1"),
+        ("sub/a.css", "a{}"),
+    ] {
+        let path = root.path().join(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        std::fs::write(path, body).expect("file");
+    }
+    let mut config = StreamingConfig {
+        enable_http: true,
+        web_root: root.path().to_string_lossy().into_owned(),
+        ..StreamingConfig::default()
+    };
+    change(&mut config);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        format!("127.0.0.1:{port}"),
+        config,
+    ));
+    let serving = server.clone();
+    tokio::spawn(async move { serving.start_with_listener(listener).await });
+    Running {
+        server,
+        port,
+        _root: root,
+    }
+}
+
+fn basic(config: &mut StreamingConfig) {
+    config.http_basic_auth = Some(HttpBasicAuthConfig::with_password(
+        "user".into(),
+        "pass".into(),
+    ));
+}
+
+/// Send one request and keep the socket, returning the response head.
+async fn open(running: &Running, request: String) -> (String, TcpStream) {
+    let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .expect("connect");
+    stream.write_all(request.as_bytes()).await.expect("send");
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.expect("read") == 0 {
+                break;
+            }
+            head.push(byte[0]);
+        }
+    })
+    .await
+    .expect("response");
+    (String::from_utf8_lossy(&head).into_owned(), stream)
+}
+
+fn status(head: &str) -> &str {
+    head.split(' ').nth(1).unwrap_or("")
+}
+
+fn get(path: &str, port: u16, extra: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Connection: close\r\n\r\n")
+}
+
+fn upgrade(path: &str, port: u16, extra: &str) -> String {
+    let nonce = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 16]);
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Connection: Upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: {nonce}\r\n\r\n"
+    )
+}
+
+/// Wait until the global client count is `expected`.
+async fn settles_at(server: &StreamingServer, expected: usize, within: Duration) {
+    let reached = tokio::time::timeout(within, async {
+        while server.client_count() != expected {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "client count is {}, not {expected}",
+        server.client_count()
+    );
+}
+
+/// sa-01
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_huge_keepalive_does_not_end_the_connection() {
+    for enable_http in [false, true] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = u64::MAX;
+        });
+        let path = if enable_http { "ws" } else { "" };
+        let url = format!("ws://127.0.0.1:{}/{path}", running.port);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("connect");
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
+        while let Ok(frame) = tokio::time::timeout_at(deadline, socket.next()).await {
+            let frame = frame.expect("open").expect("no error");
+            assert!(!frame.is_close(), "closed: {frame:?}");
+        }
+        socket.close(None).await.expect("close");
+    }
+}
+
+/// sa-02
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stats_network_names_are_strings() {
+    let running = start(|c| {
+        c.enable_system_stats = true;
+        c.system_stats_interval_secs = 1;
+    });
+    let url = format!("ws://127.0.0.1:{}/stats", running.port);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect");
+    let text = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = socket.next().await.expect("open").expect("frame");
+            if frame.is_text() {
+                break frame.into_text().expect("text");
+            }
+        }
+    })
+    .await
+    .expect("a stats frame");
+    let stats: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let networks = stats["networks"].as_array().expect("networks");
+    assert!(!networks.is_empty(), "no interface to check");
+    for network in networks {
+        assert!(network["name"].is_string(), "{network}");
+    }
+}
+
+/// sa-03
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_spelling_of_a_page_needs_the_login() {
+    let running = start(basic);
+    let port = running.port;
+    let ip = std::net::IpAddr::from([127, 0, 0, 1]);
+    let reset = || running.server.auth_throttle.lock().record_success(Some(ip));
+    for path in [
+        "/",
+        "/index.html",
+        "/index%2ehtml",
+        "/index%2Ehtm%6c",
+        "/sub",
+        "/sub/",
+        "/sub%2f",
+        "/sub%2findex%2ehtml",
+        "/sub/deep/a.htm%6c",
+        "/UP.HTML",
+        "/old.htm",
+        "/x.xhtml",
+        "/missing.html",
+    ] {
+        let (head, _) = open(&running, get(path, port, "")).await;
+        assert_eq!(status(&head), "401", "{path}: {head}");
+        assert!(
+            head.to_ascii_lowercase().contains("www-authenticate"),
+            "{path}"
+        );
+        reset();
+        let (head, _) = open(&running, get(path, port, BASIC)).await;
+        let served = path != "/missing.html";
+        assert_eq!(status(&head), if served { "200" } else { "404" }, "{path}");
+        assert_eq!(
+            head.to_ascii_lowercase().contains("set-cookie"),
+            served,
+            "{path}: {head}"
+        );
+    }
+    for path in [
+        "/a.js",
+        "/sub/a.css",
+        "/sub%2fa.css",
+        "/a%2ejs",
+        "/missing.js",
+    ] {
+        let (head, _) = open(&running, get(path, port, "")).await;
+        assert_ne!(status(&head), "401", "{path}");
+        assert!(!head.to_ascii_lowercase().contains("set-cookie"), "{path}");
+    }
+}
+
+/// sa-04: the cap covers /stats, and every way out returns the slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stats_viewers_count_toward_max_clients() {
+    let running = start(|c| {
+        c.enable_system_stats = true;
+        c.max_clients = 2;
+    });
+    let port = running.port;
+    let (head, first) = open(&running, upgrade("/stats", port, "")).await;
+    assert_eq!(status(&head), "101", "{head}");
+    let (head, second) = open(&running, upgrade("/stats", port, "")).await;
+    assert_eq!(status(&head), "101", "{head}");
+    settles_at(&running.server, 2, Duration::from_secs(5)).await;
+    for path in ["/stats", "/stats", "/ws"] {
+        let (head, _) = open(&running, upgrade(path, port, "")).await;
+        assert_eq!(status(&head), "503", "{path}: {head}");
+    }
+    assert_eq!(running.server.client_count(), 2, "a refusal took no slot");
+    drop(first);
+    settles_at(&running.server, 1, Duration::from_secs(10)).await;
+    drop(second);
+    settles_at(&running.server, 0, Duration::from_secs(10)).await;
+}
+
+/// sa-04: a client that never answers the keepalive ping is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_stats_viewer_is_dropped() {
+    let running = start(|c| {
+        c.enable_system_stats = true;
+        c.system_stats_interval_secs = 1;
+        c.keepalive_interval = 1;
+    });
+    let (head, silent) = open(&running, upgrade("/stats", running.port, "")).await;
+    assert_eq!(status(&head), "101", "{head}");
+    // One that reads, and so answers pings, stays.
+    let url = format!("ws://127.0.0.1:{}/stats", running.port);
+    let (mut live, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect");
+    settles_at(&running.server, 2, Duration::from_secs(5)).await;
+    let reading = tokio::spawn(async move {
+        while let Some(Ok(frame)) = live.next().await {
+            if frame.is_close() {
+                return;
+            }
+        }
+    });
+    settles_at(&running.server, 1, Duration::from_secs(15)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(running.server.client_count(), 1, "the reader stays");
+    assert!(!reading.is_finished());
+    reading.abort();
+    drop(silent);
+}
+
+/// sa-07: the guard stays on for every spelling of a loopback bind.
+#[test]
+fn a_loopback_bind_keeps_the_host_guard() {
+    for addr in ["127.0.0.1:80", "localhost:0", "[::1]:80", "::1:80"] {
+        let guard = http::StaticHostGuard::from_bind_addr(addr);
+        assert!(guard.is_enabled(), "{addr}");
+    }
+}
+
+/// sa-07
+#[test]
+fn a_malformed_authority_is_not_loopback() {
+    for origin in [
+        "http://[::1].evil.example",
+        "http://[::1]evil.example",
+        "http://[::1]:80.evil.example",
+        "http://localhost:80@evil.example",
+        "http://127.0.0.1:x",
+        "http://[::1",
+    ] {
+        assert!(!check_ws_origin(Some(origin), None), "{origin}");
+    }
+    for origin in [
+        "http://localhost",
+        "http://localhost:",
+        "http://localhost:8099",
+        "https://LocalHost:8099/path",
+        "http://127.0.0.1:1",
+        "http://[::1]",
+        "http://[::1]:8099",
+    ] {
+        assert!(check_ws_origin(Some(origin), None), "{origin}");
+    }
+}
+/// sa-08
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_cookies_do_not_hide_the_live_one() {
+    let running = start(basic);
+    let port = running.port;
+    let (head, _) = open(&running, get("/", port, BASIC)).await;
+    let live = head
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .expect("cookie")
+        .split(';')
+        .next()
+        .expect("pair")
+        .to_string();
+    let stale = format!("par_term_ws_{port}={}; ", "A".repeat(43));
+    let extra = format!(
+        "Origin: http://127.0.0.1:{port}\r\nCookie: {}{live}\r\n",
+        stale.repeat(12)
+    );
+    let (head, _) = open(&running, upgrade("/ws", port, &extra)).await;
+    assert_eq!(status(&head), "101", "{head}");
+}
+type Created = Arc<Mutex<Vec<(String, Option<String>)>>>;
+type TornDown = Arc<Mutex<Vec<String>>>;
+
+/// Records the command each created session was asked to run.
+struct PresetFactory(Created, TornDown);
+
+impl SessionFactory for PresetFactory {
+    fn create_session(
+        &self,
+        session_id: &str,
+        _cols: u16,
+        _rows: u16,
+        shell_command: Option<&str>,
+    ) -> std::result::Result<SessionFactoryResult, StreamingError> {
+        self.0
+            .lock()
+            .push((session_id.to_string(), shell_command.map(str::to_owned)));
+        Ok(SessionFactoryResult {
+            terminal: Arc::new(RwLock::new(Terminal::new(80, 24))),
+            pty_writer: None,
+        })
+    }
+    fn setup_session(
+        &self,
+        _session_id: &str,
+        _session: &Arc<StreamSessionState>,
+    ) -> std::result::Result<(), StreamingError> {
+        Ok(())
+    }
+    fn teardown_session(&self, session_id: &str) {
+        self.1.lock().push(session_id.to_string());
+    }
+}
+
+fn preset_server(max_sessions: usize) -> (Arc<StreamingServer>, Created, TornDown) {
+    let created: Created = Arc::default();
+    let torn: TornDown = Arc::default();
+    let mut config = StreamingConfig {
+        max_sessions,
+        ..StreamingConfig::default()
+    };
+    config.presets.insert("cat".into(), "/bin/cat".into());
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        config,
+        Arc::new(PresetFactory(created.clone(), torn.clone())),
+    ));
+    (server, created, torn)
+}
+
+/// sb-05
+#[tokio::test]
+async fn a_preset_without_a_session_gets_its_own() {
+    let (server, created, torn) = preset_server(3);
+    // The startup default session.
+    server
+        .resolve_session(&ConnectionParams::from_uri_query(None))
+        .expect("default");
+    let first = ConnectionParams::from_uri_query(Some("preset=cat"));
+    let second = ConnectionParams::from_uri_query(Some("preset=cat&session="));
+    assert_ne!(first.session_id, "default");
+    assert_ne!(first.session_id, second.session_id);
+    assert!(is_valid_session_id(&first.session_id));
+    let session = server
+        .resolve_session_off_runtime(&first)
+        .await
+        .expect("preset session");
+    assert_eq!(session.id, first.session_id);
+    assert_eq!(
+        created.lock().last().expect("created").1.as_deref(),
+        Some("/bin/cat")
+    );
+    // --max-sessions bounds the minted sessions.
+    server.resolve_session(&second).expect("third session");
+    let third = ConnectionParams::from_uri_query(Some("preset=cat"));
+    assert!(matches!(
+        server.resolve_session(&third),
+        Err(StreamingError::MaxSessionsReached)
+    ));
+    assert_eq!(
+        *torn.lock(),
+        std::slice::from_ref(&third.session_id),
+        "not left behind"
+    );
+    // A named session and a plain connect are unchanged.
+    assert_eq!(
+        ConnectionParams::from_uri_query(Some("session=a&preset=cat")).session_id,
+        "a"
+    );
+    assert_eq!(
+        ConnectionParams::from_uri_query(Some("")).session_id,
+        "default"
+    );
+}
+
+/// sb-05: unknown names are refused even when the session exists.
+#[tokio::test]
+async fn an_unknown_preset_is_refused_by_name() {
+    let (server, ..) = preset_server(3);
+    server
+        .resolve_session(&ConnectionParams::from_uri_query(None))
+        .expect("default");
+    for query in ["preset=nope", "preset=nope&session=default"] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        for result in [
+            server.resolve_session(&params).map(drop),
+            server.resolve_session_off_runtime(&params).await.map(drop),
+        ] {
+            assert!(
+                matches!(&result, Err(StreamingError::InvalidPreset(n)) if n == "nope"),
+                "{query}: {result:?}"
+            );
+        }
+    }
+}
+
+/// sb-05: the client is told which preset, on both transports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_refusal_names_the_preset() {
+    for enable_http in [false, true] {
+        let running = start(|c| c.enable_http = enable_http);
+        let path = if enable_http { "ws" } else { "" };
+        let url = format!("ws://127.0.0.1:{}/{path}?preset=nope", running.port);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("connect");
+        let mut told = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, socket.next()).await {
+            if !frame.is_binary() {
+                continue;
+            }
+            let data = frame.into_data();
+            let needle = b"unknown preset 'nope'";
+            told |= data.windows(needle.len()).any(|w| w == needle);
+        }
+        assert!(told, "enable_http={enable_http}");
+        let _ = socket
+            .send(tokio_tungstenite::tungstenite::Message::Close(None))
+            .await;
+    }
+}

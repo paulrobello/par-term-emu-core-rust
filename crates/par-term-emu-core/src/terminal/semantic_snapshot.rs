@@ -5,6 +5,9 @@
 //! and working directory tracking. All types support serde serialization for
 //! JSON/YAML interchange.
 
+use crate::cursor::Cursor;
+use crate::grid::pen_sequence;
+use crate::terminal::Charset;
 use serde::{Deserialize, Serialize};
 
 /// Scope of a semantic snapshot capture
@@ -671,6 +674,11 @@ use crate::cursor::CursorStyle;
 use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::Terminal;
 
+/// CUP to a 0-based position.
+fn push_cup(out: &mut String, row: usize, col: usize) {
+    out.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+}
+
 impl Terminal {
     // === Scrollback Operations ===
 
@@ -732,22 +740,30 @@ impl Terminal {
 
     /// Encode the current terminal state as a VT byte stream that, replayed
     /// into a fresh `Terminal` of the same size, reproduces the visible
-    /// screen cell-for-cell plus the state a full-screen app depends on:
-    /// alt-screen, scroll region, cursor position/visibility/style, and the
+    /// screen cell-for-cell and leaves it behaving the same on later output:
+    /// the screen in use and the main screen's cursor under a full-screen
+    /// app, the position the alternate screen kept, the saved cursor, scroll
+    /// region and left/right margins, tab stops, cursor
+    /// position/visibility/style, pending wrap, auto-wrap, insert, newline,
+    /// origin and protection modes, character sets, the current pen and the
     /// input modes (DECCKM, application keypad, bracketed paste, focus
-    /// tracking, mouse tracking and encoding, origin mode).
+    /// tracking, mouse tracking and encoding). Only what differs from a
+    /// fresh terminal is emitted.
     ///
-    /// Content uses absolute cursor addressing, so origin mode is restored
-    /// last with a region-relative re-position (enabling it homes the
-    /// cursor). Pending-wrap state is not modeled as a replayable sequence
-    /// and is not encoded.
+    /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
+    /// keyboard flags, soft-wrap marks (so a later resize may reflow
+    /// differently), underline style, protected cells, an open hyperlink and
+    /// a half-received escape sequence.
+    ///
+    /// Content uses absolute cursor addressing, so the modes that confine or
+    /// home the cursor come after it.
     ///
     /// Cell borders ride along as `cell-border` pen commands in front of the
     /// cells that hold them, on screen and in the scrollback. A replay
     /// target with [`set_cell_borders`](Self::set_cell_borders) enabled
     /// rebuilds them; one without the protocol ignores the commands and shows
-    /// the text alone. The sequence ends with SGR 0, which clears the pen it
-    /// last set, so nothing the target prints afterwards picks it up.
+    /// the text alone. The sequence ends with the current pen, set from SGR
+    /// 0, so no border pen is left behind.
     pub fn export_screen_restore_sequence(&self) -> String {
         let mut out = String::new();
 
@@ -784,6 +800,7 @@ impl Terminal {
         // Buffer selection first, so the replayed content lands on the
         // screen the source is showing. Under a full-screen app the main
         // screen is written first, so quitting the app returns to it.
+        let saved = self.saved_state.saved_cursor;
         if self.alt_screen_active {
             out.push_str(
                 &self
@@ -793,7 +810,37 @@ impl Terminal {
                         &self.hyperlink_state.hyperlinks,
                     ),
             );
-            out.push_str("\x1b[?1049h");
+            // While the alternate screen shows, `alt_cursor` is the main
+            // screen's. 1049 saves what it finds, so the cursor goes there
+            // first; a save made elsewhere is planted and left alone by 47.
+            let main = self.alt_cursor;
+            let planted = saved.filter(|at| {
+                self.saved_state.saved_on_primary && (at.col, at.row) != (main.col, main.row)
+            });
+            if let Some(at) = planted {
+                self.push_saved_cursor(&mut out, at);
+                push_cup(&mut out, main.row, main.col);
+                out.push_str("\x1b[?47h\x1b[2J");
+            } else {
+                push_cup(&mut out, main.row, main.col);
+                match saved {
+                    Some(at) if self.saved_state.saved_on_primary => {
+                        out.push_str(&self.saved_pen());
+                        push_cup(&mut out, at.row, at.col);
+                        out.push_str("\x1b[?1049h\x1b[0m\x1b[2J");
+                    }
+                    // The alternate screen's own save takes the slot over
+                    // below.
+                    Some(_) => out.push_str("\x1b[?1049h"),
+                    // Nothing was saved, so nothing may be saved here.
+                    None => out.push_str("\x1b[?47h\x1b[2J"),
+                }
+            }
+        } else if (self.alt_cursor.col, self.alt_cursor.row) != (0, 0) {
+            // The alternate screen keeps its cursor for the next visit.
+            out.push_str("\x1b[?47h");
+            push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
+            out.push_str("\x1b[?47l");
         }
 
         // Scroll region next: DECSTBM homes the cursor, and the content
@@ -813,6 +860,39 @@ impl Terminal {
                     &self.hyperlink_state.hyperlinks,
                 ),
         );
+
+        if self
+            .tab_stops
+            .iter()
+            .enumerate()
+            .any(|(col, &stop)| stop != (col % 8 == 0))
+        {
+            out.push_str("\x1b[3g");
+            for (col, _) in self.tab_stops.iter().enumerate().filter(|(_, &stop)| stop) {
+                out.push_str(&format!("\x1b[{}G\x1bH", col + 1));
+            }
+        }
+
+        // DECSLRM homes the cursor, so it precedes the cursor position.
+        let mut left = 0;
+        if self.margins.use_lr_margins {
+            left = self.margins.left_margin;
+            out.push_str("\x1b[?69h");
+            if (left, self.margins.right_margin) != (0, self.grid.cols().saturating_sub(1)) {
+                out.push_str(&format!(
+                    "\x1b[{};{}s",
+                    left + 1,
+                    self.margins.right_margin + 1
+                ));
+            }
+        }
+
+        // The one save slot, unless it was planted on the main screen above.
+        if let Some(at) = saved {
+            if !(self.alt_screen_active && self.saved_state.saved_on_primary) {
+                self.push_saved_cursor(&mut out, at);
+            }
+        }
 
         // Cursor position is addressed absolutely while origin mode is off.
         out.push_str(&format!(
@@ -872,13 +952,91 @@ impl Terminal {
             out.push_str(&format!(
                 "\x1b[{};{}H",
                 self.cursor.row.saturating_sub(region_top) + 1,
-                self.cursor.col + 1
+                self.cursor.col.saturating_sub(left) + 1
             ));
         }
 
-        // Leave the replayed pen at defaults.
-        out.push_str("\x1b[0m");
+        if self.pending_wrap {
+            self.push_pending_wrap(&mut out, region_top, left);
+        }
+
+        // Modes that change how text is written come after all of it.
+        if !self.modes.auto_wrap {
+            out.push_str("\x1b[?7l");
+        }
+        if self.modes.insert_mode {
+            out.push_str("\x1b[4h");
+        }
+        if self.modes.line_feed_new_line_mode {
+            out.push_str("\x1b[20h");
+        }
+        if self.modes.char_protected {
+            out.push_str("\x1b[1\"q");
+        }
+        if self.charset_state.g0_charset == Charset::DecLineDrawing {
+            out.push_str("\x1b(0");
+        }
+        if self.charset_state.g1_charset == Charset::DecLineDrawing {
+            out.push_str("\x1b)0");
+        }
+        if self.charset_state.active_g == 1 {
+            out.push('\x0e');
+        }
+
+        // The pen later output is printed with.
+        out.push_str(&pen_sequence(
+            &self.attrs.fg,
+            &self.attrs.bg,
+            self.attrs.underline_color,
+            &self.attrs.flags,
+        ));
         out
+    }
+
+    /// The SGR run for the pen held in the saved cursor slot.
+    fn saved_pen(&self) -> String {
+        let saved = &self.saved_state;
+        pen_sequence(
+            &saved.saved_fg,
+            &saved.saved_bg,
+            saved.saved_underline_color,
+            &saved.saved_flags,
+        )
+    }
+
+    /// Plant the saved cursor in the replay target with DECSC.
+    fn push_saved_cursor(&self, out: &mut String, at: Cursor) {
+        push_cup(out, at.row, at.col);
+        out.push_str(&self.saved_pen());
+        out.push_str("\x1b7\x1b[0m");
+    }
+
+    /// Leave a wrap pending at the cursor by printing its cell again.
+    fn push_pending_wrap(&self, out: &mut String, region_top: usize, left: usize) {
+        let grid = self.active_grid();
+        let Some(cells) = grid.row(self.cursor.row) else {
+            return;
+        };
+        let mut col = self.cursor.col.min(cells.len().saturating_sub(1));
+        if col > 0 && cells[col].flags.wide_char_spacer() {
+            col -= 1;
+        }
+        let (row, col_at) = if self.modes.origin_mode {
+            (
+                self.cursor.row.saturating_sub(region_top),
+                col.saturating_sub(left),
+            )
+        } else {
+            (self.cursor.row, col)
+        };
+        push_cup(out, row, col_at);
+        let cell = grid.export_row_styled_with_borders_and_links(
+            &cells[col..=self.cursor.col],
+            self.border_store(),
+            &self.hyperlink_state.hyperlinks,
+        );
+        // A default blank is not exported.
+        out.push_str(if cell.is_empty() { " " } else { &cell });
     }
 
     /// Get scrollback statistics

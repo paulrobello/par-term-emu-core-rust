@@ -599,6 +599,7 @@ impl Session {
                     return true;
                 }
                 self.emulator.feed(data);
+                self.note_host_tabs();
                 let mut stdout = std::io::stdout().lock();
                 let filtered;
                 let data = if self
@@ -1271,10 +1272,87 @@ pub(crate) fn write_all_blocking<W: std::io::Write>(
 
 /// Host terminal state a pane app (or a killed session) may have left
 /// borrowed: scroll region, origin mode, SGR attributes, cursor visibility,
-/// autowrap. A DECSTBM sized for a pre-restart screen survives `ESC[2J` and
+/// autowrap, margins, insert and newline modes, protection and character
+/// sets. A DECSTBM sized for a pre-restart screen survives `ESC[2J` and
 /// displaces everything later drawn, scrolled, or wrapped inside it, so
 /// every clear this client writes is prefixed with the reset.
-pub(crate) const HOST_TERMINAL_RESET: &[u8] = b"\x1b[r\x1b[?6l\x1b[0m\x1b[?25h\x1b[?7h";
+/// Never `CSI s`: a host without left/right margins reads it as save-cursor.
+pub(crate) const HOST_TERMINAL_RESET: &[u8] =
+    b"\x1b[?69l\x1b[r\x1b[?6l\x1b[0m\x1b[?25h\x1b[?7h\x1b[4l\x1b[20l\x1b[0\"q\x1b(B\x1b)B\x0f";
+
+/// Raised once a pane shown in passthrough has moved the host's tab stops;
+/// [`TerminalGuard`] reads it, since a panic skips the session's own restore.
+pub(crate) static HOST_TABS_CHANGED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `term` holds tab stops other than one every eight columns.
+pub(crate) fn has_custom_tab_stops(term: &par_term_emu_core::terminal::Terminal) -> bool {
+    term.get_tab_stops() != (0..term.size().0).step_by(8).collect::<Vec<_>>()
+}
+
+/// What passthrough mode writes to the host before a replay and on exit,
+/// where the pane's own bytes reach the host: [`HOST_TERMINAL_RESET`] plus
+/// the screen and input modes the render client owns and so must keep.
+/// `reset_tabs` puts a tab stop every eight of the host's `cols`.
+pub(crate) fn passthrough_host_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
+    // Leaving the alternate screen restores a saved cursor, pen, character
+    // set and origin mode, so it goes before their resets.
+    let mut out = b"\x1b[?1049l".to_vec();
+    out.extend_from_slice(HOST_TERMINAL_RESET);
+    out.extend_from_slice(
+        b"\x1b[?1l\x1b>\x1b[?2004l\x1b[?1004l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
+          \x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[0 q",
+    );
+    if reset_tabs {
+        out.extend_from_slice(b"\x1b[3g");
+        for col in (0..cols).step_by(8) {
+            out.extend_from_slice(format!("\x1b[{}G\x1bH", col + 1).as_bytes());
+        }
+        out.push(b'\r');
+    }
+    out
+}
+
+/// Raised once passthrough mode has let a pane's bytes reach the host.
+pub(crate) static HOST_SHARED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// What passthrough mode writes to the host when it leaves:
+/// [`passthrough_host_reset`] plus the modes a replay does not carry, which
+/// stay on across one because the pane showing still wants them. Alternate
+/// scroll (1007) is left alone: its default is the host's own setting and
+/// cannot be read back.
+pub(crate) fn passthrough_exit_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
+    // Kitty keyboard flags: pop everything, then clear what was set without
+    // a push. Never a bare `CSI u`, which restores the cursor. Each screen
+    // has its own stack, so this runs on both sides of leaving the alternate.
+    const KEYBOARD: &[u8] = b"\x1b[<99u\x1b[=0u";
+    // `CSI > 4 m` puts modifyOtherKeys at the host's initial value. The reset
+    // after it ends in `CSI 0 m`, for a host that reads it as underline.
+    let mut out = b"\x1b[?2026l".to_vec();
+    out.extend_from_slice(KEYBOARD);
+    out.extend_from_slice(b"\x1b[>4m\x1b[?1016l\x1b[?2048l\x1b[?2031l");
+    out.extend_from_slice(&passthrough_host_reset(cols, reset_tabs));
+    out.extend_from_slice(KEYBOARD);
+    out
+}
+
+/// The bytes a passthrough replay writes to a host `cols` wide, whose rows
+/// past `pane_rows` are not the pane's.
+pub(crate) fn passthrough_replay(
+    body: &[String],
+    cols: u16,
+    pane_rows: u16,
+    reset_tabs: bool,
+) -> Vec<u8> {
+    let mut out = passthrough_host_reset(cols, reset_tabs);
+    // The replay scrolls its history away from the pane's last row, so that
+    // row has to be the bottom of the scroll region. No final newline: on
+    // that row it would scroll the screen by a line.
+    out.extend_from_slice(format!("\x1b[2J\x1b[1;{pane_rows}r\x1b[H").as_bytes());
+    out.extend_from_slice(body.join("\n").as_bytes());
+    out
+}
 
 /// RAII raw-mode guard: enters raw mode on construction, restores on drop —
 /// including on error/panic unwind, so a failed attach never leaves the
@@ -1323,7 +1401,15 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.entered {
             let mut stdout = std::io::stdout().lock();
-            let _ = write_all_blocking(&mut stdout, HOST_TERMINAL_RESET);
+            use std::sync::atomic::Ordering::Relaxed;
+            // The render client never lets a pane's bytes through, so it
+            // leaves the host's keyboard state as it found it.
+            let reset = if HOST_SHARED.load(Relaxed) {
+                passthrough_exit_reset(conn::terminal_grid().0, HOST_TABS_CHANGED.load(Relaxed))
+            } else {
+                HOST_TERMINAL_RESET.to_vec()
+            };
+            let _ = write_all_blocking(&mut stdout, &reset);
             let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
             let _ = stdout.flush();
             let _ = crossterm::terminal::disable_raw_mode();

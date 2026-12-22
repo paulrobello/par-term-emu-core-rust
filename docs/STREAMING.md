@@ -333,7 +333,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_MAX_SESSIONS` | `--max-sessions` | Maximum concurrent sessions |
 | `PAR_TERM_SESSION_IDLE_TIMEOUT` | `--session-idle-timeout` | Idle session timeout (seconds); mirror sessions (par-mux) are exempt — each ends when its last viewer leaves or its pane dies |
 | `PAR_TERM_ENABLE_SYSTEM_STATS` | `--enable-system-stats` | Enable system stats collection |
-| `PAR_TERM_SYSTEM_STATS_INTERVAL` | `--system-stats-interval` | Stats collection interval (seconds) |
+| `PAR_TERM_SYSTEM_STATS_INTERVAL` | `--system-stats-interval` | Stats collection interval (seconds, at most 24 hours) |
 | `PAR_TERM_ALLOW_API_KEY_IN_QUERY` | `--allow-api-key-in-query` | Allow API key in URL query param (not recommended) |
 | `PAR_TERM_ALLOW_PANE_CREATE` | `--allow-pane-create` | Let writable clients create panes on the mux daemon (`pane_create_request`; default off, fail-closed; read-only connections always refused) |
 | `PAR_TERM_CSP_CONNECT_ORIGINS` | `--csp-connect-origins` | Append HTTPS origins to the CSP's connect-src so a custom web root can fetch public APIs directly (comma-separated or repeat the flag; each value must be the strict `https://host[:port]` form, anything else is rejected at startup naming the value; default off, the ENH-059 policy stays byte-identical) |
@@ -346,7 +346,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_SHELL` | `--shell` | Shell to spawn (default: auto-detected) |
 | `PAR_TERM_COMMAND` | `--command` | Command to run instead of a shell |
 | `PAR_TERM_VERBOSE` | `--verbose` / `-v` | Enable verbose logging |
-| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds); a client sending nothing for max(2× this, 10 s) is closed |
+| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds, at most 24 hours); a client sending nothing for max(2× this, 10 s) is closed |
 | `PAR_TERM_MAX_CLIENTS` | `--max-clients` | Maximum total clients (0 rejects all connections; unlike `--max-clients-per-session`, there is no unlimited zero-case) |
 | `PAR_TERM_USE_TTY_SIZE` | `--use-tty-size` | Use the current TTY size for the terminal |
 | `PAR_TERM_NO_RESTART_SHELL` | `--no-restart-shell` | Don't restart the shell on exit |
@@ -1267,7 +1267,8 @@ use par_term_emu_core_rust::{
     pty_session::PtySession,
     streaming::{StreamingConfig, StreamingServer},
 };
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use anyhow::Result;
 
 #[tokio::main]
@@ -1299,18 +1300,31 @@ async fn main() -> Result<()> {
 ```
 
 **With Output Callback:**
+
+Send PTY output through the session's `OutputProducer`. It keeps a UTF-8 character that two PTY reads split, keeps output and resizes in order, and counts output so a joining viewer is not sent what its snapshot already holds. Converting each read with `String::from_utf8_lossy` does none of these. Add this to the server above, after `server` is created and before `server.start()`:
+
 ```rust
 // Set up output forwarding from PTY to streaming server
-let output_sender = server.get_output_sender();
+let producer = server
+    .get_session("default")
+    .expect("the server has a default session")
+    .output_producer();
 
 {
     let mut session = pty_session.lock();
-    session.set_output_callback(Arc::new(move |data| {
-        // Convert raw bytes to UTF-8 string
-        let text = String::from_utf8_lossy(data).to_string();
-        // Forward to streaming server which broadcasts to all clients
-        let _ = output_sender.send(text);
+    // Runs under the terminal lock: it only queues.
+    let queue = Arc::clone(&producer);
+    session.set_applied_output_callback(Arc::new(move |data, size| match data {
+        Some(data) => queue.applied(data, size),
+        None => {
+            // The child's output ended.
+            queue.finish();
+            queue.pump();
+        }
     }));
+    // Runs on the PTY reader thread after the lock is released: it sends,
+    // and may block while the broadcaster catches up.
+    session.set_output_callback(Arc::new(move |_| producer.pump()));
 }
 ```
 
@@ -1551,7 +1565,7 @@ const ws = new WebSocket('ws://localhost:8081/ws?api_key=your-key');
 
 **Refused connections.** The origin policy and API-key authentication answer before the upgrade, as HTTP errors — and so does a full server: when the global client cap (`max_clients`) is already reached, the connection is answered `503 Service Unavailable` before any `101 Switching Protocols` (a socket probe that never reaches the WebSocket handshake still closes silently). Malformed upgrade requests are answered per RFC 6455 §4.2.1/§4.2.2 on every upgrade route — the websocket-only listeners and the `--enable-http` axum routes (`/ws`, `/stats`) alike: a wrong or missing `Sec-WebSocket-Version` gets `426 Upgrade Required` naming version 13 (on the axum routes the HTTP layer answers `400` for it), a missing, empty or short `Sec-WebSocket-Key` or a missing or empty `Host` header gets `400 Bad Request` (a handshake the bundled HTTP layer itself rejects — oversized headers, or a handshake slower than the 10-second limit — still closes without a response; the reason is in the server log). The 0.100.3 release applied these checks to the websocket-only listeners only; the axum routes are covered since the next cut (card 01a291b5, found by mux-xr's 0.100.3 pin qualification).
 
-With HTTP Basic Auth on, the server challenges the page load itself, so the browser asks for credentials before it opens the WebSocket. WebKit sends no `Authorization` header on a WebSocket, so a page load that passed Basic Auth also receives a session cookie (`par_term_ws_<port>`; `HttpOnly`, `SameSite=Strict`, `Path=/ws`, plus `Secure` when the server terminates TLS itself):
+With HTTP Basic Auth on, the server challenges the page load itself, however the path is spelled (a directory, a percent-encoded extension, `.htm` or `.xhtml` included), so the browser asks for credentials before it opens the WebSocket. WebKit sends no `Authorization` header on a WebSocket, so a page load that passed Basic Auth also receives a session cookie (`par_term_ws_<port>`; `HttpOnly`, `SameSite=Strict`, `Path=/ws`, plus `Secure` when the server terminates TLS itself):
 
 - The cookie opens the `/ws` upgrade only. It does not open `/sessions`, `/stats` or any page.
 - It is accepted only when the request carries an `Origin` whose host and port equal the request's `Host` (hosts compare without case, and default ports are implied). On a TLS listener the origin must be `https`. `allowed_origins`, when set, must also list the origin, so a listed origin on another host or port still needs an `Authorization` or API-key header.
@@ -1617,7 +1631,7 @@ A session with no PTY writer drops Input, Paste, Mouse and FocusChange from a no
 
 ### System Stats WebSocket (`/stats`)
 
-Streams system resource statistics as JSON over WebSocket. Requires `--enable-system-stats` flag.
+Streams system resource statistics as JSON over WebSocket. Requires `--enable-system-stats` flag. Each viewer counts toward `max_clients`, and one that stops answering keepalive pings is dropped.
 
 ```bash
 # Enable system stats when starting server
@@ -1702,7 +1716,7 @@ The streaming server supports hosting multiple independent terminal sessions sim
 **Connecting to Sessions:**
 - **Default Session:** Connect to `ws://host:port/ws` (creates a default session if none exists)
 - **Named Session:** Connect to `ws://host:port/ws?session=my-dev-session` (joins or creates session "my-dev-session")
-- **Shell Presets:** Connect to `ws://host:port/ws?preset=python` (creates a new session running the "python" preset command)
+- **Shell Presets:** Connect to `ws://host:port/ws?preset=python`. Each connection without `session` gets its own new session running the preset, which counts toward `--max-sessions` until it is reaped. To rejoin it, connect with `?preset=python&session=<id>`, using `session_id` from the `Connected` message. The web page does this on automatic reconnects; a reload starts a new session. An unknown preset is refused by name.
 
 **Configuration:** session limits and presets are `par-term-streamer` flags (`StreamingConfig` fields of the same names in Rust). The Python `StreamingConfig` does not accept them.
 ```bash
@@ -1723,7 +1737,7 @@ The server supports multiple concurrent viewers of the same terminal session:
 Each session owns its client set and runs one output broadcaster loop (`StreamSessionState::output_broadcaster_loop`) that batches pane output and fans it out to that session's clients. There is no server-wide broadcaster type; `StreamingServer::broadcast_all` sends a message to every session's clients.
 
 **Client Limit:**
-Configure maximum concurrent clients. The same number bounds handshakes that have not finished: on the WebSocket-only listeners (without `enable_http`), past it the oldest pending handshake is dropped, so half-open connections cannot lock out new viewers.
+Configure maximum concurrent clients, `/stats` viewers included. The same number bounds handshakes that have not finished: on the WebSocket-only listeners (without `enable_http`), past it the oldest pending handshake is dropped, so half-open connections cannot lock out new viewers.
 ```python
 config = terminal_core.StreamingConfig(max_clients=100)
 ```
@@ -1764,6 +1778,8 @@ macro.save_yaml("demo.yaml")
 par-term-streamer --macro-file demo.yaml --macro-speed 1.5 --macro-loop
 ```
 
+The server starts a shell and plays the macro into it. Without `--macro-loop`, the shell and the server stay up after the last event. The server stops when that shell exits.
+
 **Use Cases:**
 - Interactive demos
 - Tutorial recordings
@@ -1796,7 +1812,7 @@ The session id selects the pane: `pane-N` mirrors pane `%N`; `workspace-active` 
 | Several viewers | Each streaming session has its own daemon connection; two viewers of one pane both stay live. When the last websocket viewing a session disconnects, the mirror connection closes and withdraws its size contribution immediately, without waiting for the idle timeout. Remaining daemon viewers determine the pane's size. Reconnecting creates a fresh mirror at that size. |
 | Workspace follows | A `workspace-active` mirror re-resolves the daemon's active workspace's active pane on every `%workspaces-changed` broadcast and re-seeds the attached viewers in place — reset + fresh screen replay on the SAME streaming session, no reconnect; input and size contributions follow the new pane. `pane-N` and fixed-pane sessions never follow. |
 | Pane closes | A pane killed (`kill-pane`, `kill-window`, `kill-session`) or missing from its window's new layout (moved away by `break-pane`/`join-pane`), a closed window, or a daemon shutdown ends the session. Closing a streaming session never kills the pane. |
-| Process exits | The pane is held (remain-on-exit): the session stays open on the frozen screen and viewers get `pane_process_state` (`exited`, with the status when known) naming the pane. `respawn-pane` pushes `running` on the same stream and the fresh screen is re-seeded in place. See [Pane process lifecycle](#pane-process-lifecycle). |
+| Process exits | By default the pane is removed: viewers get `pane_process_state` (`exited`), then `shutdown` "mux pane closed", the socket closes, and a new viewer is refused with "mux pane does not exist". The pane is held on its frozen screen only with `remain-on-exit = true` or an exit action of `hold` (`set-exit-action`): the session stays open, viewers get `pane_process_state` (`exited`, with the status when known) naming the pane, and `respawn-pane` pushes `running` on the same stream and re-seeds the fresh screen in place. See [Pane process lifecycle](#pane-process-lifecycle). |
 | Not applicable | `--shell`, `--command`, `--preset`, and shell restart: the daemon owns the process. |
 
 #### Pane size status and viewer presence
@@ -1825,7 +1841,7 @@ Phones apply the same deliberate-only rule to plain (non-mux) sessions: they ope
 
 A mirrored pane's process lifecycle is explicit protocol state, never an inference from output silence, the agent roster, or a re-seed. It is carried by two surfaces that state the same fact one way:
 
-- `pane_process_state` events, sent to the pane session's viewers: `{pane_id, state, exit_code?}` with `state` ∈ `running` \| `exited`. `exited` is the daemon's held-pane (remain-on-exit) state — the pane, its window, and its frozen screen stay in the tree, and the stream stays open. The event names the pane (`%N`) and carries the status the daemon read; a death whose status the daemon could not read arrives as `exited` with `exit_code` absent. `running` clears the exited state in place, without a reconnect.
+- `pane_process_state` events, sent to the pane session's viewers: `{pane_id, state, exit_code?}` with `state` ∈ `running` \| `exited`. `exited` means the pane's process ended. Whether the pane stays is the daemon's exit action: a held pane (remain-on-exit, or `hold`) keeps its window and frozen screen in the tree and the stream stays open, while the default `remove` sends `exited` and then removes the pane, which ends its stream (see the table above). A pane restarted in place (the `shell` exit action, or a workspace that keeps its last pane) sends `exited` and then `running`. The event names the pane (`%N`) and carries the status the daemon read; a death whose status the daemon could not read arrives as `exited` with `exit_code` absent. `running` clears the exited state in place, without a reconnect.
 - The tree surface: every `MuxTreePane` in `mux_tree_snapshot` carries `process_state` (same vocabulary, plus `""` from a pre-lifecycle producer, which reads as running) and `exit_code`. `%pane-exited`/`%pane-respawned` are structural for the tree watcher, so tree browsers — including `?metadata=1` clients, which never receive the per-pane event — see the transition in the next full snapshot.
 
 Late joiners and reconnects: the attach's `pane-info` row carries the pane's current `exited=` token, so a viewer connecting after an exit reads `exited` (with the status) at connect, and after a respawn reads no exited state. The same holds after a `workspace-active` retarget: the re-seed's own pane-info row is the evidence, so a mirror that lands on a held-dead pane publishes THAT pane's state, and landing back on a live pane republishes `running` under the new pane id. The daemon contract is that `exited=` rides only on a held-dead pane, so absence of the token is the daemon's own running verdict, not an inference.

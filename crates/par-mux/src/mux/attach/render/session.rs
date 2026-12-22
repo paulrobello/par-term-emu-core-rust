@@ -1131,7 +1131,10 @@ impl WindowSession {
                         // it on the daemon's base (card 01a22d75).
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
                         let bytes = reply.body.join("\n").into_bytes();
-                        self.renderer.feed_replay(id, &bytes);
+                        let grew = self.renderer.feed_replay(id, &bytes);
+                        if grew > 0 {
+                            self.rebase_copy_state(id, grew);
+                        }
                         // The reply's export-time generation fences this
                         // pane's feed (card 01a205ba); a reply without one
                         // (a pre-fence daemon) proves no coverage, so the

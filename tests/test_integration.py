@@ -143,30 +143,31 @@ class TestFeatureIntegration:
         assert "Line" in content
 
     def test_cursor_save_restore_with_attributes(self):
-        """Test DECSC/DECRC saves and restores all attributes."""
+        """DECSC/DECRC restores position and pen, not the cursor style."""
         term = Terminal(80, 24)
 
-        # Set attributes
         term.process_str("\x1b[1;31m")  # Bold + red
         term.process_str("\x1b[3 q")  # Blinking underline cursor
         term.process_str("\x1b[10;20H")  # Move cursor
+        term.process_str("\x1b7")  # Save cursor
 
-        # Save cursor
-        term.process_str("\x1b7")
-
-        # Change everything
         term.process_str("\x1b[0m")  # Reset attributes
         term.process_str("\x1b[1 q")  # Blinking block cursor
         term.process_str("\x1b[1;1H")  # Move to top-left
+        term.process_str("\x1b8")  # Restore cursor
 
-        # Restore cursor
-        term.process_str("\x1b8")
-
-        # Cursor position and style should be restored
         cursor = term.cursor_position()
         assert cursor[0] == 19  # Column 20 (0-indexed)
         assert cursor[1] == 9  # Row 10 (0-indexed)
-        assert int(term.cursor_style()) == int(CursorStyle.BlinkingUnderline)
+        assert int(term.cursor_style()) == int(CursorStyle.BlinkingBlock)
+
+        term.process_str("X")
+        attrs = term.get_attributes(19, 9)
+        assert attrs is not None
+        assert attrs.bold
+        direct = Terminal(80, 24)
+        direct.process_str("\x1b[1;31mX")
+        assert term.get_fg_color(19, 9) == direct.get_fg_color(0, 0)
 
     def test_device_queries_with_capabilities(self):
         """Test device attribute queries report correct capabilities."""

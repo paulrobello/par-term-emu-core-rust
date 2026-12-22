@@ -8,13 +8,14 @@ use anyhow::{Context, Result};
 use par_term_emu_core_rust::pty_session::PtySession;
 use par_term_emu_core_rust::streaming::auth_hash::legacy_hash_format;
 use par_term_emu_core_rust::streaming::{
-    inline_image, HttpBasicAuthConfig, PasswordConfig, ServerMessage, SessionFactory,
-    SessionFactoryResult, StreamSessionState, StreamingServer,
+    inline_image, HttpBasicAuthConfig, OutputProducer, PasswordConfig, ServerMessage,
+    SessionFactory, SessionFactoryResult, StreamSessionState, StreamingServer,
 };
 use parking_lot::Mutex;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,39 +53,43 @@ const EVENT_IDLE_WAKE: Duration = Duration::from_secs(1);
 /// continuously costs at most the old 20 Hz of terminal-lock takes.
 const EVENT_MIN_SPACING: Duration = Duration::from_millis(50);
 
-/// The terminal size last announced to a session's clients. The resize
-/// handler and the event forwarder both announce through it, so each resize
-/// is broadcast once. A handler holds the lock across its resize.
-type AnnouncedSize = Arc<Mutex<(usize, usize)>>;
-
-fn announced_size(session: &PtySession) -> AnnouncedSize {
-    Arc::new(Mutex::new(session.terminal().read().size()))
+/// Wire `session`'s output and size changes through `producer`, the only
+/// path to the viewers, so they arrive in the order the terminal applied them.
+pub fn forward_output(session: &mut PtySession, producer: &Arc<OutputProducer>) {
+    let pump = Arc::clone(producer);
+    session.set_output_callback(Arc::new(move |_| pump.pump()));
+    let queue = Arc::clone(producer);
+    session.set_applied_output_callback(Arc::new(move |data, size| match data {
+        Some(data) => queue.applied(data, size),
+        None => {
+            queue.finish();
+            queue.pump();
+        }
+    }));
 }
 
-/// Broadcast the terminal's current size and record it.
-fn announce_size(
-    announced: &mut (usize, usize),
-    terminal: &parking_lot::RwLock<par_term_emu_core_rust::terminal::Terminal>,
-    deliver: impl FnOnce(ServerMessage),
-) {
-    let (cols, rows) = terminal.read().size();
-    *announced = (cols, rows);
-    deliver(ServerMessage::resize(cols as u16, rows as u16));
+/// Send what is queued from an async task, which must not block.
+fn pump_detached(producer: &Arc<OutputProducer>) {
+    let producer = Arc::clone(producer);
+    tokio::task::spawn_blocking(move || producer.pump());
 }
 
-/// Announce the outcome of a client's resize request, if it is news. A client
-/// answers each `Resize` with a `Refresh` that repaints the whole screen.
-fn announce_resize(
-    announced: &mut (usize, usize),
-    terminal: &parking_lot::RwLock<par_term_emu_core_rust::terminal::Terminal>,
-    requested: (u16, u16),
-    deliver: impl FnOnce(ServerMessage),
-) {
+/// Apply a client's resize request. The applied-output hook announces a
+/// change; a request the terminal adjusted back to its old size is answered
+/// here so that client learns the real size.
+fn apply_resize(
+    pty: &Mutex<PtySession>,
+    producer: &OutputProducer,
+    (cols, rows): (u16, u16),
+) -> Result<(), par_term_emu_core_rust::pty_error::PtyError> {
+    let terminal = pty.lock().terminal();
+    let before = terminal.read().size();
+    pty.lock().resize(cols, rows)?;
     let size = terminal.read().size();
-    // An adjusted request is answered so that client learns the real size.
-    if size != *announced || size != (usize::from(requested.0), usize::from(requested.1)) {
-        announce_size(announced, terminal, deliver);
+    if size == before && size != (usize::from(cols), usize::from(rows)) {
+        producer.resize(size);
     }
+    Ok(())
 }
 
 /// Forward a PTY session's terminal events to clients on a named thread.
@@ -100,12 +105,11 @@ fn announce_resize(
 ///
 /// Resizes are announced from the terminal's size, not from its
 /// `SizeChanged` events: an event can carry a size that is already stale.
-/// A resize made outside the client resize handler is announced within one
-/// wake.
+/// A resize made outside the PTY session is announced within one wake.
 fn spawn_event_forwarder(
     name: String,
     session: &PtySession,
-    announced: AnnouncedSize,
+    producer: Arc<OutputProducer>,
     keep_running: impl Fn() -> bool + Send + 'static,
     deliver: impl Fn(ServerMessage) + Send + 'static,
 ) -> std::io::Result<()> {
@@ -134,10 +138,12 @@ fn spawn_event_forwarder(
                     }
                 }
             }
-            let mut announced = announced.lock();
-            if *announced != terminal.read().size() {
-                announce_size(&mut announced, &terminal, &deliver);
+            {
+                // Read lock held so the size is queued in apply order.
+                let term = terminal.read();
+                producer.applied(&[], term.size());
             }
+            producer.pump();
         }
     })?;
     Ok(())
@@ -169,12 +175,14 @@ pub fn resolve_run_mode(args: &Args, cols: u16, rows: u16, theme: &Theme) -> Run
 pub async fn run_macro_mode(
     pty_session: Arc<Mutex<PtySession>>,
     streaming_server: Arc<StreamingServer>,
+    producer: Arc<OutputProducer>,
     shell_command: Option<String>,
 ) -> Result<()> {
     let resize_rx = streaming_server.get_resize_receiver();
     let state = ServerState::new(
         pty_session,
         streaming_server,
+        producer,
         resize_rx,
         shell_command,
         false, // no restart in macro mode
@@ -186,6 +194,7 @@ pub async fn run_macro_mode(
 struct ServerState {
     pty_session: Arc<Mutex<PtySession>>,
     streaming_server: Arc<StreamingServer>,
+    producer: Arc<OutputProducer>,
     resize_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<(u16, u16)>>>,
     shell_command: Option<String>,
     restart_shell: bool,
@@ -196,6 +205,7 @@ impl ServerState {
     fn new(
         pty_session: Arc<Mutex<PtySession>>,
         streaming_server: Arc<StreamingServer>,
+        producer: Arc<OutputProducer>,
         resize_rx: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<(u16, u16)>>>,
         shell_command: Option<String>,
         restart_shell: bool,
@@ -203,6 +213,7 @@ impl ServerState {
         Self {
             pty_session,
             streaming_server,
+            producer,
             resize_rx,
             shell_command,
             restart_shell,
@@ -210,27 +221,17 @@ impl ServerState {
     }
 
     /// Handle resize requests from clients
-    async fn handle_resize_requests(&self, announced: AnnouncedSize) {
-        let terminal = self.pty_session.lock().terminal();
+    async fn handle_resize_requests(&self) {
         let mut rx = self.resize_rx.lock().await;
 
         while let Some((cols, rows)) = rx.recv().await {
             info!("Resizing terminal to {}x{}", cols, rows);
 
-            let mut announced = announced.lock();
-            // Resize the PTY session (this also resizes the terminal)
-            {
-                let mut session = self.pty_session.lock();
-                if let Err(e) = session.resize(cols, rows) {
-                    error!("Failed to resize PTY: {}", e);
-                    continue;
-                }
+            if let Err(e) = apply_resize(&self.pty_session, &self.producer, (cols, rows)) {
+                error!("Failed to resize PTY: {}", e);
+                continue;
             }
-
-            // Broadcast resize to all clients
-            announce_resize(&mut announced, &terminal, (cols, rows), |msg| {
-                self.streaming_server.broadcast(msg)
-            });
+            pump_detached(&self.producer);
         }
     }
 
@@ -320,12 +321,10 @@ impl ServerState {
 
     /// Run the main event loop
     async fn run(&self) -> Result<()> {
-        let announced = announced_size(&self.pty_session.lock());
         let resize_handle = {
             let state = self.clone_state();
-            let announced = Arc::clone(&announced);
             tokio::spawn(async move {
-                state.handle_resize_requests(announced).await;
+                state.handle_resize_requests().await;
             })
         };
 
@@ -343,7 +342,7 @@ impl ServerState {
             spawn_event_forwarder(
                 "term-events-macro".to_string(),
                 &self.pty_session.lock(),
-                announced,
+                Arc::clone(&self.producer),
                 move || !stop.load(Ordering::Relaxed),
                 move |msg| server.broadcast(msg),
             )
@@ -377,6 +376,7 @@ impl ServerState {
         Self {
             pty_session: Arc::clone(&self.pty_session),
             streaming_server: Arc::clone(&self.streaming_server),
+            producer: Arc::clone(&self.producer),
             resize_rx: Arc::clone(&self.resize_rx),
             shell_command: self.shell_command.clone(),
             restart_shell: self.restart_shell,
@@ -387,6 +387,48 @@ impl ServerState {
 // =============================================================================
 // Binary Session Factory (Multi-Session Support)
 // =============================================================================
+
+/// One factory session's process.
+#[derive(Clone)]
+pub struct PtyEntry {
+    pty: Arc<Mutex<PtySession>>,
+    /// Set by teardown. Checked under the `pty` lock before a restart.
+    closed: Arc<AtomicBool>,
+    /// The program the session was created with, restarted when it exits;
+    /// `None` is the default shell.
+    command: Option<String>,
+}
+
+/// Holds an id while its shell spawns, and gives it up unless [`Self::fill`]
+/// ran, a panic included.
+struct Reservation<'a> {
+    sessions: &'a parking_lot::RwLock<HashMap<String, Option<PtyEntry>>>,
+    id: &'a str,
+    filled: bool,
+}
+
+impl Reservation<'_> {
+    /// Store the process. `false` when server shutdown dropped the
+    /// reservation meanwhile; the caller then ends the process.
+    fn fill(mut self, entry: PtyEntry) -> bool {
+        self.filled = true;
+        match self.sessions.write().get_mut(self.id) {
+            Some(slot) => {
+                *slot = Some(entry);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.filled {
+            self.sessions.write().remove(self.id);
+        }
+    }
+}
 
 /// Factory for creating PTY-backed terminal sessions in the binary server.
 ///
@@ -400,8 +442,9 @@ pub struct BinarySessionFactory {
     theme: Option<Theme>,
     /// Whether to restart shells on exit
     restart_shell: bool,
-    /// Per-session PTY sessions (session_id → PtySession)
-    pub pty_sessions: Arc<parking_lot::RwLock<HashMap<String, Arc<Mutex<PtySession>>>>>,
+    /// Per-session PTY sessions; `None` reserves an id whose shell is still
+    /// being spawned.
+    pub pty_sessions: Arc<parking_lot::RwLock<HashMap<String, Option<PtyEntry>>>>,
     /// Reference to the streaming server (set after creation)
     streaming_server: Arc<parking_lot::RwLock<Option<Arc<StreamingServer>>>>,
     /// Whether to collect system resource statistics
@@ -433,6 +476,25 @@ impl BinarySessionFactory {
         }
     }
 
+    /// Tear down every session at once, at server shutdown.
+    pub fn teardown_all(&self) {
+        // Collected first so the map lock is not held while processes end.
+        let entries: Vec<PtyEntry> = self
+            .pty_sessions
+            .write()
+            .drain()
+            .filter_map(|e| e.1)
+            .collect();
+        let ptys: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                entry.closed.store(true, Ordering::SeqCst);
+                entry.pty
+            })
+            .collect();
+        end_processes(&ptys);
+    }
+
     /// Set the streaming server reference (called after server creation)
     pub fn set_streaming_server(&self, server: Arc<StreamingServer>) {
         *self.streaming_server.write() = Some(server);
@@ -453,6 +515,20 @@ impl SessionFactory for BinarySessionFactory {
         use par_term_emu_core_rust::streaming::error::StreamingError;
 
         info!("Creating session '{}' ({}x{})", session_id, cols, rows);
+
+        // Claim the id before spawning, so two dials cannot each start a
+        // shell for it. The map lock is not held during the spawn.
+        match self.pty_sessions.write().entry(session_id.to_string()) {
+            Entry::Occupied(_) => {
+                return Err(StreamingError::SessionExists(session_id.to_string()))
+            }
+            Entry::Vacant(slot) => slot.insert(None),
+        };
+        let reservation = Reservation {
+            sessions: &self.pty_sessions,
+            id: session_id,
+            filled: false,
+        };
 
         // Create a new PtySession
         let pty_session = PtySession::new(cols as usize, rows as usize, self.scrollback);
@@ -494,9 +570,19 @@ impl SessionFactory for BinarySessionFactory {
         };
 
         // Store PTY session
-        self.pty_sessions
-            .write()
-            .insert(session_id.to_string(), Arc::clone(&pty_session));
+        let entry = PtyEntry {
+            pty: Arc::clone(&pty_session),
+            closed: Arc::default(),
+            command: shell_command
+                .or(self.default_shell.as_deref())
+                .map(str::to_string),
+        };
+        if !reservation.fill(entry) {
+            end_processes(&[pty_session]);
+            return Err(StreamingError::ServerError(format!(
+                "Session '{session_id}' was torn down while it started"
+            )));
+        }
 
         Ok(SessionFactoryResult {
             terminal,
@@ -509,134 +595,105 @@ impl SessionFactory for BinarySessionFactory {
         session_id: &str,
         session: &Arc<StreamSessionState>,
     ) -> std::result::Result<(), par_term_emu_core_rust::streaming::error::StreamingError> {
-        let pty_session = {
-            let sessions = self.pty_sessions.read();
-            sessions.get(session_id).cloned()
+        let entry = self.pty_sessions.read().get(session_id).cloned().flatten();
+        let Some(PtyEntry {
+            pty: pty_session,
+            closed,
+            command,
+        }) = entry
+        else {
+            return Ok(()); // Already torn down
         };
 
-        let pty_session = match pty_session {
-            Some(s) => s,
-            None => return Ok(()), // Already torn down
-        };
-
-        // Set up output callback
-        let output_sender = session.get_output_sender();
-        {
-            let mut ps = pty_session.lock();
-            ps.set_output_callback(Arc::new(move |data| {
-                let text = String::from_utf8_lossy(data).to_string();
-                let _ = output_sender
-                    .try_send(par_term_emu_core_rust::streaming::session::OutputChunk::plain(text));
-            }));
-        }
+        let producer = session.output_producer();
+        forward_output(&mut pty_session.lock(), &producer);
 
         // Spawn resize handler for this session
         let resize_rx = session.get_resize_receiver();
-        let pty_clone = Arc::clone(&pty_session);
+        let pty_weak = Arc::downgrade(&pty_session);
+        let producer_clone = Arc::clone(&producer);
         let session_id_clone = session_id.to_string();
-        let server_ref = self.streaming_server.read().clone();
-        let announced = announced_size(&pty_session.lock());
-        let announced_by_handler = Arc::clone(&announced);
         tokio::spawn(async move {
-            let terminal = pty_clone.lock().terminal();
             let mut rx = resize_rx.lock().await;
             while let Some((cols, rows)) = rx.recv().await {
+                let Some(pty) = pty_weak.upgrade() else { break };
                 info!(
                     "Resizing session '{}' to {}x{}",
                     session_id_clone, cols, rows
                 );
-                let mut announced = announced_by_handler.lock();
-                let resized = pty_clone.lock().resize(cols, rows);
-                if let Err(e) = resized {
+                if let Err(e) = apply_resize(&pty, &producer_clone, (cols, rows)) {
                     error!(
                         "Failed to resize PTY for session '{}': {}",
                         session_id_clone, e
                     );
                     continue;
                 }
-                // Broadcast resize to clients in this session
-                if let Some(ref server) = server_ref {
-                    announce_resize(&mut announced, &terminal, (cols, rows), |msg| {
-                        server.send_to_session(&session_id_clone, msg)
-                    });
-                }
+                pump_detached(&producer_clone);
             }
         });
 
-        // Spawn PTY status monitor (restart logic)
-        let pty_clone = Arc::clone(&pty_session);
+        // Spawn PTY status monitor (restart logic). It holds the session
+        // weakly and stops at teardown.
+        let pty_weak = Arc::downgrade(&pty_session);
+        let producer_clone = Arc::clone(&producer);
+        let closed_flag = Arc::clone(&closed);
         let session_id_clone = session_id.to_string();
         let restart_shell = self.restart_shell;
-        let default_shell = self.default_shell.clone();
-        let server_ref = self.streaming_server.read().clone();
+        let server_ref = self.streaming_server.read().as_ref().map(Arc::downgrade);
         tokio::spawn(async move {
             loop {
-                let should_restart = {
-                    let ps = pty_clone.lock();
-                    if !ps.is_running() {
-                        info!(
-                            "Session '{}' shell exited (restart={})",
-                            session_id_clone, restart_shell
-                        );
-                        restart_shell
-                    } else {
-                        false
+                time::sleep(Duration::from_millis(500)).await;
+                let Some(pty) = pty_weak.upgrade() else { break };
+                if closed_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                if pty.lock().is_running() {
+                    continue;
+                }
+                let server = server_ref.as_ref().and_then(std::sync::Weak::upgrade);
+                info!(
+                    "Session '{}' shell exited (restart={})",
+                    session_id_clone, restart_shell
+                );
+                if !restart_shell {
+                    if let Some(server) = server {
+                        server.close_session(&session_id_clone, "Shell exited".to_string());
                     }
-                };
-
-                if should_restart {
-                    time::sleep(Duration::from_millis(500)).await;
-                    info!("Restarting shell for session '{}'", session_id_clone);
-
-                    let restart_result = {
-                        let mut ps = pty_clone.lock();
-                        if let Some(ref shell) = default_shell {
-                            ps.spawn(shell, &[])
-                        } else {
-                            ps.spawn_shell()
-                        }
-                    };
-
-                    match restart_result {
-                        Ok(_) => {
-                            info!("Shell restarted for session '{}'", session_id_clone);
-                            // Update PTY writer
-                            let pty_writer = {
-                                let ps = pty_clone.lock();
-                                ps.get_writer()
-                            };
-                            if let Some(ref server) = server_ref {
-                                if let Some(session) = server.get_session(&session_id_clone) {
-                                    if let Some(writer) = pty_writer {
-                                        session.set_pty_writer(writer);
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            error!(
-                                "Failed to restart shell for session '{}': {} - retrying in 5s",
-                                session_id_clone, e
-                            );
-                            time::sleep(Duration::from_secs(5)).await;
-                        }
-                    }
-                } else if !restart_shell {
-                    let ps = pty_clone.lock();
-                    if !ps.is_running() {
-                        info!(
-                            "Session '{}' shell exited and restart disabled",
-                            session_id_clone
-                        );
-                        drop(ps); // Drop mutex guard before close_session to avoid deadlock
-                        if let Some(ref server) = server_ref {
-                            server.close_session(&session_id_clone, "Shell exited".to_string());
-                        }
-                        break;
-                    }
+                    break;
                 }
 
                 time::sleep(Duration::from_millis(500)).await;
+                // The old child's cut-off tail goes before the new output.
+                producer_clone.finish();
+                pump_detached(&producer_clone);
+                let restarted = {
+                    let mut ps = pty.lock();
+                    if closed_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    info!("Restarting shell for session '{}'", session_id_clone);
+                    let spawned = match command {
+                        Some(ref shell) => ps.spawn(shell, &[]),
+                        None => ps.spawn_shell(),
+                    };
+                    spawned.map(|()| ps.get_writer())
+                };
+                match restarted {
+                    Ok(writer) => {
+                        info!("Shell restarted for session '{}'", session_id_clone);
+                        let session = server.and_then(|s| s.get_session(&session_id_clone));
+                        if let (Some(session), Some(writer)) = (session, writer) {
+                            session.set_pty_writer(writer);
+                        }
+                    }
+                    Err(e) => {
+                        error!(
+                            "Failed to restart shell for session '{}': {} - retrying in 5s",
+                            session_id_clone, e
+                        );
+                        time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
             }
         });
 
@@ -652,12 +709,13 @@ impl SessionFactory for BinarySessionFactory {
             spawn_event_forwarder(
                 format!("term-events-{session_id}"),
                 &pty_session.lock(),
-                announced,
+                producer,
                 move || {
                     sessions
                         .read()
                         .get(&owner_id)
-                        .is_some_and(|s| std::ptr::eq(Arc::as_ptr(s), this_session.as_ptr()))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|s| std::ptr::eq(Arc::as_ptr(&s.pty), this_session.as_ptr()))
                 },
                 move |msg| {
                     if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
@@ -823,23 +881,116 @@ impl SessionFactory for BinarySessionFactory {
         self.pty_sessions
             .read()
             .get(session_id)
-            .map(|ps| ps.lock().is_running())
+            // Still spawning is not dead.
+            .map(|slot| slot.as_ref().is_none_or(|e| e.pty.lock().is_running()))
             .unwrap_or(false)
     }
 
     fn teardown_session(&self, session_id: &str) {
         info!("Tearing down session '{}'", session_id);
-        if let Some(pty_session) = self.pty_sessions.write().remove(session_id) {
-            // Try to gracefully exit the shell
-            let ps = pty_session.lock();
-            if ps.is_running() {
-                if let Some(writer) = ps.get_writer() {
-                    let mut w = writer.lock();
-                    let _ = w.write_all(b"exit\n");
-                    let _ = w.flush();
-                }
+        // Bound first so the map lock is not held while the process ends.
+        // A reserved id belongs to the dial still creating it: leave it.
+        let entry = {
+            let mut sessions = self.pty_sessions.write();
+            match sessions.get(session_id) {
+                Some(Some(_)) => sessions.remove(session_id).flatten(),
+                _ => None,
             }
+        };
+        if let Some(entry) = entry {
+            entry.closed.store(true, Ordering::SeqCst);
+            end_processes(&[entry.pty]);
         }
+    }
+}
+
+/// How long a hung-up session gets to clean up before it is killed.
+#[cfg(unix)]
+const HANGUP_GRACE: Duration = Duration::from_secs(2);
+
+/// End each session's shell and everything still in its terminal session,
+/// then reap the shells. All are hung up first and share one grace period. A
+/// process that started its own session (a daemon) stays.
+pub fn end_processes(sessions: &[Arc<Mutex<PtySession>>]) {
+    let end = || {
+        #[cfg(unix)]
+        hang_up(sessions);
+        for pty in sessions {
+            let _ = pty.lock().kill();
+        }
+    };
+    // The wait must not stall the other tasks of a runtime worker.
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(end)
+        }
+        _ => end(),
+    }
+}
+
+/// SIGHUP every session, then SIGKILL what is left after [`HANGUP_GRACE`].
+#[cfg(unix)]
+fn hang_up(sessions: &[Arc<Mutex<PtySession>>]) {
+    // A shell leads its own session, so membership names exactly its
+    // descendants. A reaped shell's pid may belong to someone else.
+    let running: Vec<(u32, &Arc<Mutex<PtySession>>)> = sessions
+        .iter()
+        .filter_map(|pty| {
+            let ps = pty.lock();
+            let leader = ps.child_pid().filter(|_| ps.is_running());
+            leader.map(|leader| (leader, pty))
+        })
+        .collect();
+    if running.is_empty() {
+        return;
+    }
+    let leaders: Vec<u32> = running.iter().map(|(leader, _)| *leader).collect();
+    signal_all(&session_members(&leaders), libc::SIGHUP);
+    let deadline = Instant::now() + HANGUP_GRACE;
+    loop {
+        // Reap exited shells, so they do not count as members.
+        for (_, pty) in &running {
+            let _ = pty.lock().try_wait();
+        }
+        let left = session_members(&leaders);
+        if left.is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            signal_all(&left, libc::SIGKILL);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn session_members(leaders: &[u32]) -> Vec<libc::pid_t> {
+    let mut system = match sysinfo::System::new() {
+        Ok(system) => system,
+        Err(e) => {
+            warn!("Cannot list processes: {e}");
+            return Vec::new();
+        }
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system
+        .processes()
+        .keys()
+        .map(|pid| pid.as_u32() as libc::pid_t)
+        .filter(|&pid| {
+            // SAFETY: getsid only reads the process table.
+            let session = unsafe { libc::getsid(pid) };
+            pid > 1 && leaders.iter().any(|&l| session == l as libc::pid_t)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn signal_all(pids: &[libc::pid_t], signal: libc::c_int) {
+    for &pid in pids {
+        // SAFETY: kill takes no pointers; `pid` was just read as a member.
+        unsafe { libc::kill(pid, signal) };
     }
 }
 
@@ -972,6 +1123,9 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
             return Ok(None);
         }
     };
+    if username.trim().is_empty() {
+        anyhow::bail!("HTTP Basic Auth user name is empty: check --http-user / PAR_TERM_HTTP_USER");
+    }
 
     // Priority: file > hash > clear text
     let auth: HttpBasicAuthConfig = if let Some(ref file_path) = args.http_password_file {
@@ -1070,7 +1224,54 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
         }
     }
 
+    // Last, so the legacy-format and --require-bcrypt refusals keep their
+    // messages. Only the selected credential is checked, and never echoed.
+    match &auth.password {
+        PasswordConfig::ClearText(p) if p.trim().is_empty() => anyhow::bail!(
+            "HTTP Basic Auth password is empty: check --http-password / PAR_TERM_HTTP_PASSWORD"
+        ),
+        PasswordConfig::Hash(h) if !is_well_formed_hash(h) => anyhow::bail!(
+            "HTTP Basic Auth password hash is empty or malformed, so no login could pass: check \
+             --http-password-hash / PAR_TERM_HTTP_PASSWORD_HASH or the password file"
+        ),
+        _ => {}
+    }
+
     Ok(Some(auth))
+}
+
+/// Whether `hash` has the full shape of a format `auth_hash` can verify.
+fn is_well_formed_hash(hash: &str) -> bool {
+    let crypt64 = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'/')
+    };
+    if is_bcrypt(hash) {
+        // `$2y$` + two-digit cost + `$` + 22 salt and 31 digest characters.
+        return hash.len() == 60
+            && hash.is_ascii()
+            && hash[4..6]
+                .parse::<u32>()
+                .is_ok_and(|cost| (4..=31).contains(&cost))
+            && &hash[6..7] == "$"
+            && crypt64(&hash[7..]);
+    }
+    if let Some(rest) = hash
+        .strip_prefix("$apr1$")
+        .or_else(|| hash.strip_prefix("$1$"))
+    {
+        return rest
+            .split_once('$')
+            .is_some_and(|(_, digest)| digest.len() == 22 && crypt64(digest));
+    }
+    // Base64 of a 20-byte SHA-1 digest.
+    hash.strip_prefix("{SHA}").is_some_and(|d| {
+        d.len() == 28
+            && d.ends_with('=')
+            && d[..27]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -1089,7 +1290,7 @@ mod tests {
             spawn_event_forwarder(
                 "term-events-test".to_string(),
                 &session,
-                announced_size(&session),
+                test_producer(&session).0,
                 move || running.load(Ordering::Relaxed),
                 move |msg| {
                     let _ = tx.send(msg);
@@ -1125,83 +1326,152 @@ mod tests {
         }
     }
 
-    /// RC-042: each resize is announced once, with the current size, whether
-    /// or not a client asked for it.
-    #[test]
-    fn each_resize_is_announced_once() {
-        let mut session = PtySession::new(80, 24, 100);
-        let announced = announced_size(&session);
-        let terminal = session.terminal();
-        let running = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let running = Arc::clone(&running);
-            let tx = tx.clone();
-            spawn_event_forwarder(
-                "term-events-resize".to_string(),
-                &session,
-                Arc::clone(&announced),
-                move || running.load(Ordering::Relaxed),
-                move |msg| {
-                    let _ = tx.send(msg);
-                },
-            )
-            .expect("forwarder thread");
-        }
-        let sizes = |wait: Duration| {
-            let end = Instant::now() + wait;
-            let mut seen = Vec::new();
-            while let Ok(msg) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                if let ServerMessage::Resize { cols, rows } = msg {
-                    seen.push((cols, rows));
-                }
-            }
-            seen
-        };
-
-        // Not from a client: the forwarder announces it.
-        terminal.write().resize(100, 30);
-        assert_eq!(sizes(EVENT_IDLE_WAKE * 3), [(100, 30)]);
-
-        // The handler's path: the forwarder must not repeat it.
-        {
-            let mut announced = announced.lock();
-            terminal.write().resize(90, 20);
-            announce_size(&mut announced, &terminal, |msg| {
-                let _ = tx.send(msg);
-            });
-        }
-        assert_eq!(sizes(EVENT_IDLE_WAKE * 3), [(90, 20)]);
-        running.store(false, Ordering::Relaxed);
-        session.kill().ok();
+    /// A producer over `session`'s terminal, and the session that owns it.
+    fn test_producer(session: &PtySession) -> (Arc<OutputProducer>, Arc<StreamSessionState>) {
+        let state = Arc::new(StreamSessionState::new(
+            "t".into(),
+            session.terminal(),
+            None,
+            true,
+        ));
+        (state.output_producer(), state)
     }
-}
 
-#[cfg(test)]
-mod resize_announcement_tests {
-    use super::*;
+    async fn started(dir: &std::path::Path, script: &str) -> (BinarySessionFactory, u32) {
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false, false, 1);
+        factory.create_session("a", 80, 24, None).expect("create");
+        let pty = pty_of(&factory, "a");
+        let leader = pty.lock().child_pid().expect("child");
+        std::fs::write(dir.join("job.sh"), script).expect("script");
+        let line = format!("cd {} && sh job.sh &\n", dir.display());
+        pty.lock().write(line.as_bytes()).expect("write");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !dir.join("ready").exists() {
+            assert!(Instant::now() < deadline, "the job did not start");
+            time::sleep(Duration::from_millis(20)).await;
+        }
+        (factory, leader)
+    }
 
-    /// RC-042: a client answers each Resize with a Refresh, which repaints
-    /// every viewer, so only news is broadcast.
+    /// A job that needs a moment to save its work after the hangup gets it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teardown_lets_a_job_finish_cleaning_up() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (factory, leader) = started(
+            dir.path(),
+            "trap 'sleep 0.5; : > saved; exit' HUP\n: > ready\nwhile :; do sleep 0.05; done\n",
+        )
+        .await;
+        let begun = Instant::now();
+        factory.teardown_all();
+        assert!(dir.path().join("saved").exists(), "killed mid-cleanup");
+        assert!(begun.elapsed() < HANGUP_GRACE, "waited past the last exit");
+        assert!(session_members(&[leader]).is_empty());
+    }
+
+    fn pty_of(factory: &BinarySessionFactory, id: &str) -> Arc<Mutex<PtySession>> {
+        let sessions = factory.pty_sessions.read();
+        Arc::clone(&sessions[id].as_ref().expect("a process").pty)
+    }
+
+    /// Two dials for one new id start one shell; the other is told the
+    /// session exists and does not disturb it.
     #[test]
-    fn only_a_changed_or_adjusted_size_is_announced() {
-        let session = PtySession::new(80, 24, 100);
-        let announced = announced_size(&session);
-        let terminal = session.terminal();
-        let request = |cols: u16, rows: u16, result: (usize, usize)| {
-            terminal.write().resize(result.0, result.1);
-            let mut sent = None;
-            announce_resize(&mut announced.lock(), &terminal, (cols, rows), |msg| {
-                if let ServerMessage::Resize { cols, rows } = msg {
-                    sent = Some((cols, rows));
-                }
-            });
-            sent
-        };
-        assert_eq!(request(80, 24, (80, 24)), None, "the current size");
-        assert_eq!(request(100, 30, (100, 30)), Some((100, 30)), "a change");
-        assert_eq!(request(100, 30, (100, 30)), None, "the same again");
-        assert_eq!(request(900, 30, (100, 30)), Some((100, 30)), "adjusted");
+    fn concurrent_creates_of_one_id_start_one_shell() {
+        use par_term_emu_core_rust::streaming::error::StreamingError;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let count = dir.path().join("count");
+        let shell = dir.path().join("shell.sh");
+        let script = format!("#!/bin/sh\necho x >> {}\nexec sleep 30\n", count.display());
+        fs::write(&shell, script).expect("script");
+        fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let shell = shell.to_str().expect("path");
+        let factory = BinarySessionFactory::new(None, 100, None, false, false, 1);
+
+        let barrier = std::sync::Barrier::new(2);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let dial = || {
+                barrier.wait();
+                factory.create_session("a", 80, 24, Some(shell))
+            };
+            let both = [scope.spawn(dial), scope.spawn(dial)];
+            both.into_iter().map(|t| t.join().expect("dial")).collect()
+        });
+
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results
+            .iter()
+            .any(|r| matches!(r, Err(StreamingError::SessionExists(_)))));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while fs::read_to_string(&count).map_or(0, |c| c.lines().count()) == 0 {
+            assert!(Instant::now() < deadline, "the shell did not run");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            fs::read_to_string(&count).expect("count").lines().count(),
+            1
+        );
+        assert!(factory.is_session_alive("a"));
+        factory.teardown_session("a");
+    }
+
+    /// A failed spawn releases the id; a reserved id has no process to end.
+    #[test]
+    fn a_failed_spawn_releases_the_id() {
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false, false, 1);
+        assert!(factory
+            .create_session("a", 80, 24, Some("/nonexistent/shell"))
+            .is_err());
+        assert!(!factory.pty_sessions.read().contains_key("a"));
+        factory.pty_sessions.write().insert("b".into(), None);
+        factory.teardown_session("b");
+        assert!(factory.pty_sessions.read().contains_key("b"));
+        assert!(factory.is_session_alive("b"));
+        factory.create_session("a", 80, 24, None).expect("create");
+        factory.teardown_all();
+    }
+
+    /// Teardown ends a session's whole process tree, a job that ignores
+    /// hangup included, and no restart follows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn teardown_ends_the_process_tree_and_nothing_restarts() {
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, true, false, 1);
+        let made = factory.create_session("a", 80, 24, None).expect("create");
+        let state = Arc::new(StreamSessionState::new(
+            "a".into(),
+            made.terminal,
+            None,
+            true,
+        ));
+        factory.setup_session("a", &state).expect("setup");
+        let pty = pty_of(&factory, "a");
+        let leader = pty.lock().child_pid().expect("child");
+        pty.lock()
+            .write(b"sh -c \"trap '' HUP; sleep 300; :\" & sleep 300\n")
+            .expect("write");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while session_members(&[leader]).len() < 4 {
+            assert!(Instant::now() < deadline, "jobs did not start");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+
+        factory.teardown_session("a");
+        state.shutdown("test".into());
+        // Past the monitor's poll and restart delay.
+        time::sleep(Duration::from_millis(1500)).await;
+
+        assert!(!pty.lock().is_running(), "a shell was restarted");
+        // SAFETY: signal 0 only asks whether the pid still exists.
+        let shell_left = unsafe { libc::kill(leader as libc::pid_t, 0) } == 0;
+        assert!(!shell_left, "the shell was not reaped");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session_members(&[leader]).is_empty() {
+            assert!(Instant::now() < deadline, "a job survived teardown");
+            time::sleep(Duration::from_millis(50)).await;
+        }
+        drop(pty);
     }
 }
 
@@ -1244,6 +1514,7 @@ mod loopback_host_tests {
 mod require_bcrypt_tests {
     use super::*;
     use clap::Parser;
+    use std::io::Write;
 
     const LEGACY: [&str; 3] = [
         "{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
@@ -1258,6 +1529,68 @@ mod require_bcrypt_tests {
                 .chain(extra.iter().copied()),
         )
         .expect("args parse")
+    }
+
+    #[test]
+    fn empty_credentials_and_malformed_hashes_are_refused() {
+        for password in ["", "   "] {
+            let err = resolve_http_basic_auth(&args(&["--http-password", password]))
+                .expect_err("blank password refused");
+            assert!(err.to_string().contains("password is empty"), "{err}");
+        }
+        for user in ["", " "] {
+            let args = Args::try_parse_from([
+                "par-term-streamer",
+                "--http-user",
+                user,
+                "--http-password",
+                "pw",
+            ])
+            .expect("args parse");
+            let err = resolve_http_basic_auth(&args).expect_err("blank user refused");
+            assert!(err.to_string().contains("user name is empty"), "{err}");
+        }
+        for hash in [
+            "",
+            "  ",
+            "junk-value",
+            "$2y$05$truncated",
+            "$apr1$salt$short",
+            "{SHA}abc",
+        ] {
+            let err = resolve_http_basic_auth(&args(&[
+                "--http-password-hash",
+                hash,
+                "--allow-legacy-hash",
+            ]))
+            .expect_err("unusable hash refused");
+            let msg = err.to_string();
+            assert!(msg.contains("empty or malformed"), "{msg}");
+            assert!(hash.trim().is_empty() || !msg.contains(hash), "{msg}");
+        }
+        // The file path selects by prefix, so a truncated hash reaches the check.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "$2y$05$truncated\n").unwrap();
+        let path = file.path().to_str().unwrap();
+        let err = resolve_http_basic_auth(&args(&["--http-password-file", path]))
+            .expect_err("truncated hash in a file refused");
+        assert!(!err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[test]
+    fn every_verifiable_hash_format_still_starts() {
+        let bcrypt_hash = bcrypt::hash("pw", 4).unwrap();
+        for hash in LEGACY.into_iter().chain([bcrypt_hash.as_str()]) {
+            assert!(
+                resolve_http_basic_auth(&args(&[
+                    "--http-password-hash",
+                    hash,
+                    "--allow-legacy-hash"
+                ]))
+                .is_ok(),
+                "{hash}"
+            );
+        }
     }
 
     #[test]

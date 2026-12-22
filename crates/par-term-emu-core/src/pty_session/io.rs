@@ -567,7 +567,16 @@ impl PtySession {
         let mut term = self.terminal.write();
         let batch = term.resize_deferred(cols as usize, rows as usize);
         self.geometry.publish(&term);
+        let applied = self.applied_output_callback.lock().clone();
+        if let Some(callback) = applied {
+            callback(Some(&[]), term.size());
+        }
         batch
+    }
+
+    /// Set the [`AppliedOutputCallback`](super::AppliedOutputCallback).
+    pub fn set_applied_output_callback(&mut self, callback: super::AppliedOutputCallback) {
+        *self.applied_output_callback.lock() = Some(callback);
     }
 
     /// The PTY half of [`Self::resize_deferred`]: the pixel-aware PTY
@@ -644,6 +653,10 @@ impl PtySession {
         let batch = term.resize_deferred(cols as usize, rows as usize);
         term.set_pixel_size(pixel_width as usize, pixel_height as usize);
         self.geometry.publish(&term);
+        let applied = self.applied_output_callback.lock().clone();
+        if let Some(callback) = applied {
+            callback(Some(&[]), term.size());
+        }
         batch
     }
 
@@ -783,16 +796,16 @@ mod tests {
         let terminal = Arc::new(RwLock::new(Terminal::with_scrollback(80, 24, 100)));
         let queue = InputWriterQueue::start(writer, terminal, Arc::new(AtomicBool::new(false)))
             .expect("the drain thread starts");
-        queue.write(b"echo hi").expect("the enqueue succeeds");
+        queue.write(b"echo QA-005").expect("the enqueue succeeds");
+        // Other tests' writes reach the same capture: match on this payload.
         let buffer = capture.lock();
-        let hit = buffer
-            .iter()
-            .find(|(_, category)| category == "PTY_WRITE")
-            .expect("the enqueue path emits a PTY_WRITE record");
         assert!(
-            hit.0.contains("wrote 7 bytes") && hit.0.contains("65 63 68 6f 20 68 69"),
-            "unexpected PTY_WRITE record: {}",
-            hit.0
+            buffer
+                .iter()
+                .any(|(message, category)| category == "PTY_WRITE"
+                    && message.contains("wrote 11 bytes")
+                    && message.contains("65 63 68 6f 20 51 41 2d 30 30 35")),
+            "the enqueue path emits a PTY_WRITE record for the payload"
         );
     }
 }

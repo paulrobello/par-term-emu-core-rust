@@ -235,6 +235,15 @@ fn isolate<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
     result
 }
 
+/// Sees output and size changes in the order the terminal applied them.
+///
+/// `Some(bytes)` runs while the terminal is write-locked, right after `bytes`
+/// were applied, or with no bytes after a [`PtySession`] resize; the size is
+/// the terminal's size at that moment. It must not block or lock the
+/// terminal. `None` marks the end of a child's output and runs on the reader
+/// thread with no lock held.
+pub type AppliedOutputCallback = Arc<dyn Fn(Option<&[u8]>, (usize, usize)) + Send + Sync>;
+
 /// A PTY session that manages a shell process and terminal state
 pub struct PtySession {
     terminal: Arc<RwLock<Terminal>>,
@@ -305,6 +314,8 @@ pub struct PtySession {
     /// Additional raw-output listeners, keyed by the id
     /// `add_output_listener` returned.
     output_listeners: Arc<Mutex<OutputListeners>>,
+    /// See [`AppliedOutputCallback`].
+    applied_output_callback: Arc<Mutex<Option<AppliedOutputCallback>>>,
     /// Optional callback for the child's exit (see [`ExitCallback`]).
     /// Shared with the reader thread, which is usually the first to see it.
     exit_callback: Arc<Mutex<Option<ExitCallback>>>,
@@ -445,6 +456,7 @@ impl PtySession {
             output_callback: Arc::new(Mutex::new(None)),
             output_damage_callback: Arc::new(Mutex::new(None)),
             output_listeners: Arc::default(),
+            applied_output_callback: Arc::default(),
             exit_callback: Arc::new(Mutex::new(None)),
             coprocess_manager: Arc::new(Mutex::new(CoprocessManager::new())),
             child_pid: None,

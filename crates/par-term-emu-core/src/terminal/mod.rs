@@ -364,6 +364,13 @@ impl Terminal {
     /// this constructor states only the geometry-derived fields: the grids,
     /// tab stops, margins, badge session variables, and pixel dimensions.
     pub fn with_scrollback(cols: usize, rows: usize, scrollback: usize) -> Self {
+        // The alternate screen has no scrollback
+        let grid = Grid::new(cols, rows, scrollback);
+        Self::from_grids(cols, rows, grid, Grid::new(cols, rows, 0))
+    }
+
+    /// A new terminal around two blank `cols`x`rows` screens.
+    fn from_grids(cols: usize, rows: usize, grid: Grid, alt_grid: Grid) -> Self {
         // Initialize tab stops at every 8 columns
         let mut tab_stops = vec![false; cols];
         for i in (0..cols).step_by(8) {
@@ -371,8 +378,8 @@ impl Terminal {
         }
 
         let mut terminal = Self {
-            grid: Grid::new(cols, rows, scrollback),
-            alt_grid: Grid::new(cols, rows, 0), // Alt screen has no scrollback
+            grid,
+            alt_grid,
             default_consumer_gen: 0,
             alt_screen_active: false,
             cursor: Cursor::new(),
@@ -1493,12 +1500,17 @@ impl Terminal {
     /// modes without touching the screen.
     pub fn reset(&mut self) {
         let (cols, rows) = self.size();
-        let scrollback = self.grid.max_scrollback();
+        // Carried into the new grids below (ENH-025).
+        let max_gen = self.grid.generation().max(self.alt_grid.generation());
 
         // xterm keeps user-configured tab stops across RIS.
         let tab_stops = self.tab_stops.clone();
 
-        let mut fresh = Self::with_scrollback(cols, rows, scrollback);
+        // The screens are blanked in place: building new ones for every RIS
+        // costs time in proportion to the screen size.
+        let grid = std::mem::replace(&mut self.grid, Grid::new(0, 0, 0));
+        let alt_grid = std::mem::replace(&mut self.alt_grid, Grid::new(0, 0, 0));
+        let mut fresh = Self::from_grids(cols, rows, grid.into_blank(), alt_grid.into_blank());
 
         std::mem::swap(&mut fresh.host, &mut self.host);
         fresh.apply_host_config();
@@ -1594,11 +1606,8 @@ impl Terminal {
         fresh.pixels = self.pixels;
         std::mem::swap(&mut fresh.profiling, &mut self.profiling);
 
-        // RIS swaps in a fresh Terminal whose grid counters start at zero;
-        // carry the old maximum so consumers holding pre-reset generations
-        // still see the reset screen as fully dirty (ENH-025).
-        let max_gen = self.grid.generation().max(self.alt_grid.generation());
-
+        // The new grids' counters start at zero; raising them to the old
+        // maximum keeps the reset screen dirty for every consumer (ENH-025).
         *self = fresh;
         self.tab_stops = tab_stops;
         self.wire_output_budget();

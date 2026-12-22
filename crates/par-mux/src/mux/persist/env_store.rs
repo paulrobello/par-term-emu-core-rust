@@ -136,12 +136,38 @@ pub(crate) fn write_env_records(
     Ok(keep)
 }
 
+/// Whether `name` is `pane-<id>.json.tmp` or `session-<id>.json.tmp`, as
+/// [`write_sidecar`] names its temp file.
+fn is_sidecar_temp_name(name: &str) -> bool {
+    name.strip_suffix(".json.tmp")
+        .and_then(|rest| {
+            rest.strip_prefix("pane-")
+                .or_else(|| rest.strip_prefix("session-"))
+        })
+        .is_some_and(|id| id.parse::<u32>().is_ok())
+}
+
 /// One sidecar's atomic write: serialize to `<file>.tmp` (`0600` from
 /// creation, same posture as the state file), fsync, rename.
-fn write_sidecar<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), PersistError> {
+pub(super) fn write_sidecar<T: serde::Serialize>(
+    path: &Path,
+    record: &T,
+) -> Result<(), PersistError> {
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
+    let written = write_and_rename(&tmp, path, record);
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn write_and_rename<T: serde::Serialize>(
+    tmp: &Path,
+    path: &Path,
+    record: &T,
+) -> Result<(), PersistError> {
     let file = {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -150,7 +176,7 @@ fn write_sidecar<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), Per
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options.open(&tmp)?
+        options.open(tmp)?
     };
     let mut writer = std::io::BufWriter::new(file);
     serde_json::to_writer(&mut writer, record)?;
@@ -164,7 +190,7 @@ fn write_sidecar<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), Per
     }
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path)?;
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
@@ -173,6 +199,7 @@ fn write_sidecar<T: serde::Serialize>(path: &Path, record: &T) -> Result<(), Per
 /// check is the real guard, this is hygiene.
 pub(crate) fn gc_env_sidecars(target: &Path, keep: &HashSet<String>) {
     let dir = env_store_dir(target);
+    super::state_file::remove_leftover_temps(target, &dir, is_sidecar_temp_name);
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };

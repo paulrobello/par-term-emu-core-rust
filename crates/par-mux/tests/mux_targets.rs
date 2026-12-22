@@ -6,40 +6,33 @@
 
 mod common;
 
-use common::{command, wait_for, MuxFixture};
+use common::{command, wait_until, MuxFixture};
 use interprocess::TryClone as _;
 use par_mux::mux::{connect_local_stream, MuxServer};
 use std::io::BufReader;
 
-/// The replies to one command, joined — assert against this.
+/// The reply block of one command, `%begin` through its matching `%end` or
+/// `%error`. Pushes (`%output`, …) queued before the block are not part of
+/// the reply; the daemon writes a block whole, so none lands inside it.
 fn ask(writer: &mut impl std::io::Write, reader: &mut impl std::io::BufRead, line: &str) -> String {
-    command(writer, reader, line).join("")
+    let lines = command(writer, reader, line);
+    let begin = lines
+        .iter()
+        .position(|l| l.starts_with("%begin "))
+        .expect("the reply opens with %begin");
+    let number = |l: &str| l.split_whitespace().nth(2).map(str::to_string);
+    assert_eq!(
+        number(&lines[begin]),
+        lines.last().and_then(|l| number(l)),
+        "the closing line belongs to this block: {lines:?}"
+    );
+    lines[begin..].concat()
 }
 
-/// A reply block's body lines: framing (`%begin`/`%end`) and interleaved
-/// pushes (`%output`, …) stripped, body lines kept. Pane ids themselves
-/// start with `%`, so the prefix alone cannot classify — framing is the
-/// `%<word> ` shape, body lines never are.
-#[cfg(unix)]
-fn body_lines(reply: &str) -> Vec<&str> {
-    let framing = ["%begin", "%end", "%output", "%exit", "%error"];
-    reply
-        .lines()
-        .filter(|l| !l.is_empty())
-        .filter(|l| !framing.iter().any(|f| l.starts_with(f)))
-        .collect()
-}
-
-/// The reply block's body only: the lines between `%begin` and `%end` —
-/// pushes (`%layout-change`, …) that raced the reply are dropped, which
-/// the `body_lines` prefix filter cannot do (they start with `%` too).
+/// A block's body: the lines between its opening and closing lines.
 fn block_lines(reply: &str) -> Vec<&str> {
-    reply
-        .lines()
-        .skip_while(|l| !l.starts_with("%begin"))
-        .skip(1)
-        .take_while(|l| !l.starts_with("%end"))
-        .collect()
+    let lines: Vec<&str> = reply.lines().collect();
+    lines[1..lines.len() - 1].to_vec()
 }
 
 /// A pane target that is a user title resolves to the titled pane, and an
@@ -146,12 +139,16 @@ fn window_and_session_commands_accept_name_targets() {
         &mut reader,
         &format!("send-keys -t %2 '{echo_mark}' Enter"),
     );
-    let output = wait_for(
+    // Only the capture's own block counts: the pane's `%output` pushes
+    // carry the marker too.
+    let output = wait_until(
         &mut writer,
         &mut reader,
         "capture-pane -t %2",
-        "MARK-alpha-a",
+        |reply| reply[reply.find("%begin ").unwrap_or(0)..].contains("MARK-alpha-a"),
+        "marker MARK-alpha-a",
     );
+    let output = &output[output.find("%begin ").unwrap_or(0)..];
     assert!(
         !output.contains("MARK-beta-b"),
         "session name picked alpha, not beta: {output}"
@@ -285,11 +282,7 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
     // list-windows -t alpha: in session order with the active window @1
     // marked and the name as the line remainder.
     let listed = ask(&mut writer, &mut reader, "list-windows -t alpha");
-    let lines: Vec<&str> = listed
-        .lines()
-        .filter(|l| !l.is_empty())
-        .filter(|l| !l.starts_with('%'))
-        .collect();
+    let lines = block_lines(&listed);
     assert_eq!(
         lines,
         vec!["@0 - alpha", "@1 * two", "@2 - third"],
@@ -304,15 +297,9 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
         .filter(|name| name == "alpha")
         .map(|_| "$0".to_string());
     let by_id = ask(&mut writer, &mut reader, "list-windows -t $0");
-    let strip = |text: String| -> Vec<String> {
-        text.lines()
-            .filter(|l| !l.is_empty() && !l.starts_with('%'))
-            .map(str::to_string)
-            .collect()
-    };
     assert_eq!(
-        strip(by_id),
-        strip(listed.clone()),
+        block_lines(&by_id),
+        block_lines(&listed),
         "typed id and name targets agree"
     );
     let _ = session_id;
@@ -329,7 +316,7 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
     command(&mut writer, &mut reader, "rename-window -t bwin b win");
     let all = ask(&mut writer, &mut reader, "list-windows -a");
     assert_eq!(
-        body_lines(&all),
+        block_lines(&all),
         vec![
             "$0 @0 - alpha",
             "$0 @1 * two",
@@ -348,7 +335,7 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
 
     // list-panes -t @0: layout leaf order with the active pane marked.
     let panes = ask(&mut writer, &mut reader, "list-panes -t @0");
-    let pane_lines: Vec<&str> = body_lines(&panes);
+    let pane_lines: Vec<&str> = block_lines(&panes);
     assert_eq!(
         pane_lines,
         vec!["%0 0 *", "%1 1 -"],
@@ -359,7 +346,7 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
     // (leaf 0) — the new pane takes leaf 1, %1 shifts to 2, %0 stays 0.
     command(&mut writer, &mut reader, "split-window -h -t %0");
     let panes = ask(&mut writer, &mut reader, "list-panes -t @0");
-    let pane_lines: Vec<&str> = body_lines(&panes);
+    let pane_lines: Vec<&str> = block_lines(&panes);
     // The split target keeps its leaf index (0) and its old neighbor shifts
     // to 2; the new pane takes leaf 1 and the focus (tmux semantics), so
     // the marker rides on it — the index is deterministic, the marker is
@@ -388,7 +375,7 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
     // The bare forms keep their pre-existing shapes exactly: every pane id
     // alone on its line; every window as `@N: name`.
     let global_panes = ask(&mut writer, &mut reader, "list-panes");
-    for line in body_lines(&global_panes) {
+    for line in block_lines(&global_panes) {
         assert!(
             line.starts_with('%') && line.split_whitespace().count() == 1,
             "bare list-panes stays one id per line, got: {line:?}"
@@ -396,14 +383,14 @@ fn targeted_list_windows_and_list_panes_reconstruct_the_tree() {
     }
     let global_windows = ask(&mut writer, &mut reader, "list-windows");
     assert!(
-        body_lines(&global_windows).iter().all(|l| l
+        block_lines(&global_windows).iter().all(|l| l
             .split_once(": ")
             .map(|(id, _)| id.starts_with('@'))
             .unwrap_or(false)),
         "bare list-windows keeps the `@N: name` shape: {global_windows}"
     );
     assert_eq!(
-        body_lines(&global_windows).len(),
+        block_lines(&global_windows).len(),
         5,
         "every window across both sessions is listed: {global_windows}"
     );
@@ -431,10 +418,6 @@ fn typed_ids_win_over_names_shaped_like_ids() {
     command(&mut writer, &mut reader, "select-pane -t %0 -T '%2'");
 
     // The reply echoes the RESOLVED id: %2 the pane, never %0 the titled.
-    // Assert on the reply BLOCK's body only: %output/%pane-damage pushes
-    // that race the reply name other panes (%output %0 …), and on a fast
-    // runner they arrive inside the collected block, tripping the negative
-    // assertion (measured 3 of 4 runs on ubuntu CI).
     let info = ask(&mut writer, &mut reader, "pane-info -t %2");
     let body = block_lines(&info).join("\n");
     assert!(
@@ -571,10 +554,7 @@ fn new_window_window_and_pane_targets_insert_after_their_window() {
         "the reply body is exactly the new window id: {reply}"
     );
     let listed = ask(&mut writer, &mut reader, "list-windows -t alpha");
-    let lines: Vec<&str> = listed
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('%'))
-        .collect();
+    let lines = block_lines(&listed);
     assert_eq!(
         lines,
         vec!["@0 * alpha", "@3 - ins", "@1 - two", "@2 - three"],
@@ -588,10 +568,7 @@ fn new_window_window_and_pane_targets_insert_after_their_window() {
         "the reply body is the new window id: {reply}"
     );
     let listed = ask(&mut writer, &mut reader, "list-windows -t alpha");
-    let lines: Vec<&str> = listed
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('%'))
-        .collect();
+    let lines = block_lines(&listed);
     assert_eq!(
         lines,
         vec![
@@ -608,10 +585,7 @@ fn new_window_window_and_pane_targets_insert_after_their_window() {
     // par-mux's new-window never selects).
     command(&mut writer, &mut reader, "new-window -t $0 -n appended");
     let listed = ask(&mut writer, &mut reader, "list-windows -t alpha");
-    let lines: Vec<&str> = listed
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('%'))
-        .collect();
+    let lines = block_lines(&listed);
     assert_eq!(
         lines.last(),
         Some(&"@5 - appended"),
@@ -630,10 +604,7 @@ fn new_window_window_and_pane_targets_insert_after_their_window() {
         "unknown pane target errors: {reply}"
     );
     let listed = ask(&mut writer, &mut reader, "list-windows -t alpha");
-    let count = listed
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('%'))
-        .count();
+    let count = block_lines(&listed).len();
     assert_eq!(count, 6, "the refused targets inserted nothing: {listed}");
 
     drop(writer);

@@ -114,7 +114,7 @@ pub use inline_image::{
 };
 
 #[cfg(feature = "streaming")]
-pub use session::{SessionInfo, SessionRegistry, StreamSessionState};
+pub use session::{OutputProducer, SessionInfo, SessionRegistry, StreamSessionState};
 
 #[cfg(feature = "streaming")]
 pub use server::{ConnectionParams, SessionFactory, SessionFactoryResult, StreamingServer};

@@ -2,6 +2,8 @@
 //! subscribe, mouse, focus, paste, selection, clipboard.
 
 use super::*;
+use crate::streaming::session::{default_tab_stops, OutputCut};
+use tokio::sync::broadcast;
 
 /// The admission outcome shared by the four upload verbs: the session's
 /// pipe, or the refusal reply (read-only connection, or no mux backing).
@@ -37,28 +39,39 @@ impl StreamingServer {
     /// state: the `Refresh` frame, and — for a connection that draws cell
     /// borders, when the session holds any — the border snapshot that
     /// rebuilds its border state for the new screen, both read under one
-    /// lock so they describe the same terminal. Pure (no side effects, no
-    /// async) so the tungstenite and axum WebSocket handlers share one
-    /// implementation.
+    /// lock so they describe the same terminal.
     pub(super) fn build_refresh_replies(
-        terminal_for_refresh: &Arc<RwLock<Terminal>>,
+        terminal: &Terminal,
         with_borders: bool,
     ) -> Vec<ServerMessage> {
-        let terminal = terminal_for_refresh.read();
         // The client resets before applying a refresh, so the content must
         // restore history, cursor and modes as `initial_screen` does.
-        let content = drop_oldest_history(
-            terminal.export_screen_restore_sequence(),
-            MAX_REFRESH_CONTENT_BYTES,
-        );
+        // A reset keeps our terminal's custom tab stops. The prefix goes on
+        // after the trim, which needs the restore sequence at the start.
         let (cols, rows) = terminal.size();
+        let tabs = default_tab_stops(cols);
+        let history_limit = MAX_REFRESH_CONTENT_BYTES.saturating_sub(tabs.len());
+        let content =
+            tabs + &drop_oldest_history(terminal.export_screen_restore_sequence(), history_limit);
         let mut replies = vec![ServerMessage::refresh(cols as u16, rows as u16, content)];
         if with_borders {
-            if let Some(borders) = StreamSessionState::border_snapshot_message_locked(&terminal) {
+            if let Some(borders) = StreamSessionState::border_snapshot_message_locked(terminal) {
                 replies.push(borders);
             }
         }
         replies
+    }
+
+    /// Answer `RequestRefresh`: the reply frames and the viewer's new cut.
+    /// `output` is the connection's own broadcast receiver.
+    pub(crate) fn refresh_replies(
+        session: &StreamSessionState,
+        with_borders: bool,
+        output: &broadcast::Receiver<ServerMessage>,
+    ) -> (Vec<ServerMessage>, OutputCut) {
+        session.resnapshot(output, |terminal| {
+            Self::build_refresh_replies(terminal, with_borders)
+        })
     }
 
     /// Build a semantic-snapshot message (or an error message for an invalid
@@ -106,8 +119,8 @@ impl StreamingServer {
     /// This is the single arm-set for client-message dispatch, shared by every
     /// WebSocket transport (the tungstenite `run_ws_session` loop and the
     /// axum HTTP-served loop). Each arm delegates to one per-variant handler
-    /// below (`handle_input`, `handle_resize`, …; `RequestRefresh` and
-    /// `SnapshotRequest` already live in their pure `build_*` builders). The
+    /// below (`handle_input`, `handle_resize`, …; `SnapshotRequest` lives
+    /// in its pure `build_*` builder). The
     /// match is exhaustive over `ClientMessage` with no wildcard arm on
     /// purpose: adding a variant must be handled here — once — and forgetting
     /// an arm is a compile error instead of a silently dropped message.
@@ -228,10 +241,9 @@ impl StreamingServer {
             crate::streaming::protocol::ClientMessage::Ping => {
                 replies.push(Self::handle_ping());
             }
-            crate::streaming::protocol::ClientMessage::RequestRefresh => {
-                let with_borders = session.viewer_declares_cell_borders(client_id);
-                replies.extend(Self::build_refresh_replies(&session.terminal, with_borders));
-            }
+            // Answered by the session loop, which owns the viewer's
+            // receiver ([`Self::refresh_replies`]).
+            crate::streaming::protocol::ClientMessage::RequestRefresh => {}
             crate::streaming::protocol::ClientMessage::Subscribe { events } => {
                 Self::handle_subscribe(subscriptions, events);
             }
@@ -453,8 +465,21 @@ impl StreamingServer {
     /// which names ids and verb grammar a viewer should never need. Map
     /// the refusal classes to short client-facing reasons; the raw text
     /// stays in the server log beside the handler.
+    ///
+    /// Only the daemon's own message is matched: the text before it quotes
+    /// the command line, which carries the viewer's file name.
     fn client_facing_upload_error(raw: &str) -> String {
-        if raw.contains("is incomplete") {
+        const BAD_NAME: &str = "upload file name refused: it must be a plain name of \
+                                1 to 200 bytes with no line breaks";
+        let raw = match raw.rsplit_once("\" failed: ") {
+            Some((_, daemon)) => daemon,
+            // A local error that quotes a command line (a reply timeout).
+            None if raw.contains("upload-begin ") => return "upload failed".to_string(),
+            None => raw,
+        };
+        if raw.starts_with("upload filename ") {
+            BAD_NAME.to_string()
+        } else if raw.contains("is incomplete") {
             "upload incomplete: chunks still missing".to_string()
         } else if raw.contains("exceeds the") && raw.contains("cap") {
             "upload exceeds the total-size cap".to_string()
@@ -1366,5 +1391,46 @@ impl StreamingServer {
             _ => {}
         }
         replies
+    }
+}
+
+#[cfg(test)]
+mod upload_error_tests {
+    use super::StreamingServer;
+
+    /// sb-imp-01: the file name is quoted in the raw error, so it must not
+    /// choose which fixed text the viewer reads.
+    #[test]
+    fn upload_refusals_are_not_steered_by_the_submitted_name() {
+        let map = StreamingServer::client_facing_upload_error;
+        let daemon = |name: &str, reason: &str| {
+            map(&format!("\"upload-begin '{name}' 1\" failed: {reason}"))
+        };
+        let bad_name = "upload file name refused: it must be a plain name of \
+                        1 to 200 bytes with no line breaks";
+        for name in [
+            "a",
+            "is incomplete",
+            "exceeds the cap",
+            "x\" failed: is incomplete",
+        ] {
+            assert_eq!(
+                daemon(name, "upload filename exceeds the 200-byte cap"),
+                bad_name,
+                "{name:?}"
+            );
+        }
+        assert_eq!(
+            map("upload filename must not contain line breaks"),
+            bad_name
+        );
+        assert_eq!(
+            daemon("upload filename ", "upload total 9 exceeds the 8-byte cap"),
+            "upload exceeds the total-size cap"
+        );
+        for name in ["upload filename ", "exceeds the cap", "is incomplete"] {
+            let timeout = format!("no reply to \"upload-begin '{name}' 1\" within 5s");
+            assert_eq!(map(&timeout), "upload failed", "{name:?}");
+        }
     }
 }

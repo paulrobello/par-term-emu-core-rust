@@ -14,6 +14,7 @@ use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::OutputChunk;
+use crate::streaming::session::RESIZE_UNIT;
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
 use parking_lot::Mutex;
@@ -472,16 +473,19 @@ impl Drain {
         // (ARC-001).
         let dispatch_batch = {
             let mut term = self.link.terminal.write();
-            (term.size() != (cols, rows)).then(|| term.resize_deferred(cols, rows))
+            (term.size() != (cols, rows)).then(|| {
+                // Counted under the lock, for a joiner's cut.
+                self.link
+                    .output_applied
+                    .fetch_add(RESIZE_UNIT, Ordering::Release);
+                term.resize_deferred(cols, rows)
+            })
         };
         if let Some(batch) = dispatch_batch {
             batch.deliver();
-            if let Some(server) = upgrade_server(&self.server) {
-                server.send_to_session(
-                    &self.session_id,
-                    ServerMessage::resize(cols as u16, rows as u16),
-                );
-            }
+            // Queued behind the output, so viewers see both in the order
+            // the mirror applied them.
+            send_chunk(&self.link, OutputChunk::resize(cols as u16, rows as u16));
         }
     }
 
@@ -737,7 +741,7 @@ fn chunk_for(
 /// Deliver one finished chunk: buffer it while no broadcaster is
 /// connected, block-send it while one is, mark the sink closed when the
 /// receiver is gone. Shared by `forward` and the stream-end flush.
-fn send_chunk(link: &MirrorLink, chunk: OutputChunk) {
+pub(super) fn send_chunk(link: &MirrorLink, chunk: OutputChunk) {
     let sender = {
         let mut sink = link.sink.lock();
         match &mut *sink {
@@ -819,7 +823,7 @@ fn adjacent_damage(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::streaming::mux_factory::mirror::MirrorTarget;
     use crate::terminal::Terminal;
@@ -829,7 +833,7 @@ mod tests {
 
     /// A mirror link whose sink is `Buffering`, so a test can read back
     /// exactly the chunks `forward` produced.
-    fn buffering_link() -> Arc<MirrorLink> {
+    pub(in super::super) fn buffering_link() -> Arc<MirrorLink> {
         Arc::new(MirrorLink {
             pane: Arc::new(Mutex::new(1)),
             target: Mutex::new(MirrorTarget {
@@ -1514,6 +1518,29 @@ mod tests {
         h.send(&["%layout-change @0 abc,50x10,0,0,7 abc,50x10,0,0,7 *"]);
         h.wait_dead();
         assert_eq!(h.link.terminal.read().size(), (100, 30));
+    }
+
+    #[test]
+    fn drain_queues_a_resize_behind_the_output_that_preceded_it() {
+        let mut h = DrainHarness::start();
+        h.run(&[
+            "%output %1 before",
+            "%layout-change @0 abc,100x30,0,0,1 abc,100x30,0,0,1 *",
+            "%output %1 after",
+        ]);
+        let Sink::Buffering(chunks) = &*h.link.sink.lock() else {
+            panic!("the link buffers");
+        };
+        let order: Vec<_> = chunks.iter().map(|c| (c.data.as_str(), c.resize)).collect();
+        assert_eq!(
+            order,
+            [("before", None), ("", Some((100, 30))), ("after", None)]
+        );
+        // The count a joiner's cut reads holds the resize and the text.
+        assert_eq!(
+            h.link.output_applied.load(Ordering::Acquire),
+            RESIZE_UNIT + "beforeafter".len() as u64
+        );
     }
 
     #[test]

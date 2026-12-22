@@ -43,6 +43,15 @@ pub(super) fn grid_file_name(pane_id: u32, rev: &str) -> String {
     format!("pane-{pane_id}-{rev}.grid.json")
 }
 
+/// Whether `name` is `pane-<id>-<rev>.grid.json.tmp`, as
+/// [`write_grid_file`] names its temp file.
+fn is_grid_temp_name(name: &str) -> bool {
+    name.strip_prefix("pane-")
+        .and_then(|rest| rest.strip_suffix(".grid.json.tmp"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(id, rev)| id.parse::<u32>().is_ok() && !rev.is_empty())
+}
+
 /// One grid file's atomic write: serialize to `<file>.tmp` (`0600` from
 /// creation), fsync, rename — the same discipline as the state file
 /// itself. Grid files hold pane content, so they keep its owner-only
@@ -54,6 +63,19 @@ pub(super) fn write_grid_file(
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
+    let written = write_and_rename(&tmp, path, snapshot);
+    if written.is_err() {
+        // A grid's name carries its revision, so no later save reuses it.
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn write_and_rename(
+    tmp: &Path,
+    path: &Path,
+    snapshot: &TerminalSnapshot,
+) -> Result<(), PersistError> {
     let file = {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -62,7 +84,7 @@ pub(super) fn write_grid_file(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options.open(&tmp)?
+        options.open(tmp)?
     };
     let mut writer = std::io::BufWriter::new(file);
     serde_json::to_writer(&mut writer, snapshot)?;
@@ -76,7 +98,7 @@ pub(super) fn write_grid_file(
     }
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp, path)?;
+    fs::rename(tmp, path)?;
     Ok(())
 }
 
@@ -87,6 +109,8 @@ pub(super) fn write_grid_file(
 /// and leaves the file; disk hygiene, not correctness (a stale file is
 /// unreachable: nothing references it by name).
 pub(crate) fn gc_grid_files(target: &Path, keep: &HashSet<String>) {
+    // Before the tier check: a temp file is referenced by nothing.
+    super::state_file::remove_leftover_temps(target, &grid_store_dir(target), is_grid_temp_name);
     let mut referenced = keep.clone();
     let mut tiers: Vec<PathBuf> = vec![super::save::lastgood_path(target)];
     tiers.extend(super::save::kept_snapshots(target));

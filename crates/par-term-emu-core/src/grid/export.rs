@@ -1,6 +1,6 @@
 //! Export and string conversion methods for the terminal grid
 
-use crate::cell::Cell;
+use crate::cell::{Cell, UnderlineStyle};
 use crate::cell_borders::{
     encode_pen_reset, encode_pen_transition, encode_set, exact_wide_pen, pen_transition_is_lossy,
     BorderSet, BorderStore,
@@ -35,6 +35,34 @@ fn push_sgr_style(result: &mut String, fg: &Color, bg: &Color, flags: &crate::ce
     push_sgr_color(result, bg, NamedColor::Black, SgrLayer::Background);
     push_sgr_flags(result, flags);
     result.push('m');
+}
+
+/// The SGR run that makes a receiver's pen these attributes, starting from
+/// any pen. SGR 0 alone for the defaults.
+pub(crate) fn pen_sequence(
+    fg: &Color,
+    bg: &Color,
+    underline_color: Option<Color>,
+    flags: &crate::cell::CellFlags,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    push_sgr_style(&mut out, fg, bg, flags);
+    match underline_color {
+        Some(Color::Rgb(r, g, b)) => {
+            let _ = write!(out, "\x1b[58;2;{r};{g};{b}m");
+        }
+        Some(Color::Indexed(i)) => {
+            let _ = write!(out, "\x1b[58;5;{i}m");
+        }
+        Some(Color::Named(named)) => {
+            let code = named_fg_code(named);
+            let index = if code >= 90 { code - 82 } else { code - 30 };
+            let _ = write!(out, "\x1b[58;5;{index}m");
+        }
+        None => {}
+    }
+    out
 }
 
 /// Which SGR color slot a color is emitted into.
@@ -116,8 +144,14 @@ fn push_sgr_flags(result: &mut String, flags: &crate::cell::CellFlags) {
     if flags.italic() {
         result.push_str(";3");
     }
-    if flags.underline() {
-        result.push_str(";4");
+    // Styles beyond the plain underline need the colon form.
+    match flags.underline_style {
+        UnderlineStyle::Double => result.push_str(";4:2"),
+        UnderlineStyle::Curly => result.push_str(";4:3"),
+        UnderlineStyle::Dotted => result.push_str(";4:4"),
+        UnderlineStyle::Dashed => result.push_str(";4:5"),
+        _ if flags.underline() => result.push_str(";4"),
+        _ => {}
     }
     if flags.blink() {
         result.push_str(";5");
@@ -130,6 +164,9 @@ fn push_sgr_flags(result: &mut String, flags: &crate::cell::CellFlags) {
     }
     if flags.strikethrough() {
         result.push_str(";9");
+    }
+    if flags.overline() {
+        result.push_str(";53");
     }
 }
 

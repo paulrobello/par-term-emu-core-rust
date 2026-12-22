@@ -48,7 +48,7 @@ impl Terminal {
             let primary_cursor = self.cursor;
             self.alt_screen_active = true;
             // Restore alternate screen cursor (or use saved position)
-            self.cursor = self.alt_cursor;
+            (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save primary cursor for when we switch back
             self.alt_cursor = primary_cursor;
             if clear_alt {
@@ -86,7 +86,7 @@ impl Terminal {
             let alt_cursor = self.cursor;
             self.alt_screen_active = false;
             // Restore primary cursor
-            self.cursor = self.alt_cursor;
+            (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save alternate cursor for when we switch back
             self.alt_cursor = alt_cursor;
             self.invalidate_visible_screen();

@@ -5845,3 +5845,82 @@ fn a_join_past_the_depth_cap_is_refused() {
         "got {moved:?}"
     );
 }
+
+/// x2-01: the store directories of a saved tree, with one grid to copy.
+fn saved_stores(name: &str) -> (tempfile::TempDir, PathBuf, MuxTree) {
+    let (dir, target) = temp_target(name);
+    let mut tree = quiet_tree();
+    tree.new_session("work", 80, 24).expect("session");
+    write_state(&tree.to_persist_state(), &target).expect("save");
+    (dir, target, tree)
+}
+
+#[test]
+fn a_failed_sidecar_write_removes_its_temp_file() {
+    let (dir, target, _tree) = saved_stores("failed-temp");
+    let grid = fs::read_dir(super::grid_store::grid_store_dir(&target))
+        .expect("grid store")
+        .flatten()
+        .next()
+        .expect("a grid file");
+    let snapshot = serde_json::from_slice(&fs::read(grid.path()).expect("read")).expect("grid");
+    // A directory in the way makes the final rename fail after the write.
+    let blocked = dir.path().join("pane-9-x.grid.json");
+    fs::create_dir(&blocked).expect("blocker");
+    super::grid_store::write_grid_file(&blocked, &snapshot).expect_err("rename fails");
+    let blocked_env = dir.path().join("session-9.json");
+    fs::create_dir(&blocked_env).expect("blocker");
+    super::env_store::write_sidecar(&blocked_env, &7u8).expect_err("rename fails");
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .expect("dir")
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_removes_leftover_temp_files_only_under_the_state_lock() {
+    let (dir, target, mut tree) = saved_stores("leftover-temp");
+    let grids = super::grid_store::grid_store_dir(&target);
+    let envs = super::env_store::env_store_dir(&target);
+    fs::create_dir_all(&envs).expect("env store");
+    let outside = dir.path().join("outside");
+    fs::write(&outside, b"keep").expect("outside");
+    let ours = [
+        grids.join("pane-0-dead-1x80x24.grid.json.tmp"),
+        envs.join("pane-0.json.tmp"),
+        envs.join("session-0.json.tmp"),
+    ];
+    let foreign = [
+        grids.join("notes.tmp"),
+        grids.join("pane-x-1.grid.json.tmp"),
+        envs.join("pane-.json.tmp"),
+    ];
+    for path in ours.iter().chain(&foreign) {
+        fs::write(path, b"partial").expect("plant");
+    }
+    let link = grids.join("pane-7-dead-1x80x24.grid.json.tmp");
+    std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+
+    tree.new_session("more", 80, 24).expect("session");
+    write_state(&tree.to_persist_state(), &target).expect("unlocked save");
+    assert!(
+        ours.iter().all(|path| path.exists()),
+        "without the lock another process could be writing these"
+    );
+
+    let lock = crate::mux::persist::acquire_state_lock(&target).expect("lock");
+    write_state(&tree.to_persist_state(), &target).expect("locked save");
+    drop(lock);
+    for path in &ours {
+        assert!(!path.exists(), "{} survived", path.display());
+    }
+    for path in &foreign {
+        assert!(path.exists(), "{} was deleted", path.display());
+    }
+    assert!(link.symlink_metadata().is_ok(), "a symlink is left alone");
+    assert_eq!(fs::read(&outside).expect("target"), b"keep");
+}

@@ -1,0 +1,400 @@
+//! End-to-end checks against the built `par-term-streamer` binary.
+#![cfg(all(unix, feature = "streaming-bin"))]
+
+use futures_util::{SinkExt, StreamExt};
+use par_term_emu_core_rust::streaming::proto::{decode_server_message, encode_client_message};
+use par_term_emu_core_rust::streaming::{ClientMessage, ServerMessage};
+use par_term_emu_core_rust::terminal::Terminal;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+
+struct Server(Child, String);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Start the server on an ephemeral port and read its address off the banner.
+fn serve(home: &std::path::Path, extra: &[&str]) -> Server {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
+        .args(["--host", "127.0.0.1", "--port", "0", "--shell", "/bin/sh"])
+        .args(extra)
+        .env("HOME", home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the server");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let url = lines
+        .by_ref()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            line.split_once("WebSocket URL: ")
+                .map(|(_, u)| u.to_string())
+        })
+        .expect("the banner names the address");
+    std::thread::spawn(move || lines.map_while(Result::ok).for_each(drop));
+    Server(child, url)
+}
+
+/// Connect a viewer and apply what it receives until `done`.
+async fn view(url: &str, done: impl Fn(&Terminal, &str) -> bool) {
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect");
+    let mut screen = Terminal::with_scrollback(80, 24, 1000);
+    let mut streamed = String::new();
+    let watched = tokio::time::timeout(Duration::from_secs(30), async {
+        while !done(&screen, &streamed) {
+            let frame = socket.next().await.expect("open").expect("frame");
+            let Message::Binary(data) = frame else {
+                continue;
+            };
+            match decode_server_message(&data).expect("decode") {
+                ServerMessage::Connected { initial_screen, .. } => {
+                    screen.process(initial_screen.unwrap_or_default().as_bytes());
+                }
+                ServerMessage::Output { data, .. } => {
+                    screen.process(data.as_bytes());
+                    streamed.push_str(&data);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(watched.is_ok(), "timed out: {}", screen.content());
+}
+
+fn rows_reading(screen: &Terminal, text: &str) -> usize {
+    screen
+        .content()
+        .lines()
+        .filter(|line| line.trim_end() == text)
+        .count()
+}
+
+/// A macro that types `keys` and presses enter.
+fn macro_file(keys: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().expect("temp file");
+    writeln!(file, "name: t\ncreated: 0\nduration: 0\nevents:").expect("write");
+    writeln!(file, "- type: delay\n  duration: 500\n  timestamp: 0").expect("write");
+    for key in keys.chars().map(String::from).chain(["enter".into()]) {
+        let key = match key.as_str() {
+            " " => "space".into(),
+            _ => key,
+        };
+        let key = key.replace('\'', "''");
+        writeln!(file, "- type: key\n  key: '{key}'\n  timestamp: 0").expect("write");
+    }
+    file
+}
+
+#[tokio::test]
+async fn a_looping_macro_plays_to_a_viewer_again_and_again() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("echo h''i");
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path, "--macro-loop"]);
+    view(&server.1, |screen, _| rows_reading(screen, "hi") >= 2).await;
+}
+
+#[tokio::test]
+async fn a_finished_macro_leaves_the_server_and_its_screen_up() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("echo h''i");
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path]);
+    view(&server.1, |screen, _| rows_reading(screen, "hi") == 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(server.0.try_wait().expect("status").is_none(), "exited");
+    view(&server.1, |screen, _| rows_reading(screen, "hi") == 1).await;
+}
+
+/// Far more multi-byte text than one PTY read holds arrives unchanged.
+#[tokio::test]
+async fn long_non_ascii_output_is_not_cut_into_replacement_characters() {
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("p.sh");
+    std::fs::write(
+        &script,
+        "i=0; while [ $i -lt 2000 ]; do printf '\\342\\224\\200%.0s' 1 2 3 4 5 6 7 8 9 0; \
+         i=$((i+1)); done; echo; echo D''ONE\n",
+    )
+    .expect("script");
+    let file = macro_file(&format!("sh {}", script.display()));
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path]);
+    view(&server.1, |_, streamed| {
+        assert!(!streamed.contains('\u{FFFD}'), "a character was cut");
+        streamed.contains("DONE") && streamed.matches('\u{2500}').count() == 20_000
+    })
+    .await;
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn next_message(socket: &mut Socket) -> ServerMessage {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(30), socket.next())
+            .await
+            .expect("a message")
+            .expect("open")
+            .expect("frame");
+        if let Message::Binary(data) = frame {
+            return decode_server_message(&data).expect("decode");
+        }
+    }
+}
+
+/// Connect to a shell-mode server; returns the socket and its snapshot.
+async fn join(url: &str) -> (Socket, String) {
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect");
+    loop {
+        if let ServerMessage::Connected { initial_screen, .. } = next_message(&mut socket).await {
+            return (socket, initial_screen.unwrap_or_default());
+        }
+    }
+}
+
+async fn send(socket: &mut Socket, message: ClientMessage) {
+    let wire = encode_client_message(&message).expect("encode");
+    socket
+        .send(Message::Binary(wire.into()))
+        .await
+        .expect("send");
+}
+
+/// Shell output far longer than one PTY read reaches the viewer unchanged.
+#[tokio::test]
+async fn shell_output_is_not_cut_into_replacement_characters() {
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("p.sh");
+    std::fs::write(
+        &script,
+        "i=0; while [ $i -lt 2000 ]; do printf '\\342\\224\\200%.0s' 1 2 3 4 5 6 7 8 9 0; \
+         i=$((i+1)); done; echo; echo D''ONE\n",
+    )
+    .expect("script");
+    let server = serve(home.path(), &["--read-write"]);
+    let (mut socket, _) = join(&server.1).await;
+    let command = format!("sh {}\n", script.display());
+    send(&mut socket, ClientMessage::input(command)).await;
+    let mut streamed = String::new();
+    while !streamed.contains("DONE") {
+        if let ServerMessage::Output { data, .. } = next_message(&mut socket).await {
+            streamed.push_str(&data);
+        }
+    }
+    assert!(!streamed.contains('\u{FFFD}'), "a character was cut");
+    assert_eq!(streamed.matches('\u{2500}').count(), 20_000);
+}
+
+fn line_numbers(text: &str) -> impl Iterator<Item = u64> + '_ {
+    text.split('\n')
+        .filter_map(|line| line.trim().strip_prefix('L')?.parse().ok())
+}
+
+/// A viewer joining while the shell prints is not sent what its snapshot
+/// already holds.
+#[tokio::test]
+async fn a_joiner_of_a_printing_shell_gets_no_line_twice() {
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("p.sh");
+    std::fs::write(
+        &script,
+        "n=0; while [ $n -lt 40000 ]; do o=''; i=0; while [ $i -lt 20 ]; do n=$((n+1)); \
+         o=\"${o}L$n\\n\"; i=$((i+1)); done; printf \"$o\"; sleep 0.007; done\n",
+    )
+    .expect("script");
+    let server = serve(home.path(), &["--read-write"]);
+    let (mut first, _) = join(&server.1).await;
+    let command = format!("sh {}\n", script.display());
+    send(&mut first, ClientMessage::input(command)).await;
+    let mut printed = String::new();
+    while !printed.contains("L100") {
+        if let ServerMessage::Output { data, .. } = next_message(&mut first).await {
+            printed.push_str(&data);
+        }
+    }
+    tokio::spawn(async move { while first.next().await.is_some() {} });
+    for _ in 0..15 {
+        let (mut socket, snapshot) = join(&server.1).await;
+        let mut screen = Terminal::with_scrollback(80, 24, 1000);
+        screen.process(snapshot.as_bytes());
+        let held = line_numbers(&screen.content()).max().expect("lines");
+        let mut streamed = String::new();
+        while streamed.matches('\n').count() < 3 {
+            if let ServerMessage::Output { data, .. } = next_message(&mut socket).await {
+                streamed.push_str(&data);
+            }
+        }
+        let after_partial = streamed.split_once('\n').expect("a line").1;
+        let next = line_numbers(after_partial).next().expect("a number");
+        assert!(
+            (held..=held + 2).contains(&next),
+            "snapshot ends at L{held}, stream goes on at L{next}"
+        );
+    }
+}
+
+/// A client's resize is announced once; asking for the same size again is
+/// not news.
+#[tokio::test]
+async fn each_resize_is_announced_once() {
+    let home = tempfile::tempdir().expect("home");
+    let server = serve(home.path(), &["--read-write"]);
+    let (mut socket, _) = join(&server.1).await;
+    send(&mut socket, ClientMessage::resize(100, 30)).await;
+    let mut sizes = Vec::new();
+    while sizes.is_empty() {
+        if let ServerMessage::Resize { cols, rows } = next_message(&mut socket).await {
+            sizes.push((cols, rows));
+        }
+    }
+    send(&mut socket, ClientMessage::resize(100, 30)).await;
+    // Past the forwarder's idle wake, which must not repeat it either.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    send(&mut socket, ClientMessage::input("echo D''ONE\n".into())).await;
+    let mut streamed = String::new();
+    while !streamed.contains("DONE") {
+        match next_message(&mut socket).await {
+            ServerMessage::Output { data, .. } => streamed.push_str(&data),
+            ServerMessage::Resize { cols, rows } => sizes.push((cols, rows)),
+            _ => {}
+        }
+    }
+    assert_eq!(sizes, [(100, 30)]);
+}
+
+async fn read_until(socket: &mut Socket, streamed: &mut String, needle: &str) {
+    while !streamed.contains(needle) {
+        if let ServerMessage::Output { data, .. } = next_message(socket).await {
+            streamed.push_str(&data);
+        }
+    }
+}
+
+/// A shell that exits is restarted and takes input again; the character its
+/// last output cut in two shows as U+FFFD.
+#[tokio::test]
+async fn an_exited_shell_is_restarted_after_its_cut_off_tail() {
+    let home = tempfile::tempdir().expect("home");
+    let server = serve(home.path(), &["--read-write"]);
+    let (mut socket, _) = join(&server.1).await;
+    send(
+        &mut socket,
+        ClientMessage::input("printf '\\342'; exit\n".into()),
+    )
+    .await;
+    let mut streamed = String::new();
+    read_until(&mut socket, &mut streamed, "\u{FFFD}").await;
+    let restarted = tokio::time::timeout(Duration::from_secs(20), async {
+        // Input sent before the new shell is attached is lost: send again.
+        while !streamed.contains("BACK") {
+            send(&mut socket, ClientMessage::input("echo BA''CK\n".into())).await;
+            let _ = tokio::time::timeout(
+                Duration::from_millis(500),
+                read_until(&mut socket, &mut streamed, "BACK"),
+            )
+            .await;
+        }
+    })
+    .await;
+    assert!(restarted.is_ok(), "no restarted shell: {streamed}");
+}
+
+/// Without restart, an exited shell is reaped and leaves no zombie.
+#[tokio::test]
+async fn an_exited_shell_without_restart_leaves_no_zombie() {
+    let home = tempfile::tempdir().expect("home");
+    let server = serve(home.path(), &["--read-write", "--no-restart-shell"]);
+    let (mut socket, _) = join(&server.1).await;
+    send(
+        &mut socket,
+        ClientMessage::input("echo P''ID=$$=; exit\n".into()),
+    )
+    .await;
+    let mut streamed = String::new();
+    read_until(&mut socket, &mut streamed, "PID=").await;
+    while !streamed
+        .split("PID=")
+        .nth(1)
+        .is_some_and(|s| s.contains('='))
+    {
+        if let ServerMessage::Output { data, .. } = next_message(&mut socket).await {
+            streamed.push_str(&data);
+        }
+    }
+    let pid = streamed
+        .split("PID=")
+        .nth(1)
+        .and_then(|s| s.split('=').next());
+    let pid: libc::pid_t = pid.expect("pid").parse().expect("number");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 only asks whether the pid still exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(std::time::Instant::now() < deadline, "{pid} not reaped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `--macro-speed` scales the delays: a minute-long pause at speed 100 ends
+/// within the test's patience.
+#[tokio::test]
+async fn macro_speed_shortens_the_delays() {
+    let home = tempfile::tempdir().expect("home");
+    let mut file = macro_file("echo h''i");
+    writeln!(file, "- type: delay\n  duration: 60000\n  timestamp: 0").expect("write");
+    for key in ["e", "x", "i", "t", "enter"] {
+        writeln!(file, "- type: key\n  key: {key}\n  timestamp: 0").expect("write");
+    }
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path, "--macro-speed", "100"]);
+    let exited = tokio::time::timeout(Duration::from_secs(30), async {
+        while server.0.try_wait().expect("status").is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(exited.is_ok(), "the delay was not scaled");
+}
+
+/// A preset session whose program exits gets that program again, not the
+/// default shell.
+#[tokio::test]
+async fn a_restarted_preset_session_runs_its_preset_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("preset.sh");
+    std::fs::write(&script, "#!/bin/sh\necho PRESET-$$\nread line\n").expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let preset = format!("p={}", script.display());
+    let server = serve(home.path(), &["--read-write", "--preset", &preset]);
+    let url = format!("{}/?session=a&preset=p", server.1);
+    let (mut socket, snapshot) = join(&url).await;
+    let mut streamed = snapshot;
+    read_until(&mut socket, &mut streamed, "PRESET-").await;
+    streamed.clear();
+    let restarted = tokio::time::timeout(Duration::from_secs(20), async {
+        // Each line ends the running program; the next one must be the preset.
+        while !streamed.contains("PRESET-") {
+            send(&mut socket, ClientMessage::input("go\n".into())).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                read_until(&mut socket, &mut streamed, "PRESET-"),
+            )
+            .await;
+        }
+    })
+    .await;
+    assert!(restarted.is_ok(), "the preset did not return: {streamed:?}");
+}

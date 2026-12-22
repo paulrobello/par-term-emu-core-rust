@@ -117,6 +117,45 @@ impl PaneEmulator {
         pushed
     }
 
+    /// Rebuild the pane's screen from a `refresh-client` replay. The replay
+    /// describes a fresh terminal, so it goes to one: fed to the old one,
+    /// modes the pane has since turned off would stay on and the history
+    /// would double. The geometry, the client's own setup, the title and
+    /// clipboard (which a replay does not carry) and the scroll hold stay.
+    /// Returns the lines the history grew by while held, the copy-mode
+    /// state's rebase delta.
+    pub(crate) fn replay(&mut self, bytes: &[u8]) -> usize {
+        let (cols, rows) = self.term.size();
+        let mut term = Terminal::new(cols, rows);
+        term.set_cell_borders(true);
+        let (cell_width, cell_height) = self.term.cell_dimensions();
+        term.set_cell_dimensions(cell_width, cell_height);
+        term.set_xterm_resize(self.term.xterm_resize());
+        term.set_title(self.term.title().to_string());
+        term.set_clipboard(self.term.get_clipboard());
+
+        let history = self.term.active_grid().scrollback_len();
+        let was_alt = self.term.is_alt_screen_active();
+        let (scroll, hold) = (self.scroll, self.hold_scroll);
+        self.term = term;
+        self.hold_scroll = false;
+        self.feed(bytes);
+        self.hold_scroll = hold;
+        if !hold {
+            return 0;
+        }
+        // The alternate screen keeps no history, so a flip says nothing
+        // about how far the content moved.
+        let now = self.term.active_grid().scrollback_len();
+        let (grew, shrank) = if was_alt == self.term.is_alt_screen_active() {
+            (now.saturating_sub(history), history.saturating_sub(now))
+        } else {
+            (0, 0)
+        };
+        self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
+        grew
+    }
+
     /// Scroll this pane's client-side view by `delta` lines (positive =
     /// up into history). Clamped to the scrollback extent; returns the
     /// resulting offset. Pane output ([`Self::feed`]) resets to live.

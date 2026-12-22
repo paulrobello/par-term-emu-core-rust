@@ -91,6 +91,9 @@ export class TerminalConnection {
   // Output is a byte stream whose frames can split a character: one streaming
   // decoder per socket holds the partial sequence.
   private decoder = new TextDecoder();
+  // The server gives each `?preset=` connection without a session one of its
+  // own; reconnects name it, or each would start the program again.
+  private presetSession = '';
 
   constructor(
     private readonly url: string,
@@ -131,7 +134,7 @@ export class TerminalConnection {
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.url);
+      ws = new WebSocket(this.dialUrl());
     } catch (err) {
       console.error('Invalid WebSocket URL:', err);
       this.callbacks.onStatus?.('error');
@@ -190,6 +193,21 @@ export class TerminalConnection {
         this.scheduleRetry();
       }
     };
+  }
+
+  private dialUrl(): string {
+    // Appended, not re-serialized: the server takes the last `session`, and
+    // URLSearchParams would rewrite the other values.
+    return this.presetSession
+      ? `${this.url}&session=${encodeURIComponent(this.presetSession)}`
+      : this.url;
+  }
+
+  private rememberPresetSession(sessionId: string): void {
+    const query = new URLSearchParams(this.url.split('?')[1] ?? '');
+    if (query.get('preset') && !query.get('session')) {
+      this.presetSession = sessionId;
+    }
   }
 
   /** Send a client message (no-op unless the socket is open). */
@@ -302,6 +320,7 @@ export class TerminalConnection {
         break;
 
       case 'connected':
+        this.rememberPresetSession(msg.message.value.sessionId);
         this.callbacks.onConnected?.(msg.message.value);
         break;
 

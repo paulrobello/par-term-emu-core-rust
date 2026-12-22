@@ -153,7 +153,7 @@ impl StreamingServer {
         let static_routes = match page_auth {
             Some((auth_config, auth_throttle)) => {
                 static_routes.layer(axum::middleware::from_fn(
-                    move |req: axum::http::Request<axum::body::Body>,
+                    move |mut req: axum::http::Request<axum::body::Body>,
                           next: axum::middleware::Next| {
                         let auth_config = auth_config.clone();
                         let auth_throttle = Arc::clone(&auth_throttle);
@@ -162,7 +162,10 @@ impl StreamingServer {
                             // Documents only: assets need no prompt, and
                             // browsers fetch some of them without credentials.
                             let path = req.uri().path();
-                            if path.ends_with('/') || path.ends_with(".html") {
+                            let resolved = resolve_web_file(&server.config.web_root, path);
+                            let document = is_document(path, &resolved);
+                            req.extensions_mut().insert(resolved);
+                            if document {
                                 let authority = super::page_session::request_authority(
                                     req.headers(),
                                     req.uri(),
@@ -398,13 +401,7 @@ impl StreamingServer {
     {
         let upgrade = Arc::new(upgrade);
         loop {
-            let (stream, addr) = match listener.accept().await {
-                Ok(accepted) => accepted,
-                Err(e) => {
-                    crate::debug_error!("STREAMING", "Failed to accept connection: {}", e);
-                    continue;
-                }
-            };
+            let (stream, addr) = next_accepted(|| listener.accept()).await;
             if !self.can_accept_client() {
                 log::warn!(
                     "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
@@ -616,5 +613,92 @@ impl StreamingServer {
                 e
             );
         }
+    }
+}
+
+/// Longest wait between accept attempts while the listener keeps failing.
+const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The next connection. An error about one peer is retried at once; any
+/// other (no free descriptor or memory) lasts, so it waits longer each time,
+/// which also bounds the log.
+async fn next_accepted<T, Fut>(mut accept: impl FnMut() -> Fut) -> T
+where
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    use std::io::ErrorKind;
+    let mut backoff = Duration::from_millis(100);
+    loop {
+        match accept().await {
+            Ok(accepted) => return accepted,
+            Err(e) => {
+                crate::debug_error!("STREAMING", "Failed to accept connection: {}", e);
+                if !matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionAborted
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionRefused
+                        | ErrorKind::Interrupted
+                ) {
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(MAX_ACCEPT_BACKOFF);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::next_accepted;
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Calls made in `within` when every accept fails with `error`.
+    async fn calls(error: fn() -> Error, within: Duration) -> usize {
+        let calls = AtomicUsize::new(0);
+        let accept = || {
+            let n = calls.fetch_add(1, Ordering::Relaxed);
+            assert!(n < 1000, "spinning");
+            async {
+                // Lets the deadline run even if the loop never waits.
+                tokio::task::yield_now().await;
+                Err::<(), _>(error())
+            }
+        };
+        // The deadline drops the loop mid-wait, as shutdown does.
+        assert!(tokio::time::timeout(within, next_accepted(accept))
+            .await
+            .is_err());
+        calls.load(Ordering::Relaxed)
+    }
+
+    /// sa-05: EMFILE stays until a descriptor closes, so retrying at once
+    /// spins a core and floods the log.
+    #[tokio::test(start_paused = true)]
+    async fn a_lasting_accept_error_backs_off() {
+        let out_of_files = || Error::from_raw_os_error(24);
+        let started = std::time::Instant::now();
+        let made = calls(out_of_files, Duration::from_secs(10)).await;
+        assert!((10..=20).contains(&made), "{made} accept calls in 10 s");
+        assert!(started.elapsed() < Duration::from_secs(5), "virtual time");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_peer_is_retried_at_once() {
+        let calls = AtomicUsize::new(0);
+        let accepted = next_accepted(|| {
+            let n = calls.fetch_add(1, Ordering::Relaxed);
+            async move {
+                if n < 3 {
+                    Err(Error::from(ErrorKind::ConnectionAborted))
+                } else {
+                    Ok(n)
+                }
+            }
+        });
+        let accepted = tokio::time::timeout(Duration::from_millis(40), accepted).await;
+        assert_eq!(accepted.ok(), Some(3));
     }
 }

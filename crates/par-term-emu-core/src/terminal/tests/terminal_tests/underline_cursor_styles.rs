@@ -243,7 +243,7 @@ fn test_cursor_style_saved_restored() {
     term.process(b"\x1b[4 q");
     assert_eq!(term.cursor().style(), CursorStyle::SteadyUnderline);
 
-    // Restore cursor (DECRC - ESC 8)
+    // DECRC leaves the style alone, as xterm does
     term.process(b"\x1b8");
-    assert_eq!(term.cursor().style(), CursorStyle::BlinkingBar);
+    assert_eq!(term.cursor().style(), CursorStyle::SteadyUnderline);
 }
