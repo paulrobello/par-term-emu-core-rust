@@ -96,6 +96,7 @@ fn reader_dead(
     exit_callback: &Mutex<Option<super::ExitCallback>>,
     exit_seen_at: &AtomicU64,
     input_queue: Option<&super::io::InputWriterQueue>,
+    current: parking_lot::MutexGuard<'_, bool>,
 ) {
     // Before the flag: a reaper that sees the flag down must also see the
     // stamp, or it reads the moment as "the output ended long ago".
@@ -115,6 +116,7 @@ fn reader_dead(
     update_signal.1.notify_all();
     let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
     debug::log_generation_change(old_gen, old_gen + 1, "reader EOF");
+    drop(current);
     // The lock is released before the callback runs: it is embedder code.
     let callback = exit_callback.lock().clone();
     if let Some(callback) = callback {
@@ -145,6 +147,11 @@ impl PtySession {
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
         let input_queue = self.input_queue.clone();
+        // Set by the cleanup that gives up on this thread. Held while the
+        // thread touches what the next child shares, so it cannot be set in
+        // between.
+        let retired = Arc::new(Mutex::new(false));
+        self.reader_retired = Arc::clone(&retired);
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
         #[cfg(not(unix))]
         let _ = (child_pid, reaped);
@@ -173,6 +180,10 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) => {
                         // EOF - process has exited
+                        let current = retired.lock();
+                        if *current {
+                            break;
+                        }
                         end_of_output(&applied_output, &terminal);
                         reader_dead(
                             &running,
@@ -181,11 +192,16 @@ impl PtySession {
                             &exit_callback,
                             &exit_seen_at,
                             input_queue.as_deref(),
+                            current,
                         );
                         break;
                     }
                     Ok(n) => {
                         debug::log_pty_read(n);
+                        let current = retired.lock();
+                        if *current {
+                            break;
+                        }
                         // The last-activity stamp: one relaxed store per read,
                         // the clock the par-mux roster's staleness signal
                         // reads. Same granularity as the generation bump.
@@ -381,6 +397,9 @@ impl PtySession {
 
                             batch
                         }; // write guard (`term`) dropped here
+                           // The callbacks below are embedder code and may call
+                           // back into the session.
+                        drop(current);
 
                         // Applied content is now visible to read locks.
                         // Wake wait_for_update callers here — after the
@@ -411,6 +430,9 @@ impl PtySession {
                         // callback, when set, takes the chunk's slot instead
                         // of the plain one, with the (generation, ranges)
                         // pair computed under the write guard above.
+                        if *retired.lock() {
+                            break;
+                        }
                         {
                             let damage_callback_guard = output_damage_callback.lock().clone();
                             if let Some(ref callback) = damage_callback_guard {
@@ -440,6 +462,10 @@ impl PtySession {
                         // `read_error_is_terminal`), mean the pty is dead:
                         // exit like EOF rather than spinning on retries.
                         if read_error_is_terminal(&e) {
+                            let current = retired.lock();
+                            if *current {
+                                break;
+                            }
                             end_of_output(&applied_output, &terminal);
                             reader_dead(
                                 &running,
@@ -448,6 +474,7 @@ impl PtySession {
                                 &exit_callback,
                                 &exit_seen_at,
                                 input_queue.as_deref(),
+                                current,
                             );
                             break;
                         }
@@ -582,6 +609,55 @@ mod tests {
         assert!(
             stamp > fence,
             "seed missed BACK but its fence {fence} suppresses chunk {stamp}"
+        );
+    }
+
+    /// BINDINGS-04: a reader left over from a previous child neither writes
+    /// to the screen nor marks the new child as exited.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_reader_does_not_touch_the_next_child() {
+        /// One chunk once released, then EOF. Reports when it is dropped.
+        struct Stale {
+            gate: Option<std::sync::mpsc::Receiver<()>>,
+            gone: std::sync::mpsc::Sender<()>,
+        }
+        impl Read for Stale {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(gate) = self.gate.take() else {
+                    return Ok(0);
+                };
+                gate.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("release read");
+                buf[..3].copy_from_slice(b"OLD");
+                Ok(3)
+            }
+        }
+        impl Drop for Stale {
+            fn drop(&mut self) {
+                let _ = self.gone.send(());
+            }
+        }
+        let mut session = PtySession::new(80, 24, 100);
+        let (release, gate) = std::sync::mpsc::channel();
+        let (gone, finished) = std::sync::mpsc::channel();
+        let stale = Stale {
+            gate: Some(gate),
+            gone,
+        };
+        session
+            .start_reader_thread(Box::new(stale), None)
+            .expect("the reader starts");
+        // The blocked reader is detached after the bounded join.
+        session.spawn("/bin/cat", &[]).expect("spawn");
+        release.send(()).expect("release");
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the old reader ends");
+        assert!(session.is_running(), "the new child was marked as exited");
+        assert!(
+            !session.content().contains("OLD"),
+            "old output reached the new screen"
         );
     }
 

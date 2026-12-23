@@ -334,6 +334,9 @@ pub struct PtySession {
     /// with the reader thread for its alt-screen pulse; each spawn installs
     /// a fresh record so a still-draining old reader keeps its own child's.
     reaped: Arc<Mutex<Option<i32>>>,
+    /// True once the current reader thread has been given up on. Each reader
+    /// gets a fresh one.
+    reader_retired: Arc<Mutex<bool>>,
     /// Test seam: the reader thread sleeps this long before its first read,
     /// so a test can make the child exit before any output is read.
     #[cfg(test)]
@@ -462,6 +465,7 @@ impl PtySession {
             child_pid: None,
             owner_pid: std::process::id(),
             reaped: Arc::new(Mutex::new(None)),
+            reader_retired: Arc::default(),
             #[cfg(test)]
             first_read_delay: None,
             #[cfg(test)]

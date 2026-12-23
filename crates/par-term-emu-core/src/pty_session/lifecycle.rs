@@ -521,6 +521,9 @@ impl PtySession {
             }
         }
 
+        // A detached reader must not reach the next child's screen or flags.
+        *self.reader_retired.lock() = true;
+
         // Clean up child process handle (should already be exited). Every
         // reap here is recorded under the old child's reap record, which a
         // detached old reader still holds, and the PID is dropped, so a
