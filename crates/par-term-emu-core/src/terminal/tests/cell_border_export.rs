@@ -494,11 +494,13 @@ fn a_terminal_without_borders_exports_the_border_free_bytes() {
     assert_eq!(
         t.export_screen_restore_sequence(),
         format!(
-            "{}\r{}red{}\n{}\n{}{}plain{}{}x{}{}{}",
+            "{}\r{}red{}\n{}\n{}{}{}plain{}{}x{}{}{}",
             cup(""),
             sgr("0;31"),
             sgr("0"),
             cup("2;1"),
+            // The pushed-off history is erased before the screen is drawn.
+            cup("") + &esc_seq("", 'J'),
             cup(""),
             cup("1;1"),
             sgr("0"),
