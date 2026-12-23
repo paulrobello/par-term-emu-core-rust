@@ -169,6 +169,12 @@ pub fn resolve_run_mode(args: &Args, cols: u16, rows: u16, theme: &Theme) -> Run
     }
 }
 
+/// The stats interval in seconds, from 1 to 24 hours as `/stats` holds it. A
+/// longer period overflows the timer's deadline.
+pub fn clamp_stats_interval(secs: u64) -> u64 {
+    secs.clamp(1, 24 * 60 * 60)
+}
+
 /// Send the host's resource statistics to the viewers of every session each
 /// `interval_secs`. Never returns: it ends when the caller drops it.
 pub async fn collect_system_stats(server: Arc<StreamingServer>, interval_secs: u64) {
@@ -198,7 +204,7 @@ pub async fn collect_system_stats(server: Arc<StreamingServer>, interval_secs: u
     // Initial CPU refresh for baseline (first reading is always 0%)
     sys.refresh_specifics(refresh_kind);
 
-    let mut interval = time::interval(Duration::from_secs(interval_secs.max(1)));
+    let mut interval = time::interval(Duration::from_secs(interval_secs));
     // Skip first tick (happens immediately, CPU would be 0%)
     interval.tick().await;
 
@@ -1253,6 +1259,13 @@ fn is_well_formed_hash(hash: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stats_interval_is_held_to_one_day() {
+        assert_eq!(clamp_stats_interval(u64::MAX), 86_400);
+        assert_eq!(clamp_stats_interval(0), 1);
+        assert_eq!(clamp_stats_interval(5), 5);
+    }
 
     /// A BEL printed by the child reaches `deliver` as a bell message, and
     /// clearing `keep_running` stops the forwarder thread.

@@ -1046,6 +1046,8 @@ async fn run() -> Result<()> {
     // --api-key-file form behaves identically to an inline --api-key.
     args.api_key = bootstrap::resolve_api_key(&args)?;
 
+    args.system_stats_interval = bootstrap::clamp_stats_interval(args.system_stats_interval);
+
     validate_csp_connect_origins(&args);
     let _otel_guard = init_otel(&args);
 
