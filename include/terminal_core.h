@@ -751,6 +751,23 @@ uint32_t ptec_terminal_read_cell_grapheme(const Terminal *term,
                                           uint32_t cap);
 
 /**
+ * The scrollback counterpart of `ptec_terminal_read_cell_grapheme`: the full
+ * grapheme cluster of one history cell, with the same buffer convention.
+ * `line` indexes scrollback as `ptec_terminal_read_scrollback_row` does, from
+ * the oldest (0) to the newest, and `col` reaches as far as that call reads.
+ * Returns 0 for a position outside the history.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+ * sizing call. `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_read_scrollback_cell_grapheme(const Terminal *term,
+                                                     uint32_t line,
+                                                     uint32_t col,
+                                                     uint8_t *out,
+                                                     uint32_t cap);
+
+/**
  * Number of lines currently held in scrollback.
  *
  * # Safety

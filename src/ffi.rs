@@ -1464,29 +1464,72 @@ pub unsafe extern "C" fn ptec_terminal_read_cell_grapheme(
         let Some(cell) = term_ref.active_grid().get(col as usize, row as usize) else {
             return 0;
         };
-        let mut buf = [0u8; 4];
-        let mut total = cell.c().encode_utf8(&mut buf).len();
-        for ch in cell.combining() {
-            total += ch.len_utf8();
-        }
-        if !out.is_null() && cap > 0 {
-            let mut written = 0usize;
-            let cap = cap as usize;
-            for ch in std::iter::once(cell.c()).chain(cell.combining().iter().copied()) {
-                let bytes = ch.encode_utf8(&mut buf).as_bytes();
-                let take = bytes.len().min(cap - written);
-                // SAFETY: `written + take <= cap`, `out` is non-null, and the
-                // caller guarantees `out` is valid for `cap` byte writes; `buf`
-                // is a stack array, so the ranges cannot overlap.
-                unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.add(written), take) };
-                written += take;
-                if written == cap {
-                    break;
-                }
-            }
-        }
-        u32::try_from(total).unwrap_or(u32::MAX)
+        // SAFETY: the caller guarantees `out` is NULL or valid for `cap` writes,
+        // which is `copy_cluster`'s contract.
+        unsafe { copy_cluster(cell.c(), cell.combining(), out, cap) }
     })
+}
+
+/// The scrollback counterpart of `ptec_terminal_read_cell_grapheme`: the full
+/// grapheme cluster of one history cell, with the same buffer convention.
+/// `line` indexes scrollback as `ptec_terminal_read_scrollback_row` does, from
+/// the oldest (0) to the newest, and `col` reaches as far as that call reads.
+/// Returns 0 for a position outside the history.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0 for a
+/// sizing call. `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_read_scrollback_cell_grapheme(
+    term: *const Terminal,
+    line: u32,
+    col: u32,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` not mutably borrowed elsewhere.
+        let grid = unsafe { &*term }.active_grid();
+        let Some(line_cells) = grid.scrollback_line(line as usize) else {
+            return 0;
+        };
+        let col = col as usize;
+        // SAFETY (both calls): the caller guarantees `out` is NULL or valid
+        // for `cap` writes, which is `copy_cluster`'s contract.
+        match line_cells.get(col) {
+            Some(cell) => unsafe { copy_cluster(cell.c(), cell.combining(), out, cap) },
+            // A trimmed line reads as blanks out to the screen width.
+            None if col < grid.cols() => unsafe { copy_cluster(' ', &[], out, cap) },
+            None => 0,
+        }
+    })
+}
+
+/// Copy `base` and its combining marks into `out` as UTF-8, truncated at
+/// `cap` bytes, and return the untruncated length.
+///
+/// # Safety
+/// `out` must be NULL or valid for `cap` byte writes.
+unsafe fn copy_cluster(base: char, combining: &[char], out: *mut u8, cap: u32) -> u32 {
+    let mut buf = [0u8; 4];
+    let cap = if out.is_null() { 0 } else { cap as usize };
+    let (mut total, mut written) = (0usize, 0usize);
+    for ch in std::iter::once(base).chain(combining.iter().copied()) {
+        let bytes = ch.encode_utf8(&mut buf).as_bytes();
+        total += bytes.len();
+        let take = bytes.len().min(cap - written);
+        if take > 0 {
+            // SAFETY: `written + take <= cap`, `out` is non-null when `cap` is
+            // not 0, and `buf` is a stack array, so the ranges cannot overlap.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.add(written), take) };
+            written += take;
+        }
+    }
+    u32::try_from(total).unwrap_or(u32::MAX)
 }
 
 /// Number of lines currently held in scrollback.
@@ -3347,6 +3390,26 @@ mod embedder_surface_tests {
             unsafe { ptec_terminal_resize(&mut term, cols, rows) };
             assert_eq!(term.size(), (20, 4), "{cols}x{rows}");
         }
+    }
+
+    #[test]
+    fn a_scrollback_cell_reads_back_its_whole_cluster() {
+        let mut term = Terminal::new(8, 2);
+        feed(&mut term, "e\u{301}x\r\n2\r\n3\r\n".as_bytes());
+        let read = |term: &Terminal, line, col, cap: u32| {
+            let mut out = [0u8; 16];
+            // SAFETY: `out` holds at least `cap` bytes.
+            let total = unsafe {
+                ptec_terminal_read_scrollback_cell_grapheme(term, line, col, out.as_mut_ptr(), cap)
+            };
+            (total, out[..(total.min(cap) as usize)].to_vec())
+        };
+        assert_eq!(read(&term, 0, 0, 16), (3, "e\u{301}".into()));
+        assert_eq!(read(&term, 0, 0, 2), (3, vec![b'e', 0xcc]));
+        assert_eq!(read(&term, 0, 1, 16), (1, b"x".to_vec()));
+        assert_eq!(read(&term, 0, 7, 16), (1, b" ".to_vec()));
+        assert_eq!(read(&term, 0, 8, 16).0, 0);
+        assert_eq!(read(&term, 99, 0, 16).0, 0);
     }
 
     /// RC-131: the alternate screen reports no scrollback.
