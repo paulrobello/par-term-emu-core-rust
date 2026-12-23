@@ -122,6 +122,45 @@ fn random_streams_observe_the_same_at_any_split() {
     }
 }
 
+/// A query inside an update is answered when the update is shown, with the
+/// mode reading reset; after the end it reads reset too.
+#[test]
+fn decrqm_for_2026_replies_reset_inside_and_after_an_update() {
+    for stream in [
+        "\x1b[?2026h\x1b[?2026$p\x1b[?2026l",
+        "\x1b[?2026h\x1b[?2026l\x1b[?2026$p",
+    ] {
+        let mut term = Terminal::new(20, 5);
+        term.process(stream.as_bytes());
+        assert_eq!(term.drain_responses(), b"\x1b[?2026;2$y", "{stream:?}");
+    }
+}
+
+/// The tmux auto-detect parser sits in front of the screen and now sees the
+/// chunk in the same pieces a split read would give it.
+#[test]
+fn every_split_observes_the_same_with_tmux_auto_detect() {
+    let observe = |chunks: &[&[u8]]| {
+        let mut term = Terminal::new(20, 5);
+        term.set_tmux_auto_detect(true);
+        for chunk in chunks {
+            term.process(chunk);
+        }
+        (term.content(), term.synchronized_updates())
+    };
+    for stream in [
+        "a\x1b[?2026hbc\x1b[?2026ld",
+        "a\n\x1b[?2026hb\n\x1b[?2026lc\n",
+    ] {
+        let bytes = stream.as_bytes();
+        let whole = observe(&[bytes]);
+        for at in 0..=bytes.len() {
+            let split = observe(&[&bytes[..at], &bytes[at..]]);
+            assert_eq!(split, whole, "{stream:?} at {at}");
+        }
+    }
+}
+
 /// Seconds to parse `size` bytes of back-to-back updates in one call.
 fn time_of_pairs(size: usize) -> Duration {
     let unit = b"\x1b[?2026hx\x1b[?2026l";
