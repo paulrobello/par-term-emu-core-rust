@@ -745,6 +745,7 @@ pub(crate) fn save_owned_state(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        super::read::clear_non_regular(&tmp);
         options.open(&tmp)?
     };
     // Buffer the encoder: `to_writer` into a bare File issues one write

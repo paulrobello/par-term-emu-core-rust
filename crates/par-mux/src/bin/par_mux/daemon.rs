@@ -851,13 +851,21 @@ impl DaemonLaunch {
             RestartRoute::Job => {}
             RestartRoute::Bare => return Ok(None),
             RestartRoute::Refuse => {
+                // With a daemon that does not name its directory, a restart
+                // without the flag is refused too.
+                let without_flag = if running_state.is_some() {
+                    "restart without --state-dir, or "
+                } else {
+                    ""
+                };
                 return Err(std::io::Error::other(format!(
                     "not restarting: launchd job {job} restarts with its own command line, so \
-                     --state-dir {} would be dropped. Nothing was stopped. Restart without \
-                     --state-dir, or set `state-dir` under [daemon] in the config file the job \
-                     reads and restart, or unload the job first (launchctl bootout {job})",
+                     --state-dir {} would be dropped. Nothing was stopped. Either {without_flag}\
+                     set `state-dir` under [daemon] in the config file the job reads and \
+                     restart, or unload the job first (launchctl bootout {job}, which also \
+                     stops the daemon the job runs)",
                     self.eff.state_dir
-                )))
+                )));
             }
         }
         let pre_stamp = query_daemon_stamp(&self.path);
