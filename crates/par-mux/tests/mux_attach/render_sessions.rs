@@ -1263,9 +1263,9 @@ fn render_mode_ctrl_d_closing_a_tab_keeps_both_clients_in_the_session() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn a_live_pane_osc52_write_reaches_the_host_stdout() {
-    let probe_path = std::env::temp_dir().join("par-mux-clip-probe-live.bin");
-    std::fs::write(&probe_path, b"\x1b]52;c;cGFyLW11eC1wcm9iZQ==\x1b\\").expect("write probe");
     let fixture = MuxFixture::new("clipbridge");
+    let probe_path = fixture.dir().join("clip-probe.bin");
+    std::fs::write(&probe_path, b"\x1b]52;c;cGFyLW11eC1wcm9iZQ==\x1b\\").expect("write probe");
     let _daemon = common::spawn_daemon(&fixture);
     wait_listening(fixture.socket());
     let mut client = par_mux::mux::MuxClient::connect(fixture.socket()).expect("connect");
