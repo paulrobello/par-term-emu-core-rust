@@ -113,6 +113,15 @@ if begin; status --is-interactive; and \
     return $last_status
   end
 
+  # Print each argument on its own line, with no newline after the last
+  function par_term_emu_print_lines
+    printf "%s" $argv[1]
+    set -e argv[1]
+    for line in $argv
+      printf "\n%s" $line
+    end
+  end
+
   # Check if a function is defined and non-empty
   function par_term_emu_check_function -d "Check if function is defined and non-empty"
     test (functions $argv[1] | grep -cvE '^ *(#|function |end$|$)') != 0
@@ -129,9 +138,9 @@ if begin; status --is-interactive; and \
     end
 
     function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
-      # Remove trailing newline and print the prompt
-      # Use %b for printf to correctly interpret escape codes
-      printf "%b" (string join "\n" -- (par_term_emu_fish_prompt $argv))
+      # Print the prompt without its trailing newline, as data: prompt text can
+      # hold directory names, so no printf format may interpret it
+      par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
 
       # Mark end of prompt
       par_term_emu_prompt_end
@@ -141,9 +150,9 @@ if begin; status --is-interactive; and \
     function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
       par_term_emu_common_prompt
 
-      # Remove trailing newline and print the prompt
-      # Use %b for printf to correctly interpret escape codes
-      printf "%b" (string join "\n" -- (par_term_emu_fish_prompt $argv))
+      # Print the prompt without its trailing newline, as data: prompt text can
+      # hold directory names, so no printf format may interpret it
+      par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
 
       # Mark end of prompt
       par_term_emu_prompt_end
