@@ -1774,10 +1774,11 @@ pub(super) mod tests {
             (h, pane)
         }
 
-        fn output_line(text: &str, stamp: u64) -> String {
+        fn output_line(text: impl AsRef<[u8]>, stamp: u64) -> String {
             let escaped: String = text
-                .bytes()
-                .map(|b| match b {
+                .as_ref()
+                .iter()
+                .map(|&b| match b {
                     0x20..=0x7e if b != b'\\' => (b as char).to_string(),
                     _ => format!("\\{b:03o}"),
                 })
@@ -1993,25 +1994,27 @@ pub(super) mod tests {
         /// before or after the replay, is not left on the screen as text.
         #[test]
         fn a_respawn_inside_a_split_sequence_ends_on_the_panes_screen() {
-            for (head, rest) in [
-                ("\x1b]2;ti", "tle\x07END"),
-                ("\x1bP1+bfo", "o\x1b\\END"),
-                ("\x1b[3", "1mEND"),
-            ] {
+            let cases: [(&[u8], &[u8]); 4] = [
+                (b"\x1b]2;ti", b"tle\x07END"),
+                (b"\x1bP1+bfo", b"o\x1b\\END"),
+                (b"\x1b[3", b"1mEND"),
+                (b"\xe6\xbc", b"\xa2END"),
+            ];
+            for (head, rest) in cases {
                 for rest_first in [false, true] {
                     let (mut h, mut pane) = resize_rig("$ ");
-                    pane.process(head.as_bytes());
+                    pane.process(head);
                     h.send(&["%pane-respawned %1"]);
                     h.reseed_request(Duration::from_secs(10))
                         .expect("a replay asked for on the mirror's connection");
                     if rest_first {
-                        pane.process(rest.as_bytes());
+                        pane.process(rest);
                         h.send(&[&output_line(rest, 2)]);
                         h.reply_seed(&pane, 2);
                     } else {
                         h.reply_seed(&pane, 1);
-                        pane.process(rest.as_bytes());
-                        h.send(&[&output_line(&format!("{head}{rest}"), 2)]);
+                        pane.process(rest);
+                        h.send(&[&output_line([head, rest].concat(), 2)]);
                     }
                     h.run(&[]);
                     assert_eq!(
