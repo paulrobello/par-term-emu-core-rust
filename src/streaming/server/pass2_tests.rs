@@ -712,3 +712,21 @@ async fn password_hashing_does_not_stall_the_runtime() {
         );
     }
 }
+
+/// STREAMCONN-10: without auth, a rebound name must not read `/sessions`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_refuses_a_foreign_host_only_without_auth() {
+    let request = |port: u16, host: &str, extra: &str| {
+        format!("GET /sessions HTTP/1.1\r\nHost: {host}:{port}\r\n{extra}Connection: close\r\n\r\n")
+    };
+    let open_server = start(|_| {});
+    let port = open_server.port;
+    for (host, expected) in [("attacker.example", "403"), ("127.0.0.1", "200")] {
+        let (head, _) = open(&open_server, request(port, host, "")).await;
+        assert_eq!(status(&head), expected, "{host}: {head}");
+    }
+    // A proxy that forwards its public Host keeps working behind auth.
+    let guarded = start(basic);
+    let (head, _) = open(&guarded, request(guarded.port, "term.example", BASIC)).await;
+    assert_eq!(status(&head), "200", "{head}");
+}

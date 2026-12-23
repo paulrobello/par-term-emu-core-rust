@@ -1243,6 +1243,15 @@ pub(super) async fn sessions_handler(
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
 
+    // A same-origin GET sends no Origin, so without auth a rebound DNS name
+    // is told apart only by its Host. With auth configured the Host is left
+    // alone, for proxies that forward their public one.
+    let authenticated = server.config.api_key.is_some() || server.config.http_basic_auth.is_some();
+    let host = headers.get("host").and_then(|v| v.to_str().ok());
+    if !authenticated && !StaticHostGuard::from_bind_addr(&server.addr).allows(host) {
+        return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
+    }
+
     // The `?metadata=1` listener state is a routing shell, not a pane
     // session: the reserved registry id `metadata` never appears in the
     // listing. (Do not name a mirror session `metadata` — it is reserved.)
