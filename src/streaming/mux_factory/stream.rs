@@ -279,17 +279,21 @@ struct Hold {
 }
 
 impl Hold {
+    /// Full or timed out. What is held goes out before anything later.
+    fn is_over(&self) -> bool {
+        self.until
+            .is_some_and(|until| self.lines.len() >= RESIZE_HOLD_LINES || Instant::now() >= until)
+    }
+
     /// Keep `line` when it is `pane`'s output or damage and a size is awaited.
     fn keeps(&mut self, pane: u32, line: String) -> Option<String> {
-        let open = self.lines.len() < RESIZE_HOLD_LINES
-            && self.until.is_some_and(|until| Instant::now() < until);
         let of_pane = ["%output %", "%pane-damage %"].iter().any(|kind| {
             line.strip_prefix(kind)
                 .and_then(|rest| rest.split(' ').next())
                 .and_then(|id| id.parse::<u32>().ok())
                 == Some(pane)
         });
-        if open && of_pane {
+        if self.until.is_some() && of_pane {
             self.lines.push(line);
             return None;
         }
@@ -357,8 +361,9 @@ impl Drain {
                 Pull::Idle => VecDeque::new(),
                 Pull::Stop => break,
             };
-            // No reply came: what was held goes out at the old size.
-            if self.hold.until.is_some_and(|until| Instant::now() >= until) {
+            // No reply came: what was held goes out at the old size. Inside a
+            // reply block the released lines would read as its body.
+            if !self.reply_scan.in_reply && self.hold.is_over() {
                 self.release_held(&mut queue);
             }
             while let Some(line) = queue.pop_front() {
@@ -369,6 +374,8 @@ impl Drain {
             }
         }
         // The stream ended with a size still awaited: the output is not lost.
+        // A reply block left open never ends.
+        self.reply_scan = ReplyScan::default();
         let mut held = VecDeque::new();
         self.release_held(&mut held);
         let pane_prefix = format!("%{} ", self.link.pane());
@@ -485,10 +492,19 @@ impl Drain {
     fn handle_line(&mut self, pane_prefix: &str, line: String, queue: &mut VecDeque<String>) {
         let line = if self.reply_scan.in_reply {
             line
+        } else if self.hold.is_over() {
+            queue.push_front(line);
+            self.release_held(queue);
+            return;
         } else {
             match self.hold.keeps(self.link.pane(), line) {
                 Some(line) => line,
-                None => return,
+                None => {
+                    if self.hold.is_over() {
+                        self.release_held(queue);
+                    }
+                    return;
+                }
             }
         };
         let Some(line) = self.reply_scan.consume(
@@ -1871,6 +1887,64 @@ pub(super) mod tests {
         ] {
             assert!(len >= stored && len <= 2300, "{what}: {len}");
         }
+    }
+
+    const LAYOUT: &str = "%layout-change @0 abc,100x30,0,0,1 abc,100x30,0,0,1 *";
+
+    fn numbered(count: usize) -> (Vec<String>, String) {
+        let lines = (0..count).map(|i| format!("%output %1 {i};")).collect();
+        (lines, (0..count).map(|i| format!("{i};")).collect())
+    }
+
+    /// A pane that floods output while its size is awaited keeps its order.
+    #[test]
+    fn a_full_resize_hold_releases_in_order() {
+        let mut h = DrainHarness::start();
+        let (lines, sent) = numbered(RESIZE_HOLD_LINES + 100);
+        h.send(&[LAYOUT]);
+        h.send(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        h.wait_for("every line", |h| buffered_text(&h.link).len() >= sent.len());
+        assert_eq!(buffered_text(&h.link), sent);
+        h.run(&[]);
+    }
+
+    /// A hold that expires between two lines of one batch keeps their order.
+    #[test]
+    fn an_expired_resize_hold_releases_ahead_of_the_next_line() {
+        let dir = tempfile::Builder::new()
+            .prefix("par-hold-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let reader = crate::mux::connect_local_stream(&socket).expect("connect");
+        let (_daemon, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
+        let mut drain = Drain {
+            link: buffering_link(),
+            reader: MuxLines::spawn(reader).expect("reader"),
+            session_id: "pane-1".to_string(),
+            socket,
+            server: None,
+            parser: TmuxControlParser::new(true),
+            reply_scan: ReplyScan::default(),
+            cell_border_reports: false,
+            reported_borders: None,
+            next_status: Instant::now(),
+            reseed: Reseed::default(),
+            hold: Hold::default(),
+            pane_guard_buf: String::new(),
+        };
+        let (lines, sent) = numbered(3);
+        drain.hold.until = Some(Instant::now() + RESIZE_HOLD);
+        let mut queue = VecDeque::new();
+        drain.handle_line("%1 ", lines[0].clone(), &mut queue);
+        drain.handle_line("%1 ", lines[1].clone(), &mut queue);
+        drain.hold.until = Some(Instant::now());
+        queue.push_back(lines[2].clone());
+        while let Some(line) = queue.pop_front() {
+            drain.handle_line("%1 ", line, &mut queue);
+        }
+        assert_eq!(buffered_text(&drain.link), sent);
     }
 
     #[test]
