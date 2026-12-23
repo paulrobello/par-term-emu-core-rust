@@ -478,6 +478,8 @@ impl Terminal {
         self.grid.restore_from_snapshot(&snap.grid);
         self.alt_grid.restore_from_snapshot(&snap.alt_grid);
         self.alt_screen_active = snap.alt_screen_active;
+        let screen = self.placement_buffer();
+        self.graphics.graphics_store.set_active_buffer(screen);
         self.cursor = snap.cursor;
         self.alt_cursor = snap.alt_cursor;
         self.saved_state[0].saved_cursor = snap.saved_cursor;
@@ -554,7 +556,7 @@ impl Terminal {
         snap.unfinished_input.clear();
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
-        self.alt_grid.clear();
+        self.clear_alternate_screen();
         self.margins.scroll_region_top = 0;
         self.margins.scroll_region_bottom = self.grid.rows().saturating_sub(1);
         self.margins.use_lr_margins = false;

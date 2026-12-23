@@ -36,11 +36,14 @@ impl KittyParser {
                         .to_string(),
                 ));
             }
-            store.clear();
+            store.clear_buffer(store.active_buffer());
             store.virtual_placements.clear();
             return Ok(KittyGraphicResult::None);
         };
         let free_data = self.delete_frees_data;
+        // Deletes by screen position reach the screen in use only; deletes
+        // by id reach an image wherever it is.
+        let screen = store.active_buffer();
         // Affected image ids: what the criteria matched, so the uppercase
         // forms can free stored data for ids left without placements.
         let mut affected: Vec<u32> = Vec::new();
@@ -55,7 +58,7 @@ impl KittyParser {
                 );
                 affected.extend(store.shared_images.keys().copied());
                 affected.extend(store.animations.keys().copied());
-                store.clear();
+                store.clear_buffer(screen);
                 store.virtual_placements.clear();
             }
             KittyDeleteTarget::AtCursor => {
@@ -66,9 +69,11 @@ impl KittyParser {
                         .filter(|g| g.position == position && g.protocol == GraphicProtocol::Kitty)
                         .filter_map(|g| g.kitty_image_id),
                 );
-                store
-                    .placements
-                    .retain(|g| g.position != position || g.protocol != GraphicProtocol::Kitty);
+                store.placements.retain(|g| {
+                    g.placement.buffer != screen
+                        || g.position != position
+                        || g.protocol != GraphicProtocol::Kitty
+                });
             }
             KittyDeleteTarget::Frames => {
                 let Some(id) = self.image_id else {
@@ -123,9 +128,11 @@ impl KittyParser {
                         })
                         .filter_map(|g| g.kitty_image_id),
                 );
-                store
-                    .placements
-                    .retain(|g| Some(g.position) != cell || g.protocol != GraphicProtocol::Kitty);
+                store.placements.retain(|g| {
+                    g.placement.buffer != screen
+                        || Some(g.position) != cell
+                        || g.protocol != GraphicProtocol::Kitty
+                });
             }
             KittyDeleteTarget::ByCellZ(x, y, z) => {
                 let cell = one_based_cell(x, y);
@@ -141,7 +148,8 @@ impl KittyParser {
                         .filter_map(|g| g.kitty_image_id),
                 );
                 store.placements.retain(|g| {
-                    Some(g.position) != cell
+                    g.placement.buffer != screen
+                        || Some(g.position) != cell
                         || g.protocol != GraphicProtocol::Kitty
                         || g.placement.z_index != z
                 });
@@ -164,7 +172,7 @@ impl KittyParser {
                         .filter_map(|g| g.kitty_image_id),
                 );
                 store.placements.retain(|g| {
-                    g.protocol != GraphicProtocol::Kitty || {
+                    g.placement.buffer != screen || g.protocol != GraphicProtocol::Kitty || {
                         let start_col = g.position.0;
                         let cell_width = g.cell_dimensions.map(|(w, _)| w as usize).unwrap_or(1);
                         let end_col = start_col + g.width.div_ceil(cell_width);
@@ -189,7 +197,7 @@ impl KittyParser {
                         .filter_map(|g| g.kitty_image_id),
                 );
                 store.placements.retain(|g| {
-                    g.protocol != GraphicProtocol::Kitty || {
+                    g.placement.buffer != screen || g.protocol != GraphicProtocol::Kitty || {
                         let start_row = g.position.1;
                         let cell_height = g.cell_dimensions.map(|(_, h)| h as usize).unwrap_or(2);
                         let end_row = start_row + g.height.div_ceil(cell_height);
@@ -207,9 +215,11 @@ impl KittyParser {
                         })
                         .filter_map(|g| g.kitty_image_id),
                 );
-                store
-                    .placements
-                    .retain(|g| g.protocol != GraphicProtocol::Kitty || g.placement.z_index != z);
+                store.placements.retain(|g| {
+                    g.placement.buffer != screen
+                        || g.protocol != GraphicProtocol::Kitty
+                        || g.placement.z_index != z
+                });
             }
         }
         if free_data {

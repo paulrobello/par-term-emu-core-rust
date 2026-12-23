@@ -315,7 +315,7 @@ impl GraphicsStore {
     /// state. Pixel data is encoded as base64 inline.
     pub fn export_snapshot(&self) -> GraphicsSnapshot {
         let placements = self
-            .all_graphics()
+            .placements_of_both_screens()
             .iter()
             .map(SerializableGraphic::from)
             .collect();

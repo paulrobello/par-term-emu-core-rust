@@ -131,6 +131,14 @@ impl Terminal {
         }
     }
 
+    /// Blank the alternate screen: its text and its images.
+    pub(crate) fn clear_alternate_screen(&mut self) {
+        self.alt_grid.clear();
+        self.graphics
+            .graphics_store
+            .clear_buffer(crate::graphics::PlacementBuffer::Alternate);
+    }
+
     /// Stamp a placement's owning buffer from the screen state and add it
     /// to the store. Every protocol path goes through this, so ownership
     /// can never be left at its default.

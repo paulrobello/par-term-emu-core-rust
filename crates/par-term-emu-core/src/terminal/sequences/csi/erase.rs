@@ -9,6 +9,7 @@ use crate::cell::PackedColor;
 use crate::color::Color;
 use crate::debug;
 use crate::graphics::GraphicsStore;
+use crate::graphics::PlacementBuffer;
 use crate::grid::Grid;
 use crate::terminal::{EventBroker, TerminalModes};
 use vte::Params;
@@ -46,8 +47,7 @@ pub(crate) fn handle_csi_erase(
                 }
                 2 => {
                     grid.clear_with_pen(bg, border_id);
-                    graphics_store.clear();
-                    graphics_store.clear_scrollback_graphics();
+                    erase_screen_graphics(graphics_store);
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
                         include_scrollback: false,
                     });
@@ -60,8 +60,7 @@ pub(crate) fn handle_csi_erase(
                 3 => {
                     grid.clear_with_pen(bg, border_id);
                     grid.clear_scrollback();
-                    graphics_store.clear();
-                    graphics_store.clear_scrollback_graphics();
+                    erase_screen_graphics(graphics_store);
                     events.push(crate::terminal::TerminalEvent::ScreenCleared {
                         include_scrollback: true,
                     });
@@ -110,6 +109,16 @@ pub(crate) fn handle_csi_erase(
     }
 }
 
+/// The images a whole-screen erase removes: those of the screen in use,
+/// and from the primary screen those in its scrollback too.
+fn erase_screen_graphics(graphics_store: &mut GraphicsStore) {
+    let screen = graphics_store.active_buffer();
+    graphics_store.clear_buffer(screen);
+    if screen == PlacementBuffer::Primary {
+        graphics_store.clear_scrollback_graphics();
+    }
+}
+
 /// DECSED (`CSI ? Ps J`) and DECSEL (`CSI ? Ps K`): the ED and EL ranges
 /// over the cells that are not DECSCA-protected; `cursor` is `(col, row)`.
 // The capability boundary hands each collaborator in separately (ARC-002).
@@ -140,8 +149,7 @@ pub(crate) fn handle_csi_selective_erase(
         }
         ('J', 2) => {
             grid.selective_clear_with_pen(bg, border_id);
-            graphics_store.clear();
-            graphics_store.clear_scrollback_graphics();
+            erase_screen_graphics(graphics_store);
             events.push(crate::terminal::TerminalEvent::ScreenCleared {
                 include_scrollback: false,
             });

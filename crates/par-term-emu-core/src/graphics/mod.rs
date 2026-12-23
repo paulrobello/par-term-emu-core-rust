@@ -721,8 +721,13 @@ pub struct GraphicsStore {
     /// Kitty shared images: image_id -> (width, height, pixel_data)
     shared_images: Tracked<SharedImages>,
 
-    /// All active placements (visible area)
+    /// All active placements (visible area), of both screens: those of the
+    /// hidden screen first, then those of `active_buffer`
     placements: Tracked<Vec<TerminalGraphic>>,
+
+    /// The screen in use: its placements are the ones queries return, and
+    /// the only ones scrolling and erasing touch
+    active_buffer: PlacementBuffer,
 
     /// Virtual placements - prototypes for Unicode placeholder images
     /// Key is (image_id, placement_id)
@@ -895,6 +900,7 @@ impl GraphicsStore {
                 if let Some(index) = self.placements.iter().position(|existing| {
                     existing.kitty_image_id == Some(image_id)
                         && existing.kitty_placement_id == Some(placement_id)
+                        && existing.placement.buffer == graphic.placement.buffer
                 }) {
                     self.settle_ledger();
                     self.ledger.place(&graphic.pixels);
@@ -914,7 +920,12 @@ impl GraphicsStore {
         }
         self.settle_ledger();
         self.ledger.place(&graphic.pixels);
-        self.placements.recorded().push(graphic);
+        let at = if graphic.placement.buffer == self.active_buffer {
+            self.placements.len()
+        } else {
+            self.active_start()
+        };
+        self.placements.recorded().insert(at, graphic);
         self.enforce_placement_budget();
         self.sync_shared_budget();
     }
@@ -1025,9 +1036,45 @@ impl GraphicsStore {
         }
     }
 
-    /// Get graphics at a specific row
-    pub fn graphics_at_row(&self, row: usize) -> Vec<&TerminalGraphic> {
+    /// Where the active screen's placements start.
+    fn active_start(&self) -> usize {
         self.placements
+            .partition_point(|g| g.placement.buffer != self.active_buffer)
+    }
+
+    /// The screen whose placements are in use.
+    pub(crate) fn active_buffer(&self) -> PlacementBuffer {
+        self.active_buffer
+    }
+
+    /// Follow a screen switch.
+    pub(crate) fn set_active_buffer(&mut self, buffer: PlacementBuffer) {
+        self.active_buffer = buffer;
+        // A stable sort, so each screen keeps its draw order.
+        self.placements
+            .recorded()
+            .sort_by_key(|g| g.placement.buffer == buffer);
+    }
+
+    /// Drop the placements of one screen, which was erased.
+    pub(crate) fn clear_buffer(&mut self, buffer: PlacementBuffer) {
+        self.placements.retain(|g| g.placement.buffer != buffer);
+        self.sync_shared_budget();
+    }
+
+    /// The placements of both screens, those of the active one last.
+    pub(crate) fn placements_of_both_screens(&self) -> &[TerminalGraphic] {
+        &self.placements
+    }
+
+    /// The placement with internal id `id`, on either screen.
+    pub fn placement_by_id(&self, id: u64) -> Option<&TerminalGraphic> {
+        self.placements.iter().find(|g| g.id == id)
+    }
+
+    /// Get the active screen's graphics at a specific row
+    pub fn graphics_at_row(&self, row: usize) -> Vec<&TerminalGraphic> {
+        self.all_graphics()
             .iter()
             .filter(|g| {
                 let start_row = g.position.1;
@@ -1037,9 +1084,9 @@ impl GraphicsStore {
             .collect()
     }
 
-    /// Get all active graphics
+    /// Get all graphics on the active screen
     pub fn all_graphics(&self) -> &[TerminalGraphic] {
-        &self.placements
+        &self.placements[self.active_start()..]
     }
 
     /// All graphics promoted to scrollback, oldest first
@@ -1047,14 +1094,15 @@ impl GraphicsStore {
         &self.scrollback
     }
 
-    /// Get mutable access to all graphics
+    /// Get mutable access to the graphics of both screens. Leave each one's
+    /// [`ImagePlacement::buffer`] as it is.
     pub fn all_graphics_mut(&mut self) -> &mut Vec<TerminalGraphic> {
         &mut self.placements
     }
 
-    /// Get total graphics count
+    /// Get the number of graphics on the active screen
     pub fn graphics_count(&self) -> usize {
-        self.placements.len()
+        self.all_graphics().len()
     }
 
     /// Get count of graphics dropped due to limits
@@ -1558,7 +1606,8 @@ impl GraphicsStore {
         bottom: usize,
         grid_scrollback_len: usize,
     ) {
-        self.scroll_up_placements(lines, top, bottom, grid_scrollback_len, None);
+        let screen = self.active_buffer;
+        self.scroll_up_placements(lines, top, bottom, grid_scrollback_len, screen);
     }
 
     /// One screen's placements follow a line leaving the top of that screen,
@@ -1571,7 +1620,7 @@ impl GraphicsStore {
         bottom: usize,
         grid_scrollback_len: usize,
     ) {
-        self.scroll_up_placements(1, 0, bottom, grid_scrollback_len, Some(buffer));
+        self.scroll_up_placements(1, 0, bottom, grid_scrollback_len, buffer);
     }
 
     fn scroll_up_placements(
@@ -1580,14 +1629,14 @@ impl GraphicsStore {
         top: usize,
         bottom: usize,
         grid_scrollback_len: usize,
-        only: Option<PlacementBuffer>,
+        only: PlacementBuffer,
     ) {
         let mut to_scrollback = Vec::new();
 
         self.settle_ledger();
         let ledger = &mut self.ledger;
         self.placements.recorded().retain_mut(|g| {
-            if only.is_some_and(|buffer| g.placement.buffer != buffer) {
+            if g.placement.buffer != only {
                 return true;
             }
             let graphic_row = g.position.1;
@@ -1609,7 +1658,7 @@ impl GraphicsStore {
                     let mut scrollback_graphic = g.clone();
                     scrollback_graphic.scrollback_row = Some(grid_scrollback_len);
 
-                    if only != Some(PlacementBuffer::Alternate) {
+                    if only != PlacementBuffer::Alternate {
                         to_scrollback.push(scrollback_graphic);
                     }
                     // Counted again as it enters the scrollback below.
@@ -1633,7 +1682,11 @@ impl GraphicsStore {
 
     /// Adjust graphics positions when scrolling down
     pub fn adjust_for_scroll_down(&mut self, lines: usize, top: usize, bottom: usize) {
+        let screen = self.active_buffer;
         for g in self.placements.recorded() {
+            if g.placement.buffer != screen {
+                continue;
+            }
             let graphic_row = g.position.1;
             let graphic_height_in_rows = g.height_in_rows(1, 2);
             let graphic_bottom = graphic_row + graphic_height_in_rows;

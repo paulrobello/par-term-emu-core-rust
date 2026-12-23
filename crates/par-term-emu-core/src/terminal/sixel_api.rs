@@ -79,7 +79,11 @@ impl Terminal {
     pub fn sixel_stats(&self) -> (sixel::SixelLimits, usize, usize, usize) {
         let limits = self.graphics.sixel_limits;
         let max_graphics = self.graphics.graphics_store.limits().max_graphics_count;
-        let current_graphics = self.graphics.graphics_store.graphics_count();
+        let current_graphics = self
+            .graphics
+            .graphics_store
+            .placements_of_both_screens()
+            .len();
         let dropped_graphics = self.graphics.graphics_store.dropped_count();
         (limits, max_graphics, current_graphics, dropped_graphics)
     }

@@ -235,7 +235,7 @@ impl Terminal {
         let mut graphics: Vec<&TerminalGraphic> = self
             .graphics
             .graphics_store
-            .all_graphics()
+            .placements_of_both_screens()
             .iter()
             .chain(self.graphics.graphics_store.scrollback_entries().iter())
             .collect();
