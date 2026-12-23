@@ -322,8 +322,8 @@ pub(crate) struct SyncState {
     pub(crate) update_buffer: Vec<u8>,
     /// Flag to track if synchronized updates were explicitly disabled during a flush
     pub(crate) sync_update_explicitly_disabled: bool,
-    /// Progress through a sequence that ends the update, kept across reads
-    pub(crate) end_scan: SyncEndScan,
+    /// Progress through a begin or end marker, kept across reads
+    pub(crate) scan: SyncMarkerScan,
     /// When the first byte of the buffered update arrived
     pub(crate) buffering_since: Option<std::time::Instant>,
 }
@@ -334,10 +334,20 @@ pub(crate) const MAX_SYNC_UPDATE_BYTES: usize = 2 * 1024 * 1024;
 /// cap: Age of a buffered synchronized update before the next read shows it.
 pub(crate) const MAX_SYNC_UPDATE_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Recognizes `CSI ? .. 2026 .. l` and RIS in a byte stream, one byte at a
-/// time, so a marker may arrive in any number of pieces.
+/// Where a synchronized update may start or end in a byte stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncMarker {
+    /// `CSI ? .. 2026 .. h`
+    Begin,
+    /// `CSI ? .. 2026 .. l`, or RIS
+    End,
+}
+
+/// Recognizes [`SyncMarker`]s in a byte stream, so a marker may arrive in any
+/// number of pieces. It only says where to look: whether an update began is
+/// what the parser made of those bytes.
 #[derive(Default, Clone, Copy)]
-pub(crate) enum SyncEndScan {
+pub(crate) enum SyncMarkerScan {
     #[default]
     Ground,
     Escape,
@@ -349,20 +359,35 @@ pub(crate) enum SyncEndScan {
     },
 }
 
-impl SyncEndScan {
-    /// Advance by one byte; `true` when it completes a sequence that ends
-    /// synchronized updates.
-    pub(crate) fn step(&mut self, byte: u8) -> bool {
-        use SyncEndScan::{Bracket, Escape, Ground, Params};
-        let mut ended = false;
+impl SyncMarkerScan {
+    /// The offset just past the first byte of `data` completing a `wanted`
+    /// marker. Bytes up to there, or all of them, are consumed.
+    pub(crate) fn find(&mut self, data: &[u8], wanted: SyncMarker) -> Option<usize> {
+        let mut at = 0;
+        while at < data.len() {
+            if matches!(self, Self::Ground) {
+                at += memchr::memchr(0x1b, &data[at..])?;
+            }
+            let marker = self.step(data[at]);
+            at += 1;
+            if marker == Some(wanted) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    fn step(&mut self, byte: u8) -> Option<SyncMarker> {
+        use SyncMarkerScan::{Bracket, Escape, Ground, Params};
+        let mut marker = None;
         *self = match (*self, byte) {
             (_, 0x1b) => Escape,
             (_, 0x18 | 0x1a) => Ground,
-            // Other controls run without interrupting the sequence.
-            (state, 0x00..=0x1f | 0x7f) => state,
+            // vte runs or ignores these without leaving the sequence.
+            (state, 0x00..=0x1f | 0x7f..=0xff) => state,
             (Escape, b'[') => Bracket,
             (Escape, b'c') => {
-                ended = true;
+                marker = Some(SyncMarker::End);
                 Ground
             }
             (Bracket, b'?') => Params {
@@ -403,14 +428,20 @@ impl SyncEndScan {
                     },
                     _ => {
                         // `value` is already 0 inside a subparameter.
-                        ended = byte == b'l' && matches;
+                        if matches {
+                            marker = match byte {
+                                b'h' => Some(SyncMarker::Begin),
+                                b'l' => Some(SyncMarker::End),
+                                _ => None,
+                            };
+                        }
                         Ground
                     }
                 }
             }
             _ => Ground,
         };
-        ended
+        marker
     }
 }
 

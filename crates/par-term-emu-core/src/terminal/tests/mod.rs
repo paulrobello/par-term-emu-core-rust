@@ -75,6 +75,8 @@ mod shell_integration;
 mod snapshot_state;
 mod sync_dispatch;
 #[cfg(test)]
+mod sync_split;
+#[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]
 mod tmux;
