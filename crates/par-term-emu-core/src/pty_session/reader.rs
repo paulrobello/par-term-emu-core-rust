@@ -79,6 +79,13 @@ fn end_of_output(
     }
 }
 
+/// Wake every [`UpdateWaiter`](super::UpdateWaiter). Under its mutex, or the
+/// wake-up can fall between a waiter's check and its sleep and be lost.
+fn wake_waiters(update_signal: &(Mutex<()>, Condvar)) {
+    let _guard = update_signal.0.lock();
+    update_signal.1.notify_all();
+}
+
 /// Shared exit path for a dead PTY (a zero-byte read or a terminal read
 /// error): publish the exit, wake anyone blocked on the update signal,
 /// then advance the generation. The notify must come first — `running` is
@@ -113,7 +120,7 @@ fn reader_dead(
     if let Some(queue) = input_queue {
         queue.abort();
     }
-    update_signal.1.notify_all();
+    wake_waiters(update_signal);
     let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
     debug::log_generation_change(old_gen, old_gen + 1, "reader EOF");
     drop(current);
@@ -405,7 +412,7 @@ impl PtySession {
                         // Wake wait_for_update callers here — after the
                         // guard drop — so a woken reader takes the terminal
                         // lock without contending with this thread.
-                        update_signal.1.notify_all();
+                        wake_waiters(&update_signal);
 
                         // Device-query replies go to the input writer thread:
                         // this thread is the only reader of the output, so it
@@ -659,6 +666,43 @@ mod tests {
             !session.content().contains("OLD"),
             "old output reached the new screen"
         );
+    }
+
+    /// BINDINGS-12: a waiter that has checked the generation and not yet
+    /// slept still gets the reader's wake-up.
+    #[test]
+    fn the_reader_wakes_a_waiter_that_is_about_to_sleep() {
+        let signal = Arc::new((Mutex::new(()), Condvar::new()));
+        let generation = Arc::new(AtomicU64::new(0));
+        // Where a waiter stands between its check and its wait.
+        let mut waiting = signal.0.lock();
+        let reader = thread::spawn({
+            let (signal, generation) = (Arc::clone(&signal), Arc::clone(&generation));
+            move || {
+                reader_dead(
+                    &AtomicBool::new(true),
+                    &signal,
+                    &generation,
+                    &Mutex::new(None),
+                    &AtomicU64::new(0),
+                    None,
+                    Mutex::new(false).lock(),
+                )
+            }
+        });
+        // The bump follows the notify, so this ends early only if the notify
+        // did not need the waiter's mutex.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while generation.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let timed_out = signal
+            .1
+            .wait_for(&mut waiting, std::time::Duration::from_secs(5))
+            .timed_out();
+        drop(waiting);
+        reader.join().expect("join");
+        assert!(!timed_out, "the wake-up was lost");
     }
 
     /// A fake source that always fails with the given error, so the
