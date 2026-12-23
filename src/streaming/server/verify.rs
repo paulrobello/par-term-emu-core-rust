@@ -52,6 +52,8 @@ pub(super) async fn verify_basic(
 
 /// Most bytes read ahead of the WebSocket handshake; tungstenite's own limit.
 const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// Most reads that head may arrive in; tungstenite's own limit.
+const MAX_HEAD_READS: usize = 512;
 
 /// A stream that hands out bytes already read from it, then reads on.
 pub(super) struct Prefixed<S> {
@@ -70,37 +72,45 @@ impl<S: AsyncRead + Unpin> Prefixed<S> {
     }
 
     /// Read the request head ahead of the handshake and verify its Basic
-    /// credentials. `None` when there is nothing to hash; the handshake then
-    /// judges the request by itself.
+    /// credentials. `None` only when the stored password is not a hash. A
+    /// head without verifiable credentials is `Some(false)`, so the handshake
+    /// callback never hashes on a runtime worker.
     pub(super) async fn preverify(
         &mut self,
         config: Option<&HttpBasicAuthConfig>,
         allow_legacy: bool,
     ) -> Option<bool> {
-        use tokio_tungstenite::tungstenite::handshake::machine::TryParse;
         let config = config.filter(|c| matches!(c.password, PasswordConfig::Hash(_)))?;
+        let Some((username, password)) = self.read_credentials().await else {
+            return Some(false);
+        };
+        Some(verify_basic(config, username, password, allow_legacy).await)
+    }
+
+    /// Read up to the end of the request head, keeping every byte.
+    async fn read_credentials(&mut self) -> Option<(String, String)> {
+        use tokio_tungstenite::tungstenite::handshake::machine::TryParse;
         let mut chunk = [0u8; 4096];
-        loop {
+        for _ in 0..MAX_HEAD_READS {
             // A failed read recurs in the handshake, which reports it.
             let read = self.inner.read(&mut chunk).await.ok()?;
-            if read == 0 {
+            if read == 0 || self.head.len() + read > MAX_HEAD_BYTES {
+                self.head.extend_from_slice(&chunk[..read]);
                 return None;
             }
             let from = self.head.len().saturating_sub(3);
             self.head.extend_from_slice(&chunk[..read]);
-            // Parse only once the blank line is in, not on every read.
+            // Parse only once a blank line is in, not on every read.
             let new = &self.head[from..];
-            if new.windows(2).any(|w| w == b"\n\n") || new.windows(3).any(|w| w == b"\n\r\n") {
-                break;
+            if !new.windows(2).any(|w| w == b"\n\n") && !new.windows(3).any(|w| w == b"\n\r\n") {
+                continue;
             }
-            if self.head.len() >= MAX_HEAD_BYTES {
-                return None;
+            if let Some((_, request)) = WsHandshakeRequest::try_parse(&self.head).ok()? {
+                let authorization = request.headers().get("Authorization")?.to_str().ok()?;
+                return basic_credentials(authorization);
             }
         }
-        let (_, request) = WsHandshakeRequest::try_parse(&self.head).ok()??;
-        let authorization = request.headers().get("Authorization")?.to_str().ok()?;
-        let (username, password) = basic_credentials(authorization)?;
-        Some(verify_basic(config, username, password, allow_legacy).await)
+        None
     }
 }
 
@@ -152,5 +162,33 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// STREAMCONN-09: with a hashed password the handshake callback must
+    /// always get a verdict, or it hashes on a runtime worker itself.
+    #[tokio::test]
+    async fn every_request_head_gets_a_verdict() {
+        let hash = bcrypt::hash("pass", 4).expect("hash");
+        let config = HttpBasicAuthConfig::with_hash("user".into(), hash);
+        let login = "GET /ws HTTP/1.1\r\nAuthorization: Basic dXNlcjpwYXNz\r\n\r\n";
+        for (head, expected) in [
+            (login.to_string(), true),
+            // The parser skips leading blank lines.
+            (format!("\r\n\r\n{login}"), true),
+            ("GET /ws HTTP/1.1\r\n\r\n".to_string(), false),
+            ("garbage\r\n\r\n".to_string(), false),
+        ] {
+            let (mut peer, server) = tokio::io::duplex(8192);
+            peer.write_all(head.as_bytes()).await.expect("send");
+            drop(peer);
+            let verdict = Prefixed::new(server).preverify(Some(&config), false).await;
+            assert_eq!(verdict, Some(expected), "{head:?}");
+        }
     }
 }
