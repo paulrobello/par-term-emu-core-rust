@@ -108,6 +108,10 @@ fn border_bytes(update: &CellBorderUpdate) -> usize {
     update.sets.len() * 256 + update.rows.len() * 8 + runs * 16
 }
 
+/// Times one connection may change what it says it is.
+/// cap: viewer_identity changes accepted from one connection.
+const MAX_IDENTITY_CHANGES: u8 = 4;
+
 /// How often an idle input drain thread wakes to notice a dropped session.
 const DRAIN_IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How long the input drain waits for the PTY writer mutex before logging
@@ -532,6 +536,8 @@ pub struct StreamSessionState {
     /// Presence is session-scoped and excludes mirror control connections.
     viewers: parking_lot::Mutex<std::collections::BTreeMap<uuid::Uuid, String>>,
     mux_viewers: parking_lot::Mutex<Vec<String>>,
+    /// `viewer_identity` changes each present viewer has used.
+    identity_changes: parking_lot::Mutex<BTreeMap<uuid::Uuid, u8>>,
     /// The cell-border features each present viewer declared it can draw
     /// (`cell_border_support`). The session advertises the protocol while
     /// this holds any entry (plan D13).
@@ -644,6 +650,7 @@ impl StreamSessionState {
             client_count: AtomicUsize::new(0),
             viewers: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
             mux_viewers: parking_lot::Mutex::new(Vec::new()),
+            identity_changes: Default::default(),
             cell_border_viewers: parking_lot::Mutex::new(BTreeMap::new()),
             border_stream: parking_lot::Mutex::new(BorderStream::default()),
             pane_size_status: parking_lot::RwLock::new(None),
@@ -707,6 +714,7 @@ impl StreamSessionState {
     /// presence. Called by `ViewerGuard` on session teardown.
     pub(crate) fn viewer_leave(&self, id: uuid::Uuid) {
         self.viewers.lock().remove(&id);
+        self.identity_changes.lock().remove(&id);
         if self.cell_border_viewers.lock().remove(&id).is_some() {
             self.apply_cell_border_gate();
         }
@@ -718,10 +726,25 @@ impl StreamSessionState {
     /// since attach identity is authoritative from the mux mirror, not
     /// from client self-reporting.
     pub(crate) fn viewer_identity(&self, id: uuid::Uuid, kind: &str) {
-        let present = self.viewers.lock().contains_key(&id);
-        if matches!(kind, "web" | "mobile") && present {
-            self.viewer_join(id, kind);
+        // Every change broadcasts presence to all viewers, so an unchanged
+        // one sends nothing and one connection gets only a few.
+        let changes = self
+            .viewers
+            .lock()
+            .get(&id)
+            .is_some_and(|current| current != kind);
+        if !matches!(kind, "web" | "mobile") || !changes {
+            return;
         }
+        {
+            let mut counts = self.identity_changes.lock();
+            let count = counts.entry(id).or_insert(0);
+            if *count >= MAX_IDENTITY_CHANGES {
+                return;
+            }
+            *count += 1;
+        }
+        self.viewer_join(id, kind);
     }
 
     /// Record which cell-border features a present viewer can draw
@@ -3945,5 +3968,27 @@ mod review_tests {
             };
             assert!(data.contains("LAST-LINE"));
         }
+    }
+
+    /// STREAMSTATE-07: repeating an identity broadcasts nothing, and one
+    /// connection cannot flip it without end.
+    #[test]
+    fn a_repeated_viewer_identity_broadcasts_nothing() {
+        let session = session(80, 24, 0);
+        let id = uuid::Uuid::new_v4();
+        session.viewer_join(id, "web");
+        let mut rx = session.broadcast_tx.subscribe();
+        for _ in 0..200 {
+            session.viewer_identity(id, "web");
+        }
+        assert_eq!(rx.len(), 0);
+        for i in 0..200 {
+            session.viewer_identity(id, if i % 2 == 0 { "mobile" } else { "web" });
+        }
+        let mut sent = 0;
+        while rx.try_recv().is_ok() {
+            sent += 1;
+        }
+        assert!((1..=8).contains(&sent), "{sent} presence frames");
     }
 }
