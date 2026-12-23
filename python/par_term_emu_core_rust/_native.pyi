@@ -2837,6 +2837,9 @@ class PtyTerminal:
 
         The coprocess receives terminal output on its stdin (if copy_terminal_output
         is True) and its stdout is buffered for reading via read_from_coprocess().
+        At most 1 MiB of output waits for a coprocess that reads slower than
+        the terminal prints; past that, chunks are dropped (lines are cut at
+        the gap) and the drop is logged.
 
         Args:
             config: CoprocessConfig with command and options
