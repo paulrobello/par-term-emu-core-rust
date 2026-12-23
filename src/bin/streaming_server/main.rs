@@ -118,7 +118,7 @@ async fn run_mux_mode(
     config: StreamingConfig,
     theme: Theme,
     args: &Args,
-    pre_bound: Option<std::net::TcpListener>,
+    listener: std::net::TcpListener,
 ) -> anyhow::Result<()> {
     use par_term_emu_core_rust::streaming::{
         MuxPaneSelector, MuxSessionFactory, RosterWatcher, TreeWatcher,
@@ -168,11 +168,10 @@ async fn run_mux_mode(
     println!("  WebSocket: ws://{addr}{path}");
     println!("\nPress Ctrl+C to stop the server\n");
 
-    let handle = spawn_server_task(Arc::clone(&server), pre_bound);
-    wait_for_shutdown_signal().await?;
-    info!("Received shutdown signal");
+    let mut handle = spawn_server_task(Arc::clone(&server), listener, stats_interval(args));
+    let served = while_serving(&mut handle, wait_for_shutdown_signal()).await;
     stop_server(&server, handle, || {}).await;
-    Ok(())
+    served
 }
 
 /// Startup triage of the `--mux-socket` path (ST-007), run before any
@@ -285,6 +284,7 @@ async fn wait_for_shutdown_signal() -> Result<()> {
             .await
             .context("Failed to listen for Ctrl+C")?;
     }
+    info!("Received shutdown signal");
     Ok(())
 }
 
@@ -738,29 +738,54 @@ mod mux_socket_triage_tests {
     }
 }
 
-/// Run the streaming server on a background task until it is aborted. When
-/// the bootstrap bound the listener (ephemeral port, ST-023) the server
-/// serves that exact listener instead of re-binding.
+/// Run the streaming server on a background task until it is aborted, on the
+/// listener the bootstrap bound, so what the startup check accepted is what
+/// gets served. With `stats_interval` the task also sends system statistics
+/// to every viewer, in any run mode, for as long as the server runs.
 fn spawn_server_task(
     server: Arc<StreamingServer>,
-    pre_bound: Option<std::net::TcpListener>,
-) -> tokio::task::JoinHandle<()> {
+    listener: std::net::TcpListener,
+    stats_interval: Option<u64>,
+) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let result = match pre_bound {
-            Some(listener) => server.start_with_listener(listener).await,
-            None => server.start().await,
-        };
-        if let Err(e) = result {
-            error!("Streaming server error: {}", e);
+        // Its own task, so a slow refresh does not hold up accepting. Dropping
+        // the set, when this task ends or is aborted, ends the collector.
+        let mut stats = tokio::task::JoinSet::new();
+        if let Some(secs) = stats_interval {
+            stats.spawn(bootstrap::collect_system_stats(Arc::clone(&server), secs));
         }
+        server
+            .start_with_listener(listener)
+            .await
+            .context("Streaming server error")
     })
+}
+
+fn stats_interval(args: &Args) -> Option<u64> {
+    args.enable_system_stats
+        .then_some(args.system_stats_interval)
+}
+
+/// Drive `until` while the server task runs. A server that ends first is an
+/// error: the process would otherwise stay up with no listener.
+async fn while_serving(
+    server: &mut tokio::task::JoinHandle<Result<()>>,
+    until: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::select! {
+        result = until => result,
+        served = server => {
+            served.context("the streaming server task failed")??;
+            anyhow::bail!("the streaming server stopped")
+        }
+    }
 }
 
 /// Announce the shutdown to every client, run `teardown`, give clients a
 /// moment to receive the shutdown message, then cancel the server task.
 async fn stop_server(
     server: &StreamingServer,
-    handle: tokio::task::JoinHandle<()>,
+    handle: tokio::task::JoinHandle<Result<()>>,
     teardown: impl FnOnce(),
 ) {
     info!("Shutting down...");
@@ -778,7 +803,7 @@ async fn run_mux_mode(
     _config: StreamingConfig,
     _theme: Theme,
     _args: &Args,
-    _pre_bound: Option<std::net::TcpListener>,
+    _listener: std::net::TcpListener,
 ) -> anyhow::Result<()> {
     anyhow::bail!("--mux-socket needs a par-term-streamer built with the `mux` feature")
 }
@@ -1018,6 +1043,8 @@ async fn run() -> Result<()> {
     // --api-key-file form behaves identically to an inline --api-key.
     args.api_key = bootstrap::resolve_api_key(&args)?;
 
+    args.system_stats_interval = bootstrap::clamp_stats_interval(args.system_stats_interval);
+
     validate_csp_connect_origins(&args);
     let _otel_guard = init_otel(&args);
 
@@ -1078,12 +1105,11 @@ async fn run() -> Result<()> {
     info!("Creating streaming server on {}", addr);
 
     enforce_bind_security(&args, &addr, http_basic_auth.is_some(), use_tls)?;
-    // ST-023: bind once during bootstrap. For an ephemeral port the bound
-    // listener is kept and later served, so the banner's port is the port
-    // the server actually listens on.
-    let probe = preflight_bind(&addr)?;
-    let pre_bound = if args.port == 0 {
-        let bound = probe
+    // ST-023: bind once during bootstrap and serve that listener. For an
+    // ephemeral port the banner then names the port the server listens on.
+    let listener = preflight_bind(&addr)?;
+    if args.port == 0 {
+        let bound = listener
             .local_addr()
             .context("the bootstrap listener has no local address")?;
         anyhow::ensure!(
@@ -1092,11 +1118,7 @@ async fn run() -> Result<()> {
         );
         info!("Ephemeral port bound at {}", bound);
         addr = bound.to_string();
-        Some(probe)
-    } else {
-        drop(probe);
-        None
-    };
+    }
     if args.enable_system_stats {
         info!(
             "System stats enabled (interval: {}s)",
@@ -1107,20 +1129,20 @@ async fn run() -> Result<()> {
     let restart_shell = args.macro_file.is_none() && !args.no_restart_shell;
 
     if let Some(socket) = args.mux_socket.clone() {
-        return run_mux_mode(socket, addr, config, theme, &args, pre_bound).await;
+        return run_mux_mode(socket, addr, config, theme, &args, listener).await;
     }
 
     let (factory, streaming_server) =
         assemble_server(&args, &run_mode, &theme, &addr, config, restart_shell);
 
     // Check if we should play back a macro or run a shell
-    let mut macro_producer = None;
+    let mut playback = None;
     if let RunMode::Macro {
         macro_file,
         pty_session: macro_pty,
     } = &run_mode
     {
-        macro_producer = Some(start_macro_playback(
+        playback = Some(start_macro_playback(
             &args,
             macro_file,
             macro_pty,
@@ -1151,10 +1173,10 @@ async fn run() -> Result<()> {
     let served = serve_until_ctrl_c(
         streaming_server,
         &run_mode,
-        macro_producer,
+        playback,
         factory.as_ref(),
         &args,
-        pre_bound,
+        listener,
     )
     .await;
     // Flush the final metrics window while the process's async runtime is
@@ -1283,8 +1305,6 @@ fn assemble_server(
                 args.scrollback,
                 Some(theme.clone()),
                 restart_shell,
-                args.enable_system_stats,
-                args.system_stats_interval,
             ));
             let server = StreamingServer::with_factory(
                 addr.to_string(),
@@ -1384,9 +1404,9 @@ fn build_config(
         send_initial_screen: true,
         keepalive_interval: args.keepalive,
         // Audit SEC-001: fail closed — clients connect read-only unless the
-        // operator passes --read-write. Macro playback stays structurally
-        // read-only: it has no PTY writer, so --read-write is a no-op there.
-        default_read_only: !args.read_write,
+        // operator passes --read-write. Macro playback is always read-only,
+        // so a viewer cannot resize or select in the demo every viewer sees.
+        default_read_only: !args.read_write || args.macro_file.is_some(),
         enable_http: args.enable_http,
         web_root: args.web_root.clone(),
         initial_cols: cols,
@@ -1412,12 +1432,10 @@ fn build_config(
     }
 }
 
-/// Fail startup when the listen address cannot be bound. The server task binds
-/// after the session and the ready banner exist, so without this check a busy
-/// port, a privileged port or an unresolvable host leaves a running process
-/// with a shell and no listener (ST-021). Returns the bound probe listener:
-/// the caller drops it for a fixed port, keeps it for an ephemeral one
-/// (ST-023) so the server serves the listener the banner printed.
+/// Fail startup when the listen address cannot be bound, before the session
+/// and the ready banner exist: a busy port, a privileged port or an
+/// unresolvable host must not leave a running process with a shell and no
+/// listener (ST-021). The server serves the returned listener.
 fn preflight_bind(addr: &str) -> Result<std::net::TcpListener> {
     std::net::TcpListener::bind(addr).with_context(|| format!("failed to bind {addr}"))
 }
@@ -1500,13 +1518,14 @@ fn enforce_bind_security(
 
 /// Load the macro file, start the shell it plays into with its output going
 /// to the default session, and start the playback task. After the last event
-/// without `--macro-loop` the shell and the server stay up.
+/// without `--macro-loop` the shell and the server stay up. The caller aborts
+/// the returned task at shutdown.
 fn start_macro_playback(
     args: &Args,
     macro_file: &str,
     macro_pty: &Arc<Mutex<PtySession>>,
     streaming_server: &StreamingServer,
-) -> Result<Arc<OutputProducer>> {
+) -> Result<(Arc<OutputProducer>, tokio::task::JoinHandle<()>)> {
     let session = streaming_server
         .get_session("default")
         .context("the streaming server has no default session")?;
@@ -1529,7 +1548,9 @@ fn start_macro_playback(
     }
 
     // The keys need a process to go to.
-    {
+    // Playback writes through these handles, so it never holds the session
+    // lock that resizing, monitoring and shutdown need.
+    let (input, terminal) = {
         let mut pty = macro_pty.lock();
         bootstrap::forward_output(&mut pty, &producer);
         match &args.shell {
@@ -1537,36 +1558,45 @@ fn start_macro_playback(
             None => pty.spawn_shell(),
         }
         .context("Failed to start the shell for macro playback")?;
-    }
+        let input = pty
+            .input_handle()
+            .context("the macro shell takes no input")?;
+        (input, pty.terminal())
+    };
 
     // Spawn macro playback task
-    let pty_session_clone = Arc::clone(macro_pty);
     let macro_speed = args.macro_speed;
     let macro_loop = args.macro_loop;
-    tokio::spawn(async move {
+    let playback = tokio::spawn(async move {
         loop {
             let mut playback = MacroPlayback::with_speed(macro_data.clone(), macro_speed);
             info!("Starting macro playback: {}", playback.name());
 
+            // A delay runs from here: the previous event, or the start.
+            let mut previous = time::Instant::now();
             while !playback.is_finished() {
                 if let Some(event) = playback.next_event() {
                     match event {
                         MacroEvent::KeyPress { key, .. } => {
                             // Encode against the pane's live modes (DECCKM,
                             // kitty flags) and write to the PTY.
-                            let mut session = pty_session_clone.lock();
-                            let bytes = {
-                                let terminal = session.terminal();
-                                let term = terminal.read();
-                                KeyParser::encode_key(&key, &term)
-                            };
-                            session.write(&bytes).ok();
+                            let bytes = KeyParser::encode_key(&key, &terminal.read());
+                            // The write waits for as long as the program does
+                            // not read, so it runs off the runtime.
+                            let input = input.clone();
+                            let written =
+                                tokio::task::spawn_blocking(move || input.write(&bytes)).await;
+                            if !matches!(written, Ok(Ok(()))) {
+                                info!("Macro playback stopped: the shell takes no more input");
+                                return;
+                            }
                         }
                         MacroEvent::Delay { duration, .. } => {
-                            tokio::time::sleep(Duration::from_millis(
-                                (duration as f64 / macro_speed) as u64,
-                            ))
-                            .await;
+                            // `next_event` has already held the event back
+                            // until its timestamp: wait only what remains.
+                            let delay =
+                                Duration::from_millis((duration as f64 / macro_speed) as u64);
+                            time::sleep(delay.saturating_sub(previous.elapsed())).await;
                         }
                         MacroEvent::Screenshot { label, .. } => {
                             if let Some(label) = label {
@@ -1576,8 +1606,10 @@ fn start_macro_playback(
                             }
                         }
                     }
+                    previous = time::Instant::now();
+                } else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
 
             info!("Macro playback finished");
@@ -1589,7 +1621,7 @@ fn start_macro_playback(
         }
     });
 
-    Ok(producer)
+    Ok((producer, playback))
 }
 
 /// Print the startup banner: endpoints, auth state, terminal and theme
@@ -1708,26 +1740,36 @@ fn print_startup_banner(
 async fn serve_until_ctrl_c(
     streaming_server: Arc<StreamingServer>,
     run_mode: &RunMode,
-    macro_producer: Option<Arc<OutputProducer>>,
+    playback: Option<(Arc<OutputProducer>, tokio::task::JoinHandle<()>)>,
     factory: Option<&Arc<BinarySessionFactory>>,
     args: &Args,
-    pre_bound: Option<std::net::TcpListener>,
+    listener: std::net::TcpListener,
 ) -> Result<()> {
-    let server_handle = spawn_server_task(Arc::clone(&streaming_server), pre_bound);
+    let mut server_handle = spawn_server_task(
+        Arc::clone(&streaming_server),
+        listener,
+        stats_interval(args),
+    );
 
-    if let RunMode::Macro {
+    let (producer, playback) = playback.unzip();
+    let served = if let RunMode::Macro {
         pty_session: macro_pty,
         ..
     } = run_mode
     {
         // Macro mode: run the event loop (resize handling, PTY monitoring)
-        run_macro_mode(
-            Arc::clone(macro_pty),
-            Arc::clone(&streaming_server),
-            macro_producer.context("macro mode has no output producer")?,
-            args.shell.clone(),
-        )
-        .await?;
+        match producer {
+            Some(producer) => {
+                let macro_mode = run_macro_mode(
+                    Arc::clone(macro_pty),
+                    Arc::clone(&streaming_server),
+                    producer,
+                    args.shell.clone(),
+                );
+                while_serving(&mut server_handle, macro_mode).await
+            }
+            None => Err(anyhow::anyhow!("macro mode has no output producer")),
+        }
     } else {
         // Shell mode: factory handles per-session resize, PTY monitoring, and event polling.
         // Send initial command to default session if specified. It takes the
@@ -1749,17 +1791,21 @@ async fn serve_until_ctrl_c(
 
         // Wait for SIGINT or SIGTERM (service-manager stop), ignoring
         // SIGHUP/SIGUSR1/SIGUSR2 while serving (ST-025).
-        wait_for_shutdown_signal().await?;
-        info!("Received shutdown signal");
-    }
+        while_serving(&mut server_handle, wait_for_shutdown_signal()).await
+    };
 
     stop_server(&streaming_server, server_handle, || {
+        if let Some(playback) = playback {
+            playback.abort();
+        }
+
         // Teardown all factory sessions
         if let Some(factory) = factory {
             factory.teardown_all();
         }
 
-        // Stop macro mode PTY
+        // Stop macro mode PTY. The kill also releases a playback write that
+        // is still waiting, which dropping the runtime would wait for.
         if let RunMode::Macro { pty_session, .. } = run_mode {
             bootstrap::end_processes(std::slice::from_ref(pty_session));
         }
@@ -1768,7 +1814,21 @@ async fn serve_until_ctrl_c(
 
     info!("Goodbye!");
 
-    Ok(())
+    served
+}
+
+#[cfg(test)]
+mod serving_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_server_task_ends_the_wait_with_its_error() {
+        let mut server = tokio::spawn(async { anyhow::bail!("no listener") });
+        let error = while_serving(&mut server, std::future::pending())
+            .await
+            .expect_err("the server failed");
+        assert_eq!(error.to_string(), "no listener");
+    }
 }
 
 #[cfg(test)]

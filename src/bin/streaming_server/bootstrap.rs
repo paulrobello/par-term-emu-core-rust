@@ -19,7 +19,6 @@ use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::signal;
 use tokio::sync::mpsc;
 use tokio::time;
 use tracing::{error, info, warn};
@@ -167,6 +166,143 @@ pub fn resolve_run_mode(args: &Args, cols: u16, rows: u16, theme: &Theme) -> Run
             }
         }
         None => RunMode::Shell,
+    }
+}
+
+/// The stats interval in seconds, from 1 to 24 hours as `/stats` holds it. A
+/// longer period overflows the timer's deadline.
+pub fn clamp_stats_interval(secs: u64) -> u64 {
+    secs.clamp(1, 24 * 60 * 60)
+}
+
+/// Send the host's resource statistics to the viewers of every session each
+/// `interval_secs`, until aborted.
+pub async fn collect_system_stats(server: Arc<StreamingServer>, interval_secs: u64) {
+    use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind};
+
+    let refresh_kind = RefreshKind::nothing()
+        .with_cpu(CpuRefreshKind::everything())
+        .with_memory(MemoryRefreshKind::everything());
+    let (mut sys, mut disks, mut networks) = match (
+        sysinfo::System::new_with_specifics(refresh_kind),
+        Disks::new_with_refreshed_list(),
+        Networks::new_with_refreshed_list(),
+    ) {
+        (Ok(sys), Ok(disks), Ok(networks)) => (sys, disks, networks),
+        errs => {
+            error!("system stats task disabled: sysinfo init failed: {errs:?}");
+            return;
+        }
+    };
+
+    // Collect static info once
+    let hostname = sysinfo::System::host_name().ok();
+    let os_name = sysinfo::System::name().ok();
+    let os_version = sysinfo::System::os_version().ok();
+    let kernel_version = sysinfo::System::kernel_version().ok();
+
+    // Initial CPU refresh for baseline (first reading is always 0%)
+    sys.refresh_specifics(refresh_kind);
+
+    let mut interval = time::interval(Duration::from_secs(interval_secs));
+    // Skip first tick (happens immediately, CPU would be 0%)
+    interval.tick().await;
+
+    loop {
+        interval.tick().await;
+
+        // Refresh all metrics
+        sys.refresh_specifics(refresh_kind);
+        disks.refresh(true);
+        networks.refresh(true);
+
+        // Build CPU stats
+        let cpu = {
+            let global = sys.global_cpu_usage();
+            let cores = sysinfo::System::physical_core_count().unwrap_or(0) as u32;
+            let per_core: Vec<f64> = sys.cpus().iter().map(|c| c.usage() as f64).collect();
+            let brand = sys.cpus().first().map(|c| c.brand().to_string());
+            let freq = sys.cpus().first().map(|c| c.frequency());
+            par_term_emu_core_rust::streaming::protocol::CpuStats {
+                overall_usage_percent: global as f64,
+                physical_core_count: cores,
+                per_core_usage_percent: per_core,
+                brand,
+                frequency_mhz: freq,
+            }
+        };
+
+        // Build memory stats
+        let memory = par_term_emu_core_rust::streaming::protocol::MemoryStats {
+            total_bytes: sys.total_memory(),
+            used_bytes: sys.used_memory(),
+            available_bytes: sys.available_memory(),
+            swap_total_bytes: sys.total_swap(),
+            swap_used_bytes: sys.used_swap(),
+        };
+
+        // Build disk stats
+        let disk_stats: Vec<par_term_emu_core_rust::streaming::protocol::DiskStats> = disks
+            .iter()
+            .map(|d| par_term_emu_core_rust::streaming::protocol::DiskStats {
+                name: d.name().to_string_lossy().to_string(),
+                mount_point: d.mount_point().to_string_lossy().to_string(),
+                total_bytes: d.total_space(),
+                available_bytes: d.available_space(),
+                kind: format!("{:?}", d.kind()),
+                file_system: d.file_system().to_string_lossy().to_string(),
+                is_removable: d.is_removable(),
+            })
+            .collect();
+
+        // Build network stats
+        let network_stats: Vec<par_term_emu_core_rust::streaming::protocol::NetworkInterfaceStats> =
+            networks
+                .iter()
+                .map(|(name, data)| {
+                    par_term_emu_core_rust::streaming::protocol::NetworkInterfaceStats {
+                        name: name.to_string_lossy().to_string(),
+                        received_bytes: data.received(),
+                        transmitted_bytes: data.transmitted(),
+                        total_received_bytes: data.total_received(),
+                        total_transmitted_bytes: data.total_transmitted(),
+                        packets_received: data.packets_received(),
+                        packets_transmitted: data.packets_transmitted(),
+                        errors_received: data.errors_on_received(),
+                        errors_transmitted: data.errors_on_transmitted(),
+                    }
+                })
+                .collect();
+
+        // Build load average
+        let load_avg = sysinfo::System::load_average().unwrap_or_default();
+        let load_average = par_term_emu_core_rust::streaming::protocol::LoadAverage {
+            one_minute: load_avg.one,
+            five_minutes: load_avg.five,
+            fifteen_minutes: load_avg.fifteen,
+        };
+
+        let uptime = sysinfo::System::uptime().unwrap_or(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .ok();
+
+        let msg = par_term_emu_core_rust::streaming::protocol::ServerMessage::system_stats(
+            Some(cpu),
+            Some(memory),
+            disk_stats,
+            network_stats,
+            Some(load_average),
+            hostname.clone(),
+            os_name.clone(),
+            os_version.clone(),
+            kernel_version.clone(),
+            Some(uptime),
+            timestamp,
+        );
+
+        server.broadcast_all(msg);
     }
 }
 
@@ -349,11 +485,9 @@ impl ServerState {
             .context("Failed to start the terminal event forwarder")?;
         }
 
-        // Wait for either Ctrl+C or PTY exit (when restart is disabled)
+        // Wait for either a shutdown signal or PTY exit (when restart is disabled)
         tokio::select! {
-            _ = signal::ctrl_c() => {
-                info!("Received shutdown signal");
-            }
+            result = crate::wait_for_shutdown_signal() => result?,
             _ = status_handle => {
                 // PTY exited and restart is disabled
                 info!("Shell exited, shutting down server");
@@ -447,22 +581,16 @@ pub struct BinarySessionFactory {
     pub pty_sessions: Arc<parking_lot::RwLock<HashMap<String, Option<PtyEntry>>>>,
     /// Reference to the streaming server (set after creation)
     streaming_server: Arc<parking_lot::RwLock<Option<Arc<StreamingServer>>>>,
-    /// Whether to collect system resource statistics
-    enable_system_stats: bool,
-    /// System stats collection interval in seconds
-    system_stats_interval_secs: u64,
 }
 
 impl BinarySessionFactory {
     /// Create a session factory carrying the server's shell, scrollback,
-    /// theme, restart, and system-stats defaults.
+    /// theme, and restart defaults.
     pub fn new(
         default_shell: Option<String>,
         scrollback: usize,
         theme: Option<Theme>,
         restart_shell: bool,
-        enable_system_stats: bool,
-        system_stats_interval_secs: u64,
     ) -> Self {
         Self {
             default_shell,
@@ -471,8 +599,6 @@ impl BinarySessionFactory {
             restart_shell,
             pty_sessions: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             streaming_server: Arc::new(parking_lot::RwLock::new(None)),
-            enable_system_stats,
-            system_stats_interval_secs,
         }
     }
 
@@ -730,150 +856,6 @@ impl SessionFactory for BinarySessionFactory {
             })?;
         }
 
-        // Spawn system stats collection task if enabled
-        if self.enable_system_stats {
-            let session_id_clone = session_id.to_string();
-            let server_ref = self.streaming_server.read().clone();
-            let interval_secs = self.system_stats_interval_secs;
-            tokio::spawn(async move {
-                use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind};
-
-                let refresh_kind = RefreshKind::nothing()
-                    .with_cpu(CpuRefreshKind::everything())
-                    .with_memory(MemoryRefreshKind::everything());
-                let (mut sys, mut disks, mut networks) = match (
-                    sysinfo::System::new_with_specifics(refresh_kind),
-                    Disks::new_with_refreshed_list(),
-                    Networks::new_with_refreshed_list(),
-                ) {
-                    (Ok(sys), Ok(disks), Ok(networks)) => (sys, disks, networks),
-                    errs => {
-                        error!("system stats task disabled: sysinfo init failed: {errs:?}");
-                        return;
-                    }
-                };
-
-                // Collect static info once
-                let hostname = sysinfo::System::host_name().ok();
-                let os_name = sysinfo::System::name().ok();
-                let os_version = sysinfo::System::os_version().ok();
-                let kernel_version = sysinfo::System::kernel_version().ok();
-
-                // Initial CPU refresh for baseline (first reading is always 0%)
-                sys.refresh_specifics(refresh_kind);
-
-                let mut interval = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
-                // Skip first tick (happens immediately, CPU would be 0%)
-                interval.tick().await;
-
-                loop {
-                    interval.tick().await;
-
-                    let server = match server_ref {
-                        Some(ref s) => s,
-                        None => continue,
-                    };
-
-                    // Refresh all metrics
-                    sys.refresh_specifics(refresh_kind);
-                    disks.refresh(true);
-                    networks.refresh(true);
-
-                    // Build CPU stats
-                    let cpu = {
-                        let global = sys.global_cpu_usage();
-                        let cores = sysinfo::System::physical_core_count().unwrap_or(0) as u32;
-                        let per_core: Vec<f64> =
-                            sys.cpus().iter().map(|c| c.usage() as f64).collect();
-                        let brand = sys.cpus().first().map(|c| c.brand().to_string());
-                        let freq = sys.cpus().first().map(|c| c.frequency());
-                        par_term_emu_core_rust::streaming::protocol::CpuStats {
-                            overall_usage_percent: global as f64,
-                            physical_core_count: cores,
-                            per_core_usage_percent: per_core,
-                            brand,
-                            frequency_mhz: freq,
-                        }
-                    };
-
-                    // Build memory stats
-                    let memory = par_term_emu_core_rust::streaming::protocol::MemoryStats {
-                        total_bytes: sys.total_memory(),
-                        used_bytes: sys.used_memory(),
-                        available_bytes: sys.available_memory(),
-                        swap_total_bytes: sys.total_swap(),
-                        swap_used_bytes: sys.used_swap(),
-                    };
-
-                    // Build disk stats
-                    let disk_stats: Vec<par_term_emu_core_rust::streaming::protocol::DiskStats> =
-                        disks
-                            .iter()
-                            .map(|d| par_term_emu_core_rust::streaming::protocol::DiskStats {
-                                name: d.name().to_string_lossy().to_string(),
-                                mount_point: d.mount_point().to_string_lossy().to_string(),
-                                total_bytes: d.total_space(),
-                                available_bytes: d.available_space(),
-                                kind: format!("{:?}", d.kind()),
-                                file_system: d.file_system().to_string_lossy().to_string(),
-                                is_removable: d.is_removable(),
-                            })
-                            .collect();
-
-                    // Build network stats
-                    let network_stats: Vec<
-                        par_term_emu_core_rust::streaming::protocol::NetworkInterfaceStats,
-                    > = networks
-                        .iter()
-                        .map(|(name, data)| {
-                            par_term_emu_core_rust::streaming::protocol::NetworkInterfaceStats {
-                                name: name.to_string_lossy().to_string(),
-                                received_bytes: data.received(),
-                                transmitted_bytes: data.transmitted(),
-                                total_received_bytes: data.total_received(),
-                                total_transmitted_bytes: data.total_transmitted(),
-                                packets_received: data.packets_received(),
-                                packets_transmitted: data.packets_transmitted(),
-                                errors_received: data.errors_on_received(),
-                                errors_transmitted: data.errors_on_transmitted(),
-                            }
-                        })
-                        .collect();
-
-                    // Build load average
-                    let load_avg = sysinfo::System::load_average().unwrap_or_default();
-                    let load_average = par_term_emu_core_rust::streaming::protocol::LoadAverage {
-                        one_minute: load_avg.one,
-                        five_minutes: load_avg.five,
-                        fifteen_minutes: load_avg.fifteen,
-                    };
-
-                    let uptime = sysinfo::System::uptime().unwrap_or(0);
-                    let timestamp = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .ok();
-
-                    let msg =
-                        par_term_emu_core_rust::streaming::protocol::ServerMessage::system_stats(
-                            Some(cpu),
-                            Some(memory),
-                            disk_stats,
-                            network_stats,
-                            Some(load_average),
-                            hostname.clone(),
-                            os_name.clone(),
-                            os_version.clone(),
-                            kernel_version.clone(),
-                            Some(uptime),
-                            timestamp,
-                        );
-
-                    server.send_to_session(&session_id_clone, msg);
-                }
-            });
-        }
-
         Ok(())
     }
 
@@ -1006,6 +988,21 @@ fn looks_like_hash(s: &str) -> bool {
         || s.starts_with("$apr1$")
         || s.starts_with("$1$")
         || s.starts_with("{SHA}")
+}
+
+/// True if `s` reads as a `crypt`-style hash (`$id$...`) or a `user:hash`
+/// line. Only decides whether to warn: such a value may be a real password.
+fn resembles_hash(s: &str) -> bool {
+    let crypt = |s: &str| {
+        s.strip_prefix('$')
+            .and_then(|rest| rest.split_once('$'))
+            .is_some_and(|(id, _)| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    crypt(s)
+        || s.split_once(':')
+            .is_some_and(|(_, hash)| crypt(hash) || looks_like_hash(hash))
 }
 
 /// True if `s` carries a bcrypt prefix (the set `verify_htpasswd_hash` accepts).
@@ -1224,6 +1221,18 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
         }
     }
 
+    if let PasswordConfig::ClearText(p) = &auth.password {
+        if resembles_hash(p) {
+            warn!(
+                "HTTP Basic Auth password for user '{}' looks like a password hash in a format \
+                 that is not recognized, so it is used as clear text: the hash text itself logs \
+                 in. Regenerate it with `htpasswd -nB <user>` and supply only the part after \
+                 the colon",
+                auth.username
+            );
+        }
+    }
+
     // Last, so the legacy-format and --require-bcrypt refusals keep their
     // messages. Only the selected credential is checked, and never echoed.
     match &auth.password {
@@ -1277,6 +1286,23 @@ fn is_well_formed_hash(hash: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stats_interval_is_held_to_one_day() {
+        assert_eq!(clamp_stats_interval(u64::MAX), 86_400);
+        assert_eq!(clamp_stats_interval(0), 1);
+        assert_eq!(clamp_stats_interval(5), 5);
+    }
+
+    #[test]
+    fn only_hash_shapes_are_warned_about() {
+        for shaped in ["$6$salt$digest", "$2x$05$x", "admin:$2y$05$x", "a:{SHA}x"] {
+            assert!(resembles_hash(shaped), "{shaped}");
+        }
+        for plain in ["secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c"] {
+            assert!(!resembles_hash(plain), "{plain}");
+        }
+    }
 
     /// A BEL printed by the child reaches `deliver` as a bell message, and
     /// clearing `keep_running` stops the forwarder thread.
@@ -1338,7 +1364,7 @@ mod tests {
     }
 
     async fn started(dir: &std::path::Path, script: &str) -> (BinarySessionFactory, u32) {
-        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false, false, 1);
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false);
         factory.create_session("a", 80, 24, None).expect("create");
         let pty = pty_of(&factory, "a");
         let leader = pty.lock().child_pid().expect("child");
@@ -1387,7 +1413,7 @@ mod tests {
         fs::write(&shell, script).expect("script");
         fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).expect("chmod");
         let shell = shell.to_str().expect("path");
-        let factory = BinarySessionFactory::new(None, 100, None, false, false, 1);
+        let factory = BinarySessionFactory::new(None, 100, None, false);
 
         let barrier = std::sync::Barrier::new(2);
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -1420,7 +1446,7 @@ mod tests {
     /// A failed spawn releases the id; a reserved id has no process to end.
     #[test]
     fn a_failed_spawn_releases_the_id() {
-        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false, false, 1);
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false);
         assert!(factory
             .create_session("a", 80, 24, Some("/nonexistent/shell"))
             .is_err());
@@ -1437,7 +1463,7 @@ mod tests {
     /// hangup included, and no restart follows.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teardown_ends_the_process_tree_and_nothing_restarts() {
-        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, true, false, 1);
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, true);
         let made = factory.create_session("a", 80, 24, None).expect("create");
         let state = Arc::new(StreamSessionState::new(
             "a".into(),

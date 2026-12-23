@@ -676,10 +676,12 @@ impl StreamingServer {
 
     /// Set the theme to be sent to clients on connection
     pub fn set_theme(&mut self, theme: ThemeInfo) {
-        self.theme = Some(theme.clone());
-        // We can't directly modify the theme on StreamSessionState without
-        // interior mutability, so theme lives on the server and is read when
-        // building connect messages (server.theme in build_connect_message).
+        // Each connect message reads its session's copy. A session created
+        // later takes the server's.
+        for session in self.sessions.all() {
+            *session.theme.write() = Some(theme.clone());
+        }
+        self.theme = Some(theme);
     }
 
     // -- Backward-compatible single-session accessors --

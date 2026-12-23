@@ -225,7 +225,8 @@ pub struct Args {
     /// Fail-closed (audit SEC-001): clients connect read-only unless this
     /// flag is passed, so a no-auth loopback server cannot be typed into by
     /// every local user. On shared hosts combine --read-write with
-    /// --api-key or HTTP Basic Auth so input stays authenticated.
+    /// --api-key or HTTP Basic Auth so input stays authenticated. Ignored
+    /// with --macro-file: macro viewers are always read-only.
     #[arg(long)]
     pub read_write: bool,
 
@@ -342,7 +343,8 @@ pub struct Args {
     pub http_user: Option<String>,
 
     /// File containing password (reads first line)
-    /// If line starts with $ or {SHA}, treated as hash; otherwise as clear text
+    /// A line starting with $2a$, $2b$, $2y$, $apr1$, $1$ or {SHA} is treated
+    /// as a hash; any other line is a clear text password
     /// Overrides --http-password and --http-password-hash
     /// Preferred over the inline forms: the value stays out of `ps` output
     /// and shell history

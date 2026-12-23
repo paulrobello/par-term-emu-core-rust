@@ -465,7 +465,7 @@ pub struct StreamSessionState {
     /// Shutdown signal for this session's broadcaster loop
     pub(crate) shutdown: Arc<tokio::sync::Notify>,
     /// Optional theme for this session
-    pub(crate) theme: Option<ThemeInfo>,
+    pub(crate) theme: RwLock<Option<ThemeInfo>>,
     /// Whether to send initial screen content on connect
     pub(crate) send_initial_screen: bool,
     /// Graphics-id -> pane attribution shared with a mux mirror factory:
@@ -559,7 +559,7 @@ impl StreamSessionState {
             last_client_disconnect: parking_lot::RwLock::new(None),
             created_at,
             shutdown: Arc::new(tokio::sync::Notify::new()),
-            theme,
+            theme: RwLock::new(theme),
             send_initial_screen,
             graphics_panes: RwLock::new(None),
             connected_pane: RwLock::new(None),
@@ -947,7 +947,7 @@ impl StreamSessionState {
 
         let message = ServerMessage::connected_builder(cols as u16, rows as u16, handshake_id)
             .initial_screen(initial_screen)
-            .theme(self.theme.clone())
+            .theme(self.theme.read().clone())
             .badge(badge)
             .faint_text_alpha(faint_alpha)
             .cwd(cwd)

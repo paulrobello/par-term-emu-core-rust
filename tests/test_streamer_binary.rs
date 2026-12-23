@@ -366,6 +366,8 @@ async fn macro_speed_shortens_the_delays() {
     })
     .await;
     assert!(exited.is_ok(), "the delay was not scaled");
+    let status = server.0.wait().expect("status");
+    assert!(status.success(), "the shell exiting is no error: {status}");
 }
 
 /// A preset session whose program exits gets that program again, not the
@@ -397,4 +399,371 @@ async fn a_restarted_preset_session_runs_its_preset_again() {
     })
     .await;
     assert!(restarted.is_ok(), "the preset did not return: {streamed:?}");
+}
+
+/// Start the server with exactly `args`, stdout piped.
+fn start(home: &std::path::Path, args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
+        .args(args)
+        .env("HOME", home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the server")
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port()
+}
+
+/// A named host must be listened on over HTTPS, not only over the others.
+#[tokio::test]
+async fn https_listens_on_a_named_host() {
+    let home = tempfile::tempdir().expect("home");
+    let cert = home.path().join("cert.pem");
+    let key = home.path().join("key.pem");
+    let made = Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=localhost"])
+        .args(["-addext", "subjectAltName=DNS:localhost"])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stderr(Stdio::null())
+        .status()
+        .expect("openssl");
+    assert!(made.success(), "openssl made no certificate");
+    let port = free_port().to_string();
+    let child = start(
+        home.path(),
+        &[
+            "--host",
+            "localhost",
+            "--port",
+            &port,
+            "--shell",
+            "/bin/sh",
+            "--enable-http",
+            "--tls-cert",
+            cert.to_str().expect("path"),
+            "--tls-key",
+            key.to_str().expect("path"),
+        ],
+    );
+    let mut server = Server(child, String::new());
+    let stdout = server.0.stdout.take().expect("stdout");
+    let (seen, banner) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line.contains("Press Ctrl+C") {
+                let _ = seen.send(());
+            }
+        }
+    });
+    banner
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the banner");
+    let address = format!("localhost:{port}");
+    let connected = tokio::time::timeout(Duration::from_secs(10), async {
+        while tokio::net::TcpStream::connect(&address).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(connected.is_ok(), "nothing listens on {address}");
+}
+
+/// A macro file with these event lines.
+fn macro_events(events: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().expect("temp file");
+    writeln!(file, "name: t\ncreated: 0\nduration: 0\nevents:\n{events}").expect("write");
+    file
+}
+
+fn signal_server(server: &Server, signal: libc::c_int) {
+    // SAFETY: kill takes no pointers; the pid is this test's child.
+    unsafe { libc::kill(server.0.id() as libc::pid_t, signal) };
+}
+
+async fn exits_within(server: &mut Server, limit: Duration) -> bool {
+    tokio::time::timeout(limit, async {
+        while server.0.try_wait().expect("status").is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A program that does not read its input must not stop Ctrl+C.
+#[tokio::test]
+async fn a_macro_blocked_on_input_does_not_stop_ctrl_c() {
+    let home = tempfile::tempdir().expect("home");
+    let mut events = String::from("- type: key\n  key: 'sleep 3600'\n  timestamp: 500\n");
+    events.push_str("- type: key\n  key: enter\n  timestamp: 600\n");
+    // Whole lines: an unfinished one over the limit is dropped, not held.
+    let long = "x".repeat(100);
+    // About 100 KB: Linux buffers tens of KiB before a write blocks.
+    for _ in 0..1000 {
+        events.push_str(&format!("- type: key\n  key: {long}\n  timestamp: 1000\n"));
+        events.push_str("- type: key\n  key: enter\n  timestamp: 1000\n");
+    }
+    let file = macro_events(&events);
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, _) = join(&server.1).await;
+    // The echo stops once the terminal takes no more input.
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(5)
+        || tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .is_ok_and(|frame| frame.is_some())
+    {
+        assert!(started.elapsed() < Duration::from_secs(30), "never quiet");
+        let _ = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
+    }
+    signal_server(&server, libc::SIGINT);
+    assert!(
+        exits_within(&mut server, Duration::from_secs(10)).await,
+        "still running 10 s after SIGINT"
+    );
+}
+
+/// Macro mode takes the same signals as the other modes.
+#[tokio::test]
+async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("echo h''i");
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, mut streamed) = join(&server.1).await;
+    read_until(&mut socket, &mut streamed, "hi").await;
+    signal_server(&server, libc::SIGHUP);
+    assert!(
+        !exits_within(&mut server, Duration::from_secs(1)).await,
+        "SIGHUP ended the server"
+    );
+    signal_server(&server, libc::SIGTERM);
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if let Message::Binary(data) = frame {
+                if let Ok(ServerMessage::Shutdown { .. }) = decode_server_message(&data) {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(told, Ok(true), "no Shutdown message");
+    assert!(exits_within(&mut server, Duration::from_secs(10)).await);
+    let status = server.0.wait().expect("status");
+    assert!(status.success(), "{status}");
+}
+
+/// A delay written by `add_delay` is waited for once.
+#[tokio::test]
+async fn a_macro_delay_is_waited_for_once() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_events(
+        "- type: delay\n  duration: 1000\n  timestamp: 1000\n\
+         - type: key\n  key: QQQ\n  timestamp: 1000\n\
+         - type: delay\n  duration: 3000\n  timestamp: 4000\n\
+         - type: key\n  key: ZZZ\n  timestamp: 4000",
+    );
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, mut streamed) = join(&server.1).await;
+    read_until(&mut socket, &mut streamed, "QQQ").await;
+    let first = std::time::Instant::now();
+    read_until(&mut socket, &mut streamed, "ZZZ").await;
+    let gap = first.elapsed();
+    assert!(
+        gap > Duration::from_millis(2500) && gap < Duration::from_millis(4500),
+        "a 3 s delay took {gap:?}"
+    );
+}
+
+/// Stats messages received over `window`.
+async fn stats_within(socket: &mut Socket, window: Duration) -> usize {
+    let mut count = 0;
+    let _ = tokio::time::timeout(window, async {
+        loop {
+            if let ServerMessage::SystemStats { .. } = next_message(socket).await {
+                count += 1;
+            }
+        }
+    })
+    .await;
+    count
+}
+
+const STATS: [&str; 3] = ["--enable-system-stats", "--system-stats-interval", "1"];
+
+#[tokio::test]
+async fn macro_viewers_get_system_stats() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("true");
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &[&STATS[..], &["--macro-file", path]].concat());
+    let (mut socket, _) = join(&server.1).await;
+    assert!(stats_within(&mut socket, Duration::from_secs(5)).await > 0);
+}
+
+/// A session that ended leaves no collector behind, so a reused id gets one
+/// message per interval.
+#[tokio::test]
+async fn an_ended_session_stops_collecting_stats() {
+    let home = tempfile::tempdir().expect("home");
+    let server = serve(
+        home.path(),
+        &[&STATS[..], &["--read-write", "--no-restart-shell"]].concat(),
+    );
+    let url = format!("{}/?session=a", server.1);
+    for _ in 0..3 {
+        let (mut socket, _) = join(&url).await;
+        send(&mut socket, ClientMessage::input("exit\n".into())).await;
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(Ok(_)) = socket.next().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the session did not end");
+    }
+    let (mut socket, _) = join(&url).await;
+    let count = stats_within(&mut socket, Duration::from_millis(4500)).await;
+    assert!((1..=6).contains(&count), "{count} stats messages in 4.5 s");
+}
+
+#[tokio::test]
+async fn macro_viewers_are_sent_the_theme() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("true");
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path, "--theme", "dracula"]);
+    let (mut socket, _) = tokio_tungstenite::connect_async(&server.1)
+        .await
+        .expect("connect");
+    let theme = loop {
+        if let ServerMessage::Connected { theme, .. } = next_message(&mut socket).await {
+            break theme;
+        }
+    };
+    assert_eq!(theme.map(|t| t.name).as_deref(), Some("dracula"));
+}
+
+/// `--read-write` does not let a viewer change the playback terminal.
+#[tokio::test]
+async fn macro_viewers_stay_read_only() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_events(
+        "- type: key\n  key: 'stty size; echo D$((1))NE'\n  timestamp: 3000\n\
+         - type: key\n  key: enter\n  timestamp: 3000",
+    );
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path, "--read-write"]);
+    let (mut socket, _) = tokio_tungstenite::connect_async(&server.1)
+        .await
+        .expect("connect");
+    let (readonly, mut streamed) = loop {
+        if let ServerMessage::Connected {
+            readonly,
+            initial_screen,
+            ..
+        } = next_message(&mut socket).await
+        {
+            break (readonly, initial_screen.unwrap_or_default());
+        }
+    };
+    assert_eq!(readonly, Some(true));
+    send(&mut socket, ClientMessage::resize(20, 5)).await;
+    read_until(&mut socket, &mut streamed, "D1NE\r").await;
+    assert!(streamed.contains("24 80"), "resized: {streamed:?}");
+}
+
+/// One HTTP request with Basic credentials; the status line.
+async fn status_of(port: &str, user: &str, password: &str) -> String {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    let request = format!(
+        "GET /sessions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Authorization: Basic {token}\r\nConnection: close\r\n\r\n"
+    );
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(stream) = tokio::net::TcpStream::connect(&address).await {
+                break stream;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("listening");
+    stream.write_all(request.as_bytes()).await.expect("request");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.expect("reply");
+    reply.lines().next().unwrap_or_default().to_string()
+}
+
+/// A hash-shaped value in an unrecognised format still works as the password,
+/// and startup says so without printing it.
+#[tokio::test]
+async fn a_hash_shaped_clear_text_password_is_warned_about() {
+    // Not real credentials: the shapes `crypt` and `htpasswd -nB` produce.
+    for value in [
+        "$6$saltsalt$notarealdigest",
+        "$2x$05$notarealsaltnotarealdigest",
+        "admin:$2y$05$notarealsaltnotarealdigest",
+    ] {
+        let home = tempfile::tempdir().expect("home");
+        let file = home.path().join("password");
+        std::fs::write(&file, format!("{value}\n")).expect("write");
+        let port = free_port().to_string();
+        let child = start(
+            home.path(),
+            &[
+                "--port",
+                &port,
+                "--shell",
+                "/bin/sh",
+                "--enable-http",
+                "--http-user",
+                "admin",
+                "--http-password-file",
+                file.to_str().expect("path"),
+            ],
+        );
+        let mut server = Server(child, String::new());
+        let stdout = server.0.stdout.take().expect("stdout");
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
+        let mut log = String::new();
+        while !log.contains("Press Ctrl+C") {
+            let line = lines
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the banner");
+            log.push_str(&line);
+            log.push('\n');
+        }
+        assert!(
+            log.lines()
+                .any(|l| l.contains("WARN") && l.contains("used as clear text")),
+            "no warning for a {value:.3} value:\n{log}"
+        );
+        assert!(!log.contains("notareal"), "the value was printed");
+        let status = status_of(&port, "admin", value).await;
+        assert!(status.contains("200"), "{status}");
+    }
 }
