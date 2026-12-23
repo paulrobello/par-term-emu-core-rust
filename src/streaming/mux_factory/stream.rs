@@ -207,6 +207,8 @@ struct Reseed {
     give_up: Option<Instant>,
     /// The pane whose replay may be applied; a retarget or respawn clears it.
     wanted: Option<u32>,
+    /// `due` does not wait for a resize burst to end.
+    at_once: bool,
 }
 
 impl Reseed {
@@ -215,17 +217,26 @@ impl Reseed {
         self.due = Some((first, now));
     }
 
-    /// Another pane or terminal is mirrored now, with a seed of its own.
-    fn replaced(&mut self) {
-        self.due = None;
+    /// Another pane or terminal is mirrored now, seeded over a connection of
+    /// its own. The daemon owes that connection the unfinished sequence the
+    /// seed does not show, so a second replay is due on this one. `stamped`:
+    /// the daemon stamps replays; one that does not cannot be asked safely.
+    fn replaced(&mut self, now: Instant, stamped: bool) {
+        self.due = stamped.then_some((now, now));
+        self.at_once = stamped;
         self.wanted = None;
     }
 
     /// When the drain has to look again. One request is out at a time.
     fn wake_at(&self) -> Option<Instant> {
         self.give_up.or_else(|| {
-            self.due
-                .map(|(first, last)| (last + RESEED_QUIET).min(first + RESEED_MAX_DELAY))
+            self.due.map(|(first, last)| {
+                if self.at_once {
+                    first
+                } else {
+                    (last + RESEED_QUIET).min(first + RESEED_MAX_DELAY)
+                }
+            })
         })
     }
 
@@ -352,7 +363,8 @@ impl Drain {
         true
     }
 
-    /// Ask for the pane's screen once a resize burst is over. The request goes
+    /// Ask for the pane's screen once a resize burst is over, or at once after
+    /// a retarget or respawn. The request goes
     /// on the mirror's own connection, so its reply is ordered with `%output`
     /// and an unfinished sequence comes with the next chunk.
     fn poll_reseed(&mut self) -> io::Result<()> {
@@ -361,7 +373,7 @@ impl Drain {
             return Ok(());
         }
         if self.reseed.give_up.take().is_some() {
-            crate::debug_error!("STREAMING", "no reply to the re-seed after a resize");
+            crate::debug_error!("STREAMING", "no reply to the screen re-seed");
             return Ok(());
         }
         let pane = self.link.pane();
@@ -370,6 +382,7 @@ impl Drain {
         writeln!(writer, "refresh-client -t %{pane} -G")?;
         writer.flush()?;
         self.reseed.due = None;
+        self.reseed.at_once = false;
         self.reseed.give_up = Some(now + MUX_REPLY_TIMEOUT);
         self.reseed.wanted = Some(pane);
         Ok(())
@@ -470,7 +483,7 @@ impl Drain {
                     &self.server,
                 );
                 if self.link.pane() != pane {
-                    self.reseed.replaced();
+                    self.replaced();
                 }
             }
             TmuxNotification::WindowClose { window_id } if window_id == self.link.window() => {
@@ -493,7 +506,6 @@ impl Drain {
             TmuxNotification::PaneRespawned { pane_id }
                 if pane_id == format!("%{}", self.link.pane()) =>
             {
-                self.reseed.replaced();
                 reseed_after_respawn(
                     &self.link,
                     &self.session_id,
@@ -501,12 +513,18 @@ impl Drain {
                     MUX_REPLY_TIMEOUT,
                     &self.server,
                 );
+                self.replaced();
             }
             TmuxNotification::Exit => {
                 self.link.alive.store(false, Ordering::Relaxed);
             }
             _ => {}
         }
+    }
+
+    fn replaced(&mut self) {
+        let stamped = self.link.output_fence.lock().is_some();
+        self.reseed.replaced(Instant::now(), stamped);
     }
 
     /// Apply one `%output` to the mirror terminal and forward it, with its
@@ -1969,6 +1987,55 @@ pub(super) mod tests {
             assert_eq!(format!("{:?}", h.link.target.lock().process), process);
             let cwd = h.link.target.lock().cwd.clone();
             assert_eq!(cwd, Some(("/work".to_string(), None)));
+        }
+
+        /// A respawned pane already inside a sequence: the rest of it, sent
+        /// before or after the replay, is not left on the screen as text.
+        #[test]
+        fn a_respawn_inside_a_split_sequence_ends_on_the_panes_screen() {
+            for (head, rest) in [
+                ("\x1b]2;ti", "tle\x07END"),
+                ("\x1bP1+bfo", "o\x1b\\END"),
+                ("\x1b[3", "1mEND"),
+            ] {
+                for rest_first in [false, true] {
+                    let (mut h, mut pane) = resize_rig("$ ");
+                    pane.process(head.as_bytes());
+                    h.send(&["%pane-respawned %1"]);
+                    h.reseed_request(Duration::from_secs(10))
+                        .expect("a replay asked for on the mirror's connection");
+                    if rest_first {
+                        pane.process(rest.as_bytes());
+                        h.send(&[&output_line(rest, 2)]);
+                        h.reply_seed(&pane, 2);
+                    } else {
+                        h.reply_seed(&pane, 1);
+                        pane.process(rest.as_bytes());
+                        h.send(&[&output_line(&format!("{head}{rest}"), 2)]);
+                    }
+                    h.run(&[]);
+                    assert_eq!(
+                        screen(&h.link.terminal.read()),
+                        screen(&pane),
+                        "mirror, {head:?}, rest first {rest_first}"
+                    );
+                    assert_eq!(
+                        screen(&viewer_of(&h, "$ ")),
+                        screen(&pane),
+                        "viewer, {head:?}, rest first {rest_first}"
+                    );
+                }
+            }
+        }
+
+        /// A daemon that stamps no replay also orders none: nothing is asked.
+        #[test]
+        fn a_respawn_on_an_unstamped_daemon_asks_for_no_second_replay() {
+            let (mut h, _pane) = resize_rig("$ ");
+            *h.link.output_fence.lock() = None;
+            h.send(&["%pane-respawned %1"]);
+            assert_eq!(h.reseed_request(Duration::from_millis(700)), None);
+            h.run(&[]);
         }
 
         /// An `%error`, or no reply, leaves the mirror at the new size and fed.

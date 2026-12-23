@@ -568,6 +568,63 @@ fn a_workspace_active_mirror_follows_a_desktop_workspace_switch() {
     );
 }
 
+/// A mirror switched to a pane stopped inside an escape sequence or a
+/// character shows what the pane shows once the rest arrives.
+#[cfg(unix)]
+#[test]
+fn a_switch_to_a_pane_inside_a_split_sequence_draws_no_tail() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, _pane0) = daemon();
+    let server = streaming(&socket);
+    let session = mirror_session(&server, ACTIVE_WORKSPACE_SESSION_ID);
+    for (name, head, rest, shown) in [
+        ("osc", r"\033]2;ti", r"tle\007", "END"),
+        ("dcs", r"\033P1+bfo", r"o\033\\", "END"),
+        ("csi", r"\033[3", "1m", "END"),
+        ("utf8", r"\346\274", r"\242", "漢END"),
+    ] {
+        control
+            .send("select-workspace -t main")
+            .expect("back to main");
+        let script = dir.path().join(name);
+        std::fs::write(
+            &script,
+            format!(
+                "stty -echo\nprintf 'READY-{name}\\r\\n{head}'\nread x\n\
+                 printf '{rest}END\\r\\n'\nread x\n"
+            ),
+        )
+        .expect("script");
+        control
+            .send(&format!("new-workspace -d -n {name}"))
+            .expect("new-workspace");
+        let pane = control
+            .send("list-panes -F '#{pane_id} #{session_name}'")
+            .expect("list-panes")
+            .into_iter()
+            .find_map(|l| l.trim().strip_suffix(name).map(|id| id.trim().to_string()))
+            .expect("the new workspace's pane");
+        control
+            .send(&format!(
+                "send-keys -t {pane} 'sh {}' Enter",
+                script.display()
+            ))
+            .expect("send-keys");
+        let ready = format!("READY-{name}");
+        wait_pane(&mut control, &pane, &ready);
+        control
+            .send(&format!("select-workspace -t {name}"))
+            .expect("switch");
+        wait_mirror(&session, &ready);
+        control
+            .send(&format!("send-keys -t {pane} Enter"))
+            .expect("send-keys");
+        wait_pane(&mut control, &pane, shown);
+        wait_mirror(&session, shown);
+    }
+}
+
 /// Card 01a18391648f7679948a984246785911: a `workspace-active` dial's
 /// Connected handshake reports the RESOLVED pane id (`pane-N`), not the
 /// sentinel — at attach and again after a desktop workspace switch —

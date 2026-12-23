@@ -32,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `reload-config` names each unknown key and invalid value it ignored.
   (IMP-012)
 
+### Fixed
+- Streaming server: a mirror that switches to a pane, or whose pane is
+  respawned, inside a split escape sequence no longer draws the rest of the
+  sequence as text.
+
 ## [0.101.0] - 2026-12-22
 
 ### Breaking
