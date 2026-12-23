@@ -927,6 +927,14 @@ fn terminal_after_a_stream(
     tag: &str,
     end: impl FnOnce(&mut Conn, &str, u32),
 ) -> (par_term_emu_core::terminal::Terminal, u32) {
+    let (seen, code) = bytes_of_a_stream(tag, end);
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    terminal.process(&seen);
+    (terminal, code)
+}
+
+/// What the observed terminal received, and `observe`'s exit code.
+fn bytes_of_a_stream(tag: &str, end: impl FnOnce(&mut Conn, &str, u32)) -> (Vec<u8>, u32) {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     use std::io::Read;
     let (fixture, _daemon, mut ctl, a, _b) = two_panes(tag);
@@ -980,9 +988,7 @@ fn terminal_after_a_stream(
     while let Ok(bytes) = rx.recv_timeout(common::CEILING) {
         seen.extend(bytes);
     }
-    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
-    terminal.process(&seen);
-    (terminal, code)
+    (seen, code)
 }
 
 fn assert_left_usable(
@@ -1074,4 +1080,58 @@ fn a_piped_stream_is_exactly_the_seed_and_the_output() {
         String::from_utf8_lossy(&got),
         String::from_utf8_lossy(&expected)
     );
+}
+
+/// The seed writes no blanks, so a terminal is cleared before it.
+#[test]
+fn a_stream_on_a_terminal_does_not_mix_with_what_was_there() {
+    let (seen, _) = bytes_of_a_stream("ttystale", |ctl, pane, _| {
+        ctl.command(&format!("kill-pane -t {pane}"));
+    });
+    let seed_end = seen
+        .windows(7)
+        .position(|w| w == b"MODESON")
+        .expect("the marker");
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    for row in 1..=20 {
+        terminal.process(format!("\x1b[{row};1Hstale text that must go").as_bytes());
+    }
+    terminal.process(&seen[..seed_end]);
+    assert!(
+        !terminal.content().contains("must go"),
+        "{}",
+        terminal.content()
+    );
+}
+
+/// A respawn is a fresh terminal: what the old process turned on is off
+/// before the new one's output.
+#[test]
+fn a_stream_on_a_terminal_resets_it_at_a_respawn() {
+    let (seen, _) = bytes_of_a_stream("ttyspawn", |ctl, pane, _| {
+        ctl.command(&format!(
+            "send-keys -t {pane} -l \"printf '\\033[?1049h\\033[5;10r\\033[3g\\033]11;#400000\\007'; echo ALT''ON\""
+        ));
+        ctl.command(&format!("send-keys -t {pane} Enter"));
+        ctl.command(&format!("wait-output -t {pane} -m ALTON"));
+        ctl.command(&format!("respawn-pane -k -t {pane}"));
+        ctl.command(&format!("send-keys -t {pane} -l \"echo FRE''SH\""));
+        ctl.command(&format!("send-keys -t {pane} Enter"));
+        ctl.command(&format!("wait-output -t {pane} -m FRESH"));
+        ctl.command(&format!("kill-pane -t {pane}"));
+    });
+    let fresh = seen
+        .windows(5)
+        .rposition(|w| w == b"FRESH")
+        .expect("the new process's output");
+    let mut terminal = par_term_emu_core::terminal::Terminal::new(80, 24);
+    terminal.process(&seen[..fresh]);
+    let untouched = par_term_emu_core::terminal::Terminal::new(80, 24);
+    assert!(!terminal.is_alt_screen_active());
+    assert_eq!(terminal.scroll_region(), (0, 23));
+    assert_eq!(terminal.mouse_mode(), untouched.mouse_mode());
+    assert_eq!(terminal.keyboard_flags(), 0);
+    assert!(!terminal.bracketed_paste());
+    assert_eq!(terminal.get_tab_stops(), untouched.get_tab_stops());
+    assert!(!terminal.content().contains("ALTON"));
 }

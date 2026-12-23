@@ -17,6 +17,7 @@
 use crate::mux::ipc::{connect_local_stream, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
 use interprocess::TryClone as _;
+use par_term_emu_core::terminal::Terminal;
 use par_term_emu_core::tmux_control::{TmuxControlParser, TmuxNotification};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
@@ -324,9 +325,64 @@ enum Wake {
 /// Puts a terminal back when a stream that wrote to it ends, however it ends.
 struct HostRestore {
     wrote: bool,
+    /// The pane's terminal as the stream's bytes leave it, kept while they
+    /// reach a terminal: it says whether the pane moved the tab stops.
+    shadow: Option<Terminal>,
+    tabs_moved: bool,
 }
 
 impl HostRestore {
+    fn new() -> Self {
+        Self {
+            wrote: false,
+            shadow: None,
+            tabs_moved: false,
+        }
+    }
+
+    /// Before the seed: the pane's screen goes to a fresh terminal. The
+    /// seed writes no blanks, so what is on the screen is cleared.
+    fn seed(&mut self, size: (u16, u16), out: &mut impl Write) -> io::Result<()> {
+        self.enter(true, out)?;
+        self.shadow = Some(Terminal::new(size.0.max(1).into(), size.1.max(1).into()));
+        out.write_all(&crate::mux::host_reset::passthrough_host_reset(0, false))?;
+        out.write_all(b"\x1b[2J\x1b[H")
+    }
+
+    /// Follow bytes written to the terminal.
+    fn follow(&mut self, bytes: &[u8]) {
+        let Some(shadow) = self.shadow.as_mut() else {
+            return;
+        };
+        shadow.process(bytes);
+        // Its replies belong to the pane's own terminal, not to anyone.
+        let _ = shadow.drain_responses();
+        let (cols, _) = shadow.size();
+        self.tabs_moved |= shadow.get_tab_stops() != (0..cols).step_by(8).collect::<Vec<_>>();
+    }
+
+    /// The pane's process was replaced: take back what the old one turned
+    /// on, and clear its screen for the new one.
+    fn respawn(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if !self.wrote {
+            return Ok(());
+        }
+        out.write_all(&self.reset())?;
+        out.write_all(b"\x1b[2J\x1b[H")?;
+        if let Some(shadow) = self.shadow.as_mut() {
+            let (cols, rows) = shadow.size();
+            *shadow = Terminal::new(cols, rows);
+        }
+        Ok(())
+    }
+
+    /// The reset for the terminal's modes, tab stops included if moved.
+    fn reset(&mut self) -> Vec<u8> {
+        let cols = terminal_size().map_or(0, |(cols, _)| cols);
+        let tabs = std::mem::take(&mut self.tabs_moved);
+        crate::mux::host_reset::passthrough_exit_reset(cols, tabs && cols > 0)
+    }
+
     /// Before the stream's first write to a terminal: save its title.
     fn enter(&mut self, terminal: bool, out: &mut impl Write) -> io::Result<()> {
         if !terminal || self.wrote {
@@ -342,7 +398,7 @@ impl Drop for HostRestore {
         if !self.wrote {
             return;
         }
-        let mut out = crate::mux::host_reset::passthrough_exit_reset(0, false);
+        let mut out = self.reset();
         out.extend_from_slice(crate::mux::host_reset::TITLE_RESTORE);
         // Leaving the scroll region homes the cursor; the shell's prompt
         // belongs below the output.
@@ -464,7 +520,7 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
     // Redirected output gets the stream's bytes and nothing else, and keeps
     // the default signal behaviour.
     let terminal = io::IsTerminal::is_terminal(&io::stdout());
-    let mut host = HostRestore { wrote: false };
+    let mut host = HostRestore::new();
     if terminal {
         watch_signals(wake_tx.clone());
     }
@@ -544,21 +600,32 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
             }
         };
         let wrote = match event {
-            StreamEvent::Seed { pane, seed, .. } => {
+            StreamEvent::Seed {
+                pane, size, seed, ..
+            } => {
                 seeded = true;
                 if let Some(writer) = writer.take() {
                     written = Some(start_control(writer, &pane, options.size, wake_tx.clone()));
                 }
                 if options.no_seed {
                     Ok(())
+                } else if terminal {
+                    let written = host
+                        .seed(size, &mut stdout)
+                        .and_then(|()| stdout.write_all(&seed));
+                    host.follow(&seed);
+                    written
                 } else {
-                    host.enter(terminal, &mut stdout)
-                        .and_then(|()| stdout.write_all(&seed))
+                    stdout.write_all(&seed)
                 }
             }
-            StreamEvent::Output(bytes) => host
-                .enter(terminal, &mut stdout)
-                .and_then(|()| stdout.write_all(&bytes)),
+            StreamEvent::Output(bytes) => {
+                let written = host
+                    .enter(terminal, &mut stdout)
+                    .and_then(|()| stdout.write_all(&bytes));
+                host.follow(&bytes);
+                written
+            }
             StreamEvent::Reply { ok: false, body } => {
                 eprintln!("par-mux: {}", body.join(" "));
                 if !seeded {
@@ -573,7 +640,8 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 answered += 1;
                 Ok(())
             }
-            StreamEvent::Exited(_) | StreamEvent::Respawned => Ok(()),
+            StreamEvent::Exited(_) => Ok(()),
+            StreamEvent::Respawned => host.respawn(&mut stdout),
         };
         // A closed stdout (`| head`) ends the stream quietly; any other
         // write failure is reported.
