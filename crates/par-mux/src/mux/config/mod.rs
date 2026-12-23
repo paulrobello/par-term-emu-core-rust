@@ -42,6 +42,7 @@ pub use daemon::{
     daemon_agent_append, daemon_agent_resume_prompt, daemon_remain_on_exit, AgentAppend,
     AgentAppendFile, DaemonSection, ExitAction, RestorePolicy, AGENT_APPEND_KINDS,
 };
+pub(crate) use file::load_file_reporting;
 #[cfg(test)]
 pub(crate) use file::load_str;
 pub use file::{

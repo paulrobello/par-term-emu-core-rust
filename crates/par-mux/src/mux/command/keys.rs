@@ -20,50 +20,124 @@ use super::*;
 /// ([`key_name_shaped`]), which are refused: a typo'd key name typed into
 /// the pane is how agents send garbage. Ordinary words stay literal;
 /// arbitrary text belongs in a quoted run or behind `-l`.
+///
+/// `C-`, `M-` and `S-` prefixes combine in any order, as in tmux. A key
+/// carrying Alt or Shift, or Ctrl on a named key, is a key event too: the
+/// shared encoder picks its bytes from the pane's modes.
 pub(super) fn key_part(name: &str) -> Option<SendKeysPart> {
-    let key = |key: TermKey| Some(SendKeysPart::Key(TermKeyEvent::functional(key, 0)));
     let byte = |b: u8| Some(SendKeysPart::Bytes(vec![b]));
-    match name {
-        "C-Space" => byte(0x00),
-        "Enter" => byte(0x0d),
-        "Tab" => byte(0x09),
-        "Escape" | "Esc" => byte(0x1b),
-        "BSpace" => byte(0x7f),
-        "Space" => byte(b' '),
-        "Up" => key(TermKey::Up),
-        "Down" => key(TermKey::Down),
-        "Right" => key(TermKey::Right),
-        "Left" => key(TermKey::Left),
-        "Home" => key(TermKey::Home),
-        "End" => key(TermKey::End),
-        "PageUp" | "PgUp" | "PPage" => key(TermKey::PageUp),
-        "PageDown" | "PgDn" | "NPage" => key(TermKey::PageDown),
-        "IC" | "Insert" => key(TermKey::Insert),
-        "DC" | "Delete" => key(TermKey::Delete),
-        "F1" => key(TermKey::F1),
-        "F2" => key(TermKey::F2),
-        "F3" => key(TermKey::F3),
-        "F4" => key(TermKey::F4),
-        "F5" => key(TermKey::F5),
-        "F6" => key(TermKey::F6),
-        "F7" => key(TermKey::F7),
-        "F8" => key(TermKey::F8),
-        "F9" => key(TermKey::F9),
-        "F10" => key(TermKey::F10),
-        "F11" => key(TermKey::F11),
-        "F12" => key(TermKey::F12),
-        "BTab" => Some(SendKeysPart::Key(TermKeyEvent::functional(
-            TermKey::Tab,
-            modifiers::SHIFT,
-        ))),
-        _ => {
-            let letter = name.strip_prefix("C-")?;
-            match *letter.as_bytes() {
-                [c] if c.is_ascii_alphabetic() => byte(c.to_ascii_lowercase() - b'a' + 1),
-                _ => None,
+    let (mods, base) = split_modifiers(name)?;
+    match (mods, base) {
+        (0, "Enter") => return byte(0x0d),
+        (0, "Tab") => return byte(0x09),
+        (0, "Escape" | "Esc") => return byte(0x1b),
+        (0, "BSpace") => return byte(0x7f),
+        (0, "Space") => return byte(b' '),
+        (modifiers::CTRL, "Space") => return byte(0x00),
+        (modifiers::CTRL, _) => {
+            if let Some(control) = control_byte(base) {
+                return byte(control);
             }
         }
+        _ => {}
     }
+    if base == "BTab" {
+        return Some(SendKeysPart::Key(TermKeyEvent::functional(
+            TermKey::Tab,
+            mods | modifiers::SHIFT,
+        )));
+    }
+    if let Some(key) = named_key(base) {
+        return Some(SendKeysPart::Key(TermKeyEvent::functional(key, mods)));
+    }
+    // A character key: Alt, with or without Ctrl. Ctrl alone was handled
+    // above, and Shift is spelled by the character itself (`M-X`).
+    if mods & modifiers::ALT == 0 || mods & modifiers::SHIFT != 0 {
+        return None;
+    }
+    let mut chars = if base == "Space" { " " } else { base }.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    if mods & modifiers::CTRL != 0 {
+        if c == '?' {
+            return Some(SendKeysPart::Key(TermKeyEvent::functional(
+                TermKey::Backspace,
+                modifiers::ALT,
+            )));
+        }
+        if c != ' ' && control_byte(base).is_none() {
+            return None;
+        }
+    }
+    let shift = if c.is_ascii_uppercase() && mods & modifiers::CTRL == 0 {
+        modifiers::SHIFT
+    } else {
+        0
+    };
+    Some(SendKeysPart::Key(TermKeyEvent::char_(c, mods | shift)))
+}
+
+/// Split `C-`/`M-`/`S-` prefixes off a key name. `None` for a repeated
+/// prefix or one with nothing after it.
+fn split_modifiers(name: &str) -> Option<(u8, &str)> {
+    let mut mods = 0;
+    let mut rest = name;
+    loop {
+        let (bit, tail) = match rest.as_bytes() {
+            [b'C', b'-', ..] => (modifiers::CTRL, &rest[2..]),
+            [b'M', b'-', ..] => (modifiers::ALT, &rest[2..]),
+            [b'S', b'-', ..] => (modifiers::SHIFT, &rest[2..]),
+            _ => return Some((mods, rest)),
+        };
+        if tail.is_empty() || mods & bit != 0 {
+            return None;
+        }
+        mods |= bit;
+        rest = tail;
+    }
+}
+
+/// The control byte of `C-<base>`: a letter, one of `@ [ \ ] ^ _`, or `?`.
+fn control_byte(base: &str) -> Option<u8> {
+    match *base.as_bytes() {
+        [b'?'] => Some(0x7f),
+        [c] if matches!(c.to_ascii_uppercase(), b'@'..=b'_') => Some(c & 0x1f),
+        _ => None,
+    }
+}
+
+/// The named keys that encode as key events.
+fn named_key(name: &str) -> Option<TermKey> {
+    Some(match name {
+        "Enter" => TermKey::Enter,
+        "Tab" => TermKey::Tab,
+        "Escape" | "Esc" => TermKey::Escape,
+        "BSpace" => TermKey::Backspace,
+        "Up" => TermKey::Up,
+        "Down" => TermKey::Down,
+        "Right" => TermKey::Right,
+        "Left" => TermKey::Left,
+        "Home" => TermKey::Home,
+        "End" => TermKey::End,
+        "PageUp" | "PgUp" | "PPage" => TermKey::PageUp,
+        "PageDown" | "PgDn" | "NPage" => TermKey::PageDown,
+        "IC" | "Insert" => TermKey::Insert,
+        "DC" | "Delete" => TermKey::Delete,
+        "F1" => TermKey::F1,
+        "F2" => TermKey::F2,
+        "F3" => TermKey::F3,
+        "F4" => TermKey::F4,
+        "F5" => TermKey::F5,
+        "F6" => TermKey::F6,
+        "F7" => TermKey::F7,
+        "F8" => TermKey::F8,
+        "F9" => TermKey::F9,
+        "F10" => TermKey::F10,
+        "F11" => TermKey::F11,
+        "F12" => TermKey::F12,
+        _ => return None,
+    })
 }
 
 /// A bare `0xNN` token: one raw byte, the form `escape_keys_for_tmux` uses

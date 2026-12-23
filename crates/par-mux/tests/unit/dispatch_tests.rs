@@ -1007,8 +1007,8 @@ fn reload_config_broadcasts_config_changed_only_on_success() {
     assert!(h.drain().is_empty(), "a refused reload broadcasts nothing");
 }
 
-/// reload-config takes no arguments (the reject_positionals rule the
-/// other no-start-command commands follow).
+/// reload-config takes no arguments (the rule every
+/// no-start-command verb follows).
 #[test]
 fn reload_config_rejects_positionals() {
     assert!(parse_command("reload-config now").is_err());
@@ -4618,4 +4618,108 @@ fn worktree_create_detached_leaves_the_display() {
 
     let id = create("", "two");
     assert_eq!(h.tree.lock().active_workspace().unwrap().to_string(), id);
+}
+
+/// `list-panes -F` fills the geometry and state fields tmux scripts read,
+/// the same way for the global and the scoped listing.
+#[test]
+fn list_panes_format_carries_size_index_and_zoom() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s main -x 80 -y 24"));
+    let format =
+        "#{pane_index} #{pane_width}x#{pane_height} z=#{window_zoomed_flag} d=#{pane_dead}";
+    for scope in ["", "-t main "] {
+        assert_eq!(
+            assert_ok(&h.run(&format!("list-panes {scope}-F '{format}'"))),
+            vec!["0 80x24 z=0 d=1"],
+            "{scope:?}"
+        );
+    }
+    let first = assert_ok(&h.run("list-panes"))[0].clone();
+    assert_ok(&h.run(&format!("split-window -h -t {first}")));
+    assert_ok(&h.run(&format!("resize-pane -Z -t {first}")));
+    let rows = assert_ok(&h.run(&format!("list-panes -F '{format}'")));
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].starts_with("0 80x24 z=1"), "{rows:?}");
+    assert!(
+        rows[1].starts_with("1 ") && rows[1].contains("z=1"),
+        "{rows:?}"
+    );
+}
+
+/// `reload-config` names what the file says and the daemon does not use.
+#[test]
+fn reload_config_names_ignored_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[daemon]\nremain-on-exti = true\nexit-empty = \"maybe\"\nremain-on-exit = true\n\
+         exit-action = \"hodl\"\n[cleint]\nprefix = \"C-a\"\n",
+    )
+    .unwrap();
+    let applied = Arc::new(Mutex::new(crate::mux::config::EffectiveConfig {
+        config_path: Some(path.clone()),
+        ..Default::default()
+    }));
+    let h = Harness::new();
+    let epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &epoch,
+        tree: &h.tree,
+        clients: &h.clients,
+        command_number: 1,
+        shutdown: None,
+        config: Some(&applied),
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let reload = || dispatch_command(parse_command("reload-config").unwrap(), &ctx, None, None);
+    let reply = reload();
+    for named in [
+        "daemon.remain-on-exti",
+        "daemon.exit-empty",
+        "daemon.exit-action",
+        "[cleint]",
+    ] {
+        assert!(
+            reply
+                .lines()
+                .any(|l| l.starts_with("ignored: ") && l.contains(named)),
+            "{named}: {reply}"
+        );
+    }
+    assert!(reply.contains("applied: daemon.remain-on-exit"), "{reply}");
+    std::fs::write(&path, "[daemon]\nremain-on-exit = true\n").unwrap();
+    assert!(
+        !reload().contains("ignored: "),
+        "a clean file reports nothing"
+    );
+}
+
+/// `list-workspaces -F` tells the active workspace from one whose name ends
+/// in ` active`; the plain row cannot.
+#[test]
+fn list_workspaces_format_marks_the_active_one_unambiguously() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-workspace -n not"));
+    assert_ok(&h.run("new-workspace -n 'not active'"));
+    assert_eq!(
+        assert_ok(
+            &h.run("list-workspaces -F '#{workspace_active} #{workspace_id} #{workspace_name}'")
+        ),
+        vec!["0 +0 not", "1 +1 not active"]
+    );
+    assert_ok(&h.run("select-workspace -t +0"));
+    assert_eq!(
+        assert_ok(&h.run("list-workspaces")),
+        vec!["+0: not active", "+1: not active"],
+        "the plain form is unchanged"
+    );
+    assert_eq!(
+        assert_ok(&h.run("list-workspaces -F '#{workspace_active}#{workspace_id}'")),
+        vec!["1+0", "0+1"]
+    );
 }

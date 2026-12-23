@@ -672,7 +672,11 @@ pub enum MuxCommand {
     },
     /// List every workspace, one `+N: name` line per workspace, the
     /// daemon's active one suffixed ` active`.
-    ListWorkspaces,
+    ListWorkspaces {
+        /// `-F`: one expansion per workspace instead of the fixed row, whose
+        /// ` active` suffix a workspace name can imitate.
+        format: Option<String>,
+    },
     /// Make a workspace the daemon's active one; its previously active
     /// session resumes as the active session.
     SelectWorkspace {
@@ -940,7 +944,7 @@ impl MuxCommand {
             | MuxCommand::ClientSnapshot { .. }
             | MuxCommand::ListWindows { .. }
             | MuxCommand::ListSessions { .. }
-            | MuxCommand::ListWorkspaces
+            | MuxCommand::ListWorkspaces { .. }
             | MuxCommand::ListWorktrees
             | MuxCommand::ListLayouts
             | MuxCommand::KillServer
@@ -1778,7 +1782,7 @@ type CommandParser = fn(&Args<'_>) -> Result<MuxCommand, String>;
 const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("new-session", parse_new_session, &["workspace", "detached"]),
     ("new-workspace", parse_new_workspace, &["detached"]),
-    ("list-workspaces", parse_list_workspaces, &[]),
+    ("list-workspaces", parse_list_workspaces, &["format"]),
     ("select-workspace", parse_select_workspace, &[]),
     ("switch-client", parse_switch_client, &[]),
     ("rename-workspace", parse_rename_workspace, &[]),

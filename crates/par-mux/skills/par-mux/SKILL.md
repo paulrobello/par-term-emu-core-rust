@@ -21,8 +21,10 @@ running on <path>`.
 Ids are typed and stable: workspaces `+N`, sessions `$N`, windows `@N`,
 panes `%N`. Prefer ids over names — a name that matches two targets is an
 error listing the candidates, never a silent pick. Ids are monotonic and
-never reused, even across daemon restarts (a restored tree keeps its old
-ids) — always re-query, never assume `%0` or `%1`.
+not reused across a clean daemon restart (a restored tree keeps its old
+ids) — always re-query, never assume `%0` or `%1`. After a crash or
+`kill -9`, an object created in the last moments before it can be missing
+and its id can name a different one, so re-query then too.
 
 Every client call targets a socket: `--socket PATH` overrides it, and the
 default is `$XDG_RUNTIME_DIR/par-mux-<name>.sock` (a per-user fallback dir
@@ -124,7 +126,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
 | Split a pane | `split-window [-d] -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N`; the new pane takes the focus unless `-d` |
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
-| Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
+| Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `M-x`, `C-Up`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
 | Type a command | `send-keys -t %N -l "make test" --enter` — the `--enter` flag appends Enter (one call); the two-step `… "make test" Enter` also works |
 | Capture screen | `capture-pane -t %N` — visible screen, escape-free text; `-S -200` adds 200 history lines |
 | Capture styled | `capture-pane -t %N -e` — one line per grid row with SGR escapes inline. SGR is the ONLY escape it carries: OSC (clipboard, hyperlink, title), DCS, APC and 8-bit C1 are stripped, so neither form can deliver a terminal-control payload to you and the output is safe to print to your own terminal |

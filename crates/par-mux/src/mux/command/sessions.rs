@@ -18,34 +18,6 @@ pub(super) const NEW_SESSION_REJECT_FLAGS: &[(&str, &str)] = &[("-F", ""), ("-f"
 /// refused, so a flag this parser does not act on is never a silent no-op.
 const NEW_SESSION_BARE_FLAGS: &[&str] = &["-d", "-P"];
 
-/// Reject the first positional word of a command that takes none (QA-219):
-/// `new-window sleep 5` used to succeed and silently drop `sleep 5`.
-/// Words are read with [`next_shell_word`], so a quoted value stays one
-/// word; a word in `value_flags` also consumes the next word (absent is
-/// fine — the flag parsers report that). Any other `-x` word is tolerated
-/// as a bare flag, as before. Everything after `--` is positional.
-pub(super) fn reject_positionals(a: &Args<'_>, value_flags: &[&str]) -> Result<(), String> {
-    let rest = a.line.trim_start().strip_prefix(a.name).unwrap_or_default();
-    let mut pos = a.line.len() - rest.len();
-    let mut after_dashes = false;
-    while let Some((_, end, word)) = next_shell_word(a.line, pos) {
-        pos = end;
-        if !after_dashes && word == "--" {
-            after_dashes = true;
-            continue;
-        }
-        if after_dashes || !(word.len() > 1 && word.starts_with('-')) {
-            return Err(format!("{}: unexpected argument {word:?}", a.name));
-        }
-        if value_flags.contains(&word.as_str()) {
-            if let Some((_, value_end, _)) = next_shell_word(a.line, pos) {
-                pos = value_end;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Refuse a session, window, or workspace name that would be stored empty, or
 /// spelled like an id (`$5`,
 /// `@1`, `%0`, `+0`): a `-t` value of that shape always means the id, so such
@@ -150,9 +122,10 @@ fn parse_restore_start_command(a: &Args<'_>, command: Option<&str>) -> Result<bo
 
 /// Refuse every word of `a` that is neither one of its value flags (with
 /// its value) nor one of `bare_flags`: a tmux flag this parser does not
-/// read must fail loudly, not be dropped. Words are read as in
-/// [`reject_positionals`]; the error names the flag the way
-/// [`Args::start_command`]'s refusal does.
+/// read must fail loudly, not be dropped, and so must a positional word
+/// (QA-219: `new-window sleep 5` once dropped `sleep 5`). Words are read
+/// with [`next_shell_word`], so a quoted value stays one word; the error
+/// names the flag the way [`Args::start_command`]'s refusal does.
 pub(super) fn reject_leftovers(a: &Args<'_>, bare_flags: &[&str]) -> Result<(), String> {
     let rest = a.line.trim_start().strip_prefix(a.name).unwrap_or_default();
     let mut pos = a.line.len() - rest.len();
@@ -175,10 +148,11 @@ pub(super) fn reject_leftovers(a: &Args<'_>, bare_flags: &[&str]) -> Result<(), 
 
 /// `has-session -t <session>`: the bare existence probe.
 pub(super) fn parse_has_session(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
     let session = a
         .session("-t")?
         .ok_or_else(|| format!("{} requires -t", a.name))?;
-    reject_positionals(a, &["-t"])?;
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::HasSession { session })
 }
 
@@ -298,11 +272,17 @@ pub(super) fn parse_new_workspace(a: &Args<'_>) -> Result<MuxCommand, String> {
     })
 }
 
-pub(super) fn parse_list_workspaces(_a: &Args<'_>) -> Result<MuxCommand, String> {
-    Ok(MuxCommand::ListWorkspaces)
+pub(super) fn parse_list_workspaces(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-F"]);
+    reject_leftovers(&a, &[])?;
+    Ok(MuxCommand::ListWorkspaces {
+        format: a.quoted_flag("-F")?,
+    })
 }
 
 pub(super) fn parse_select_workspace(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::SelectWorkspace {
         workspace: a.workspace("-t")?,
     })
@@ -415,13 +395,15 @@ pub(super) fn parse_set_workspace_restore_policy(a: &Args<'_>) -> Result<MuxComm
 /// `kill-workspace -t +N [-g]`.
 pub(super) fn parse_kill_workspace(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &["-g"])?;
     Ok(MuxCommand::KillWorkspace {
         workspace: a.workspace("-t")?,
         group: a.has_flag("-g"),
     })
 }
 
-pub(super) fn parse_kill_server(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_kill_server(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::KillServer)
 }
 

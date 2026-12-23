@@ -86,7 +86,7 @@ pub(super) fn parse_worktree_open(a: &Args<'_>) -> Result<MuxCommand, String> {
 /// `worktree-remove -t <workspace> [-f]`.
 pub(super) fn parse_worktree_remove(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-t"]);
-    reject_positionals(&a, a.value_flags)?;
+    reject_leftovers(&a, &["-f"])?;
     Ok(MuxCommand::WorktreeRemove {
         workspace: a.workspace("-t")?,
         force: a.has_flag("-f"),
@@ -94,6 +94,6 @@ pub(super) fn parse_worktree_remove(a: &Args<'_>) -> Result<MuxCommand, String> 
 }
 
 pub(super) fn parse_list_worktrees(a: &Args<'_>) -> Result<MuxCommand, String> {
-    reject_positionals(a, &[])?;
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::ListWorktrees)
 }

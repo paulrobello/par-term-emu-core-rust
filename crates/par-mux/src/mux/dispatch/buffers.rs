@@ -426,7 +426,7 @@ pub(super) fn cmd_doctor(ctx: &Ctx<'_>) -> Outcome {
 /// silently ignored config change would look exactly like a reload that
 /// did nothing.
 pub(super) fn cmd_reload_config(ctx: &Ctx<'_>) -> Outcome {
-    use crate::mux::config::{load_file, reload_report};
+    use crate::mux::config::{load_file_reporting, reload_report};
     let Some(applied) = ctx.config else {
         // No applied copy: an embedded server without config support, or
         // the dispatch test shim. Honest report, not a fake success.
@@ -449,12 +449,16 @@ pub(super) fn cmd_reload_config(ctx: &Ctx<'_>) -> Outcome {
     let Some(path) = path else {
         return Outcome::err(ctx, "reload-config: no config path on this platform");
     };
-    let file = match load_file(&path) {
-        Ok(Some(file)) => Some(file),
-        Ok(None) => None,
+    let (file, ignored) = match load_file_reporting(&path) {
+        Ok(Some((file, ignored))) => (Some(file), ignored),
+        Ok(None) => (None, Vec::new()),
         Err(err) => return Outcome::err(ctx, &format!("reload-config: {err}")),
     };
-    let report = reload_report(&mut applied.lock(), file.as_ref());
+    // What the file says but the daemon does not use leads the report, so a
+    // typo is not one more `unchanged:` line.
+    let mut report = ignored;
+    report.push(reload_report(&mut applied.lock(), file.as_ref()));
+    let report = report.join("\n");
     // Plugin installs and removals take effect with the reload, the same
     // fresh-read the config gets (plugins.rs).
     crate::mux::plugins::reload_engine();

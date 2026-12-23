@@ -10,12 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 - par-mux: `new-session`, `new-workspace`, `new-window`, `worktree-create` and
   `worktree-open` refuse a flag they do not act on instead of ignoring it.
+- par-mux: every other verb also refuses surplus words and unknown flags, which
+  used to be dropped with exit 0. `list-panes -f` and `list-windows -f` are
+  refused, and `send-keys` and `rename-window` need `-t` first. A script that
+  passes a whole `list-panes` row as a target (`-t "%0 0 *"`) must pass the id
+  alone, for example from `list-panes -F '#{pane_id}'`. (IMP-004)
+- par-mux: `rename-window -t @N 'dev server'` stores the name without the
+  quotes, like the other rename verbs. (IMP-005)
 
 ### Added
 - par-mux: `-d` on `new-session`, `new-workspace` and `worktree-create` creates
   without moving the displayed session, and `split-window -d` keeps the active
   pane. It used to be accepted and ignored. `list-commands` advertises it as
   `detached`.
+- par-mux: `list-workspaces -F` with `#{workspace_active}`, which a workspace
+  name cannot imitate.
+- par-mux: `list-panes -F` fills `#{pane_index}`, `#{pane_width}`,
+  `#{pane_height}` and `#{window_zoomed_flag}`. (IMP-006)
+- par-mux: `send-keys` takes Alt and modified keys, such as `M-x`, `C-M-x`,
+  `C-Up`, `S-F5` and `M-Enter`, and `C-_`, `C-[` and `C-?`. (IMP-007)
+- par-mux: `reload-config` names each unknown key and invalid value it ignored.
+  (IMP-012)
 
 ## [0.101.0] - 2026-12-22
 

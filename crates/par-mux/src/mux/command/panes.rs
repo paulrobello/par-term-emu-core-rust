@@ -10,19 +10,20 @@ pub(super) fn parse_list_panes(a: &Args<'_>) -> Result<MuxCommand, String> {
     // window's — every scope a client can name. The bare form stays
     // global.
     let target = a.any_target_opt("-t", "window")?;
-    reject_positionals(&a, LIST_PANES_VALUE_FLAGS)?;
+    // `-a` (every pane) is what the bare form already lists.
+    reject_leftovers(&a, &["-a"])?;
     Ok(MuxCommand::ListPanes {
         target,
         format: a.quoted_flag("-F")?,
     })
 }
 
-/// tmux's value-taking `list-panes` flags (QA-219's rule). `-F` rides
-/// here too — reject_positionals must skip its value while the parser
-/// above reads the format out of it.
-pub(super) const LIST_PANES_VALUE_FLAGS: &[&str] = &["-t", "-F", "-f"];
+/// `list-panes`' value-taking flags. tmux's `-f` filter is not one: it is
+/// refused, because a dropped filter returns rows the caller excluded.
+pub(super) const LIST_PANES_VALUE_FLAGS: &[&str] = &["-t", "-F"];
 
-pub(super) fn parse_list_agents(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_list_agents(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::ListAgents)
 }
 
@@ -64,7 +65,7 @@ pub(super) fn parse_report_state(a: &Args<'_>) -> Result<MuxCommand, String> {
     if message.is_some() && state.is_none() {
         return Err(format!("{}: -m requires -s", a.name));
     }
-    reject_positionals(&a, REPORT_STATE_VALUE_FLAGS)?;
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::ReportState {
         pane,
         agent,
@@ -86,13 +87,14 @@ pub(super) fn parse_events(a: &Args<'_>) -> Result<MuxCommand, String> {
             })?),
             None => None,
         };
-    reject_positionals(&a, EVENTS_VALUE_FLAGS)?;
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::Events { since })
 }
 
 pub(super) fn parse_client_snapshot(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
     let window = a.window("-t")?;
-    reject_positionals(a, &["-t"])?;
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::ClientSnapshot { window })
 }
 
@@ -106,6 +108,10 @@ pub(super) fn parse_kill_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_refresh_client(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t", "-C", "-p", "-I"]);
+    // `--no-pane-output` acts only as a connection's first line; later it is
+    // a no-op. tmux's `-S` redraws a status line par-mux does not own.
+    reject_leftovers(&a, &["-G", "-T", "-S", "--no-pane-output"])?;
     Ok(MuxCommand::RefreshClient {
         // `-t` is optional: the attach handshake reports its renderer size
         // (`-C`/`-p`) BEFORE it has resolved which pane it shows, so the
@@ -145,17 +151,21 @@ pub(super) fn parse_send_keys(a: &Args<'_>) -> Result<MuxCommand, String> {
         .trim_start()
         .strip_prefix(a.name)
         .expect("the command name prefixes the trimmed line");
-    // The first word that IS `-t` (raw bytes, as in the flag scanners: a
-    // quoted `'-t'` is a payload word) anchors the split. Its value is
-    // one shell word under the shared quoting grammar, so a quoted `%0`
-    // parses exactly like `pane-info`'s target and a quoted spaced name
+    // The first word must BE `-t` (raw bytes, as in the flag scanners). Its
+    // value is one shell word under the shared quoting grammar, so a quoted
+    // `%0` parses exactly like `pane-info`'s target and a quoted spaced name
     // rides whole — while the payload stays the RAW remainder after that
     // word, its quoting intact for the payload's own grammar.
-    let mut pos = a.line.len() - rest.len();
-    while let Some((start, end, _)) = next_shell_word(a.line, pos) {
-        if &a.line[start..end] != "-t" {
-            pos = end;
-            continue;
+    let pos = a.line.len() - rest.len();
+    if let Some((start, end, _)) = next_shell_word(a.line, pos) {
+        let first = &a.line[start..end];
+        if first != "-t" {
+            // Skipping it would drop a mode flag: `-l -t %0 C-c` would press
+            // Ctrl+C instead of typing it.
+            return Err(format!(
+                "{} requires -t <pane> first, before {first:?}",
+                a.name
+            ));
         }
         let (vstart, vend, unquoted) =
             next_shell_word(a.line, end).ok_or_else(|| format!("{} requires -t", a.name))?;
@@ -283,12 +293,16 @@ pub(super) fn parse_select_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_pane_title(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::PaneTitle {
         pane: a.pane("-t")?,
     })
 }
 
 pub(super) fn parse_pane_info(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &["-M"])?;
     Ok(MuxCommand::PaneInfo {
         pane: a.pane("-t")?,
         mirror: a.has_flag("-M"),
@@ -301,6 +315,8 @@ pub(super) fn parse_pane_exited_replay(a: &Args<'_>) -> Result<MuxCommand, Strin
 }
 
 pub(super) fn parse_window_add_replay(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::WindowAddReplay {
         session: a
             .session("-t")?
@@ -309,6 +325,8 @@ pub(super) fn parse_window_add_replay(a: &Args<'_>) -> Result<MuxCommand, String
 }
 
 pub(super) fn parse_clear_history(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::ClearHistory {
         pane: a.pane("-t")?,
     })
@@ -318,6 +336,7 @@ pub(super) fn parse_resize_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     // The direction flags' cell count is optional, so they are not listed:
     // `-L -Z` must stay two flags.
     let a = a.with_value_flags(&["-t", "-x", "-y"]);
+    reject_resize_leftovers(&a)?;
     let pane = a.pane("-t")?;
     // The zoom form: -Z toggles, standalone.
     if a.has_flag("-Z") {
@@ -359,6 +378,37 @@ pub(super) fn parse_resize_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     Ok(MuxCommand::ResizePane { pane, adjustment })
 }
 
+/// [`reject_leftovers`] for `resize-pane`, whose direction flags take an
+/// optional count: the word after one belongs to it unless it is a flag.
+fn reject_resize_leftovers(a: &Args<'_>) -> Result<(), String> {
+    let rest = a.line.trim_start().strip_prefix(a.name).unwrap_or_default();
+    let mut words = Vec::new();
+    let mut pos = a.line.len() - rest.len();
+    while let Some((start, end, _)) = next_shell_word(a.line, pos) {
+        words.push(&a.line[start..end]);
+        pos = end;
+    }
+    let mut words = words.into_iter().peekable();
+    while let Some(word) = words.next() {
+        if a.value_flags.contains(&word) {
+            words.next();
+        } else if matches!(word, "-L" | "-R" | "-U" | "-D") {
+            words.next_if(|next| !is_flag_word(next));
+        } else if word == "-Z" {
+        } else if is_flag_word(word) {
+            return Err(format!("{}: the {word} flag is not supported here", a.name));
+        } else {
+            return Err(format!("{}: unexpected argument {word:?}", a.name));
+        }
+    }
+    Ok(())
+}
+
+/// A `-x`-shaped word that is not a negative number.
+fn is_flag_word(word: &str) -> bool {
+    word.len() > 1 && word.starts_with('-') && !word[1..].starts_with(|c: char| c.is_ascii_digit())
+}
+
 /// The cell count after a `-L/-R/-U/-D` flag: tmux's default of 5 when the
 /// flag is last or the next word is another flag (`-t`, `-Z`), otherwise a
 /// positive integer. Any other word (`abc`, `1.5`, `-5`, `0`) is refused
@@ -367,10 +417,7 @@ fn resize_cells(a: &Args<'_>, flag_name: &str) -> Result<u32, String> {
     let Some(raw) = a.flag(flag_name) else {
         return Ok(5);
     };
-    let flag_like = raw.len() > 1
-        && raw.starts_with('-')
-        && !raw[1..].starts_with(|c: char| c.is_ascii_digit());
-    if flag_like {
+    if is_flag_word(&raw) {
         return Ok(5);
     }
     match raw.parse::<u32>() {
@@ -383,6 +430,8 @@ fn resize_cells(a: &Args<'_>, flag_name: &str) -> Result<u32, String> {
 }
 
 pub(super) fn parse_swap_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t", "-s"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::SwapPanes {
         target: a.pane("-t")?,
         source: a.pane("-s")?,
@@ -412,9 +461,11 @@ pub(super) fn parse_select_layout(a: &Args<'_>) -> Result<MuxCommand, String> {
 }
 
 pub(super) fn parse_break_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-s", "-n"]);
+    reject_leftovers(&a, &["-P"])?;
     Ok(MuxCommand::BreakPane {
         source: a.pane("-s")?,
-        name: quoted_name_flag(a, "-n")?,
+        name: quoted_name_flag(&a, "-n")?,
     })
 }
 

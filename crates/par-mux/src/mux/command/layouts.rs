@@ -38,7 +38,7 @@ pub(super) fn parse_load_layout(a: &Args<'_>) -> Result<MuxCommand, String> {
 
 /// `list-layouts`.
 pub(super) fn parse_list_layouts(a: &Args<'_>) -> Result<MuxCommand, String> {
-    reject_positionals(a, &[])?;
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::ListLayouts)
 }
 

@@ -20,7 +20,7 @@ space-separated hex byte pairs):
 
 ```sh
 P=target/release/par-mux
-PANE=$($P --socket /tmp/manual-mux --cmd list-panes | head -1)
+PANE=$($P --socket /tmp/manual-mux --cmd "list-panes -F '#{pane_id}'" | head -1)
 $P --socket /tmp/manual-mux --cmd "send-keys -t $PANE -H 65 63 68 6f 20 4c 45 46 54"   # "echo LEFT"
 $P --socket /tmp/manual-mux --cmd "send-keys -t $PANE Enter"
 ```

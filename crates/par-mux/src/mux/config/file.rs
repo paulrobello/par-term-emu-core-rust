@@ -26,50 +26,87 @@ pub fn config_file_path() -> Option<PathBuf> {
 /// wrong type, an enum value outside the accepted set, or an unknown key
 /// or section costs that key or a warning, not the file (PM-012).
 pub fn load_file(path: &Path) -> Result<Option<ConfigFile>, String> {
+    Ok(load_file_reporting(path)?.map(|(file, _)| file))
+}
+
+/// [`load_file`] plus one line per section, key or value that was dropped,
+/// for a caller that answers the user (`reload-config`).
+pub(crate) fn load_file_reporting(
+    path: &Path,
+) -> Result<Option<(ConfigFile, Vec<String>)>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("{}: {err}", path.display())),
     };
-    load_str(&text)
-        .map(Some)
-        .map_err(|err| format!("{}: {err}", path.display()))
+    let (file, ignored) = parse_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    for line in &ignored {
+        log::warn!("par-mux: config: {line}");
+    }
+    Ok(Some((file, ignored)))
+}
+
+/// [`parse_str`] without its list of dropped entries.
+#[cfg(test)]
+pub(crate) fn load_str(text: &str) -> Result<ConfigFile, String> {
+    parse_str(text).map(|(file, _)| file)
 }
 
 /// Parse config text with per-key tolerance: each section applies key by
 /// key against the schema, so a wrong-typed value (or an enum value
 /// outside the accepted set) costs that key — with a warning naming it —
-/// while everything valid keeps applying (PM-012, the IMP-001 rule).
-pub(crate) fn load_str(text: &str) -> Result<ConfigFile, String> {
+/// while everything valid keeps applying (PM-012, the IMP-001 rule). The
+/// second value names everything that was dropped.
+fn parse_str(text: &str) -> Result<(ConfigFile, Vec<String>), String> {
     let value: toml::Value =
         toml::from_str(text).map_err(|err| format!("TOML parse failed: {err}"))?;
     let table = value
         .as_table()
         .ok_or_else(|| "config root must be a table".to_string())?;
     let mut file = ConfigFile::default();
+    let mut ignored = Vec::new();
     for (section, body) in table {
         match section.as_str() {
-            "daemon" => apply_section(&mut file.daemon, body, "daemon"),
-            "client" => apply_section(&mut file.client, body, "client"),
-            "machines" => apply_machines(&mut file.machines, body),
-            other => {
-                log::warn!("par-mux: config section [{other}] is not recognized; it is ignored")
-            }
+            "daemon" => apply_section(&mut file.daemon, body, "daemon", &mut ignored),
+            "client" => apply_section(&mut file.client, body, "client", &mut ignored),
+            "machines" => apply_machines(&mut file.machines, body, &mut ignored),
+            other => ignored.push(format!("ignored: [{other}] is not a known section")),
         }
     }
-    Ok(file)
+    // These two are plain strings in the schema, so the trial above accepts
+    // any spelling and the daemon falls back to a default.
+    for (key, stated, accepted) in [
+        (
+            "exit-action",
+            file.daemon.exit_action.as_deref(),
+            &["remove", "hold", "shell"],
+        ),
+        (
+            "split-start-dir",
+            file.daemon.split_start_dir.as_deref(),
+            &["home-dir", "previous-pane-dir", "workspace-dir"],
+        ),
+    ] {
+        if let Some(value) = stated.filter(|value| !accepted.contains(value)) {
+            ignored.push(format!(
+                "ignored: daemon.{key} = {value:?} is not one of {}",
+                accepted.join(", ")
+            ));
+        }
+    }
+    Ok((file, ignored))
 }
 
 /// Apply one section's table key by key: unknown keys warn and are
 /// dropped; a key whose value does not deserialize warns and is dropped;
 /// the surviving keys apply. Cumulative trials pin the failing key even
 /// when keys interact.
-fn apply_section<T>(section: &mut T, body: &toml::Value, name: &str)
+fn apply_section<T>(section: &mut T, body: &toml::Value, name: &str, ignored: &mut Vec<String>)
 where
     T: serde::de::DeserializeOwned + serde::Serialize + Default + Clone,
 {
     let Some(entries) = body.as_table() else {
-        log::warn!("par-mux: config [{name}] must be a table; the section is ignored");
+        ignored.push(format!("ignored: [{name}] must be a table"));
         return;
     };
     let mut good = toml::Table::new();
@@ -82,16 +119,14 @@ where
         match T::deserialize(toml::Value::Table(trial.clone())) {
             Ok(_) => good = trial,
             Err(err) if err.to_string().contains("unknown field") => {
-                log::warn!("par-mux: config key {name}.{key} is not recognized; it is ignored")
+                ignored.push(format!("ignored: {name}.{key} is not a known setting"));
             }
-            Err(_) => log::warn!(
-                "par-mux: config value {name}.{key} = {value} is not valid; that key is ignored"
-            ),
+            Err(_) => ignored.push(format!("ignored: {name}.{key} = {value} is not valid")),
         }
     }
     match T::deserialize(toml::Value::Table(good)) {
         Ok(parsed) => *section = parsed,
-        Err(err) => log::warn!("par-mux: config [{name}] could not apply: {err}"),
+        Err(err) => ignored.push(format!("ignored: [{name}] could not apply: {err}")),
     }
 }
 
@@ -101,9 +136,10 @@ where
 fn apply_machines(
     map: &mut std::collections::BTreeMap<String, MachineProfile>,
     body: &toml::Value,
+    ignored: &mut Vec<String>,
 ) {
     let Some(entries) = body.as_table() else {
-        log::warn!("par-mux: config [machines] must be a table; the section is ignored");
+        ignored.push("ignored: [machines] must be a table".to_string());
         return;
     };
     let mut good = toml::Table::new();
@@ -117,9 +153,9 @@ fn apply_machines(
         {
             good.insert(label.clone(), body.clone());
         } else {
-            log::warn!(
-                "par-mux: config [machines.{label}] is not a valid machine profile; it is ignored"
-            );
+            ignored.push(format!(
+                "ignored: [machines.{label}] is not a valid machine profile"
+            ));
         }
     }
     if let Ok(map2) = std::collections::BTreeMap::deserialize(toml::Value::Table(good)) {

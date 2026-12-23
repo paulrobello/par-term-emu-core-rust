@@ -42,7 +42,7 @@ pub(super) fn route_session_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outco
             session_name,
             detached,
         } => cmd_new_workspace(ctx, name, session_name, detached),
-        MuxCommand::ListWorkspaces => cmd_list_workspaces(ctx),
+        MuxCommand::ListWorkspaces { format } => cmd_list_workspaces(ctx, format),
         MuxCommand::SelectWorkspace { workspace } => cmd_select_workspace(ctx, workspace),
         MuxCommand::SwitchClient { target } => cmd_switch_client(ctx, target),
         MuxCommand::RenameWorkspace { workspace, name } => {
@@ -457,9 +457,10 @@ pub(super) fn cmd_new_workspace(
     }
 }
 
-pub(super) fn cmd_list_workspaces(ctx: &Ctx<'_>) -> Outcome {
+pub(super) fn cmd_list_workspaces(ctx: &Ctx<'_>, format: Option<String>) -> Outcome {
     // Wire contract: one `+N: name` line per workspace, in id order; the
-    // daemon's active workspace's line ends with a space and `active`.
+    // daemon's active workspace's line ends with a space and `active`. A
+    // name may end that way too, so `-F` carries `#{workspace_active}`.
     let guard = ctx.tree.lock();
     let active = guard.active_workspace();
     let mut ids = guard.workspaces();
@@ -468,12 +469,23 @@ pub(super) fn cmd_list_workspaces(ctx: &Ctx<'_>) -> Outcome {
         .iter()
         .filter_map(|id| guard.workspace(*id))
         .map(|ws| {
-            crate::mux::ipc::WorkspaceRow {
-                id: ws.id.to_string(),
-                name: ws.name.clone(),
-                active: Some(ws.id) == active,
+            let (id, active) = (ws.id.to_string(), Some(ws.id) == active);
+            match &format {
+                Some(format) => super::format_expansion(
+                    format,
+                    &[
+                        ("workspace_id", id.as_str()),
+                        ("workspace_name", ws.name.as_str()),
+                        ("workspace_active", if active { "1" } else { "0" }),
+                    ],
+                ),
+                None => crate::mux::ipc::WorkspaceRow {
+                    id,
+                    name: ws.name.clone(),
+                    active,
+                }
+                .to_string(),
             }
-            .to_string()
         })
         .collect::<Vec<_>>()
         .join("\n");

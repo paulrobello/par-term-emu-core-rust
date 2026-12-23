@@ -291,7 +291,7 @@ fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) 
         | MuxCommand::ShowOptions
         | MuxCommand::SetOption { .. }
         | MuxCommand::NewWorkspace { .. }
-        | MuxCommand::ListWorkspaces
+        | MuxCommand::ListWorkspaces { .. }
         | MuxCommand::SelectWorkspace { .. }
         | MuxCommand::SwitchClient { .. }
         | MuxCommand::RenameWorkspace { .. }

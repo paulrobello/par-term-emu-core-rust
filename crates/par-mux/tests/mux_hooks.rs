@@ -126,7 +126,8 @@ fn timed_out(err: &std::io::Error) -> bool {
     )
 }
 
-/// Every pane-id-shaped line (`%` + digit) in a reply block.
+/// The leading pane id (`%` + digit) of every line in a reply block that has
+/// one: a bare id, or a `list-panes` row.
 fn pane_ids(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -134,6 +135,7 @@ fn pane_ids(text: &str) -> Vec<String> {
             l.strip_prefix('%')
                 .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
         })
+        .filter_map(|l| l.split_whitespace().next())
         .map(str::to_string)
         .collect()
 }

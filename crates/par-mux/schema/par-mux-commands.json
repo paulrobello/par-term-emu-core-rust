@@ -252,9 +252,13 @@
     },
     {
       "name": "list-workspaces",
-      "features": [],
-      "flags": [],
-      "synopsis": ""
+      "features": [
+        "format"
+      ],
+      "flags": [
+        "-F"
+      ],
+      "synopsis": "[-F format]"
     },
     {
       "name": "list-worktrees",

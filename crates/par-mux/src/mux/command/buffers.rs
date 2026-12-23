@@ -5,6 +5,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 pub(super) fn parse_capture_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-t", "-S", "-E"]);
+    // `-p` (print) is what the reply always does.
+    reject_leftovers(&a, &["-e", "-p"])?;
     let pane = a.pane("-t")?;
     // tmux's `-S`/`-E` select a start/end line; the raw offsets are
     // kept as-is (negative counts back from the screen top into
@@ -195,6 +197,8 @@ pub(super) fn parse_set_client_cell_borders(a: &Args<'_>) -> Result<MuxCommand, 
 }
 
 pub(super) fn parse_set_client_colors(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-f", "-b"]);
+    reject_leftovers(&a, &[])?;
     let fg = match a.valued_flag("-f")? {
         Some(raw) => Some(parse_hex_color(&raw, "-f")?),
         None => None,
@@ -209,22 +213,27 @@ pub(super) fn parse_set_client_colors(a: &Args<'_>) -> Result<MuxCommand, String
     Ok(MuxCommand::SetClientColors { fg, bg })
 }
 
-pub(super) fn parse_show_buffer(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_show_buffer(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::ShowBuffer)
 }
 
 pub(super) fn parse_paste_buffer(a: &Args<'_>) -> Result<MuxCommand, String> {
+    let a = a.with_value_flags(&["-t"]);
+    reject_leftovers(&a, &[])?;
     Ok(MuxCommand::PasteBuffer {
         pane: a.pane("-t")?,
     })
 }
 
-pub(super) fn parse_version(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_version(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::Version)
 }
 
 /// `doctor`: no arguments; the daemon probes its own attribution.
-pub(super) fn parse_doctor(_a: &Args<'_>) -> Result<MuxCommand, String> {
+pub(super) fn parse_doctor(a: &Args<'_>) -> Result<MuxCommand, String> {
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::Doctor)
 }
 
@@ -286,6 +295,6 @@ pub(super) fn parse_show_notification(a: &Args<'_>) -> Result<MuxCommand, String
 /// config path; keeping it argument-free keeps the daemon's resolution
 /// (env included) the single source of truth.
 pub(super) fn parse_reload_config(a: &Args<'_>) -> Result<MuxCommand, String> {
-    reject_positionals(a, &[])?;
+    reject_leftovers(a, &[])?;
     Ok(MuxCommand::ReloadConfig)
 }

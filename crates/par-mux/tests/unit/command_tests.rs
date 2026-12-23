@@ -2088,7 +2088,7 @@ fn mutates_marks_exactly_the_structural_commands() {
             workspace: None,
             format: None,
         },
-        MuxCommand::ListWorkspaces,
+        MuxCommand::ListWorkspaces { format: None },
         MuxCommand::CapturePane {
             pane: Target::Id(PaneId(0)),
             start_line: None,
@@ -2184,7 +2184,7 @@ fn parses_workspace_commands() {
     );
     assert_eq!(
         parse_command("list-workspaces").unwrap(),
-        MuxCommand::ListWorkspaces
+        MuxCommand::ListWorkspaces { format: None }
     );
     assert_eq!(
         parse_command("select-workspace -t +2").unwrap(),
@@ -4441,7 +4441,11 @@ fn send_keys_refuses_key_name_shaped_tokens_that_name_no_key() {
     };
     bad("C-xyz");
     bad("C-");
-    bad("M-C-x");
+    bad("M-");
+    bad("C-C-x");
+    bad("S-x");
+    bad("M-xy");
+    bad("C-1");
     bad("F99");
     // `NoSuchKey` and `Entr` carry no key-name grammar: ordinary words
     // stay literal (the card's refusal set is the C-/M-/S-/F<number>
@@ -4509,5 +4513,158 @@ fn creates_refuse_unknown_bare_flags() {
     // Inside the start command it is the command's own.
     for line in ["new-session -- top -A", "new-window -t $0 top -k"] {
         assert!(parse_command(line).is_ok(), "{line}");
+    }
+}
+
+/// Every verb refuses a word and a flag it does not read. Driven from the
+/// command table, so a new verb is covered (or listed below) on arrival.
+#[test]
+fn every_verb_refuses_surplus_words_and_unknown_flags() {
+    /// Verbs whose rest of line is their own payload.
+    const TAKES_TEXT: &[&str] = &[
+        "new-session",
+        "new-window",
+        "split-window",
+        "respawn-pane",
+        "rename-window",
+        "send-keys",
+        "set-buffer",
+        "show-notification",
+        "agent-start",
+        "agent-prompt",
+    ];
+    let valid = |name: &str| match name {
+        "select-workspace" | "kill-workspace" | "worktree-remove" => "-t +0",
+        "set-workspace-respawn" => "-t +0 on",
+        "set-exit-action" => "-t +0 hold",
+        "set-workspace-restore-policy" => "-t +0 none",
+        "rename-workspace" => "-t +0 n",
+        "rename-session" => "-t $0 n",
+        "kill-session" | "has-session" | "window-add-replay" => "-t $0",
+        "select-window" | "kill-window" | "client-snapshot" => "-t @0",
+        "move-window" => "-s @0 -t 0",
+        "swap-window" => "-s @0 -t @1",
+        "select-layout" => "-t @0 tiled",
+        "kill-pane" | "select-pane" | "pane-title" | "pane-info" | "clear-history"
+        | "capture-pane" | "paste-buffer" | "agent-explain" | "observe-pane" | "control-pane"
+        | "report-state" => "-t %0",
+        "resize-pane" => "-t %0 -L 3",
+        "swap-pane" | "join-pane" => "-s %0 -t %1",
+        "break-pane" => "-s %0",
+        "wait-output" => "-t %0 -m x",
+        "adopt-pane" => "-t %0 claude",
+        "set-client-cell-borders" => "-c",
+        "set-client-colors" => "-f 000000",
+        "set-environment" => "-t $0 A 1",
+        "set-option" => "exit-empty on",
+        "worktree-create" => "-c /src -b x",
+        "worktree-open" => "-c /src",
+        "save-layout" | "load-layout" | "kill-layout" => "n",
+        _ => "",
+    };
+    for (name, _, _) in COMMANDS {
+        if TAKES_TEXT.contains(name) || name.starts_with("upload-") {
+            continue;
+        }
+        let line = format!("{name} {}", valid(name));
+        assert!(
+            parse_command(&line).is_ok(),
+            "{line}: {:?}",
+            parse_command(&line)
+        );
+        for extra in ["surplus", "--no-such-flag"] {
+            let line = format!("{line} {extra}");
+            assert!(parse_command(&line).is_err(), "{line} was accepted");
+        }
+    }
+}
+
+/// The flags real clients send that ask for what already happens still
+/// parse (par-term and pardeck send `capture-pane -p`).
+#[test]
+fn tolerated_no_op_flags_still_parse() {
+    for line in [
+        "capture-pane -t %0 -p",
+        "capture-pane -p -S -10000 -t %0",
+        "capture-pane -t %0 -S - -E -",
+        "list-panes -a -F '#{pane_id}'",
+        "break-pane -P -s %0",
+        "refresh-client --no-pane-output",
+        "refresh-client -S",
+        "refresh-client -t %0 -C 80x24 -p 9x18 -I border=1,gap=0,gutter=0 -T",
+        "resize-pane -Z -t %0",
+        "resize-pane -t %0 -L",
+        "resize-pane -L 3 -t %0",
+        "resize-pane -t %0 -x 80 -y 24",
+    ] {
+        assert!(
+            parse_command(line).is_ok(),
+            "{line}: {:?}",
+            parse_command(line)
+        );
+    }
+    for line in [
+        "list-panes -f '#{pane_dead}'",
+        "resize-pane -t %0 -L 3 4",
+        "resize-pane -t %0 -x 80 9",
+    ] {
+        assert!(parse_command(line).is_err(), "{line}");
+    }
+    // A mode flag ahead of the target would have been dropped.
+    let err = parse_command("send-keys -l -t %0 C-c").unwrap_err();
+    assert!(err.contains("requires -t <pane> first"), "{err}");
+    let err = parse_command("rename-window x -t @0 y").unwrap_err();
+    assert!(err.contains("requires -t <window> first"), "{err}");
+}
+
+/// `rename-window` follows the quoting the other rename verbs have: one
+/// quoted word is unquoted, and unquoted text keeps its quotes as data.
+#[test]
+fn rename_window_unquotes_one_quoted_word() {
+    for (line, name) in [
+        ("rename-window -t @0 'dev server'", "dev server"),
+        ("rename-window -t @0 \"dev  server\"", "dev  server"),
+        ("rename-window -t @0 -- 'a b'", "a b"),
+        ("rename-window -t @0 it's docs", "it's docs"),
+        ("rename-window -t @0 'a' and 'b'", "'a' and 'b'"),
+        ("rename-window -t @0 --flag", "--flag"),
+    ] {
+        assert_eq!(
+            parse_command(line).unwrap(),
+            MuxCommand::RenameWindow {
+                window: Target::Id(WindowId(0)),
+                name: name.into(),
+            },
+            "{line}"
+        );
+    }
+    assert!(parse_command("rename-window -t @0 ''").is_err());
+}
+
+/// tmux's modifier spellings reach the pane as the bytes a keyboard sends.
+#[test]
+fn send_keys_encodes_alt_and_modified_named_keys() {
+    for (key, bytes) in [
+        ("M-x", &b"\x1bx"[..]),
+        ("M-X", b"\x1bX"),
+        ("M-1", b"\x1b1"),
+        ("M-Space", b"\x1b "),
+        ("C-M-x", b"\x1b\x18"),
+        ("M-C-x", b"\x1b\x18"),
+        ("C-Up", b"\x1b[1;5A"),
+        ("S-Up", b"\x1b[1;2A"),
+        ("C-S-Left", b"\x1b[1;6D"),
+        ("M-Enter", b"\x1b\r"),
+        ("M-BSpace", b"\x1b\x7f"),
+        ("S-Tab", b"\x1b[Z"),
+        ("S-F5", b"\x1b[15;2~"),
+        ("C-_", b"\x1f"),
+        ("C-[", b"\x1b"),
+        ("C-?", b"\x7f"),
+        ("C-@", b"\x00"),
+        ("C-c", b"\x03"),
+        ("C-Space", b"\x00"),
+    ] {
+        assert_eq!(encoded(&format!("send-keys -t %0 {key}")), bytes, "{key}");
     }
 }

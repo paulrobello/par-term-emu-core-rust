@@ -4,6 +4,7 @@
 use super::*;
 use crate::mux::ids::SessionId;
 use crate::mux::layout::LayoutPreset;
+use crate::mux::tree::MuxWindow;
 
 /// The pane group's router; `route_command` sends only this group's
 /// variants here. `issuer` is for `pane-exited-replay`, which answers on
@@ -91,6 +92,56 @@ fn pane_lifecycle_vars(guard: &MuxTree, pane: PaneId) -> (String, String, String
     )
 }
 
+/// One pane's `list-panes -F` row: every variable both listing scopes
+/// expand. `leaf` is the pane's index in layout order.
+fn pane_format_row(
+    guard: &MuxTree,
+    window: &MuxWindow,
+    leaf: usize,
+    pane: PaneId,
+    format: &str,
+) -> String {
+    let (session_id, session_name) = guard
+        .session_of_window(window.id)
+        .and_then(|s| guard.session(s))
+        .map(|s| (s.id.to_string(), s.name.as_str()))
+        .unwrap_or_default();
+    let (window_id, pane_id, leaf) = (window.id.to_string(), pane.to_string(), leaf.to_string());
+    let (pane_title, pane_dead, pane_exit_code) = pane_lifecycle_vars(guard, pane);
+    // The size needs the pane's terminal lock, which a busy pane holds.
+    let (cols, rows) = if format.contains("#{pane_width}") || format.contains("#{pane_height}") {
+        guard
+            .pane(pane)
+            .map(|target| target.terminal().read().size())
+            .map(|(cols, rows)| (cols.to_string(), rows.to_string()))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let flag = |on: bool| if on { "1" } else { "0" };
+    super::format_expansion(
+        format,
+        &[
+            ("session_id", session_id.as_str()),
+            ("session_name", session_name),
+            ("window_id", window_id.as_str()),
+            ("window_name", window.name.as_str()),
+            ("window_zoomed_flag", flag(window.zoomed.is_some())),
+            ("pane_id", pane_id.as_str()),
+            ("pane_active", flag(pane == window.active)),
+            ("pane_leaf", leaf.as_str()),
+            ("pane_index", leaf.as_str()),
+            ("pane_width", cols.as_str()),
+            ("pane_height", rows.as_str()),
+            ("pane_dead", pane_dead.as_str()),
+            ("pane_exit_code", pane_exit_code.as_str()),
+            ("pane_title", pane_title.as_str()),
+            ("pane_user_title", pane_user_title(guard, pane)),
+            ("pane_border_color", pane_border_color(guard, pane)),
+        ],
+    )
+}
+
 /// The `list-panes -F` `#{pane_user_title}` value: the pane's sticky user
 /// title (`select-pane -T`) alone, empty when none is set — unlike
 /// `#{pane_title}`, a program's OSC title never shows through.
@@ -130,48 +181,20 @@ pub(super) fn cmd_list_panes(
     //
     // `-F <format>` replaces the row shape: one expansion per pane
     // (`#{session_id}`, `#{session_name}`, `#{window_id}`,
-    // `#{window_name}`, `#{pane_id}`, `#{pane_active}`, `#{pane_leaf}`,
-    // `#{pane_title}`, and `#{pane_user_title}`, the user title alone;
-    // `#{pane_border_color}`, the pane's own border color).
+    // `#{window_name}`, `#{pane_id}`, `#{pane_active}`,
+    // … — the full set is [`pane_format_row`]'s).
     // ARC-005: the whole listing runs under one scoped lock; the closure
     // extent is the old guard's scope.
     crate::mux::tree::with_tree(ctx.tree, |guard| {
         let Some(target) = target else {
             let mut lines: Vec<String> = Vec::new();
             for s in guard.sessions().iter().filter_map(|s| guard.session(*s)) {
-                let (session_id, session_name) = (s.id.to_string(), s.name.clone());
-                for w in s
-                    .windows
-                    .clone()
-                    .into_iter()
-                    .filter_map(|w| guard.window(w))
-                {
-                    let active = w.active;
+                for w in s.windows.iter().filter_map(|w| guard.window(*w)) {
                     for (leaf, pane) in w.panes().into_iter().enumerate() {
-                        let (pane_title, pane_dead, pane_exit_code) =
-                            pane_lifecycle_vars(guard, pane);
-                        let user_title = pane_user_title(guard, pane);
-                        let border_color = pane_border_color(guard, pane);
-                        match &format {
-                            Some(format) => lines.push(super::format_expansion(
-                                format,
-                                &[
-                                    ("session_id", session_id.as_str()),
-                                    ("session_name", session_name.as_str()),
-                                    ("window_id", w.id.to_string().as_str()),
-                                    ("window_name", w.name.as_str()),
-                                    ("pane_id", pane.to_string().as_str()),
-                                    ("pane_active", if pane == active { "1" } else { "0" }),
-                                    ("pane_leaf", leaf.to_string().as_str()),
-                                    ("pane_dead", pane_dead.as_str()),
-                                    ("pane_exit_code", pane_exit_code.as_str()),
-                                    ("pane_title", pane_title.as_str()),
-                                    ("pane_user_title", user_title),
-                                    ("pane_border_color", border_color),
-                                ],
-                            )),
-                            None => lines.push(format!("{pane}")),
-                        }
+                        lines.push(match &format {
+                            Some(format) => pane_format_row(guard, w, leaf, pane, format),
+                            None => pane.to_string(),
+                        });
                     }
                 }
             }
@@ -188,10 +211,6 @@ pub(super) fn cmd_list_panes(
         let Some(window) = guard.window(window_id) else {
             return Outcome::err(ctx, &MuxError::NoSuchWindow(window_id).to_string());
         };
-        let session_vars = guard
-            .session_of_window(window_id)
-            .and_then(|s| guard.session(s))
-            .map(|s| (s.id.to_string(), s.name.clone()));
         let body = window
             .panes()
             .into_iter()
@@ -199,31 +218,7 @@ pub(super) fn cmd_list_panes(
             .map(|(leaf, pane)| {
                 let marker = if pane == window.active { '*' } else { '-' };
                 match &format {
-                    Some(format) => {
-                        // Owned id spellings: the vars vec borrows them past
-                        // the push statements.
-                        let window_id = window.id.to_string();
-                        let pane_id = pane.to_string();
-                        let pane_leaf = leaf.to_string();
-                        let (pane_title, pane_dead, pane_exit_code) =
-                            pane_lifecycle_vars(guard, pane);
-                        let mut vars: Vec<(&str, &str)> = Vec::new();
-                        if let Some((sid, sname)) = &session_vars {
-                            vars.push(("session_id", sid.as_str()));
-                            vars.push(("session_name", sname.as_str()));
-                        }
-                        vars.push(("window_id", window_id.as_str()));
-                        vars.push(("window_name", window.name.as_str()));
-                        vars.push(("pane_id", pane_id.as_str()));
-                        vars.push(("pane_active", if pane == window.active { "1" } else { "0" }));
-                        vars.push(("pane_leaf", pane_leaf.as_str()));
-                        vars.push(("pane_dead", pane_dead.as_str()));
-                        vars.push(("pane_exit_code", pane_exit_code.as_str()));
-                        vars.push(("pane_title", pane_title.as_str()));
-                        vars.push(("pane_user_title", pane_user_title(guard, pane)));
-                        vars.push(("pane_border_color", pane_border_color(guard, pane)));
-                        super::format_expansion(format, &vars)
-                    }
+                    Some(format) => pane_format_row(guard, window, leaf, pane, format),
                     None => format!("{pane} {leaf} {marker}"),
                 }
             })
@@ -372,6 +367,7 @@ pub(super) fn resolve_start_dir(start_dir: Option<&str>) -> (Option<PathBuf>, Op
     (home.is_dir().then_some(home), note)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn cmd_split_window(
     ctx: &Ctx<'_>,
     target: AnyTarget,
