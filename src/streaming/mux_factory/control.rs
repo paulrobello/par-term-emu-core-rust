@@ -9,6 +9,91 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How often a blocked input write looks at whether it is still wanted.
+const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// The connection a mirror's input goes out on, apart from the one its drain
+/// reads. The daemon runs `send-keys` on the connection's reader thread, and
+/// that blocks while the program does not read its input (STREAMSTATE-02).
+pub(super) struct InputConn {
+    writer: LocalStream,
+    stopped: Arc<AtomicBool>,
+}
+
+impl InputConn {
+    pub(super) fn open(socket: &std::path::Path) -> io::Result<Self> {
+        use interprocess::local_socket::traits::Stream as _;
+        let mut writer = crate::mux::connect_local_stream(socket)?;
+        let reader = writer.try_clone()?;
+        // Named pipes take no timeout; there a blocked write just blocks.
+        let _ = writer.set_send_timeout(Some(INPUT_SEND_TIMEOUT));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopped);
+        std::thread::Builder::new()
+            .name("mux-input-reader".to_string())
+            .spawn(move || discard_replies(reader, &stop))?;
+        // An older daemon refuses the flag and pushes output to be discarded.
+        writeln!(writer, "{}", crate::mux::client::COMMAND_ONLY_PRELUDE)?;
+        Ok(Self { writer, stopped })
+    }
+
+    /// Write all of `bytes`, waiting as long as `abandoned` says no.
+    pub(super) fn send(
+        &mut self,
+        mut bytes: &[u8],
+        abandoned: impl Fn() -> bool,
+    ) -> io::Result<()> {
+        use io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+        while !bytes.is_empty() {
+            match self.writer.write(bytes) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(sent) => bytes = &bytes[sent..],
+                Err(err) if matches!(err.kind(), Interrupted | TimedOut | WouldBlock) => {
+                    if abandoned() {
+                        return Err(io::ErrorKind::BrokenPipe.into());
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for InputConn {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        // The reply wakes the reader so it can stop.
+        let _ = writeln!(self.writer, "list-panes");
+    }
+}
+
+/// Read the input connection so the daemon never evicts it, logging the
+/// commands it refused: a rejected `send-keys` has no other trace.
+fn discard_replies(stream: LocalStream, stopped: &AtomicBool) {
+    let mut reply = Vec::new();
+    // The first reply is the prelude's.
+    let mut blocks = 0usize;
+    for line in BufReader::new(stream).split(b'\n') {
+        let Ok(line) = line else { break };
+        if stopped.load(Ordering::Relaxed) {
+            break;
+        }
+        if line.starts_with(b"%begin") {
+            blocks += 1;
+            reply.clear();
+        } else if line.starts_with(b"%error") && blocks > 1 {
+            crate::debug_error!(
+                "STREAMING",
+                "mux daemon rejected pane input: {}",
+                reply.join(" | ")
+            );
+        } else if !line.starts_with(b"%") && reply.len() < 4 {
+            reply.push(String::from_utf8_lossy(&line).into_owned());
+        }
+    }
+}
+
 /// Daemon lines buffered between the reader thread and their consumer. When
 /// full, the reader stops reading and the socket pushes back on the daemon,
 /// as it did when the drain read the socket directly.
