@@ -22,6 +22,7 @@ impl StreamingServer {
             stream,
             params,
             GlobalClientGuard { server: self },
+            Progress::default(),
             "test",
             None,
         )
@@ -34,6 +35,7 @@ impl StreamingServer {
         mut ws_stream: tokio_tungstenite::WebSocketStream<S>,
         params: &ConnectionParams,
         global_guard: GlobalClientGuard<'_>,
+        progress: Progress,
         label: &'static str,
         peer: Option<std::net::SocketAddr>,
     ) -> Result<()>
@@ -63,22 +65,25 @@ impl StreamingServer {
                     message: short,
                     code: Some("session_refused".to_string()),
                 };
-                if let Ok(bytes) = encode_server_message(&refusal) {
-                    let _ = ws_stream.send(Message::Binary(bytes.into())).await;
-                }
-                let _ = ws_stream
-                    .send(Message::Close(Some(
-                        tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                            code: CloseCode::Iana(1013),
-                            reason: "session refused".into(),
-                        },
-                    )))
-                    .await;
+                self.send_bounded(&progress, async {
+                    if let Ok(bytes) = encode_server_message(&refusal) {
+                        let _ = ws_stream.send(Message::Binary(bytes.into())).await;
+                    }
+                    let _ = ws_stream
+                        .send(Message::Close(Some(
+                            tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                                code: CloseCode::Iana(1013),
+                                reason: "session refused".into(),
+                            },
+                        )))
+                        .await;
+                })
+                .await;
                 return Err(prepare_err);
             }
         };
         let client = Client::new(ws_stream, read_only);
-        self.run_ws_session(client, session, read_only, label, peer)
+        self.run_ws_session(client, progress, session, read_only, label, peer)
             .await
     }
 
@@ -169,12 +174,22 @@ impl StreamingServer {
     /// Client messages are dispatched via [`Self::handle_client_message`].
     pub(super) async fn run_ws_session<T: WsTransport>(
         self: &Arc<Self>,
-        mut client: T,
+        transport: T,
+        progress: Progress,
         session: Arc<StreamSessionState>,
         read_only: bool,
         transport_label: &'static str,
         peer: Option<std::net::SocketAddr>,
     ) -> Result<()> {
+        let mut client = Bounded {
+            inner: transport,
+            progress,
+            limit: stall::send_stall_limit(
+                Keepalive::new(self.config.keepalive_interval).deadline(),
+            ),
+            shutdown: self.shutdown.subscribe(),
+            stalled: false,
+        };
         let client_id = client.id();
         struct ViewerGuard(Arc<StreamSessionState>, uuid::Uuid);
         impl Drop for ViewerGuard {
@@ -378,6 +393,9 @@ impl StreamingServer {
                                     );
                                 }
                             }
+                            if client.stalled() {
+                                break;
+                            }
                         }
                         None => {
                             crate::debug_info!("STREAMING", "{} {} disconnected from session {}", transport_label, client_id, session.id);
@@ -425,6 +443,9 @@ impl StreamingServer {
                                 if client.send(frame).await.is_err() {
                                     break;
                                 }
+                            }
+                            if client.stalled() {
+                                break;
                             }
                             // Dropped messages may include roster deltas or
                             // tree pushes: resync both. Every snapshot is a
@@ -582,6 +603,7 @@ impl StreamingServer {
         self: &Arc<Self>,
         mut socket: axum::extract::ws::WebSocket,
         params: ConnectionParams,
+        progress: Progress,
         peer: Option<std::net::SocketAddr>,
     ) -> Result<()> {
         // Reserve the global client slot BEFORE resolving or creating a
@@ -593,12 +615,14 @@ impl StreamingServer {
             // over-cap refusal is a close frame with a status, not a TCP
             // reset.
             use axum::extract::ws::Message as AxumMessage;
-            let _ = socket
-                .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+            self.send_bounded(
+                &progress,
+                socket.send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
                     code: 1013,
                     reason: "server full".into(),
-                })))
-                .await;
+                }))),
+            )
+            .await;
             return Err(StreamingError::MaxClientsReached);
         }
         let prepared = self
@@ -613,15 +637,18 @@ impl StreamingServer {
                     message: refusal_reason(&prepare_err),
                     code: Some("session_refused".to_string()),
                 };
-                if let Ok(bytes) = encode_server_message(&refusal) {
-                    let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
-                }
-                let _ = socket
-                    .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                        code: 1013,
-                        reason: "session refused".into(),
-                    })))
-                    .await;
+                self.send_bounded(&progress, async {
+                    if let Ok(bytes) = encode_server_message(&refusal) {
+                        let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
+                    }
+                    let _ = socket
+                        .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                            code: 1013,
+                            reason: "session refused".into(),
+                        })))
+                        .await;
+                })
+                .await;
                 return Err(prepare_err);
             }
         };
@@ -630,8 +657,22 @@ impl StreamingServer {
             socket,
             heard: false,
         };
-        self.run_ws_session(transport, session, read_only, "Axum WebSocket", peer)
-            .await
+        self.run_ws_session(
+            transport,
+            progress,
+            session,
+            read_only,
+            "Axum WebSocket",
+            peer,
+        )
+        .await
+    }
+
+    /// The stall bound for the frames sent outside the session loop.
+    pub(super) async fn send_bounded<F: std::future::Future>(&self, progress: &Progress, send: F) {
+        let limit =
+            stall::send_stall_limit(Keepalive::new(self.config.keepalive_interval).deadline());
+        let _ = stall::while_progressing(send, progress, limit, &self.shutdown.subscribe()).await;
     }
 }
 

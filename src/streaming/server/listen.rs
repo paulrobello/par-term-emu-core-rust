@@ -228,9 +228,10 @@ impl StreamingServer {
         // on open connections; the grace bounds a connection that never
         // finishes its request.
         let signal = Arc::clone(&self);
+        let app = app.layer(axum::middleware::from_fn(stall::peer_info_middleware));
         let serve = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            stall::ProgressListener(listener),
+            app.into_make_service_with_connect_info::<stall::PeerInfo>(),
         )
         .with_graceful_shutdown(async move { signal.shutdown_requested().await })
         .into_future();
@@ -298,10 +299,13 @@ impl StreamingServer {
                 .map_err(|e| {
                     StreamingError::ServerError(format!("Failed to hand over the listener: {}", e))
                 })?;
-            axum_server::from_tcp_rustls(listener, rustls_config)
+            let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(rustls_config)
+                .acceptor(stall::ProgressAcceptor);
+            axum_server::from_tcp(listener)
                 .map_err(|e| {
                     StreamingError::ServerError(format!("Failed to bind TLS listener: {}", e))
                 })?
+                .acceptor(acceptor)
                 .handle(handle)
                 .serve(service)
                 .await
@@ -377,7 +381,7 @@ impl StreamingServer {
         label: &'static str,
     ) -> Result<()>
     where
-        U: Fn(TcpStream) -> Fut + Send + Sync + 'static,
+        U: Fn(ProgressIo<TcpStream>) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = std::io::Result<S>> + Send + 'static,
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -395,9 +399,7 @@ impl StreamingServer {
                 write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
                 continue;
             }
-            if let Err(e) = stream.set_nodelay(true) {
-                crate::debug_error!("STREAMING", "Failed to set TCP_NODELAY: {}", e);
-            }
+            stall::set_nodelay(&stream);
             crate::debug_info!("STREAMING", "New {} connection from {}", label, addr);
             let server = Arc::clone(&self);
             let upgrade = Arc::clone(&upgrade);
@@ -435,7 +437,7 @@ impl StreamingServer {
         upgrade: &U,
         label: &'static str,
     ) where
-        U: Fn(TcpStream) -> Fut,
+        U: Fn(ProgressIo<TcpStream>) -> Fut,
         Fut: std::future::Future<Output = std::io::Result<S>>,
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     {
@@ -444,6 +446,8 @@ impl StreamingServer {
         // the oldest handshake is dropped, and the viewer slot is reserved
         // only once the handshake (and its auth) succeeded.
         let evicted = self.admit_handshake();
+        let stream = ProgressIo::new(stream);
+        let progress = stream.progress();
         let mut stream = tokio::select! {
             _ = evicted => {
                 log::warn!(
@@ -567,12 +571,14 @@ impl StreamingServer {
                 addr
             );
             let mut ws_stream = ws_stream;
-            let _ = ws_stream
-                .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            self.send_bounded(
+                &progress,
+                ws_stream.close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
                     code: 1013.into(),
                     reason: "server full".into(),
-                }))
-                .await;
+                })),
+            )
+            .await;
             return;
         }
         let global_guard = GlobalClientGuard { server: self };
@@ -580,7 +586,14 @@ impl StreamingServer {
         let query_str = uri_query.lock().take();
         let params = ConnectionParams::from_uri_query(query_str.as_deref());
         if let Err(e) = self
-            .handle_ws_connection(ws_stream, &params, global_guard, label, Some(addr))
+            .handle_ws_connection(
+                ws_stream,
+                &params,
+                global_guard,
+                progress,
+                label,
+                Some(addr),
+            )
             .await
         {
             // IMP-002/ST-020: a refused session (unknown pane, unreachable

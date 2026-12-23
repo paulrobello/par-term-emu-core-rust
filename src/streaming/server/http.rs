@@ -1162,6 +1162,7 @@ pub(super) async fn ws_handler(
     axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
     headers: axum::http::HeaderMap,
     connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    progress: Option<axum::Extension<Progress>>,
     axum::extract::State(server): axum::extract::State<Arc<StreamingServer>>,
 ) -> impl axum::response::IntoResponse {
     use axum::http::StatusCode;
@@ -1207,10 +1208,14 @@ pub(super) async fn ws_handler(
         );
         return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "server full").into_response();
     }
+    let progress = progress.map(|axum::Extension(p)| p).unwrap_or_default();
     ws.max_message_size(WS_MAX_MESSAGE_SIZE)
         .max_frame_size(WS_MAX_FRAME_SIZE)
         .on_upgrade(move |socket| async move {
-            if let Err(e) = server.handle_axum_websocket(socket, params, peer).await {
+            if let Err(e) = server
+                .handle_axum_websocket(socket, params, progress, peer)
+                .await
+            {
                 crate::debug_error!("STREAMING", "WebSocket handler error: {}", e);
             }
         })

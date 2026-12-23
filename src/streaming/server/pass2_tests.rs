@@ -6,6 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
 
 const BASIC: &str = "Authorization: Basic dXNlcjpwYXNz\r\n"; // user:pass
 
@@ -517,5 +518,134 @@ async fn the_refusal_names_the_preset() {
         let _ = socket
             .send(tokio_tungstenite::tungstenite::Message::Close(None))
             .await;
+    }
+}
+
+/// Upgrade a `/ws` connection and never read from it again.
+async fn stalled_viewer(running: &Running, extra: &str) -> TcpStream {
+    let (head, stream) = open(running, upgrade("/ws", running.port, extra)).await;
+    assert_eq!(status(&head), "101", "{head}");
+    stream
+}
+
+/// Output that compression cannot shrink, so it fills the socket buffers.
+fn noise(len: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect()
+}
+
+/// Broadcast far more than loopback socket buffers hold.
+async fn flood(server: &StreamingServer) {
+    let data = noise(512 * 1024);
+    for _ in 0..40 {
+        server.broadcast(ServerMessage::output(data.clone()));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// STREAMCONN-03
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewer_that_stops_reading_is_dropped() {
+    for enable_http in [false, true] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 1;
+        });
+        let _stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        flood(&running.server).await;
+        settles_at(&running.server, 0, Duration::from_secs(40)).await;
+        let session = running.server.default_session().expect("default session");
+        assert_eq!(session.client_count(), 0, "http={enable_http}");
+    }
+}
+
+/// STREAMCONN-03: shutdown must not wait for the peer to read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_viewer_that_stopped_reading() {
+    for enable_http in [false, true] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 0;
+        });
+        let _stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        flood(&running.server).await;
+        running.server.shutdown("bye".to_string());
+        settles_at(&running.server, 0, Duration::from_secs(8)).await;
+    }
+}
+
+/// Send one frame to a fresh viewer and return the server's close code, or
+/// `None` when it answers a following ping instead of closing.
+async fn close_code_for(running: &Running, frame: Message) -> Option<u16> {
+    let url = format!("ws://127.0.0.1:{}/ws", running.port);
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.expect("dial");
+    ws.send(frame).await.expect("frame");
+    // An answered `ping` client message shows the connection survived.
+    let ping = crate::streaming::proto::encode_client_message(&ClientMessage::Ping).expect("ping");
+    let _ = ws.send(Message::Binary(ping.into())).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(message)) = ws.next().await {
+            match message {
+                Message::Close(frame) => return frame.map(|f| u16::from(f.code)),
+                Message::Binary(data) => {
+                    if matches!(
+                        crate::streaming::proto::decode_server_message(&data),
+                        Ok(ServerMessage::Pong)
+                    ) {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("socket ended without a close frame or a pong");
+    })
+    .await
+    .expect("answer")
+}
+
+/// STREAMCONN-20: both transports answer a bad frame the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undecodable_frames_close_with_the_documented_code() {
+    let bomb = {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(vec![1u8], flate2::Compression::default());
+        encoder
+            .write_all(&vec![
+                0u8;
+                crate::streaming::proto::MAX_DECOMPRESSED_SIZE + 1
+            ])
+            .expect("compress");
+        encoder.finish().expect("compress")
+    };
+    for enable_http in [false, true] {
+        let running = start(|c| c.enable_http = enable_http);
+        let cases = [
+            (
+                Message::Binary(vec![0, 0xff, 0xff, 0xff].into()),
+                Some(1007),
+            ),
+            (Message::Binary(bomb.clone().into()), Some(1009)),
+            // ST-019 and the pardeck text frame: both are skipped.
+            (Message::Binary(vec![0].into()), None),
+            (Message::Text("probe".into()), None),
+        ];
+        for (index, (frame, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                close_code_for(&running, frame).await,
+                expected,
+                "http={enable_http} case {index}"
+            );
+        }
     }
 }
