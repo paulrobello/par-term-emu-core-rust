@@ -2573,7 +2573,10 @@ mod overlap_tests {
                         barrier.wait();
                         let record = |result: PyResult<()>| {
                             if let Err(e) = result {
-                                errors.lock().push(e.to_string());
+                                // Formatted first: `str()` can hand the GIL to
+                                // a thread that then blocks on this mutex.
+                                let message = e.to_string();
+                                errors.lock().push(message);
                             }
                         };
                         if worker < 4 {
