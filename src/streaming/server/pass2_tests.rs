@@ -519,3 +519,65 @@ async fn the_refusal_names_the_preset() {
             .await;
     }
 }
+
+/// Upgrade a `/ws` connection and never read from it again.
+async fn stalled_viewer(running: &Running, extra: &str) -> TcpStream {
+    let (head, stream) = open(running, upgrade("/ws", running.port, extra)).await;
+    assert_eq!(status(&head), "101", "{head}");
+    stream
+}
+
+/// Output that compression cannot shrink, so it fills the socket buffers.
+fn noise(len: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect()
+}
+
+/// Broadcast far more than loopback socket buffers hold.
+async fn flood(server: &StreamingServer) {
+    let data = noise(512 * 1024);
+    for _ in 0..40 {
+        server.broadcast(ServerMessage::output(data.clone()));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// STREAMCONN-03
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewer_that_stops_reading_is_dropped() {
+    for enable_http in [false, true] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 1;
+        });
+        let _stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        flood(&running.server).await;
+        settles_at(&running.server, 0, Duration::from_secs(40)).await;
+        let session = running.server.default_session().expect("default session");
+        assert_eq!(session.client_count(), 0, "http={enable_http}");
+    }
+}
+
+/// STREAMCONN-03: shutdown must not wait for the peer to read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_ends_a_viewer_that_stopped_reading() {
+    for enable_http in [false, true] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 0;
+        });
+        let _stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        flood(&running.server).await;
+        running.server.shutdown("bye".to_string());
+        settles_at(&running.server, 0, Duration::from_secs(8)).await;
+    }
+}
