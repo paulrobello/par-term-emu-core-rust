@@ -76,6 +76,10 @@ pub(super) fn rfc6455_handshake_header_error(
 /// `HttpResponse<Option<String>>` — we cannot box or shrink it without
 /// violating the external API contract.
 #[allow(clippy::type_complexity, clippy::result_large_err)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per auth setting the callback captures"
+)]
 pub(super) fn build_ws_header_callback(
     api_key: Option<String>,
     basic_auth: Option<HttpBasicAuthConfig>,
