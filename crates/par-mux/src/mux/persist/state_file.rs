@@ -153,8 +153,8 @@ impl StateLock {
 /// point the operator at the process to stop.
 #[cfg(any(unix, windows))]
 fn lock_holder_pid(lock_path: &Path) -> Option<u32> {
-    fs::read_to_string(lock_path)
-        .ok()?
+    let bytes = super::read::read_state_bytes(lock_path).ok()?;
+    String::from_utf8_lossy(&bytes)
         .lines()
         .next()?
         .trim()

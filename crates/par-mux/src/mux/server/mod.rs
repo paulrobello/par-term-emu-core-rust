@@ -1583,8 +1583,11 @@ fn is_transient_accept_fault(err: &std::io::Error) -> bool {
 /// (the macOS default) is not infinity to the kernel, so a concrete 8192 is
 /// requested in that case instead. Failures are logged and survived — the
 /// raise is headroom, not a guarantee.
+///
+/// Idempotent. Public for the daemon binary, which restores a saved tree
+/// (one spawn per pane) before it binds the server.
 #[cfg(unix)]
-pub(crate) fn raise_nofile_soft_limit() {
+pub fn raise_nofile_soft_limit() {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

@@ -439,3 +439,237 @@ fn restore_revalidates_border_color_and_env_names() {
         Some("keepme")
     );
 }
+
+/// xorshift64: a seeded sequence, so a failure reproduces from its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+fn assert_ratios_sound(tree: &crate::mux::layout::LayoutTree, context: &str) {
+    if let crate::mux::layout::LayoutTree::Split {
+        ratio,
+        first,
+        second,
+        ..
+    } = tree
+    {
+        assert!(
+            ratio.is_finite() && (0.0..=1.0).contains(ratio),
+            "ratio {ratio} {context}"
+        );
+        assert_ratios_sound(first, context);
+        assert_ratios_sound(second, context);
+    }
+}
+
+/// `base` (a [`populated_tree`] state) with its first window laid out as `layout`,
+/// one pane record per leaf.
+fn state_with_layout(base: &PersistState, layout: &crate::mux::layout::LayoutTree) -> PersistState {
+    let mut state = base.clone();
+    state.sessions.truncate(1);
+    state.sessions[0].windows.truncate(1);
+    let window = &mut state.sessions[0].windows[0];
+    let mut template = window.panes[0].clone();
+    // The saved screen is not under test, and hundreds of them parse slowly.
+    template.terminal = None;
+    window.panes = layout
+        .pane_ids()
+        .into_iter()
+        .map(|id| {
+            let mut pane = template.clone();
+            pane.id = id.0;
+            pane
+        })
+        .collect();
+    window.active_pane = window.panes[0].id;
+    window.layout = layout.clone();
+    state
+}
+
+fn load_written(bytes: &[u8]) -> (tempfile::TempDir, Loaded) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("state.json");
+    std::fs::write(&target, bytes).expect("write the state file");
+    let loaded = load_or_quarantine(&target);
+    (dir, loaded)
+}
+
+#[test]
+fn randomly_resized_nested_splits_keep_sound_ratios_and_load_back() {
+    use crate::mux::ids::PaneId;
+    use crate::mux::layout::{LayoutTree, SplitDirection};
+
+    let axes = [SplitDirection::Vertical, SplitDirection::Horizontal];
+    let base = populated_tree().to_persist_state();
+    for seed in 1..=600u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut tree = LayoutTree::leaf(PaneId(0));
+        let panes = 2 + rng.below(6) as u32;
+        for new in 1..panes {
+            let target = PaneId(rng.below(u64::from(new)) as u32);
+            // A mostly-one-axis tree nests same-axis splits, where the
+            // walks recurse.
+            let axis = axes[usize::from(rng.below(4) == 0)];
+            let ratio = (1 + rng.below(99)) as f32 / 100.0;
+            tree.split_pane(target, PaneId(new), axis, ratio)
+                .expect("split");
+        }
+        for step in 0..60 {
+            let target = PaneId(rng.below(u64::from(panes)) as u32);
+            let axis = axes[rng.below(2) as usize];
+            let extent = rng.below(30) as usize;
+            if rng.below(2) == 0 {
+                let delta = rng.below(61) as i32 - 30;
+                let side = rng.below(2) == 0;
+                tree.set_leaf_extent_toward(target, axis, delta, extent, side)
+                    .expect("relative resize");
+            } else {
+                tree.set_leaf_extent(target, axis, rng.below(40) as u16, extent)
+                    .expect("absolute resize");
+            }
+            assert_ratios_sound(&tree, &format!("seed {seed} step {step}: {tree:?}"));
+        }
+        let state = state_with_layout(&base, &tree);
+        let bytes = serde_json::to_vec(&state).expect("serialize");
+        let (_dir, loaded) = load_written(&bytes);
+        let Loaded::State(loaded) = loaded else {
+            panic!("seed {seed}: the saved tree did not load: {loaded:?}");
+        };
+        assert_eq!(
+            loaded.sessions[0].windows[0].layout, tree,
+            "seed {seed}: the tree changed across save and load"
+        );
+    }
+}
+
+/// A file an earlier daemon wrote with a NaN (`null`) or out-of-range ratio
+/// still loads, every pane restored.
+#[test]
+fn a_damaged_split_ratio_is_repaired_on_load() {
+    use crate::mux::ids::PaneId;
+    use crate::mux::layout::{LayoutTree, SplitDirection};
+
+    let base = populated_tree().to_persist_state();
+    for (damaged, repaired) in [
+        (serde_json::Value::Null, 0.5),
+        (serde_json::json!(1.75), 1.0),
+        (serde_json::json!(-3.0), 0.0),
+    ] {
+        let mut tree = LayoutTree::leaf(PaneId(0));
+        tree.split_pane(PaneId(0), PaneId(1), SplitDirection::Vertical, 0.5)
+            .expect("split");
+        tree.split_pane(PaneId(1), PaneId(2), SplitDirection::Vertical, 0.25)
+            .expect("split");
+        let mut value = serde_json::to_value(state_with_layout(&base, &tree)).expect("serialize");
+        let inner = value
+            .pointer_mut("/sessions/0/windows/0/layout/Split/second/Split/ratio")
+            .expect("the inner ratio");
+        *inner = damaged.clone();
+        let (dir, loaded) = load_written(&serde_json::to_vec(&value).expect("bytes"));
+        let Loaded::State(state) = loaded else {
+            panic!("ratio {damaged}: the state did not load: {loaded:?}");
+        };
+        assert!(
+            !std::fs::read_dir(dir.path())
+                .expect("list")
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains("quarantine")),
+            "ratio {damaged}: the file was quarantined"
+        );
+        let LayoutTree::Split { second, .. } = &state.sessions[0].windows[0].layout else {
+            panic!("the outer split survives");
+        };
+        let LayoutTree::Split { ratio, .. } = second.as_ref() else {
+            panic!("the inner split survives");
+        };
+        assert_eq!(*ratio, repaired, "ratio {damaged}");
+        let restored = MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default()))
+            .expect("restores");
+        assert_eq!(restored.panes.len(), 3, "ratio {damaged}");
+    }
+}
+
+/// A FIFO blocks whoever opens it, so it must be refused unopened. Runs
+/// `read` on its own thread and fails at a deadline if it never returns.
+#[cfg(unix)]
+fn returns_despite_a_fifo(what: &str, read: impl FnOnce() + Send + 'static) {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        read();
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} blocked on a FIFO"));
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &std::path::Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo {}", path.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_env_sidecar_is_quarantined_instead_of_blocking_the_load() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    let store = super::env_store::env_store_dir(&target);
+    std::fs::create_dir_all(&store).expect("env store");
+    let mut state = populated_tree().to_persist_state();
+    let sidecar = store.join(format!("session-{}.json", state.sessions[0].id));
+    mkfifo(&sidecar);
+
+    let fifo = sidecar.clone();
+    returns_despite_a_fifo("attaching the env sidecars", move || {
+        super::env_store::attach_env_sidecars(&mut state, &target);
+    });
+    assert!(!fifo.exists(), "the FIFO was moved aside");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_recovery_tier_does_not_block_the_grid_gc() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&super::save::lastgood_path(&target));
+    returns_despite_a_fifo("the grid gc", move || {
+        super::grid_store::gc_grid_files(&target, &Default::default());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_last_good_path_does_not_block_a_save() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&super::save::lastgood_path(&target));
+    let tree = populated_tree();
+    let state = tree.to_persist_state();
+    let saved = target.clone();
+    returns_despite_a_fifo("the save", move || {
+        write_state(&state, &saved).expect("the save succeeds");
+    });
+    assert!(target.is_file(), "the state file was written");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_lock_path_does_not_block_the_claim() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&dir.path().join("default.state.json.lock"));
+    returns_despite_a_fifo("the state claim", move || {
+        let _ = super::acquire_state_lock(&target);
+    });
+}
