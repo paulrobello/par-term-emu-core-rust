@@ -85,12 +85,13 @@ pub(super) fn cmd_new_session(
     // until the insert lands. The workspace target resolves here (under
     // the lock, against the tree): an unknown one fails the command before
     // anything spawns.
-    let (name, plan, factory) = {
+    let (name, plan, factory, lazy_workspace) = {
         let mut guard = ctx.tree.lock();
         // A nameless new-session takes the lowest unused numeric name
         // (tmux's default), so repeated nameless creates keep working
         // under the unique-names rule.
         let name = name.unwrap_or_else(|| guard.next_session_name());
+        let lazy = workspace.is_none() && guard.active_workspace().is_none();
         let workspace_id = match guard.resolve_new_session_workspace(workspace) {
             Ok(id) => id,
             Err(err) => return Outcome::err(ctx, &err.to_string()),
@@ -107,7 +108,7 @@ pub(super) fn cmd_new_session(
             plan = plan.with_window_name(window_name);
         }
         let plan = plan.with_cwd(cwd).with_detached(detached);
-        (name, plan, guard.factory())
+        (name, plan, guard.factory(), lazy.then_some(workspace_id))
     };
     let window_id = plan.window_id;
     let first_pane_id = plan.pane_id;
@@ -141,7 +142,14 @@ pub(super) fn cmd_new_session(
                 name,
             })
         }
-        Err(err) => Outcome::err(ctx, &err.to_string()),
+        Err(err) => {
+            if let Some(id) = lazy_workspace {
+                crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                    tree.discard_empty_workspace(id, None)
+                });
+            }
+            Outcome::err(ctx, &err.to_string())
+        }
     }
 }
 
@@ -382,7 +390,7 @@ pub(super) fn cmd_new_workspace(
     // select+land the client runs after the create has something to
     // land on (the manual-pass report: a created workspace highlighted
     // in the side panel while the view stayed on the old one's tabs).
-    let (id, plan, factory) = {
+    let (id, previous, plan, factory) = {
         let mut guard = ctx.tree.lock();
         // Workspace names and session names are different namespaces: the
         // workspace always keeps the requested name, and only the first
@@ -416,6 +424,7 @@ pub(super) fn cmd_new_workspace(
                 candidate
             }
         };
+        let previous = guard.active_workspace();
         let id = if detached {
             guard.new_workspace_detached(&ws_name)
         } else {
@@ -423,6 +432,7 @@ pub(super) fn cmd_new_workspace(
         };
         (
             id,
+            previous,
             guard
                 .begin_session_at(
                     id,
@@ -453,7 +463,12 @@ pub(super) fn cmd_new_workspace(
             }
             result
         }
-        Err(err) => Outcome::err(ctx, &err.to_string()),
+        Err(err) => {
+            crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                tree.discard_empty_workspace(id, previous)
+            });
+            Outcome::err(ctx, &err.to_string())
+        }
     }
 }
 

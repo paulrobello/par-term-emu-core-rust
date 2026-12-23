@@ -111,7 +111,7 @@ fn open_link_workspace(
     detached: bool,
 ) -> Result<Opened, String> {
     let checkout = link.checkout.clone();
-    let (id, plan, factory) = {
+    let (id, previous, plan, factory) = {
         let mut guard = ctx.tree.lock();
         if let Some(id) = guard.workspace_for_checkout(&checkout) {
             return Ok(Opened {
@@ -120,6 +120,7 @@ fn open_link_workspace(
             });
         }
         let name = unique_name(&guard, name);
+        let previous = guard.active_workspace();
         let id = if detached {
             guard.new_workspace_detached(&name)
         } else {
@@ -134,7 +135,7 @@ fn open_link_workspace(
             .with_window_name("1")
             .with_cwd(Some(checkout))
             .with_detached(detached);
-        (id, plan, guard.factory())
+        (id, previous, plan, guard.factory())
     };
     let window = plan.window_id;
     match spawn_and_wire(ctx, &*factory, plan, None, None) {
@@ -145,7 +146,9 @@ fn open_link_workspace(
         Err(err) => {
             // A workspace with no session cannot be landed on; do not
             // leave one behind.
-            let _ = ctx.tree.lock().kill_workspace(id);
+            crate::mux::tree::with_tree_mut(ctx.tree, |tree| {
+                tree.discard_empty_workspace(id, previous)
+            });
             Err(err.to_string())
         }
     }

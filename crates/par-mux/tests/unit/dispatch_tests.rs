@@ -4799,3 +4799,78 @@ fn load_layout_keeps_the_daemons_own_state() {
         Some(F::REQUIRED | F::ROUND)
     );
 }
+
+/// Refuses every spawn, as a daemon at its descriptor or process limit does.
+struct RefusingFactory;
+
+impl PaneFactory for RefusingFactory {
+    fn create_pane(
+        &self,
+        _id: PaneId,
+        _cols: u16,
+        _rows: u16,
+        _command: Option<&str>,
+        _context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        Err(MuxError::FdReserveSpent)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// A create whose first pane cannot spawn leaves no workspace behind and the
+/// active workspace where it was.
+#[test]
+fn a_failed_create_leaves_the_workspaces_as_they_were() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(RefusingFactory))));
+    let clients = Arc::new(Mutex::new(Vec::new()));
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let run = |line: &str| {
+        let command = crate::mux::command::parse_command(line).expect("parses");
+        let reply = dispatch_command(command, &ctx, None, None);
+        assert!(reply.contains("%error"), "{line}: {reply}");
+    };
+    let workspaces = || {
+        let guard = tree.lock();
+        let mut ids = guard.workspaces();
+        ids.sort();
+        (ids, guard.active_workspace())
+    };
+
+    // An empty daemon: neither verb leaves the workspace it made.
+    run("new-workspace -n x");
+    assert_eq!(workspaces(), (Vec::new(), None), "new-workspace");
+    run("new-session -s s");
+    assert_eq!(workspaces(), (Vec::new(), None), "new-session");
+
+    // Two workspaces, the active one not the lowest id.
+    let (first, second) = {
+        let mut guard = tree.lock();
+        (guard.new_workspace("a"), guard.new_workspace("b"))
+    };
+    run("new-workspace -n x");
+    run("new-workspace -d -n y");
+    run("new-session -s s");
+    assert_eq!(workspaces(), (vec![first, second], Some(second)));
+}
