@@ -49,6 +49,7 @@ pub enum LayoutTree {
         /// Split orientation.
         direction: SplitDirection,
         /// Fraction (0.0–1.0) of the split's extent given to `first`.
+        #[cfg_attr(feature = "serde", serde(deserialize_with = "deserialize_ratio"))]
         ratio: f32,
         /// First child (left for `Vertical`, top for `Horizontal`).
         first: Box<LayoutTree>,
@@ -190,6 +191,46 @@ pub enum ExtentOutcome {
     /// The target spans the axis outright — no divider of that orientation
     /// encloses it, so its extent is the window's, not the pane's to set.
     SpansAxis,
+}
+
+/// `ratio` as a split may store it: finite and within 0..=1. A non-finite
+/// value has no meaning to keep, so it becomes an even split.
+fn sound_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Repairs a saved ratio: an earlier daemon could store NaN, which JSON
+/// carries as `null`.
+#[cfg(feature = "serde")]
+fn deserialize_ratio<'de, D: serde::Deserializer<'de>>(de: D) -> Result<f32, D::Error> {
+    let ratio: Option<f32> = serde::Deserialize::deserialize(de)?;
+    Ok(sound_ratio(ratio.unwrap_or(f32::NAN)))
+}
+
+/// Re-divide a split whose extent along its own axis became `extent`: the
+/// child away from the moved boundary (`first` when `keep_first`) keeps
+/// `keep` cells, as far as every pane on both sides still has one. An extent
+/// too small for them all leaves the ratio as it was.
+fn keep_far_extent(
+    ratio: &mut f32,
+    extent: usize,
+    keep: usize,
+    keep_first: bool,
+    (min_first, min_second): (usize, usize),
+) {
+    if extent == 0 || extent < min_first + min_second {
+        return;
+    }
+    let first = if keep_first {
+        keep
+    } else {
+        extent.saturating_sub(keep)
+    };
+    *ratio = first.clamp(min_first, extent - min_second) as f32 / extent as f32;
 }
 
 /// A split's children's extents along its axis: `ratio` divides the
@@ -443,7 +484,7 @@ impl LayoutTree {
             LayoutTree::Pane(id) if *id == target => {
                 *self = LayoutTree::Split {
                     direction,
-                    ratio,
+                    ratio: sound_ratio(ratio),
                     first: Box::new(LayoutTree::Pane(target)),
                     second: Box::new(LayoutTree::Pane(new_pane)),
                 };
@@ -565,7 +606,7 @@ impl LayoutTree {
     /// occupies. Returns [`NoSuchLeaf`] if `target` is absent or borders no
     /// split directly (a single-pane tree).
     pub fn set_bordering_share(&mut self, target: PaneId, share: f32) -> Result<(), NoSuchLeaf> {
-        let clamped = share.clamp(0.0, 1.0);
+        let clamped = sound_ratio(share);
         match self {
             LayoutTree::Pane(_) => Err(NoSuchLeaf(target)),
             LayoutTree::Split {
@@ -792,22 +833,15 @@ impl LayoutTree {
                         } else {
                             off_new as f32 / extent
                         };
+                        let (path_old, path_new) = (path_old as usize, path_new as usize);
+                        let off_old = axis_extent - path_old;
+                        let off_new = axis_extent - path_new;
                         if path_is_first {
-                            first.set_leaf_extent_funnel(target, axis, delta, path_new as usize);
-                            second.absorb_delta(
-                                axis,
-                                -(delta as i64),
-                                off_new.max(0) as usize,
-                                true,
-                            );
+                            first.set_leaf_extent_funnel(target, axis, path_old, path_new);
+                            second.absorb_delta(axis, off_old, off_new, true);
                         } else {
-                            second.set_leaf_extent_funnel(target, axis, delta, path_new as usize);
-                            first.absorb_delta(
-                                axis,
-                                -(delta as i64),
-                                off_new.max(0) as usize,
-                                false,
-                            );
+                            second.set_leaf_extent_funnel(target, axis, path_old, path_new);
+                            first.absorb_delta(axis, off_old, off_new, false);
                         }
                         Ok(ExtentOutcome::Adjusted)
                     }
@@ -826,8 +860,8 @@ impl LayoutTree {
         &mut self,
         target: PaneId,
         axis: SplitDirection,
-        delta: i32,
-        extent: usize,
+        extent_old: usize,
+        extent_new: usize,
     ) {
         let LayoutTree::Split {
             direction,
@@ -839,34 +873,35 @@ impl LayoutTree {
             return;
         };
         let along_axis = *direction == axis;
-        // The caller's extent is the post-move one; this level's pre-move
-        // extent recovers the off-path child's pre-move extent.
-        let extent_old = (extent as i64 - delta as i64).max(0) as usize;
+        let in_first = first.contains(target);
         let (first_old, second_old) =
             child_extents(along_axis, *ratio, extent_old, first, second, axis);
-        let in_first = first.contains(target);
-        let (keep_old, take_new) = if along_axis {
-            let keep_old = if in_first { second_old } else { first_old };
-            let take_new = (extent as i64 - keep_old as i64).max(0) as usize;
-            (keep_old, take_new)
-        } else {
-            (0, extent)
-        };
         if along_axis {
-            let new_first = if in_first { take_new } else { keep_old };
-            *ratio = new_first as f32 / extent as f32;
+            let keep = if in_first { second_old } else { first_old };
+            let mins = (first.min_extent(axis), second.min_extent(axis));
+            keep_far_extent(ratio, extent_new, keep, !in_first, mins);
         }
-        let child_extent = if along_axis { take_new } else { extent };
-        let child = if in_first { first } else { second };
-        child.set_leaf_extent_funnel(target, axis, delta, child_extent);
+        let (first_new, second_new) =
+            child_extents(along_axis, *ratio, extent_new, first, second, axis);
+        if in_first {
+            first.set_leaf_extent_funnel(target, axis, first_old, first_new);
+        } else {
+            second.set_leaf_extent_funnel(target, axis, second_old, second_new);
+        }
     }
 
-    /// Distribute the boundary's opposite-side delta (`delta` is this
-    /// subtree's own extent change) into the child touching the moved
-    /// boundary (`near_first`): every level's far child keeps its
-    /// pre-move extent. A cross-axis subtree rescales (its children
-    /// inherit the changed extent).
-    fn absorb_delta(&mut self, axis: SplitDirection, delta: i64, extent: usize, near_first: bool) {
+    /// Distribute the boundary's opposite-side change (this subtree's extent
+    /// went from `extent_old` to `extent_new`) into the child touching the
+    /// moved boundary (`near_first`): every level's far child keeps its
+    /// pre-move extent while the near side has a cell per pane to give. A
+    /// cross-axis subtree rescales (its children inherit the changed extent).
+    fn absorb_delta(
+        &mut self,
+        axis: SplitDirection,
+        extent_old: usize,
+        extent_new: usize,
+        near_first: bool,
+    ) {
         let LayoutTree::Split {
             direction,
             ratio,
@@ -876,19 +911,19 @@ impl LayoutTree {
         else {
             return;
         };
-        let along_axis = *direction == axis;
-        if !along_axis {
+        if *direction != axis {
             return;
         }
-        let extent_old = (extent as i64 - delta).max(0) as usize;
-        let (first_old, second_old) =
-            child_extents(along_axis, *ratio, extent_old, first, second, axis);
-        let keep_old = if near_first { second_old } else { first_old };
-        let take_new = (extent as i64 - keep_old as i64).max(0) as usize;
-        let new_first = if near_first { take_new } else { keep_old };
-        *ratio = new_first as f32 / extent as f32;
-        let child = if near_first { first } else { second };
-        child.absorb_delta(axis, delta, take_new, near_first);
+        let (first_old, second_old) = child_extents(true, *ratio, extent_old, first, second, axis);
+        let keep = if near_first { second_old } else { first_old };
+        let mins = (first.min_extent(axis), second.min_extent(axis));
+        keep_far_extent(ratio, extent_new, keep, !near_first, mins);
+        let (first_new, second_new) = child_extents(true, *ratio, extent_new, first, second, axis);
+        if near_first {
+            first.absorb_delta(axis, first_old, first_new, near_first);
+        } else {
+            second.absorb_delta(axis, second_old, second_new, near_first);
+        }
     }
 
     /// Compute the absolute geometry of every pane in the tree, given the
@@ -1381,6 +1416,50 @@ mod tests {
             tree.set_leaf_extent_toward(PaneId(1), SplitDirection::Vertical, 4, extent, true)
                 .unwrap();
             tree.geometry(0, 0, extent, 2);
+        }
+    }
+
+    /// Every stored ratio is finite and within 0..=1.
+    fn assert_ratios_sound(tree: &LayoutTree, context: &str) {
+        if let LayoutTree::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = tree
+        {
+            assert!(
+                ratio.is_finite() && (0.0..=1.0).contains(ratio),
+                "ratio {ratio} {context}"
+            );
+            assert_ratios_sound(first, context);
+            assert_ratios_sound(second, context);
+        }
+    }
+
+    /// `split-window -t %0 -h; split-window -t %1 -h; split-window -t %1 -h`
+    /// then a relative resize of %0 that leaves the nested split no cells to
+    /// divide.
+    #[test]
+    fn a_relative_resize_never_stores_a_non_finite_ratio() {
+        for (cells, times) in [(20, 1), (5, 4), (2, 10)] {
+            let mut tree = LayoutTree::leaf(PaneId(0));
+            for (target, new) in [(0, 1), (1, 2), (1, 3)] {
+                tree.split_pane(PaneId(target), PaneId(new), SplitDirection::Vertical, 0.5)
+                    .unwrap();
+            }
+            for _ in 0..times {
+                tree.set_leaf_extent_toward(PaneId(0), SplitDirection::Vertical, cells, 80, true)
+                    .unwrap();
+                assert_ratios_sound(&tree, &format!("after -R {cells}: {tree:?}"));
+            }
+            let widths: Vec<usize> = tree
+                .geometry(0, 0, 80, 24)
+                .iter()
+                .map(|g| g.width)
+                .collect();
+            assert_eq!(widths.iter().sum::<usize>(), 80, "{widths:?}");
+            assert!(widths.iter().all(|w| *w > 0), "{widths:?}");
         }
     }
 
