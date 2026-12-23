@@ -442,17 +442,20 @@ pub(super) fn parse_swap_pane(a: &Args<'_>) -> Result<MuxCommand, String> {
 pub(super) fn parse_select_layout(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-t"]);
     let target = a.any_target("-t", "window")?;
-    let mut words = a.args.iter().copied();
+    // Shell words, as the `-t` read above: a quoted target is one word.
+    let rest = a.line.trim_start().strip_prefix(a.name).unwrap_or_default();
+    let mut pos = a.line.len() - rest.len();
     let mut name = None;
-    while let Some(word) = words.next() {
-        if word == "-t" {
-            words.next();
+    while let Some((start, end, word)) = next_shell_word(a.line, pos) {
+        pos = end;
+        if &a.line[start..end] == "-t" {
+            pos = next_shell_word(a.line, pos).map_or(pos, |(_, end, _)| end);
         } else if name.replace(word).is_some() {
             return Err("select-layout takes exactly one layout name".to_string());
         }
     }
     let name = name.ok_or_else(|| "select-layout requires a layout name".to_string())?;
-    let preset = LayoutPreset::parse(name).ok_or_else(|| {
+    let preset = LayoutPreset::parse(&name).ok_or_else(|| {
         format!(
             "select-layout: unknown layout {name} (expected one of even-horizontal, even-vertical, main-horizontal, main-vertical, tiled)"
         )

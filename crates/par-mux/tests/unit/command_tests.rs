@@ -4668,3 +4668,22 @@ fn send_keys_encodes_alt_and_modified_named_keys() {
         assert_eq!(encoded(&format!("send-keys -t %0 {key}")), bytes, "{key}");
     }
 }
+
+#[test]
+fn select_layout_reads_a_quoted_target_with_a_space() {
+    for line in [
+        "select-layout -t 'dev server' tiled",
+        "select-layout tiled -t \"dev server\"",
+    ] {
+        assert_eq!(
+            parse_command(line).unwrap(),
+            MuxCommand::SelectLayout {
+                target: AnyTarget::parse("dev server").unwrap(),
+                preset: LayoutPreset::Tiled,
+            },
+            "{line}"
+        );
+    }
+    assert!(parse_command("select-layout -t 'dev server' tiled extra").is_err());
+    assert!(parse_command("select-layout -t 'dev server'").is_err());
+}
