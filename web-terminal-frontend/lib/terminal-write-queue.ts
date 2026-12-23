@@ -7,22 +7,48 @@
  * before it, never beside it. Consecutive writes coalesce into one write,
  * as the RAF batch did before the queue existed.
  */
-import type { CellBorderUpdate } from '@/lib/proto/terminal_pb';
+import type { CellBorderUpdate, InlineImage } from '@/lib/proto/terminal_pb';
 
 export type QueueItem =
-  | { kind: 'write'; data: string }
+  /**
+   * `restore` marks screen replacement writes, which `pendingChars` leaves
+   * out. `warning` marks the dropped-message warning.
+   */
+  | { kind: 'write'; data: string; restore?: boolean; warning?: boolean; image?: InlineImage }
   | { kind: 'borders'; update: CellBorderUpdate; snapshot: boolean };
 
 export class WriteQueue {
   private items: QueueItem[] = [];
   private draining = false;
+  private pending = 0;
+
+  /** Characters of queued output not yet handed to xterm. */
+  get pendingChars(): number {
+    return this.pending;
+  }
 
   get isEmpty(): boolean {
     return this.items.length === 0 && !this.draining;
   }
 
   push(item: QueueItem): void {
-    this.items.push(item);
+    if (item.kind === 'write' && !item.restore) {
+      this.pending += item.data.length;
+      // Many small frames must not become as many items.
+      const last = this.items.at(-1);
+      if (!item.warning && last?.kind === 'write' && !last.restore && !last.warning) {
+        last.data += item.data;
+        return;
+      }
+    }
+    // A copy: merging writes into the caller's object.
+    this.items.push({ ...item });
+  }
+
+  /** Forget what is queued. A write already handed to xterm still lands. */
+  clear(): QueueItem[] {
+    this.pending = 0;
+    return this.items.splice(0);
   }
 
   /**
@@ -37,7 +63,9 @@ export class WriteQueue {
     const step = (): void => {
       let data = '';
       while (this.items.length > 0 && this.items[0].kind === 'write') {
-        data += (this.items.shift() as { data: string }).data;
+        const item = this.items.shift() as Extract<QueueItem, { kind: 'write' }>;
+        if (!item.restore) this.pending -= item.data.length;
+        data += item.data;
       }
       if (data.length > 0) {
         write(data, step);

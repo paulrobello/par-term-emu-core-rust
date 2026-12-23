@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from urllib.parse import unquote_to_bytes
 
 import pytest
 
@@ -40,12 +41,22 @@ def _read_prompt(fd: int) -> bytes:
     return out
 
 
-def _session(bash: str, home: Path, before: str, lines: list[str]) -> list[bytes]:
-    """Run each line at its own prompt and return what each one produced."""
+def _session(
+    bash: str,
+    home: Path,
+    before: str,
+    lines: list[str],
+    after: str = "",
+    env: dict[str, str] | None = None,
+) -> list[bytes]:
+    """Run each line at its own prompt and return what each one produced.
+
+    ``before`` and ``after`` are rc lines around the ``source`` of the script.
+    """
     import pty
 
     rc = home / "rc"
-    rc.write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n')
+    rc.write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(
@@ -56,6 +67,7 @@ def _session(bash: str, home: Path, before: str, lines: list[str]) -> list[bytes
                 "TERM": "xterm-256color",
                 "PATH": "/usr/bin:/bin",
                 "HISTFILE": str(home / "history"),
+                **(env or {}),
             },
         )
     try:
@@ -95,3 +107,232 @@ def test_command_executed_precedes_output(
     # An empty line has no command to name.
     assert b"\x1b]133;C;\x07" in empty, empty
     assert empty.count(b"\x1b]133;C;") == 1
+
+
+# Names that end an OSC early, or that a file:// URL reads as something else.
+HOSTILE_DIRS = [
+    "a\x1b]52;c;SEk=\x07b",
+    "c#1",
+    "q?x",
+    "a%20b",
+    "with space",
+    "caf\u00e9 \u65e5\u672c",
+    "c1\u009d52;c;SEk=\u009c",
+]
+
+
+def _osc7_path(output: bytes) -> str:
+    """The directory the terminal would record from the last OSC 7."""
+    url = output.rsplit(b"\x1b]7;file://", 1)[1].split(b"\x07", 1)[0]
+    assert all(0x20 < byte < 0x7F for byte in url), url
+    assert b"#" not in url and b"?" not in url, url
+    path = url[url.index(b"/") :]
+    return unquote_to_bytes(path).decode()
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8"])
+@pytest.mark.parametrize("name", HOSTILE_DIRS)
+def test_working_directory_is_percent_encoded(
+    bash: str, locale: str, name: str, tmp_path: Path
+) -> None:
+    home = Path(os.path.realpath(tmp_path))
+    target = home / name
+    target.mkdir()
+    (target / "keep").touch()
+    (home / "link").symlink_to(target)
+    after = 'cd "$HOME/link" && cd -P .'
+    (seen,) = _session(bash, home, "", [""], after=after, env={"LC_ALL": locale})
+
+    assert b"\x1b]52;" not in seen, seen
+    assert b"\xc2\x9d" not in seen.split(b"\x1b]7;")[-1], seen
+    assert _osc7_path(seen) == str(target)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_encoding_leaves_the_locale_alone(bash: str, tmp_path: Path) -> None:
+    (seen,) = _session(
+        bash,
+        tmp_path,
+        "",
+        ["x=$'\\xc3\\xa9'; echo \"LEN=${#x} LC=${LC_ALL}\""],
+        env={"LC_ALL": "en_US.UTF-8"},
+    )
+    assert b"LEN=1 LC=en_US.UTF-8\r\n" in seen, seen
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_command_text_cannot_end_its_marker(bash: str, tmp_path: Path) -> None:
+    # A literal control byte reaches the command line through quoted-insert.
+    ran, user_var = _session(
+        bash,
+        tmp_path,
+        "",
+        [
+            "echo 'w\x16\tx\x16\x07\x16\x1b]52;c;SEk=\x16\x07y\u009dz\u00e9\u65e5\u672c' >/dev/null",
+            "par_term_emu_set_user_var $'k\\a\\e]52;c;SEk=\\a' v",
+        ],
+        env={"LC_ALL": "en_US.UTF-8"},
+    )
+    marker = ran.split(b"\x1b]133;C;", 1)[1].split(b"\x07", 1)[0]
+    assert marker == "echo 'w x]52;c;SEk=yz\u00e9\u65e5\u672c' >/dev/null".encode(), ran
+    assert (
+        b"\x1b]52;"
+        not in user_var.split(b"\x1b]133;D", 1)[0]
+        .split(b"\x1b]133;C;", 1)[1]
+        .split(b"\x07", 1)[1]
+    ), user_var
+    assert b"\x1b]1337;SetUserVar=k]52;c;SEk==dg==\x07" in user_var, user_var
+
+
+def _assert_marked(ran: bytes, command: str) -> None:
+    """D, A, B of the next prompt follow the one marker naming the command."""
+    marker = b"\x1b]133;C;%s\x07" % command.encode()
+    assert ran.count(b"\x1b]133;C;") == 1, ran
+    assert marker in ran, ran
+    assert ran.index(marker) < ran.index(b"OUT-2\r\n"), ran
+    tail = ran[ran.index(b"OUT-2\r\n") :]
+    assert tail.index(b"\x1b]133;D;0\x07") < tail.index(b"\x1b]133;A\x07"), ran
+    assert tail.index(b"\x1b]133;A\x07") < tail.index(PROMPT_END), ran
+
+
+HOOKS = "f() { :; }; g() { :; }; h() { :; }"
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("PROMPT_COMMAND=(f g)", ""),
+        ("", "PROMPT_COMMAND+=(h)"),
+        ("PROMPT_COMMAND=f", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"'),
+        ("", 'PROMPT_COMMAND="h;$PROMPT_COMMAND"'),
+    ],
+    ids=["array", "array-append", "string-append", "string-prepend"],
+)
+def test_prompt_command_forms(
+    bash: str, before: str, after: str, tmp_path: Path
+) -> None:
+    command = "echo OUT-$((1+1))"
+    first, empty, second = _session(
+        bash,
+        tmp_path,
+        f"{HOOKS}\n{before}",
+        [command, "", command],
+        after=after,
+    )
+
+    _assert_marked(first, command)
+    assert empty.count(b"\x1b]133;C;") == 1, empty
+    assert b"\x1b]133;C;\x07" in empty, empty
+    _assert_marked(second, command)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    "append",
+    ["PROMPT_COMMAND+=(h)", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"'],
+    ids=["array", "string"],
+)
+def test_prompt_command_appended_at_the_prompt(
+    bash: str, append: str, tmp_path: Path
+) -> None:
+    command = "echo OUT-$((1+1))"
+    _, first, second, third = _session(
+        bash, tmp_path, HOOKS, [append, command, command, command]
+    )
+
+    for ran in (first, second, third):
+        _assert_marked(ran, command)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_existing_debug_trap_keeps_running(
+    bash: str, where: str, tmp_path: Path
+) -> None:
+    # The hook records what a native trap sees: BASH_COMMAND, $? and $_.
+    hook = (
+        'hook() { printf "%s|%s|%s\\n" "$1" "$2" "$BASH_COMMAND" >>"$HOME/log"; }\n'
+        'trap \'hook "$?" "$_"\' DEBUG'
+    )
+    before, after = (hook, "") if where == "before" else ("", hook)
+    ran, underscore, again = _session(
+        bash,
+        tmp_path,
+        before,
+        ["false", ': last-arg; echo "U=$_"', "echo OUT-$((1+1))"],
+        after=after,
+    )
+
+    log = (tmp_path / "log").read_text().splitlines()
+    assert "1|" in "".join(x[:2] for x in log), log
+    assert any(x.endswith('|echo "U=$_"') and "|last-arg|" in x for x in log), log
+    assert any(x.endswith("|echo OUT-$((1+1))") for x in log), log
+    assert b"U=last-arg\r\n" in underscore, underscore
+    assert b"\x1b]133;D;1\x07" in ran, ran
+    _assert_marked(again, "echo OUT-$((1+1))")
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_nested_shell_keeps_its_own_prompt(bash: str, tmp_path: Path) -> None:
+    (tmp_path / "inner").write_text(f'PS1="INNER> "\nsource "{SCRIPT}"\n')
+    # An outer shell running an older copy of the script exports these.
+    stale = {"PAR_TERM_EMU_ORIG_PS1": "STALE> ", "PAR_TERM_EMU_PREV_PS1": "$ "}
+    nested, env = _session(
+        bash,
+        tmp_path,
+        "",
+        [f'{bash} --noprofile --rcfile "$HOME/inner" -i', "env | grep '_PS[1]=' ; :"],
+        env=stale,
+    )
+
+    assert b"INNER> \x1b]133;B\x07" in nested, nested
+    assert b"_PS1=" not in env.split(b"\r\n", 1)[1], env
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("control", ["ignorespace", "ignoreboth"])
+def test_unrecorded_command_is_not_named_after_an_earlier_one(
+    bash: str, control: str, tmp_path: Path
+) -> None:
+    (tmp_path / "history").write_text("echo from-last-session\n")
+    first, recorded, hidden, repeat, piped, repiped, check = _session(
+        bash,
+        tmp_path,
+        f"HISTCONTROL={control}",
+        [
+            " echo leading",
+            "echo first",
+            " echo second",
+            "echo first",
+            "echo p | cat",
+            "echo p | cat",
+            'echo "HC=$HISTCONTROL"',
+        ],
+    )
+
+    assert b"\x1b]133;C;\x07" in first, first
+    assert b"\x1b]133;C;echo first\x07" in recorded, recorded
+    assert b"\x1b]133;C;\x07" in hidden, hidden
+    assert hidden.index(b"\x1b]133;C;\x07") < hidden.index(b"second\r\n", 14), hidden
+    assert b"\x1b]133;C;echo first\x07" in repeat, repeat
+    assert b"\x1b]133;C;echo p | cat\x07" in piped, piped
+    # A repeated pipeline is not recorded either, and no single command of it
+    # matches the entry, so it goes unnamed rather than guessed.
+    # ignorespace alone does record a repeat.
+    unnamed = b"" if control == "ignoreboth" else b"echo p | cat"
+    assert b"\x1b]133;C;%s\x07" % unnamed in repiped, repiped
+    assert f"HC={control}\r\n".encode() in check, check
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_repeated_command_keeps_its_name(bash: str, tmp_path: Path) -> None:
+    _, repeated = _session(
+        bash,
+        tmp_path,
+        "HISTCONTROL=ignoredups",
+        ["echo p | cat", "echo p | cat"],
+    )
+
+    assert b"\x1b]133;C;echo p | cat\x07" in repeated, repeated

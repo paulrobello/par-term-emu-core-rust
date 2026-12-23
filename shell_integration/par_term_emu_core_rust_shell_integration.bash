@@ -38,6 +38,9 @@ if shopt extdebug | grep on > /dev/null; then
 fi
 
 PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
+# These stay shell variables, so a nested shell keeps the prompt of its own
+# startup files. One inherited from an older integration is still exported.
+unset PAR_TERM_EMU_ORIG_PS1 PAR_TERM_EMU_PREV_PS1
 PAR_TERM_EMU_PREV_PS1="$PS1"
 
 # Install bash-preexec for precmd/preexec support
@@ -81,6 +84,8 @@ __bp_precmd_invoke_cmd() {
     fi
     local __bp_inside_precmd=1
 
+    __bp_arrange_prompt_command
+
     local precmd_function
     for precmd_function in "${precmd_functions[@]}"; do
         if type -t "$precmd_function" 1>/dev/null; then
@@ -88,6 +93,49 @@ __bp_precmd_invoke_cmd() {
         fi
     done
     (exit $__bp_last_ret_value)
+}
+
+# The DEBUG trap takes the first command after __bp_interactive_mode for the
+# user's, so that must stay the last entry. Entries can be added at any time and
+# as array elements, so this folds them into element 0 again at every prompt.
+__bp_arrange_prompt_command() {
+    local first="${PROMPT_COMMAND:-}" text="${PROMPT_COMMAND:-}" after="" i
+    if [[ "$first" == *__bp_interactive_mode* ]]; then
+        after="${first##*__bp_interactive_mode}"
+    fi
+    # bash before 5.1 runs element 0 only
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        for i in "${!PROMPT_COMMAND[@]}"; do
+            if (( i > 0 )); then
+                text+=$'\n'"${PROMPT_COMMAND[i]}"
+                after+=$'\n'"${PROMPT_COMMAND[i]}"
+                unset "PROMPT_COMMAND[$i]"
+            fi
+        done
+    fi
+
+    local line entries=""
+    while IFS= read -r line; do
+        case "$line" in
+            ""|*__bp_install_trap|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
+                continue ;;
+        esac
+        # A marker joined to other code on one line: keep the syntax valid
+        line="${line//__bp_precmd_invoke_cmd/:}"
+        line="${line//__par_term_emu_prompt_command/:}"
+        line="${line//__bp_interactive_mode/:}"
+        entries+="$line"$'\n'
+    done <<< "$text"
+    PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\n'"${entries}"$'__par_term_emu_prompt_command\n__bp_interactive_mode'
+
+    # What still runs behind __bp_interactive_mode at this prompt
+    __bp_trailing=()
+    while IFS= read -r line; do
+        __bp_trim_whitespace line "${line:- }"
+        if [[ -n "$line" ]]; then
+            __bp_trailing+=("$line")
+        fi
+    done <<< "${after//;/$'\n'}"
 }
 
 __bp_set_ret_value() {
@@ -135,18 +183,35 @@ __bp_preexec_invoke_exec() {
         fi
     fi
 
+    # An entry added since the last prompt: not the user's command
+    local i
+    for i in "${!__bp_trailing[@]}"; do
+        if [[ "${__bp_trailing[i]}" == "${BASH_COMMAND:-}" ]]; then
+            unset "__bp_trailing[$i]"
+            __bp_preexec_interactive_mode="on"
+            return
+        fi
+    done
+
     if  __bp_in_prompt_command "${BASH_COMMAND:-}"; then
         __bp_preexec_interactive_mode=""
         return
     fi
 
-    local this_command
-    this_command=$(
-        export LC_ALL=C
-        HISTTIMEFORMAT= builtin history 1 | sed '1 s/^ *[0-9][0-9]*[* ] //'
-    )
+    local entry this_command unrecorded=""
+    entry=$(__bp_history_entry)
+    this_command=$(LC_ALL=C sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$entry")
 
-    if [[ -z "$this_command" ]]; then
+    # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
+    # then still ends with an earlier one. Name it only if it is what runs.
+    if [[ "$entry" == "${__bp_last_history:-}" && "$this_command" != "${BASH_COMMAND:-}" ]] &&
+        [[ "${HISTCONTROL:-}" == *ignorespace* || "${HISTCONTROL:-}" == *ignoreboth* || -n "${HISTIGNORE:-}" ]]; then
+        this_command=""
+        unrecorded="yes"
+    fi
+    __bp_last_history="$entry"
+
+    if [[ -z "$this_command" && -z "$unrecorded" ]]; then
         return
     fi
 
@@ -158,27 +223,47 @@ __bp_preexec_invoke_exec() {
     done
 }
 
+# The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
+__bp_history_entry() {
+    export LC_ALL=C
+    HISTTIMEFORMAT= builtin history 1
+}
+
+# Restores the $? and $_ a chained DEBUG trap would have seen on its own
+__bp_trap_enter() {
+    __bp_trap_last_arg="$2"
+    return "$1"
+}
+
+# Runs once, at the first prompt: only a top-level command can read the DEBUG
+# trap the user's startup files set.
+__bp_install_trap() {
+    local ours='__bp_preexec_invoke_exec "$_"'
+    if [[ -n "${__bp_saved_trap:-}" ]]; then
+        # $__bp_saved_trap is `trap -- 'command' DEBUG`
+        eval "set -- ${__bp_saved_trap}"
+        # `&& :` keeps a failed status from firing the ERR trap or errexit
+        ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
+    fi
+    unset __bp_saved_trap
+    # Loaded from HISTFILE by now; none of it ran in this shell
+    __bp_last_history=$(__bp_history_entry)
+    trap "$ours" DEBUG
+}
+
 __bp_install() {
     if [[ "${PROMPT_COMMAND:-}" == *"__bp_precmd_invoke_cmd"* ]]; then
         return 1;
     fi
 
-    trap '__bp_preexec_invoke_exec "$_"' DEBUG
-
-    PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\n'
-    if [[ -n "${existing_prompt_command:-}" ]]; then
-        PROMPT_COMMAND+=${existing_prompt_command}$'\n'
-    fi;
-    PROMPT_COMMAND+='__bp_interactive_mode'
-
     precmd_functions+=(precmd)
     preexec_functions+=(preexec)
 
     __bp_precmd_invoke_cmd
-    __bp_interactive_mode
+
+    PROMPT_COMMAND='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'$'\n'"${PROMPT_COMMAND}"
 }
 
-local existing_prompt_command="${PROMPT_COMMAND:-}"
 __bp_install
 
 }
@@ -195,12 +280,49 @@ function par_term_emu_end_osc {
   printf "\007"
 }
 
+# A path or a command line can hold any byte, and a raw control character
+# would end the OSC early. Both helpers work on bytes and use builtins only.
+
+# Percent-encode $1 for a file:// URL into __par_term_emu_clean
+__par_term_emu_urlencode() {
+  local LC_ALL=C
+  local text="$1" char code i
+  __par_term_emu_clean=""
+  for (( i = 0; i < ${#text}; i++ )); do
+    char="${text:i:1}"
+    case "$char" in
+      [a-zA-Z0-9/._~-]) ;;
+      *)
+        printf -v code '%d' "'$char"
+        # bash 3.2 reads a high byte as negative
+        printf -v char '%%%02X' "$(( code & 255 ))"
+        ;;
+    esac
+    __par_term_emu_clean+="$char"
+  done
+}
+
+# Remove control characters (C0, DEL, UTF-8 encoded C1) from $1 into
+# __par_term_emu_clean
+__par_term_emu_strip_controls() {
+  local LC_ALL=C
+  local c1=$'\302['$'\200'-$'\237'']'
+  # Line breaks and tabs of a multi-line command stay word separators
+  __par_term_emu_clean="${1//[$'\n\t']/ }"
+  __par_term_emu_clean="${__par_term_emu_clean//[[:cntrl:]]/}"
+  while [[ "$__par_term_emu_clean" == *$c1* ]]; do
+    __par_term_emu_clean="${__par_term_emu_clean//$c1/}"
+  done
+}
+
 function par_term_emu_print_state_data() {
   local _hostname=$(hostname -f 2>/dev/null || hostname)
 
   # Send current directory (OSC 7)
+  local __par_term_emu_clean
+  __par_term_emu_urlencode "$PWD"
   par_term_emu_begin_osc
-  printf "7;file://%s%s" "$_hostname" "$PWD"
+  printf "7;file://%s%s" "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
   par_term_emu_end_osc
 
   # Send custom user vars if defined
@@ -221,8 +343,10 @@ fi
 # Set a user-defined variable
 # Usage: par_term_emu_set_user_var key value
 function par_term_emu_set_user_var() {
+  local __par_term_emu_clean
+  __par_term_emu_strip_controls "$1"
   par_term_emu_begin_osc
-  printf "1337;SetUserVar=%s=%s" "$1" $(printf "%s" "$2" | base64 | tr -d '\n')
+  printf "1337;SetUserVar=%s=%s" "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
   par_term_emu_end_osc
 }
 
@@ -253,13 +377,15 @@ __par_term_emu_preexec() {
 
     # OSC 133 ; C - Mark command execution start
     # $1 contains the command line (provided by bash-preexec)
+    local __par_term_emu_clean
+    __par_term_emu_strip_controls "$1"
     par_term_emu_begin_osc
-    printf "133;C;%s" "$1"
+    printf "133;C;%s" "$__par_term_emu_clean"
     par_term_emu_end_osc
 
     # Restore PS1 if we modified it
     if [ -n "${PAR_TERM_EMU_ORIG_PS1+xxx}" -a "$PS1" = "$PAR_TERM_EMU_PREV_PS1" ]; then
-      export PS1="$PAR_TERM_EMU_ORIG_PS1"
+      PS1="$PAR_TERM_EMU_ORIG_PS1"
     fi
 
     par_term_emu_ran_preexec="yes"
@@ -279,7 +405,7 @@ function __par_term_emu_prompt_command () {
 
     # Save original PS1 on first run
     if [ -z "${PAR_TERM_EMU_ORIG_PS1+xxx}" ]; then
-      export PAR_TERM_EMU_ORIG_PS1="$PS1"
+      PAR_TERM_EMU_ORIG_PS1="$PS1"
     fi
 
     # Allow dynamic PS1 generation
@@ -289,7 +415,7 @@ function __par_term_emu_prompt_command () {
 
     # Update ORIG_PS1 if user changed PS1
     if [[ "$PS1" != "$PAR_TERM_EMU_PREV_PS1" ]]; then
-      export PAR_TERM_EMU_ORIG_PS1="$PS1"
+      PAR_TERM_EMU_ORIG_PS1="$PS1"
     fi
 
     # Get prompt prefix (with exit code)
@@ -304,27 +430,12 @@ function __par_term_emu_prompt_command () {
     par_term_emu_print_state_data
 
     # Build PS1 with markers
-    export PS1="\[$par_term_emu_prompt_prefix_value\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
-    export PAR_TERM_EMU_PREV_PS1="$PS1"
+    PS1="\[$par_term_emu_prompt_prefix_value\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
+    PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
-# __bp_interactive_mode must stay the last entry: the DEBUG trap treats
-# anything that runs after it as the user's command, finds it in
-# PROMPT_COMMAND and never calls preexec for what was actually typed.
-__par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
-if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
-    __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"
-    PROMPT_COMMAND="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"${__par_term_emu_tail}"
-else
-    if [[ -n "${PROMPT_COMMAND:-}" ]]; then
-        PROMPT_COMMAND+=$'\n'
-    fi
-    PROMPT_COMMAND+='__par_term_emu_prompt_command'
-fi
-unset __par_term_emu_head __par_term_emu_tail
-
 # Send initial state
 par_term_emu_print_state_data
 

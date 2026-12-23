@@ -41,11 +41,17 @@ if begin; status --is-interactive; and \
     printf "\033]133;B\007"
   end
 
+  # Remove control characters (C0, DEL, C1): a raw one would end the OSC early
+  function par_term_emu_strip_controls
+    # Line breaks and tabs of a multi-line command stay word separators
+    string join ' ' -- $argv[1] | string replace -ra '\t' ' ' | string replace -ra '[\x00-\x1f\x7f-\x9f]' ''
+  end
+
   # OSC 133 ; C - Mark command execution start
   # This runs automatically before each command via fish_preexec event
   # $argv[1]: the command line being executed
   function par_term_emu_preexec --on-event fish_preexec
-    printf "\033]133;C;%s\007" $argv[1]
+    printf "\033]133;C;%s\007" (par_term_emu_strip_controls $argv[1])
   end
 
   # Set a user-defined variable
@@ -57,15 +63,20 @@ if begin; status --is-interactive; and \
   # - Custom prompt decorations
   # - Integration with other tools
   function par_term_emu_set_user_var
-    printf "\033]1337;SetUserVar=%s=%s\007" $argv[1] (printf "%s" $argv[2] | base64 | tr -d "\n")
+    printf "\033]1337;SetUserVar=%s=%s\007" (par_term_emu_strip_controls $argv[1]) (printf "%s" $argv[2] | base64 | tr -d "\n")
   end
 
   # Send current directory and custom user vars
   function par_term_emu_write_remotehost_currentdir_uservars
     set -l hostname_value (hostname -f 2>/dev/null; or hostname)
 
-    # OSC 7 - Set current directory (file:// URL format)
-    printf "\033]7;file://%s%s\007" $hostname_value $PWD
+    # OSC 7 - Set current directory (file:// URL format), percent-encoded so a
+    # directory name cannot end the OSC. Fish older than 3.0 cannot encode and
+    # sends nothing.
+    set -l url_path (string escape --style=url -- $PWD 2>/dev/null)
+    if test -n "$url_path"
+      printf "\033]7;file://%s%s\007" (string replace -ra '[^a-zA-Z0-9._-]' '' -- $hostname_value) $url_path
+    end
 
     # Users can define a function called par_term_emu_print_user_vars
     # It should call par_term_emu_set_user_var and produce no other output
@@ -102,6 +113,15 @@ if begin; status --is-interactive; and \
     return $last_status
   end
 
+  # Print each argument on its own line, with no newline after the last
+  function par_term_emu_print_lines
+    printf "%s" $argv[1]
+    set -e argv[1]
+    for line in $argv
+      printf "\n%s" $line
+    end
+  end
+
   # Check if a function is defined and non-empty
   function par_term_emu_check_function -d "Check if function is defined and non-empty"
     test (functions $argv[1] | grep -cvE '^ *(#|function |end$|$)') != 0
@@ -118,9 +138,9 @@ if begin; status --is-interactive; and \
     end
 
     function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
-      # Remove trailing newline and print the prompt
-      # Use %b for printf to correctly interpret escape codes
-      printf "%b" (string join "\n" -- (par_term_emu_fish_prompt $argv))
+      # Print the prompt without its trailing newline, as data: prompt text can
+      # hold directory names, so no printf format may interpret it
+      par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
 
       # Mark end of prompt
       par_term_emu_prompt_end
@@ -130,9 +150,9 @@ if begin; status --is-interactive; and \
     function fish_prompt --description 'Write out the prompt; do not replace this. Instead, change fish_mode_prompt before sourcing par_term_emu_core_rust_shell_integration.fish, or modify par_term_emu_fish_prompt instead.'
       par_term_emu_common_prompt
 
-      # Remove trailing newline and print the prompt
-      # Use %b for printf to correctly interpret escape codes
-      printf "%b" (string join "\n" -- (par_term_emu_fish_prompt $argv))
+      # Print the prompt without its trailing newline, as data: prompt text can
+      # hold directory names, so no printf format may interpret it
+      par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
 
       # Mark end of prompt
       par_term_emu_prompt_end
