@@ -954,6 +954,11 @@ impl StreamSessionState {
     /// even the first client connecting after a `cd` sees the pane's new
     /// directory in the handshake.
     #[cfg_attr(not(feature = "mux"), allow(dead_code))]
+    /// The mirrored pane has no known directory: stop naming the last one.
+    pub(crate) fn clear_mux_cwd(&self) {
+        *self.mux_cwd.lock() = None;
+    }
+
     pub(crate) fn update_mux_cwd(&self, cwd: String, host: Option<String>) {
         *self.mux_cwd.lock() = Some((cwd, host));
     }

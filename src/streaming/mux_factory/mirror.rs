@@ -833,6 +833,16 @@ fn apply_workspace_target(
             None => (None, None),
         }
     };
+    if new_cwd.is_none() {
+        if let Some(session) = link
+            .session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
+            session.clear_mux_cwd();
+        }
+    }
     link.cwd_polls.lock().superseded(target.pane);
     link.set_target(MirrorTarget {
         pane: target.pane,
@@ -1657,5 +1667,37 @@ mod retarget_tests {
         full.process(text.as_bytes());
         let full = full.export_screen_restore_sequence();
         assert!(!same_screen(&other.export_screen_restore_sequence(), &full));
+    }
+
+    /// STREAMSTATE-10: a new pane with no known directory leaves none behind.
+    #[test]
+    fn a_retarget_to_a_pane_without_a_directory_clears_it() {
+        let link = buffering_link();
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&link.terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.get_session("default").expect("session");
+        *link.session.write() = Some(Arc::downgrade(&session));
+        link.target.lock().cwd = Some(("/old".to_string(), None));
+        session.update_mux_cwd("/old".to_string(), None);
+        apply_workspace_target(
+            &link,
+            "default",
+            &Some(Arc::downgrade(&server)),
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 2,
+                window: "@1".to_string(),
+                cols: 80,
+                rows: 24,
+                status_line: "%2 @1 80x24".to_string(),
+                screen: String::new(),
+                graphics: Vec::new(),
+                generation: None,
+                title: String::new(),
+            },
+        );
+        assert_eq!(*session.mux_cwd.lock(), None);
     }
 }
