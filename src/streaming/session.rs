@@ -112,6 +112,61 @@ fn border_bytes(update: &CellBorderUpdate) -> usize {
 /// cap: viewer_identity changes accepted from one connection.
 const MAX_IDENTITY_CHANGES: u8 = 4;
 
+/// An image frame with more pixels than this goes to the broadcast as a
+/// reference. The ring is bounded by count, so this bounds its bytes.
+/// cap: Largest image payload held in a session's broadcast ring itself.
+const RING_IMAGE_BYTES: usize = 256 * 1024;
+/// Pixels kept for the references still in the ring, oldest dropped first.
+/// cap: Image bytes a session keeps for viewers that have not read them yet.
+const PARKED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// The pixels of the image frames a session's broadcast refers to. A viewer
+/// that falls further behind than the budget misses those images.
+#[derive(Debug, Default)]
+pub(crate) struct ImageStore(Mutex<ParkedImages>);
+
+#[derive(Debug, Default)]
+struct ParkedImages {
+    next: u64,
+    pixels: VecDeque<(u64, Vec<u8>)>,
+}
+
+impl ImageStore {
+    /// Take the pixels out of a large image frame. The reference left in
+    /// `format` is keyed by this parking, since a caller may reuse an id.
+    fn park(&self, msg: &mut ServerMessage) {
+        let ServerMessage::InlineImage { format, data, .. } = msg else {
+            return;
+        };
+        if data.len() <= RING_IMAGE_BYTES {
+            return;
+        }
+        let mut parked = self.0.lock();
+        let key = parked.next;
+        parked.next += 1;
+        format.push_str(&format!("\0{key}"));
+        parked.pixels.push_back((key, std::mem::take(data)));
+        let mut held: usize = parked.pixels.iter().map(|(_, p)| p.len()).sum();
+        while held > PARKED_IMAGE_BYTES && parked.pixels.len() > 1 {
+            held -= parked.pixels.pop_front().map_or(0, |(_, p)| p.len());
+        }
+    }
+
+    /// Put the pixels back; `None` when they are no longer held.
+    fn restore(&self, mut msg: ServerMessage) -> Option<ServerMessage> {
+        if let ServerMessage::InlineImage { format, data, .. } = &mut msg {
+            if let Some(at) = format.find('\0') {
+                let key: u64 = format[at + 1..].parse().ok()?;
+                format.truncate(at);
+                let parked = self.0.lock();
+                let (_, pixels) = parked.pixels.iter().find(|(k, _)| *k == key)?;
+                data.clone_from(pixels);
+            }
+        }
+        Some(msg)
+    }
+}
+
 /// How often an idle input drain thread wakes to notice a dropped session.
 const DRAIN_IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How long the input drain waits for the PTY writer mutex before logging
@@ -433,6 +488,8 @@ pub(crate) struct OutputCut {
     /// The part of an escape sequence the snapshot's terminal has received
     /// and its screen does not show; it leads the next output delivered.
     prefix: String,
+    /// Where the image references on this subscription find their pixels.
+    images: Arc<ImageStore>,
 }
 
 impl OutputCut {
@@ -441,6 +498,7 @@ impl OutputCut {
     /// frame the snapshot covers whole is dropped.
     pub(crate) fn apply(&mut self, msg: ServerMessage) -> Option<ServerMessage> {
         let msg = self.cut(msg)?;
+        let msg = self.images.restore(msg)?;
         // A full reset replaces the screen, and inside an unfinished APC it
         // would be read as payload.
         if matches!(&msg, ServerMessage::Output { data, .. } if data.starts_with("\x1bc")) {
@@ -538,6 +596,8 @@ pub struct StreamSessionState {
     mux_viewers: parking_lot::Mutex<Vec<String>>,
     /// `viewer_identity` changes each present viewer has used.
     identity_changes: parking_lot::Mutex<BTreeMap<uuid::Uuid, u8>>,
+    /// Pixels behind the image references in the broadcast ring.
+    images: Arc<ImageStore>,
     /// The cell-border features each present viewer declared it can draw
     /// (`cell_border_support`). The session advertises the protocol while
     /// this holds any entry (plan D13).
@@ -651,6 +711,7 @@ impl StreamSessionState {
             viewers: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
             mux_viewers: parking_lot::Mutex::new(Vec::new()),
             identity_changes: Default::default(),
+            images: Default::default(),
             cell_border_viewers: parking_lot::Mutex::new(BTreeMap::new()),
             border_stream: parking_lot::Mutex::new(BorderStream::default()),
             pane_size_status: parking_lot::RwLock::new(None),
@@ -1135,6 +1196,7 @@ impl StreamSessionState {
             resizes: covered / RESIZE_UNIT,
             queued: 0,
             prefix,
+            images: Arc::clone(&self.images),
         };
         (connect, rx, cut)
     }
@@ -1168,8 +1230,12 @@ impl StreamSessionState {
                 resizes: covered / RESIZE_UNIT,
                 queued,
                 prefix: pending_input(&terminal),
+                images: Arc::clone(&self.images),
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| OutputCut {
+                images: Arc::clone(&self.images),
+                ..OutputCut::default()
+            });
         (snapshot(&terminal), cut)
     }
 
@@ -1656,7 +1722,8 @@ impl StreamSessionState {
     }
 
     /// Broadcast a message to all clients in this session
-    pub fn broadcast(&self, msg: ServerMessage) {
+    pub fn broadcast(&self, mut msg: ServerMessage) {
+        self.images.park(&mut msg);
         match self.broadcast_tx.send(msg) {
             Ok(_) => {
                 self.metrics.messages_sent.fetch_add(1, Ordering::Relaxed);
@@ -3990,5 +4057,29 @@ mod review_tests {
             sent += 1;
         }
         assert!((1..=8).contains(&sent), "{sent} presence frames");
+    }
+
+    /// STREAMSTATE-08: a viewer that stops reading holds a bounded number of
+    /// image bytes, and a current viewer still gets every frame's pixels.
+    #[test]
+    fn a_stalled_viewer_holds_a_bounded_number_of_image_bytes() {
+        let session = session(80, 24, 0);
+        let (_, mut stalled, mut stalled_cut) = session.join_output("slow", false, false);
+        let (_, mut current, mut cut) = session.join_output("fast", false, false);
+        for id in 0..64 {
+            session.broadcast(image(id, 1024));
+            let msg = cut.apply(current.try_recv().expect("sent")).expect("kept");
+            assert!(
+                matches!(msg, ServerMessage::InlineImage { ref data, .. } if data.len() == 4 << 20),
+                "frame {id}"
+            );
+        }
+        let mut held = 0;
+        while let Ok(msg) = stalled.try_recv() {
+            if let Some(ServerMessage::InlineImage { data, .. }) = stalled_cut.apply(msg) {
+                held += data.len();
+            }
+        }
+        assert!(held > 0 && held <= 64 << 20, "{held} bytes held");
     }
 }
