@@ -380,23 +380,38 @@ pub(super) fn cwd_changed_message(update: &CwdUpdate) -> ServerMessage {
     )
 }
 
-/// Apply one `pane-info` row from the mirror connection's status poll, and
-/// return the directory change to broadcast.
-pub(super) fn apply_polled_row(
-    link: &MirrorLink,
-    line: &str,
-    pane_prefix: &str,
-) -> Option<CwdUpdate> {
+/// What one `pane-info` row from the status poll asks of the mirror.
+#[derive(Default)]
+pub(super) struct PolledRow {
+    /// The directory change to broadcast.
+    pub(super) cwd: Option<CwdUpdate>,
+    /// The pane's grid, when the row is current and of the pane served now.
+    /// The caller checks that the row was the whole reply: a screen replay
+    /// can show a line that reads like one.
+    pub(super) size: Option<(usize, usize)>,
+}
+
+/// Apply one `pane-info` row from the mirror connection's status poll.
+pub(super) fn apply_polled_row(link: &MirrorLink, line: &str, pane_prefix: &str) -> PolledRow {
+    let info = parse_pane_info(line);
     // Counted before the pane filter: a row read after the link moved on is
     // still that query's reply.
-    let fresh = parse_pane_info(line).is_some() && link.cwd_polls.lock().answered_by(line);
+    let fresh = info.is_some() && link.cwd_polls.lock().answered_by(line);
     if !line.starts_with(pane_prefix) {
-        return None;
+        return PolledRow::default();
     }
     apply_viewer_status(link, line);
-    // Every `cd` reaches a mirror's viewers through this row, within one poll
-    // (card 01a1ce6a criterion 2).
-    fresh.then(|| apply_pane_cwd(link, line)).flatten()
+    if !fresh {
+        return PolledRow::default();
+    }
+    let live = line.strip_prefix('%').and_then(|r| r.split(' ').next());
+    let live = live.and_then(|id| id.parse::<u32>().ok()) == Some(link.pane());
+    PolledRow {
+        // Every `cd` reaches a mirror's viewers through this row, within one
+        // poll (card 01a1ce6a criterion 2).
+        cwd: apply_pane_cwd(link, line),
+        size: info.filter(|_| live).map(|(_, cols, rows)| (cols, rows)),
+    }
 }
 
 /// Parse the cwd tokens off a `pane-info` reply row and, when they name a
@@ -1384,7 +1399,9 @@ mod retarget_tests {
                 title: String::new(),
             },
         );
-        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ").is_none());
+        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ")
+            .cwd
+            .is_none());
 
         let ServerMessage::Connected { cwd, .. } = session.join_output("v", false, false).0 else {
             panic!("connect message");
@@ -1392,7 +1409,7 @@ mod retarget_tests {
         assert_eq!(cwd.as_deref(), Some("/new"));
         // A `cd` only the next poll can see.
         link.cwd_polls.lock().sent(1);
-        let update = apply_polled_row(&link, "%1 @0 80x24 cwd=L21vdmVk", "%1 ");
+        let update = apply_polled_row(&link, "%1 @0 80x24 cwd=L21vdmVk", "%1 ").cwd;
         assert_eq!(update.map(|u| u.new).as_deref(), Some("/moved"));
     }
 
@@ -1402,7 +1419,9 @@ mod retarget_tests {
     fn a_reply_read_after_the_link_moved_on_is_still_counted() {
         let link = buffering_link();
         link.cwd_polls.lock().sent(1);
-        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%2 ").is_none());
+        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%2 ")
+            .cwd
+            .is_none());
         assert_eq!(link.cwd_polls.lock().unanswered(1), 0);
     }
 
@@ -1433,9 +1452,13 @@ mod retarget_tests {
         visit(1, "L25ldw==");
         link.cwd_polls.lock().sent(1);
 
-        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ").is_none());
-        assert!(apply_polled_row(&link, "%2 @0 80x24 cwd=L290aGVy", "%1 ").is_none());
-        let update = apply_polled_row(&link, "%1 @0 80x24 cwd=L21vdmVk", "%1 ");
+        assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ")
+            .cwd
+            .is_none());
+        assert!(apply_polled_row(&link, "%2 @0 80x24 cwd=L290aGVy", "%1 ")
+            .cwd
+            .is_none());
+        let update = apply_polled_row(&link, "%1 @0 80x24 cwd=L21vdmVk", "%1 ").cwd;
         assert_eq!(update.map(|u| u.new).as_deref(), Some("/moved"));
     }
 

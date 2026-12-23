@@ -3820,3 +3820,43 @@ fn a_paste_nobody_reads_does_not_freeze_the_mirror() {
     // Release the blocked input: a dead pane fails the daemon's write.
     control.send(&format!("kill-pane -t {pane}")).ok();
 }
+
+/// STREAMSTATE-01: the mirror has the pane's grid, which is not the layout
+/// rectangle once a client draws borders or the pane is zoomed.
+#[test]
+fn the_mirror_follows_the_pane_grid_under_borders_and_zoom() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let follow = |control: &mut MuxClient, what: &str, expected: (usize, usize)| {
+        wait(what, || {
+            let pane_now = pane_size(control, &pane);
+            let mirror_now = session.terminal.read().size();
+            (pane_now != expected || mirror_now != expected)
+                .then(|| format!("want {expected:?}: pane {pane_now:?}, mirror {mirror_now:?}"))
+        });
+    };
+
+    control
+        .send(&format!(
+            "refresh-client -t {pane} -C 80x22 -I border=1,gap=0,gutter=0"
+        ))
+        .expect("a bordered desktop");
+    follow(&mut control, "the grid inside the border", (78, 20));
+
+    control
+        .send(&format!("split-window -t {pane} -h"))
+        .expect("split");
+    let split = pane_size(&mut control, &pane);
+    assert_ne!(split, (78, 20));
+    follow(&mut control, "the split cell", split);
+
+    control
+        .send(&format!("resize-pane -Z -t {pane}"))
+        .expect("zoom");
+    let zoomed = pane_size(&mut control, &pane);
+    assert!(zoomed.0 > split.0, "{zoomed:?} after {split:?}");
+    follow(&mut control, "the zoomed grid", zoomed);
+}
