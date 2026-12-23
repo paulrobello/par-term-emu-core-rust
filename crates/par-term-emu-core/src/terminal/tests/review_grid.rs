@@ -39,3 +39,23 @@ fn animation_frames_are_charged_to_the_shared_budget() {
     let (budget, retained) = charged(&term);
     assert_eq!(budget, retained);
 }
+
+#[test]
+fn an_erase_below_or_above_ends_the_soft_wrap_of_what_it_erased() {
+    for erase in ["\x1b[H\x1b[J", "\x1b[H\x1b[?J"] {
+        let mut term = Terminal::new(10, 3);
+        term.process(format!("0123456789ABC{erase}a\r\nb").as_bytes());
+        assert!(term.content().starts_with("a\nb"), "{erase:?}");
+    }
+    // ED 1 from the end of the wrapped-into row erases both rows whole.
+    for erase in ["\x1b[2;10H\x1b[1J", "\x1b[2;10H\x1b[?1J"] {
+        let mut term = Terminal::new(10, 3);
+        term.process(format!("0123456789ABC{erase}\x1b[Ha\r\nb").as_bytes());
+        assert!(term.content().starts_with("a\nb"), "{erase:?}");
+        assert!(!term.grid().is_line_wrapped(1), "{erase:?}");
+    }
+    // An ED 1 ending inside a wrapped row leaves it joined to the next.
+    let mut term = Terminal::new(10, 3);
+    term.process(b"0123456789ABC\x1b[1;5H\x1b[1J");
+    assert!(term.grid().is_line_wrapped(0));
+}
