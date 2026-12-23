@@ -784,6 +784,14 @@ impl DaemonLaunch {
         }
     }
 
+    /// Whether this `--restart` leaves the launchd route alone altogether.
+    #[cfg(target_os = "macos")]
+    fn restart_skips_job(&self) -> bool {
+        // The app wrapper's child: its parent chose the bare restart and
+        // already stopped the daemon.
+        self.cli.foreground || self.cli.par_mux_in_app_wrapper
+    }
+
     /// `--restart` through the daemon's own run channel (the proper restart
     /// for a launchd-managed daemon): the same clean stop the bare-fork
     /// restart performs, then `launchctl kickstart -k` so the
@@ -808,7 +816,7 @@ impl DaemonLaunch {
     /// happened.
     #[cfg(target_os = "macos")]
     fn launchd_restart_phase(&mut self) -> std::io::Result<Option<std::process::ExitCode>> {
-        if self.cli.foreground {
+        if self.restart_skips_job() {
             return Ok(None);
         }
         let Some(job) = launchd_restart_job(&self.path) else {
@@ -819,12 +827,38 @@ impl DaemonLaunch {
         let pinned = self.state_dir_pinned;
         self.adopt_running_state_dir()?;
         let adopted = !pinned && self.state_dir_pinned;
+        // Likewise a --state-dir flag: it matters to the route only when the
+        // running daemon uses some other directory.
+        let flagged = self.cli.state_dir.is_some() && self.state_dir_pinned;
+        let flag_state = flagged.then_some(self.state_path.as_path());
+        let running_state = flagged
+            .then(|| super::runners::daemon_state_dir(&self.path).ok().flatten())
+            .flatten()
+            .map(|dir| match dir.as_str() {
+                "" => par_mux::mux::persist::state_file_path(&self.path),
+                dir => par_mux::mux::persist::state_file_in(std::path::Path::new(dir), &self.path),
+            });
         // The job's own instance takes the legacy restart below: a kickstart
         // would kill this process mid-route. The legacy path stops whatever
         // serves the socket, then serves in place (the detach phase knows
         // this process is the job's instance).
-        if !restart_routes_through_job(&launchd_job(&job), adopted) {
-            return Ok(None);
+        match restart_route(
+            &launchd_job(&job),
+            adopted,
+            flag_state,
+            running_state.as_deref(),
+        ) {
+            RestartRoute::Job => {}
+            RestartRoute::Bare => return Ok(None),
+            RestartRoute::Refuse => {
+                return Err(std::io::Error::other(format!(
+                    "not restarting: launchd job {job} restarts with its own command line, so \
+                     --state-dir {} would be dropped. Nothing was stopped. Restart without \
+                     --state-dir, or set `state-dir` under [daemon] in the config file the job \
+                     reads and restart, or unload the job first (launchctl bootout {job})",
+                    self.eff.state_dir
+                )))
+            }
         }
         let pre_stamp = query_daemon_stamp(&self.path);
         if let Some(code) = self.stop_phase()? {
@@ -1361,6 +1395,42 @@ pub(super) fn restart_routes_through_job(job: &LaunchdJob, adopted_state_dir: bo
         && !(adopted_state_dir && idle)
 }
 
+/// How a `--restart` of the default instance brings the daemon back.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+pub(super) enum RestartRoute {
+    /// Stop, then `launchctl kickstart -k`.
+    Job,
+    /// The legacy stop and detach.
+    Bare,
+    /// Nothing is stopped: neither route can serve what was asked.
+    Refuse,
+}
+
+#[cfg(target_os = "macos")]
+fn restart_route(
+    job: &LaunchdJob,
+    adopted: bool,
+    flag_state: Option<&std::path::Path>,
+    running_state: Option<&std::path::Path>,
+) -> RestartRoute {
+    // Resolved, so two spellings of one directory (/tmp, /private/tmp) match.
+    let resolved = |path: &std::path::Path| path.canonicalize().unwrap_or(path.to_path_buf());
+    let own_dir = flag_state.map(|flag| running_state.map(resolved) == Some(resolved(flag)));
+    // Under KeepAlive a bare stop would have launchd start its own instance
+    // beside the daemon on the new directory.
+    let job_runs_another =
+        matches!(job, LaunchdJob::Loaded { instance: Some(_) }) && !job.runs_this_process();
+    if own_dir == Some(false) && job_runs_another {
+        return RestartRoute::Refuse;
+    }
+    if own_dir != Some(false) && restart_routes_through_job(job, adopted || own_dir == Some(true)) {
+        RestartRoute::Job
+    } else {
+        RestartRoute::Bare
+    }
+}
+
 /// Ask launchd about `job`. Best-effort, like the loaded probe it replaces:
 /// any failure reads as not loaded.
 #[cfg(target_os = "macos")]
@@ -1708,6 +1778,8 @@ fn install_signal_handlers() -> std::io::Result<()> {
 #[cfg(all(test, unix))]
 mod detached_start_tests {
     use super::{claim_for_detached_start, config, Cli, DaemonLaunch, ForkOutcome};
+    #[cfg(target_os = "macos")]
+    use super::{restart_route, LaunchdJob, RestartRoute};
     use clap::Parser as _;
     use std::process::ExitCode;
     use std::time::Duration;
@@ -1863,6 +1935,48 @@ mod detached_start_tests {
                 "{note}"
             );
         }
+    }
+
+    /// A job kickstarts with its own command line, so a `--state-dir` naming
+    /// anything but the running daemon's directory never reaches it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_state_dir_flag_never_routes_through_a_job_that_would_drop_it() {
+        let other = Some(std::process::id().wrapping_add(1));
+        let running_job = LaunchdJob::Loaded { instance: other };
+        let idle_job = LaunchdJob::Loaded { instance: None };
+        let own = std::path::Path::new("/s/own/par-mux/default.state.json");
+        let new = std::path::Path::new("/s/new/par-mux/default.state.json");
+        let route = |job, flag, running| restart_route(job, false, flag, running);
+
+        assert_eq!(
+            route(&running_job, Some(new), Some(own)),
+            RestartRoute::Refuse
+        );
+        // The daemon did not say which directory it uses.
+        assert_eq!(route(&running_job, Some(new), None), RestartRoute::Refuse);
+        assert_eq!(route(&idle_job, Some(new), Some(own)), RestartRoute::Bare);
+        assert_eq!(route(&idle_job, Some(new), None), RestartRoute::Bare);
+        // The running daemon's own directory follows the adopted rule.
+        assert_eq!(route(&running_job, Some(own), Some(own)), RestartRoute::Job);
+        assert_eq!(route(&idle_job, Some(own), Some(own)), RestartRoute::Bare);
+        // No flag: unchanged.
+        assert_eq!(route(&running_job, None, None), RestartRoute::Job);
+        assert_eq!(route(&idle_job, None, None), RestartRoute::Job);
+        assert_eq!(
+            route(&LaunchdJob::NotLoaded, Some(new), Some(own)),
+            RestartRoute::Bare
+        );
+    }
+
+    /// The app hand-off re-runs `--restart` after the old daemon stopped;
+    /// choosing a route again could refuse, or kickstart over the directory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_restart_already_handed_to_the_app_wrapper_skips_the_job_route() {
+        let launch = restart_launch(&["par-mux", "--par-mux-in-app-wrapper", "--restart"], "/x");
+        assert!(launch.restart_skips_job());
+        assert!(!restart_launch(&["par-mux", "--restart"], "").restart_skips_job());
     }
 }
 
