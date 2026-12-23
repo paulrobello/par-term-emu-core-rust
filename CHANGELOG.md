@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-23
+
 ### Breaking
 - par-mux: `new-session`, `new-workspace`, `new-window`, `worktree-create` and
   `worktree-open` refuse a flag they do not act on instead of ignoring it.
+  (`a30ca8d`)
 - par-mux: every other verb also refuses surplus words and unknown flags, which
   used to be dropped with exit 0. `list-panes -f` and `list-windows -f` are
   refused, and `send-keys` and `rename-window` need `-t` first. A script that
@@ -19,21 +22,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes, like the other rename verbs. (IMP-005)
 - C interface (ABI 9): `ptec_terminal_create` returns NULL and
   `ptec_terminal_resize` does nothing above 65535 per side or 4,000,000 cells,
-  the limits the Python bindings already had. (IMP-003)
+  the limits the Python bindings already had. (IMP-003; `310599c`)
 - Python: `env` passed to `PtyTerminal.spawn()` applies to that spawn only, not
-  to later ones on the same object. (IMP-008)
+  to later ones on the same object. (IMP-008; `b4773b7`)
 - Rust: `ClientMessage::UploadCommit` has the fields `drop_col` and `drop_row`,
   and `UploadForwarder::commit` takes the drop cell.
 
 ### Changed
 - A full reset from the program (`ESC c`) emits `ScreenCleared` with
-  `include_scrollback: true`.
+  `include_scrollback: true`. (`0a03e8a`)
 - Legacy-encoded Alt+Shift+letter sends the capital, so it differs from
-  Alt+letter.
+  Alt+letter. (`43f1a48`)
 - Python: `PtyTerminal.wait()` waits up to 2 seconds after the exit for the
   child's last output to reach the screen. (IMP-002)
 - Web terminal: a server size above 1000x500 is refused, and
-  `par-term-streamer` holds its startup size to the same limit. (IMP-016)
+  `par-term-streamer` holds its startup size to the same limit. (IMP-016;
+  `bc0bcf0`)
 - Web terminal: nothing is sent before the server's `Connected` message.
 - **Dependencies: sweep to latest stable across Rust, Python, and CI**
   (`756728ca`): `cargo update` bumps 10 transitive crates (thiserror 2.0.24,
@@ -50,20 +54,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Web terminal: a read-only session shows a badge naming it, disables Upload and
-  sends nothing. (IMP-009)
+  sends nothing. (IMP-009; `01c1813`, `5d31620`)
 - C interface: `ptec_terminal_drain_responses`, and observer events for
-  notifications and OSC 52 clipboard writes. (IMP-001)
+  notifications and OSC 52 clipboard writes. (IMP-001; `310599c`)
 - C interface: `ptec_terminal_read_scrollback_cell_grapheme` reads the full
-  grapheme cluster of a history cell.
+  grapheme cluster of a history cell. (`7eaae68`)
 - C interface: the Linux shared library built with `ffi` has a SONAME carrying
   the ABI version. (IMP-010)
 - Python: exported enums are hashable, and enums and config classes support
   `copy` and `pickle`. A `StreamingConfig` that holds credentials can be copied
-  but not pickled. (IMP-013)
+  but not pickled. (IMP-013; `7508cea`)
 - par-mux: `-d` on `new-session`, `new-workspace` and `worktree-create` creates
   without moving the displayed session, and `split-window -d` keeps the active
   pane. It used to be accepted and ignored. `list-commands` advertises it as
-  `detached`.
+  `detached`. (`d695d9d`)
 - par-mux: `list-workspaces -F` with `#{workspace_active}`, which a workspace
   name cannot imitate.
 - par-mux: `list-panes -F` fills `#{pane_index}`, `#{pane_width}`,
@@ -75,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `upload-commit`). A pane with drop-target reporting on gets the report and the
   path in that order in one write. `drop_cell_supported` in the `connected`
   message says whether the streamer and its daemon honour the cell.
+  (`0ac1138`, `8b0c1dd`)
 - par-mux: `reload-config` names each unknown key and invalid value it ignored.
   (IMP-012)
 
@@ -82,32 +87,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - streaming: a `/ws` viewer that answers the keepalive but sends nothing else is
   no longer closed after max(2x the interval, 10 s), 60 s by default. Pongs did
   not count as answers. A stall of the server itself is no longer counted as
-  the viewer's silence either, on `/ws` or `/stats`.
+  the viewer's silence either, on `/ws` or `/stats`. (`a1f2224`)
 - Python: dropping the last reference to a `PtyTerminal` no longer freezes the other
-  Python threads for up to 2 seconds while its reader thread ends.
+  Python threads for up to 2 seconds while its reader thread ends. (`28bc835`)
 - Python: leaving a `with PtyTerminal()` block no longer freezes the other Python
-  threads while the child is killed.
+  threads while the child is killed. (`83aa54a`)
 - par-mux on macOS: a daemon that runs out of file descriptors no longer drops the
-  client that is connecting at that moment.
+  client that is connecting at that moment. (`15e58d6`)
 - par-mux: a pane that loses the last file descriptors to other work is refused with
   `file descriptor limit reached`, not the raw system error.
 - Streaming: after a par-mux pane narrowed while it printed, a later resize at the
   same width no longer resets the viewers of its mirror.
 - Streaming: a par-mux mirror that leaves a pane and returns no longer shows the
-  directory from a status reply of the first visit until the next poll.
+  directory from a status reply of the first visit until the next poll. (`845e367`)
 - Linux: a write to a PTY whose program stopped reading returns an error when the
   program exits, instead of waiting for ever. This covers `PtyTerminal.write()`
   and `send-keys` or a paste into a par-mux pane that `remain-on-exit` holds.
+  (`ed53f37`)
 - Python type stubs: `NotificationConfig()` type-checks; its `__init__` lacked
-  `self`.
+  `self`. (`6b346a9`)
 - Streaming server: a mirror that switches to a pane, or whose pane is
   respawned, inside a split escape sequence no longer draws the rest of the
-  sequence as text.
+  sequence as text. (`b373ba3`)
 - Web terminal: the API key is no longer shown in the URL box or logged, and is
-  sent only to the scheme and host it came with. (IMP-014)
+  sent only to the scheme and host it came with. (IMP-014; `e192e98`)
 - Streaming server: a viewer that joins or reloads late gets the current window
   title, including on par-mux panes. An empty title restores the page's own.
-  (IMP-015)
+  (IMP-015; `f503cad`, `411416e`)
 
 ## [0.101.0] - 2026-12-22
 
@@ -4567,7 +4573,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.102.0...HEAD
+[0.102.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...v0.102.0
 [0.101.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...v0.101.0
 [0.100.5]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...v0.100.5
 [0.100.4]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.3...v0.100.4
