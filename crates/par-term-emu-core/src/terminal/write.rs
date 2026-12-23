@@ -569,6 +569,8 @@ impl Terminal {
         if char_width == 2 && self.cursor.col - 1 < cols {
             let mut spacer_flags = self.attrs.flags;
             spacer_flags.set_wide_char_spacer(true);
+            // Protected with its base, so a selective erase keeps the pair.
+            spacer_flags.set_guarded(self.modes.char_protected);
             // Apply hyperlink ID to spacer as well
             spacer_flags.hyperlink_id = self.hyperlink_state.current_hyperlink_id;
 
