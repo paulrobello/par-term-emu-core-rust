@@ -129,8 +129,9 @@ impl PaneEmulator {
     /// Rebuild the pane's screen from a `refresh-client` replay. The replay
     /// describes a fresh terminal, so it goes to one: fed to the old one,
     /// modes the pane has since turned off would stay on and the history
-    /// would double. The geometry, the client's own setup, the title and
-    /// clipboard (which a replay does not carry) and the scroll hold stay.
+    /// would double. The geometry, the client's own setup, the title,
+    /// clipboard and keyboard reporting (which a replay does not carry) and
+    /// the scroll hold stay.
     /// Returns the lines the history grew by while held, the copy-mode
     /// state's rebase delta.
     pub(crate) fn replay(&mut self, bytes: &[u8]) -> usize {
@@ -146,9 +147,22 @@ impl PaneEmulator {
         let history = self.term.active_grid().scrollback_len();
         let was_alt = self.term.is_alt_screen_active();
         let (scroll, hold) = (self.scroll, self.hold_scroll);
+        let keys = (
+            self.term.keyboard_flags(),
+            self.term.modify_other_keys_mode(),
+        );
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         self.feed(bytes);
+        // A replay carries no keyboard reporting. Leaving the alternate
+        // screen drops it, as in the pane's own terminal. The flags go back
+        // as a push, so that the application's pop still ends at none.
+        if !was_alt || self.term.is_alt_screen_active() {
+            let (flags, modify_other_keys) = keys;
+            self.term
+                .process(&crate::mux::attach::reporting::pushed_flags(flags));
+            self.term.set_modify_other_keys_mode(modify_other_keys);
+        }
         self.hold_scroll = hold;
         // A replay carries no images, and a resize must not cost the pane
         // the ones it shows. Moved after the feed, which would scroll them.

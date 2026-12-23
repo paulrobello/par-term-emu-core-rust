@@ -31,7 +31,7 @@ impl Session {
     /// Size the shown pane for the host grid and draw it from the daemon's
     /// screen. Selects nothing, so a host resize does not take the active
     /// pane back from another client.
-    fn redraw_at_grid(&mut self, (cols, rows): (u16, u16), resized: bool) {
+    pub(super) fn redraw_at_grid(&mut self, (cols, rows): (u16, u16), resized: bool) {
         // The grid this pane is sized and drawn for.
         self.drawn_size = Some((cols, rows));
         // A refused replay must not leave the previous pane's fence armed.
@@ -101,6 +101,12 @@ impl Session {
         } else {
             Vec::new()
         };
+        // The host kept its own stack across the redraw; the shadow starts
+        // one, so the application's pop finds the same there.
+        if !keys.is_empty() {
+            self.emulator
+                .feed(&reporting::pushed_flags(old.terminal().keyboard_flags()));
+        }
         self.emulator.feed(&keys);
         let returned = self.reporting.restore(self.emulator.terminal());
         self.emulator.feed(&returned);

@@ -66,7 +66,7 @@ mod panels;
 mod picker;
 mod prefs;
 mod pump;
-mod reporting;
+pub(crate) mod reporting;
 mod settings_write;
 mod sound;
 mod status_row;

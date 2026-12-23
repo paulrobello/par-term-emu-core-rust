@@ -337,3 +337,57 @@ fn a_host_resize_installs_the_newest_layout_and_replays() {
         ["refresh-client -t %1", "refresh-client -t %2"]
     );
 }
+
+/// A replay carries no keyboard reporting, so the mirror of the same process
+/// keeps what the pane asked for, and keys keep encoding the way it wants.
+#[test]
+fn the_panes_keyboard_reporting_survives_a_refit_replay() {
+    use par_term_emu_core::keyboard::{encode_key, modifiers, TermKey, TermKeyEvent};
+    let mut daemon = Terminal::new(20, 20);
+    daemon.process(&numbered(20));
+    let mut gen_replies = std::collections::HashMap::new();
+    for pane in ["%1", "%2"] {
+        gen_replies.insert(
+            format!("refresh-client -t {pane}"),
+            (daemon.export_screen_restore_sequence(), CROSSING),
+        );
+    }
+    let (_rx, mut conn, mut session) = two_pane_session(
+        "refit-keys",
+        FakeScript {
+            gen_replies,
+            ..FakeScript::default()
+        },
+    );
+    session.renderer.feed_output(1, &numbered(24));
+    session.renderer.feed_output(1, b"\x1b[>1u\x1b[>4;2m");
+    session.handle_event(layout_event(80, 20));
+    session
+        .apply_pending(&mut conn, &mut RecordingSink::default())
+        .expect("apply");
+
+    let mirror = session.renderer.emulators[&1].terminal();
+    assert_eq!(mirror.keyboard_flags(), 1);
+    assert_eq!(mirror.modify_other_keys_mode(), 2);
+    let shift_enter = TermKeyEvent::functional(TermKey::Enter, modifiers::SHIFT);
+    assert_eq!(encode_key(&shift_enter, mirror), b"\x1b[13;2u");
+
+    // The application's own pop still turns the flags off.
+    session.handle_event(output(b"\x1b[<u", CROSSING + 1));
+    assert_eq!(
+        session.renderer.emulators[&1].terminal().keyboard_flags(),
+        0
+    );
+
+    // A respawned pane starts with none.
+    session.renderer.feed_output(1, b"\x1b[>1u\x1b[>4;2m");
+    session.handle_event(TmuxNotification::PaneRespawned {
+        pane_id: "%1".to_string(),
+    });
+    session
+        .apply_pending(&mut conn, &mut RecordingSink::default())
+        .expect("apply");
+    let mirror = session.renderer.emulators[&1].terminal();
+    assert_eq!(mirror.keyboard_flags(), 0);
+    assert_eq!(mirror.modify_other_keys_mode(), 0);
+}

@@ -555,3 +555,16 @@ fn a_pane_switch_moves_the_hosts_reporting_with_the_pane() {
     session.switch_to_pane("%0");
     assert!(!host_bytes().contains("\x1b[?2048h"));
 }
+
+/// The shadow of a resized pane still honors the application's pop, so a
+/// later switch does not set flags the application turned off.
+#[test]
+fn a_pop_after_a_resize_leaves_no_flags_to_restore() {
+    let (_rx, mut session) = scripted_passthrough("pt-pop", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(&output("%0", b"\x1b[>1u"), &mut dirty);
+    session.redraw_at_grid((90, 30), true);
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 1);
+    session.handle_event(&output("%0", b"\x1b[<u"), &mut dirty);
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 0);
+}
