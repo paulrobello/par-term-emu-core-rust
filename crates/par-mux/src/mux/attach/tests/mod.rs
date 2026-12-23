@@ -24,10 +24,16 @@ mod replay_reset;
 mod status_snapshot_and_targets;
 mod targets;
 
-/// A temp-dir socket path unique to this test process.
+/// A temp-dir socket path unique to this call: Windows refuses to bind a pipe
+/// name again while a handle to its last listener is open.
 fn test_socket(tag: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut path = std::env::temp_dir();
-    path.push(format!("par-mux-attach-{}-{tag}.sock", std::process::id()));
+    path.push(format!(
+        "par-mux-attach-{}-{seq}-{tag}.sock",
+        std::process::id()
+    ));
     path
 }
 

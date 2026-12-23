@@ -2151,6 +2151,7 @@ mod tests {
 
     /// RC-093: the object works, and can be killed, from another thread
     /// while its creator waits.
+    #[cfg(unix)]
     #[test]
     fn usable_and_killable_from_another_thread() {
         Python::attach(|py| {
@@ -2176,6 +2177,7 @@ mod tests {
 
     /// A `cwd` argument does not stick to the session, and `__exit__` leaves
     /// a process spawned by another process alone.
+    #[cfg(unix)]
     #[test]
     fn cwd_is_per_spawn_and_exit_skips_a_foreign_child() {
         Python::attach(|py| {
@@ -2212,6 +2214,7 @@ assert "cwd=" in term.content() and "cwd=/usr." not in term.content()
     }
 
     /// RC-093: writing and polling work while another thread is in `wait()`.
+    #[cfg(unix)]
     #[test]
     fn write_during_wait() {
         Python::attach(|py| {
@@ -2241,6 +2244,7 @@ assert "cwd=" in term.content() and "cwd=/usr." not in term.content()
 
     /// RC-093: while a `write()` is blocked on a child that reads nothing,
     /// a call from another thread must wait without the GIL.
+    #[cfg(unix)]
     fn assert_interpreter_runs_during(call: &std::ffi::CStr) {
         Python::attach(|py| {
             let term =
@@ -2340,6 +2344,7 @@ assert gap[0] < 1.0, 'the interpreter froze for %.1fs' % gap[0]
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn kill_interrupts_a_blocked_write_from_another_thread() {
         Python::attach(|py| {
@@ -2387,6 +2392,7 @@ assert raised, 'the blocked write returned without an error'
 
     /// Call every method that needed an exclusive borrow while another thread
     /// is inside `waiter`, and require that none is refused for the borrow.
+    #[cfg(unix)]
     fn assert_nothing_is_borrowed_during(waiter: &std::ffi::CStr) {
         Python::attach(|py| {
             let term =
@@ -2454,11 +2460,13 @@ assert not borrowed, 'Already borrowed: %s' % borrowed
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_method_is_borrowed_during_wait() {
         assert_nothing_is_borrowed_during(c"lambda: term.wait()");
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_method_is_borrowed_during_wait_for_update() {
         assert_nothing_is_borrowed_during(
@@ -2466,6 +2474,7 @@ assert not borrowed, 'Already borrowed: %s' % borrowed
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn no_method_is_borrowed_during_wait_for_text() {
         assert_nothing_is_borrowed_during(c"lambda: term.wait_for_text('never', timeout=4.0)");
@@ -2555,21 +2564,25 @@ assert gap[0] < 1.0, 'the interpreter froze for %.1fs' % gap[0]
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn start_coprocess_does_not_freeze_behind_a_blocked_write() {
         assert_interpreter_runs_during(c"lambda: term.start_coprocess(CoprocessConfig('true'))");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_coprocess_does_not_freeze_behind_a_blocked_write() {
         assert_interpreter_runs_during(c"lambda: term.stop_coprocess(9)");
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_from_coprocess_does_not_freeze_behind_a_blocked_write() {
         assert_interpreter_runs_during(c"lambda: term.read_from_coprocess(9)");
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_coprocess_errors_does_not_freeze_behind_a_blocked_write() {
         assert_interpreter_runs_during(c"lambda: term.read_coprocess_errors(9)");
