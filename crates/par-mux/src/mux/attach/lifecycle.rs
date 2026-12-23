@@ -48,6 +48,11 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         SUSPENDED.store(true, Ordering::Relaxed);
     }
     loop {
+        // One that landed while the terminal was given back ends the client
+        // now, not after a continue.
+        if pending_signal().is_some() {
+            return Stopped::End;
+        }
         // SIGSTOP, not SIGTSTP: the kernel discards the latter's default
         // action in an orphaned process group, which a client a terminal
         // runs directly is in.

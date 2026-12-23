@@ -721,3 +721,24 @@ fn a_shadow_follows_a_temp_file_image_and_keeps_the_file() {
     session.redraw_at_grid((90, 30), true);
     check(&mut session, "cursor-redrawn");
 }
+
+/// A stop and continue on a held-dead pane leaves its finished process's
+/// keyboard reporting off.
+#[test]
+fn a_continue_on_a_held_dead_pane_leaves_keyboard_reporting_off() {
+    let (_rx, mut session) = scripted_passthrough("pt-deadcont", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(&output("%0", b"\x1b[>5u\x1b[>4;2m"), &mut dirty);
+    session.handle_event(
+        &TmuxNotification::PaneExited {
+            pane_id: "%0".to_string(),
+            exit_code: Some(0),
+        },
+        &mut dirty,
+    );
+    let _ = host_bytes();
+    session.resume_after_stop();
+    let host = host_bytes();
+    assert!(!host.contains("\x1b[>5u"), "{host:?}");
+    assert!(!host.contains("\x1b[>4;2m"), "{host:?}");
+}

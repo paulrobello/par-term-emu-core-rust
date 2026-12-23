@@ -396,18 +396,21 @@ impl Session {
 
     /// Set the host up again and draw the pane as on a return to it: the
     /// screen from the daemon's, the reporting from the shadow's.
-    fn resume_after_stop(&mut self) {
-        super::TerminalGuard::resume();
+    pub(super) fn resume_after_stop(&mut self) {
         write_host(TITLE_SAVE);
         TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
         let (cols, rows) = self.emulator.terminal().size();
         let fresh = render::PaneEmulator::shadow(cols as u16, rows as u16);
         let shadow = std::mem::replace(&mut self.emulator, fresh);
         let title = shadow.terminal().title().to_string();
-        self.reporting.returning = Some(reporting::Hidden {
-            emulator: shadow,
-            modes: std::mem::take(&mut self.reporting.shown),
-        });
+        let modes = std::mem::take(&mut self.reporting.shown);
+        // A finished process gets nothing back.
+        if self.exited.is_none() {
+            self.reporting.returning = Some(reporting::Hidden {
+                emulator: shadow,
+                modes,
+            });
+        }
         self.redraw_at_grid(conn::terminal_grid(), false);
         if !title.is_empty() {
             write_host(format!("\x1b]2;{title}\x07").as_bytes());
@@ -454,6 +457,7 @@ impl Session {
                 use super::lifecycle::Stopped;
                 match super::lifecycle::stop(super::TerminalGuard::give_back_host) {
                     Stopped::SetUp => {
+                        super::TerminalGuard::resume();
                         self.resume_after_stop();
                         self.report_border_features(*features);
                         status_dirty.mark();
