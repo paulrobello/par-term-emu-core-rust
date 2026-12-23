@@ -99,3 +99,16 @@ fn a_saved_full_line_cursor_keeps_its_wrap_at_a_new_full_width() {
     };
     assert_eq!([row(0), row(1), row(2)], ["01234", "56789", "X    "]);
 }
+
+#[test]
+fn cell_underline_colours_survive_the_restore_sequence() {
+    let mut live = Terminal::new(20, 3);
+    live.process(b"\x1b[4;58;2;1;2;3mred\x1b[58;5;9mnine\x1b[59mnone\x1b[58;5;7;31mz\x1b[0m.");
+    let mut replay = Terminal::new(20, 3);
+    replay.process(live.export_screen_restore_sequence().as_bytes());
+    let colours = |term: &Terminal| {
+        let row = term.grid().row(0).unwrap();
+        row.iter().map(|c| c.underline_color()).collect::<Vec<_>>()
+    };
+    assert_eq!(colours(&replay), colours(&live));
+}
