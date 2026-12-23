@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (IMP-012)
 
 ### Fixed
+- Streaming: after a par-mux pane narrowed while it printed, a later resize at the
+  same width no longer resets the viewers of its mirror.
+- Streaming: a par-mux mirror that leaves a pane and returns no longer shows the
+  directory from a status reply of the first visit until the next poll.
 - Linux: a write to a PTY whose program stopped reading returns an error when the
   program exits, instead of waiting for ever. This covers `PtyTerminal.write()`
   and `send-keys` or a paste into a par-mux pane that `remain-on-exit` holds.

@@ -1881,6 +1881,30 @@ pub(super) mod tests {
             assert_eq!(h.chunks().len(), 1, "the resize alone");
         }
 
+        /// History wider than the pane wraps in a mirror that was replayed. That
+        /// alone is no difference at the next resize.
+        #[test]
+        fn wrapped_wide_history_does_not_send_a_replay_at_every_resize() {
+            let wide: String = (0..40)
+                .map(|i| format!("{i:02}{}\r\n", "w".repeat(70)))
+                .collect();
+            let (mut h, mut pane) = resize_rig(&(wide + "$ "));
+            h.link.terminal.write().process(b"\x1b[HDIVERGED");
+            for (step, (rows, chunks)) in [(24, 2), (10, 3), (12, 4)].into_iter().enumerate() {
+                let stamp = step as u64 + 5;
+                pane.resize(40, rows);
+                h.send(&[&layout_line(40, rows)]);
+                h.reseed_request(Duration::from_secs(10))
+                    .expect("a re-seed");
+                h.reply_seed(&pane, stamp);
+                h.wait_for("the reply", |h| *h.link.output_fence.lock() == Some(stamp));
+                // The replay's chunk follows the fence, outside the lock.
+                h.wait_for("the chunks", |h| h.chunks().len() >= chunks);
+            }
+            h.run(&[]);
+            assert_eq!(h.chunks().len(), 4, "one replay and three resizes");
+        }
+
         /// Content a replay could spell differently on each side, each in
         /// history and on screen. The reply goes through the real line reader.
         #[test]

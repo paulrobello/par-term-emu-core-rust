@@ -1116,7 +1116,12 @@ fn a_pane_resize_leaves_the_mirror_on_the_daemons_screen() {
         let term = session.terminal.read();
         // `MuxClient` drops a `\r` before each line feed.
         let mine = term.export_screen_restore_sequence().replace("\r\n", "\n");
-        (term.size() != size || mine.trim_end() != replay.trim_end()).then(|| {
+        // History wider than the pane wraps in a mirror that was replayed.
+        let wrapped = super::mirror::redrawn(&term, &replay).replace("\r\n", "\n");
+        let same = [&replay, &wrapped]
+            .iter()
+            .any(|shown| shown.trim_end() == mine.trim_end());
+        (term.size() != size || !same).then(|| {
             format!(
                 "pane {:?}, mirror {:?} {} bytes, daemon {} bytes\n{}",
                 pane_size(control, &pane),
