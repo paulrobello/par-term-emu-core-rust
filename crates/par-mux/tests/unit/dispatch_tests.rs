@@ -216,7 +216,8 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
             in_flight: None,
             client_fd: None,
         };
-        dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(issuer))
+        let issue = |line| issuer.send(line).is_ok();
+        dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(&issue))
     };
     let extent = || {
         let guard = tree.lock();
@@ -4447,11 +4448,12 @@ fn new_session_detached_does_not_tell_the_issuer_it_switched() {
     };
     let (tx, rx) = crate::mux::server::client_channel();
     let told = |line: &str| {
+        let issue = |line| tx.send(line).is_ok();
         assert_ok(&dispatch_command(
             parse_command(line).unwrap(),
             &ctx,
             None,
-            Some(&tx),
+            Some(&issue),
         ));
         rx.try_iter()
             .collect::<Vec<String>>()
@@ -4722,4 +4724,155 @@ fn list_workspaces_format_marks_the_active_one_unambiguously() {
         assert_ok(&h.run("list-workspaces -F '#{workspace_active}#{workspace_id}'")),
         vec!["1+0", "0+1"]
     );
+}
+
+/// `load-layout` replaces the panes, not the daemon: the event sequence, the
+/// id counters, the clients' border reports, and the boot-restore marker
+/// carry over.
+#[test]
+fn load_layout_keeps_the_daemons_own_state() {
+    use par_term_emu_core::cell_borders::CellBorderFeatures as F;
+    let store = tempfile::tempdir().expect("tempdir");
+    let dir = store.path().to_path_buf();
+    // Live panes: a dead entry is pruned on load.
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        crate::mux::pane::ShellPaneFactory {
+            default_command: Some("sleep 60".into()),
+            ..Default::default()
+        },
+    ))));
+    let clients = Arc::new(Mutex::new(Vec::new()));
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let run = |line: &str| {
+        let ctx = Ctx {
+            layouts_dir: Some(&dir),
+            output_epoch: &output_epoch,
+            tree: &tree,
+            clients: &clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let command = crate::mux::command::parse_command(line).expect("parses");
+        let reply = dispatch_command(command, &ctx, None, None);
+        assert!(!reply.contains("%error"), "{line}: {reply}");
+    };
+
+    run("new-session -s s");
+    let session = tree
+        .lock()
+        .sessions
+        .keys()
+        .copied()
+        .next()
+        .expect("session");
+    tree.lock()
+        .set_client_cell_borders(1, Some((session, F::REQUIRED | F::ROUND)));
+    let fg = par_term_emu_core::color::Color::Rgb(1, 2, 3);
+    tree.lock().set_client_colors(Some(fg), None);
+    run("save-layout l");
+    // Issued after the save: the layout file's counters are behind these.
+    run("new-window");
+    run("new-window");
+    let (head, issued) = {
+        let guard = tree.lock();
+        (guard.events.head(), guard.ids.next_ids())
+    };
+    assert!(head > 0, "the window adds were recorded");
+
+    run("load-layout -f l");
+
+    let guard = tree.lock();
+    let after = guard.events.head();
+    assert!(after > head, "sequence went from {head} to {after}");
+    let next = guard.ids.next_ids();
+    assert!(
+        next.0 >= issued.0 && next.1 >= issued.1 && next.2 >= issued.2 && next.3 >= issued.3,
+        "counters went from {issued:?} to {next:?}"
+    );
+    assert_eq!(guard.restored_age_secs(), None, "no restart happened");
+    let pane = guard.panes.values().next().expect("a restored pane");
+    assert_eq!(pane.terminal().read().default_fg(), fg);
+    assert_eq!(
+        pane.terminal().read().cell_border_features(),
+        Some(F::REQUIRED | F::ROUND)
+    );
+}
+
+/// Refuses every spawn, as a daemon at its descriptor or process limit does.
+struct RefusingFactory;
+
+impl PaneFactory for RefusingFactory {
+    fn create_pane(
+        &self,
+        _id: PaneId,
+        _cols: u16,
+        _rows: u16,
+        _command: Option<&str>,
+        _context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        Err(MuxError::FdReserveSpent)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// A create whose first pane cannot spawn leaves no workspace behind and the
+/// active workspace where it was.
+#[test]
+fn a_failed_create_leaves_the_workspaces_as_they_were() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(RefusingFactory))));
+    let clients = Arc::new(Mutex::new(Vec::new()));
+    let output_epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let run = |line: &str| {
+        let command = crate::mux::command::parse_command(line).expect("parses");
+        let reply = dispatch_command(command, &ctx, None, None);
+        assert!(reply.contains("%error"), "{line}: {reply}");
+    };
+    let workspaces = || {
+        let guard = tree.lock();
+        let mut ids = guard.workspaces();
+        ids.sort();
+        (ids, guard.active_workspace())
+    };
+
+    // An empty daemon: neither verb leaves the workspace it made.
+    run("new-workspace -n x");
+    assert_eq!(workspaces(), (Vec::new(), None), "new-workspace");
+    run("new-session -s s");
+    assert_eq!(workspaces(), (Vec::new(), None), "new-session");
+
+    // Two workspaces, the active one not the lowest id.
+    let (first, second) = {
+        let mut guard = tree.lock();
+        (guard.new_workspace("a"), guard.new_workspace("b"))
+    };
+    run("new-workspace -n x");
+    run("new-workspace -d -n y");
+    run("new-session -s s");
+    assert_eq!(workspaces(), (vec![first, second], Some(second)));
 }

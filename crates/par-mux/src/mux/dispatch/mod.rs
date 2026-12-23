@@ -22,9 +22,9 @@ use crate::mux::layout::SplitDirection;
 use crate::mux::pane::{MuxError, OutputSink, PaneFactory};
 use crate::mux::persist::SaveOrigin;
 use crate::mux::server::{
-    broadcast_layout_change, capture_range, layout_change_notification, pane_output_sink,
-    record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines, ClientTx, Clients,
-    OutputEpoch, PersistTx, ShutdownSignal,
+    broadcast_layout_change, capture_range, collect_save, layout_change_notification,
+    pane_output_sink, record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines,
+    Clients, OutputEpoch, PersistTx, ShutdownSignal,
 };
 use crate::mux::tree::{MuxTree, SpawnPlan};
 use base64::Engine as _;
@@ -85,6 +85,10 @@ thread_local! {
     pub(crate) static PANIC_ON_COMMAND: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
+
+/// Queues one line on the issuing connection, charged to its reply bound;
+/// false when the connection takes no more.
+pub(crate) type Issuer<'a> = dyn Fn(String) -> bool + 'a;
 
 /// The per-dispatch context every handler shares.
 pub(super) struct Ctx<'a> {
@@ -224,7 +228,7 @@ pub(super) fn dispatch_command(
     command: MuxCommand,
     ctx: &Ctx<'_>,
     persist: Option<&PersistTx>,
-    issuer: Option<&ClientTx>,
+    issuer: Option<&Issuer<'_>>,
 ) -> String {
     // QA-113 test hook: force a dispatcher panic to exercise the client
     // thread's containment (see `dispatch_contained`).
@@ -281,7 +285,7 @@ pub(super) fn dispatch_command(
 /// Route a command to its handler group. Wildcard-free on purpose: a new
 /// [`MuxCommand`] variant fails to compile here until it is assigned a
 /// group, and the group router then needs its arm.
-fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) -> Outcome {
+fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>) -> Outcome {
     match command {
         command @ (MuxCommand::NewSession { .. }
         | MuxCommand::RenameSession { .. }
@@ -365,16 +369,16 @@ fn route_command(command: MuxCommand, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) 
 /// `%layout-change` first (it carries the geometry the pane-changed
 /// notification is read against), then lifecycle broadcasts, then the
 /// issuer-only notifications.
-fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&ClientTx>) {
+fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>) {
     for window_id in &outcome.layout_changed {
         broadcast_layout_change(ctx.tree, ctx.clients, *window_id);
     }
     for notification in &outcome.notifications {
         record_and_broadcast(ctx.tree, ctx.clients, notification);
     }
-    if let Some(tx) = issuer {
+    if let Some(issue) = issuer {
         for notification in &outcome.issuer_only {
-            let _ = tx.send(emit(notification));
+            issue(emit(notification));
         }
     }
 }
@@ -427,12 +431,12 @@ pub(super) fn format_expansion(format: &str, vars: &[(&str, &str)]) -> String {
 /// worker is gone; the shutdown save is the durability backstop.
 fn persist_state(ctx: &Ctx<'_>, persist: Option<&PersistTx>) {
     if let Some(tx) = persist {
-        let capture = ctx.tree.lock().collect_persist_capture();
+        let (number, capture) = collect_save(ctx.tree);
         // A failed capture sends nothing: the worker keeps the last good
         // state on disk rather than publishing a partial one.
         match capture.try_capture() {
             Ok(state) => {
-                let _ = tx.send((SaveOrigin::Command, state));
+                let _ = tx.send((number, SaveOrigin::Command, state));
             }
             Err(err) => log::warn!("par-mux: command save skipped: {err}"),
         }

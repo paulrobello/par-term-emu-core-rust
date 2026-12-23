@@ -151,13 +151,24 @@ pub(crate) type ClientTx = crossbeam_channel::Sender<String>;
 /// The receiving half of a control client's queue.
 pub(crate) type ClientRx = crossbeam_channel::Receiver<String>;
 
-/// The sending half of the persist worker's inbox: one `(origin, state)` per
-/// save request. A crossbeam channel so the worker can wait on it and on its
+/// The sending half of the persist worker's inbox: one `(number, origin,
+/// state)` per save request, numbered by [`collect_save`]. A crossbeam channel so the worker can wait on it and on its
 /// exit signal together, woken by a save and by nothing else.
-pub(crate) type PersistTx = crossbeam_channel::Sender<(SaveOrigin, PersistState)>;
+pub(crate) type PersistTx = crossbeam_channel::Sender<(u64, SaveOrigin, PersistState)>;
 
 /// The receiving half of the persist worker's inbox.
-pub(crate) type PersistRx = crossbeam_channel::Receiver<(SaveOrigin, PersistState)>;
+pub(crate) type PersistRx = crossbeam_channel::Receiver<(u64, SaveOrigin, PersistState)>;
+
+/// Collect a save capture and number it under one tree-lock hold. Captures
+/// finish off the lock and can reach the worker out of order; the number is
+/// their true order. It counts outside the tree, which `load-layout` replaces.
+pub(crate) fn collect_save(tree: &Mutex<MuxTree>) -> (u64, crate::mux::persist::PersistCapture) {
+    static CAPTURES: AtomicU64 = AtomicU64::new(1);
+    crate::mux::tree::with_tree(tree, |tree| {
+        let number = CAPTURES.fetch_add(1, Ordering::Relaxed);
+        (number, tree.collect_persist_capture())
+    })
+}
 
 /// A fresh client queue. Unbounded and lazily allocated, so an idle
 /// connection costs a few hundred bytes; depth is policed against
@@ -1451,13 +1462,21 @@ fn persist_worker_loop<W, R>(
     W: FnMut(SaveOrigin, PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
     R: FnMut(),
 {
-    let mut write_newest = |mut newest: (SaveOrigin, PersistState)| {
-        // Coalesce: everything queued behind the newest arrival is strictly
-        // newer state; only the last needs writing.
-        while let Ok(later) = rx.try_recv() {
-            newest = later;
+    // The highest capture number handed to `write`.
+    let mut accepted = 0;
+    let mut write_newest = |mut newest: (u64, SaveOrigin, PersistState)| {
+        // Coalesce to the latest collected, which need not be the last to
+        // arrive: captures finish off the tree lock.
+        while let Ok(queued) = rx.try_recv() {
+            if queued.0 > newest.0 {
+                newest = queued;
+            }
         }
-        if let Err(err) = write(newest.0, newest.1, path) {
+        if newest.0 <= accepted {
+            return;
+        }
+        accepted = newest.0;
+        if let Err(err) = write(newest.1, newest.2, path) {
             log::error!("par-mux: state save to {} failed: {err}", path.display());
         }
         release();
@@ -1498,9 +1517,33 @@ pub struct PaneEndpointTx {
     /// set once a server has that half, and a queued connection pokes it.
     #[cfg(unix)]
     wake: Arc<Mutex<Option<Arc<WakePipe>>>>,
+    /// The endpoints panes hold, by socket path.
+    bound: Arc<Mutex<BoundEndpoints>>,
 }
 
+type BoundEndpoints = std::collections::HashMap<PathBuf, std::sync::Weak<PaneEndpoint>>;
+
 impl PaneEndpointTx {
+    /// `pane_id`'s endpoint beside `control_socket`: the one a pane already
+    /// holds, else a new bind. A pane replacing one with the same id
+    /// (`respawn-pane`, `load-layout -f`) is spawned while the old pane is
+    /// still alive, and the socket closes when the last holder drops it.
+    pub(crate) fn endpoint(
+        &self,
+        control_socket: &Path,
+        pane_id: PaneId,
+    ) -> std::io::Result<Arc<PaneEndpoint>> {
+        let path = pane_endpoint_path(control_socket, pane_id);
+        let mut bound = self.bound.lock();
+        bound.retain(|_, endpoint| endpoint.strong_count() > 0);
+        if let Some(live) = bound.get(&path).and_then(std::sync::Weak::upgrade) {
+            return Ok(live);
+        }
+        let endpoint = Arc::new(PaneEndpoint::bind(control_socket, pane_id, self.clone())?);
+        bound.insert(path, Arc::downgrade(&endpoint));
+        Ok(endpoint)
+    }
+
     /// Queue a connection for the accept loop and wake it (IMP-004). Blocks
     /// only while the queue is full, which backpressures the caller as the
     /// bare channel does.
@@ -1547,6 +1590,7 @@ pub fn pane_endpoint_channel() -> (PaneEndpointTx, PaneEndpointRx) {
             inner: tx,
             #[cfg(unix)]
             wake: Arc::clone(&wake),
+            bound: Arc::default(),
         },
         PaneEndpointRx {
             inner: rx,
@@ -1663,7 +1707,11 @@ fn dispatch_issued(
                 in_flight: None,
                 client_fd: None,
             };
-            dispatch_command(command, &ctx, persist, issuer)
+            let issue = issuer.map(|tx| move |line| tx.send(line).is_ok());
+            let issue = issue
+                .as_ref()
+                .map(|f| f as &crate::mux::dispatch::Issuer<'_>);
+            dispatch_command(command, &ctx, persist, issue)
         }
         Err(err) => emit_block(command_number, &err, false),
     }

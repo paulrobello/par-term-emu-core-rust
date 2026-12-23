@@ -2,6 +2,7 @@
 //! state replay, attach announcement) and the read-dispatch-reply loop.
 
 use super::*;
+use crate::mux::tree::with_tree;
 
 /// The stack a connection's reader thread is spawned with: the thread that
 /// runs command dispatch, screen capture and the replay export. A release
@@ -68,10 +69,9 @@ impl Registration {
         // snapshot whose broadcast has not yet gone out — delivers
         // `%pane-exited` twice; that is idempotent (the state is "held with
         // code N"), so it is documented rather than de-duplicated. Lock
-        // order is `tree` then `clients`, and nothing else nests these two
-        // in either direction (`reap_dead_panes` releases the tree before
-        // broadcasting; `push_to_clients` takes only `clients`), so this
-        // introduces no lock inversion.
+        // order is `tree` then `clients`, everywhere the two nest (the
+        // pane-stream seed, the replay's fallback, the cadence gauges,
+        // `idle_empty`). Taking `tree` under `clients` deadlocks them all.
         let replay = {
             let guard = tree.lock();
             let lines = held_state_replay_lines(&guard);
@@ -724,7 +724,7 @@ fn spawn_pane_stream_watch(
             if !clients.lock().iter().any(|(id, ..)| *id == client_id) {
                 return;
             }
-            if crate::mux::tree::with_tree(&tree, |t| t.pane(pane).is_none()) {
+            if with_tree(&tree, |t| t.pane(pane).is_none()) {
                 end_connection_with(&clients, client_id, "%exit\n");
                 let deadline = std::time::Instant::now() + STREAM_END_GRACE;
                 while clients.lock().iter().any(|(id, ..)| *id == client_id) {
@@ -756,14 +756,17 @@ const MAX_SEED_EXPORT_RETRIES: u32 = 3;
 /// seed content advances toward the live grid while every pane's fan-out
 /// keeps flowing — and returns the value whose check passed, still under
 /// the lock, for the caller's enqueue. A check that races
-/// `MAX_SEED_EXPORT_RETRIES` times runs one final export UNDER the
-/// clients lock — no marker can enqueue between it and the reply, the
+/// `MAX_SEED_EXPORT_RETRIES` times runs `last`, which takes the clients
+/// lock and exports UNDER it — no marker can enqueue between it and the reply, the
 /// original ordered shape — so a pathologically busy server converges
-/// instead of starving the seed.
+/// instead of starving the seed. `last` belongs to the caller because the
+/// lock order is tree then clients: a caller whose export reads the tree
+/// locks it inside `last`, before the clients lock.
 fn stabilize_seed_export<'a, T>(
     first: T,
     first_baseline: u64,
     reexport: impl Fn() -> T,
+    last: impl FnOnce() -> (T, parking_lot::MutexGuard<'a, Vec<ClientEntry>>),
     epoch: &OutputEpoch,
     clients: &'a Clients,
 ) -> (T, parking_lot::MutexGuard<'a, Vec<ClientEntry>>) {
@@ -780,8 +783,7 @@ fn stabilize_seed_export<'a, T>(
         if retries == 0 {
             // The original ordered shape: export under the lock so no
             // marker can enqueue between it and the reply.
-            let guard = clients.lock();
-            return (reexport(), guard);
+            return last();
         }
         retries -= 1;
         before = epoch.get();
@@ -1037,7 +1039,7 @@ impl Connection {
             return;
         };
         if self.stream_ended_at.is_none() {
-            if crate::mux::tree::with_tree(&self.tree, |t| t.pane(mode.pane).is_some()) {
+            if with_tree(&self.tree, |t| t.pane(mode.pane).is_some()) {
                 return;
             }
             end_connection_with(&self.clients, self.client_id, "%exit\n");
@@ -1128,14 +1130,10 @@ impl Connection {
         // connection stays open (it has not latched yet).
         if first_byte == Some(b'{') {
             return Flow::after_send(
-                self.tx
-                    .send("{\"error\":\"line is not valid UTF-8\"}\n".to_string()),
+                self.enqueue("{\"error\":\"line is not valid UTF-8\"}\n".to_string()),
             );
         }
-        Flow::after_send(
-            self.tx
-                .send(emit_block(command_number, "line is not valid UTF-8", false)),
-        )
+        Flow::after_send(self.enqueue(emit_block(command_number, "line is not valid UTF-8", false)))
     }
 
     /// One line, two grammars: [`parse_line`] classifies. A hook report is
@@ -1195,7 +1193,7 @@ impl Connection {
             return if malformed {
                 self.enqueue_final(&reply)
             } else {
-                Flow::after_send(self.tx.send(reply))
+                Flow::after_send(self.enqueue(reply))
             };
         }
         let (reply, broadcast) = crate::mux::hooks::handle_report(report, &self.tree);
@@ -1289,7 +1287,15 @@ impl Connection {
             client_fd: self.client_fd,
         };
         let dispatch_started = std::time::Instant::now();
-        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
+        // Issuer-only lines are replies too: charged and item-bounded, and
+        // queued where dispatch emits them, ahead of any newer broadcast.
+        let refused = std::cell::Cell::new(false);
+        let issue = |line| {
+            let queued = self.enqueue(line).is_ok();
+            refused.set(refused.get() || !queued);
+            queued
+        };
+        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&issue));
         if dispatch_started.elapsed() > Duration::from_millis(100) {
             par_term_emu_core::debug_log!(
                 "MUX",
@@ -1310,7 +1316,7 @@ impl Connection {
                 summarize_line(line)
             );
         }
-        if self.enqueue(reply).is_err() {
+        if refused.get() || self.enqueue(reply).is_err() {
             return Flow::Close;
         }
         self.registration
@@ -1401,8 +1407,18 @@ impl Connection {
                     self.output_epoch.breaks(pane_id),
                 )
             };
-            let (seed, clients) =
-                stabilize_seed_export(export(), before, export, &self.output_epoch, &self.clients);
+            let (seed, clients) = stabilize_seed_export(
+                export(),
+                before,
+                export,
+                // The tree is already held here.
+                || {
+                    let clients = self.clients.lock();
+                    (export(), clients)
+                },
+                &self.output_epoch,
+                &self.clients,
+            );
             let (seed, (cols, rows), generation, tail, breaks) = seed;
             self.output_epoch
                 .owe(&clients, self.client_id, pane_id, breaks, generation, tail);
@@ -1443,10 +1459,9 @@ impl Connection {
     /// replay-covered (card 01a19947): without this ordering, a byte
     /// racing the capture→enqueue gap is discarded uncovered and lost.
     ///
-    /// Lock discipline: the tree lock resolves the pane handle and is
-    /// released BEFORE the clients lock is taken; the only nesting here is
-    /// clients → terminal-read, the same nesting the observe-pane seed
-    /// uses. The reply send never blocks under the lock: the queue is
+    /// Lock discipline: tree, then clients, then terminal-read, the same
+    /// order as the observe-pane seed. The off-lock attempts release the
+    /// tree before the clients lock is taken; the fallback holds both. The reply send never blocks under the lock: the queue is
     /// unbounded, so a client past its depth bound is closed instead.
     fn on_ordered_replay(
         &mut self,
@@ -1487,9 +1502,9 @@ impl Connection {
         // gap — a load-slowed export loses markers that raced it while the
         // check compared two equal post-export loads).
         let before = self.output_epoch.get();
-        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
-        // Resolve the re-export handle off the clients lock (tree lock
-        // released before the clients lock is taken). A pane that resolved
+        // A seed replay has no issuer-only lines: the reply is all it queues.
+        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), None);
+        // Resolve the re-export handle before any clients lock is taken. A pane that resolved
         // for the dispatch but vanished since keeps the first reply — an
         // error block, whose ordering is irrelevant.
         let terminal = pane_target.and_then(|target| {
@@ -1510,26 +1525,29 @@ impl Connection {
                 // The stamp reads the pane's apply counter fresh on every
                 // attempt, under the same guard nesting the dispatch path
                 // uses (tree, then terminal read) so the value cannot trail
-                // the exported grid.
+                // the exported grid. The caller holds the tree lock: the
+                // fallback takes it before the clients lock.
                 let epoch = Arc::clone(&self.output_epoch);
-                let read =
-                    |export: &dyn Fn(&par_term_emu_core::terminal::Terminal, u64) -> String| {
-                        let tree = tree.lock();
-                        let pane = tree.pane(id);
-                        let terminal = pane.map_or_else(|| Arc::clone(&terminal), |p| p.terminal());
-                        let term = terminal.read();
-                        let stamp = pane.map_or(0, |p| p.apply_generation());
-                        (
-                            export(&term, stamp),
-                            broadcast::seed_tail(&term),
-                            stamp,
-                            epoch.breaks(id),
-                        )
-                    };
+                let read = |tree: &MuxTree,
+                            export: &dyn Fn(
+                    &par_term_emu_core::terminal::Terminal,
+                    u64,
+                ) -> String| {
+                    let pane = tree.pane(id);
+                    let terminal = pane.map_or_else(|| Arc::clone(&terminal), |p| p.terminal());
+                    let term = terminal.read();
+                    let stamp = pane.map_or(0, |p| p.apply_generation());
+                    (
+                        export(&term, stamp),
+                        broadcast::seed_tail(&term),
+                        stamp,
+                        epoch.breaks(id),
+                    )
+                };
                 // Same rule as the dispatch's export: the stamp is read
                 // alongside the body, and rides the flags, not the body.
-                let export = || {
-                    read(&|term, stamp| {
+                let export_from = |tree: &MuxTree| {
+                    read(tree, &|term, stamp| {
                         crate::mux::emit_block_flags(
                             command_number,
                             &replay_reply_body(term, graphics),
@@ -1538,9 +1556,11 @@ impl Connection {
                         )
                     })
                 };
+                let export = || with_tree(&tree, export_from);
                 // The tail belongs to the dispatched capture only if nothing
                 // was applied since.
-                let (_, tail, stamp, breaks) = read(&|_, _| String::new());
+                let (_, tail, stamp, breaks) =
+                    with_tree(&tree, |tree| read(tree, &|_, _| String::new()));
                 let token = format!("gen={stamp}");
                 let unchanged = reply
                     .lines()
@@ -1551,8 +1571,19 @@ impl Connection {
                 } else {
                     export()
                 };
-                let ((reply, tail, stamp, breaks), clients) =
-                    stabilize_seed_export(first, before, export, &self.output_epoch, &self.clients);
+                let ((reply, tail, stamp, breaks), clients) = stabilize_seed_export(
+                    first,
+                    before,
+                    export,
+                    || {
+                        with_tree(&tree, |tree| {
+                            let clients = self.clients.lock();
+                            (export_from(tree), clients)
+                        })
+                    },
+                    &self.output_epoch,
+                    &self.clients,
+                );
                 self.output_epoch
                     .owe(&clients, self.client_id, id, breaks, stamp, tail);
                 (reply, clients)
@@ -1912,6 +1943,240 @@ mod output_subscription_tests {
     }
 }
 
+/// The replay's lock-held fallback runs against the other tree-then-clients
+/// path. It takes the two locks in one order or the daemon stops for good.
+#[cfg(test)]
+mod replay_lock_order_tests {
+    use super::*;
+
+    const ROUNDS: usize = 2_000;
+
+    #[test]
+    fn a_raced_replay_and_a_registration_do_not_deadlock() {
+        let mut tree = MuxTree::new(Box::new(crate::mux::dispatch::tests::DeadPaneFactory));
+        tree.new_session("s", 80, 24).expect("session");
+        let tree = Arc::new(Mutex::new(tree));
+        let clients: Clients = Arc::default();
+        let epoch: OutputEpoch = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = crossbeam_channel::unbounded::<&str>();
+
+        // Output on every check, so every replay reaches the fallback.
+        let flood = {
+            let epoch = Arc::clone(&epoch);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    epoch.note_output();
+                }
+            })
+        };
+
+        let (tx, rx) = client_channel();
+        let mut replaying = Connection {
+            client_id: 1,
+            tree: Arc::clone(&tree),
+            clients: Arc::clone(&clients),
+            persist: None,
+            shutdown: None,
+            config: None,
+            layouts_dir: None,
+            tx,
+            queued: Arc::default(),
+            evicted: Arc::default(),
+            replies: Arc::default(),
+            registration: Registration {
+                done: true,
+                announced: true,
+                abort: None,
+                live_pane_output: false,
+            },
+            command_number: 0,
+            stream: None,
+            #[cfg(unix)]
+            poll_input: None,
+            #[cfg(not(windows))]
+            stream_ended_at: None,
+            #[cfg(not(windows))]
+            stream_checked_at: std::time::Instant::now(),
+            hook_only: false,
+            output_epoch: Arc::clone(&epoch),
+            peer: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        let replay_done = done_tx.clone();
+        let replaying_over = Arc::clone(&stop);
+        let joining_stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            for _ in 0..ROUNDS {
+                replaying.on_line("refresh-client -t %0".into());
+                let reply = rx.try_recv().expect("replay reply");
+                assert!(!reply_is_error(&reply), "{reply}");
+            }
+            replaying_over.store(true, Ordering::Relaxed);
+            let _ = replay_done.send("replay");
+        });
+
+        let (joining_tree, joining_clients) = (Arc::clone(&tree), Arc::clone(&clients));
+        std::thread::spawn(move || {
+            let (tx, _rx) = client_channel();
+            while !joining_stop.load(Ordering::Relaxed) {
+                let mut registration = Registration {
+                    done: false,
+                    announced: false,
+                    abort: Some(ConnectionAbort::none()),
+                    live_pane_output: false,
+                };
+                registration.ensure(
+                    &joining_tree,
+                    &joining_clients,
+                    2,
+                    &tx,
+                    &Arc::default(),
+                    &Arc::default(),
+                );
+                joining_clients.lock().clear();
+            }
+            let _ = done_tx.send("registration");
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        for _ in 0..2 {
+            done_rx
+                .recv_deadline(deadline)
+                .expect("both threads finish; a timeout here is a tree/clients deadlock");
+        }
+        flood.join().expect("flood thread");
+    }
+}
+
+/// Every reply line a connection's reader queues is charged to its ledger
+/// and held to the item bound, so a client that never reads stops being read.
+#[cfg(test)]
+mod reply_charge_tests {
+    use super::*;
+
+    fn connection() -> (Connection, ClientRx) {
+        let mut tree = MuxTree::new(Box::new(crate::mux::dispatch::tests::DeadPaneFactory));
+        tree.new_session("s", 80, 24).expect("session");
+        let (tx, rx) = client_channel();
+        let connection = Connection {
+            client_id: 7,
+            tree: Arc::new(Mutex::new(tree)),
+            clients: Arc::default(),
+            persist: None,
+            shutdown: None,
+            config: None,
+            layouts_dir: None,
+            tx,
+            queued: Arc::default(),
+            evicted: Arc::default(),
+            replies: Arc::default(),
+            registration: Registration {
+                done: false,
+                announced: false,
+                abort: Some(ConnectionAbort::none()),
+                live_pane_output: false,
+            },
+            command_number: 0,
+            stream: None,
+            #[cfg(unix)]
+            poll_input: None,
+            #[cfg(not(windows))]
+            stream_ended_at: None,
+            #[cfg(not(windows))]
+            stream_checked_at: std::time::Instant::now(),
+            hook_only: false,
+            output_epoch: Arc::default(),
+            peer: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        (connection, rx)
+    }
+
+    #[test]
+    fn every_queued_reply_line_is_charged_to_the_ledger() {
+        let cases: [(&str, &[u8]); 4] = [
+            ("undecodable line", b"\xff\n\xff\n"),
+            ("undecodable JSON line", b"{\xff\n{\xff\n"),
+            (
+                "hook on a read-only stream",
+                b"observe-pane -t %0\n{}\n{}\n",
+            ),
+            ("replay verb", b"window-add-replay -t $0\n"),
+        ];
+        for (name, input) in cases {
+            let (mut connection, rx) = connection();
+            // Registration replays the held panes once; drain that first.
+            connection.serve(&mut std::io::Cursor::new(b"version\n".to_vec()));
+            while let Ok(item) = rx.try_recv() {
+                connection.replies.dequeued(&item);
+            }
+            connection.serve(&mut std::io::Cursor::new(input.to_vec()));
+            let charged = connection.replies.backlog.lock().pending.len();
+            assert!(rx.len() >= 2, "{name}: {} items", rx.len());
+            assert_eq!(charged, rx.len(), "{name}: items charged / items queued");
+        }
+    }
+
+    /// An issuer-only line is queued where dispatch emits it, ahead of the
+    /// save: queued later, it would land behind a newer broadcast. The
+    /// rendezvous channel holds the command inside its persist step.
+    #[test]
+    fn an_issuer_only_line_is_queued_before_the_command_saves() {
+        let (mut connection, rx) = connection();
+        let (persist_tx, persist_rx) = crossbeam_channel::bounded(0);
+        connection.persist = Some(persist_tx);
+        let command = std::thread::spawn(move || {
+            connection.on_line("new-session -s t".into());
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let item = rx
+                .recv_deadline(deadline)
+                .expect("%session-changed is queued while the save is pending");
+            if item.starts_with("%session-changed") {
+                break;
+            }
+        }
+        persist_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the save was still pending");
+        command.join().expect("command thread");
+    }
+
+    #[test]
+    fn undecodable_lines_from_a_client_that_does_not_read_are_bounded() {
+        let (mut connection, rx) = connection();
+        let lines = CLIENT_QUEUE_MAX_ITEMS + 1000;
+        let input = b"\xff\n".repeat(lines);
+        let replies = Arc::clone(&connection.replies);
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let reader = std::thread::spawn(move || {
+            connection.serve(&mut std::io::Cursor::new(input));
+            let _ = done_tx.send(());
+        });
+        // The reader either closes at the item bound or parks on the bytes.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while done_rx.try_recv().is_err() && replies.backlog.lock().bytes <= CLIENT_QUEUE_BYTES {
+            assert!(
+                Instant::now() < deadline,
+                "the reader neither closed nor parked"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            rx.len() <= CLIENT_QUEUE_MAX_ITEMS,
+            "{} replies queued for a client that reads none",
+            rx.len()
+        );
+        replies.close();
+        reader.join().expect("reader thread");
+    }
+}
+
 /// The seed/replay export race check's retry contract, pinned against the
 /// scripted epoch: a stable epoch keeps the first export without calling
 /// the re-export at all; a race that lands during the first export
@@ -1935,6 +2200,7 @@ mod seed_export_tests {
                 counter.fetch_add(1, Ordering::Relaxed);
                 "v1".to_string()
             },
+            || unreachable!("no fallback without a sustained race"),
             &epoch,
             &clients,
         );
@@ -1961,6 +2227,7 @@ mod seed_export_tests {
                 counter.fetch_add(1, Ordering::Relaxed);
                 "v1".to_string()
             },
+            || unreachable!("no fallback without a sustained race"),
             &epoch,
             &clients,
         );
@@ -1980,14 +2247,19 @@ mod seed_export_tests {
             epoch.note_output();
             "v0".to_string()
         };
+        let export = move || {
+            let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+            // Every re-export races fresh output, the sustained-flood shape.
+            racing.note_output();
+            format!("v{n}")
+        };
         let (value, _guard) = stabilize_seed_export(
             first,
             before,
-            move || {
-                let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
-                // Every re-export races fresh output, the sustained-flood shape.
-                racing.note_output();
-                format!("v{n}")
+            &export,
+            || {
+                let guard = clients.lock();
+                (export(), guard)
             },
             &epoch,
             &clients,

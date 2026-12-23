@@ -150,7 +150,7 @@ pub struct MuxPane {
     /// leaves the remnant for the daemon's startup sweep. Held for its
     /// `Drop` side effect only — nothing reads the value.
     #[expect(dead_code, reason = "held only for its Drop (endpoint teardown)")]
-    pub(crate) pane_endpoint: Option<crate::mux::server::PaneEndpoint>,
+    pub(crate) pane_endpoint: Option<std::sync::Arc<crate::mux::server::PaneEndpoint>>,
     /// This pane's slice of the daemon-wide scrollback budget, returned
     /// when the pane drops (a kill, a respawn's replaced pane, a removed
     /// window). Held for its `Drop` only.

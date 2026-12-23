@@ -2455,7 +2455,7 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
 /// and the last state written is the newest one sent.
 #[test]
 fn persist_worker_coalesces_a_burst_to_the_newest_state() {
-    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, SaveOrigin, PersistState)>();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let last_seen = Arc::new(Mutex::new(None::<u64>));
@@ -2490,7 +2490,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
             buffers: std::collections::HashMap::new(),
             persist_nonce: None,
         };
-        tx.send((SaveOrigin::Command, state))
+        tx.send((stamp, SaveOrigin::Command, state))
             .expect("worker owns the receiver");
     }
     drop(tx);
@@ -2513,7 +2513,7 @@ fn persist_worker_coalesces_a_burst_to_the_newest_state() {
 /// back to the system when the worker hands them over after dropping it.
 #[test]
 fn persist_worker_releases_each_state_after_its_write() {
-    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, SaveOrigin, PersistState)>();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let releases = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2546,7 +2546,7 @@ fn persist_worker_releases_each_state_after_its_write() {
             buffers: std::collections::HashMap::new(),
             persist_nonce: None,
         };
-        tx.send((SaveOrigin::Command, state))
+        tx.send((stamp, SaveOrigin::Command, state))
             .expect("worker owns the receiver");
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
@@ -2564,7 +2564,7 @@ fn persist_worker_releases_each_state_after_its_write() {
 /// because one save hit a stall.
 #[test]
 fn persist_worker_survives_a_failed_write_and_completes_the_next() {
-    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, SaveOrigin, PersistState)>();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let ok_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2603,7 +2603,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
         buffers: std::collections::HashMap::new(),
         persist_nonce: None,
     };
-    tx.send((SaveOrigin::Command, state(1)))
+    tx.send((1, SaveOrigin::Command, state(1)))
         .expect("worker owns the receiver");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while attempts.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
@@ -2614,7 +2614,7 @@ fn persist_worker_survives_a_failed_write_and_completes_the_next() {
         1,
         "the first (failing) save ran before the second send"
     );
-    tx.send((SaveOrigin::Command, state(2)))
+    tx.send((2, SaveOrigin::Command, state(2)))
         .expect("worker owns the receiver");
     drop(tx);
     drop(exit_tx);
@@ -5185,7 +5185,7 @@ fn a_background_wake_ends_the_host_probe_and_badge_workers() {
 /// never closes under it; the signal ends the wait while one is held.
 #[test]
 fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
-    let (tx, rx) = crossbeam_channel::unbounded::<(SaveOrigin, PersistState)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, SaveOrigin, PersistState)>();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let writes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&writes);
@@ -5211,7 +5211,7 @@ fn the_persist_worker_exits_on_its_signal_while_a_sender_is_held() {
         buffers: std::collections::HashMap::new(),
         persist_nonce: None,
     };
-    tx.send((SaveOrigin::Command, state))
+    tx.send((1, SaveOrigin::Command, state))
         .expect("worker owns the receiver");
 
     exit_tx.send(()).expect("worker owns the exit receiver");
@@ -5884,4 +5884,57 @@ fn a_persist_worker_that_cannot_start_releases_the_socket() {
         .expect_err("the server cannot start");
     assert!(err.to_string().contains("persist worker"), "{err}");
     assert!(!socket.exists() || cfg!(windows), "the socket is released");
+}
+
+/// Two clients' captures finish off the tree lock and can reach the worker in
+/// the reverse of their collection order. The older one is never written
+/// over the newer, whether both are queued or the newer is already on disk.
+#[test]
+fn the_persist_worker_never_writes_an_older_capture_over_a_newer() {
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, SaveOrigin, PersistState)>();
+    let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
+    let (wrote_tx, wrote_rx) = crossbeam_channel::unbounded();
+    let state = |stamp: u64| PersistState {
+        workspaces: Vec::new(),
+        active_workspace: None,
+        format_version: crate::mux::persist::FORMAT_VERSION,
+        saved_at_unix_ms: stamp,
+        next_ids: (0, 0, 0, 0),
+        sessions: Vec::new(),
+        buffers: std::collections::HashMap::new(),
+        persist_nonce: None,
+    };
+    let send = |number: u64| {
+        tx.send((number, SaveOrigin::Command, state(number)))
+            .expect("worker owns the receiver")
+    };
+    // Queued together before the worker starts.
+    send(2);
+    send(1);
+    let worker = std::thread::spawn(move || {
+        persist_worker_loop(
+            rx,
+            exit_rx,
+            Path::new("/nonexistent-par-mux-save-order-test"),
+            move |_origin: SaveOrigin, state: PersistState, _path| {
+                let _ = wrote_tx.send(state.saved_at_unix_ms);
+                Ok(())
+            },
+            || {},
+        )
+    });
+    let next = || {
+        wrote_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a write")
+    };
+    assert_eq!(next(), 2, "of two queued captures, the later collected");
+    // The older capture arrives after the newer one was written.
+    send(4);
+    assert_eq!(next(), 4);
+    send(3);
+    send(5);
+    exit_tx.send(()).expect("worker owns the exit receiver");
+    worker.join().expect("worker");
+    assert_eq!(wrote_rx.try_iter().collect::<Vec<_>>(), vec![5]);
 }

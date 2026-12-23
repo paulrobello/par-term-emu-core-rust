@@ -203,6 +203,29 @@ impl MuxTree {
         Ok(killed)
     }
 
+    /// Undo the workspace a failed create made: remove it, unless something
+    /// else put a session in it meanwhile, and make `previous` active again
+    /// if the removed one still was.
+    pub(crate) fn discard_empty_workspace(
+        &mut self,
+        workspace_id: WorkspaceId,
+        previous: Option<WorkspaceId>,
+    ) {
+        if !self
+            .workspaces
+            .get(&workspace_id)
+            .is_some_and(|workspace| workspace.sessions.is_empty())
+        {
+            return;
+        }
+        let was_active = self.active_workspace == Some(workspace_id);
+        if self.kill_workspace(workspace_id).is_ok() && was_active {
+            if let Some(previous) = previous.filter(|id| self.workspaces.contains_key(id)) {
+                self.active_workspace = Some(previous);
+            }
+        }
+    }
+
     /// Create a session, with one window holding one pane — tmux's shape.
     pub fn new_session(&mut self, name: &str, cols: u16, rows: u16) -> Result<SessionId, MuxError> {
         self.new_session_with_env(name, cols, rows, BTreeMap::new())

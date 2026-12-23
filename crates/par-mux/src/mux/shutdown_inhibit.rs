@@ -38,7 +38,7 @@ impl SaveOnShutdown {
     /// Capture the tree and hand the snapshot to the persist worker — the
     /// same shape every dispatch save takes, off the inhibitor's thread.
     fn request(&self) {
-        let capture = self.tree.lock().collect_persist_capture();
+        let (number, capture) = crate::mux::server::collect_save(&self.tree);
         let state = match capture.try_capture() {
             Ok(state) => state,
             Err(err) => {
@@ -46,7 +46,7 @@ impl SaveOnShutdown {
                 return;
             }
         };
-        if let Err(err) = self.persist_tx.send((SaveOrigin::Shutdown, state)) {
+        if let Err(err) = self.persist_tx.send((number, SaveOrigin::Shutdown, state)) {
             log::warn!("par-mux: shutdown save request could not reach the persist worker: {err}");
         }
     }

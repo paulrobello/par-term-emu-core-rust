@@ -473,15 +473,15 @@ impl ShellPaneFactory {
     }
 
     /// Bind this pane's hook-only endpoint (ENH-039) when endpoint mode is
-    /// on. `None` = mode off (silent), or the bind failed — the per-daemon
+    /// on, or share the one a pane of this id holds. `None` = mode off
+    /// (silent), or the bind failed — the per-daemon
     /// cap, or the path over the platform socket-address limit — which is
     /// logged once here; either way the pane's env contract exports no
     /// socket rather than falling back to the full control socket.
-    fn bind_pane_endpoint(&self, id: PaneId) -> Option<crate::mux::server::PaneEndpoint> {
+    fn bind_pane_endpoint(&self, id: PaneId) -> Option<Arc<crate::mux::server::PaneEndpoint>> {
         let control = self.socket_path.as_deref()?;
         let tx = self.pane_endpoint_tx.as_ref()?;
-        match crate::mux::server::PaneEndpoint::bind(std::path::Path::new(control), id, tx.clone())
-        {
+        match tx.endpoint(std::path::Path::new(control), id) {
             Ok(endpoint) => Some(endpoint),
             Err(err) => {
                 log::warn!(
@@ -498,7 +498,7 @@ impl ShellPaneFactory {
         session: PtySession,
         grant: ScrollbackGrant,
         spawn_command: Option<String>,
-        pane_endpoint: Option<crate::mux::server::PaneEndpoint>,
+        pane_endpoint: Option<Arc<crate::mux::server::PaneEndpoint>>,
     ) -> MuxPane {
         // Client mirrors rebuild their grid from the raw PTY bytes forwarded
         // over %output — this terminal's read of a kitty t=t temp file must

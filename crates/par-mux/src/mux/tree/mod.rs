@@ -633,6 +633,35 @@ impl MuxTree {
         }
     }
 
+    /// Take over from `old`, the tree this one replaces in a running daemon
+    /// (`load-layout`), everything the stored layout does not carry:
+    /// connection state, client metrics, the event sequence, and the id
+    /// counters, which never go back.
+    pub(crate) fn inherit_daemon_state(&mut self, old: &mut MuxTree) {
+        let (live, stored) = (old.ids.next_ids(), self.ids.next_ids());
+        self.ids = IdAllocator::resume((
+            live.0.max(stored.0),
+            live.1.max(stored.1),
+            live.2.max(stored.2),
+            live.3.max(stored.3),
+        ));
+        self.events = std::mem::take(&mut old.events);
+        self.restored_at_boot = old.restored_at_boot;
+        self.client_views = std::mem::take(&mut old.client_views);
+        self.streaming_mirrors = std::mem::take(&mut old.streaming_mirrors);
+        self.attach_tuis = std::mem::take(&mut old.attach_tuis);
+        self.client_focus = std::mem::take(&mut old.client_focus);
+        self.scrape_engine = old.scrape_engine.clone();
+        // These also apply to the panes already spawned.
+        self.set_client_colors(old.client_fg, old.client_bg);
+        if let Some((cell_w, cell_h)) = old.client_cell_pixels {
+            self.set_client_cell_pixels(cell_w, cell_h);
+        }
+        for (client_id, report) in std::mem::take(&mut old.client_cell_borders) {
+            self.set_client_cell_borders(client_id, Some(report));
+        }
+    }
+
     /// Seconds since this tree was rebuilt from persisted state at boot,
     /// `None` on a fresh tree (a daemon that started empty or whose
     /// restore failed). The snapshot's `restored` row serves it.
