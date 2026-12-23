@@ -1083,9 +1083,8 @@ impl PtySession {
 
     /// Reap a child that has already exited, waiting briefly for a status
     /// that lags the end of the output. A child that is still alive is left
-    /// alone and nothing is signalled. For teardown: no exit callback runs.
-    #[doc(hidden)]
-    pub fn reap_exited(&mut self) {
+    /// alone and nothing is signalled. For `Drop`: no exit callback runs.
+    pub(super) fn reap_exited(&mut self) {
         let Some(child) = self.child.as_mut() else {
             return;
         };

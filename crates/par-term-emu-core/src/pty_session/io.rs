@@ -539,11 +539,26 @@ impl PtySession {
         self.writer.clone()
     }
 
-    /// A writer that outlives respawns, for a consumer that keeps one: each
-    /// write goes to the child the session has at that moment, on the same
-    /// queue as [`Self::write`], and fails while there is none. It needs no
-    /// lock on the session.
-    #[doc(hidden)]
+    /// A writer to the PTY input that stays valid across respawns, for a
+    /// consumer that keeps one, such as a server forwarding client input.
+    /// [`Self::get_writer`] returns the current child's writer instead.
+    ///
+    /// Each `write` goes to whichever child the session has when it is made,
+    /// including one spawned after this call. It joins the same queue as
+    /// [`Self::write`], so it keeps that method's ordering, recording and
+    /// backpressure, and needs no access to the session. A call takes the
+    /// whole buffer or fails, and `flush` does nothing.
+    ///
+    /// The returned mutex is held while a write waits for queue space, so
+    /// other users of the same writer wait with it.
+    ///
+    /// # Errors
+    /// A write fails with an [`std::io::Error`] wrapping a [`PtyError`]:
+    /// [`PtyError::NotStartedError`] before the first spawn, once the child
+    /// is no longer running, and after the session is dropped, or
+    /// [`PtyError::IoError`] after a tty write failure or when a kill or
+    /// respawn closes the queue under a waiting write. The writer works
+    /// again after the next successful spawn.
     pub fn input_writer(&self) -> Arc<Mutex<Box<dyn Write + Send>>> {
         Arc::new(Mutex::new(Box::new(CurrentInput(Arc::clone(
             &self.current_input,
