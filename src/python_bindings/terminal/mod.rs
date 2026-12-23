@@ -1222,14 +1222,10 @@ impl PyTerminal {
     ///            inline_image_dropped, output_budget_exceeded.
     #[pyo3(signature = (kinds=None))]
     fn set_event_subscription(&mut self, kinds: Option<Vec<String>>) -> PyResult<()> {
-        let mapped = kinds.map(|items| {
-            items
-                .into_iter()
-                .filter_map(|k| Self::parse_event_kind(&k))
-                .collect()
-        });
-        self.inner
-            .set_event_subscription(mapped.unwrap_or_default());
+        match Self::parse_event_kinds(kinds)? {
+            Some(kinds) => self.inner.set_event_subscription(kinds),
+            None => self.inner.clear_event_subscription(),
+        }
         Ok(())
     }
 
@@ -1791,5 +1787,32 @@ mod tests {
             assert_eq!(kind.as_str(), expected);
             assert_eq!(PyTerminal::parse_event_kind(expected), Some(kind));
         }
+    }
+
+    /// BINDINGS-10: `None` clears the filter, an empty list blocks everything,
+    /// and an unknown kind is an error.
+    #[test]
+    fn set_event_subscription_none_clears_and_unknown_kinds_fail() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyTerminal>()
+                .call1((80, 24))
+                .expect("terminal");
+            let bells = || -> usize {
+                term.call_method1("process", (pyo3::types::PyBytes::new(py, b"\x07"),))
+                    .expect("process");
+                term.call_method0("poll_subscribed_events")
+                    .and_then(|events| events.len())
+                    .expect("poll")
+            };
+            let subscribe =
+                |kinds: Option<Vec<&str>>| term.call_method1("set_event_subscription", (kinds,));
+            subscribe(Some(vec![])).expect("empty");
+            assert_eq!(bells(), 0, "an empty list blocks everything");
+            subscribe(None).expect("none");
+            assert!(bells() > 0, "None did not clear the filter");
+            let error = subscribe(Some(vec!["Bell"])).expect_err("unknown kind");
+            assert!(error.is_instance_of::<pyo3::exceptions::PyValueError>(py));
+        });
     }
 }

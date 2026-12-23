@@ -2695,3 +2695,16 @@ def test_regex_search_reports_negative_scrollback_rows():
     following = term.next_regex_match(first.row, first.col)
     assert following is not None
     assert following.col == second.col
+
+
+def test_set_event_subscription_none_clears_and_unknown_kinds_raise():
+    """None removes the filter; a misspelled kind is an error."""
+    term = Terminal(80, 24)
+    term.set_event_subscription([])
+    term.process(b"\x07")
+    assert term.poll_subscribed_events() == []
+    term.set_event_subscription(None)
+    term.process(b"\x07")
+    assert any(e["type"] == "bell" for e in term.poll_subscribed_events())
+    with pytest.raises(ValueError):
+        term.set_event_subscription(["Bell"])
