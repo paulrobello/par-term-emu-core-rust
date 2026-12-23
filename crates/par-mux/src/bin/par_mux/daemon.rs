@@ -991,6 +991,11 @@ impl DaemonLaunch {
             xterm_resize_reflow: eff.xterm_resize_reflow,
             ..Default::default()
         };
+        // Before the restore, which spawns every saved pane: under the
+        // inherited soft limit (256 from launchd or the Dock) a large tree
+        // would come back partly dead.
+        #[cfg(unix)]
+        par_mux::mux::server::raise_nofile_soft_limit();
         let restored = match par_mux::mux::persist::load_or_quarantine(&state_path) {
             par_mux::mux::persist::Loaded::Fresh => None,
             par_mux::mux::persist::Loaded::State(state) => {
