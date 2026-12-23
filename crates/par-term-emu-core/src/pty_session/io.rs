@@ -18,9 +18,9 @@ const REPLY_QUEUE_BYTES: usize = 1024 * 1024;
 /// Per-session background input writer (card 01a218f2). `PtySession::write`
 /// and [`PtyInputHandle::write`] enqueue onto a bounded queue instead of
 /// blocking on the tty round trip under the writer mutex; a dedicated
-/// thread drains it into the PTY under the same writer mutex the reader
-/// thread's query forwarding and `get_writer()` consumers use, so all tty
-/// input stays mutually serialized. Input recording happens at enqueue
+/// thread drains it into the PTY under the same writer mutex `get_writer()`
+/// consumers use, so all tty input stays mutually serialized. The reader
+/// thread's query replies are queued here too and take turns with it. Input recording happens at enqueue
 /// time, synchronous on the caller thread under the recording-flag gate —
 /// the exact recording semantics the pre-queue code had (after
 /// `stop_recording()` returns, every `write` that returned `Ok` before it
@@ -91,7 +91,8 @@ impl QueueShared {
         if state.closed {
             return;
         }
-        if state.reply_bytes + reply.len() > REPLY_QUEUE_BYTES {
+        // An empty queue takes any size: a clipboard reply can be large.
+        if state.reply_bytes > 0 && state.reply_bytes + reply.len() > REPLY_QUEUE_BYTES {
             // Once per episode: the child controls the rate.
             if !std::mem::replace(&mut state.reply_overflow, true) {
                 log::warn!(
@@ -136,8 +137,8 @@ impl QueueShared {
 
 impl InputWriterQueue {
     /// Create the queue and start its drain thread over the PTY writer.
-    /// Called from `spawn`; `writer` is the same handle the reader thread
-    /// and `get_writer()` consumers share. A drain-thread spawn failure is
+    /// Called from `spawn`; `writer` is the same handle `get_writer()`
+    /// consumers share. A drain-thread spawn failure is
     /// returned: a queue without a drain thread would accept `spawn` and
     /// then fail every write.
     pub(super) fn start(

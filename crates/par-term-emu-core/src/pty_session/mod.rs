@@ -49,6 +49,17 @@ use std::thread::JoinHandle;
 
 mod reader;
 
+/// Keeps a reader thread that was given up on away from what the next child
+/// shares with it.
+#[derive(Default)]
+struct ReaderGate {
+    /// Set by the cleanup that detaches the reader.
+    retired: AtomicBool,
+    /// Held by the reader from its check of `retired` until it is done with
+    /// the shared screen and flags.
+    busy: parking_lot::Mutex<()>,
+}
+
 /// Spawn a named PTY worker thread (input writer, reader). A spawn failure
 /// is returned, never panicked, so `spawn()` can roll the half-built
 /// session back and report it.
@@ -334,9 +345,8 @@ pub struct PtySession {
     /// with the reader thread for its alt-screen pulse; each spawn installs
     /// a fresh record so a still-draining old reader keeps its own child's.
     reaped: Arc<Mutex<Option<i32>>>,
-    /// True once the current reader thread has been given up on. Each reader
-    /// gets a fresh one.
-    reader_retired: Arc<Mutex<bool>>,
+    /// The current reader thread's gate. Each reader gets a fresh one.
+    reader_gate: Arc<ReaderGate>,
     /// The current child's input, for the writers [`Self::input_writer`] hands
     /// out.
     current_input: Arc<Mutex<Option<PtyInputHandle>>>,
@@ -468,7 +478,7 @@ impl PtySession {
             child_pid: None,
             owner_pid: std::process::id(),
             reaped: Arc::new(Mutex::new(None)),
-            reader_retired: Arc::default(),
+            reader_gate: Arc::default(),
             current_input: Arc::default(),
             #[cfg(test)]
             first_read_delay: None,

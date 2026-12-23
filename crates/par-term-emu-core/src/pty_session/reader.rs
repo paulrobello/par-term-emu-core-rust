@@ -103,7 +103,7 @@ fn reader_dead(
     exit_callback: &Mutex<Option<super::ExitCallback>>,
     exit_seen_at: &AtomicU64,
     input_queue: Option<&super::io::InputWriterQueue>,
-    current: parking_lot::MutexGuard<'_, bool>,
+    current: parking_lot::MutexGuard<'_, ()>,
 ) {
     // Before the flag: a reaper that sees the flag down must also see the
     // stamp, or it reads the moment as "the output ended long ago".
@@ -154,11 +154,8 @@ impl PtySession {
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
         let input_queue = self.input_queue.clone();
-        // Set by the cleanup that gives up on this thread. Held while the
-        // thread touches what the next child shares, so it cannot be set in
-        // between.
-        let retired = Arc::new(Mutex::new(false));
-        self.reader_retired = Arc::clone(&retired);
+        let gate = Arc::new(super::ReaderGate::default());
+        self.reader_gate = Arc::clone(&gate);
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
         #[cfg(not(unix))]
         let _ = (child_pid, reaped);
@@ -187,11 +184,15 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) => {
                         // EOF - process has exited
-                        let current = retired.lock();
-                        if *current {
+                        if gate.retired.load(Ordering::SeqCst) {
                             break;
                         }
+                        // Not under the gate: it is embedder code.
                         end_of_output(&applied_output, &terminal);
+                        let current = gate.busy.lock();
+                        if gate.retired.load(Ordering::SeqCst) {
+                            break;
+                        }
                         reader_dead(
                             &running,
                             &update_signal,
@@ -205,8 +206,8 @@ impl PtySession {
                     }
                     Ok(n) => {
                         debug::log_pty_read(n);
-                        let current = retired.lock();
-                        if *current {
+                        let current = gate.busy.lock();
+                        if gate.retired.load(Ordering::SeqCst) {
                             break;
                         }
                         // The last-activity stamp: one relaxed store per read,
@@ -264,6 +265,11 @@ impl PtySession {
                         let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
                         let dispatch_batch = {
                             let mut term = terminal.write();
+                            // The cleanup stops waiting for a reader that
+                            // is stuck here behind someone's read guard.
+                            if gate.retired.load(Ordering::SeqCst) {
+                                break;
+                            }
                             let was_alt_screen = term.is_alt_screen_active();
                             // A panic must not end this thread: the pane
                             // would stay "running" and lose all later output.
@@ -437,7 +443,7 @@ impl PtySession {
                         // callback, when set, takes the chunk's slot instead
                         // of the plain one, with the (generation, ranges)
                         // pair computed under the write guard above.
-                        if *retired.lock() {
+                        if gate.retired.load(Ordering::SeqCst) {
                             break;
                         }
                         {
@@ -469,11 +475,14 @@ impl PtySession {
                         // `read_error_is_terminal`), mean the pty is dead:
                         // exit like EOF rather than spinning on retries.
                         if read_error_is_terminal(&e) {
-                            let current = retired.lock();
-                            if *current {
+                            if gate.retired.load(Ordering::SeqCst) {
                                 break;
                             }
                             end_of_output(&applied_output, &terminal);
+                            let current = gate.busy.lock();
+                            if gate.retired.load(Ordering::SeqCst) {
+                                break;
+                            }
                             reader_dead(
                                 &running,
                                 &update_signal,
@@ -668,6 +677,42 @@ mod tests {
         );
     }
 
+    /// BINDINGS-04: an embedder callback that does not return must not hang
+    /// the respawn that retires its reader.
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_applied_output_callback_does_not_hang_a_respawn() {
+        // In a chunk, under the terminal lock, and at the end of output.
+        for at_end in [false, true] {
+            let mut session = PtySession::new(80, 24, 100);
+            let (entered, inside) = std::sync::mpsc::channel();
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let blocked = Mutex::new(blocked);
+            session.set_applied_output_callback(Arc::new(move |data, _| {
+                if data.is_none() == at_end {
+                    let _ = entered.send(());
+                    let _ = blocked
+                        .lock()
+                        .recv_timeout(std::time::Duration::from_secs(20));
+                }
+            }));
+            session
+                .start_reader_thread(Box::new(std::io::Cursor::new(b"x")), None)
+                .expect("the reader starts");
+            inside
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the callback runs");
+            let started = std::time::Instant::now();
+            session.spawn("/bin/cat", &[]).expect("spawn");
+            let took = started.elapsed();
+            drop(release);
+            assert!(
+                took < std::time::Duration::from_secs(10),
+                "spawn took {took:?} (at_end={at_end})"
+            );
+        }
+    }
+
     /// BINDINGS-12: a waiter that has checked the generation and not yet
     /// slept still gets the reader's wake-up.
     #[test]
@@ -686,7 +731,7 @@ mod tests {
                     &Mutex::new(None),
                     &AtomicU64::new(0),
                     None,
-                    Mutex::new(false).lock(),
+                    Mutex::new(()).lock(),
                 )
             }
         });
