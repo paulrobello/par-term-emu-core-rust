@@ -1498,14 +1498,15 @@ pub unsafe extern "C" fn ptec_terminal_read_scrollback_cell_grapheme(
             return 0;
         };
         let col = col as usize;
-        // SAFETY (both calls): the caller guarantees `out` is NULL or valid
-        // for `cap` writes, which is `copy_cluster`'s contract.
-        match line_cells.get(col) {
-            Some(cell) => unsafe { copy_cluster(cell.c(), cell.combining(), out, cap) },
+        let (base, combining) = match line_cells.get(col) {
+            Some(cell) => (cell.c(), cell.combining()),
             // A trimmed line reads as blanks out to the screen width.
-            None if col < grid.cols() => unsafe { copy_cluster(' ', &[], out, cap) },
-            None => 0,
-        }
+            None if col < grid.cols() => (' ', &[][..]),
+            None => return 0,
+        };
+        // SAFETY: the caller guarantees `out` is NULL or valid for `cap` writes,
+        // which is `copy_cluster`'s contract.
+        unsafe { copy_cluster(base, combining, out, cap) }
     })
 }
 
