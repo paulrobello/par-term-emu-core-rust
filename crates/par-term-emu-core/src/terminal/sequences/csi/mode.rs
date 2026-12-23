@@ -147,6 +147,7 @@ impl Terminal {
             6 => {
                 // Origin mode homes the cursor in both directions.
                 self.modes.origin_mode = enabled;
+                self.pending_wrap = false;
                 // Home: the region's corner when origin mode confines to it
                 let top = if enabled {
                     self.margins.scroll_region_top
@@ -155,7 +156,12 @@ impl Terminal {
                 };
                 self.cursor.goto(self.margins.return_col(0, enabled), top);
             }
-            7 => self.modes.auto_wrap = enabled,
+            7 => {
+                self.modes.auto_wrap = enabled;
+                if !enabled {
+                    self.pending_wrap = false;
+                }
+            }
             25 => self.cursor.visible = enabled,
             69 => {
                 self.margins.use_lr_margins = enabled;
@@ -206,6 +212,7 @@ impl Terminal {
                     self.save_cursor();
                     if self.alt_screen_active {
                         self.alt_grid.clear();
+                        self.pending_wrap = false;
                         self.invalidate_visible_screen();
                     } else {
                         self.use_alt_screen();

@@ -22,6 +22,7 @@ pub(super) struct WindowCtx<'a> {
     modes: &'a TerminalModes,
     margins: &'a mut MarginState,
     cursor: &'a mut Cursor,
+    pending_wrap: &'a mut bool,
     /// `(cols, rows)` of the active screen.
     size: (usize, usize),
     window_ops: XtwinopsCtx<'a>,
@@ -42,6 +43,7 @@ pub(super) fn window_ctx(term: &mut Terminal) -> WindowCtx<'_> {
         modes: &term.modes,
         margins: &mut term.margins,
         cursor: &mut term.cursor,
+        pending_wrap: &mut term.pending_wrap,
         size,
         window_ops: XtwinopsCtx {
             response: &mut term.response_buffer,
@@ -67,6 +69,7 @@ pub(super) fn handle_csi_window(
         modes,
         margins,
         cursor,
+        pending_wrap,
         size,
         window_ops,
     } = ctx;
@@ -80,7 +83,12 @@ pub(super) fn handle_csi_window(
 
     match action {
         't' => handle_xtwinops(window_ops, params, intermediates),
-        'r' | 's' => handle_margins(margins, cursor, modes.origin_mode, size, action, params),
+        'r' | 's' => {
+            let homed = handle_margins(margins, cursor, modes.origin_mode, size, action, params);
+            if homed {
+                *pending_wrap = false;
+            }
+        }
         _ => {}
     }
 }
@@ -482,7 +490,7 @@ fn handle_margins(
     size: (usize, usize),
     action: char,
     params: &Params,
-) {
+) -> bool {
     let (cols, rows) = size;
     match action {
     'r' => {
@@ -506,6 +514,7 @@ fn handle_margins(
             } else {
                 cursor.goto(0, 0);
             }
+            return true;
         }
     }
     's'
@@ -535,6 +544,7 @@ fn handle_margins(
         }
         _ => {}
     }
+    false
 }
 
 /// DECSACE - Select Attribute Change Extent: CSI Ps * x

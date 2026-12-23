@@ -18,6 +18,8 @@ mod cell_border_export;
 #[cfg(test)]
 mod cell_borders;
 #[cfg(test)]
+mod cell_placement;
+#[cfg(test)]
 mod clipboard;
 #[cfg(test)]
 mod coverage_gaps;
@@ -44,9 +46,15 @@ mod modes;
 #[cfg(test)]
 mod observer_tests;
 #[cfg(test)]
+mod parser_chunking;
+#[cfg(test)]
+mod pending_wrap;
+#[cfg(test)]
 mod queries;
 #[cfg(test)]
 mod rectangles;
+#[cfg(test)]
+mod repeat_limits;
 #[cfg(test)]
 mod replay_hyperlinks;
 mod replay_snapshot_tests;

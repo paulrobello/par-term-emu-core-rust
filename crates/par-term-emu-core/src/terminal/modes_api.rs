@@ -48,6 +48,7 @@ impl Terminal {
             // Save current (primary) cursor position before switching
             let primary_cursor = self.cursor;
             self.alt_screen_active = true;
+            self.pending_wrap = false;
             // Restore alternate screen cursor (or use saved position)
             (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save primary cursor for when we switch back
@@ -86,6 +87,7 @@ impl Terminal {
             // Save current (alternate) cursor position before switching
             let alt_cursor = self.cursor;
             self.alt_screen_active = false;
+            self.pending_wrap = false;
             // Restore primary cursor
             (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save alternate cursor for when we switch back
@@ -199,6 +201,7 @@ impl Terminal {
         self.cursor.row = self.cursor.row.min(last_row);
         // A wrap can only be pending where printing would set one.
         self.pending_wrap = dec.pending_wrap
+            && self.modes.auto_wrap
             && (self.cursor.col + 1 == cols
                 || (self.margins.use_lr_margins && self.cursor.col == self.margins.right_margin));
     }

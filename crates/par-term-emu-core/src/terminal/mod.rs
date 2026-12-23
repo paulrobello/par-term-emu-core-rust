@@ -677,6 +677,10 @@ impl Terminal {
             slot.saved_dec.pending_wrap &=
                 slot.saved_cursor.is_some_and(|saved| saved.col + 1 == cols);
             self.alt_grid.resize_without_reflow(cols, rows);
+            // Its rows keep their text, so a new width moves the edge.
+            if !primary_active && cols != old_cols {
+                self.pending_wrap = false;
+            }
             self.grid.scrollback_len()
         };
         // Both grids' damage bitsets were resized and fully marked by their
@@ -1298,58 +1302,56 @@ impl Terminal {
             parser.advance(self, bytes);
             self.parser = parser;
             self.flush_print_run();
-            // After the advance: RIS replaces the state during it.
             self.parse_buffers.unfinished.follow_plain(bytes);
             return;
         }
 
-        // The guard runs over the whole chunk before vte sees any of it.
-        // Outside an OSC every byte but ESC passes the guard untouched, so
-        // those runs are skipped with memchr; the bytes are copied only once
-        // the guard drops one (an over-cap OSC payload), and otherwise vte
-        // reads the chunk in place.
-        let mut kept: Option<Vec<u8>> = None;
+        // The guard reads ahead of vte up to the first byte it has to drop,
+        // then vte takes everything before it: `osc_discard_dispatch` must
+        // meet the dispatch of the over-cap OSC and no earlier one. Outside an
+        // OSC every byte but ESC passes, so those runs are skipped with memchr.
+        let mut parser = std::mem::replace(&mut self.parser, vte::Parser::new());
+        let mut fed = 0;
         let mut i = 0;
         while i < bytes.len() {
             let state = &self.security_state;
             if !state.osc_in_osc && !state.osc_seen_esc {
-                let next = memchr_esc(&bytes[i..]).map_or(bytes.len(), |offset| i + offset);
-                if let Some(kept) = kept.as_mut() {
-                    kept.extend_from_slice(&bytes[i..next]);
-                }
-                i = next;
+                i = memchr_esc(&bytes[i..]).map_or(bytes.len(), |offset| i + offset);
                 if i == bytes.len() {
                     break;
                 }
             }
-            let b = bytes[i];
-            let keep = self.osc_guard_step(b);
-            match (kept.as_mut(), keep) {
-                (Some(kept), true) => kept.push(b),
-                (None, false) => {
-                    let mut scratch = std::mem::take(&mut self.parse_buffers.osc_scratch);
-                    scratch.clear();
-                    scratch.extend_from_slice(&bytes[..i]);
-                    kept = Some(scratch);
-                }
-                _ => {}
+            if self.osc_guard_step(bytes[i]) {
+                i += 1;
+                continue;
             }
-            i += 1;
+            self.feed_guarded(&mut parser, &bytes[fed..i]);
+            if !self.security_state.osc_discard_dispatch {
+                self.security_state.osc_discard_dispatch = true;
+                crate::debug_log!(
+                    "SECURITY",
+                    "OSC payload exceeds max_osc_data_length ({} bytes), dropping sequence",
+                    self.security_state.max_osc_data_length
+                );
+            }
+            // The rest of the payload goes too, up to its terminator.
+            i += bytes[i..]
+                .iter()
+                .position(|&b| matches!(b, 0x1b | 0x07 | 0x18 | 0x1a))
+                .unwrap_or(bytes.len() - i);
+            fed = i;
         }
-        let mut parser = std::mem::replace(&mut self.parser, vte::Parser::new());
-        match kept {
-            Some(kept) => {
-                parser.advance(self, &kept);
-                self.parse_buffers.unfinished.follow_escaped(&kept);
-                self.parse_buffers.osc_scratch = kept;
-            }
-            None => {
-                parser.advance(self, bytes);
-                self.parse_buffers.unfinished.follow_escaped(bytes);
-            }
-        }
+        self.feed_guarded(&mut parser, &bytes[fed..]);
         self.parser = parser;
         self.flush_print_run();
+    }
+
+    /// Advance vte over bytes the OSC guard passed.
+    fn feed_guarded(&mut self, parser: &mut vte::Parser, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            parser.advance(self, bytes);
+            self.parse_buffers.unfinished.follow_escaped(bytes);
+        }
     }
 
     /// One step of the SEC-003 incremental OSC guard. Updates the tracking
@@ -1359,39 +1361,30 @@ impl Terminal {
     fn osc_guard_step(&mut self, b: u8) -> bool {
         let s = &mut self.security_state;
         if s.osc_seen_esc {
-            if b == 0x1b {
-                // Consecutive ESC: vte restarts the escape; stay armed.
-                return true;
-            }
-            s.osc_seen_esc = false;
-            if b == b']' {
-                s.osc_in_osc = true;
-                s.osc_in_flight = 0;
+            // vte leaves the escape only on a printable byte, CAN or SUB: it
+            // runs other controls and ignores DEL and high bytes in place.
+            if matches!(b, 0x18 | 0x1a | 0x20..=0x7e) {
+                s.osc_seen_esc = false;
+                if b == b']' {
+                    s.osc_in_osc = true;
+                    s.osc_in_flight = 0;
+                }
             }
             return true;
         }
         if s.osc_in_osc {
             match b {
                 0x1b | 0x07 | 0x18 | 0x1a => {
-                    // BEL/ESC terminate (vte dispatches), CAN/SUB abort
-                    // (no dispatch): either way the tracked sequence ends.
+                    // vte dispatches on all four, which consumes
+                    // `osc_discard_dispatch`.
                     s.osc_in_osc = false;
                     s.osc_in_flight = 0;
-                    if b == 0x18 || b == 0x1a {
-                        s.osc_discard_dispatch = false;
-                    }
+                    // The ESC that ends this OSC may open the next one.
+                    s.osc_seen_esc = b == 0x1b;
                     return true;
                 }
                 _ => {
                     if s.osc_in_flight >= s.max_osc_data_length {
-                        if !s.osc_discard_dispatch {
-                            s.osc_discard_dispatch = true;
-                            crate::debug_log!(
-                                "SECURITY",
-                                "OSC payload exceeds max_osc_data_length ({} bytes), dropping sequence",
-                                s.max_osc_data_length
-                            );
-                        }
                         return false;
                     }
                     s.osc_in_flight += 1;
@@ -1718,6 +1711,33 @@ impl Terminal {
 
         self.grid.raise_generation(max_gen);
         self.invalidate_visible_screen();
+    }
+
+    /// RIS met in the byte stream. The OSC guard and the APC pre-filter have
+    /// already read past it, and what they and the parser track is still in
+    /// flight; only a reset the host calls drops it.
+    pub(in crate::terminal) fn reset_from_stream(&mut self) {
+        let parser = std::mem::replace(&mut self.parser, vte::Parser::new());
+        let parse_buffers = std::mem::take(&mut self.parse_buffers);
+        let apc = std::mem::take(&mut self.apc);
+        let security = &self.security_state;
+        let osc = (
+            security.osc_seen_esc,
+            security.osc_in_osc,
+            security.osc_in_flight,
+            security.osc_discard_dispatch,
+        );
+        self.reset();
+        self.parser = parser;
+        self.parse_buffers = parse_buffers;
+        self.apc = apc;
+        let security = &mut self.security_state;
+        (
+            security.osc_seen_esc,
+            security.osc_in_osc,
+            security.osc_in_flight,
+            security.osc_discard_dispatch,
+        ) = osc;
     }
 
     /// Push a freshly swapped-in [`HostConfig`] into the state that

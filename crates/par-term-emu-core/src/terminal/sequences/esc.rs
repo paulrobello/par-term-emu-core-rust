@@ -57,7 +57,7 @@ impl Terminal {
             }
             (b'c', []) => {
                 // Reset to initial state (RIS)
-                self.reset();
+                self.reset_from_stream();
                 // After the reset, which discards buffered events.
                 self.events
                     .push(crate::terminal::TerminalEvent::ScreenCleared {

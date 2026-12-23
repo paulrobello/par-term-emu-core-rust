@@ -132,11 +132,19 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
                 .and_then(|p| p.first())
                 .copied()
                 .unwrap_or(1) as usize;
-            cursor.row = row.saturating_sub(1).min(rows.saturating_sub(1));
+            let row = row.saturating_sub(1);
+            cursor.row = if origin_mode {
+                margins
+                    .scroll_region_top
+                    .saturating_add(row)
+                    .min(margins.scroll_region_bottom)
+            } else {
+                row.min(rows.saturating_sub(1))
+            };
         }
         'Z' => {
             // Horizontal tab back (CBT)
-            for _ in 0..count_param(params) {
+            for _ in 0..count_param(params).min(cols) {
                 let mut col = cursor.col;
                 if col > 0 {
                     col -= 1;
@@ -181,7 +189,8 @@ impl Terminal {
         match action {
             'I' => {
                 // Horizontal tab forward (CHT)
-                for _ in 0..count_param(params) {
+                // Past `cols` stops the cursor sits at the line's end.
+                for _ in 0..count_param(params).min(size.0) {
                     self.write_char('\t');
                 }
             }

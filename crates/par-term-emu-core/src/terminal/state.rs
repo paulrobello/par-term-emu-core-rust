@@ -1341,10 +1341,6 @@ impl Default for BellVolumeState {
 /// kept between passes instead of being reallocated.
 #[derive(Default)]
 pub(crate) struct ParseBuffers {
-    /// SEC-003: scratch buffer reused by the incremental OSC guard in
-    /// `Terminal::advance_parser` so guarded chunks (those containing ESC or
-    /// mid-OSC state) do not allocate per call.
-    pub(crate) osc_scratch: Vec<u8>,
     /// Printable ASCII the parser handed to `print` and that is not on the
     /// grid yet. It is written as one run (see `Terminal::flush_print_run`)
     /// before any other parser callback and before a parse pass returns, so
