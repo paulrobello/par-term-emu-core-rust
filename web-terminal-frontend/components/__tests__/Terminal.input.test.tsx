@@ -36,6 +36,7 @@ const xterm = vi.hoisted(() => ({
   osc: new Map<number, (data: string) => boolean>(),
   connects: 0,
   focused: 0,
+  applicationCursor: false,
   options: {} as Record<string, unknown>,
 }));
 
@@ -53,6 +54,7 @@ vi.mock('@xterm/xterm', () => ({
       registerEscHandler: (_id: unknown, fn: () => boolean) => { xterm.esc = fn; },
     };
     unicode = { activeVersion: '' };
+    get modes() { return { applicationCursorKeysMode: xterm.applicationCursor }; }
     buffer = {
       onBufferChange: () => ({ dispose() {} }),
       active: { type: 'normal', baseY: 0, viewportY: 0, cursorY: 0 },
@@ -424,5 +426,33 @@ describe('refresh content that restores modes', () => {
   it('accepts content of exactly 1 MiB, the server cap', () => {
     expect(refresh('a'.repeat(1024 * 1024))).toHaveLength(1024 * 1024 + '\x1bc'.length);
     expect(refresh('a'.repeat(1024 * 1024 + 1))).toContain('snapshot too large');
+  });
+});
+
+// The on-screen keyboard bypasses xterm.js, which encodes the cursor keys of a
+// real keyboard by the terminal's mode.
+describe('on-screen cursor keys', () => {
+  function mountKeyboard() {
+    cleanup();
+    vi.advanceTimersByTime(150);
+    let press: (data: string) => void = () => {};
+    render(<Terminal wsUrl="ws://localhost:9999/term" onSendInput={(fn) => { press = fn; }} />);
+    act(() => { vi.advanceTimersByTime(500); });
+    greet();
+    return (data: string) => { sent.length = 0; act(() => press(data)); return inputs().join(''); };
+  }
+  afterEach(() => { xterm.applicationCursor = false; });
+
+  it.each(['A', 'B', 'C', 'D', 'H', 'F'])('sends ESC O %s in application cursor mode', (key) => {
+    const press = mountKeyboard();
+    expect(press(`\x1b[${key}`)).toBe(`\x1b[${key}`);
+    xterm.applicationCursor = true;
+    expect(press(`\x1b[${key}`)).toBe(`\x1bO${key}`);
+  });
+
+  it('leaves modified and other keys alone', () => {
+    const press = mountKeyboard();
+    xterm.applicationCursor = true;
+    for (const data of ['\x1b[1;5A', '\x1b[5~', 'a', 'x\x1b[A']) expect(press(data)).toBe(data);
   });
 });

@@ -951,7 +951,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // Expose sendInput function to parent for onscreen keyboard
     if (propsRef.current.onSendInput) {
       propsRef.current.onSendInput((data: string) => {
-        sendWrite(createInputMessage(data));
+        // These keys bypass xterm.js, so follow its cursor key mode here.
+        const cursorKey = term.modes.applicationCursorKeysMode ? /^\x1b\[([A-DHF])$/.exec(data) : null;
+        sendWrite(createInputMessage(cursorKey ? `\x1bO${cursorKey[1]}` : data));
       });
     }
 
