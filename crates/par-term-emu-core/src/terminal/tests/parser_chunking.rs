@@ -78,3 +78,32 @@ fn a_host_reset_inside_an_osc_returns_to_ground() {
     term.process(b"X");
     assert!(term.content().starts_with('X'));
 }
+
+/// A lowered cap keeps the streams small.
+fn title_after(chunks: &[&[u8]]) -> String {
+    let mut term = Terminal::new(20, 5);
+    term.set_max_osc_data_length(64);
+    for chunk in chunks {
+        term.process(chunk);
+    }
+    term.title().to_string()
+}
+
+#[test]
+fn an_over_cap_osc_drops_only_itself_at_every_split() {
+    let long = "B".repeat(200);
+    for end in ["\x07", "\x18", "\x1a", "\x1b\\"] {
+        for stream in [
+            format!("\x1b]0;good\x07\x1b]0;{long}{end}"),
+            format!("\x1b]0;{long}{end}\x1b]0;good\x07"),
+            format!("\x1b]0;{long}{end}\x1b]0;good\x07\x1b]0;{long}{end}"),
+            format!("\x1b]0;{long}{end}\x1b]0;{long}{end}\x1b]0;good\x07"),
+        ] {
+            let bytes = stream.as_bytes();
+            for at in 0..=bytes.len() {
+                let title = title_after(&[&bytes[..at], &bytes[at..]]);
+                assert_eq!(title, "good", "{stream:?} at {at}");
+            }
+        }
+    }
+}
