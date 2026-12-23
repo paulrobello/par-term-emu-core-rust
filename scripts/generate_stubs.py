@@ -234,7 +234,7 @@ def render_params(
         return None
     inner = text_sig[1:-1].strip()
     if not inner:
-        return []
+        return ["self"] if implicit_self else []
     params: list[str] = []
     for raw in split_top_level(inner):
         if raw in (

@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (IMP-012)
 
 ### Fixed
+- Python type stubs: `NotificationConfig()` type-checks; its `__init__` lacked
+  `self`.
 - Streaming server: a mirror that switches to a pane, or whose pane is
   respawned, inside a split escape sequence no longer draws the rest of the
   sequence as text.
