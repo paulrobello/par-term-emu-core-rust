@@ -102,7 +102,7 @@ impl Reporting {
         if let Some(hidden) = self.hidden.get_mut(pane) {
             let (cols, rows) = hidden.emulator.terminal().size();
             *hidden = Hidden {
-                emulator: render::PaneEmulator::new(cols as u16, rows as u16),
+                emulator: render::PaneEmulator::shadow(cols as u16, rows as u16),
                 modes: HostModes::default(),
             };
         }
@@ -193,7 +193,7 @@ impl Session {
     pub(super) fn leave_pane(&mut self, next: &str) {
         self.reset_dead_process();
         let (cols, rows) = self.emulator.terminal().size();
-        let fresh = render::PaneEmulator::new(cols as u16, rows as u16);
+        let fresh = render::PaneEmulator::shadow(cols as u16, rows as u16);
         let shadow = std::mem::replace(&mut self.emulator, fresh);
         let modes = std::mem::take(&mut self.reporting.shown);
         self.reporting.returning = self.reporting.hidden.remove(next);

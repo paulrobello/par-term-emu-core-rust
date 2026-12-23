@@ -92,7 +92,7 @@ impl Session {
         };
         let old = std::mem::replace(
             &mut self.emulator,
-            render::PaneEmulator::new(shadow_cols, shadow_rows),
+            render::PaneEmulator::shadow(shadow_cols, shadow_rows),
         );
         self.emulator.feed(&bytes);
         // A dead process's reporting was taken back at its exit.

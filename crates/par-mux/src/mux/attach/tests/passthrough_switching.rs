@@ -645,3 +645,51 @@ fn a_switch_to_a_held_dead_pane_shows_the_exit_and_respawns() {
         "{lines:?}"
     );
 }
+
+/// The host terminal reads a temp-file image, and the daemon retains the file
+/// for it: the client's shadows, shown and hidden, leave it alone.
+#[test]
+fn a_shadow_leaves_a_temp_file_image_for_the_host() {
+    use base64::Engine as _;
+    let (_rx, mut session) = scripted_passthrough("pt-tempimage", &[]);
+    let mut dirty = StatusDirty(false);
+    let mut lost: Vec<&str> = Vec::new();
+    let kept = |session: &mut Session, dirty: &mut StatusDirty, pane: &str, tag: &str| {
+        let file = std::env::temp_dir().join(format!(
+            "tty-graphics-protocol-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::write(&file, [0u8; 4]).expect("temp image");
+        let path =
+            base64::engine::general_purpose::STANDARD.encode(file.to_str().expect("utf-8 path"));
+        let image = format!("\x1b_Ga=T,t=t,f=32,s=1,v=1;{path}\x1b\\");
+        session.handle_event(&output(pane, image.as_bytes()), dirty);
+        let kept = file.exists();
+        let _ = std::fs::remove_file(&file);
+        kept
+    };
+    if !kept(&mut session, &mut dirty, "%0", "shown") {
+        lost.push("the shown pane");
+    }
+    session.redraw_at_grid((90, 30), true);
+    if !kept(&mut session, &mut dirty, "%0", "redrawn") {
+        lost.push("after a redraw");
+    }
+    session.switch_to_pane("%1");
+    if !kept(&mut session, &mut dirty, "%0", "hidden") {
+        lost.push("a hidden pane");
+    }
+    if !kept(&mut session, &mut dirty, "%1", "switched") {
+        lost.push("after a switch");
+    }
+    session.handle_event(
+        &TmuxNotification::PaneRespawned {
+            pane_id: "%0".to_string(),
+        },
+        &mut dirty,
+    );
+    if !kept(&mut session, &mut dirty, "%0", "respawned") {
+        lost.push("a respawned hidden pane");
+    }
+    assert_eq!(lost, Vec::<&str>::new());
+}
