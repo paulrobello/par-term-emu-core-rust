@@ -337,6 +337,9 @@ pub struct PtySession {
     /// True once the current reader thread has been given up on. Each reader
     /// gets a fresh one.
     reader_retired: Arc<Mutex<bool>>,
+    /// The current child's input, for the writers [`Self::input_writer`] hands
+    /// out.
+    current_input: Arc<Mutex<Option<PtyInputHandle>>>,
     /// Test seam: the reader thread sleeps this long before its first read,
     /// so a test can make the child exit before any output is read.
     #[cfg(test)]
@@ -466,6 +469,7 @@ impl PtySession {
             owner_pid: std::process::id(),
             reaped: Arc::new(Mutex::new(None)),
             reader_retired: Arc::default(),
+            current_input: Arc::default(),
             #[cfg(test)]
             first_read_delay: None,
             #[cfg(test)]
@@ -523,6 +527,7 @@ impl Drop for PtySession {
         // tty instead of blocking (card 01a218f2). Bounded join: a thread
         // still blocked in write_all on a live tty is detached, and the
         // master close below fails it (same policy as the reader thread).
+        self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
             queue.shutdown();
         }

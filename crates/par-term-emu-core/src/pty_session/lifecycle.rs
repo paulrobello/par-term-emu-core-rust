@@ -460,6 +460,7 @@ impl PtySession {
         // Shut down the input writer queue first so the old drain thread
         // fails fast against the closing tty (card 01a218f2); the bounded
         // join matches the reader thread's 2 s policy.
+        self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
             queue.shutdown();
         }
@@ -861,6 +862,8 @@ impl PtySession {
         // A fresh record, not a cleared one: a previous reader still
         // draining keeps the old child's record (SEC-125).
         self.reaped = Arc::new(Mutex::new(None));
+        let input = self.input_handle();
+        *self.current_input.lock() = input;
 
         if let Err(e) = self.start_reader_thread(reader, child_pid) {
             // Everything is installed and the child is live: the same

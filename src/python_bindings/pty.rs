@@ -1557,13 +1557,11 @@ impl PyPtyTerminal {
         self.session().remove_output_listener(id)
     }
 
-    /// Get the PTY writer for streaming server input handling
-    ///
-    /// Returns: A thread-safe writer that can be used to send input to the PTY
-    pub(crate) fn get_pty_writer(
+    /// The writer a streaming server sends input to; it follows respawns.
+    pub(crate) fn input_writer(
         &self,
-    ) -> Option<std::sync::Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>>> {
-        self.session().get_writer()
+    ) -> std::sync::Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>> {
+        self.session().input_writer()
     }
 }
 

@@ -960,9 +960,6 @@ impl PyStreamingServer {
         // Get the terminal Arc from PyPtyTerminal
         let terminal_arc = pty.get_terminal_arc();
 
-        // Get the PTY writer for input handling
-        let pty_writer = pty.get_pty_writer();
-
         let tls = config.as_ref().and_then(|cfg| cfg.inner.tls.clone());
         let server = if let Some(cfg) = config {
             StreamingServer::with_config(terminal_arc, addr.clone(), cfg.inner)
@@ -970,10 +967,8 @@ impl PyStreamingServer {
             StreamingServer::new(terminal_arc, addr.clone())
         };
 
-        // Set the PTY writer if available
-        if let Some(writer) = pty_writer {
-            server.set_pty_writer(writer);
-        }
+        // Input follows the terminal to whichever child it has.
+        server.set_pty_writer(pty.input_writer());
 
         // Get channels before wrapping server in Arc
         let output_sender = server.get_output_sender();
@@ -2331,6 +2326,68 @@ assert term.wait_for_text('ready', timeout=5.0)
             let seen = py.detach(|| runtime.block_on(receives(&mut client, "A\u{fffd}B")));
             server.call_method0("shutdown").ok();
             assert!(seen, "the viewer did not get the output");
+        });
+    }
+
+    /// Spawn a child that reports the line it reads, send it one through
+    /// the server, and report whether it arrived.
+    fn input_reaches_a_child_spawned_now(
+        py: Python<'_>,
+        term: &Bound<'_, PyPtyTerminal>,
+        server: &Bound<'_, PyStreamingServer>,
+    ) -> bool {
+        term.call_method1(
+            "spawn",
+            (
+                "/bin/sh",
+                [
+                    "-c",
+                    "stty -echo; printf ready; read x; echo got-$x; sleep 20",
+                ],
+            ),
+        )
+        .expect("spawn");
+        let wait = |text: &str| -> bool {
+            term.call_method1("wait_for_text", (text, 5.0))
+                .and_then(|found| found.extract())
+                .expect("wait_for_text")
+        };
+        assert!(wait("ready"), "the child did not start");
+        server
+            .call_method1("send_input", (pyo3::types::PyBytes::new(py, b"hi\n"),))
+            .expect("send_input");
+        wait("got-hi")
+    }
+
+    /// BINDINGS-06: a server created before the first spawn delivers input.
+    #[test]
+    fn a_server_created_before_the_spawn_delivers_input() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((80, 24))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert!(arrived, "the input was lost");
+        });
+    }
+
+    /// BINDINGS-06: input follows a respawn under a running server.
+    #[test]
+    fn a_server_delivers_input_to_a_respawned_child() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let server = server(py, &term);
+            term.call_method0("kill").expect("kill");
+            let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert!(arrived, "the input was lost");
         });
     }
 

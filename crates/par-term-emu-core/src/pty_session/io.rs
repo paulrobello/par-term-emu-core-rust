@@ -338,6 +338,26 @@ impl PtyInputHandle {
     }
 }
 
+/// The input of whichever child the session has when a write happens: what
+/// [`PtySession::input_writer`] returns.
+struct CurrentInput(Arc<Mutex<Option<PtyInputHandle>>>);
+
+impl Write for CurrentInput {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        // A statement of its own: the slot is free while the write waits.
+        let input = self.0.lock().clone();
+        input
+            .ok_or(PtyError::NotStartedError)
+            .and_then(|input| input.write(data))
+            .map_err(std::io::Error::other)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Pixel extent of `cells` cells at `cell_px` pixels each, saturated to the
 /// `u16` a `winsize`/`PtySize` field can hold (QA-182: `cols * cell_w` in
 /// `u16` overflowed at 2000 columns of 40 px cells).
@@ -508,6 +528,17 @@ impl PtySession {
     /// Returns None if the PTY is not running.
     pub fn get_writer(&self) -> Option<Arc<Mutex<Box<dyn Write + Send>>>> {
         self.writer.clone()
+    }
+
+    /// A writer that outlives respawns, for a consumer that keeps one: each
+    /// write goes to the child the session has at that moment, on the same
+    /// queue as [`Self::write`], and fails while there is none. It needs no
+    /// lock on the session.
+    #[doc(hidden)]
+    pub fn input_writer(&self) -> Arc<Mutex<Box<dyn Write + Send>>> {
+        Arc::new(Mutex::new(Box::new(CurrentInput(Arc::clone(
+            &self.current_input,
+        )))))
     }
 
     /// Write data to the PTY (send to the child process)
