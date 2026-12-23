@@ -21,6 +21,7 @@ fn an_evicted_render_client_reconnects_and_repaints() {
     let pid = host.child.process_id().expect("pid") as libc::pid_t;
     // SAFETY: signals the child this test spawned and still owns.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let resume = render_stalled::Resume(pid);
     // 26 MB of pane output, three times the daemon's 8 MiB budget.
     // A file marks the flood's end: a control client polling for it would
     // be flooded, and evicted, itself.
@@ -37,8 +38,7 @@ fn an_evicted_render_client_reconnects_and_repaints() {
         assert!(Instant::now() < end, "the flood never finished");
         std::thread::sleep(Duration::from_millis(100));
     }
-    // SAFETY: as above.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    drop(resume);
 
     expect_output(
         &host,

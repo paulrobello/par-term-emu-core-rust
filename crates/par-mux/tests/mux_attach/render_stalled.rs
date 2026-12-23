@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// Resumes the stopped daemon even when an assertion fails, so its guard
-/// can shut it down.
-struct Resume(libc::pid_t);
+/// Resumes a stopped daemon or client even when an assertion fails, so it can
+/// be shut down.
+pub(super) struct Resume(pub(super) libc::pid_t);
 
 impl Drop for Resume {
     fn drop(&mut self) {
-        // SAFETY: signals the daemon this test spawned.
+        // SAFETY: signals a process this test spawned.
         unsafe { libc::kill(self.0, libc::SIGCONT) };
     }
 }
