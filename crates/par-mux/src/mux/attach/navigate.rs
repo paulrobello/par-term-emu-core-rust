@@ -146,6 +146,9 @@ impl Session {
     /// Point the pump at `pane`, select it daemon-side, and resync the
     /// redraw (the select-then-refresh contract every switch follows).
     pub(super) fn switch_to_pane(&mut self, pane: &str) {
+        if pane != self.pane {
+            self.leave_pane(pane);
+        }
         self.pane = pane.to_string();
         self.exited = None;
         self.dead_reset = false;

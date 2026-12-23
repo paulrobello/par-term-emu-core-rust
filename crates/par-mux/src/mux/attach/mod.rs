@@ -66,6 +66,7 @@ mod panels;
 mod picker;
 mod prefs;
 mod pump;
+mod reporting;
 mod settings_write;
 mod sound;
 mod status_row;
@@ -476,6 +477,8 @@ struct Session {
     paste: PasteTracker,
     /// A partial key sequence and the keys whose release is still due.
     keys: keys::KeyState,
+    /// What the panes shown so far asked the host to report.
+    reporting: reporting::Reporting,
 }
 
 /// The bracketed-paste opener a host in DECSET 2004 mode sends.
@@ -587,6 +590,7 @@ impl Session {
             flash: None,
             paste: PasteTracker::default(),
             keys: Default::default(),
+            reporting: Default::default(),
             output_fence: None,
             history_shown: Default::default(),
             dead_reset: false,
@@ -606,12 +610,13 @@ impl Session {
                 data,
                 generation,
             } if *pane_id == self.pane => {
+                // A replay carries none of these, so covered output counts.
+                self.reporting.shown.feed(data);
                 if self.replay_covers(*generation) {
                     return true;
                 }
                 self.emulator.feed(data);
                 self.note_host_tabs();
-                let mut stdout = std::io::stdout().lock();
                 let filtered;
                 let data = if self
                     .conn
@@ -622,8 +627,7 @@ impl Session {
                 } else {
                     data
                 };
-                let _ = write_all_blocking(&mut stdout, data);
-                let _ = stdout.flush();
+                write_host(data);
                 // The startup repaint flood (the daemon's re-fit repaint
                 // after the handshake's size report lands, amplified by
                 // ConPTY) can wipe the one-shot startup status draw. Output
@@ -643,6 +647,7 @@ impl Session {
                 // carries.
                 self.output_fence = None;
                 self.reset_dead_process();
+                self.reporting.shown = Default::default();
                 self.dead_reset = true;
                 status_dirty.mark();
             }
@@ -651,6 +656,7 @@ impl Session {
                 if !std::mem::take(&mut self.dead_reset) {
                     self.reset_dead_process();
                 }
+                self.reporting.shown = Default::default();
                 self.exited = None;
                 self.output_fence = None;
                 self.border_queries = Default::default();
@@ -663,6 +669,11 @@ impl Session {
             // Its history starts over, whenever it is next shown.
             TmuxNotification::PaneRespawned { pane_id } => {
                 self.history_shown.remove(pane_id);
+                self.reporting.restart(pane_id);
+            }
+            TmuxNotification::PaneExited { pane_id, .. } => self.reporting.restart(pane_id),
+            TmuxNotification::Output { pane_id, data, .. } => {
+                self.reporting.feed_hidden(pane_id, data);
             }
             TmuxNotification::PaneTitleChanged { pane_id, title } if *pane_id == self.pane => {
                 self.pane_title = title.clone();
@@ -695,9 +706,7 @@ impl Session {
     /// Turn off on the host what the shown pane's finished process turned on.
     fn reset_dead_process(&self) {
         let reset = dead_process_reset(self.emulator.terminal().is_alt_screen_active());
-        let mut stdout = std::io::stdout().lock();
-        let _ = write_all_blocking(&mut stdout, &reset);
-        let _ = stdout.flush();
+        write_host(&reset);
     }
 
     /// A non-ASCII chord key (IME / CJK input): the same rule as render
@@ -1173,6 +1182,21 @@ pub(crate) fn write_all_blocking<W: std::io::Write>(
         }
     }
     Ok(())
+}
+
+/// Write what passthrough shows to the host terminal.
+fn write_host(bytes: &[u8]) {
+    #[cfg(test)]
+    HOST_BYTES.with_borrow_mut(|host| host.extend_from_slice(bytes));
+    let mut stdout = std::io::stdout().lock();
+    let _ = write_all_blocking(&mut stdout, bytes);
+    let _ = stdout.flush();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What this test's thread wrote to the host.
+    static HOST_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) use crate::mux::host_reset::{

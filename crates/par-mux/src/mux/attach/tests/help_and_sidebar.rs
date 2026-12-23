@@ -108,6 +108,7 @@ fn help_chord_advances_the_pane_past_the_dump() {
         flash: None,
         paste: PasteTracker::default(),
         keys: Default::default(),
+        reporting: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,

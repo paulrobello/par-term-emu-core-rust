@@ -82,7 +82,8 @@ impl Session {
         // The replay describes a fresh terminal: the shadow starts one, and
         // the host is put back below. The old shadow saw what the host did,
         // so it says whether a pane moved the tab stops.
-        let reset_tabs = has_custom_tab_stops(self.emulator.terminal());
+        let reset_tabs =
+            self.reporting.take_left_tabs() || has_custom_tab_stops(self.emulator.terminal());
         let (shadow_cols, shadow_rows) = if rows >= 2 && cols >= 2 {
             super::status_row::pane_grid(cols, rows)
         } else {
@@ -101,13 +102,14 @@ impl Session {
             Vec::new()
         };
         self.emulator.feed(&keys);
+        let returned = self.reporting.restore(self.emulator.terminal());
+        self.emulator.feed(&returned);
         self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
         // 01a20644); a reply without one (a pre-fence daemon) proves no
         // coverage, so the feed stays unfenced rather than trusting a
         // stale fence.
         self.output_fence = reply.generation;
-        let mut stdout = std::io::stdout().lock();
         // Clear before the replay: a switch lands here too, and the new
         // pane's screen must not mix with the previous pane's leftovers
         // (rows the last pane never wrote). The guard cleared at attach;
@@ -127,8 +129,8 @@ impl Session {
         };
         let mut replay = passthrough_replay(body, cols, shadow_rows, reset_tabs);
         replay.extend_from_slice(&keys);
-        let _ = write_all_blocking(&mut stdout, &replay);
-        let _ = stdout.flush();
+        replay.extend_from_slice(&returned);
+        write_host(&replay);
     }
 
     /// Record that a pane moved the host's tab stops.
@@ -369,13 +371,11 @@ impl Session {
     /// Reset the host terminal state the session (or the pane app's own
     /// passthrough bytes) left borrowed, on every exit path.
     pub(super) fn restore_region(&self) {
-        let mut stdout = std::io::stdout().lock();
         let reset = passthrough_exit_reset(
             conn::terminal_grid().0,
             has_custom_tab_stops(self.emulator.terminal()),
         );
-        let _ = write_all_blocking(&mut stdout, &reset);
-        let _ = stdout.flush();
+        write_host(&reset);
     }
 
     fn report_border_features(
@@ -509,6 +509,7 @@ impl Session {
     pub(super) fn reconnect(&mut self) -> bool {
         // A respawn may have gone unseen while the connection was down.
         self.dead_reset = false;
+        self.reporting.clear();
         let Ok(conn) = conn::AttachConn::connect(&self.socket_path) else {
             return false;
         };

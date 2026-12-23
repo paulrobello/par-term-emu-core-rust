@@ -477,3 +477,81 @@ fn status_line_strips_control_characters() {
         "{line:?}"
     );
 }
+
+fn output(pane: &str, data: &[u8]) -> TmuxNotification {
+    TmuxNotification::Output {
+        pane_id: pane.to_string(),
+        data: data.to_vec(),
+        generation: None,
+    }
+}
+
+fn host_bytes() -> String {
+    String::from_utf8_lossy(&HOST_BYTES.take()).into_owned()
+}
+
+/// A switch takes back the reporting the pane being left asked for, and sets
+/// what the pane being shown asked for, whether it asked while shown or
+/// hidden.
+#[test]
+fn a_pane_switch_moves_the_hosts_reporting_with_the_pane() {
+    let (_rx, mut session) = scripted_passthrough("pt-report", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(
+        &output("%0", b"\x1b[?2048h\x1b[?2031h\x1b[>4;1m\x1b[>1u"),
+        &mut dirty,
+    );
+    let _ = host_bytes();
+
+    session.switch_to_pane("%1");
+    let left = host_bytes();
+    let replay = left.find("\x1b[2J").expect("a replay");
+    for off in ["\x1b[<99u", "\x1b[>4m", "\x1b[?2048l", "\x1b[?2031l"] {
+        assert!(
+            left.find(off).is_some_and(|at| at < replay),
+            "{off:?} precedes the replay: {left:?}"
+        );
+    }
+    for on in ["\x1b[?2048h", "\x1b[?2031h", "\x1b[>4;1m", "\x1b[>1u"] {
+        assert!(!left.contains(on), "{on:?} is not %1's: {left:?}");
+    }
+
+    // %0 turns pixel mouse reports on while hidden, split across two chunks.
+    session.handle_event(&output("%0", b"\x1b[?10"), &mut dirty);
+    session.handle_event(&output("%0", b"16h"), &mut dirty);
+    let _ = host_bytes();
+
+    session.switch_to_pane("%0");
+    let back = host_bytes();
+    let replay = back.find("\x1b[2J").expect("a replay");
+    for on in [
+        "\x1b[?2048h",
+        "\x1b[?2031h",
+        "\x1b[?1016h",
+        "\x1b[>4;1m",
+        "\x1b[>1u",
+    ] {
+        assert!(
+            back.rfind(on).is_some_and(|at| at > replay),
+            "{on:?} follows the replay: {back:?}"
+        );
+    }
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 1);
+    assert_eq!(session.emulator.terminal().modify_other_keys_mode(), 1);
+
+    // The same pane again keeps what it has.
+    session.switch_to_pane("%0");
+    assert!(!host_bytes().contains("\x1b[>4m"));
+
+    // A replacement process starts with nothing.
+    session.switch_to_pane("%1");
+    session.handle_event(
+        &TmuxNotification::PaneRespawned {
+            pane_id: "%0".to_string(),
+        },
+        &mut dirty,
+    );
+    let _ = host_bytes();
+    session.switch_to_pane("%0");
+    assert!(!host_bytes().contains("\x1b[?2048h"));
+}

@@ -87,7 +87,8 @@ pub(crate) fn passthrough_host_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
 
 /// What passthrough mode writes to the host when it leaves:
 /// [`passthrough_host_reset`] plus the modes a replay does not carry, which
-/// stay on across one because the pane showing still wants them. Alternate
+/// stay on across a redraw of the same pane (a switch to another pane takes
+/// them back itself). Alternate
 /// scroll (1007) is left alone: its default is the host's own setting and
 /// cannot be read back.
 pub(crate) fn passthrough_exit_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {

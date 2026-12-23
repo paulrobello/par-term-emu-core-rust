@@ -2,7 +2,6 @@
 //! reservation draw, and the tracked-cell cursor placement.
 
 use super::*;
-use std::io::Write as _;
 
 /// The pane's grid for a `(cols, rows)` host grid: the host minus the
 /// reserved status row. The ONE source of the passthrough pane geometry —
@@ -116,9 +115,7 @@ impl Session {
             return; // nowhere to put a status row
         }
         let bytes = self.status_draw_bytes(rows, cols);
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(&bytes);
-        let _ = stdout.flush();
+        write_host(&bytes);
     }
 
     /// The status draw's byte emission, `(rows, cols)` parameterized so the
