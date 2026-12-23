@@ -974,7 +974,10 @@ fn a_border_free_snapshot_serializes_exactly_as_before() {
     let term = border_free_terminal();
     let json = persisted_json(&term.capture_snapshot());
     assert!(!json.contains("border"), "no border key may appear");
-    assert_eq!(json, fixture);
+    // The link table is the one key added since (CORE-17).
+    let table = r#""hyperlinks":[[1,"https://e.x"]],"#;
+    assert!(json.contains(table));
+    assert_eq!(json.replace(table, ""), fixture);
     assert!(term.border_store().is_empty());
 
     // The pre-border bytes still load, with no borders anywhere, and a
@@ -986,7 +989,9 @@ fn a_border_free_snapshot_serializes_exactly_as_before() {
     assert_eq!(pen_id(&dst), 0);
     assert_eq!(dst.saved_state[0].saved_border_id, 0);
     assert!(dst.border_store().is_empty());
-    assert_eq!(persisted_json(&dst.capture_snapshot()), fixture);
+    // The file names no URI for its link id, so the cells come back unlinked.
+    let unlinked = fixture.replace(r#""hyperlink_id":1"#, r#""hyperlink_id":null"#);
+    assert_eq!(persisted_json(&dst.capture_snapshot()), unlinked);
 }
 
 /// A terminal with every kind of border state on the primary screen (a pen,

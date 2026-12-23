@@ -11,6 +11,7 @@ use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::Charset;
 use crate::terminal::Terminal;
 use crate::zone::Zone;
+use std::num::NonZeroU32;
 
 pub use crate::grid::GridSnapshot;
 
@@ -36,6 +37,25 @@ pub struct SavedDecState {
     pub origin_mode: bool,
     /// Selective erase attribute (DECSCA)
     pub char_protected: bool,
+}
+
+/// The character sets in effect: the G0 and G1 designations and the shift.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CharsetSnapshot {
+    /// Charset designated to G0
+    pub g0: Charset,
+    /// Charset designated to G1
+    pub g1: Charset,
+    /// Slot invoked into GL: 0 = G0, 1 = G1
+    pub active_g: u8,
+}
+
+impl CharsetSnapshot {
+    #[cfg(feature = "serde")]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A DECSC save of one screen.
@@ -107,6 +127,16 @@ pub struct TerminalSnapshot {
     /// The DECSC-saved border pen's id (0 = empty pen)
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
     pub saved_border_id: u32,
+    /// The OSC 8 links the captured cells name, as `(id, URI)` in id order.
+    /// A file without it leaves its cells unlinked.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub hyperlinks: Vec<(u32, String)>,
+    /// The id of the link open at capture (0 = none)
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
+    pub open_hyperlink_id: u32,
     /// What DECSC saved besides the position and rendition
     #[cfg_attr(
         feature = "serde",
@@ -129,6 +159,22 @@ pub struct TerminalSnapshot {
     pub underline_color: Option<Color>,
     /// Current cell attribute flags
     pub flags: CellFlags,
+
+    /// Character sets in effect at capture
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "CharsetSnapshot::is_default")
+    )]
+    pub charsets: CharsetSnapshot,
+    /// The escape sequence and UTF-8 character received in part, as
+    /// [`Terminal::unfinished_sequence`] then
+    /// [`Terminal::unfinished_character`]. Output buffered by a synchronized
+    /// update (DEC 2026) is not captured.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub unfinished_input: Vec<u8>,
 
     // --- Saved colors and attributes ---
     /// Saved foreground color
@@ -225,6 +271,12 @@ impl TerminalSnapshot {
         let title_size = self.title.len();
         let border_size = self.border_sets.len() * std::mem::size_of::<BorderSet>();
 
+        let link_size: usize = self
+            .hyperlinks
+            .iter()
+            .map(|(_, url)| std::mem::size_of::<(u32, String)>() + url.len())
+            .sum();
+
         base + grid_cells
             + alt_grid_cells
             + wrapped_size
@@ -232,6 +284,8 @@ impl TerminalSnapshot {
             + tab_stops_size
             + title_size
             + border_size
+            + link_size
+            + self.unfinished_input.len()
     }
 }
 
@@ -266,6 +320,15 @@ impl Terminal {
     fn snapshot_with_grids(&self, grid: GridSnapshot, alt_grid: GridSnapshot) -> TerminalSnapshot {
         let (cols, rows) = self.size();
 
+        let open_hyperlink_id = self
+            .hyperlink_state
+            .current_hyperlink_id
+            .map_or(0, |id| id.get());
+        let hyperlinks = self.captured_links(&grid, &alt_grid, open_hyperlink_id);
+
+        let mut unfinished_input = self.unfinished_sequence();
+        unfinished_input.extend_from_slice(self.unfinished_character());
+
         let mut snap = TerminalSnapshot {
             timestamp: crate::text_utils::unix_millis(),
             cols,
@@ -287,6 +350,8 @@ impl Terminal {
                     border_id: self.saved_state[1].saved_border_id,
                     dec: self.saved_state[1].saved_dec,
                 }),
+            hyperlinks,
+            open_hyperlink_id,
             border_sets: self.borders.store.sets().to_vec(),
             border_id: self.attrs.border_id,
             saved_border_id: self.saved_state[0].saved_border_id,
@@ -294,6 +359,12 @@ impl Terminal {
             bg: self.attrs.bg,
             underline_color: self.attrs.underline_color,
             flags: self.attrs.flags,
+            charsets: CharsetSnapshot {
+                g0: self.charset_state.g0_charset,
+                g1: self.charset_state.g1_charset,
+                active_g: self.charset_state.active_g,
+            },
+            unfinished_input,
             saved_dec: self.saved_state[0].saved_dec,
             saved_fg: self.saved_state[0].saved_fg,
             saved_bg: self.saved_state[0].saved_bg,
@@ -328,6 +399,30 @@ impl Terminal {
         snap
     }
 
+    /// The table entries `grid`, `alt_grid` and the open link refer to.
+    /// Links only the dropped scrollback used stay out.
+    fn captured_links(
+        &self,
+        grid: &GridSnapshot,
+        alt_grid: &GridSnapshot,
+        open: u32,
+    ) -> Vec<(u32, String)> {
+        let table = &self.hyperlink_state.hyperlinks;
+        if table.is_empty() {
+            return Vec::new();
+        }
+        let mut used: std::collections::BTreeSet<u32> = [grid, alt_grid]
+            .into_iter()
+            .flat_map(|grid| grid.cells.iter().chain(&grid.scrollback_cells))
+            .filter_map(|cell| cell.flags.hyperlink_id)
+            .map(|id| id.get())
+            .collect();
+        used.insert(open);
+        used.into_iter()
+            .filter_map(|id| table.get(&id).map(|url| (id, url.clone())))
+            .collect()
+    }
+
     /// Restore the terminal state from a previously captured snapshot.
     pub fn restore_from_snapshot(&mut self, snap: TerminalSnapshot) {
         let mut snap = snap;
@@ -340,6 +435,21 @@ impl Terminal {
             .unwrap_or_else(|_| (BorderStore::new(), Vec::new()));
         snap.grid.remap_border_ids(&remap);
         snap.alt_grid.remap_border_ids(&remap);
+        // Link ids mean something only beside the table they came with, so
+        // each cell is moved to the id this terminal gives its URI, and a
+        // cell whose link is not in the table loses it.
+        let links = self
+            .hyperlink_state
+            .replace(std::mem::take(&mut snap.hyperlinks));
+        let link = |id: Option<NonZeroU32>| id.and_then(|id| links.get(&id.get()).copied());
+        snap.grid.map_hyperlink_ids(link);
+        snap.alt_grid.map_hyperlink_ids(link);
+        snap.flags.hyperlink_id = link(snap.flags.hyperlink_id);
+        snap.saved_flags.hyperlink_id = link(snap.saved_flags.hyperlink_id);
+        if let Some(saved) = snap.alternate_saved.as_mut() {
+            saved.flags.hyperlink_id = link(saved.flags.hyperlink_id);
+        }
+        self.hyperlink_state.current_hyperlink_id = link(NonZeroU32::new(snap.open_hyperlink_id));
         let border_id = remap.get(snap.border_id as usize).copied().unwrap_or(0);
         let saved_border_id = remap
             .get(snap.saved_border_id as usize)
@@ -404,6 +514,12 @@ impl Terminal {
         self.clamp_restored_margins();
         self.tab_stops = snap.tab_stops;
         self.pending_wrap = snap.pending_wrap;
+        self.charset_state.g0_charset = snap.charsets.g0;
+        self.charset_state.g1_charset = snap.charsets.g1;
+        self.charset_state.active_g = snap.charsets.active_g.min(1);
+        self.charset_state.rep_char = None;
+        // Input this terminal had in progress belongs to the replaced state.
+        self.resume_unfinished_input(&snap.unfinished_input);
 
         // The whole screen just changed under any damage-driven renderer
         // (QA-150), and the snapshot's alt-screen flag may have made the
@@ -432,6 +548,10 @@ impl Terminal {
     /// capture the new shell, whose output then never reaches the main
     /// screen's scrollback.
     pub fn restore_for_new_process(&mut self, snap: TerminalSnapshot) {
+        let mut snap = snap;
+        snap.open_hyperlink_id = 0;
+        snap.charsets = CharsetSnapshot::default();
+        snap.unfinished_input.clear();
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
         self.alt_grid.clear();
@@ -448,7 +568,16 @@ impl Terminal {
         self.keyboard_state.keyboard_flags = 0;
         self.keyboard_state.modify_other_keys_mode = 0;
         self.cursor.visible = true;
+        self.cursor.style = Default::default();
         self.pending_wrap = false;
+        self.modes.auto_wrap = true;
+        self.modes.line_feed_new_line_mode = false;
+        self.modes.reverse_video = false;
+        self.modes.bracketed_paste = false;
+        self.modes.char_protected = false;
+        self.attrs = Default::default();
+        self.saved_state = Default::default();
+        self.tab_stops = (0..self.grid.cols()).map(|col| col % 8 == 0).collect();
 
         // Same damage contract as the plain restore (QA-150), re-asserted
         // after the screen switch: the primary screen is what a renderer
@@ -493,6 +622,10 @@ mod tests {
             cursor: Cursor::default(),
             alt_cursor: Cursor::default(),
             saved_cursor: None,
+            hyperlinks: Vec::new(),
+            open_hyperlink_id: 0,
+            charsets: CharsetSnapshot::default(),
+            unfinished_input: Vec::new(),
             border_sets: Vec::new(),
             border_id: 0,
             saved_border_id: 0,
