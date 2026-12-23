@@ -1197,7 +1197,19 @@ impl PyPtyTerminal {
             if self.session().is_running() {
                 let _ = self.kill(py);
             } else {
-                py.detach(|| self.inner.lock().reap_exited());
+                // The exit status can lag the end of the output.
+                py.detach(|| {
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(200);
+                    loop {
+                        // A statement of its own: unlocked before the sleep.
+                        let status = self.inner.lock().try_wait();
+                        if !matches!(status, Ok(None)) || std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                });
             }
         }
         Ok(false) // Don't suppress exceptions

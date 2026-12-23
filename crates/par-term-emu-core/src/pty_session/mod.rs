@@ -604,9 +604,12 @@ pub struct UpdateWaiter {
 }
 
 impl UpdateWaiter {
-    /// Whether output can still arrive: false tells a `None` from
-    /// [`Self::wait_for_update`] that means the child is gone from a timeout.
-    #[doc(hidden)]
+    /// Whether the session's child is still running, so output can still
+    /// arrive: the flag [`PtySession::is_running`] reports, readable without
+    /// access to the session. It tells a `None` from
+    /// [`Self::wait_for_update`] that means the child is gone (`false`) from
+    /// one that means the timeout passed (`true`). The waiter follows the
+    /// session across respawns, so it reads `true` again after a new spawn.
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
