@@ -3,7 +3,7 @@
 //! create/setup/teardown of a mirror session.
 
 use super::control::{
-    command, negotiate_version, parse_cwd_token, parse_cwdhost_token, parse_pane_info,
+    command, negotiate_version, pane_title, parse_cwd_token, parse_cwdhost_token, parse_pane_info,
     parse_reflow_token, MuxLines,
 };
 use super::mirror::{
@@ -318,10 +318,14 @@ impl SessionFactory for MuxSessionFactory {
         if info.first().is_some_and(|l| parse_reflow_token(l)) {
             terminal.set_xterm_resize(true);
         }
+        // Asked before the seed: output that races a later query is lost.
+        let title =
+            pane_title(&mut writer, &reader, pane, timeout()).map_err(|e| fail("pane-title", e))?;
         let seed = seed_reply(&mut writer, &reader, pane, timeout())
             .map_err(|e| fail("refresh-client -t", e))?;
         let (screen, seed_graphics) = split_graphics_seed(&seed.0);
         terminal.process(screen.as_bytes());
+        terminal.set_title(title);
         // The daemon's pane answers terminal queries itself; the mirror's
         // copies would double every reply.
         terminal.drain_responses();

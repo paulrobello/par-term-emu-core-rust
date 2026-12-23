@@ -218,6 +218,13 @@ impl StreamingServer {
             client.send(mode_msg).await?;
         }
 
+        // The title is not part of `Connected` or of the screen restore. The
+        // subscription precedes this read, so a later change is queued.
+        let title = session.terminal.read().title().to_string();
+        if !title.is_empty() {
+            client.send(ServerMessage::title(title)).await?;
+        }
+
         // SEC-001: the durable per-connection record naming the peer.
         log::info!(
             "[STREAMING] WebSocket connection accepted: peer={} session={} readonly={}",

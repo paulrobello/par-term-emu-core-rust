@@ -137,6 +137,22 @@ pub(super) fn command_with_generation(
     }
 }
 
+/// The pane's title as the daemon holds it, which a seed reply does not carry.
+/// Empty when it has none, or for a daemon that refuses the verb. A timeout is
+/// an error: the late reply would be read as the next command's.
+pub(super) fn pane_title(
+    writer: &mut LocalStream,
+    reader: &MuxLines,
+    pane: u32,
+    timeout: Duration,
+) -> io::Result<String> {
+    match command(writer, reader, &format!("pane-title -t %{pane}"), timeout) {
+        Ok(body) => Ok(body.into_iter().next().unwrap_or_default()),
+        Err(err) if err.kind() == io::ErrorKind::Other => Ok(String::new()),
+        Err(err) => Err(err),
+    }
+}
+
 /// The connect-time version exchange (ARC-001): ask the daemon's `version`.
 /// `Ok(None)` is a legacy daemon that answered with its unknown-command
 /// `%error`: grammar skew is a supported state, so the caller continues in

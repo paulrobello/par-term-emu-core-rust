@@ -3,8 +3,8 @@
 //! placements), and the `workspace-active` follow that re-seeds in place.
 
 use super::control::{
-    command, command_with_generation, parse_cwd_token, parse_cwdhost_token, parse_pane_info,
-    MuxLines,
+    command, command_with_generation, pane_title, parse_cwd_token, parse_cwdhost_token,
+    parse_pane_info, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
@@ -480,6 +480,8 @@ struct WorkspaceTarget {
     /// The `pane-info -M` reply line, re-parsed into the viewer-status
     /// snapshot the viewers of the new pane start from.
     status_line: String,
+    /// The new pane's title, empty when it has none.
+    title: String,
     /// The `refresh-client -t %NEW -G` replay's screen part — the reply
     /// with its graphics section split off.
     screen: String,
@@ -662,9 +664,11 @@ fn resolve_workspace_target(
         .and_then(|l| parse_pane_info(l))
         .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
     let status_line = info.first().cloned().unwrap_or_default();
+    let title = pane_title(&mut writer, &reader, pane, timeout)?;
     let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
     let (screen, graphics) = split_graphics_seed(&seed.0);
     Ok(Some(WorkspaceTarget {
+        title,
         session,
         pane,
         window,
@@ -701,9 +705,11 @@ fn apply_workspace_target(
     let mut batches = Vec::new();
     let mut resized = false;
     let had_badge;
+    let retitled;
     let ingested: Vec<u64>;
     {
         let mut term = link.terminal.write();
+        let old_title = term.title().to_string();
         term.reset();
         // The reset keeps the badge and the colors, and the seed names
         // neither.
@@ -720,6 +726,8 @@ fn apply_workspace_target(
         let seeded = default_tab_stops(target.cols) + RESET_COLORS + &target.screen;
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
+        term.set_title(target.title.clone());
+        retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         // The re-seed's export generation re-arms the fence: chunks the
         // daemon stamped at or before this replay are on the screen just
@@ -836,6 +844,11 @@ fn apply_workspace_target(
             link,
             OutputChunk::resize(target.cols as u16, target.rows as u16),
         );
+    }
+    if retitled {
+        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
+            server.send_to_session(session_id, ServerMessage::title(target.title));
+        }
     }
     // The old pane's partial UTF-8 and parser state cannot carry over.
     link.pending_utf8.lock().clear();
@@ -998,9 +1011,11 @@ pub(super) fn reseed_after_respawn(
             .and_then(|l| parse_pane_info(l))
             .ok_or_else(|| io::Error::other(format!("bad pane-info reply {info:?}")))?;
         let status_line = info.first().cloned().unwrap_or_default();
+        let title = pane_title(&mut writer, &reader, pane, timeout)?;
         let seed = seed_reply(&mut writer, &reader, pane, timeout)?;
         let (screen, graphics) = split_graphics_seed(&seed.0);
         Ok(WorkspaceTarget {
+            title,
             session: String::new(),
             pane,
             window,
@@ -1199,6 +1214,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 generation: None,
+                title: String::new(),
             },
         );
 
@@ -1266,6 +1282,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 generation: None,
+                title: String::new(),
             },
         );
 
@@ -1285,6 +1302,31 @@ mod retarget_tests {
         assert_eq!(viewer.screen.get_tab_stops(), pane, "viewer");
         viewer.screen.process(b"\r\t");
         assert_eq!(viewer.screen.cursor().col, 8);
+    }
+
+    #[test]
+    fn a_reseed_takes_the_new_panes_title() {
+        let link = buffering_link();
+        link.terminal.write().set_title("old".to_string());
+
+        apply_workspace_target(
+            &link,
+            "s",
+            &None,
+            WorkspaceTarget {
+                session: String::new(),
+                pane: 2,
+                window: "@0".to_string(),
+                cols: 80,
+                rows: 24,
+                status_line: String::new(),
+                screen: String::new(),
+                graphics: Vec::new(),
+                generation: None,
+                title: "next".to_string(),
+            },
+        );
+        assert_eq!(link.terminal.read().title(), "next");
     }
 
     /// A respawn re-seed whose row has the new directory, with a reply from
@@ -1315,6 +1357,7 @@ mod retarget_tests {
                 screen: String::new(),
                 graphics: Vec::new(),
                 generation: None,
+                title: String::new(),
             },
         );
         assert!(apply_polled_row(&link, "%1 @0 80x24 cwd=L29sZA==", "%1 ").is_none());
@@ -1427,6 +1470,7 @@ mod retarget_tests {
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 generation: None,
+                title: String::new(),
             },
         );
 

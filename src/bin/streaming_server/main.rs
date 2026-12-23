@@ -1318,8 +1318,20 @@ fn assemble_server(
     (factory, streaming_server)
 }
 
-/// Terminal size. Priority: `--use-tty-size` > `--size` > `--cols`/`--rows`.
+/// Terminal size, held to the client limit: viewers refuse a larger one.
 fn resolve_size(args: &Args) -> (u16, u16) {
+    use par_term_emu_core_rust::streaming::server::{MAX_COLS, MAX_ROWS};
+    let (cols, rows) = requested_size(args);
+    if cols > MAX_COLS || rows > MAX_ROWS {
+        log::warn!(
+            "Terminal size {cols}x{rows} is over the {MAX_COLS}x{MAX_ROWS} limit; reducing it"
+        );
+    }
+    (cols.min(MAX_COLS), rows.min(MAX_ROWS))
+}
+
+/// Priority: `--use-tty-size` > `--size` > `--cols`/`--rows`.
+fn requested_size(args: &Args) -> (u16, u16) {
     if !args.use_tty_size {
         return args.size.unwrap_or((args.cols, args.rows));
     }
