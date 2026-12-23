@@ -5,13 +5,6 @@
 use super::*;
 
 impl Session {
-    /// prefix + arrow: every arrow cycles panes in Phase A (tmux's o).
-    pub(super) fn prefix_arrow(&mut self, seq: &[u8]) {
-        if matches!(seq, [b'[', b'A'..=b'D']) {
-            self.cycle_pane();
-        }
-    }
-
     /// prefix o / arrows: select the next pane in the window's layout-leaf
     /// order, then resync — select-then-refresh, so the redraw is the
     /// daemon's authoritative screen.

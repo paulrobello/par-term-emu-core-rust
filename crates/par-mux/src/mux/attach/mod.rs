@@ -59,6 +59,7 @@ pub mod fuzz_support {
 // `Session` impl is split by concern into `pump`, `actions`, `navigate`,
 // and `status_row`.
 mod actions;
+mod keys;
 mod lifecycle;
 mod navigate;
 mod panels;
@@ -473,6 +474,8 @@ struct Session {
     /// Bracketed-paste tracking over the raw stdin stream: pasted bytes
     /// skip the prefix scan.
     paste: PasteTracker,
+    /// A partial key sequence and the keys whose release is still due.
+    keys: keys::KeyState,
 }
 
 /// The bracketed-paste opener a host in DECSET 2004 mode sends.
@@ -583,6 +586,7 @@ impl Session {
             resize_mode: false,
             flash: None,
             paste: PasteTracker::default(),
+            keys: Default::default(),
             output_fence: None,
             history_shown: Default::default(),
             dead_reset: false,
@@ -696,54 +700,6 @@ impl Session {
         let _ = stdout.flush();
     }
 
-    /// Route one stdin burst through the prefix scanner and the chunked
-    /// forwarder. Returns true if the burst detached.
-    fn route_bytes(&mut self, bytes: &[u8]) -> bool {
-        if self.resize_mode {
-            // Resize mode owns the burst: arrows resize, exits hand the
-            // remainder back to the normal router (the key that cancelled
-            // still does its job).
-            return self.route_resize_bytes(bytes);
-        }
-        let mut to_send: Vec<u8> = Vec::with_capacity(bytes.len());
-        let mut detached = false;
-        let mut index = 0;
-        while index < bytes.len() {
-            let mut byte = bytes[index];
-            index += 1;
-            let in_paste = self.paste.in_paste;
-            self.paste.observe(byte);
-            if in_paste {
-                // A paste body is text, never a chord.
-                to_send.push(byte);
-                continue;
-            }
-            match self.prefix_chord_byte(byte) {
-                Some(folded) => byte = folded,
-                None => continue,
-            }
-            if self.prefix_pending {
-                self.prefix_pending = false;
-                detached |= self.prefix_chord(byte, bytes, &mut index, &mut to_send);
-            } else if byte == self.prefix {
-                self.prefix_pending = true;
-            } else {
-                to_send.push(byte);
-            }
-        }
-        // A held-dead focused pane takes no bytes: the daemon answers every
-        // send-keys to it with the NotStartedError %error, and the pane's
-        // own PTY write would echo the bytes into its frozen screen either
-        // way. Drop the run (the user sees the (exited N) status cue and a
-        // respawn hint instead of their typing polluting the frozen view);
-        // prefix chords already routed above, so detach/respawn still work.
-        if self.exited.is_some() && !to_send.is_empty() {
-            return detached;
-        }
-        self.send_chunked(&to_send);
-        detached
-    }
-
     /// A non-ASCII chord key (IME / CJK input): the same rule as render
     /// mode's scanner — swallow the whole character, fold a fullwidth
     /// form to its ASCII chord byte, flash a hint otherwise. `None` means
@@ -783,91 +739,6 @@ impl Session {
         } else {
             Some(byte)
         }
-    }
-
-    /// The key after a pending prefix. `rest` is the burst and `index`
-    /// the position after `byte` (an arrow chord consumes up to two more
-    /// bytes). Bytes that forward go to `to_send`. Returns true when the
-    /// chord detaches.
-    fn prefix_chord(
-        &mut self,
-        byte: u8,
-        rest: &[u8],
-        index: &mut usize,
-        to_send: &mut Vec<u8>,
-    ) -> bool {
-        if byte == 0x1b && rest[*index..].starts_with(&PASTE_START[1..]) {
-            // A paste opener cancels the pending prefix (tmux's
-            // rule); the marker forwards as the pane's framing.
-            to_send.push(byte);
-            return false;
-        }
-        if byte == self.prefix {
-            // prefix prefix: forward the prefix byte itself
-            // (tmux's rule for typing a literal C-b).
-            to_send.push(self.prefix);
-            return false;
-        }
-        if byte == 0x1b {
-            // ESC + a printable that is not a CSI/SS3 opener (or `<`) is an
-            // Alt chord: bound runs, unbound is consumed.
-            if let Some(&alt) = rest.get(*index) {
-                if alt.is_ascii_graphic() && !matches!(alt, b'[' | b'O' | b'<') {
-                    *index += 1;
-                    if let Some(key) = self.management_command(ChordKey {
-                        key: alt,
-                        alt: true,
-                    }) {
-                        self.passthrough_management(key);
-                    }
-                    return false;
-                }
-            }
-            // An arrow chord: collect the rest of the CSI sequence.
-            let taken = rest[*index..].iter().take(2).copied().collect::<Vec<u8>>();
-            *index += taken.len();
-            self.prefix_arrow(&taken);
-            return false;
-        }
-        // The reload chord matches by byte BEFORE the fixed
-        // command table: it is configurable, so it cannot be a
-        // static table arm, and the default (C-r, 0x12) does not
-        // collide with respawn (`r`, 0x72).
-        if byte == self.reload_key {
-            self.reload_config();
-            return false;
-        }
-        // The management chords match by byte BEFORE the fixed
-        // command table: they are configurable, so they cannot be
-        // static arms, and the defaults (`%`, `"`, `x`, `c`) are
-        // consumed unbound by the table today.
-        if let Some(key) = self.management_command(ChordKey::plain(byte)) {
-            self.passthrough_management(key);
-            return false;
-        }
-        // The resize chord: a sticky mode — arrows adjust
-        // the focused pane's edges until Enter/Escape/q.
-        if ChordKey::plain(byte) == self.management.resize {
-            self.enter_resize_mode();
-            return false;
-        }
-        // The help chord: the bindings panel, printed as
-        // plain text (passthrough has no overlay surface;
-        // the pane's next output redraws over it).
-        if ChordKey::plain(byte) == self.management.help {
-            self.show_help();
-            return false;
-        }
-        match prefix_command(byte) {
-            PrefixKey::Detach => return true,
-            PrefixKey::CyclePane => self.cycle_pane(),
-            PrefixKey::NextWindow => self.switch_window(1),
-            PrefixKey::PrevWindow => self.switch_window(-1),
-            PrefixKey::NextSession => self.switch_session(1),
-            PrefixKey::PrevSession => self.switch_session(-1),
-            PrefixKey::None => {}
-        }
-        false
     }
 
     /// One management chord in passthrough mode. Exhaustive on purpose:

@@ -173,6 +173,7 @@ fn kill_of_the_last_pane_engages_the_dead_guard() {
         resize_mode: false,
         flash: None,
         paste: PasteTracker::default(),
+        keys: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,

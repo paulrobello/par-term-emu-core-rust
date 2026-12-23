@@ -445,6 +445,7 @@ impl Session {
             if self.pump_stdin(stdin, filter, features) {
                 return PumpOutcome::Detached;
             }
+            self.flush_expired_keys(std::time::Instant::now());
             if self.pane != previous_pane {
                 self.report_border_features(*features);
             }
@@ -538,7 +539,10 @@ impl Session {
         loop {
             match stdin.read_available() {
                 None => return false,
-                Some(Ok(bytes)) if bytes.is_empty() => return true, // EOF
+                Some(Ok(bytes)) if bytes.is_empty() => {
+                    self.flush_keys();
+                    return true; // EOF
+                }
                 Some(Ok(bytes)) => {
                     let bytes = filter.feed(&bytes);
                     if let Some(report) = filter.report.take() {
