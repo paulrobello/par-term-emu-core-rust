@@ -1187,7 +1187,7 @@ Ids always win over names: a value starting with the target kind's own sigil is 
 | `paste-buffer` | `-t <pane>` | empty | — |
 | `upload-begin` | `<filename> <total-bytes>` | The upload id (one decimal number) the other upload verbs key on; `%error` on a hostile name, an over-cap total, or the concurrent-upload cap | — |
 | `upload-chunk` | `<id> <base64>` | empty; `%error` — and the upload aborted, its spool file deleted — on an over-cap chunk, an over-cap total, the chunk-count cap, an undecodable base64 payload, or an unknown/expired id | — |
-| `upload-commit` | `-t <pane> <id>` | The materialized file's absolute path, bracket-pasted into the pane (the pane's own bracketed-paste markers frame it when it has bracketed paste on); `%error` naming the file's location on an unknown pane, or reporting the byte count on an incomplete upload (which stays open for the remaining chunks) | — |
+| `upload-commit` | `-t <pane> [-D <col>,<row>] <id>` | The materialized file's absolute path, bracket-pasted into the pane (the pane's own bracketed-paste markers frame it when it has bracketed paste on); `%error` naming the file's location on an unknown pane, or reporting the byte count on an incomplete upload (which stays open for the remaining chunks) | — |
 | `upload-abort` | `<id>` | empty | — |
 | `version` | — | The daemon's build stamp, one line: `<crate version>+<git sha[-dirty]>` (a `src-<16hex>` content digest when built outside a repository, e.g. from a crates.io tarball) | — |
 | `doctor` | — | The macOS responsible-process attribution report: `daemon-pid: <pid>`, then on macOS `responsible-pid: <pid>` and `verdict: healthy` / `tainted` / `stable-identity` / `unknown` (`tainted` names the bare-fork shapes and the fix; see [Attribution check](#attribution-check-par-mux---cmd-doctor)), off macOS `verdict: not-applicable` | — |
@@ -1293,7 +1293,11 @@ The flow: `upload-begin 'photo.png' 123456` replies an upload id;
 `upload-chunk <id> <base64>` appends chunks in order (one standard-alphabet
 base64 token each, the byte-exact escape hatch for binary payloads on the
 line-framed control wire); `upload-commit -t %N <id>` seals the file,
-replies the materialized absolute path, and pastes it; `upload-abort <id>`
+replies the materialized absolute path, and pastes it. `-D <col>,<row>` names
+the 1-based pane cell a file was dropped on: when the pane has drop-target
+reporting on (DECSET 2032), `CSI ? 2032 ; col ; row n` goes in ahead of the
+paste in the same write, with the cell held inside the pane; otherwise it is
+ignored. `list-commands` advertises it as `drop-cell`. `upload-abort <id>`
 drops the staging slot and deletes the file. Any rejected chunk aborts the
 upload and invalidates the id, so a client cannot hold a half-broken
 staging slot.

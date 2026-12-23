@@ -583,9 +583,12 @@ async fn upload_messages_without_a_mux_pipe_are_refused_inline() {
         "no-pipe chunk must refuse with the mux reason"
     );
     assert!(
-        refused(ClientMessage::UploadCommit)
-            .await
-            .contains("mux-backed"),
+        refused(ClientMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        })
+        .await
+        .contains("mux-backed"),
         "no-pipe commit must refuse with the mux reason"
     );
     assert!(

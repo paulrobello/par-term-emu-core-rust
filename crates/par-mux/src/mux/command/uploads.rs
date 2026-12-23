@@ -62,12 +62,22 @@ pub(super) fn parse_upload_chunk(a: &Args<'_>) -> Result<MuxCommand, String> {
     Ok(MuxCommand::UploadChunk { upload, data })
 }
 
-/// `upload-commit -t <pane> <id>`: the pane is chosen at commit — the
-/// same `-t <pane>` addressing every other content verb uses.
+/// `upload-commit -t <pane> [-D <col>,<row>] <id>`: the pane is chosen at
+/// commit — the same `-t <pane>` addressing every other content verb uses.
+/// `-D` is the 1-based cell the file was dropped on.
 pub(super) fn parse_upload_commit(a: &Args<'_>) -> Result<MuxCommand, String> {
     use LeadingFlag::Valued;
-    let lead = split_leading_flags(a.line, a.name, &[Valued("-t")])?;
+    let lead = split_leading_flags(a.line, a.name, &[Valued("-t"), Valued("-D")])?;
     let pane = pane_flag(a.name, lead.value("-t"))?;
+    let drop_cell = lead
+        .value("-D")
+        .map(|cell| {
+            cell.split_once(',')
+                .and_then(|(col, row)| Some((col.parse().ok()?, row.parse().ok()?)))
+                .filter(|&(col, row): &(u16, u16)| col > 0 && row > 0)
+                .ok_or_else(|| format!("{}: invalid drop cell: {cell}", a.name))
+        })
+        .transpose()?;
     let mut words = shell_split(lead.tail).into_iter();
     let Some(id) = words.next() else {
         return Err(format!("{} requires an upload id", a.name));
@@ -78,7 +88,11 @@ pub(super) fn parse_upload_commit(a: &Args<'_>) -> Result<MuxCommand, String> {
     let upload = id
         .parse::<u64>()
         .map_err(|_| format!("{}: invalid upload id: {id}", a.name))?;
-    Ok(MuxCommand::UploadCommit { upload, pane })
+    Ok(MuxCommand::UploadCommit {
+        upload,
+        pane,
+        drop_cell,
+    })
 }
 
 /// `upload-abort <id>`.
@@ -169,8 +183,23 @@ mod tests {
             MuxCommand::UploadCommit {
                 upload: 42,
                 pane: Target::Id(PaneId(3)),
+                drop_cell: None,
             }
         );
+        assert_eq!(
+            parse("upload-commit -t %3 -D 7,9 42").expect("parse"),
+            MuxCommand::UploadCommit {
+                upload: 42,
+                pane: Target::Id(PaneId(3)),
+                drop_cell: Some((7, 9)),
+            }
+        );
+        for cell in ["7", "0,9", "7,0", "7,9,1", "-1,2", "70000,1", "a,b"] {
+            assert!(
+                parse(&format!("upload-commit -t %3 -D {cell} 42")).is_err(),
+                "{cell}"
+            );
+        }
         assert!(parse("upload-commit 42").is_err(), "-t is required");
         assert!(parse("upload-commit -t %3").is_err(), "id is required");
         assert!(parse("upload-commit -t %3 NaN").is_err());

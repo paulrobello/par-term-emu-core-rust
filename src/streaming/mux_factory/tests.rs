@@ -1591,7 +1591,13 @@ fn a_client_upload_reaches_the_pane_as_a_bracket_pasted_path() {
             data: b"hello world".to_vec(),
         },
     ));
-    rt.block_on(send_msg(&mut phone, ClientMessage::UploadCommit));
+    rt.block_on(send_msg(
+        &mut phone,
+        ClientMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+    ));
     let path = match rt.block_on(async {
         next_wire_message(&mut phone, |m| {
             matches!(m, ServerMessage::UploadFinished { .. })
@@ -1878,6 +1884,88 @@ fn an_over_cap_upload_chunk_is_refused_without_closing_the_connection() {
     }
 }
 
+/// A drop cell reaches a pane that asked for drop reports as one report ahead
+/// of the path, while the connection that carries typed input is held back. A
+/// pane that did not ask, or a commit that names no valid cell, gets the path
+/// alone.
+#[cfg(unix)]
+#[test]
+fn an_uploads_drop_report_precedes_its_path_without_the_input_connection() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let (_factory, server) = writable_server(&socket);
+    let session = mirror(&server, &pane);
+    let mut phone = attach_phone(&rt, &server, &session);
+    // The cell is past the pane's right edge in the first case.
+    for (mode, cell, report) in [
+        ("2032", Some((9999, 4)), "^[[?2032;80;4n"),
+        ("2032", None, ""),
+        ("2032", Some((0, 4)), ""),
+        ("1004", Some((3, 4)), ""),
+    ] {
+        control
+            .send(&format!(
+                "respawn-pane -k -t {pane} sh -c 'stty raw -echo; printf \"\\033[?{mode}hREADY:\"; exec cat -uv'"
+            ))
+            .expect("respawn");
+        control
+            .send(&format!("refresh-client -t {pane} -C 80x24"))
+            .expect("size");
+        let text = |control: &mut MuxClient| {
+            control
+                .send(&format!("capture-pane -t {pane}"))
+                .expect("capture")
+                .concat()
+        };
+        wait("the pane's reader", || {
+            let text = text(&mut control);
+            (!text.contains("READY:")).then_some(text)
+        });
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadBegin {
+                filename: "dropped.txt".into(),
+                total_bytes: 2,
+            },
+        );
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadChunk {
+                data: b"hi".to_vec(),
+            },
+        );
+        let input = session.pty_writer.read().as_ref().cloned().expect("input");
+        let held = input.lock();
+        phone_send(
+            &rt,
+            &mut phone,
+            PhoneMessage::UploadCommit {
+                drop_col: cell.map(|(col, _)| col),
+                drop_row: cell.map(|(_, row)| row),
+            },
+        );
+        let finished = rt.block_on(next_wire_message(&mut phone, |m| {
+            matches!(m, ServerMessage::UploadFinished { .. })
+        }));
+        let ServerMessage::UploadFinished {
+            path: Some(path), ..
+        } = finished
+        else {
+            panic!("the commit failed: {finished:?}");
+        };
+        std::fs::remove_file(&path).expect("test cleanup");
+        let want = format!("READY:{report}{path}");
+        wait(&want, || {
+            let text = text(&mut control);
+            (!text.contains(&want)).then_some(text)
+        });
+        drop(held);
+    }
+}
+
 /// ST-003: upload state belongs to the connection that received
 /// `upload_started`. A second viewer of the same pane can neither feed
 /// bytes into, nor commit, the first viewer's upload; the owner's
@@ -1963,7 +2051,14 @@ fn a_second_viewer_cannot_feed_or_seal_another_viewers_upload() {
     }
 
     // It cannot seal the owner's upload either.
-    phone_send(&rt, &mut other, PhoneMessage::UploadCommit);
+    phone_send(
+        &rt,
+        &mut other,
+        PhoneMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+    );
     match rt.block_on(next_wire_message(&mut other, |m| {
         matches!(m, ServerMessage::UploadFinished { .. })
     })) {
@@ -1979,7 +2074,14 @@ fn a_second_viewer_cannot_feed_or_seal_another_viewers_upload() {
 
     // The owner seals its own upload: the file holds exactly its bytes and
     // the settlement reaches the owner.
-    phone_send(&rt, &mut owner, PhoneMessage::UploadCommit);
+    phone_send(
+        &rt,
+        &mut owner,
+        PhoneMessage::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+    );
     match rt.block_on(next_wire_message(&mut owner, |m| {
         matches!(m, ServerMessage::UploadFinished { .. })
     })) {

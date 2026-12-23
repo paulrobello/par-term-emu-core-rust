@@ -225,8 +225,19 @@ pub enum ClientMessage {
     /// Seal this session's staged upload and bracket-paste the
     /// materialized file's PATH into the pane (the documented input
     /// semantic: the bytes themselves never enter pane input).
+    ///
+    /// A file dropped on the pane names its 1-based cell, both fields or
+    /// neither: a pane with drop-target reporting on (DECSET 2032) then gets
+    /// `CSI ? 2032 ; col ; row n` ahead of the path, in the same write.
     #[serde(rename = "upload_commit")]
-    UploadCommit,
+    UploadCommit {
+        /// 1-based column of the drop
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drop_col: Option<u16>,
+        /// 1-based row of the drop
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drop_row: Option<u16>,
+    },
 
     /// Abandon this session's in-progress upload; its spool file is
     /// deleted daemon-side.

@@ -202,8 +202,10 @@ pub trait UploadForwarder: Send + Sync {
     /// upload daemon-side and the id goes invalid.
     fn chunk(&self, data: &[u8]) -> std::io::Result<()>;
     /// `upload-commit`: seal the spool file and bracket-paste its path
-    /// into the session's pane; replies the materialized path.
-    fn commit(&self) -> std::io::Result<String>;
+    /// into the session's pane; replies the materialized path. `drop_cell` is
+    /// the 1-based (column, row) of a drop, reported ahead of the path to a
+    /// pane with DECSET 2032 on.
+    fn commit(&self, drop_cell: Option<(u16, u16)>) -> std::io::Result<String>;
     /// `upload-abort`: drop the staging slot, delete the spool file.
     fn abort(&self) -> std::io::Result<()>;
     /// The daemon-side id of the session's in-progress (or last settled)

@@ -57,6 +57,7 @@ enum UploadOp {
         reply: std::sync::mpsc::SyncSender<io::Result<()>>,
     },
     Commit {
+        drop_cell: Option<(u16, u16)>,
         reply: std::sync::mpsc::SyncSender<io::Result<String>>,
     },
     Abort {
@@ -109,8 +110,8 @@ impl UploadWorker {
                 UploadOp::Chunk { data, reply } => {
                     let _ = reply.send(self.chunk(&data));
                 }
-                UploadOp::Commit { reply } => {
-                    let _ = reply.send(self.commit());
+                UploadOp::Commit { drop_cell, reply } => {
+                    let _ = reply.send(self.commit(drop_cell));
                 }
                 UploadOp::Abort { reply } => {
                     let _ = reply.send(self.abort());
@@ -190,7 +191,7 @@ impl UploadWorker {
         Ok(())
     }
 
-    fn commit(&mut self) -> io::Result<String> {
+    fn commit(&mut self, drop_cell: Option<(u16, u16)>) -> io::Result<String> {
         let Some(mut conn) = self.conn.take() else {
             return Err(io::Error::other("no upload in progress on this session"));
         };
@@ -198,12 +199,17 @@ impl UploadWorker {
             return Err(io::Error::other("no upload id"));
         };
         let pane = self.link.pane();
+        // The daemon refuses a cell of 0, and an older one the flag itself;
+        // the path still goes in.
+        let drop = drop_cell
+            .filter(|&(col, row)| self.link.drop_commits && col > 0 && row > 0)
+            .map_or_else(String::new, |(col, row)| format!(" -D {col},{row}"));
         let reply = command(
             &mut conn.writer,
             &conn.reader,
-            // The commit grammar reads LEADING flags only: -t first, then
+            // The commit grammar reads LEADING flags only, then
             // the upload id (MUX.md's Command Reference row).
-            &format!("upload-commit -t %{pane} {upload_id}"),
+            &format!("upload-commit -t %{pane}{drop} {upload_id}"),
             self.reply_timeout,
         )?;
         let path = reply.first().cloned().unwrap_or_default();
@@ -310,8 +316,8 @@ impl UploadForwarder for MuxUploadPipe {
         })
     }
 
-    fn commit(&self) -> io::Result<String> {
-        self.call(|reply| UploadOp::Commit { reply })
+    fn commit(&self, drop_cell: Option<(u16, u16)>) -> io::Result<String> {
+        self.call(|reply| UploadOp::Commit { drop_cell, reply })
     }
 
     fn abort(&self) -> io::Result<()> {

@@ -682,7 +682,14 @@ fn client_fixtures() -> Vec<AppClientMessage> {
         C::UploadChunk {
             data: b"chunk".to_vec(),
         },
-        C::UploadCommit,
+        C::UploadCommit {
+            drop_col: None,
+            drop_row: None,
+        },
+        C::UploadCommit {
+            drop_col: Some(3),
+            drop_row: Some(4),
+        },
         C::UploadAbort,
         C::ClipboardRequest {
             operation: "get".into(),

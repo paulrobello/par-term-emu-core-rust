@@ -336,10 +336,16 @@ impl StreamingServer {
                         .await,
                 );
             }
-            crate::streaming::protocol::ClientMessage::UploadCommit => {
+            crate::streaming::protocol::ClientMessage::UploadCommit { drop_col, drop_row } => {
                 replies.extend(
-                    self.handle_upload_commit(session, transport_label, client_id, read_only)
-                        .await,
+                    self.handle_upload_commit(
+                        session,
+                        transport_label,
+                        client_id,
+                        read_only,
+                        drop_col.zip(drop_row),
+                    )
+                    .await,
                 );
             }
             crate::streaming::protocol::ClientMessage::UploadAbort => {
@@ -636,6 +642,7 @@ impl StreamingServer {
         transport_label: &str,
         client_id: uuid::Uuid,
         read_only: bool,
+        drop_cell: Option<(u16, u16)>,
     ) -> Vec<ServerMessage> {
         if read_only {
             return vec![Self::upload_read_only_refusal()];
@@ -656,7 +663,7 @@ impl StreamingServer {
         }
         let session_for_op = Arc::clone(session);
         Self::upload_op_off_runtime(move || {
-            let result = pipe.commit();
+            let result = pipe.commit(drop_cell);
             session_for_op.release_upload(client_id);
             match result {
                 Ok(path) => vec![ServerMessage::UploadFinished {

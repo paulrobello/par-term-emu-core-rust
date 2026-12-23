@@ -876,6 +876,8 @@ pub enum MuxCommand {
         upload: u64,
         /// Target pane (the same addressing every content verb uses).
         pane: Target<PaneId>,
+        /// The 1-based (column, row) the file was dropped on.
+        drop_cell: Option<(u16, u16)>,
     },
     /// Drop a staged upload and delete its spool file
     /// (`upload-abort <id>`).
@@ -1864,7 +1866,11 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("paste-buffer", parse_paste_buffer, &[]),
     ("upload-begin", parse_upload_begin, &[]),
     ("upload-chunk", parse_upload_chunk, &["base64"]),
-    ("upload-commit", parse_upload_commit, &["targeted"]),
+    (
+        "upload-commit",
+        parse_upload_commit,
+        &["targeted", "drop-cell"],
+    ),
     ("upload-abort", parse_upload_abort, &[]),
     ("version", parse_version, &[]),
     ("doctor", parse_doctor, &[]),

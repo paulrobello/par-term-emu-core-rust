@@ -118,6 +118,8 @@ pub(super) struct MirrorLink {
     pub(super) target: Mutex<MirrorTarget>,
     /// Orders the status poll's directory against newer rows.
     pub(super) cwd_polls: Mutex<CwdPolls>,
+    /// The daemon's `upload-commit` takes a drop cell.
+    pub(super) drop_commits: bool,
     /// Set at creation: only [`ACTIVE_WORKSPACE_SESSION_ID`](super::ACTIVE_WORKSPACE_SESSION_ID) mirrors
     /// re-resolve on `%workspaces-changed`; `pane-N` mirrors stay pinned.
     pub(super) follows_active: bool,

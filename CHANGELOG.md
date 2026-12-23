@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the limits the Python bindings already had. (IMP-003)
 - Python: `env` passed to `PtyTerminal.spawn()` applies to that spawn only, not
   to later ones on the same object. (IMP-008)
+- Rust: `ClientMessage::UploadCommit` has the fields `drop_col` and `drop_row`,
+  and `UploadForwarder::commit` takes the drop cell.
 
 ### Changed
 - A full reset from the program (`ESC c`) emits `ScreenCleared` with
@@ -56,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#{pane_height}` and `#{window_zoomed_flag}`. (IMP-006)
 - par-mux: `send-keys` takes Alt and modified keys, such as `M-x`, `C-M-x`,
   `C-Up`, `S-F5` and `M-Enter`, and `C-_`, `C-[` and `C-?`. (IMP-007)
+- Streaming and par-mux: an upload can carry the cell a file was dropped on
+  (`drop_col` and `drop_row` on `upload_commit`, `-D <col>,<row>` on
+  `upload-commit`). A pane with drop-target reporting on gets the report and the
+  path in that order in one write.
 - par-mux: `reload-config` names each unknown key and invalid value it ignored.
   (IMP-012)
 

@@ -550,7 +550,12 @@ CLIENT_CASES = [
     ("upload_begin", {}, {"filename": "", "total_bytes": 0}),
     ("upload_chunk", {"data": b"\x01\x02\x03"}, {"data": b"\x01\x02\x03"}),
     ("upload_chunk", {}, {"data": b""}),
-    ("upload_commit", {}, {}),
+    ("upload_commit", {}, {"drop_col": None, "drop_row": None}),
+    (
+        "upload_commit",
+        {"drop_col": 3, "drop_row": 4},
+        {"drop_col": 3, "drop_row": 4},
+    ),
     ("upload_abort", {}, {}),
     (
         "pane_create_request",

@@ -952,6 +952,12 @@ message UploadChunk {
 
 // Seal the staged upload and bracket-paste the materialized path into the pane
 message UploadCommit {
+  // The 1-based pane cell a file was dropped on; both or neither. A pane with
+  // drop-target reporting on (DECSET 2032) gets the report ahead of the path,
+  // in the same write
+  optional uint32 drop_col = 1;
+  // The 1-based row of the same cell
+  optional uint32 drop_row = 2;
 }
 
 // Abandon the session's in-progress upload

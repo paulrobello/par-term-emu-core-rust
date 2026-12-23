@@ -668,12 +668,14 @@
     {
       "name": "upload-commit",
       "features": [
-        "targeted"
+        "targeted",
+        "drop-cell"
       ],
       "flags": [
+        "-D",
         "-t"
       ],
-      "synopsis": "-t <pane> <id>"
+      "synopsis": "-t <pane> [-D <col>,<row>] <id>"
     },
     {
       "name": "version",

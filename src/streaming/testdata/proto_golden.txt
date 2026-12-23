@@ -157,7 +157,9 @@ C 6a0f0a0970686f746f2e706e6710c0c407
 C 72070a056368756e6b
   = Ok(UploadChunk { data: [99, 104, 117, 110, 107] })
 C 7a00
-  = Ok(UploadCommit)
+  = Ok(UploadCommit { drop_col: None, drop_row: None })
+C 7a0408031004
+  = Ok(UploadCommit { drop_col: Some(3), drop_row: Some(4) })
 C 820100
   = Ok(UploadAbort)
 C 52080a03676574120178
