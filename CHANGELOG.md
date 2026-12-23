@@ -30,8 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Alt+letter.
 - Python: `PtyTerminal.wait()` waits up to 2 seconds after the exit for the
   child's last output to reach the screen. (IMP-002)
+- Web terminal: a server size above 1000x500 is refused, and
+  `par-term-streamer` holds its startup size to the same limit. (IMP-016)
+- Web terminal: nothing is sent before the server's `Connected` message.
 
 ### Added
+- Web terminal: a read-only session shows a badge naming it, disables Upload and
+  sends nothing. (IMP-009)
 - C interface: `ptec_terminal_drain_responses`, and observer events for
   notifications and OSC 52 clipboard writes. (IMP-001)
 - C interface: `ptec_terminal_read_scrollback_cell_grapheme` reads the full
@@ -58,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming server: a mirror that switches to a pane, or whose pane is
   respawned, inside a split escape sequence no longer draws the rest of the
   sequence as text.
+- Web terminal: the API key is no longer shown in the URL box or logged, and is
+  sent only to the scheme and host it came with. (IMP-014)
+- Streaming server: a viewer that joins or reloads late gets the current window
+  title, including on par-mux panes. An empty title restores the page's own.
+  (IMP-015)
 
 ## [0.101.0] - 2026-12-22
 
