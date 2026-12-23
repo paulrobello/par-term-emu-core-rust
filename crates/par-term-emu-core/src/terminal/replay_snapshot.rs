@@ -11,6 +11,7 @@ use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::Charset;
 use crate::terminal::Terminal;
 use crate::zone::Zone;
+use std::num::NonZeroU32;
 
 pub use crate::grid::GridSnapshot;
 
@@ -107,6 +108,16 @@ pub struct TerminalSnapshot {
     /// The DECSC-saved border pen's id (0 = empty pen)
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
     pub saved_border_id: u32,
+    /// The OSC 8 links the captured cells name, as `(id, URI)` in id order.
+    /// A file without it leaves its cells unlinked.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub hyperlinks: Vec<(u32, String)>,
+    /// The id of the link open at capture (0 = none)
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_zero"))]
+    pub open_hyperlink_id: u32,
     /// What DECSC saved besides the position and rendition
     #[cfg_attr(
         feature = "serde",
@@ -225,6 +236,12 @@ impl TerminalSnapshot {
         let title_size = self.title.len();
         let border_size = self.border_sets.len() * std::mem::size_of::<BorderSet>();
 
+        let link_size: usize = self
+            .hyperlinks
+            .iter()
+            .map(|(_, url)| std::mem::size_of::<(u32, String)>() + url.len())
+            .sum();
+
         base + grid_cells
             + alt_grid_cells
             + wrapped_size
@@ -232,6 +249,7 @@ impl TerminalSnapshot {
             + tab_stops_size
             + title_size
             + border_size
+            + link_size
     }
 }
 
@@ -266,6 +284,12 @@ impl Terminal {
     fn snapshot_with_grids(&self, grid: GridSnapshot, alt_grid: GridSnapshot) -> TerminalSnapshot {
         let (cols, rows) = self.size();
 
+        let open_hyperlink_id = self
+            .hyperlink_state
+            .current_hyperlink_id
+            .map_or(0, |id| id.get());
+        let hyperlinks = self.captured_links(&grid, &alt_grid, open_hyperlink_id);
+
         let mut snap = TerminalSnapshot {
             timestamp: crate::text_utils::unix_millis(),
             cols,
@@ -287,6 +311,8 @@ impl Terminal {
                     border_id: self.saved_state[1].saved_border_id,
                     dec: self.saved_state[1].saved_dec,
                 }),
+            hyperlinks,
+            open_hyperlink_id,
             border_sets: self.borders.store.sets().to_vec(),
             border_id: self.attrs.border_id,
             saved_border_id: self.saved_state[0].saved_border_id,
@@ -328,6 +354,30 @@ impl Terminal {
         snap
     }
 
+    /// The table entries `grid`, `alt_grid` and the open link refer to.
+    /// Links only the dropped scrollback used stay out.
+    fn captured_links(
+        &self,
+        grid: &GridSnapshot,
+        alt_grid: &GridSnapshot,
+        open: u32,
+    ) -> Vec<(u32, String)> {
+        let table = &self.hyperlink_state.hyperlinks;
+        if table.is_empty() {
+            return Vec::new();
+        }
+        let mut used: std::collections::BTreeSet<u32> = [grid, alt_grid]
+            .into_iter()
+            .flat_map(|grid| grid.cells.iter().chain(&grid.scrollback_cells))
+            .filter_map(|cell| cell.flags.hyperlink_id)
+            .map(|id| id.get())
+            .collect();
+        used.insert(open);
+        used.into_iter()
+            .filter_map(|id| table.get(&id).map(|url| (id, url.clone())))
+            .collect()
+    }
+
     /// Restore the terminal state from a previously captured snapshot.
     pub fn restore_from_snapshot(&mut self, snap: TerminalSnapshot) {
         let mut snap = snap;
@@ -340,6 +390,21 @@ impl Terminal {
             .unwrap_or_else(|_| (BorderStore::new(), Vec::new()));
         snap.grid.remap_border_ids(&remap);
         snap.alt_grid.remap_border_ids(&remap);
+        // Link ids mean something only beside the table they came with, so
+        // each cell is moved to the id this terminal gives its URI, and a
+        // cell whose link is not in the table loses it.
+        let links = self
+            .hyperlink_state
+            .replace(std::mem::take(&mut snap.hyperlinks));
+        let link = |id: Option<NonZeroU32>| id.and_then(|id| links.get(&id.get()).copied());
+        snap.grid.map_hyperlink_ids(link);
+        snap.alt_grid.map_hyperlink_ids(link);
+        snap.flags.hyperlink_id = link(snap.flags.hyperlink_id);
+        snap.saved_flags.hyperlink_id = link(snap.saved_flags.hyperlink_id);
+        if let Some(saved) = snap.alternate_saved.as_mut() {
+            saved.flags.hyperlink_id = link(saved.flags.hyperlink_id);
+        }
+        self.hyperlink_state.current_hyperlink_id = link(NonZeroU32::new(snap.open_hyperlink_id));
         let border_id = remap.get(snap.border_id as usize).copied().unwrap_or(0);
         let saved_border_id = remap
             .get(snap.saved_border_id as usize)
@@ -432,6 +497,8 @@ impl Terminal {
     /// capture the new shell, whose output then never reaches the main
     /// screen's scrollback.
     pub fn restore_for_new_process(&mut self, snap: TerminalSnapshot) {
+        let mut snap = snap;
+        snap.open_hyperlink_id = 0;
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
         self.alt_grid.clear();
@@ -493,6 +560,8 @@ mod tests {
             cursor: Cursor::default(),
             alt_cursor: Cursor::default(),
             saved_cursor: None,
+            hyperlinks: Vec::new(),
+            open_hyperlink_id: 0,
             border_sets: Vec::new(),
             border_id: 0,
             saved_border_id: 0,

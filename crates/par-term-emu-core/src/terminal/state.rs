@@ -548,6 +548,25 @@ impl HyperlinkState {
         Some(id)
     }
 
+    /// Replace the table with `links` from a snapshot, returning each of its
+    /// ids that survived mapped to the id it has now. The entries are file
+    /// input, so they go through the same caps as OSC 8, and take fresh ids.
+    pub(crate) fn replace(&mut self, links: Vec<(u32, String)>) -> HashMap<u32, NonZeroU32> {
+        self.retain(|_| false);
+        self.current_hyperlink_id = None;
+        let mut ids = HashMap::new();
+        for (old, url) in links {
+            if url.is_empty() {
+                continue;
+            }
+            let new = self.id_of(&url).or_else(|| self.insert(&url));
+            if let Some(new) = new.and_then(NonZeroU32::new) {
+                ids.insert(old, new);
+            }
+        }
+        ids
+    }
+
     /// Drop every link `is_live` rejects.
     pub(crate) fn retain(&mut self, is_live: impl Fn(u32) -> bool) {
         self.hyperlinks.retain(|&id, _| is_live(id));

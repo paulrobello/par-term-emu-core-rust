@@ -67,6 +67,8 @@ mod scrolling;
 mod search;
 #[cfg(test)]
 mod shell_integration;
+#[cfg(test)]
+mod snapshot_state;
 mod sync_dispatch;
 #[cfg(test)]
 mod terminal_tests;

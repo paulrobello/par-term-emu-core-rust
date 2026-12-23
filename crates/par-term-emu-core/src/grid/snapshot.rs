@@ -39,6 +39,16 @@ pub struct GridSnapshot {
 }
 
 impl GridSnapshot {
+    /// Rewrite every cell's hyperlink id through `map`.
+    pub(crate) fn map_hyperlink_ids(
+        &mut self,
+        map: impl Fn(Option<std::num::NonZeroU32>) -> Option<std::num::NonZeroU32>,
+    ) {
+        for cell in self.cells.iter_mut().chain(&mut self.scrollback_cells) {
+            cell.flags.hyperlink_id = map(cell.flags.hyperlink_id);
+        }
+    }
+
     /// Map every cell's border id through `remap` (the table a restore
     /// installed: `remap[id]` is the id `id` reads as now). An id with no
     /// entry was never in the table, or the table was rejected whole, and
