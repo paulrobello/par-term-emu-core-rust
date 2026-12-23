@@ -434,7 +434,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `resize_pixels(cols: int, rows: int, pixel_width: int, pixel_height: int)`: Resize terminal (cols/rows) and set the pixel dimensions of the text area in one call
 - `graphics() -> list[Graphic]`: Get the graphics of the active screen (primary or alternate)
 - `graphics_count() -> int`: Get the count of graphics on the active screen
-- `graphics_at_row(row: int) -> list[Graphic]`: Get graphics at specific row
+- `graphics_at_row(row: int) -> list[Graphic]`: Get the active screen's graphics at a specific row
 - `clear_graphics()`: Clear all graphics
 - `export_graphics_json() -> str`: Export all graphics metadata as JSON for session persistence (includes placements, scrollback, animations with base64-encoded pixel data)
 - `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored). Raises `RuntimeError` for invalid data, such as a zero cell size

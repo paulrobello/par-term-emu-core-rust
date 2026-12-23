@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python: `set_event_subscription` raises `ValueError` on an unknown event kind,
   which used to be ignored. `None` now clears the filter, as documented; it used
   to block every event.
-- `all_graphics()` (Rust), and `graphics()` and `graphics_count()` (Rust and
-  Python), return only the images of the active screen.
+- `all_graphics()` (Rust), `graphics()` (Python) and `graphics_count()` (both)
+  cover only the images of the active screen.
 - `par-term-streamer`: macro viewers are always read-only, and `--read-write` is
   ignored with `--macro-file`.
 - Macro text with a `+` that is not a known chord, such as `cmd+c` or `a+b`, is
@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switches, the passthrough status row leaves the pane's scroll region and saved
   cursor alone, and a switch to an exited pane shows the exit cue.
 - par-mux attach: leaving passthrough restores the host's colors (default,
-  cursor and palette entries 0-15), pointer shape, open hyperlink and title, and
+  cursor and palette), pointer shape, open hyperlink and title, and
   leaving render mode restores the cursor shape. `observe` and `control` on a
   terminal clear it before the seed and after a respawn.
 - Snapshots keep hyperlinks, character sets and unfinished escape sequences. A

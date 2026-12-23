@@ -2132,8 +2132,9 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 # frontend are refused with 403 unless their Host header names 127.0.0.1, ::1,
 # localhost, or the configured bind address — a page on attacker.com whose DNS
 # rebinds to 127.0.0.1 cannot load the frontend bundle. Always on for loopback
-# binds. Without authentication, /sessions applies the same check (there is no flag: loopback Host values are a closed set, so this cannot
+# binds (there is no flag: loopback Host values are a closed set, so this cannot
 # break legitimate loopback use); inactive when binding a non-loopback address.
+# Without authentication, /sessions applies the same check.
 
 # Clients can authenticate API key via:
 #   Header: Authorization: Bearer secret-token-here
