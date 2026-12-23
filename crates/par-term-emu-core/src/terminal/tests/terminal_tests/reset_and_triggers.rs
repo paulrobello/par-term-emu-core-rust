@@ -39,11 +39,17 @@ fn ris_preserves_host_config() {
 
     #[derive(Default)]
     struct CountingObserver {
-        events: AtomicUsize,
+        bells: AtomicUsize,
+        clears: AtomicUsize,
     }
     impl TerminalObserver for CountingObserver {
-        fn on_event(&self, _event: &TerminalEvent) {
-            self.events.fetch_add(1, Ordering::SeqCst);
+        fn on_event(&self, event: &TerminalEvent) {
+            let seen = match event {
+                TerminalEvent::BellRang(_) => &self.bells,
+                TerminalEvent::ScreenCleared { .. } => &self.clears,
+                _ => return,
+            };
+            seen.fetch_add(1, Ordering::SeqCst);
         }
     }
     let observer = std::sync::Arc::new(CountingObserver::default());
@@ -103,9 +109,14 @@ fn ris_preserves_host_config() {
     let batch = term.process_deferred(b"\x07");
     batch.deliver();
     assert_eq!(
-        observer.events.load(Ordering::SeqCst),
+        observer.bells.load(Ordering::SeqCst),
         1,
         "observer must receive the post-reset bell"
+    );
+    assert_eq!(
+        observer.clears.load(Ordering::SeqCst),
+        1,
+        "the reset itself is reported once"
     );
 
     // History caps are probed by what they retain; this emits events, so
