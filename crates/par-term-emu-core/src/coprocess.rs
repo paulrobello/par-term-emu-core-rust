@@ -109,6 +109,15 @@ impl LineBuffer {
     }
 }
 
+/// Length of the incomplete UTF-8 sequence at the end of `bytes`, if any.
+fn unfinished_len(bytes: &[u8]) -> usize {
+    let tail = bytes.utf8_chunks().last().map_or(&[][..], |c| c.invalid());
+    match std::str::from_utf8(tail) {
+        Err(e) if e.error_len().is_none() => tail.len(),
+        _ => 0,
+    }
+}
+
 /// Split `source` into lines, replacing invalid UTF-8, until it ends.
 fn read_lines(source: impl Read, buffer: &Mutex<LineBuffer>, max_lines: usize) {
     let emit = |line: &mut Vec<u8>| {
@@ -143,7 +152,10 @@ fn read_lines(source: impl Read, buffer: &Mutex<LineBuffer>, max_lines: usize) {
             }
             split = false;
         } else if line.len() >= MAX_LINE_BYTES {
+            // An unfinished character starts the next part.
+            let tail = line.split_off(line.len() - unfinished_len(&line));
             emit(&mut line);
+            line = tail;
             split = true;
         }
     }
@@ -1052,4 +1064,18 @@ mod tests {
         assert_eq!(count("7 chunks dropped"), 1, "{records:?}");
     }
 
+    /// BINDINGS-13: splitting an over-long line keeps characters whole.
+    #[test]
+    fn a_split_line_keeps_multibyte_characters_whole() {
+        for character in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            let mut input = b"x".to_vec();
+            input.extend_from_slice(character.repeat(600_000).as_bytes());
+            input.push(b'\n');
+            let buffer = Mutex::new(LineBuffer::default());
+            read_lines(&input[..], &buffer, 100);
+            let joined = buffer.lock().drain().concat();
+            assert!(!joined.contains('\u{fffd}'), "{character} was split");
+            assert_eq!(joined.as_bytes(), &input[..input.len() - 1]);
+        }
+    }
 }
