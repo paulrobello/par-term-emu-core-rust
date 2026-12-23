@@ -677,6 +677,10 @@ impl Terminal {
             slot.saved_dec.pending_wrap &=
                 slot.saved_cursor.is_some_and(|saved| saved.col + 1 == cols);
             self.alt_grid.resize_without_reflow(cols, rows);
+            // Its rows keep their text, so a new width moves the edge.
+            if !primary_active && cols != old_cols {
+                self.pending_wrap = false;
+            }
             self.grid.scrollback_len()
         };
         // Both grids' damage bitsets were resized and fully marked by their

@@ -48,6 +48,7 @@ impl Terminal {
             // Save current (primary) cursor position before switching
             let primary_cursor = self.cursor;
             self.alt_screen_active = true;
+            self.pending_wrap = false;
             // Restore alternate screen cursor (or use saved position)
             (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save primary cursor for when we switch back
@@ -86,6 +87,7 @@ impl Terminal {
             // Save current (alternate) cursor position before switching
             let alt_cursor = self.cursor;
             self.alt_screen_active = false;
+            self.pending_wrap = false;
             // Restore primary cursor
             (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
             // Save alternate cursor for when we switch back

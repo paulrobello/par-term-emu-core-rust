@@ -265,6 +265,11 @@ impl Terminal {
     /// pending (DECAWM): mark the row wrapped and move to the start of the
     /// next row, scrolling the region when the cursor is at its bottom.
     fn resolve_pending_wrap(&mut self) {
+        // DECRC can restore a pending wrap after DECAWM was turned off.
+        if !self.modes.auto_wrap {
+            self.pending_wrap = false;
+            return;
+        }
         let (cols, rows) = self.size();
         let was_outside_lr = self.margins.use_lr_margins
             && (self.cursor.col < self.margins.left_margin

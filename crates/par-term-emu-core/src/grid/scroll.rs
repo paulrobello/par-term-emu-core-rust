@@ -494,7 +494,15 @@ impl Grid {
                 tracked[0]
                     .zip(landed[0])
                     .map(|((_, pending_wrap), (col, row))| ScreenPositions {
-                        cursor: (col, row, pending_wrap && col == new_cols - 1),
+                        // Still pending only past a full row, not on a free
+                        // last column.
+                        cursor: (
+                            col,
+                            row,
+                            pending_wrap
+                                && col == new_cols - 1
+                                && tracked_screen[0].is_some_and(|(_, col)| col >= new_cols),
+                        ),
                         saved: landed[1].or(positions.saved),
                     })
             }
@@ -614,7 +622,7 @@ pub struct ScreenPositions {
 /// column) is once the line is rewrapped at `width`: its `(row within the
 /// line, column)`, cut where [`Grid::rewrap_logical_line`] cuts. Past the
 /// line's cells the position stays on the line's last row, as far past its text
-/// as it was, as far as the row has room.
+/// as it was; the column may be past the row, for the caller to clamp.
 fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize) {
     let mut row = 0;
     let mut col = 0;
@@ -633,10 +641,7 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
         columns += char_width;
         col += char_width;
     }
-    (
-        row,
-        (col + logical_col.saturating_sub(columns)).min(width - 1),
-    )
+    (row, col + logical_col.saturating_sub(columns))
 }
 
 /// One non-spacer cell of a logical line during a reflow, with the border
