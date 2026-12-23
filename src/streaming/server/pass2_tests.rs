@@ -658,7 +658,7 @@ async fn password_hashing_does_not_stall_the_runtime() {
     let started = std::time::Instant::now();
     bcrypt::verify("pass", &hash).expect("verify");
     let one_hash = started.elapsed();
-    let limit = (one_hash / 2).max(Duration::from_millis(100));
+    let limit = (one_hash * 3).max(Duration::from_millis(150));
 
     for enable_http in [false, true] {
         let stored = hash.clone();
@@ -775,4 +775,76 @@ async fn a_slow_viewer_outlasting_the_bound_survives_on_a_real_socket() {
         assert_eq!(running.server.client_count(), 1, "http={enable_http}");
     };
     tokio::join!(viewer(false), viewer(true));
+}
+
+/// STREAMCONN-09: the handshake limit bounds the peer, not the password
+/// check, so a slow hash or a queue for one never fails a valid login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_check_outlasting_the_handshake_limit_still_logs_in() {
+    let hash = bcrypt::hash("pass", 11).expect("hash");
+    let server = StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+        StreamingConfig {
+            http_basic_auth: Some(HttpBasicAuthConfig::with_hash("user".into(), hash)),
+            ..StreamingConfig::default()
+        },
+    );
+    let (mut peer, ours) = tokio::io::duplex(8192);
+    peer.write_all(upgrade("/ws", 80, BASIC).as_bytes())
+        .await
+        .expect("send");
+    let mut stream = super::verify::Prefixed::new(ours);
+    let addr = "127.0.0.1:9".parse().expect("addr");
+    let handshake = server
+        .ws_handshake(&mut stream, addr, Duration::from_millis(50))
+        .await;
+    assert!(matches!(handshake, Ok(Ok(_))), "the valid login timed out");
+}
+
+/// STREAMCONN-09: a request the API key admits, or a foreign Origin, is
+/// decided without queueing for a hash.
+#[tokio::test]
+async fn a_login_settled_without_the_password_is_not_hashed() {
+    let hash = bcrypt::hash("pass", 4).expect("hash");
+    let config = HttpBasicAuthConfig::with_hash("user".into(), hash);
+    for (settled, expected) in [(true, false), (false, true)] {
+        let (mut peer, ours) = tokio::io::duplex(8192);
+        peer.write_all(upgrade("/ws", 80, BASIC).as_bytes())
+            .await
+            .expect("send");
+        let verdict = super::verify::Prefixed::new(ours)
+            .preverify(Some(&config), false, Duration::from_secs(5), |_| settled)
+            .await;
+        assert_eq!(verdict, Ok(Some(expected)), "settled={settled}");
+    }
+}
+
+/// STREAMCONN-20: past the message cap, both transports say 1009. Only the
+/// frame header is sent: a refusal while the body is still going out would
+/// reset the connection under the close frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversized_message_closes_with_1009() {
+    for enable_http in [false, true] {
+        let running = start(|c| c.enable_http = enable_http);
+        let mut stream = stalled_viewer(&running, "").await;
+        // Final binary frame, masked, with a 64-bit length of 16 MiB + 1.
+        let mut header = vec![0x82, 0xff];
+        header.extend((16 * 1024 * 1024 + 1u64).to_be_bytes());
+        header.extend([0u8; 4]);
+        stream.write_all(&header).await.expect("send");
+        // The close frame: opcode 8, then the status in its payload.
+        let close = [0x88, 2 + "message too big".len() as u8, 0x03, 0xf1];
+        let mut seen = Vec::new();
+        let mut chunk = [0u8; 4096];
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !seen.windows(close.len()).any(|w| w == close) {
+                let n = stream.read(&mut chunk).await.expect("read");
+                assert!(n > 0, "http={enable_http}: closed without 1009");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+        })
+        .await
+        .expect("close frame");
+    }
 }

@@ -73,22 +73,36 @@ impl<S: AsyncRead + Unpin> Prefixed<S> {
 
     /// Read the request head ahead of the handshake and verify its Basic
     /// credentials. `None` only when the stored password is not a hash. A
-    /// head without verifiable credentials is `Some(false)`, so the handshake
-    /// callback never hashes on a runtime worker.
+    /// head with nothing to verify is `Some(false)`, so the handshake callback
+    /// never hashes on a runtime worker; so is one `settled` without the
+    /// password, which the callback decides by itself.
+    ///
+    /// `limit` bounds the peer's side only. The wait for a hash slot and the
+    /// hash are the server's time, and a valid login must not fail on them.
     pub(super) async fn preverify(
         &mut self,
         config: Option<&HttpBasicAuthConfig>,
         allow_legacy: bool,
-    ) -> Option<bool> {
-        let config = config.filter(|c| matches!(c.password, PasswordConfig::Hash(_)))?;
-        let Some((username, password)) = self.read_credentials().await else {
-            return Some(false);
+        limit: Duration,
+        settled: impl Fn(&WsHandshakeRequest) -> bool,
+    ) -> std::result::Result<Option<bool>, tokio::time::error::Elapsed> {
+        let Some(config) = config.filter(|c| matches!(c.password, PasswordConfig::Hash(_))) else {
+            return Ok(None);
         };
-        Some(verify_basic(config, username, password, allow_legacy).await)
+        let login = tokio::time::timeout(limit, self.read_credentials(settled)).await?;
+        Ok(Some(match login {
+            Some((username, password)) => {
+                verify_basic(config, username, password, allow_legacy).await
+            }
+            None => false,
+        }))
     }
 
     /// Read up to the end of the request head, keeping every byte.
-    async fn read_credentials(&mut self) -> Option<(String, String)> {
+    async fn read_credentials(
+        &mut self,
+        settled: impl Fn(&WsHandshakeRequest) -> bool,
+    ) -> Option<(String, String)> {
         use tokio_tungstenite::tungstenite::handshake::machine::TryParse;
         let mut chunk = [0u8; 4096];
         for _ in 0..MAX_HEAD_READS {
@@ -106,6 +120,9 @@ impl<S: AsyncRead + Unpin> Prefixed<S> {
                 continue;
             }
             if let Some((_, request)) = WsHandshakeRequest::try_parse(&self.head).ok()? {
+                if settled(&request) {
+                    return None;
+                }
                 let authorization = request.headers().get("Authorization")?.to_str().ok()?;
                 return basic_credentials(authorization);
             }
@@ -187,8 +204,10 @@ mod tests {
             let (mut peer, server) = tokio::io::duplex(8192);
             peer.write_all(head.as_bytes()).await.expect("send");
             drop(peer);
-            let verdict = Prefixed::new(server).preverify(Some(&config), false).await;
-            assert_eq!(verdict, Some(expected), "{head:?}");
+            let verdict = Prefixed::new(server)
+                .preverify(Some(&config), false, Duration::from_secs(5), |_| false)
+                .await;
+            assert_eq!(verdict, Ok(Some(expected)), "{head:?}");
         }
     }
 }

@@ -3,6 +3,15 @@
 use super::*;
 use std::future::IntoFuture;
 
+/// An accepted WebSocket with the request's query string, or why not.
+type WsAccept<'s, S> = std::result::Result<
+    (
+        tokio_tungstenite::WebSocketStream<&'s mut verify::Prefixed<S>>,
+        Arc<Mutex<Option<String>>>,
+    ),
+    Box<tokio_tungstenite::tungstenite::Error>,
+>;
+
 /// How long a shut down HTTP(S) listener waits for open requests to finish.
 const HTTP_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
@@ -426,6 +435,62 @@ impl StreamingServer {
         rx
     }
 
+    /// The WebSocket handshake of the WebSocket-only listeners, header
+    /// auth included.
+    pub(super) async fn ws_handshake<'s, S>(
+        &self,
+        stream: &'s mut verify::Prefixed<S>,
+        addr: std::net::SocketAddr,
+        limit: Duration,
+    ) -> std::result::Result<WsAccept<'s, S>, tokio::time::error::Elapsed>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
+        // The callback refuses a foreign Origin and admits an API key before
+        // it looks at the password; hashing for those would only queue them.
+        let settled = |req: &WsHandshakeRequest| {
+            let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+            !check_ws_origin(origin, self.config.allowed_origins.as_deref())
+                || validate_ws_handshake_auth(
+                    req,
+                    self.config.api_key.as_deref(),
+                    None,
+                    self.config.allow_api_key_in_query,
+                    self.config.allow_legacy_password_hashes,
+                )
+        };
+        let basic_verdict = stream
+            .preverify(
+                self.config.http_basic_auth.as_ref(),
+                self.config.allow_legacy_password_hashes,
+                limit,
+                settled,
+            )
+            .await?;
+        // Accept WebSocket with header callback to capture URI query and
+        // validate auth.
+        let (header_callback, uri_query) = build_ws_header_callback(
+            self.config.api_key.clone(),
+            self.config.http_basic_auth.clone(),
+            self.config.allowed_origins.clone(),
+            self.config.allow_api_key_in_query,
+            self.config.allow_legacy_password_hashes,
+            Arc::clone(&self.auth_throttle),
+            Some(addr),
+            basic_verdict,
+        );
+        // Borrowed, so a refusal can still be written afterwards.
+        // The tungstenite `Callback` trait fixes `ErrorResponse` as
+        // `HttpResponse<Option<String>>` — we cannot box or shrink it
+        // without violating the external API contract.
+        tokio::time::timeout(
+            limit,
+            accept_hdr_async_with_config(stream, header_callback, ws_accept_config()),
+        )
+        .await
+        .map(|accepted| accepted.map(|ws| (ws, uri_query)).map_err(Box::new))
+    }
+
     /// One accepted TCP connection, from handshake to session end:
     /// the transport handshake and the WebSocket handshake (with
     /// header-callback auth), each under `WS_HANDSHAKE_TIMEOUT`, then the
@@ -487,36 +552,9 @@ impl StreamingServer {
         // callback runs synchronously on a runtime worker.
         let mut stream = verify::Prefixed::new(stream);
         let evicted = self.admit_handshake();
-        // The tungstenite `Callback` trait fixes `ErrorResponse` as
-        // `HttpResponse<Option<String>>` — we cannot box or shrink it
-        // without violating the external API contract.
         let handshake = tokio::select! {
             _ = evicted => return,
-            handshake = tokio::time::timeout(WS_HANDSHAKE_TIMEOUT, async {
-                let basic_verdict = stream
-                    .preverify(
-                        self.config.http_basic_auth.as_ref(),
-                        self.config.allow_legacy_password_hashes,
-                    )
-                    .await;
-                // Accept WebSocket with header callback to capture URI query
-                // and validate auth.
-                let (header_callback, uri_query) = build_ws_header_callback(
-                    self.config.api_key.clone(),
-                    self.config.http_basic_auth.clone(),
-                    self.config.allowed_origins.clone(),
-                    self.config.allow_api_key_in_query,
-                    self.config.allow_legacy_password_hashes,
-                    Arc::clone(&self.auth_throttle),
-                    Some(addr),
-                    basic_verdict,
-                );
-                // Borrowed, so a refusal can still be written afterwards.
-                accept_hdr_async_with_config(&mut stream, header_callback, ws_accept_config())
-                    .await
-                    .map(|ws| (ws, uri_query))
-                    .map_err(Box::new)
-            }) => handshake,
+            handshake = self.ws_handshake(&mut stream, addr, WS_HANDSHAKE_TIMEOUT) => handshake,
         };
         let (ws_stream, uri_query) = match handshake {
             Ok(Ok(accepted)) => accepted,
