@@ -621,9 +621,10 @@ fn a_wedged_daemon_still_fails_a_positive_wait_at_its_ceiling() {
 /// would otherwise pause every pane's `%output` fan-out for the whole
 /// export), with the output epoch closing the ordering race: every
 /// `%output` that reaches an observer BEFORE the seed must already be
-/// reflected in it. A hammering connection whose send-keys the tty
-/// echoes continuously makes the race window all but certain, so a fast
-/// path that enqueued a stale seed ahead of racing output fails here.
+/// reflected in it. A hammering connection keeps output flowing while the
+/// seed is exported, which samples that race end to end but does not force
+/// it: with the epoch check removed this test still passes run after run.
+/// The deterministic guard is `seed_export_tests` in `server/client.rs`.
 #[test]
 fn seed_export_racing_output_stays_ordered() {
     let fixture = MuxFixture::new("obs-race");
@@ -723,7 +724,7 @@ fn seed_export_racing_output_stays_ordered() {
     let mut anchor = Conn::connect(fixture.socket());
     // The same tty-backlog unjam as refresh_client_replay below: a send-keys
     // write blocks while the pane's tty input queue holds the hammer's
-    // backlog, so the anchor can land typed-ahead behind ~300 un-executed
+    // backlog, so the anchor can land typed-ahead behind un-executed
     // markers and surface only after the shell consumes all of them. ^C
     // flushes the pending queue, so the anchor executes within the drain's
     // read ceiling under load. The flush drops only un-executed markers,
