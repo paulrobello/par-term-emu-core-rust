@@ -1,80 +1,81 @@
-/** The URL box is a draft until the user confirms it (RC-032). */
+/** The header's URL box and the API key: the key is dialed, never shown. */
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, cleanup, act, fireEvent, screen } from '@testing-library/react';
-import { useEffect } from 'react';
+import { render, cleanup, act, fireEvent } from '@testing-library/react';
 
-const seen = vi.hoisted(() => ({ urls: [] as string[], connects: 0 }));
+const dialed: { wsUrl: string; apiKey?: string }[] = [];
 
 vi.mock('next/dynamic', () => ({
-  default: () =>
-    function TerminalStub({ wsUrl, onConnectControl, onSessionChange, onStatusChange }: {
-      wsUrl: string;
-      onSessionChange?: (id: string) => void;
-      onStatusChange?: (status: string) => void;
-      onConnectControl?: (c: unknown) => void;
-    }) {
-      seen.urls.push(wsUrl);
-      useEffect(() => {
-        onStatusChange?.('connected');
-        onSessionChange?.('pane-3');
-      }, [onStatusChange, onSessionChange]);
-      useEffect(() => {
-        onConnectControl?.({ connect: () => { seen.connects += 1; }, disconnect() {}, cancelRetry() {} });
-      }, [onConnectControl]);
-      return null;
-    },
+  default: () => (props: { wsUrl: string; apiKey?: string }) => {
+    dialed.push({ wsUrl: props.wsUrl, apiKey: props.apiKey });
+    return null;
+  },
 }));
 
 const { default: Home } = await import('@/app/page');
 
-beforeEach(() => {
-  seen.urls.length = 0;
-  seen.connects = 0;
-  localStorage.clear();
+const host = () => window.location.host;
+const box = () => document.querySelector<HTMLInputElement>('#wsUrl') as HTMLInputElement;
+const last = () => dialed.at(-1);
+const type = (value: string, inputType = 'insertText') =>
+  act(() => { fireEvent.input(box(), { target: { value }, inputType }); });
+const enter = () => act(() => { fireEvent.keyDown(box(), { key: 'Enter' }); });
+
+function open(search: string) {
+  window.history.replaceState(null, '', `/${search}`);
   render(<Home />);
-});
-afterEach(cleanup);
+}
 
-const box = () => document.getElementById('wsUrl') as HTMLInputElement;
-const type = (value: string) => act(() => { fireEvent.change(box(), { target: { value } }); });
-const reconnect = () => act(() => { fireEvent.click(screen.getByRole('button', { name: 'Reconnect' })); });
+beforeEach(() => { dialed.length = 0; localStorage.clear(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
 
-describe('WebSocket URL box', () => {
-  it('does not dial while the user is typing', () => {
-    const before = seen.urls.at(-1);
-    type('ws://other/ws?s');
-    expect(box().value).toBe('ws://other/ws?s');
-    expect(seen.urls.at(-1)).toBe(before);
+describe('API key', () => {
+  it('from the page URL is dialed and not shown', () => {
+    open('?session=pane-1&api_key=s%26cret');
+    expect(box().value).toBe(`ws://${host()}/ws?session=pane-1`);
+    expect(last()).toEqual({ wsUrl: `ws://${host()}/ws?session=pane-1`, apiKey: 's%26cret' });
   });
 
-  it('applies the text on Enter', () => {
-    type('ws://other/ws');
-    act(() => { fireEvent.keyDown(box(), { key: 'Enter' }); });
-    expect(seen.urls.at(-1)).toBe('ws://other/ws');
-    expect(seen.connects).toBe(0);
+  it('survives an edit of the box on the same host', () => {
+    open('?api_key=secret');
+    type(`ws://${host()}/ws?session=other`);
+    enter();
+    expect(last()).toEqual({ wsUrl: `ws://${host()}/ws?session=other`, apiKey: 'secret' });
   });
 
-  it('Reconnect applies a changed URL once, and reconnects an unchanged one', () => {
-    type('ws://other/ws');
-    reconnect();
-    expect(seen.urls.at(-1)).toBe('ws://other/ws');
-    expect(seen.connects).toBe(0);
-    reconnect();
-    expect(seen.connects).toBe(1);
-  });
-});
-
-describe('session', () => {
-  it('shows the session the server resolved', () => {
-    expect(screen.getByText('pane-3')).toBeTruthy();
+  it('is not sent to another host, and comes back with the first one', () => {
+    open('?api_key=secret');
+    type('ws://elsewhere.invalid/ws');
+    enter();
+    expect(last()).toEqual({ wsUrl: 'ws://elsewhere.invalid/ws', apiKey: undefined });
+    type(`ws://${host()}/ws`);
+    enter();
+    expect(last()?.apiKey).toBe('secret');
   });
 
-  it('dials the session named in the page address', () => {
-    cleanup();
-    window.history.pushState({}, '', '/?session=pane-7');
-    render(<Home />);
-    expect(seen.urls.at(-1)).toContain('session=pane-7');
-    window.history.pushState({}, '', '/');
+  it('pasted into the box is taken out at once and dialed to that host', () => {
+    open('');
+    type('ws://other.invalid/ws?api_key=pasted&session=a', 'insertFromPaste');
+    expect(box().value).toBe('ws://other.invalid/ws?session=a');
+    expect(last()?.wsUrl).not.toContain('other.invalid'); // not applied yet
+    enter();
+    expect(last()).toEqual({ wsUrl: 'ws://other.invalid/ws?session=a', apiKey: 'pasted' });
+  });
+
+  it('typed into the box is masked, then taken out on blur', () => {
+    open('');
+    type(`ws://${host()}/ws?api_key=ty`);
+    expect(box().type).toBe('password');
+    type(`ws://${host()}/ws?api_key=typed`);
+    act(() => { fireEvent.blur(box()); });
+    expect(box().value).toBe(`ws://${host()}/ws`);
+    expect(box().type).toBe('text');
+    act(() => { fireEvent.click(document.querySelector('[aria-label="Reconnect"]') as Element); });
+    expect(last()?.apiKey).toBe('typed');
+  });
+
+  it('reaches no storage', () => {
+    open('?api_key=secret');
+    expect(JSON.stringify({ ...localStorage })).not.toContain('secret');
   });
 });

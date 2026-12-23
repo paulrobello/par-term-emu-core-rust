@@ -44,6 +44,8 @@ import {
 
 interface TerminalProps {
   wsUrl: string;
+  /** Percent-encoded API key, added to `wsUrl` only when dialing. */
+  apiKey?: string;
   fontSize?: number;
   onStatusChange?: (status: ConnectionStatus) => void;
   onThemeChange?: (backgroundColor: string) => void;
@@ -230,11 +232,12 @@ const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
 const modeResetSequence = (mode: string): string =>
   mode === 'application_keypad' ? '\x1b>' : INPUT_MODE_SEQUENCES[mode].replace(/h$/, 'l');
 
-export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
+export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const connectionRef = useRef<TerminalConnection | null>(null);
+  const dialedKeyRef = useRef<string | undefined>(undefined);
   const fitAddonRef = useRef<FitAddon | null>(null);
 
   // RAF-batched, ordered apply queue: writes coalesce and flush once per
@@ -1060,8 +1063,9 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
 
-    // Replace the live connection when the URL changed; otherwise reuse it.
-    if (connectionRef.current && connectionRef.current.getUrl() !== wsUrl) {
+    // Replace the live connection when the URL or key changed; otherwise
+    // reuse it.
+    if (connectionRef.current && (connectionRef.current.getUrl() !== wsUrl || dialedKeyRef.current !== apiKey)) {
       connectionRef.current.dispose();
       connectionRef.current = null;
       uploaderRef.current?.connectionLost();
@@ -1071,6 +1075,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
       // A replaced connection's socket closes after its successor exists;
       // its status and banner must not land on the new one.
       const superseded = (): boolean => connectionRef.current !== null && connectionRef.current !== connection;
+      dialedKeyRef.current = apiKey;
       const connection: TerminalConnection = new TerminalConnection(wsUrl, {
         onStatus: (newStatus) => {
           if (superseded()) return;
@@ -1378,12 +1383,12 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         onUploadFinished: (finished) => {
           uploaderRef.current?.handleFinished(finished);
         },
-      });
+      }, apiKey);
       connectionRef.current = connection;
     }
 
     connectionRef.current.connect();
-  }, [wsUrl, onRetryingChange, bufferWrite, queueWrite, setAccess, sendWrite, fitsPane]);
+  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, setAccess, sendWrite, fitsPane]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();

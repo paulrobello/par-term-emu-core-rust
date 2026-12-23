@@ -932,3 +932,22 @@ describe('TerminalConnection preset session', () => {
     next.dispose();
   });
 });
+
+describe('API key', () => {
+  it('is added when dialing and appears in no report or log', () => {
+    const logged: unknown[] = [];
+    for (const level of ['log', 'warn', 'error'] as const) {
+      vi.spyOn(console, level).mockImplementation((...args) => { logged.push(...args); });
+    }
+    const cbs = createCallbacks();
+    const conn = new TerminalConnection('ws://h/ws?preset=vim', cbs, 's3cret');
+    conn.connect();
+    expect(sockets[0].url).toBe('ws://h/ws?preset=vim&api_key=s3cret');
+    sockets[0].simulateError();
+
+    MockWebSocket.nextConstructionError = new Error("'ws://h/ws?api_key=s3cret' is invalid");
+    conn.connect();
+    expect(cbs.onInvalidUrl).toHaveBeenCalledWith('ws://h/ws?preset=vim');
+    expect(logged.map(String).join(' ')).not.toContain('s3cret');
+  });
+});

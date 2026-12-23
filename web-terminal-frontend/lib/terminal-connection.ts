@@ -18,6 +18,7 @@ import {
   createPingMessage,
 } from '@/lib/protocol';
 import type { ClientMessage, ServerMessage } from '@/lib/protocol';
+import { withApiKey } from '@/lib/ws-url';
 
 /** Value carried by a given oneof case of `ServerMessage`. */
 export type ServerCase<K extends ServerMessage['message']['case']> =
@@ -100,6 +101,8 @@ export class TerminalConnection {
   constructor(
     private readonly url: string,
     private readonly callbacks: TerminalConnectionCallbacks,
+    // Kept out of `url`, which is reported and displayed.
+    private readonly apiKey?: string,
   ) {}
 
   /** The URL this connection was created for. */
@@ -137,8 +140,9 @@ export class TerminalConnection {
     let ws: WebSocket;
     try {
       ws = new WebSocket(this.dialUrl());
-    } catch (err) {
-      console.error('Invalid WebSocket URL:', err);
+    } catch {
+      // The error names the dialed URL, key included.
+      console.error('Invalid WebSocket URL:', this.url);
       this.callbacks.onStatus?.('error');
       this.callbacks.onInvalidUrl?.(this.url);
       return;
@@ -175,9 +179,10 @@ export class TerminalConnection {
       }
     };
 
-    ws.onerror = (error) => {
+    ws.onerror = () => {
       if (this.ws !== ws) return;
-      console.error('WebSocket error:', error);
+      // The event holds the socket, and so the dialed URL with the key.
+      console.error('WebSocket error');
       this.stopHeartbeat();
       this.callbacks.onStatus?.('error');
       this.callbacks.onConnectionError?.();
@@ -200,9 +205,10 @@ export class TerminalConnection {
   private dialUrl(): string {
     // Appended, not re-serialized: the server takes the last `session`, and
     // URLSearchParams would rewrite the other values.
+    const url = withApiKey(this.url, this.apiKey);
     return this.presetSession
-      ? `${this.url}&session=${encodeURIComponent(this.presetSession)}`
-      : this.url;
+      ? `${url}&session=${encodeURIComponent(this.presetSession)}`
+      : url;
   }
 
   private rememberPresetSession(sessionId: string): void {

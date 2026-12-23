@@ -991,8 +991,10 @@ This is the accepted posture, not an oversight:
   server warns at startup when it is enabled). **Bundled web frontend
   residual (SEC-004):** the browser WebSocket API cannot set request
   headers, so the bundled frontend (`web-terminal-frontend/app/page.tsx`)
-  authenticates only by copying `?api_key=` from its page URL into the
-  WebSocket URL. Using it against an `--api-key` server therefore requires
+  authenticates only by adding `?api_key=` (taken from its page URL, or
+  from a URL pasted or typed into its URL box) to the WebSocket URL when it
+  dials. The box never holds the key, the page stores and logs it nowhere,
+  and a key is sent only to the scheme and host it arrived with. Using it against an `--api-key` server therefore requires
   `--allow-api-key-in-query`, and the key then sits in the browser history
   (page URL) and in any proxy or access log that records request URLs.
   Prefer HTTP Basic Auth (`--http-user`) for browser access (the page login

@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import type { ConnectionStatus } from '@/types/terminal';
 import { OnscreenKeyboard } from '@/components/OnscreenKeyboard';
-import { withPageParams } from '@/lib/ws-url';
+import { serverOf, splitApiKey, withPageParams } from '@/lib/ws-url';
 
 // Load Terminal component only on client side to avoid SSR issues with xterm.js
 const Terminal = dynamic(() => import('@/components/Terminal'), {
@@ -113,9 +113,31 @@ export default function Home() {
     return typeof window === 'undefined' ? baseUrl : withPageParams(baseUrl, window.location.search);
   };
 
-  const [wsUrl, setWsUrl] = useState(getDefaultWsUrl());
+  // The API key is never part of the URL held here or shown: it is kept by the
+  // server it came with and added when dialing.
+  const [initial] = useState(() => splitApiKey(getDefaultWsUrl()));
+  const apiKeysRef = useRef(new Map([[serverOf(initial.url), initial.apiKey ?? '']]));
+  const [target, setTarget] = useState({ url: initial.url, apiKey: initial.apiKey ?? undefined });
   // The URL box is applied on Enter or Reconnect, never per keystroke.
-  const [urlDraft, setUrlDraft] = useState(wsUrl);
+  const [urlDraft, setUrlDraft] = useState(initial.url);
+
+  // Move a key in the box to the store, and return the URL without it.
+  const takeKey = (draft: string): string => {
+    const { url, apiKey } = splitApiKey(draft);
+    if (apiKey === null) return draft;
+    apiKeysRef.current.set(serverOf(url), apiKey);
+    setUrlDraft(url);
+    return url;
+  };
+
+  // Dial what the box holds. False when nothing changed.
+  const applyDraft = (): boolean => {
+    const url = takeKey(urlDraft);
+    const apiKey = apiKeysRef.current.get(serverOf(url)) || undefined;
+    if (url === target.url && apiKey === target.apiKey) return false;
+    setTarget({ url, apiKey });
+    return true;
+  };
   const [sessionId, setSessionId] = useState('');
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
   const [terminalBgColor, setTerminalBgColor] = useState('#000000');
@@ -189,11 +211,19 @@ export default function Home() {
             <div className="flex-1 relative">
               <input
                 id="wsUrl"
-                type="text"
+                // A key being typed stays masked until Enter or blur takes it.
+                type={splitApiKey(urlDraft).apiKey === null ? 'text' : 'password'}
+                autoComplete="off"
                 value={urlDraft}
-                onChange={(e) => setUrlDraft(e.target.value)}
+                onChange={(e) => {
+                  const edit = (e.nativeEvent as InputEvent).inputType ?? '';
+                  const typing = edit === 'insertText' || edit.startsWith('delete');
+                  // A pasted or dropped URL arrives whole, so its key goes now.
+                  if (typing || splitApiKey(e.target.value).apiKey === null) setUrlDraft(e.target.value);
+                  else takeKey(e.target.value);
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') setWsUrl(urlDraft);
+                  if (e.key === 'Enter') applyDraft();
                 }}
                 className="w-full px-2 py-1.5 pr-28 rounded-lg bg-terminal-bg border text-terminal-text placeholder-terminal-muted focus:outline-none focus:ring-2 transition-all text-xs sm:text-sm"
                 style={{
@@ -201,7 +231,10 @@ export default function Home() {
                   borderColor: 'var(--terminal-border)'
                 } as React.CSSProperties}
                 onFocus={(e) => e.target.style.borderColor = 'var(--terminal-primary, #ff9500)'}
-                onBlur={(e) => e.target.style.borderColor = 'var(--terminal-border)'}
+                onBlur={(e) => {
+                  e.target.style.borderColor = 'var(--terminal-border)';
+                  takeKey(urlDraft);
+                }}
                 placeholder="ws://127.0.0.1:8080"
               />
               <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-2">
@@ -239,8 +272,7 @@ export default function Home() {
                 <button
                   onClick={() => {
                     // A new URL connects by itself once applied.
-                    if (urlDraft !== wsUrl) setWsUrl(urlDraft);
-                    else connectControl?.connect();
+                    if (!applyDraft()) connectControl?.connect();
                   }}
                   className="group relative p-1.5 sm:px-3 sm:py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-terminal-text font-medium shadow-sm hover:shadow-md transition-all duration-200 flex items-center gap-2 backdrop-blur-sm"
                   aria-label="Reconnect"
@@ -279,7 +311,8 @@ export default function Home() {
         }}
       >
         <Terminal
-          wsUrl={wsUrl}
+          wsUrl={target.url}
+          apiKey={target.apiKey}
           fontSize={fontSize}
           onStatusChange={setStatus}
           onSessionChange={setSessionId}
