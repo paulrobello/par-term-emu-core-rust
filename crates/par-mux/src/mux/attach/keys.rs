@@ -256,7 +256,7 @@ fn key_of(params: &[u8], last: u8) -> Option<Key> {
         ),
         b'~' if part(0, 0) == Some(27) && fields.len() == 3 => (Form::Other, part(2, 0)?, None),
         b'~' if fields.len() <= 2 => (Form::Tilde, part(0, 0)?, None),
-        b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S'
+        b'A'..=b'F' | b'H' | b'P' | b'Q' | b'S' | b'Z'
             if matches!(part(0, 0), None | Some(1)) && fields.len() <= 2 =>
         {
             (Form::Letter(last), 1, None)

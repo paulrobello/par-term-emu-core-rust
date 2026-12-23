@@ -202,8 +202,9 @@ impl RenderScreenGuard {
         // Restore the pointer before the screen flips back: a shaped
         // pointer (OSC 22) survives the alternate-screen exit on
         // terminals that scope it to the window, and the host shell
-        // should not inherit the theme, paste, or drop-report cues.
-        "\x1b]22;text\x1b\\\x1b[?2032l\x1b[?2031l\x1b[?2004l"
+        // should not inherit the theme, paste, or drop-report cues, nor the
+        // cursor shape of the last focused pane.
+        "\x1b]22;text\x1b\\\x1b[?2032l\x1b[?2031l\x1b[?2004l\x1b[0 q"
     }
 
     pub(super) fn enter(tty: bool) -> Self {

@@ -2384,6 +2384,10 @@ fn screen_guard_sequences_enable_and_disable_bracketed_paste() {
         exit.windows(11).any(|w| w == b"\x1b]22;text\x1b\\"),
         "the pointer-restore cue stays: {exit:?}"
     );
+    assert!(
+        exit.windows(5).any(|w| w == b"\x1b[0 q"),
+        "exit must give the host its own cursor shape back: {exit:?}"
+    );
 }
 
 /// ARC-129: the render screen guard restores on an early `?` return —
