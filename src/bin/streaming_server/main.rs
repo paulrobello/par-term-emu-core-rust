@@ -1121,13 +1121,13 @@ async fn run() -> Result<()> {
         assemble_server(&args, &run_mode, &theme, &addr, config, restart_shell);
 
     // Check if we should play back a macro or run a shell
-    let mut macro_producer = None;
+    let mut playback = None;
     if let RunMode::Macro {
         macro_file,
         pty_session: macro_pty,
     } = &run_mode
     {
-        macro_producer = Some(start_macro_playback(
+        playback = Some(start_macro_playback(
             &args,
             macro_file,
             macro_pty,
@@ -1158,7 +1158,7 @@ async fn run() -> Result<()> {
     let served = serve_until_ctrl_c(
         streaming_server,
         &run_mode,
-        macro_producer,
+        playback,
         factory.as_ref(),
         &args,
         listener,
@@ -1505,13 +1505,14 @@ fn enforce_bind_security(
 
 /// Load the macro file, start the shell it plays into with its output going
 /// to the default session, and start the playback task. After the last event
-/// without `--macro-loop` the shell and the server stay up.
+/// without `--macro-loop` the shell and the server stay up. The caller aborts
+/// the returned task at shutdown.
 fn start_macro_playback(
     args: &Args,
     macro_file: &str,
     macro_pty: &Arc<Mutex<PtySession>>,
     streaming_server: &StreamingServer,
-) -> Result<Arc<OutputProducer>> {
+) -> Result<(Arc<OutputProducer>, tokio::task::JoinHandle<()>)> {
     let session = streaming_server
         .get_session("default")
         .context("the streaming server has no default session")?;
@@ -1534,7 +1535,9 @@ fn start_macro_playback(
     }
 
     // The keys need a process to go to.
-    {
+    // Playback writes through these handles, so it never holds the session
+    // lock that resizing, monitoring and shutdown need.
+    let (input, terminal) = {
         let mut pty = macro_pty.lock();
         bootstrap::forward_output(&mut pty, &producer);
         match &args.shell {
@@ -1542,13 +1545,16 @@ fn start_macro_playback(
             None => pty.spawn_shell(),
         }
         .context("Failed to start the shell for macro playback")?;
-    }
+        let input = pty
+            .input_handle()
+            .context("the macro shell takes no input")?;
+        (input, pty.terminal())
+    };
 
     // Spawn macro playback task
-    let pty_session_clone = Arc::clone(macro_pty);
     let macro_speed = args.macro_speed;
     let macro_loop = args.macro_loop;
-    tokio::spawn(async move {
+    let playback = tokio::spawn(async move {
         loop {
             let mut playback = MacroPlayback::with_speed(macro_data.clone(), macro_speed);
             info!("Starting macro playback: {}", playback.name());
@@ -1559,13 +1565,16 @@ fn start_macro_playback(
                         MacroEvent::KeyPress { key, .. } => {
                             // Encode against the pane's live modes (DECCKM,
                             // kitty flags) and write to the PTY.
-                            let mut session = pty_session_clone.lock();
-                            let bytes = {
-                                let terminal = session.terminal();
-                                let term = terminal.read();
-                                KeyParser::encode_key(&key, &term)
-                            };
-                            session.write(&bytes).ok();
+                            let bytes = KeyParser::encode_key(&key, &terminal.read());
+                            // The write waits for as long as the program does
+                            // not read, so it runs off the runtime.
+                            let input = input.clone();
+                            let written =
+                                tokio::task::spawn_blocking(move || input.write(&bytes)).await;
+                            if !matches!(written, Ok(Ok(()))) {
+                                info!("Macro playback stopped: the shell takes no more input");
+                                return;
+                            }
                         }
                         MacroEvent::Delay { duration, .. } => {
                             tokio::time::sleep(Duration::from_millis(
@@ -1594,7 +1603,7 @@ fn start_macro_playback(
         }
     });
 
-    Ok(producer)
+    Ok((producer, playback))
 }
 
 /// Print the startup banner: endpoints, auth state, terminal and theme
@@ -1713,27 +1722,32 @@ fn print_startup_banner(
 async fn serve_until_ctrl_c(
     streaming_server: Arc<StreamingServer>,
     run_mode: &RunMode,
-    macro_producer: Option<Arc<OutputProducer>>,
+    playback: Option<(Arc<OutputProducer>, tokio::task::JoinHandle<()>)>,
     factory: Option<&Arc<BinarySessionFactory>>,
     args: &Args,
     listener: std::net::TcpListener,
 ) -> Result<()> {
     let mut server_handle = spawn_server_task(Arc::clone(&streaming_server), listener);
 
+    let (producer, playback) = playback.unzip();
     let served = if let RunMode::Macro {
         pty_session: macro_pty,
         ..
     } = run_mode
     {
         // Macro mode: run the event loop (resize handling, PTY monitoring)
-        let producer = macro_producer.context("macro mode has no output producer")?;
-        let macro_mode = run_macro_mode(
-            Arc::clone(macro_pty),
-            Arc::clone(&streaming_server),
-            producer,
-            args.shell.clone(),
-        );
-        while_serving(&mut server_handle, macro_mode).await
+        match producer {
+            Some(producer) => {
+                let macro_mode = run_macro_mode(
+                    Arc::clone(macro_pty),
+                    Arc::clone(&streaming_server),
+                    producer,
+                    args.shell.clone(),
+                );
+                while_serving(&mut server_handle, macro_mode).await
+            }
+            None => Err(anyhow::anyhow!("macro mode has no output producer")),
+        }
     } else {
         // Shell mode: factory handles per-session resize, PTY monitoring, and event polling.
         // Send initial command to default session if specified. It takes the
@@ -1759,12 +1773,17 @@ async fn serve_until_ctrl_c(
     };
 
     stop_server(&streaming_server, server_handle, || {
+        if let Some(playback) = playback {
+            playback.abort();
+        }
+
         // Teardown all factory sessions
         if let Some(factory) = factory {
             factory.teardown_all();
         }
 
-        // Stop macro mode PTY
+        // Stop macro mode PTY. The kill also releases a playback write that
+        // is still waiting, which dropping the runtime would wait for.
         if let RunMode::Macro { pty_session, .. } = run_mode {
             bootstrap::end_processes(std::slice::from_ref(pty_session));
         }

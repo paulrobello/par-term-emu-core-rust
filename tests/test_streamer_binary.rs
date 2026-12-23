@@ -477,3 +477,58 @@ async fn https_listens_on_a_named_host() {
     .await;
     assert!(connected.is_ok(), "nothing listens on {address}");
 }
+
+/// A macro file with these event lines.
+fn macro_events(events: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().expect("temp file");
+    writeln!(file, "name: t\ncreated: 0\nduration: 0\nevents:\n{events}").expect("write");
+    file
+}
+
+fn signal_server(server: &Server, signal: libc::c_int) {
+    // SAFETY: kill takes no pointers; the pid is this test's child.
+    unsafe { libc::kill(server.0.id() as libc::pid_t, signal) };
+}
+
+async fn exits_within(server: &mut Server, limit: Duration) -> bool {
+    tokio::time::timeout(limit, async {
+        while server.0.try_wait().expect("status").is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A program that does not read its input must not stop Ctrl+C.
+#[tokio::test]
+async fn a_macro_blocked_on_input_does_not_stop_ctrl_c() {
+    let home = tempfile::tempdir().expect("home");
+    let mut events = String::from("- type: key\n  key: 'sleep 3600'\n  timestamp: 500\n");
+    events.push_str("- type: key\n  key: enter\n  timestamp: 600\n");
+    // Whole lines: an unfinished one over the limit is dropped, not held.
+    let long = "x".repeat(100);
+    for _ in 0..80 {
+        events.push_str(&format!("- type: key\n  key: {long}\n  timestamp: 1000\n"));
+        events.push_str("- type: key\n  key: enter\n  timestamp: 1000\n");
+    }
+    let file = macro_events(&events);
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, _) = join(&server.1).await;
+    // The echo stops once the terminal takes no more input.
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(5)
+        || tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .is_ok_and(|frame| frame.is_some())
+    {
+        assert!(started.elapsed() < Duration::from_secs(30), "never quiet");
+        let _ = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
+    }
+    signal_server(&server, libc::SIGINT);
+    assert!(
+        exits_within(&mut server, Duration::from_secs(10)).await,
+        "still running 10 s after SIGINT"
+    );
+}
