@@ -568,7 +568,16 @@ impl Terminal {
         self.keyboard_state.keyboard_flags = 0;
         self.keyboard_state.modify_other_keys_mode = 0;
         self.cursor.visible = true;
+        self.cursor.style = Default::default();
         self.pending_wrap = false;
+        self.modes.auto_wrap = true;
+        self.modes.line_feed_new_line_mode = false;
+        self.modes.reverse_video = false;
+        self.modes.bracketed_paste = false;
+        self.modes.char_protected = false;
+        self.attrs = Default::default();
+        self.saved_state = Default::default();
+        self.tab_stops = (0..self.grid.cols()).map(|col| col % 8 == 0).collect();
 
         // Same damage contract as the plain restore (QA-150), re-asserted
         // after the screen switch: the primary screen is what a renderer

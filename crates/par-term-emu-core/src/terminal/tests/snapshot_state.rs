@@ -122,3 +122,32 @@ fn replay_runs_no_complete_sequence_from_a_snapshot() {
         assert_eq!(replay.content().trim(), "ok", "{name:?}");
     }
 }
+
+/// docs/MUX.md: the new process inherits a bare terminal.
+#[test]
+fn a_new_process_gets_none_of_the_old_ones_modes() {
+    let mut old = Terminal::new(10, 4);
+    old.process(b"\x1b[?7l\x1b[20h\x1b[1\"q\x1b[4;31;44;58;5;9m\x1b7\x1b[3g");
+    old.process(b"\x1b(0\x1b)0\x0e\x1b[?2004h\x1b[?5h\x1b[4 q\x1b[3");
+    let mut new = Terminal::new(10, 4);
+    new.restore_for_new_process(old.capture_snapshot());
+
+    let fresh = Terminal::new(10, 4);
+    assert!(new.auto_wrap_mode());
+    assert!(!new.line_feed_new_line_mode());
+    assert!(!new.modes.char_protected);
+    assert!(!new.modes.bracketed_paste);
+    assert!(!new.modes.reverse_video);
+    assert_eq!(new.cursor.style, fresh.cursor.style);
+    assert_eq!(new.tab_stops, fresh.tab_stops);
+    assert_eq!(new.attrs.fg, fresh.attrs.fg);
+    assert_eq!(new.attrs.bg, fresh.attrs.bg);
+    assert_eq!(new.attrs.underline_color, None);
+    assert_eq!(new.attrs.flags, fresh.attrs.flags);
+    assert_eq!(new.charset_state.active_g, 0);
+    new.process(b"qqq");
+    assert!(new.content().starts_with("qqq"));
+    new.process(b"\x1b8x");
+    assert_eq!(new.attrs.fg, fresh.attrs.fg, "the old save is gone");
+    assert_eq!((new.cursor.col, new.cursor.row), (1, 0));
+}
