@@ -1758,3 +1758,19 @@ async fn serve_until_ctrl_c(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use clap::Parser as _;
+
+    /// Viewers refuse a size above the client limit, so the server must not
+    /// start a terminal that large.
+    #[test]
+    fn a_startup_size_is_held_to_the_client_limit() {
+        let size = |args: &[&str]| resolve_size(&Args::parse_from(args));
+        assert_eq!(size(&["s", "--size", "65535x65535"]), (1000, 500));
+        assert_eq!(size(&["s", "--cols", "1001", "--rows", "501"]), (1000, 500));
+        assert_eq!(size(&["s", "--size", "1000x500"]), (1000, 500));
+    }
+}

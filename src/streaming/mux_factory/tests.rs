@@ -3573,3 +3573,29 @@ fn an_upload_file_name_cannot_inject_a_daemon_command() {
         .join("\n");
     assert!(!listed.contains("injected"), "{listed}");
 }
+
+/// The screen replay a mirror is seeded with carries no title, so a viewer
+/// that attaches after the program set one still has to be given it.
+#[cfg(unix)]
+#[test]
+fn a_mirror_attached_after_the_title_was_set_has_it() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'printf \"\\033]0;MUX-TITLE\\007\"; exec sleep 60'"
+        ))
+        .expect("respawn");
+    wait("the daemon to hold the title", || {
+        let title = control
+            .send(&format!("pane-title -t {pane}"))
+            .expect("pane-title")
+            .join("");
+        (title.trim() != "MUX-TITLE").then_some(title)
+    });
+
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    assert_eq!(session.terminal.read().title(), "MUX-TITLE");
+}

@@ -789,6 +789,42 @@ mod close_and_refusal_tests {
 mod tests {
     use super::*;
 
+    /// A viewer that joins after the title was set is told it at connect.
+    #[tokio::test]
+    async fn a_late_viewer_is_told_the_current_title() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        terminal.write().process(b"\x1b]0;hello\x07");
+        let server = Arc::new(StreamingServer::new(terminal, "127.0.0.1:0".to_string()));
+        let params = ConnectionParams::from_uri_query(Some("session=default"));
+        let (viewer_io, connection_io) = tokio::io::duplex(65536);
+        let mut viewer =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(viewer_io, Role::Client, None)
+                .await;
+        let connection =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(connection_io, Role::Server, None)
+                .await;
+        let serving = Arc::clone(&server);
+        let task = tokio::spawn(async move { serving.handle_test_ws(connection, &params).await });
+
+        let title = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(Message::Binary(bytes))) = viewer.next().await {
+                if let Ok(ServerMessage::Title { title }) =
+                    crate::streaming::proto::decode_server_message(&bytes)
+                {
+                    return Some(title);
+                }
+            }
+            None
+        })
+        .await;
+        task.abort();
+        assert_eq!(title.ok().flatten().as_deref(), Some("hello"));
+    }
+
     /// ST-008 (adversarial round 2): a session-end broadcast (mux pane
     /// closed) must deliver the shutdown message to each client and then
     /// close the client's WebSocket. Previously the session loop kept
