@@ -74,8 +74,8 @@ impl PyPtyTerminal {
 }
 
 /// Ending the session waits for its child and reader thread, for seconds at
-/// worst, so it runs without the GIL. An interpreter that is shutting down
-/// cannot be attached to; the session then ends in place.
+/// worst, so it runs without the GIL. Where the interpreter cannot be attached
+/// to, the session ends in place.
 impl Drop for PyPtyTerminal {
     fn drop(&mut self) {
         let idle = pty_session::PtySession::new(1, 1, 0);
@@ -1146,6 +1146,7 @@ impl PyPtyTerminal {
 
     fn __exit__(
         &self,
+        py: pyo3::Python<'_>,
         _exc_type: Option<&Bound<'_, PyAny>>,
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
@@ -1155,7 +1156,7 @@ impl PyPtyTerminal {
         if self.spawner_pid.load(Ordering::SeqCst) == std::process::id()
             && self.session().is_running()
         {
-            let _ = self.session().kill();
+            let _ = self.kill(py);
         }
         Ok(false) // Don't suppress exceptions
     }
@@ -2059,6 +2060,52 @@ mod tests {
             assert!(
                 waited < Duration::from_secs(1),
                 "the drop held the GIL for {waited:?}"
+            );
+        });
+    }
+
+    /// Leaving a `with` block kills the child, which takes over half a second
+    /// when the child ignores SIGHUP; other Python threads must run meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn leaving_the_context_releases_the_gil() {
+        use std::time::{Duration, Instant};
+
+        pyo3::Python::attach(|py| {
+            let term = PyPtyTerminal::new(80, 24, 100).expect("terminal");
+            let term = Py::new(py, term).expect("object");
+            let script = "trap '' HUP; echo ready; while :; do sleep 1; done";
+            let args = Some(vec!["-c".into(), script.into()]);
+            term.get()
+                .spawn(py, "/bin/sh", args, None, None)
+                .expect("spawn");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !term.get().terminal.read().content().contains("ready") {
+                assert!(Instant::now() < deadline, "no output");
+                py.detach(|| std::thread::sleep(Duration::from_millis(10)));
+            }
+            let (go, started) = std::sync::mpsc::channel::<()>();
+            let other = std::thread::spawn(move || {
+                started.recv().expect("signal");
+                let asked = Instant::now();
+                pyo3::Python::attach(|_| asked.elapsed())
+            });
+            let none = || py.None();
+            go.send(()).expect("signal");
+            let leaving = Instant::now();
+            term.bind(py)
+                .call_method1("__exit__", (none(), none(), none()))
+                .expect("exit");
+            let left = leaving.elapsed();
+            assert!(!term.get().session().is_running(), "the child survived");
+            let waited = py.detach(|| other.join().expect("join"));
+            assert!(
+                left > Duration::from_millis(200),
+                "the kill did not wait for the child: {left:?}"
+            );
+            assert!(
+                waited * 2 < left,
+                "the exit held the GIL for {waited:?} of {left:?}"
             );
         });
     }
