@@ -168,7 +168,7 @@ async fn run_mux_mode(
     println!("  WebSocket: ws://{addr}{path}");
     println!("\nPress Ctrl+C to stop the server\n");
 
-    let mut handle = spawn_server_task(Arc::clone(&server), listener);
+    let mut handle = spawn_server_task(Arc::clone(&server), listener, stats_interval(args));
     let served = while_serving(&mut handle, wait_for_shutdown_signal()).await;
     stop_server(&server, handle, || {}).await;
     served
@@ -740,17 +740,33 @@ mod mux_socket_triage_tests {
 
 /// Run the streaming server on a background task until it is aborted, on the
 /// listener the bootstrap bound, so what the startup check accepted is what
-/// gets served.
+/// gets served. With `stats_interval` the task also sends system statistics
+/// to every viewer, in any run mode, for as long as the server runs.
 fn spawn_server_task(
     server: Arc<StreamingServer>,
     listener: std::net::TcpListener,
+    stats_interval: Option<u64>,
 ) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        server
-            .start_with_listener(listener)
-            .await
-            .context("Streaming server error")
+        let stats_server = Arc::clone(&server);
+        let stats = async move {
+            match stats_interval {
+                Some(secs) => bootstrap::collect_system_stats(stats_server, secs).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            result = server.start_with_listener(listener) => {
+                result.context("Streaming server error")
+            }
+            () = stats => Ok(()),
+        }
     })
+}
+
+fn stats_interval(args: &Args) -> Option<u64> {
+    args.enable_system_stats
+        .then_some(args.system_stats_interval)
 }
 
 /// Drive `until` while the server task runs. A server that ends first is an
@@ -1290,8 +1306,6 @@ fn assemble_server(
                 args.scrollback,
                 Some(theme.clone()),
                 restart_shell,
-                args.enable_system_stats,
-                args.system_stats_interval,
             ));
             let server = StreamingServer::with_factory(
                 addr.to_string(),
@@ -1732,7 +1746,11 @@ async fn serve_until_ctrl_c(
     args: &Args,
     listener: std::net::TcpListener,
 ) -> Result<()> {
-    let mut server_handle = spawn_server_task(Arc::clone(&streaming_server), listener);
+    let mut server_handle = spawn_server_task(
+        Arc::clone(&streaming_server),
+        listener,
+        stats_interval(args),
+    );
 
     let (producer, playback) = playback.unzip();
     let served = if let RunMode::Macro {

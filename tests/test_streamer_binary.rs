@@ -585,3 +585,53 @@ async fn a_macro_delay_is_waited_for_once() {
         "a 3 s delay took {gap:?}"
     );
 }
+
+/// Stats messages received over `window`.
+async fn stats_within(socket: &mut Socket, window: Duration) -> usize {
+    let mut count = 0;
+    let _ = tokio::time::timeout(window, async {
+        loop {
+            if let ServerMessage::SystemStats { .. } = next_message(socket).await {
+                count += 1;
+            }
+        }
+    })
+    .await;
+    count
+}
+
+const STATS: [&str; 3] = ["--enable-system-stats", "--system-stats-interval", "1"];
+
+#[tokio::test]
+async fn macro_viewers_get_system_stats() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("true");
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &[&STATS[..], &["--macro-file", path]].concat());
+    let (mut socket, _) = join(&server.1).await;
+    assert!(stats_within(&mut socket, Duration::from_secs(5)).await > 0);
+}
+
+/// A session that ended leaves no collector behind, so a reused id gets one
+/// message per interval.
+#[tokio::test]
+async fn an_ended_session_stops_collecting_stats() {
+    let home = tempfile::tempdir().expect("home");
+    let server = serve(
+        home.path(),
+        &[&STATS[..], &["--read-write", "--no-restart-shell"]].concat(),
+    );
+    let url = format!("{}/?session=a", server.1);
+    for _ in 0..3 {
+        let (mut socket, _) = join(&url).await;
+        send(&mut socket, ClientMessage::input("exit\n".into())).await;
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(Ok(_)) = socket.next().await {}
+        })
+        .await;
+        assert!(ended.is_ok(), "the session did not end");
+    }
+    let (mut socket, _) = join(&url).await;
+    let count = stats_within(&mut socket, Duration::from_millis(4500)).await;
+    assert!((1..=6).contains(&count), "{count} stats messages in 4.5 s");
+}
