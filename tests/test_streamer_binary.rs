@@ -366,6 +366,8 @@ async fn macro_speed_shortens_the_delays() {
     })
     .await;
     assert!(exited.is_ok(), "the delay was not scaled");
+    let status = server.0.wait().expect("status");
+    assert!(status.success(), "the shell exiting is no error: {status}");
 }
 
 /// A preset session whose program exits gets that program again, not the
@@ -561,6 +563,8 @@ async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
     .await;
     assert_eq!(told, Ok(true), "no Shutdown message");
     assert!(exits_within(&mut server, Duration::from_secs(10)).await);
+    let status = server.0.wait().expect("status");
+    assert!(status.success(), "{status}");
 }
 
 /// A delay written by `add_delay` is waited for once.
