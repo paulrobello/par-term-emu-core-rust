@@ -381,7 +381,8 @@ impl StreamingServer {
                     &session_id,
                     name.as_deref(),
                     &mut replies,
-                );
+                )
+                .await;
             }
         }
         replies
@@ -781,8 +782,8 @@ impl StreamingServer {
     /// pane) on the session factory's mux daemon, gated by the opt-in
     /// `allow_pane_create` config flag. Default-shell only — no command
     /// passthrough, no split-window. The verb blocks on daemon I/O,
-    /// bounded by the reply deadline, stalling this one connection's loop
-    /// and never other sessions (the upload verbs' shape).
+    /// bounded by the reply deadline, so it runs on the blocking pool and
+    /// stalls only this one connection's loop (the upload verbs' shape).
     ///
     /// The refusal ladder is ordered least-revealing first: a disabled
     /// server always answers `pane_create_disabled` (even to read-only
@@ -796,7 +797,7 @@ impl StreamingServer {
     /// retry blind; `correlation_id` exists so a late reply can still be
     /// matched to its request.
     #[allow(clippy::too_many_arguments)]
-    fn handle_pane_create(
+    async fn handle_pane_create(
         self: &Arc<Self>,
         session: &Arc<StreamSessionState>,
         transport_label: &str,
@@ -875,7 +876,13 @@ impl StreamingServer {
             ));
             return;
         };
-        match factory.pane_create(mux_session, name) {
+        let factory = Arc::clone(factory);
+        let (target, window) = (mux_session.to_string(), name.map(str::to_string));
+        let created =
+            tokio::task::spawn_blocking(move || factory.pane_create(&target, window.as_deref()))
+                .await
+                .unwrap_or_else(|join_err| Err(std::io::Error::other(join_err)));
+        match created {
             Ok((window_id, pane_id)) => {
                 replies.push(ServerMessage::PaneCreated {
                     correlation_id: correlation_id.to_string(),
