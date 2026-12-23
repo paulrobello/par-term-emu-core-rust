@@ -397,7 +397,7 @@ duration: 1900  # Total macro duration in milliseconds
 
 **Friendly Key Names:**
 
-The macro system uses human-readable key names instead of raw bytes or escape sequences:
+The macro system uses human-readable key names instead of raw bytes or escape sequences. Modifiers go before the key name (`ctrl+c`, `ctrl+shift+s`, `alt++`). A string that is not a key name with optional modifiers, such as `echo 1+1`, is typed as written:
 
 **Single Keys:**
 ```yaml

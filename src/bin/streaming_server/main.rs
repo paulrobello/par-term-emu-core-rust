@@ -748,19 +748,16 @@ fn spawn_server_task(
     stats_interval: Option<u64>,
 ) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let stats_server = Arc::clone(&server);
-        let stats = async move {
-            match stats_interval {
-                Some(secs) => bootstrap::collect_system_stats(stats_server, secs).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            result = server.start_with_listener(listener) => {
-                result.context("Streaming server error")
-            }
-            () = stats => Ok(()),
+        // Its own task, so a slow refresh does not hold up accepting. Dropping
+        // the set, when this task ends or is aborted, ends the collector.
+        let mut stats = tokio::task::JoinSet::new();
+        if let Some(secs) = stats_interval {
+            stats.spawn(bootstrap::collect_system_stats(Arc::clone(&server), secs));
         }
+        server
+            .start_with_listener(listener)
+            .await
+            .context("Streaming server error")
     })
 }
 

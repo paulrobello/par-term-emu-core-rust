@@ -176,7 +176,7 @@ pub fn clamp_stats_interval(secs: u64) -> u64 {
 }
 
 /// Send the host's resource statistics to the viewers of every session each
-/// `interval_secs`. Never returns: it ends when the caller drops it.
+/// `interval_secs`, until aborted.
 pub async fn collect_system_stats(server: Arc<StreamingServer>, interval_secs: u64) {
     use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind};
 
@@ -191,7 +191,7 @@ pub async fn collect_system_stats(server: Arc<StreamingServer>, interval_secs: u
         (Ok(sys), Ok(disks), Ok(networks)) => (sys, disks, networks),
         errs => {
             error!("system stats task disabled: sysinfo init failed: {errs:?}");
-            return std::future::pending().await;
+            return;
         }
     };
 
