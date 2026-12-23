@@ -872,11 +872,29 @@ fn forward_pane_events(
     }
 }
 
+/// Forget images the mirror no longer stores, once they outnumber the stored
+/// ones, so the cost per image stays constant.
+fn prune_evicted_images(link: &MirrorLink) {
+    let live: std::collections::HashSet<u64> = {
+        let term = link.terminal.read();
+        let stored = term.all_graphics().len() + term.all_scrollback_graphics().len();
+        if link.sent_images.lock().len() <= 2 * stored + 64 {
+            return;
+        }
+        let placed = term.all_graphics().iter();
+        let gone = term.all_scrollback_graphics().iter();
+        placed.chain(gone).map(|g| g.id).collect()
+    };
+    link.sent_images.lock().retain(|id| live.contains(id));
+    link.graphics_panes.lock().retain(|id, _| live.contains(id));
+}
+
 /// Queue the inline-image frame for a newly added graphic, once per image.
 fn forward_graphics_added(link: &MirrorLink, image_id: u64, row: usize) {
     if !link.claim_image(image_id) {
         return;
     }
+    prune_evicted_images(link);
     let pane_label = link.pane_label();
     link.graphics_panes
         .lock()
@@ -1834,6 +1852,25 @@ pub(super) mod tests {
         }
         assert!(best < Duration::from_millis(100), "{best:?}");
         h.run(&[]);
+    }
+
+    /// STREAMSTATE-13: entries for images the store evicted go.
+    #[test]
+    fn drain_prunes_the_entries_of_evicted_images() {
+        let mut h = DrainHarness::start();
+        let image = "%output %1 \\033_Ga=T,f=32,q=2,s=1,v=1;AAAAAA==\\033\\134";
+        for _ in 0..3000 {
+            h.send(&[image]);
+        }
+        h.run(&[]);
+        let stored = h.link.terminal.read().all_graphics().len();
+        assert!(stored > 0 && stored <= 1000, "{stored} stored");
+        for (len, what) in [
+            (h.link.sent_images.lock().len(), "sent_images"),
+            (h.link.graphics_panes.lock().len(), "graphics_panes"),
+        ] {
+            assert!(len >= stored && len <= 2300, "{what}: {len}");
+        }
     }
 
     #[test]
