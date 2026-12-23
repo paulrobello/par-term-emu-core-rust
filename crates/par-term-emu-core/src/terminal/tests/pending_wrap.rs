@@ -56,6 +56,15 @@ fn leaving_1049_restores_the_saved_wrap() {
     assert_eq!((term.cursor().col, term.cursor().row), (1, 1));
 }
 
+/// The restore sequence turns autowrap off after re-creating a wrap, so none
+/// may be pending while it is off.
+#[test]
+fn decrc_restores_no_wrap_while_autowrap_is_off() {
+    let mut term = Terminal::new(10, 4);
+    term.process(b"0123456789\x1b7\x1b[?7l\x1b8");
+    assert!(!term.pending_wrap);
+}
+
 /// Sequences that leave the cursor alone keep the wrap.
 #[test]
 fn a_rejected_region_and_left_part_erases_keep_the_wrap() {

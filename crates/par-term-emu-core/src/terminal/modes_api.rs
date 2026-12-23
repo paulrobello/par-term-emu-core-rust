@@ -201,6 +201,7 @@ impl Terminal {
         self.cursor.row = self.cursor.row.min(last_row);
         // A wrap can only be pending where printing would set one.
         self.pending_wrap = dec.pending_wrap
+            && self.modes.auto_wrap
             && (self.cursor.col + 1 == cols
                 || (self.margins.use_lr_margins && self.cursor.col == self.margins.right_margin));
     }
