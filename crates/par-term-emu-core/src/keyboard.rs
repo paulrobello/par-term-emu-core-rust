@@ -318,7 +318,17 @@ fn push_utf8(c: char, out: &mut Vec<u8>) {
 /// Normal passes the character through, Meta sets the 8th bit on ASCII bases,
 /// Esc prefixes with ESC; non-ASCII bases ESC-prefix in Meta too — there is
 /// no high bit to set without corrupting UTF-8.
+///
+/// The legacy encoding has no Shift bit, so Shift on an ASCII letter is sent
+/// as the capital; a caller may pass the base or the shifted letter. Other
+/// keys' shifted characters depend on the keyboard layout and are sent as
+/// passed.
 fn push_alt_text(ev: &TermKeyEvent, c: char, opts: &KeyEncodeOptions, out: &mut Vec<u8>) {
+    let c = if ev.shift() {
+        c.to_ascii_uppercase()
+    } else {
+        c
+    };
     match active_option_mode(ev, opts) {
         option_modes::META if c.is_ascii() => out.push((c as u8) | 0x80),
         option_modes::NORMAL => push_utf8(c, out),
@@ -1622,6 +1632,22 @@ mod tests {
 
     /// The wire sequence `CSI > 4 ; Pv m` resets too (XTRESETMODIFYOTHERKEYS
     /// is `CSI > 4 m`), so the encoder reads the negotiated state live.
+    #[test]
+    fn alt_shift_letter_is_the_capital_in_the_legacy_encoding() {
+        let alt_shift = modifiers::ALT | modifiers::SHIFT;
+        for c in ['f', 'F'] {
+            assert_eq!(enc(&TermKeyEvent::char_(c, alt_shift), &legacy()), b"\x1bF");
+        }
+        assert_eq!(
+            enc(&TermKeyEvent::char_('f', modifiers::ALT), &legacy()),
+            b"\x1bf"
+        );
+        assert_eq!(
+            enc(&TermKeyEvent::char_('1', alt_shift), &legacy()),
+            b"\x1b1"
+        );
+    }
+
     #[test]
     fn modify_other_keys_reset() {
         let mut t = Terminal::new(80, 24);
