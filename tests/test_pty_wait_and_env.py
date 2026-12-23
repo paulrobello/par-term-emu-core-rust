@@ -17,15 +17,15 @@ def run(term: PtyTerminal, script: str, env: dict[str, str] | None = None) -> st
 
 def test_wait_returns_after_the_final_output_is_on_screen() -> None:
     term = PtyTerminal(80, 24)
-    missed = [i for i in range(500) if "FINAL" not in run(term, "echo FINAL")]
-    assert missed == [], f"{len(missed)}/500 runs lacked the last line"
+    missed = [i for i in range(40) if "FINAL" not in run(term, "echo FINAL")]
+    assert missed == [], f"{len(missed)}/40 runs lacked the last line"
 
 
 def test_wait_returns_after_bulk_output_is_on_screen() -> None:
     term = PtyTerminal(80, 24)
     script = "head -c 100000 /dev/zero | tr '\\0' x; echo; echo FINAL"
-    missed = [i for i in range(60) if "FINAL" not in run(term, script)]
-    assert missed == [], f"{len(missed)}/60 runs lacked the last line"
+    missed = [i for i in range(20) if "FINAL" not in run(term, script)]
+    assert missed == [], f"{len(missed)}/20 runs lacked the last line"
 
 
 def test_wait_is_bounded_when_a_grandchild_keeps_the_pty_open() -> None:

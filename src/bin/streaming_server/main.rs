@@ -1774,7 +1774,6 @@ async fn serve_until_ctrl_c(
 #[cfg(test)]
 mod size_tests {
     use super::*;
-    use clap::Parser as _;
 
     /// Viewers refuse a size above the client limit, so the server must not
     /// start a terminal that large.
