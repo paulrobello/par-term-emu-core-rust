@@ -331,6 +331,14 @@ struct HostRestore {
     tabs_moved: bool,
 }
 
+/// A terminal that only follows modes. A temp-file image is read, and then
+/// deleted, by the terminal the bytes go to, never by this one.
+fn shadow_terminal(cols: usize, rows: usize) -> Terminal {
+    let mut shadow = Terminal::new(cols, rows);
+    shadow.set_allow_file_media(par_term_emu_core::graphics::kitty::FileMediaMode::Off);
+    shadow
+}
+
 impl HostRestore {
     fn new() -> Self {
         Self {
@@ -344,7 +352,7 @@ impl HostRestore {
     /// seed writes no blanks, so what is on the screen is cleared.
     fn seed(&mut self, size: (u16, u16), out: &mut impl Write) -> io::Result<()> {
         self.enter(true, out)?;
-        self.shadow = Some(Terminal::new(size.0.max(1).into(), size.1.max(1).into()));
+        self.shadow = Some(shadow_terminal(size.0.max(1).into(), size.1.max(1).into()));
         out.write_all(&crate::mux::host_reset::passthrough_host_reset(0, false))?;
         out.write_all(b"\x1b[2J\x1b[H")
     }
@@ -371,7 +379,7 @@ impl HostRestore {
         out.write_all(b"\x1b[2J\x1b[H")?;
         if let Some(shadow) = self.shadow.as_mut() {
             let (cols, rows) = shadow.size();
-            *shadow = Terminal::new(cols, rows);
+            *shadow = shadow_terminal(cols, rows);
         }
         Ok(())
     }
@@ -762,6 +770,27 @@ fn terminal_size() -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terminal the bytes go to reads a temp-file image itself.
+    #[test]
+    fn following_the_stream_leaves_a_temp_file_image_alone() {
+        use base64::Engine as _;
+        let file = std::env::temp_dir().join(format!(
+            "tty-graphics-protocol-follow-{}",
+            std::process::id()
+        ));
+        std::fs::write(&file, [0u8; 4]).expect("temp image");
+        let path =
+            base64::engine::general_purpose::STANDARD.encode(file.to_str().expect("utf-8 path"));
+        let mut host = HostRestore::new();
+        host.seed((80, 24), &mut Vec::new()).expect("seed");
+        host.follow(format!("\x1b_Ga=T,t=t,f=32,s=1,v=1;{path}\x1b\\").as_bytes());
+        // Nothing to restore on the test's own output.
+        host.wrote = false;
+        let kept = file.exists();
+        let _ = std::fs::remove_file(&file);
+        assert!(kept);
+    }
 
     #[test]
     fn a_size_past_the_daemons_cap_is_refused_client_side() {
