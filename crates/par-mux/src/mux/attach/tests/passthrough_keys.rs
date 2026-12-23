@@ -169,3 +169,12 @@ fn a_held_partial_sequence_is_released_by_the_bound() {
         assert_eq!(parse_keys(&line), partial);
     }
 }
+
+/// Shift+Tab is a key, not a report: unbound after the prefix, it is consumed.
+#[test]
+fn an_unbound_key_after_the_prefix_is_consumed() {
+    let (rx, mut session) = session("enc-backtab");
+    assert!(!session.route_bytes(b"\x02\x1b[Zz"));
+    assert!(!session.prefix_pending);
+    assert_eq!(pane_bytes(&rx), b"z");
+}
