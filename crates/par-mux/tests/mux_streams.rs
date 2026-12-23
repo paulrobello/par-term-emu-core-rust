@@ -16,6 +16,8 @@ mod common;
 use common::{pane_ids, spawn_daemon, wait_listening, MuxFixture};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// One connection: the writer half and a buffered reader.
@@ -69,6 +71,22 @@ impl Conn {
         }
     }
 
+    /// Lines until `pane`'s joined `%output` payloads contain `needle`. One
+    /// echoed word can arrive split over several `%output` lines, so no
+    /// single line need ever hold it.
+    fn until_output(&mut self, pane: &str, needle: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut text = String::new();
+        let deadline = Instant::now() + common::CEILING;
+        while !text.contains(needle) {
+            assert!(Instant::now() < deadline, "never saw {needle}: {lines:?}");
+            let read = self.until(|l| payload(l, pane).is_some(), needle);
+            text.extend(read.iter().filter_map(|l| payload(l, pane)));
+            lines.extend(read);
+        }
+        lines
+    }
+
     /// Everything readable within `window`, then whether the socket hit EOF.
     fn drain(&mut self, window: Duration) -> (Vec<String>, bool) {
         self.0
@@ -114,6 +132,40 @@ fn two_panes(tag: &str) -> (MuxFixture, common::DaemonGuard, Conn, String, Strin
     assert_eq!(panes.len(), 2, "two panes: {panes:?}");
     let (a, b) = (panes[0].clone(), panes[1].clone());
     (fixture, daemon, ctl, a, b)
+}
+
+/// The pane bytes (octal escapes left in) of one `%output` line for `pane`,
+/// without the `gen=N` stamp a pane stream adds.
+fn payload<'a>(line: &'a str, pane: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix("%output ")?.strip_prefix(pane)?;
+    let rest = rest.strip_prefix(' ')?.trim_end_matches('\n');
+    match rest.strip_prefix("gen=") {
+        Some(stamped) => stamped.split_once(' ').map(|(_, bytes)| bytes),
+        None => Some(rest),
+    }
+}
+
+/// The whole hammer markers in `pane`'s `%output` among `lines`. The payloads
+/// are joined first: one marker can arrive split over several lines, and one
+/// line can carry dozens of markers. A fragment cut by the stream opening is
+/// dropped by the prefix and suffix filter.
+fn markers_in(lines: &[String], pane: &str) -> Vec<String> {
+    let text: String = lines.iter().filter_map(|l| payload(l, pane)).collect();
+    text.replace("\\015\\012", " ")
+        .split_whitespace()
+        .map(|w| w.split('\\').next().unwrap_or(w))
+        .filter(|w| w.starts_with("RACEH") && w.ends_with("MARKER"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A `send-keys` that types one `marker` line without making the shell fork:
+/// `echo` is a builtin, and prints a second line of output. A marker sent as a command name forks a child per line,
+/// and macOS's `/bin/sh` (bash 3.2) can deadlock that child on a stdio lock
+/// before it execs. The shell then stops reading, the pane's input queue
+/// fills and `send-keys` gets no reply.
+fn type_marker(marker: &str) -> String {
+    format!("send-keys -t %0 echo Space {marker} Enter")
 }
 
 /// The `%output` payload text of `lines` for `pane`, octal escapes left in.
@@ -569,9 +621,10 @@ fn a_wedged_daemon_still_fails_a_positive_wait_at_its_ceiling() {
 /// would otherwise pause every pane's `%output` fan-out for the whole
 /// export), with the output epoch closing the ordering race: every
 /// `%output` that reaches an observer BEFORE the seed must already be
-/// reflected in it. A hammering connection whose send-keys the tty
-/// echoes continuously makes the race window all but certain, so a fast
-/// path that enqueued a stale seed ahead of racing output fails here.
+/// reflected in it. A hammering connection keeps output flowing while the
+/// seed is exported, which samples that race end to end but does not force
+/// it: with the epoch check removed this test still passes run after run.
+/// The deterministic guard is `seed_export_tests` in `server/client.rs`.
 #[test]
 fn seed_export_racing_output_stays_ordered() {
     let fixture = MuxFixture::new("obs-race");
@@ -599,15 +652,21 @@ fn seed_export_racing_output_stays_ordered() {
     // The racing writer: a hammering connection whose send-keys the tty
     // echoes continuously, so %output is in flight the whole time the
     // seed export runs.
+    // It runs until the seed has arrived, so the pane is still producing
+    // output however long the export takes. The count bounds it.
     let hammer_path = fixture.socket().to_path_buf();
+    let seeded = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&seeded);
     let hammer = std::thread::spawn(move || {
         let mut hammer = Conn::connect(&hammer_path);
-        for i in 0..300 {
-            // Default mode joins the payload tokens with nothing and the
-            // trailing Enter KEY executes the line, so the tty keeps
+        for i in 0..3000 {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            // The trailing Enter KEY executes the line, so the tty keeps
             // echoing — a canonical-mode line stops echoing past its
             // ~1 KiB buffer, which would silence the hammer mid-run.
-            hammer.command(&format!("send-keys -t %0 RACEH{i:03} MARKER Enter"));
+            hammer.command(&type_marker(&format!("RACEH{i:03}MARKER")));
         }
     });
     // Let the hammer reach full flow before opening the stream.
@@ -618,28 +677,13 @@ fn seed_export_racing_output_stays_ordered() {
     // The seed block: everything through its %end. %output lines that
     // slipped in ahead of it land between the stream marker and %begin.
     let reply = observer.until(|l| l.starts_with("%end"), "the seed block");
+    seeded.store(true, Ordering::Relaxed);
     let begin = reply
         .iter()
         .position(|l| l.starts_with("%begin"))
         .expect("the seed block opens with %begin");
     let seed: String = reply[begin..].concat();
-    let pre_seed: String = reply[..begin].concat();
-    // A load-delayed pane delivers its echo in coalesced bursts: one
-    // `%output` payload can carry dozens of markers octal-escaped into a
-    // single whitespace-free word. Split each such word into its
-    // individual markers — a whole-burst `contains` check could never
-    // match the seed, which renders every marker with cursor escapes
-    // between its neighbors. A fragment cut mid-escape (a chunk boundary
-    // inside the separator) is dropped by the RACEH prefix filter rather
-    // than mis-checked.
-    let raced_markers: Vec<String> = pre_seed
-        .split_whitespace()
-        .filter(|w| w.starts_with("RACEH"))
-        .flat_map(|w| w.split("\\015\\012"))
-        .map(|w| w.split('\\').next().unwrap_or(w))
-        .filter(|w| w.starts_with("RACEH") && w.ends_with("MARKER"))
-        .map(str::to_string)
-        .collect();
+    let raced_markers: Vec<String> = markers_in(&reply[..begin], "%0");
     // Positive control: the hammer ran before the stream opened, so the
     // export raced real output and its seed reflects it.
     assert!(
@@ -673,23 +717,22 @@ fn seed_export_racing_output_stays_ordered() {
 
     // The stream stays live: a marker dispatched AFTER the seed block was
     // read must arrive as pane output. The hammer's own last marker cannot
-    // anchor this: under load its final echo can land in the grid (and
-    // bash's command-not-found line for it can print) before the stream
-    // opens, so the seed already reflects it and no further %output ever
+    // anchor this: under load its final echo can land in the grid before
+    // the stream opens, so the seed already reflects it and no further %output ever
     // arrives — the wait then sits silent to its read ceiling, which is
     // exactly the load-run failures this suite saw.
     let mut anchor = Conn::connect(fixture.socket());
     // The same tty-backlog unjam as refresh_client_replay below: a send-keys
     // write blocks while the pane's tty input queue holds the hammer's
-    // backlog, so the anchor can land typed-ahead behind ~300 un-executed
+    // backlog, so the anchor can land typed-ahead behind un-executed
     // markers and surface only after the shell consumes all of them. ^C
     // flushes the pending queue, so the anchor executes within the drain's
     // read ceiling under load. The flush drops only un-executed markers,
     // which this test's stream-stays-live probe never checks.
     anchor.command("send-keys -t %0 -H 03");
-    anchor.command("send-keys -t %0 ANCHORMARK STREAMS Enter");
+    anchor.command(&type_marker("ANCHORMARKSTREAMS"));
     hammer.join().expect("hammer finished");
-    let tail = observer.until(|l| l.contains("ANCHORMARK"), "the post-seed anchor marker");
+    let tail = observer.until_output("%0", "ANCHORMARK");
     assert!(
         tail.iter().any(|l| l.starts_with("%output")),
         "the marker arrives as pane output: {tail:?}"
@@ -741,7 +784,7 @@ fn refresh_client_replay_stays_ordered_under_output() {
     let hammer = std::thread::spawn(move || {
         let mut hammer = Conn::connect(&hammer_path);
         for i in 0..200 {
-            hammer.command(&format!("send-keys -t %0 RACEH{i:03} MARKER Enter"));
+            hammer.command(&type_marker(&format!("RACEH{i:03}MARKER")));
         }
     });
     std::thread::sleep(Duration::from_millis(50));
@@ -803,15 +846,7 @@ fn refresh_client_replay_stays_ordered_under_output() {
             .position(|l| l.starts_with("%begin"))
             .expect("the seed reply opens with %begin");
         seed = reply[begin..].concat();
-        let pre_reply: String = reply[..begin].concat();
-        raced_markers = pre_reply
-            .split_whitespace()
-            .filter(|w| w.starts_with("RACEH"))
-            .flat_map(|w| w.split("\\015\\012"))
-            .map(|w| w.split('\\').next().unwrap_or(w))
-            .filter(|w| w.starts_with("RACEH") && w.ends_with("MARKER"))
-            .map(str::to_string)
-            .collect();
+        raced_markers = markers_in(&reply[..begin], "%0");
         if !raced_markers.is_empty() {
             break;
         }
@@ -860,8 +895,10 @@ fn refresh_client_replay_stays_ordered_under_output() {
     // executed and never reached the screen, and the probe checks only
     // markers the screen shows.
     anchor.command("send-keys -t %0 -H 03");
-    anchor.command("send-keys -t %0 ANCHORMARK REPLAYS Enter");
+    anchor.command(&type_marker("ANCHORMARKREPLAYS"));
     let mut post_reply = Vec::new();
+    // Joined payloads: a marker can be split over several `%output` lines.
+    let mut tail = String::new();
     // The post-reply anchor drain gets the seed reply's 2x CEILING: the
     // anchor echo sits behind the same load-stormed pane, and the 1x
     // budget expired in the gate's first run at 94 s (2026-11-14 gate 7)
@@ -884,13 +921,12 @@ fn refresh_client_replay_stays_ordered_under_output() {
             }
             Err(err) => panic!("read post-reply line: {err}"),
         }
-        let hit = buf.contains("ANCHORMARK");
+        tail.extend(payload(&buf, "%0"));
         post_reply.push(buf);
-        if hit {
+        if tail.contains("ANCHORMARK") {
             break;
         }
     }
-    let tail: String = post_reply.concat();
     // The probe list comes from the daemon's own screen, so a marker the
     // tty dropped before the pane ever saw it cannot false-positive here:
     // every marker the PANE received must have reached the client either
