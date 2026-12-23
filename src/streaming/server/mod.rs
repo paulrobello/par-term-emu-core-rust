@@ -406,9 +406,8 @@ struct MouseInput {
 
 /// One client connection as [`StreamingServer::run_ws_session`] sees it:
 /// decoded client messages in, server messages out. Each transport keeps
-/// its own frame policy (ping/pong, text frames, undecodable frames) inside
-/// `recv`, so the shared session loop does not change either path's
-/// behavior.
+/// its own frame handling inside `recv`; both skip text frames and messages
+/// with no known member, and return an error for any other undecodable frame.
 trait WsTransport: Send {
     /// This connection's client id.
     fn id(&self) -> uuid::Uuid;
@@ -433,7 +432,7 @@ trait WsTransport: Send {
 }
 
 /// tungstenite transport (plain TCP or TLS): protobuf and ping/pong live in
-/// [`Client`]. A text or undecodable frame ends the session.
+/// [`Client`].
 impl<S> WsTransport for Client<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
@@ -466,8 +465,7 @@ where
     }
 }
 
-/// axum transport (the HTTP-served `/ws` route). Text and undecodable
-/// frames are logged and skipped; the session continues.
+/// axum transport (the HTTP-served `/ws` route).
 struct AxumTransport {
     id: uuid::Uuid,
     socket: axum::extract::ws::WebSocket,
@@ -488,9 +486,15 @@ impl WsTransport for AxumTransport {
             match frame {
                 Some(Ok(AxumMessage::Binary(data))) => match decode_client_message(&data) {
                     Ok(msg) => return Ok(Some(msg)),
-                    Err(e) => {
-                        crate::debug_error!("STREAMING", "Failed to parse client message: {}", e);
+                    // ST-019: a message naming no known member comes from a
+                    // newer client and must not end the session.
+                    Err(e) if e.to_string().contains("Empty client message") => {
+                        crate::debug_log!(
+                            "STREAMING",
+                            "skipping a client message with no known member"
+                        );
                     }
+                    Err(e) => return Err(e),
                 },
                 Some(Ok(AxumMessage::Text(_))) => {
                     crate::debug_error!(
