@@ -730,3 +730,19 @@ async fn sessions_refuses_a_foreign_host_only_without_auth() {
     let (head, _) = open(&guarded, request(guarded.port, "term.example", BASIC)).await;
     assert_eq!(status(&head), "200", "{head}");
 }
+
+/// STREAMCONN-18: an embedder's unusable origin must not panic responses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unusable_configured_csp_origin_is_left_out() {
+    let running = start(|c| {
+        c.csp_connect_origins = Some(vec![
+            "https://b\u{fc}cher.example".into(),
+            "https://a.example; script-src *".into(),
+            "https://ok.example".into(),
+        ]);
+    });
+    let (head, _) = open(&running, get("/", running.port, "")).await;
+    assert_eq!(status(&head), "200", "{head}");
+    assert!(head.contains("https://ok.example"), "{head}");
+    assert!(!head.contains("script-src *"), "{head}");
+}

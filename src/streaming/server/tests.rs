@@ -2615,3 +2615,21 @@ fn a_preset_with_an_invalid_session_id_gets_its_own() {
     let params = ConnectionParams::from_uri_query(Some("session=a.b"));
     assert_eq!(params.session_id, "default");
 }
+
+/// STREAMCONN-18
+#[test]
+fn csp_connect_origin_refuses_non_ascii_and_semicolons() {
+    for origin in [
+        "https://b\u{fc}cher.example",
+        "https://a.example;",
+        "https://a.example:443;x",
+    ] {
+        assert!(validate_csp_connect_origin(origin).is_err(), "{origin}");
+    }
+    for origin in [
+        "https://xn--bcher-kva.example",
+        "https://*.example.com:8443",
+    ] {
+        assert!(validate_csp_connect_origin(origin).is_ok(), "{origin}");
+    }
+}

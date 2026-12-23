@@ -740,6 +740,14 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
     if rest.is_empty() {
         return Err(invalid("empty host"));
     }
+    if !rest.is_ascii() {
+        return Err(invalid(
+            "not ASCII; give the punycode (xn--) form of the host",
+        ));
+    }
+    if rest.contains(';') {
+        return Err(invalid("';' would start another policy directive"));
+    }
     if rest.chars().any(|c| {
         matches!(c, '/' | '?' | '#' | '@' | '\\' | '%') || c.is_whitespace() || c.is_ascii_control()
     }) {
@@ -801,6 +809,24 @@ pub(super) fn csp_header_value(csp_connect_origins: Option<&[String]>) -> String
     let (connect, rest) = tail
         .split_once(';')
         .expect("connect-src terminator in the CSP constant");
+    // Embedders set the config directly, past the validator. An entry that
+    // cannot go in a header, or would add a directive, is left out.
+    let origins: Vec<&str> = origins
+        .iter()
+        .map(String::as_str)
+        .filter(|origin| {
+            let usable = origin
+                .bytes()
+                .all(|b| (b' '..=b'~').contains(&b) && b != b';');
+            if !usable {
+                log::warn!(
+                    "[STREAMING] ignoring unusable CSP connect-src origin '{}'",
+                    escape_ctl(origin)
+                );
+            }
+            usable
+        })
+        .collect();
     format!("{head}connect-src {connect} {};{rest}", origins.join(" "))
 }
 
