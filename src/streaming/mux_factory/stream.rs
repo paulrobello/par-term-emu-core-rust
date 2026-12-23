@@ -161,6 +161,7 @@ pub(super) fn spawn_drain(
         reported_borders: None,
         next_status: Instant::now(),
         reseed: Reseed::default(),
+        hold: Hold::default(),
         // Reused scratch for the Output guard's live pane-id comparison so
         // the per-notification check allocates nothing (QA-004).
         pane_guard_buf: String::new(),
@@ -261,6 +262,49 @@ impl Reseed {
     }
 }
 
+/// How long pane output waits for the size a layout change asked for.
+const RESIZE_HOLD: Duration = Duration::from_secs(1);
+/// Lines held at most, so a lost reply cannot hold output without bound.
+const RESIZE_HOLD_LINES: usize = 512;
+
+/// Pane output behind a layout change, kept until the pane's size is known:
+/// a program's redraw beats the reply, and belongs to the new size.
+#[derive(Default)]
+struct Hold {
+    until: Option<Instant>,
+    lines: Vec<String>,
+    /// A screen replay answered meanwhile: it shows the pane at its new
+    /// size, so it is applied behind the resize.
+    seed: Option<(Vec<String>, u64)>,
+}
+
+impl Hold {
+    /// Keep `line` when it is `pane`'s output or damage and a size is awaited.
+    fn keeps(&mut self, pane: u32, line: String) -> Option<String> {
+        let open = self.lines.len() < RESIZE_HOLD_LINES
+            && self.until.is_some_and(|until| Instant::now() < until);
+        let of_pane = ["%output %", "%pane-damage %"].iter().any(|kind| {
+            line.strip_prefix(kind)
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|id| id.parse::<u32>().ok())
+                == Some(pane)
+        });
+        if open && of_pane {
+            self.lines.push(line);
+            return None;
+        }
+        Some(line)
+    }
+
+    /// Put what was held back at the front of `queue`, in order.
+    fn release(&mut self, queue: &mut VecDeque<String>) {
+        self.until = None;
+        for line in self.lines.drain(..).rev() {
+            queue.push_front(line);
+        }
+    }
+}
+
 /// What one wait for daemon lines produced.
 enum Pull {
     /// Every line the socket had delivered, in order.
@@ -286,6 +330,7 @@ struct Drain {
     reported_borders: Option<(u32, CellBorderFeatures)>,
     next_status: Instant,
     reseed: Reseed,
+    hold: Hold,
     pane_guard_buf: String,
 }
 
@@ -309,15 +354,26 @@ impl Drain {
             }
             let mut queue = match self.pull_batch() {
                 Pull::Batch(queue) => queue,
-                Pull::Idle => continue,
+                Pull::Idle => VecDeque::new(),
                 Pull::Stop => break,
             };
+            // No reply came: what was held goes out at the old size.
+            if self.hold.until.is_some_and(|until| Instant::now() >= until) {
+                self.release_held(&mut queue);
+            }
             while let Some(line) = queue.pop_front() {
                 self.handle_line(&pane_prefix, line, &mut queue);
             }
             if !self.link.alive.load(Ordering::Relaxed) {
                 break;
             }
+        }
+        // The stream ended with a size still awaited: the output is not lost.
+        let mut held = VecDeque::new();
+        self.release_held(&mut held);
+        let pane_prefix = format!("%{} ", self.link.pane());
+        while let Some(line) = held.pop_front() {
+            self.handle_line(&pane_prefix, line, &mut held);
         }
     }
 
@@ -427,6 +483,14 @@ impl Drain {
     /// Run one line through the reply scan, then dispatch the notifications
     /// it parses into.
     fn handle_line(&mut self, pane_prefix: &str, line: String, queue: &mut VecDeque<String>) {
+        let line = if self.reply_scan.in_reply {
+            line
+        } else {
+            match self.hold.keeps(self.link.pane(), line) {
+                Some(line) => line,
+                None => return,
+            }
+        };
         let Some(line) = self.reply_scan.consume(
             &self.link,
             &self.server,
@@ -434,15 +498,23 @@ impl Drain {
             pane_prefix,
             line,
         ) else {
-            if let Some((cols, rows)) = self.reply_scan.size.take() {
-                self.resize_mirror(cols, rows);
+            let size = self.reply_scan.size.take();
+            let resized = size.is_some_and(|(cols, rows)| self.resize_mirror(cols, rows));
+            // A new size is the one awaited. A reply that keeps the size is,
+            // once no other query is out.
+            let answered = resized
+                || (size.is_some() && self.link.cwd_polls.lock().is_answered(self.link.pane()));
+            if answered || self.reply_scan.failed {
+                self.release_held(queue);
             }
             if std::mem::take(&mut self.reply_scan.failed) {
                 self.reseed.failed();
             }
-            if let Some((body, generation)) = self.reply_scan.seed.take() {
-                if self.reseed.answered(self.link.pane()) {
-                    apply_resize_seed(&self.link, &body, generation);
+            if let Some(seed) = self.reply_scan.seed.take() {
+                if self.hold.until.is_some() {
+                    self.hold.seed = Some(seed);
+                } else {
+                    self.apply_seed(seed);
                 }
             }
             return;
@@ -452,6 +524,21 @@ impl Drain {
         for notification in self.parser.parse(&framed) {
             self.on_notification(notification, queue);
         }
+    }
+
+    fn apply_seed(&mut self, (body, generation): (Vec<String>, u64)) {
+        if self.reseed.answered(self.link.pane()) {
+            apply_resize_seed(&self.link, &body, generation);
+        }
+    }
+
+    /// Stop holding output: the replay first, whose stamp drops what it
+    /// already shows of the held lines.
+    fn release_held(&mut self, queue: &mut VecDeque<String>) {
+        if let Some(seed) = self.hold.seed.take() {
+            self.apply_seed(seed);
+        }
+        self.hold.release(queue);
     }
 
     fn on_notification(&mut self, notification: TmuxNotification, queue: &mut VecDeque<String>) {
@@ -594,11 +681,14 @@ impl Drain {
             self.link.alive.store(false, Ordering::Relaxed);
             return;
         }
-        self.next_status = Instant::now();
+        if query_viewer_status(&self.link).is_ok() {
+            self.next_status = Instant::now() + Duration::from_secs(1);
+            self.hold.until = Some(Instant::now() + RESIZE_HOLD);
+        }
     }
 
     /// Re-fit the mirror to the grid the daemon reports for its pane.
-    fn resize_mirror(&mut self, cols: usize, rows: usize) {
+    fn resize_mirror(&mut self, cols: usize, rows: usize) -> bool {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
         let dispatch_batch = {
@@ -611,6 +701,7 @@ impl Drain {
                 term.resize_deferred(cols, rows)
             })
         };
+        let resized = dispatch_batch.is_some();
         if let Some(batch) = dispatch_batch {
             batch.deliver();
             // A daemon that stamps no replay cannot be re-seeded safely.
@@ -621,6 +712,7 @@ impl Drain {
             // the mirror applied them.
             send_chunk(&self.link, OutputChunk::resize(cols as u16, rows as u16));
         }
+        resized
     }
 
     /// End of the pane's byte stream: flush a held partial sequence so a
@@ -1704,6 +1796,24 @@ pub(super) mod tests {
         h.send(&["%layout-change @0 abc,50x10,0,0,7 abc,50x10,0,0,7 *"]);
         h.wait_dead();
         assert_eq!(h.link.terminal.read().size(), (100, 30));
+    }
+
+    /// The redraw a program sends on SIGWINCH follows the layout line and
+    /// beats the size reply. It belongs to the new size.
+    #[test]
+    fn drain_applies_output_behind_a_layout_change_at_the_new_size() {
+        let mut h = DrainHarness::start();
+        h.send(&[
+            "%layout-change @0 abc,100x30,0,0,1 abc,100x30,0,0,1 *",
+            "%output %1 \\033[1;90HX",
+            "%pane-damage %1 4 0-0",
+            "%begin 0 5 1",
+            "%1 @0 100x30",
+            "%end 0 5 1",
+        ]);
+        h.run(&[]);
+        let term = h.link.terminal.read();
+        assert_eq!(term.content().lines().next().unwrap().trim_end().len(), 90);
     }
 
     #[test]

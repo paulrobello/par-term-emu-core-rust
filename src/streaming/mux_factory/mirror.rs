@@ -99,6 +99,11 @@ impl CwdPolls {
         fresh
     }
 
+    /// Whether no query for `pane` is waiting for its reply.
+    pub(super) fn is_answered(&self, pane: u32) -> bool {
+        !self.0.contains_key(&pane)
+    }
+
     #[cfg(test)]
     fn unanswered(&self, pane: u32) -> u32 {
         self.0.get(&pane).map_or(0, |polls| polls.unanswered)
