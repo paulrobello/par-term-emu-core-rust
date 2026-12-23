@@ -552,7 +552,7 @@ impl DaemonLaunch {
     }
 
     /// The command line the app wrapper re-runs this start with.
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn app_handoff_args(
         &self,
         user_args: impl Iterator<Item = std::ffi::OsString>,
@@ -1908,7 +1908,7 @@ mod detached_start_tests {
 
     /// A launch as `run_daemon` builds it for `args`, with `state_dir` as the
     /// directory a flag, the config file or the running daemon settled.
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn restart_launch(args: &[&str], state_dir: &str) -> DaemonLaunch {
         let mut launch = launch();
         launch.cli = Cli::parse_from(args);
@@ -1917,7 +1917,7 @@ mod detached_start_tests {
         launch
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_app_hand_off_names_the_state_directory_once() {
         for (args, note) in [
