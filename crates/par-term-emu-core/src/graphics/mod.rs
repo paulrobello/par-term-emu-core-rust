@@ -1386,9 +1386,10 @@ impl GraphicsStore {
     pub fn free_kitty_data(&mut self, ids: impl IntoIterator<Item = u32>) -> Vec<u32> {
         let mut freed = Vec::new();
         for id in ids {
-            let had =
-                self.shared_images.remove(&id).is_some() || self.animations.remove(&id).is_some();
-            if had {
+            // Both removals run: `||` would keep the frames of a stored image.
+            let image = self.shared_images.remove(&id).is_some();
+            let animation = self.animations.remove(&id).is_some();
+            if image || animation {
                 freed.push(id);
                 self.resync_kitty_entry(id);
             }

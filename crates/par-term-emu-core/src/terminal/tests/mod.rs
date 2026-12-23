@@ -62,6 +62,8 @@ mod replay_hyperlinks;
 mod replay_snapshot_tests;
 #[cfg(test)]
 mod resize_cursor;
+#[cfg(test)]
+mod review_grid;
 mod restore_round_trip;
 #[cfg(test)]
 mod scrolling;
