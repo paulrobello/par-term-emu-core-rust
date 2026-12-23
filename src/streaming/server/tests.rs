@@ -2601,3 +2601,17 @@ async fn pane_create_does_not_block_the_runtime() {
         "a 20 ms timer waited {waited:?}"
     );
 }
+
+/// STREAMCONN-13: a preset never lands in the shared default session.
+#[test]
+fn a_preset_with_an_invalid_session_id_gets_its_own() {
+    let params = ConnectionParams::from_uri_query(Some("preset=p&session=a.b"));
+    assert!(
+        params.session_id.starts_with("preset-"),
+        "{}",
+        params.session_id
+    );
+    // Without a preset the documented fallback stays.
+    let params = ConnectionParams::from_uri_query(Some("session=a.b"));
+    assert_eq!(params.session_id, "default");
+}
