@@ -595,3 +595,81 @@ fn a_damaged_split_ratio_is_repaired_on_load() {
         assert_eq!(restored.panes.len(), 3, "ratio {damaged}");
     }
 }
+
+/// A FIFO blocks whoever opens it, so it must be refused unopened. Runs
+/// `read` on its own thread and fails at a deadline if it never returns.
+#[cfg(unix)]
+fn returns_despite_a_fifo(what: &str, read: impl FnOnce() + Send + 'static) {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        read();
+        let _ = done.send(());
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} blocked on a FIFO"));
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &std::path::Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo {}", path.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_env_sidecar_is_quarantined_instead_of_blocking_the_load() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    let store = super::env_store::env_store_dir(&target);
+    std::fs::create_dir_all(&store).expect("env store");
+    let mut state = populated_tree().to_persist_state();
+    let sidecar = store.join(format!("session-{}.json", state.sessions[0].id));
+    mkfifo(&sidecar);
+
+    let fifo = sidecar.clone();
+    returns_despite_a_fifo("attaching the env sidecars", move || {
+        super::env_store::attach_env_sidecars(&mut state, &target);
+    });
+    assert!(!fifo.exists(), "the FIFO was moved aside");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_recovery_tier_does_not_block_the_grid_gc() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&super::save::lastgood_path(&target));
+    returns_despite_a_fifo("the grid gc", move || {
+        super::grid_store::gc_grid_files(&target, &Default::default());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_last_good_path_does_not_block_a_save() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&super::save::lastgood_path(&target));
+    let tree = populated_tree();
+    let state = tree.to_persist_state();
+    let saved = target.clone();
+    returns_despite_a_fifo("the save", move || {
+        write_state(&state, &saved).expect("the save succeeds");
+    });
+    assert!(target.is_file(), "the state file was written");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_lock_path_does_not_block_the_claim() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    mkfifo(&dir.path().join("default.state.json.lock"));
+    returns_despite_a_fifo("the state claim", move || {
+        let _ = super::acquire_state_lock(&target);
+    });
+}
