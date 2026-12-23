@@ -176,9 +176,12 @@ def test_command_text_cannot_end_its_marker(bash: str, tmp_path: Path) -> None:
     )
     marker = ran.split(b"\x1b]133;C;", 1)[1].split(b"\x07", 1)[0]
     assert marker == "echo 'w x]52;c;SEk=yz\u00e9\u65e5\u672c' >/dev/null".encode(), ran
-    assert b"\x1b]52;" not in user_var.split(b"\x1b]133;D", 1)[0].split(
-        b"\x1b]133;C;", 1
-    )[1].split(b"\x07", 1)[1], user_var
+    assert (
+        b"\x1b]52;"
+        not in user_var.split(b"\x1b]133;D", 1)[0]
+        .split(b"\x1b]133;C;", 1)[1]
+        .split(b"\x07", 1)[1]
+    ), user_var
     assert b"\x1b]1337;SetUserVar=k]52;c;SEk==dg==\x07" in user_var, user_var
 
 
@@ -251,7 +254,7 @@ def test_existing_debug_trap_keeps_running(
     # The hook records what a native trap sees: BASH_COMMAND, $? and $_.
     hook = (
         'hook() { printf "%s|%s|%s\\n" "$1" "$2" "$BASH_COMMAND" >>"$HOME/log"; }\n'
-        "trap 'hook \"$?\" \"$_\"' DEBUG"
+        'trap \'hook "$?" "$_"\' DEBUG'
     )
     before, after = (hook, "") if where == "before" else ("", hook)
     ran, underscore, again = _session(

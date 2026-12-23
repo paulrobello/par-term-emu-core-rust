@@ -115,14 +115,10 @@ def test_command_text_cannot_end_its_marker(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("options", ["", "setopt ksharrays"])
 def test_existing_hooks_are_kept(options: str, tmp_path: Path) -> None:
-    hooks = "\n".join(
-        [
-            options,
-            "a() { :; }; b() { print ran-b; }; c() { :; }; d() { print ran-d; }",
-            "precmd_functions=(a b)",
-            "preexec_functions=(c d)",
-        ]
-    )
+    hooks = f"""{options}
+a() {{ :; }}; b() {{ print ran-b; }}; c() {{ :; }}; d() {{ print ran-d; }}
+precmd_functions=(a b)
+preexec_functions=(c d)"""
     first, ran = _session(tmp_path, hooks, ["true"])
 
     assert b"ran-b\r\n" in first, first
