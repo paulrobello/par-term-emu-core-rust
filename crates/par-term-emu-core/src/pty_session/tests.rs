@@ -2929,6 +2929,30 @@ fn redact_secret_assignments_unit_cases() {
         redact_secret_assignments("bash -c 'MY_TOKEN=x make dev'"),
         "bash -c 'MY_TOKEN=<redacted> make dev'"
     );
+    // An assignment that is itself the value of an option (BINDINGS-15).
+    for (input, expected) in [
+        ("x --env=API_KEY=v y", "x --env=API_KEY=<redacted> y"),
+        (
+            "--build-arg=NPM_TOKEN=abc .",
+            "--build-arg=NPM_TOKEN=<redacted> .",
+        ),
+        (
+            r#"--env="API_KEY=v w" y"#,
+            r#"--env="API_KEY=<redacted>" y"#,
+        ),
+        ("--env='API_KEY=v' y", "--env='API_KEY=<redacted>' y"),
+        (
+            "sh -c 'd run --env=API_KEY=v i'",
+            "sh -c 'd run --env=API_KEY=<redacted> i'",
+        ),
+        ("--set=--env=API_KEY=v", "--set=--env=API_KEY=<redacted>"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected);
+    }
+    assert_eq!(
+        super::lifecycle::redact_args(&["run", "--env=API_KEY=a b", "--env=PATH=/bin"]),
+        ["run", "--env=API_KEY=<redacted>", "--env=PATH=/bin"]
+    );
     // The whole quoted value goes, spaces included (RC-135).
     for (input, expected) in [
         ("env MY_TOKEN='one two' x", "env MY_TOKEN=<redacted> x"),

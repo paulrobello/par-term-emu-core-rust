@@ -144,6 +144,18 @@ fn value_end(input: &[u8], start: usize, bounds: &ValueBounds) -> usize {
     input.len()
 }
 
+/// `word` without the `--opt=` prefixes of options whose own names are not
+/// secret, so that in `--env=NAME=value` the assignment is examined.
+fn skip_option_names(mut word: &str) -> &str {
+    while let Some((name, rest)) = word.split_once('=') {
+        if !name.starts_with('-') || (is_env_name_shape(name) && is_secret_env_name(name)) {
+            break;
+        }
+        word = rest;
+    }
+    word
+}
+
 /// The value of every `NAME=value` whitespace token with a secret name, less
 /// closing punctuation. [`redact_secret_assignments`] always covers these:
 /// its quote and shell-break rules may only widen what a token redacts.
@@ -151,7 +163,8 @@ fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
     input
         .split(|c: char| c.is_ascii_whitespace())
         .filter_map(|token| {
-            let (name, value) = token.trim_start_matches(is_quote).split_once('=')?;
+            let word = skip_option_names(token.trim_start_matches(is_quote));
+            let (name, value) = word.trim_start_matches(is_quote).split_once('=')?;
             if !(is_env_name_shape(name) && is_secret_env_name(name)) {
                 return None;
             }
@@ -203,6 +216,15 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             i += 1;
         }
         let word = &input[start..i];
+        // `--env=NAME=value`: what follows the option is a word of its own.
+        if bytes.get(i) == Some(&b'=')
+            && word.starts_with('-')
+            && !(is_env_name_shape(word) && is_secret_env_name(word))
+        {
+            value_next = false;
+            i += 1;
+            continue;
+        }
         let substitution = bytes.get(i) == Some(&b'`');
         let secret_value =
             if value_next && !word.starts_with('-') && (!word.is_empty() || substitution) {
@@ -266,14 +288,15 @@ pub(super) fn redact_args(args: &[&str]) -> Vec<String> {
                 && !arg.starts_with('-');
             let script = previous == "-c";
             previous = arg;
-            let assigned = arg.split_once('=').filter(|(name, _)| {
+            let word = skip_option_names(arg);
+            let assigned = word.split_once('=').filter(|(name, _)| {
                 let name = name.strip_suffix('+').unwrap_or(name);
                 !script && is_env_name_shape(name) && is_secret_env_name(name)
             });
             if is_value {
                 "<redacted>".to_string()
-            } else if let Some((name, _)) = assigned {
-                format!("{name}=<redacted>")
+            } else if let Some((_, value)) = assigned {
+                format!("{}<redacted>", &arg[..arg.len() - value.len()])
             } else {
                 redact_secret_assignments(arg).into_owned()
             }
