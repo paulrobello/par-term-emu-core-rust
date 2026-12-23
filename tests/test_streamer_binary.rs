@@ -510,7 +510,8 @@ async fn a_macro_blocked_on_input_does_not_stop_ctrl_c() {
     events.push_str("- type: key\n  key: enter\n  timestamp: 600\n");
     // Whole lines: an unfinished one over the limit is dropped, not held.
     let long = "x".repeat(100);
-    for _ in 0..80 {
+    // About 100 KB: Linux buffers tens of KiB before a write blocks.
+    for _ in 0..1000 {
         events.push_str(&format!("- type: key\n  key: {long}\n  timestamp: 1000\n"));
         events.push_str("- type: key\n  key: enter\n  timestamp: 1000\n");
     }
