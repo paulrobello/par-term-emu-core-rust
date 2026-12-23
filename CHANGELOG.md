@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (IMP-012)
 
 ### Fixed
+- Python: dropping the last reference to a `PtyTerminal` no longer freezes the other
+  Python threads for up to 2 seconds while its reader thread ends.
 - par-mux on macOS: a daemon that runs out of file descriptors no longer drops the
   client that is connecting at that moment.
 - par-mux: a pane that loses the last file descriptors to other work is refused with

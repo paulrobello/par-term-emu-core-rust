@@ -73,6 +73,17 @@ impl PyPtyTerminal {
     }
 }
 
+/// Ending the session waits for its child and reader thread, for seconds at
+/// worst, so it runs without the GIL. An interpreter that is shutting down
+/// cannot be attached to; the session then ends in place.
+impl Drop for PyPtyTerminal {
+    fn drop(&mut self) {
+        let idle = pty_session::PtySession::new(1, 1, 0);
+        let mut session = Some(std::mem::replace(self.inner.get_mut(), idle));
+        Python::try_attach(|py| py.detach(|| drop(session.take())));
+    }
+}
+
 // ARC-003/QA-001: unified Terminal access so shared methods can be emitted once
 // (see `python_bindings::common`).
 impl crate::python_bindings::common::TerminalAccess for PyPtyTerminal {
@@ -2009,6 +2020,46 @@ mod tests {
             let started = std::time::Instant::now();
             assert_eq!(term.wait(py).expect("wait"), 0);
             assert!(started.elapsed() < std::time::Duration::from_secs(6));
+        });
+    }
+
+    /// Dropping the last reference waits up to 2 s for the reader thread;
+    /// other Python threads must run meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_terminal_releases_the_gil() {
+        use std::time::{Duration, Instant};
+
+        pyo3::Python::attach(|py| {
+            let term = Py::new(py, stalled_reader(Duration::from_secs(8))).expect("object");
+            let args = Some(vec!["ready".into()]);
+            term.get()
+                .spawn(py, "/bin/echo", args, None, None)
+                .expect("spawn");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !term.get().terminal.read().content().contains("ready") {
+                assert!(Instant::now() < deadline, "no output");
+                py.detach(|| std::thread::sleep(Duration::from_millis(10)));
+            }
+            let (go, started) = std::sync::mpsc::channel::<()>();
+            let other = std::thread::spawn(move || {
+                started.recv().expect("signal");
+                let asked = Instant::now();
+                pyo3::Python::attach(|_| asked.elapsed())
+            });
+            go.send(()).expect("signal");
+            let dropping = Instant::now();
+            drop(term);
+            let dropped = dropping.elapsed();
+            let waited = py.detach(|| other.join().expect("join"));
+            assert!(
+                dropped > Duration::from_secs(1),
+                "the reader did not stall the drop: {dropped:?}"
+            );
+            assert!(
+                waited < Duration::from_secs(1),
+                "the drop held the GIL for {waited:?}"
+            );
         });
     }
 
