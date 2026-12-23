@@ -81,6 +81,8 @@ __bp_precmd_invoke_cmd() {
     fi
     local __bp_inside_precmd=1
 
+    __bp_arrange_prompt_command
+
     local precmd_function
     for precmd_function in "${precmd_functions[@]}"; do
         if type -t "$precmd_function" 1>/dev/null; then
@@ -88,6 +90,49 @@ __bp_precmd_invoke_cmd() {
         fi
     done
     (exit $__bp_last_ret_value)
+}
+
+# The DEBUG trap takes the first command after __bp_interactive_mode for the
+# user's, so that must stay the last entry. Entries can be added at any time and
+# as array elements, so this folds them into element 0 again at every prompt.
+__bp_arrange_prompt_command() {
+    local first="${PROMPT_COMMAND:-}" text="${PROMPT_COMMAND:-}" after="" i
+    if [[ "$first" == *__bp_interactive_mode* ]]; then
+        after="${first##*__bp_interactive_mode}"
+    fi
+    # bash before 5.1 runs element 0 only
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        for i in "${!PROMPT_COMMAND[@]}"; do
+            if (( i > 0 )); then
+                text+=$'\n'"${PROMPT_COMMAND[i]}"
+                after+=$'\n'"${PROMPT_COMMAND[i]}"
+                unset "PROMPT_COMMAND[$i]"
+            fi
+        done
+    fi
+
+    local line entries=""
+    while IFS= read -r line; do
+        case "$line" in
+            ""|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
+                continue ;;
+        esac
+        # A marker joined to other code on one line: keep the syntax valid
+        line="${line//__bp_precmd_invoke_cmd/:}"
+        line="${line//__par_term_emu_prompt_command/:}"
+        line="${line//__bp_interactive_mode/:}"
+        entries+="$line"$'\n'
+    done <<< "$text"
+    PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\n'"${entries}"$'__par_term_emu_prompt_command\n__bp_interactive_mode'
+
+    # What still runs behind __bp_interactive_mode at this prompt
+    __bp_trailing=()
+    while IFS= read -r line; do
+        __bp_trim_whitespace line "${line:- }"
+        if [[ -n "$line" ]]; then
+            __bp_trailing+=("$line")
+        fi
+    done <<< "${after//;/$'\n'}"
 }
 
 __bp_set_ret_value() {
@@ -135,6 +180,16 @@ __bp_preexec_invoke_exec() {
         fi
     fi
 
+    # An entry added since the last prompt: not the user's command
+    local i
+    for i in "${!__bp_trailing[@]}"; do
+        if [[ "${__bp_trailing[i]}" == "${BASH_COMMAND:-}" ]]; then
+            unset "__bp_trailing[$i]"
+            __bp_preexec_interactive_mode="on"
+            return
+        fi
+    done
+
     if  __bp_in_prompt_command "${BASH_COMMAND:-}"; then
         __bp_preexec_interactive_mode=""
         return
@@ -165,12 +220,6 @@ __bp_install() {
 
     trap '__bp_preexec_invoke_exec "$_"' DEBUG
 
-    PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\n'
-    if [[ -n "${existing_prompt_command:-}" ]]; then
-        PROMPT_COMMAND+=${existing_prompt_command}$'\n'
-    fi;
-    PROMPT_COMMAND+='__bp_interactive_mode'
-
     precmd_functions+=(precmd)
     preexec_functions+=(preexec)
 
@@ -178,7 +227,6 @@ __bp_install() {
     __bp_interactive_mode
 }
 
-local existing_prompt_command="${PROMPT_COMMAND:-}"
 __bp_install
 
 }
@@ -351,21 +399,6 @@ function __par_term_emu_prompt_command () {
 
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
-# __bp_interactive_mode must stay the last entry: the DEBUG trap treats
-# anything that runs after it as the user's command, finds it in
-# PROMPT_COMMAND and never calls preexec for what was actually typed.
-__par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
-if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
-    __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"
-    PROMPT_COMMAND="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"${__par_term_emu_tail}"
-else
-    if [[ -n "${PROMPT_COMMAND:-}" ]]; then
-        PROMPT_COMMAND+=$'\n'
-    fi
-    PROMPT_COMMAND+='__par_term_emu_prompt_command'
-fi
-unset __par_term_emu_head __par_term_emu_tail
-
 # Send initial state
 par_term_emu_print_state_data
 

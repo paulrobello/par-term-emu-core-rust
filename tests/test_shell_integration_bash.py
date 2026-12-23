@@ -180,3 +180,64 @@ def test_command_text_cannot_end_its_marker(bash: str, tmp_path: Path) -> None:
         b"\x1b]133;C;", 1
     )[1].split(b"\x07", 1)[1], user_var
     assert b"\x1b]1337;SetUserVar=k]52;c;SEk==dg==\x07" in user_var, user_var
+
+
+def _assert_marked(ran: bytes, command: str) -> None:
+    """D, A, B of the next prompt follow the one marker naming the command."""
+    marker = b"\x1b]133;C;%s\x07" % command.encode()
+    assert ran.count(b"\x1b]133;C;") == 1, ran
+    assert marker in ran, ran
+    assert ran.index(marker) < ran.index(b"OUT-2\r\n"), ran
+    tail = ran[ran.index(b"OUT-2\r\n") :]
+    assert tail.index(b"\x1b]133;D;0\x07") < tail.index(b"\x1b]133;A\x07"), ran
+    assert tail.index(b"\x1b]133;A\x07") < tail.index(PROMPT_END), ran
+
+
+HOOKS = "f() { :; }; g() { :; }; h() { :; }"
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("PROMPT_COMMAND=(f g)", ""),
+        ("", "PROMPT_COMMAND+=(h)"),
+        ("PROMPT_COMMAND=f", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"'),
+        ("", 'PROMPT_COMMAND="h;$PROMPT_COMMAND"'),
+    ],
+    ids=["array", "array-append", "string-append", "string-prepend"],
+)
+def test_prompt_command_forms(
+    bash: str, before: str, after: str, tmp_path: Path
+) -> None:
+    command = "echo OUT-$((1+1))"
+    first, empty, second = _session(
+        bash,
+        tmp_path,
+        f"{HOOKS}\n{before}",
+        [command, "", command],
+        after=after,
+    )
+
+    _assert_marked(first, command)
+    assert empty.count(b"\x1b]133;C;") == 1, empty
+    assert b"\x1b]133;C;\x07" in empty, empty
+    _assert_marked(second, command)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    "append",
+    ["PROMPT_COMMAND+=(h)", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"'],
+    ids=["array", "string"],
+)
+def test_prompt_command_appended_at_the_prompt(
+    bash: str, append: str, tmp_path: Path
+) -> None:
+    command = "echo OUT-$((1+1))"
+    _, first, second, third = _session(
+        bash, tmp_path, HOOKS, [append, command, command, command]
+    )
+
+    for ran in (first, second, third):
+        _assert_marked(ran, command)
