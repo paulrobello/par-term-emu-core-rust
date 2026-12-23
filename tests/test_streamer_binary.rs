@@ -635,3 +635,20 @@ async fn an_ended_session_stops_collecting_stats() {
     let count = stats_within(&mut socket, Duration::from_millis(4500)).await;
     assert!((1..=6).contains(&count), "{count} stats messages in 4.5 s");
 }
+
+#[tokio::test]
+async fn macro_viewers_are_sent_the_theme() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("true");
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path, "--theme", "dracula"]);
+    let (mut socket, _) = tokio_tungstenite::connect_async(&server.1)
+        .await
+        .expect("connect");
+    let theme = loop {
+        if let ServerMessage::Connected { theme, .. } = next_message(&mut socket).await {
+            break theme;
+        }
+    };
+    assert_eq!(theme.map(|t| t.name).as_deref(), Some("dracula"));
+}
