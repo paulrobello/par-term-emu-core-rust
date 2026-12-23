@@ -289,7 +289,7 @@ impl OutputProducer {
 }
 
 /// Decode all of `pending` except an unfinished sequence at its end.
-fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
+pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
     let mut end = 0;
     for chunk in pending.utf8_chunks() {
         end += chunk.valid().len();

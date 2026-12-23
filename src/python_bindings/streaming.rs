@@ -993,49 +993,10 @@ impl PyStreamingServer {
                 let mut buffer = utf8_buffer.lock();
                 buffer.extend_from_slice(data);
 
-                // Try to convert as much as possible to valid UTF-8
-                match std::str::from_utf8(&buffer) {
-                    Ok(valid_str) => {
-                        // All bytes are valid UTF-8
-                        let output = valid_str.to_string();
-                        buffer.clear();
-                        if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                            crate::debug_info!("STREAMING", "Output channel full, message dropped");
-                        }
-                    }
-                    Err(error) => {
-                        // Find how much is valid
-                        let valid_up_to = error.valid_up_to();
-
-                        if valid_up_to > 0 {
-                            // Send the valid portion
-                            let valid_str = std::str::from_utf8(&buffer[..valid_up_to])
-                                .expect("valid_up_to guarantees valid UTF-8");
-                            let output = valid_str.to_string();
-                            if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                                crate::debug_info!(
-                                    "STREAMING",
-                                    "Output channel full, message dropped"
-                                );
-                            }
-
-                            // Keep only the incomplete sequence for next time
-                            buffer.drain(..valid_up_to);
-                        }
-
-                        // If buffer gets too large (>100 bytes of invalid data),
-                        // it's probably not a partial sequence, flush it
-                        if buffer.len() > 100 {
-                            let output = String::from_utf8_lossy(&buffer).to_string();
-                            buffer.clear();
-                            if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                                crate::debug_info!(
-                                    "STREAMING",
-                                    "Output channel full, message dropped"
-                                );
-                            }
-                        }
-                    }
+                let output = crate::streaming::session::take_complete_utf8(&mut buffer);
+                if !output.is_empty() && output_sender.try_send(OutputChunk::plain(output)).is_err()
+                {
+                    crate::debug_info!("STREAMING", "Output channel full, message dropped");
                 }
             })
         };
@@ -2350,6 +2311,27 @@ assert term.wait_for_text('ready', timeout=5.0)
             py.detach(|| std::thread::sleep(Duration::from_millis(10)));
         }
         panic!("the user callback never saw {marker}");
+    }
+
+    /// BINDINGS-05: a byte that can never be UTF-8 is replaced at once, not
+    /// held back with everything after it.
+    #[test]
+    fn invalid_utf8_does_not_hold_back_later_output() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let mut client = py.detach(|| runtime.block_on(connect(&addr)));
+            term.get()
+                .session_for_test(|session| session.fire_output_callback(b"A\xffB"));
+            let seen = py.detach(|| runtime.block_on(receives(&mut client, "A\u{fffd}B")));
+            server.call_method0("shutdown").ok();
+            assert!(seen, "the viewer did not get the output");
+        });
     }
 
     #[test]
