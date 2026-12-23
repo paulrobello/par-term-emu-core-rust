@@ -606,15 +606,13 @@ impl Terminal {
     /// mark attaches: the cell before the cursor, or the cursor's own cell
     /// while a wrap is pending (the cursor stays on the character it wrote
     /// in the last column). A wide character's spacer resolves to the wide
-    /// character. `None` when there is no cell before the cursor.
+    /// character. `None` when there is no cell before the cursor on its row.
     fn last_written_cell(&self, cols: usize) -> Option<(usize, usize)> {
         let (col, row) = (self.cursor.col, self.cursor.row);
         let (prev_col, prev_row) = if self.pending_wrap {
             (col.min(cols - 1), row)
         } else if col > 0 {
             (col - 1, row)
-        } else if row > 0 {
-            (cols - 1, row - 1)
         } else {
             return None;
         };
@@ -648,7 +646,7 @@ impl Terminal {
         let codepoint_widths = self.unicode_state.codepoint_widths;
         let role = attach_role(c, codepoint_widths);
         if role == AttachRole::Mark {
-            // The cell of the character written last; at (0, 0) there is
+            // The cell of the character written last; in column 0 there is
             // nothing to attach to.
             let Some((target_col, target_row)) = self.last_written_cell(cols) else {
                 return true;
@@ -794,14 +792,11 @@ impl Terminal {
             return self.write_regional_indicator_first(c, cols);
         }
         // Check if previous cell is also a regional indicator (first half of a flag)
-        let (prev_col, prev_row) = if self.cursor.col > 0 {
-            (self.cursor.col - 1, self.cursor.row)
-        } else if self.cursor.row > 0 {
-            (cols - 1, self.cursor.row - 1)
-        } else {
-            // At position (0, 0), this is the first regional indicator
+        // A pair never spans rows.
+        if self.cursor.col == 0 {
             return self.write_regional_indicator_first(c, cols);
-        };
+        }
+        let (prev_col, prev_row) = (self.cursor.col - 1, self.cursor.row);
 
         // Check if previous cell is a regional indicator without a pair yet
         let should_combine = if let Some(prev_cell) = self.active_grid().get(prev_col, prev_row) {

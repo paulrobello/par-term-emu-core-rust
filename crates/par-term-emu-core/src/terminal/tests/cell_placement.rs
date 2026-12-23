@@ -50,3 +50,22 @@ fn a_widened_protected_character_keeps_a_protected_spacer() {
         assert!(spacer.flags.wide_char_spacer(), "{text:?}");
     }
 }
+
+#[test]
+fn regional_indicators_on_different_rows_do_not_pair() {
+    let term = run("\x1b[1;10H\u{1F1FA}\r\n\u{1F1F8}");
+    let first = term.active_grid().get(9, 0).unwrap();
+    assert!(!first.flags.wide_char(), "{first:?}");
+    assert_eq!(term.active_grid().get(0, 1).unwrap().c(), '\u{1F1F8}');
+}
+
+/// A mark after a line break has nothing on its own row to join.
+#[test]
+fn a_combining_mark_does_not_join_across_a_line_break() {
+    for mark in ["\u{301}", "\u{FE0F}"] {
+        let term = run(&format!("\x1b[1;10H\u{2764}\r\n{mark}"));
+        let above = term.active_grid().get(9, 0).unwrap();
+        assert!(above.combining.is_none(), "{mark:?}: {above:?}");
+        assert!(!above.flags.wide_char(), "{mark:?}: {above:?}");
+    }
+}
