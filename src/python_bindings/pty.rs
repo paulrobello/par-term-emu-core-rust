@@ -1154,12 +1154,15 @@ impl PyPtyTerminal {
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        // Kill process if still running. A forked child leaving the block
-        // shares the handle but does not own the process.
-        if self.spawner_pid.load(Ordering::SeqCst) == std::process::id()
-            && self.session().is_running()
-        {
-            let _ = self.kill(py);
+        // Kill the process if still running, or reap it if it has exited. A
+        // forked child leaving the block shares the handle but does not own
+        // the process.
+        if self.spawner_pid.load(Ordering::SeqCst) == std::process::id() {
+            if self.session().is_running() {
+                let _ = self.kill(py);
+            } else {
+                py.detach(|| self.inner.lock().reap_exited());
+            }
         }
         Ok(false) // Don't suppress exceptions
     }
@@ -1643,6 +1646,26 @@ mod gil_tests {
                 });
             });
         }
+    }
+
+    /// BINDINGS-01: leaving the block reaps a child that exited by itself.
+    #[test]
+    fn exit_reaps_a_child_that_exited_by_itself() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/usr/bin/true",))
+                .expect("spawn");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while term.get().session().is_running() {
+                assert!(Instant::now() < deadline, "no end of output");
+                py.detach(|| std::thread::sleep(Duration::from_millis(5)));
+            }
+            term.call_method1(py, "__exit__", (py.None(), py.None(), py.None()))
+                .expect("exit");
+            // The PID is reported until the child has been reaped.
+            assert_eq!(term.get().session().child_pid(), None);
+        });
     }
 
     /// RC-017: another Python thread gets the GIL while `wait()` blocks.

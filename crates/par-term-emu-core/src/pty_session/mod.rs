@@ -564,6 +564,10 @@ impl Drop for PtySession {
             }
         }
 
+        // A child that exited by itself has not been reaped. Last, because an
+        // exiting session leader stalls on macOS while its tty is open.
+        self.reap_exited();
+
         debug_log!("PTY_SHUTDOWN", "PtySession dropped");
     }
 }

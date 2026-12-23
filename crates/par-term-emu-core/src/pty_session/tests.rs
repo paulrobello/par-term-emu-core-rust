@@ -3369,3 +3369,27 @@ fn a_query_behind_blocked_host_input_does_not_stop_output() {
     let content = wait_for_text(&session, "ALLREAD");
     assert!(content.contains("ALLREAD"), "the child never finished");
 }
+
+/// BINDINGS-01: dropping a session reaps a child that exited by itself.
+#[cfg(unix)]
+#[test]
+fn drop_reaps_a_child_that_exited_by_itself() {
+    let mut session = new_test_session(80, 24, 100);
+    session.spawn("/usr/bin/true", &[]).expect("spawn");
+    let pid = session.child_pid().expect("pid") as libc::pid_t;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while session.is_running() {
+        assert!(std::time::Instant::now() < deadline, "no end of output");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(session);
+    let mut status = 0;
+    // SAFETY: `status` outlives the call.
+    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(
+        (waited, error),
+        (-1, Some(libc::ECHILD)),
+        "the child was left for this process to reap"
+    );
+}

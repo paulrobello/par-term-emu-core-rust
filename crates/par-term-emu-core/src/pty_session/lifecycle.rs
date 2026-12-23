@@ -1045,6 +1045,27 @@ impl PtySession {
         Ok(Some(code))
     }
 
+    /// Reap a child that has already exited, waiting briefly for a status
+    /// that lags the end of the output. A child that is still alive is left
+    /// alone and nothing is signalled. For teardown: no exit callback runs.
+    #[doc(hidden)]
+    pub fn reap_exited(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let mut record = self.reaped.lock();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while record.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => *record = Some(exit_code_of(child.as_mut(), &status)),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => break,
+            }
+        }
+    }
+
     /// Kill the process
     ///
     /// A no-op once the exit has been observed: the reaped PID is released
