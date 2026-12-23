@@ -151,13 +151,24 @@ pub(crate) type ClientTx = crossbeam_channel::Sender<String>;
 /// The receiving half of a control client's queue.
 pub(crate) type ClientRx = crossbeam_channel::Receiver<String>;
 
-/// The sending half of the persist worker's inbox: one `(origin, state)` per
-/// save request. A crossbeam channel so the worker can wait on it and on its
+/// The sending half of the persist worker's inbox: one `(number, origin,
+/// state)` per save request, numbered by [`collect_save`]. A crossbeam channel so the worker can wait on it and on its
 /// exit signal together, woken by a save and by nothing else.
-pub(crate) type PersistTx = crossbeam_channel::Sender<(SaveOrigin, PersistState)>;
+pub(crate) type PersistTx = crossbeam_channel::Sender<(u64, SaveOrigin, PersistState)>;
 
 /// The receiving half of the persist worker's inbox.
-pub(crate) type PersistRx = crossbeam_channel::Receiver<(SaveOrigin, PersistState)>;
+pub(crate) type PersistRx = crossbeam_channel::Receiver<(u64, SaveOrigin, PersistState)>;
+
+/// Collect a save capture and number it under one tree-lock hold. Captures
+/// finish off the lock and can reach the worker out of order; the number is
+/// their true order. It counts outside the tree, which `load-layout` replaces.
+pub(crate) fn collect_save(tree: &Mutex<MuxTree>) -> (u64, crate::mux::persist::PersistCapture) {
+    static CAPTURES: AtomicU64 = AtomicU64::new(1);
+    crate::mux::tree::with_tree(tree, |tree| {
+        let number = CAPTURES.fetch_add(1, Ordering::Relaxed);
+        (number, tree.collect_persist_capture())
+    })
+}
 
 /// A fresh client queue. Unbounded and lazily allocated, so an idle
 /// connection costs a few hundred bytes; depth is policed against
@@ -1451,13 +1462,21 @@ fn persist_worker_loop<W, R>(
     W: FnMut(SaveOrigin, PersistState, &Path) -> Result<(), crate::mux::persist::PersistError>,
     R: FnMut(),
 {
-    let mut write_newest = |mut newest: (SaveOrigin, PersistState)| {
-        // Coalesce: everything queued behind the newest arrival is strictly
-        // newer state; only the last needs writing.
-        while let Ok(later) = rx.try_recv() {
-            newest = later;
+    // The highest capture number handed to `write`.
+    let mut accepted = 0;
+    let mut write_newest = |mut newest: (u64, SaveOrigin, PersistState)| {
+        // Coalesce to the latest collected, which need not be the last to
+        // arrive: captures finish off the tree lock.
+        while let Ok(queued) = rx.try_recv() {
+            if queued.0 > newest.0 {
+                newest = queued;
+            }
         }
-        if let Err(err) = write(newest.0, newest.1, path) {
+        if newest.0 <= accepted {
+            return;
+        }
+        accepted = newest.0;
+        if let Err(err) = write(newest.1, newest.2, path) {
             log::error!("par-mux: state save to {} failed: {err}", path.display());
         }
         release();

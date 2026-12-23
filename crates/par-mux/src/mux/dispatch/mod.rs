@@ -22,9 +22,9 @@ use crate::mux::layout::SplitDirection;
 use crate::mux::pane::{MuxError, OutputSink, PaneFactory};
 use crate::mux::persist::SaveOrigin;
 use crate::mux::server::{
-    broadcast_layout_change, capture_range, layout_change_notification, pane_output_sink,
-    record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines, ClientTx, Clients,
-    OutputEpoch, PersistTx, ShutdownSignal,
+    broadcast_layout_change, capture_range, collect_save, layout_change_notification,
+    pane_output_sink, record_and_broadcast, replay_pane_exited_lines, replay_window_add_lines,
+    ClientTx, Clients, OutputEpoch, PersistTx, ShutdownSignal,
 };
 use crate::mux::tree::{MuxTree, SpawnPlan};
 use base64::Engine as _;
@@ -427,12 +427,12 @@ pub(super) fn format_expansion(format: &str, vars: &[(&str, &str)]) -> String {
 /// worker is gone; the shutdown save is the durability backstop.
 fn persist_state(ctx: &Ctx<'_>, persist: Option<&PersistTx>) {
     if let Some(tx) = persist {
-        let capture = ctx.tree.lock().collect_persist_capture();
+        let (number, capture) = collect_save(ctx.tree);
         // A failed capture sends nothing: the worker keeps the last good
         // state on disk rather than publishing a partial one.
         match capture.try_capture() {
             Ok(state) => {
-                let _ = tx.send((SaveOrigin::Command, state));
+                let _ = tx.send((number, SaveOrigin::Command, state));
             }
             Err(err) => log::warn!("par-mux: command save skipped: {err}"),
         }

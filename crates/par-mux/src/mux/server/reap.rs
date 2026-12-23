@@ -269,10 +269,10 @@ pub(super) fn reap_dead_panes(
         if let Some(tx) = persist {
             // Same off-lock capture discipline as the command path
             // (ARC-032): collect handles under the lock, walk grids after.
-            let capture = tree.lock().collect_persist_capture();
+            let (number, capture) = collect_save(tree);
             match capture.try_capture() {
                 Ok(state) => {
-                    let _ = tx.send((SaveOrigin::Reap, state));
+                    let _ = tx.send((number, SaveOrigin::Reap, state));
                 }
                 Err(err) => log::warn!("par-mux: reap save skipped: {err}"),
             }
