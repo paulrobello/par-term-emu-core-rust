@@ -216,7 +216,8 @@ fn size_reports_take_the_minimum_and_wake_only_on_a_move() {
             in_flight: None,
             client_fd: None,
         };
-        dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(issuer))
+        let issue = |line| issuer.send(line).is_ok();
+        dispatch_command(parse_command(line).unwrap(), &ctx, None, Some(&issue))
     };
     let extent = || {
         let guard = tree.lock();
@@ -4447,11 +4448,12 @@ fn new_session_detached_does_not_tell_the_issuer_it_switched() {
     };
     let (tx, rx) = crate::mux::server::client_channel();
     let told = |line: &str| {
+        let issue = |line| tx.send(line).is_ok();
         assert_ok(&dispatch_command(
             parse_command(line).unwrap(),
             &ctx,
             None,
-            Some(&tx),
+            Some(&issue),
         ));
         rx.try_iter()
             .collect::<Vec<String>>()

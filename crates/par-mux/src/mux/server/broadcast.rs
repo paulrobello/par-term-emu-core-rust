@@ -135,7 +135,7 @@ pub(super) fn dispatch_contained(
     command: crate::mux::command::MuxCommand,
     ctx: &Ctx<'_>,
     persist: Option<&PersistTx>,
-    issuer: Option<&ClientTx>,
+    issuer: Option<&crate::mux::dispatch::Issuer<'_>>,
 ) -> String {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         dispatch_command(command, ctx, persist, issuer)

@@ -1704,7 +1704,11 @@ fn dispatch_issued(
                 in_flight: None,
                 client_fd: None,
             };
-            dispatch_command(command, &ctx, persist, issuer)
+            let issue = issuer.map(|tx| move |line| tx.send(line).is_ok());
+            let issue = issue
+                .as_ref()
+                .map(|f| f as &crate::mux::dispatch::Issuer<'_>);
+            dispatch_command(command, &ctx, persist, issue)
         }
         Err(err) => emit_block(command_number, &err, false),
     }

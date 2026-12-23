@@ -1287,10 +1287,15 @@ impl Connection {
             client_fd: self.client_fd,
         };
         let dispatch_started = std::time::Instant::now();
-        // Dispatch writes its issuer-only lines to a scratch queue, so that
-        // they are charged like any other reply.
-        let (issuer, issued) = client_channel();
-        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&issuer));
+        // Issuer-only lines are replies too: charged and item-bounded, and
+        // queued where dispatch emits them, ahead of any newer broadcast.
+        let refused = std::cell::Cell::new(false);
+        let issue = |line| {
+            let queued = self.enqueue(line).is_ok();
+            refused.set(refused.get() || !queued);
+            queued
+        };
+        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&issue));
         if dispatch_started.elapsed() > Duration::from_millis(100) {
             par_term_emu_core::debug_log!(
                 "MUX",
@@ -1311,11 +1316,7 @@ impl Connection {
                 summarize_line(line)
             );
         }
-        if issued
-            .try_iter()
-            .chain([reply])
-            .any(|item| self.enqueue(item).is_err())
-        {
+        if refused.get() || self.enqueue(reply).is_err() {
             return Flow::Close;
         }
         self.registration
@@ -2118,6 +2119,32 @@ mod reply_charge_tests {
             assert!(rx.len() >= 2, "{name}: {} items", rx.len());
             assert_eq!(charged, rx.len(), "{name}: items charged / items queued");
         }
+    }
+
+    /// An issuer-only line is queued where dispatch emits it, ahead of the
+    /// save: queued later, it would land behind a newer broadcast. The
+    /// rendezvous channel holds the command inside its persist step.
+    #[test]
+    fn an_issuer_only_line_is_queued_before_the_command_saves() {
+        let (mut connection, rx) = connection();
+        let (persist_tx, persist_rx) = crossbeam_channel::bounded(0);
+        connection.persist = Some(persist_tx);
+        let command = std::thread::spawn(move || {
+            connection.on_line("new-session -s t".into());
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let item = rx
+                .recv_deadline(deadline)
+                .expect("%session-changed is queued while the save is pending");
+            if item.starts_with("%session-changed") {
+                break;
+            }
+        }
+        persist_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the save was still pending");
+        command.join().expect("command thread");
     }
 
     #[test]
