@@ -56,8 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: every reply line counts against the client's reply limit, a FIFO in
   the state directory can no longer hang startup or saving, and a pane accepts
   reports from at most 32 sources until its claim is released.
-- par-mux attach: passthrough no longer reads a temp-file image ahead of the
-  host terminal, which is left to read it.
+- par-mux attach: passthrough no longer deletes a temp-file image before the
+  host terminal reads it. It reads the image too, so its cursor follows, and
+  leaves the file in place.
 
 ### Changed
 - `StreamingServer::set_theme` (Rust) also updates existing sessions, so
@@ -97,8 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terminal clear it before the seed and after a respawn.
 - Snapshots keep hyperlinks, character sets and unfinished escape sequences. A
   pane restarted after a daemon restart starts with default modes, pen
-  attributes and tab stops. The restore sequence no longer leaves history on the screen after a
-  narrowing resize, and it and the styled exports keep underline colors.
+  attributes and tab stops. The restore sequence no longer leaves history on
+  the screen after a narrowing resize, and it and the styled exports keep
+  underline colors.
 - Images stay with their screen, their scroll region and their line in the
   scrollback. Deleting an animated Kitty image frees its animation, and
   animation frames count against the output memory budget.
