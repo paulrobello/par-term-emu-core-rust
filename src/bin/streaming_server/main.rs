@@ -1405,9 +1405,9 @@ fn build_config(
         send_initial_screen: true,
         keepalive_interval: args.keepalive,
         // Audit SEC-001: fail closed — clients connect read-only unless the
-        // operator passes --read-write. Macro playback stays structurally
-        // read-only: it has no PTY writer, so --read-write is a no-op there.
-        default_read_only: !args.read_write,
+        // operator passes --read-write. Macro playback is always read-only,
+        // so a viewer cannot resize or select in the demo every viewer sees.
+        default_read_only: !args.read_write || args.macro_file.is_some(),
         enable_http: args.enable_http,
         web_root: args.web_root.clone(),
         initial_cols: cols,

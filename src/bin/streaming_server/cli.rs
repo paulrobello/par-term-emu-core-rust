@@ -225,7 +225,8 @@ pub struct Args {
     /// Fail-closed (audit SEC-001): clients connect read-only unless this
     /// flag is passed, so a no-auth loopback server cannot be typed into by
     /// every local user. On shared hosts combine --read-write with
-    /// --api-key or HTTP Basic Auth so input stays authenticated.
+    /// --api-key or HTTP Basic Auth so input stays authenticated. Ignored
+    /// with --macro-file: macro viewers are always read-only.
     #[arg(long)]
     pub read_write: bool,
 

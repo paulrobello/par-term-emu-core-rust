@@ -652,3 +652,32 @@ async fn macro_viewers_are_sent_the_theme() {
     };
     assert_eq!(theme.map(|t| t.name).as_deref(), Some("dracula"));
 }
+
+/// `--read-write` does not let a viewer change the playback terminal.
+#[tokio::test]
+async fn macro_viewers_stay_read_only() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_events(
+        "- type: key\n  key: 'stty size; echo D$((1))NE'\n  timestamp: 3000\n\
+         - type: key\n  key: enter\n  timestamp: 3000",
+    );
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path, "--read-write"]);
+    let (mut socket, _) = tokio_tungstenite::connect_async(&server.1)
+        .await
+        .expect("connect");
+    let (readonly, mut streamed) = loop {
+        if let ServerMessage::Connected {
+            readonly,
+            initial_screen,
+            ..
+        } = next_message(&mut socket).await
+        {
+            break (readonly, initial_screen.unwrap_or_default());
+        }
+    };
+    assert_eq!(readonly, Some(true));
+    send(&mut socket, ClientMessage::resize(20, 5)).await;
+    read_until(&mut socket, &mut streamed, "D1NE\r").await;
+    assert!(streamed.contains("24 80"), "resized: {streamed:?}");
+}
