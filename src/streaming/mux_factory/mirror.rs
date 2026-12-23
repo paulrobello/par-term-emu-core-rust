@@ -12,7 +12,10 @@ use crate::mux::{connect_local_stream, LocalStream};
 use crate::streaming::apply_inline_image;
 use crate::streaming::protocol::{ServerMessage, MAX_INLINE_IMAGE_BYTES};
 use crate::streaming::server::StreamingServer;
-use crate::streaming::session::{default_tab_stops, OutputChunk, StreamSessionState, RESIZE_UNIT};
+use crate::streaming::session::{
+    default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
+    RESIZE_UNIT,
+};
 use crate::terminal::Terminal;
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
@@ -756,6 +759,8 @@ fn apply_workspace_target(
         term.set_title(target.title.clone());
         retitled = old_title != target.title;
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
+        // What the replay raised is not news to anyone.
+        term.poll_events();
         // The re-seed's export generation re-arms the fence: chunks the
         // daemon stamped at or before this replay are on the screen just
         // applied, and their late fan-out dispatch must not double-feed
@@ -864,7 +869,21 @@ fn apply_workspace_target(
             server.send_to_session(session_id, cwd_changed_message(&update));
         }
     }
-    let restore = link.terminal.read().export_screen_restore_sequence();
+    // The reset drops the viewers' images, so the new pane's follow it, as
+    // in the lag resync.
+    let session = link
+        .session
+        .read()
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade);
+    let (restore, images) = {
+        let term = link.terminal.read();
+        let images = session.map_or_else(Vec::new, |session| {
+            session.graphics_replay(&term, usize::MAX)
+        });
+        let restore = term.export_screen_restore_sequence();
+        (trim_history(restore, screen_frame_budget()), images)
+    };
     if resized {
         // Queued behind any output and resize still on its way out.
         send_chunk(
@@ -872,10 +891,10 @@ fn apply_workspace_target(
             OutputChunk::resize(target.cols as u16, target.rows as u16),
         );
     }
+    // Queued, so an old pane's title or badge still on its way cannot land
+    // after these.
     if retitled {
-        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
-            server.send_to_session(session_id, ServerMessage::title(target.title));
-        }
+        send_chunk(link, OutputChunk::event(ServerMessage::title(target.title)));
     }
     // The old pane's partial UTF-8 and parser state cannot carry over.
     link.pending_utf8.lock().clear();
@@ -884,15 +903,16 @@ fn apply_workspace_target(
     let mut badge = "";
     if had_badge {
         badge = "\x1b]1337;SetBadgeFormat=\x07";
-        if let Some(server) = server.as_ref().and_then(std::sync::Weak::upgrade) {
-            server.send_to_session(session_id, ServerMessage::badge_changed(None));
-        }
+        send_chunk(link, OutputChunk::event(ServerMessage::badge_changed(None)));
     }
     forward(
         link,
         format!("\x1bc{tabs}{RESET_COLORS}{badge}{restore}").as_bytes(),
         None,
     );
+    for image in images.into_iter().rev() {
+        send_chunk(link, OutputChunk::event(ServerMessage::from(image)));
+    }
 }
 
 /// A screen replay's history lines, oldest first, and everything after them.
@@ -995,10 +1015,11 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         batches.push(term.process_deferred(seeded.as_bytes()));
         term.drain_responses();
         let ingested = ingest_graphics_seed(&mut term, &graphics);
+        term.poll_events();
         // Cut and counted under the lock, for a joiner's snapshot.
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
-        let restore = term.export_screen_restore_sequence();
+        let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
         let push = format!("\x1bc{tabs}{restore}{kept}");
         (ingested, chunk_for(link, push.as_bytes(), None))
     };
@@ -1554,12 +1575,6 @@ mod retarget_tests {
             },
         );
 
-        let mut told = false;
-        while let Ok(msg) = messages.rx.try_recv() {
-            told |= matches!(msg, ServerMessage::BadgeChanged { badge: None });
-        }
-        assert!(told, "a message viewer is told the badge is gone");
-
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
             let broadcaster = {
@@ -1571,6 +1586,11 @@ mod retarget_tests {
             session.shutdown("done".into());
             broadcaster.await.expect("broadcaster");
         });
+        let mut told = false;
+        while let Ok(msg) = messages.rx.try_recv() {
+            told |= matches!(msg, ServerMessage::BadgeChanged { badge: None });
+        }
+        assert!(told, "a message viewer is told the badge is gone");
 
         let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
         let plain = (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in);

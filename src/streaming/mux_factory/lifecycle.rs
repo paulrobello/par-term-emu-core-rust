@@ -333,6 +333,8 @@ impl SessionFactory for MuxSessionFactory {
         // copies would double every reply.
         terminal.drain_responses();
         let seed_ids = ingest_graphics_seed(&mut terminal, &seed_graphics);
+        // What the replay raised is not news to anyone.
+        terminal.poll_events();
         let terminal = Arc::new(RwLock::new(terminal));
 
         let writer = Arc::new(Mutex::new(Some(writer)));
