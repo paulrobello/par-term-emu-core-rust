@@ -51,11 +51,13 @@ struct QueueShared {
 #[derive(Default)]
 struct QueueState {
     chunks: VecDeque<Vec<u8>>,
-    /// Device-query replies, written ahead of `chunks`.
+    /// Device-query replies. They take turns with `chunks`.
     replies: VecDeque<Vec<u8>>,
     reply_bytes: usize,
     /// Set from the first dropped reply until one is accepted again.
     reply_overflow: bool,
+    /// Whether the last thing popped was a reply.
+    replied_last: bool,
     /// No more chunks are accepted.
     closed: bool,
     /// A kill is in progress: senders wait for its outcome.
@@ -110,11 +112,17 @@ impl QueueShared {
     fn pop(&self) -> Option<(Vec<u8>, bool)> {
         let mut state = self.state.lock();
         loop {
-            if let Some(reply) = state.replies.pop_front() {
-                state.reply_bytes -= reply.len();
-                return Some((reply, true));
+            // Alternate while both wait: a child that keeps asking must not
+            // starve host input, nor a long input queue its replies.
+            if !(state.replied_last && !state.chunks.is_empty()) {
+                if let Some(reply) = state.replies.pop_front() {
+                    state.reply_bytes -= reply.len();
+                    state.replied_last = true;
+                    return Some((reply, true));
+                }
             }
             if let Some(chunk) = state.chunks.pop_front() {
+                state.replied_last = false;
                 self.changed.notify_all();
                 return Some((chunk, false));
             }
@@ -858,6 +866,31 @@ impl PtySession {
 mod tests {
     use super::*;
     use crate::debug::test_support::{install_facade_capture, lock_facade};
+
+    /// BINDINGS-03: replies that keep arriving do not starve host input,
+    /// and each side stays in order.
+    #[test]
+    fn a_stream_of_replies_does_not_starve_host_input() {
+        let shared = QueueShared::default();
+        let mut sent = 0u8;
+        let mut reply = |shared: &QueueShared| {
+            sent += 1;
+            shared.push_reply(vec![b'r', sent]);
+        };
+        reply(&shared);
+        reply(&shared);
+        for chunk in [b"h1", b"h2", b"h3"] {
+            assert!(shared.push(chunk.to_vec()));
+        }
+        let mut popped = Vec::new();
+        for _ in 0..6 {
+            popped.push(shared.pop().expect("open").0);
+            // The child never stops asking.
+            reply(&shared);
+        }
+        let expected: [&[u8]; 6] = [b"r\x01", b"h1", b"r\x02", b"h2", b"r\x03", b"h3"];
+        assert_eq!(popped, expected);
+    }
 
     /// The enqueue path logs the write synchronously (QA-005): an
     /// in-memory writer stands in for the tty, and the PTY_WRITE record
