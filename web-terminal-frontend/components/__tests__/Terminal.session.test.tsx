@@ -279,3 +279,111 @@ describe('window title', () => {
     expect(document.title).toBe(PAGE);
   });
 });
+
+describe('output a hidden tab cannot draw', () => {
+  const MIB = 'x'.repeat(1024 * 1024);
+  let hidden = true;
+  let frames: FrameRequestCallback[] = [];
+  const show = () =>
+    act(() => {
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+  const flood = (n: number) =>
+    act(() => { for (let i = 0; i < n; i += 1) cb().onOutput?.(MIB); });
+  const output = (data: string) => act(() => { cb().onOutput?.(data); });
+  const refresh = (content: string) =>
+    act(() => {
+      cb().onRefresh?.({ cols: 80, rows: 24, screenContent: new TextEncoder().encode(content) } as never);
+    });
+  /** Run the animation frames held back while the tab was hidden. */
+  const drawn = () => {
+    act(() => { for (const frame of frames.splice(0)) frame(0); });
+    return xterm.writes.join('');
+  };
+
+  function start() {
+    mount();
+    greet();
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn));
+    sent.length = 0;
+    xterm.writes.length = 0;
+  }
+
+  beforeEach(() => {
+    hidden = true;
+    frames = [];
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('is dropped past a limit, and one refresh is asked for when the tab shows', () => {
+    start();
+    flood(100);
+    expect(cases()).toEqual([]);
+    show();
+    show();
+    expect(cases()).toEqual(['refresh']);
+    output('still stale');
+    expect(drawn()).toBe('');
+
+    refresh('SCREEN');
+    output('after');
+    expect(drawn()).toMatch(/SCREEN.*after$/s);
+  });
+
+  it('forgets the modes a dropped or discarded reset turned off', () => {
+    start();
+    act(() => { cb().onModeChanged?.('mouse_normal', true); });
+    flood(100);
+    output('\x1bc');
+    refresh('SCREEN');
+    expect(drawn()).not.toContain('?1000h');
+  });
+
+  it('asks at once on a visible tab', () => {
+    hidden = false;
+    start();
+    flood(20);
+    expect(cases()).toEqual(['refresh']);
+  });
+
+  it('keeps only the newest refresh', () => {
+    start();
+    refresh('FIRST');
+    refresh('SECOND');
+    expect(drawn()).not.toContain('FIRST');
+    expect(xterm.writes.join('')).toContain('SECOND');
+  });
+
+  it('does not count the snapshot against the limit', () => {
+    start();
+    refresh('y'.repeat(1024 * 1024));
+    for (let i = 0; i < 3; i += 1) flood(1);
+    show();
+    expect(cases()).toEqual([]);
+    expect(drawn().length).toBeGreaterThan(4 * 1024 * 1024);
+  });
+
+  it('draws again after an oversized snapshot is refused', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    start();
+    flood(100);
+    refresh('a'.repeat(1024 * 1024 + 1));
+    xterm.writes.length = 0;
+    output('later');
+    expect(drawn()).toBe('later');
+  });
+
+  it('starts over on a new connection', () => {
+    start();
+    flood(100);
+    greet();
+    xterm.writes.length = 0;
+    output('new session');
+    expect(drawn()).toBe('new session');
+    sent.length = 0;
+    show();
+    expect(cases()).toEqual([]);
+  });
+});

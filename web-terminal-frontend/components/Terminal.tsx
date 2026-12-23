@@ -183,6 +183,10 @@ const sharedDecoder = new TextDecoder();
 // Maximum snapshot size (1MB) to prevent UI freeze from large payloads
 const MAX_SNAPSHOT_SIZE = 1024 * 1024;
 
+// Most output held for the next frame. A hidden tab gets no animation frames,
+// so without a limit the queue grows with whatever the pane prints.
+const MAX_QUEUED_CHARS = 4 * 1024 * 1024;
+
 // Border colours until the server's theme arrives: the initial xterm theme
 // above, as a border theme.
 const DEFAULT_BORDER_THEME: BorderTheme = {
@@ -246,6 +250,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   const writeQueueRef = useRef<WriteQueue | null>(null);
   if (writeQueueRef.current === null) writeQueueRef.current = new WriteQueue();
   const rafIdRef = useRef<number | null>(null);
+  // Queued output was dropped: the screen is out of date until a refresh.
+  const staleRef = useRef(false);
+  // A hidden tab asks for that refresh when it shows again.
+  const refreshDueRef = useRef(false);
   const applyBorderItemRef = useRef<(item: Extract<QueueItem, { kind: 'borders' }>) => void>(() => {});
 
   // Cell borders (lib/cell-border-grid.ts): one grid per xterm buffer,
@@ -394,14 +402,46 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     );
   }, []);
 
+  const forgetDropped = useCallback(() => {
+    staleRef.current = false;
+    refreshDueRef.current = false;
+  }, []);
+
+  // Drop the queued output and have the server send the screen instead.
+  const dropQueuedOutput = useCallback((next: string) => {
+    const dropped = writeQueueRef.current?.clear() ?? [];
+    staleRef.current = true;
+    // A reset among the dropped output turned the input modes off; the
+    // refresh content restores the ones that are still on.
+    if ([next, ...dropped.map((item) => (item.kind === 'write' && !item.restore ? item.data : ''))].some((data) => data.includes('\x1bc'))) {
+      inputModesRef.current.clear();
+    }
+    const warning = dropped.find((item) => item.kind === 'write' && item.warning);
+    if (warning?.kind === 'write') droppedWarningRef.current = warning.data;
+    if (document.hidden) refreshDueRef.current = true;
+    else connectionRef.current?.send(createRefreshMessage());
+  }, []);
+
   // Queue a write (or a cell border update, after the writes already
   // queued) and schedule the flush that applies it.
   const queueWrite = useCallback((item: QueueItem) => {
+    const restore = item.kind === 'write' && item.restore;
+    // Nothing applies to a screen that is missing output.
+    if (staleRef.current && !restore) {
+      if (item.kind === 'write' && item.data.includes('\x1bc')) inputModesRef.current.clear();
+      return;
+    }
+    // One large write on an empty queue is bounded by the message size.
+    const queued = writeQueueRef.current?.pendingChars ?? 0;
+    if (item.kind === 'write' && !restore && queued > 0 && queued + item.data.length > MAX_QUEUED_CHARS) {
+      dropQueuedOutput(item.data);
+      return;
+    }
     writeQueueRef.current?.push(item);
     if (!rafIdRef.current) {
       rafIdRef.current = requestAnimationFrame(flushWrites);
     }
-  }, [flushWrites]);
+  }, [flushWrites, dropQueuedOutput]);
 
   // Queue server output; consecutive writes coalesce into one per frame.
   const bufferWrite = useCallback((data: string) => {
@@ -949,6 +989,14 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
 
     window.addEventListener('orientationchange', handleOrientationChange);
 
+    const handleVisibilityChange = () => {
+      if (document.hidden || !refreshDueRef.current) return;
+      refreshDueRef.current = false;
+      // Not sendWrite: a read-only viewer asks for the screen too.
+      connectionRef.current?.send(createRefreshMessage());
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     // Terminal input goes through connectionRef so it works across reconnects.
     // Nothing typed is drawn here: only the server knows whether the tty echoes.
     term.parser.registerOscHandler(MODE_RESTORE_OSC, (data) => {
@@ -1007,6 +1055,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       clearTimeout(resizeTimeout);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       termElement?.removeEventListener('paste', handlePaste, true);
       onDataDisposable.dispose();
       onBinaryDisposable.dispose();
@@ -1104,6 +1153,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onDecodeError: (reason) => {
           const warning = `\r\n\x1b[1;33mWarning: a server message was dropped (${reason})\x1b[0m\r\n`;
           xtermRef.current?.write(warning);
+          // The dropped message may have been the awaited refresh.
+          forgetDropped();
           // Without Connected nothing else would ask for the screen.
           const connection = connectionRef.current;
           const term = xtermRef.current;
@@ -1185,6 +1236,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // may still hold unparsed output that term.reset() would not drop;
           // CAN ends a sequence that output cut off.
           writeQueueRef.current?.clear();
+          forgetDropped();
           term.write(`\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
           normalBordersRef.current?.clear();
           altBordersRef.current?.clear();
@@ -1236,6 +1288,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           debugLog(`Snapshot length: ${snapshotLength} bytes`);
           debugLog('============================');
 
+          forgetDropped();
           // Guard against oversized snapshots that could freeze the UI
           if (snapshotLength > MAX_SNAPSHOT_SIZE) {
             console.error(`Snapshot too large (${snapshotLength} bytes), rejecting to prevent UI freeze`);
@@ -1243,6 +1296,12 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             return;
           }
 
+          // The snapshot covers everything still queued.
+          const unwritten = writeQueueRef.current?.clear() ?? [];
+          const warning = unwritten.find((item) => item.kind === 'write' && item.warning);
+          if (warning?.kind === 'write') droppedWarningRef.current = warning.data;
+          const undrawn = unwritten.flatMap((item) => (item.kind === 'write' && item.image ? [item.image] : []));
+          pendingGraphicsRef.current = [...undrawn, ...pendingGraphicsRef.current];
           // The snapshot is laid out for the server's grid; match it first.
           applyServerSize(term, refresh.cols, refresh.rows, applyingServerSizeRef, warnedServerSizeRef);
           liveImagesRef.current?.screenReset();
@@ -1254,14 +1313,14 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // bracket as this page's own list (which older servers rely on).
           // The reset is part of the stream, so it lands after the output
           // already queued; CAN ends a sequence that output cut off.
-          queueWrite({ kind: 'write', data: `\x18${RESTORE_BEGIN}\x1bc` });
+          queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}\x1bc` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
-            queueWrite({ kind: 'write', data: content });
+            queueWrite({ kind: 'write', restore: true, data: content });
           }
           reappliedModesRef.current = new Set(inputModesRef.current);
           const modes = [...inputModesRef.current].map((mode) => INPUT_MODE_SEQUENCES[mode]).join('');
-          queueWrite({ kind: 'write', data: `${modes}${RESTORE_END}` });
+          queueWrite({ kind: 'write', restore: true, data: `${modes}${RESTORE_END}` });
           // Late-joiner graphic replay renders after the screen restore (it
           // resets the terminal); one render only, then the stash clears so
           // resize-triggered refreshes never re-draw the frames.
@@ -1269,10 +1328,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           pendingGraphicsRef.current = [];
           for (const frame of pending) {
             const seq = inlineImageSequence(frame);
-            if (seq) queueWrite({ kind: 'write', data: seq });
+            if (seq) queueWrite({ kind: 'write', restore: true, image: frame, data: seq });
           }
           if (droppedWarningRef.current) {
-            queueWrite({ kind: 'write', data: droppedWarningRef.current });
+            queueWrite({ kind: 'write', warning: true, data: droppedWarningRef.current });
             droppedWarningRef.current = '';
           }
           // Scroll to bottom to ensure cursor is visible
@@ -1395,7 +1454,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     }
 
     connectionRef.current.connect();
-  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, setAccess, sendWrite, fitsPane]);
+  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, forgetDropped, setAccess, sendWrite, fitsPane]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();
