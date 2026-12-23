@@ -38,6 +38,9 @@ if shopt extdebug | grep on > /dev/null; then
 fi
 
 PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
+# These stay shell variables, so a nested shell keeps the prompt of its own
+# startup files. One inherited from an older integration is still exported.
+unset PAR_TERM_EMU_ORIG_PS1 PAR_TERM_EMU_PREV_PS1
 PAR_TERM_EMU_PREV_PS1="$PS1"
 
 # Install bash-preexec for precmd/preexec support
@@ -367,7 +370,7 @@ __par_term_emu_preexec() {
 
     # Restore PS1 if we modified it
     if [ -n "${PAR_TERM_EMU_ORIG_PS1+xxx}" -a "$PS1" = "$PAR_TERM_EMU_PREV_PS1" ]; then
-      export PS1="$PAR_TERM_EMU_ORIG_PS1"
+      PS1="$PAR_TERM_EMU_ORIG_PS1"
     fi
 
     par_term_emu_ran_preexec="yes"
@@ -387,7 +390,7 @@ function __par_term_emu_prompt_command () {
 
     # Save original PS1 on first run
     if [ -z "${PAR_TERM_EMU_ORIG_PS1+xxx}" ]; then
-      export PAR_TERM_EMU_ORIG_PS1="$PS1"
+      PAR_TERM_EMU_ORIG_PS1="$PS1"
     fi
 
     # Allow dynamic PS1 generation
@@ -397,7 +400,7 @@ function __par_term_emu_prompt_command () {
 
     # Update ORIG_PS1 if user changed PS1
     if [[ "$PS1" != "$PAR_TERM_EMU_PREV_PS1" ]]; then
-      export PAR_TERM_EMU_ORIG_PS1="$PS1"
+      PAR_TERM_EMU_ORIG_PS1="$PS1"
     fi
 
     # Get prompt prefix (with exit code)
@@ -412,8 +415,8 @@ function __par_term_emu_prompt_command () {
     par_term_emu_print_state_data
 
     # Build PS1 with markers
-    export PS1="\[$par_term_emu_prompt_prefix_value\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
-    export PAR_TERM_EMU_PREV_PS1="$PS1"
+    PS1="\[$par_term_emu_prompt_prefix_value\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
+    PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 
 # Install our functions

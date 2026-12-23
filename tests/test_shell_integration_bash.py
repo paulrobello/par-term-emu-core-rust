@@ -269,3 +269,20 @@ def test_existing_debug_trap_keeps_running(
     assert b"U=last-arg\r\n" in underscore, underscore
     assert b"\x1b]133;D;1\x07" in ran, ran
     _assert_marked(again, "echo OUT-$((1+1))")
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_nested_shell_keeps_its_own_prompt(bash: str, tmp_path: Path) -> None:
+    (tmp_path / "inner").write_text(f'PS1="INNER> "\nsource "{SCRIPT}"\n')
+    # An outer shell running an older copy of the script exports these.
+    stale = {"PAR_TERM_EMU_ORIG_PS1": "STALE> ", "PAR_TERM_EMU_PREV_PS1": "$ "}
+    nested, env = _session(
+        bash,
+        tmp_path,
+        "",
+        [f'{bash} --noprofile --rcfile "$HOME/inner" -i', "env | grep '_PS[1]=' ; :"],
+        env=stale,
+    )
+
+    assert b"INNER> \x1b]133;B\x07" in nested, nested
+    assert b"_PS1=" not in env.split(b"\r\n", 1)[1], env
