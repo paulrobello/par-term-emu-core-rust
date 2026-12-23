@@ -1130,14 +1130,10 @@ impl Connection {
         // connection stays open (it has not latched yet).
         if first_byte == Some(b'{') {
             return Flow::after_send(
-                self.tx
-                    .send("{\"error\":\"line is not valid UTF-8\"}\n".to_string()),
+                self.enqueue("{\"error\":\"line is not valid UTF-8\"}\n".to_string()),
             );
         }
-        Flow::after_send(
-            self.tx
-                .send(emit_block(command_number, "line is not valid UTF-8", false)),
-        )
+        Flow::after_send(self.enqueue(emit_block(command_number, "line is not valid UTF-8", false)))
     }
 
     /// One line, two grammars: [`parse_line`] classifies. A hook report is
@@ -1197,7 +1193,7 @@ impl Connection {
             return if malformed {
                 self.enqueue_final(&reply)
             } else {
-                Flow::after_send(self.tx.send(reply))
+                Flow::after_send(self.enqueue(reply))
             };
         }
         let (reply, broadcast) = crate::mux::hooks::handle_report(report, &self.tree);
@@ -1291,7 +1287,10 @@ impl Connection {
             client_fd: self.client_fd,
         };
         let dispatch_started = std::time::Instant::now();
-        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
+        // Dispatch writes its issuer-only lines to a scratch queue, so that
+        // they are charged like any other reply.
+        let (issuer, issued) = client_channel();
+        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&issuer));
         if dispatch_started.elapsed() > Duration::from_millis(100) {
             par_term_emu_core::debug_log!(
                 "MUX",
@@ -1312,7 +1311,11 @@ impl Connection {
                 summarize_line(line)
             );
         }
-        if self.enqueue(reply).is_err() {
+        if issued
+            .try_iter()
+            .chain([reply])
+            .any(|item| self.enqueue(item).is_err())
+        {
             return Flow::Close;
         }
         self.registration
@@ -1498,7 +1501,8 @@ impl Connection {
         // gap — a load-slowed export loses markers that raced it while the
         // check compared two equal post-export loads).
         let before = self.output_epoch.get();
-        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), Some(&self.tx));
+        // A seed replay has no issuer-only lines: the reply is all it queues.
+        let reply = dispatch_contained(command, &ctx, self.persist.as_ref(), None);
         // Resolve the re-export handle before any clients lock is taken. A pane that resolved
         // for the dispatch but vanished since keeps the first reply — an
         // error block, whose ordering is irrelevant.
@@ -2043,6 +2047,106 @@ mod replay_lock_order_tests {
                 .expect("both threads finish; a timeout here is a tree/clients deadlock");
         }
         flood.join().expect("flood thread");
+    }
+}
+
+/// Every reply line a connection's reader queues is charged to its ledger
+/// and held to the item bound, so a client that never reads stops being read.
+#[cfg(test)]
+mod reply_charge_tests {
+    use super::*;
+
+    fn connection() -> (Connection, ClientRx) {
+        let mut tree = MuxTree::new(Box::new(crate::mux::dispatch::tests::DeadPaneFactory));
+        tree.new_session("s", 80, 24).expect("session");
+        let (tx, rx) = client_channel();
+        let connection = Connection {
+            client_id: 7,
+            tree: Arc::new(Mutex::new(tree)),
+            clients: Arc::default(),
+            persist: None,
+            shutdown: None,
+            config: None,
+            layouts_dir: None,
+            tx,
+            queued: Arc::default(),
+            evicted: Arc::default(),
+            replies: Arc::default(),
+            registration: Registration {
+                done: false,
+                announced: false,
+                abort: Some(ConnectionAbort::none()),
+                live_pane_output: false,
+            },
+            command_number: 0,
+            stream: None,
+            #[cfg(unix)]
+            poll_input: None,
+            #[cfg(not(windows))]
+            stream_ended_at: None,
+            #[cfg(not(windows))]
+            stream_checked_at: std::time::Instant::now(),
+            hook_only: false,
+            output_epoch: Arc::default(),
+            peer: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        (connection, rx)
+    }
+
+    #[test]
+    fn every_queued_reply_line_is_charged_to_the_ledger() {
+        let cases: [(&str, &[u8]); 4] = [
+            ("undecodable line", b"\xff\n\xff\n"),
+            ("undecodable JSON line", b"{\xff\n{\xff\n"),
+            (
+                "hook on a read-only stream",
+                b"observe-pane -t %0\n{}\n{}\n",
+            ),
+            ("replay verb", b"window-add-replay -t $0\n"),
+        ];
+        for (name, input) in cases {
+            let (mut connection, rx) = connection();
+            // Registration replays the held panes once; drain that first.
+            connection.serve(&mut std::io::Cursor::new(b"version\n".to_vec()));
+            while let Ok(item) = rx.try_recv() {
+                connection.replies.dequeued(&item);
+            }
+            connection.serve(&mut std::io::Cursor::new(input.to_vec()));
+            let charged = connection.replies.backlog.lock().pending.len();
+            assert!(rx.len() >= 2, "{name}: {} items", rx.len());
+            assert_eq!(charged, rx.len(), "{name}: items charged / items queued");
+        }
+    }
+
+    #[test]
+    fn undecodable_lines_from_a_client_that_does_not_read_are_bounded() {
+        let (mut connection, rx) = connection();
+        let lines = CLIENT_QUEUE_MAX_ITEMS + 1000;
+        let input = b"\xff\n".repeat(lines);
+        let replies = Arc::clone(&connection.replies);
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        let reader = std::thread::spawn(move || {
+            connection.serve(&mut std::io::Cursor::new(input));
+            let _ = done_tx.send(());
+        });
+        // The reader either closes at the item bound or parks on the bytes.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while done_rx.try_recv().is_err() && replies.backlog.lock().bytes <= CLIENT_QUEUE_BYTES {
+            assert!(
+                Instant::now() < deadline,
+                "the reader neither closed nor parked"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            rx.len() <= CLIENT_QUEUE_MAX_ITEMS,
+            "{} replies queued for a client that reads none",
+            rx.len()
+        );
+        replies.close();
+        reader.join().expect("reader thread");
     }
 }
 
