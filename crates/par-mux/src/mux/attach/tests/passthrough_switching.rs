@@ -619,3 +619,29 @@ fn a_reset_color_is_not_set_again() {
         ""
     );
 }
+
+/// A held-dead pane reached by a switch shows its exit and can be respawned.
+#[test]
+fn a_switch_to_a_held_dead_pane_shows_the_exit_and_respawns() {
+    let (rx, mut session) = scripted_passthrough(
+        "pt-dead",
+        &[
+            (
+                "list-commands",
+                "list-commands\nclient-snapshot v1\nfeatures replay-held-state\n",
+            ),
+            ("client-snapshot -t @0", "snapshot 1\npane %1 sh"),
+            ("pane-info -t %1", "%1 @0 80x24 exited=3"),
+        ],
+    );
+    session.switch_to_pane("%1");
+    assert_eq!(session.exited, Some(Some(3)));
+    assert!(session.status_line().contains("exited 3"));
+    let _ = rx.try_iter().count();
+    assert!(!session.route_bytes(&[0x02, b'r']));
+    let lines: Vec<String> = rx.try_iter().collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("respawn-pane -t %1")),
+        "{lines:?}"
+    );
+}

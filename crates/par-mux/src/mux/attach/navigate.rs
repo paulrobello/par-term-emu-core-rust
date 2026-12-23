@@ -153,6 +153,9 @@ impl Session {
         self.exited = None;
         self.dead_reset = false;
         self.resync();
+        // The snapshot refresh carries no exit fact, and this pane's exit
+        // may have been announced while another was shown.
+        self.read_pane_info();
         self.refresh_status();
         self.draw_status();
     }

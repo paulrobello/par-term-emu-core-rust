@@ -265,24 +265,32 @@ impl Session {
         true
     }
 
-    /// The legacy per-fact re-read: pane-info, the session owner scan,
-    /// the workspace roster, pane-title, list-agents.
-    fn refresh_status_legacy(&mut self) -> bool {
-        if let Some(row) = self
+    /// The shown pane's window and exit state from `pane-info`. False when
+    /// the daemon does not know the pane.
+    pub(super) fn read_pane_info(&mut self) -> bool {
+        let Some(reply) = self
             .conn
             .send_checked(&format!("pane-info -t {}", self.pane))
             .ok()
             .filter(|reply| reply.ok)
-            .and_then(|reply| {
-                reply
-                    .body
-                    .first()
-                    .and_then(|l| crate::mux::ipc::PaneInfoRow::parse(l))
-            })
+        else {
+            return false;
+        };
+        if let Some(row) = reply
+            .body
+            .first()
+            .and_then(|l| crate::mux::ipc::PaneInfoRow::parse(l))
         {
             self.window = row.window;
             self.exited = row.exited;
         }
+        true
+    }
+
+    /// The legacy per-fact re-read: pane-info, the session owner scan,
+    /// the workspace roster, pane-title, list-agents.
+    fn refresh_status_legacy(&mut self) -> bool {
+        self.read_pane_info();
         self.session_name.clear();
         self.session_id = None;
         if let Ok(reply) = self.conn.send_checked("list-sessions") {
@@ -523,11 +531,8 @@ impl Session {
         };
         self.conn = conn;
         let _replay = self.conn.drain_pending_events();
-        if self
-            .conn
-            .send_checked(&format!("pane-info -t {}", self.pane))
-            .is_ok_and(|reply| reply.ok)
-        {
+        // The exit state too: it may have changed while disconnected.
+        if self.read_pane_info() {
             self.resync();
             self.refresh_status();
             self.draw_status();
