@@ -532,3 +532,33 @@ async fn a_macro_blocked_on_input_does_not_stop_ctrl_c() {
         "still running 10 s after SIGINT"
     );
 }
+
+/// Macro mode takes the same signals as the other modes.
+#[tokio::test]
+async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_file("echo h''i");
+    let path = file.path().to_str().expect("path");
+    let mut server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, mut streamed) = join(&server.1).await;
+    read_until(&mut socket, &mut streamed, "hi").await;
+    signal_server(&server, libc::SIGHUP);
+    assert!(
+        !exits_within(&mut server, Duration::from_secs(1)).await,
+        "SIGHUP ended the server"
+    );
+    signal_server(&server, libc::SIGTERM);
+    let told = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if let Message::Binary(data) = frame {
+                if let Ok(ServerMessage::Shutdown { .. }) = decode_server_message(&data) {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(told, Ok(true), "no Shutdown message");
+    assert!(exits_within(&mut server, Duration::from_secs(10)).await);
+}

@@ -19,7 +19,6 @@ use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::signal;
 use tokio::sync::mpsc;
 use tokio::time;
 use tracing::{error, info, warn};
@@ -349,11 +348,9 @@ impl ServerState {
             .context("Failed to start the terminal event forwarder")?;
         }
 
-        // Wait for either Ctrl+C or PTY exit (when restart is disabled)
+        // Wait for either a shutdown signal or PTY exit (when restart is disabled)
         tokio::select! {
-            _ = signal::ctrl_c() => {
-                info!("Received shutdown signal");
-            }
+            result = crate::wait_for_shutdown_signal() => result?,
             _ = status_handle => {
                 // PTY exited and restart is disabled
                 info!("Shell exited, shutting down server");
