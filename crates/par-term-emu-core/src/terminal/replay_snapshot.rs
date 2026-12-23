@@ -39,6 +39,25 @@ pub struct SavedDecState {
     pub char_protected: bool,
 }
 
+/// The character sets in effect: the G0 and G1 designations and the shift.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CharsetSnapshot {
+    /// Charset designated to G0
+    pub g0: Charset,
+    /// Charset designated to G1
+    pub g1: Charset,
+    /// Slot invoked into GL: 0 = G0, 1 = G1
+    pub active_g: u8,
+}
+
+impl CharsetSnapshot {
+    #[cfg(feature = "serde")]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A DECSC save of one screen.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -140,6 +159,22 @@ pub struct TerminalSnapshot {
     pub underline_color: Option<Color>,
     /// Current cell attribute flags
     pub flags: CellFlags,
+
+    /// Character sets in effect at capture
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "CharsetSnapshot::is_default")
+    )]
+    pub charsets: CharsetSnapshot,
+    /// The escape sequence and UTF-8 character received in part, as
+    /// [`Terminal::unfinished_sequence`] then
+    /// [`Terminal::unfinished_character`]. Output buffered by a synchronized
+    /// update (DEC 2026) is not captured.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub unfinished_input: Vec<u8>,
 
     // --- Saved colors and attributes ---
     /// Saved foreground color
@@ -250,6 +285,7 @@ impl TerminalSnapshot {
             + title_size
             + border_size
             + link_size
+            + self.unfinished_input.len()
     }
 }
 
@@ -290,6 +326,9 @@ impl Terminal {
             .map_or(0, |id| id.get());
         let hyperlinks = self.captured_links(&grid, &alt_grid, open_hyperlink_id);
 
+        let mut unfinished_input = self.unfinished_sequence();
+        unfinished_input.extend_from_slice(self.unfinished_character());
+
         let mut snap = TerminalSnapshot {
             timestamp: crate::text_utils::unix_millis(),
             cols,
@@ -320,6 +359,12 @@ impl Terminal {
             bg: self.attrs.bg,
             underline_color: self.attrs.underline_color,
             flags: self.attrs.flags,
+            charsets: CharsetSnapshot {
+                g0: self.charset_state.g0_charset,
+                g1: self.charset_state.g1_charset,
+                active_g: self.charset_state.active_g,
+            },
+            unfinished_input,
             saved_dec: self.saved_state[0].saved_dec,
             saved_fg: self.saved_state[0].saved_fg,
             saved_bg: self.saved_state[0].saved_bg,
@@ -469,6 +514,12 @@ impl Terminal {
         self.clamp_restored_margins();
         self.tab_stops = snap.tab_stops;
         self.pending_wrap = snap.pending_wrap;
+        self.charset_state.g0_charset = snap.charsets.g0;
+        self.charset_state.g1_charset = snap.charsets.g1;
+        self.charset_state.active_g = snap.charsets.active_g.min(1);
+        self.charset_state.rep_char = None;
+        // Input this terminal had in progress belongs to the replaced state.
+        self.resume_unfinished_input(&snap.unfinished_input);
 
         // The whole screen just changed under any damage-driven renderer
         // (QA-150), and the snapshot's alt-screen flag may have made the
@@ -499,6 +550,8 @@ impl Terminal {
     pub fn restore_for_new_process(&mut self, snap: TerminalSnapshot) {
         let mut snap = snap;
         snap.open_hyperlink_id = 0;
+        snap.charsets = CharsetSnapshot::default();
+        snap.unfinished_input.clear();
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
         self.alt_grid.clear();
@@ -562,6 +615,8 @@ mod tests {
             saved_cursor: None,
             hyperlinks: Vec::new(),
             open_hyperlink_id: 0,
+            charsets: CharsetSnapshot::default(),
+            unfinished_input: Vec::new(),
             border_sets: Vec::new(),
             border_id: 0,
             saved_border_id: 0,

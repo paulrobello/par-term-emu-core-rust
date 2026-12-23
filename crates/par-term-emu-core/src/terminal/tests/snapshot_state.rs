@@ -62,3 +62,63 @@ fn the_link_table_is_optional_in_a_snapshot_file() {
     assert_eq!(new.content().lines().next(), old.content().lines().next());
     assert_eq!(link_at(&new, 0, 0), None);
 }
+
+/// Replay from a snapshot taken between `before` and `after` shows what the
+/// live terminal shows.
+#[track_caller]
+fn replays_like_live(before: &[u8], after: &[u8]) {
+    let mut live = Terminal::new(20, 4);
+    live.process(before);
+    let snapshot = live.capture_snapshot();
+    let mut replay = Terminal::new(20, 4);
+    replay.restore_from_snapshot(snapshot);
+    live.process(after);
+    replay.process(after);
+    let name = String::from_utf8_lossy(before).into_owned();
+    assert_eq!(replay.content(), live.content(), "{name:?}");
+    assert_eq!(replay.attrs.fg, live.attrs.fg, "{name:?}");
+}
+
+#[test]
+fn replay_keeps_the_character_sets() {
+    replays_like_live(b"\x1b(0", b"qqx");
+    replays_like_live(b"\x1b)0\x0e", b"qqx\x0fq");
+}
+
+#[test]
+fn replay_finishes_the_input_in_progress() {
+    replays_like_live(b"\x1b[3", b"1mX");
+    replays_like_live(b"a\x1b", b"[31mX");
+    replays_like_live(b"\x1b]0;ti", b"tle\x07X");
+    replays_like_live(b"\x1bP$", b"qm\x1b\\X");
+    replays_like_live(b"a\x1b_", b"Gi=1,a=q;AAAA\x1b\\X");
+    replays_like_live(b"a\x1b_Gi=1,a=q;AA", b"AA\x1b\\X");
+    replays_like_live(b"a\x1b_Gi=1,a=q;AAAA\x1b", b"\\X");
+    replays_like_live(&"é漢".as_bytes()[..3], &"é漢".as_bytes()[3..]);
+    replays_like_live(b"\x1b]0;\xc3", b"\xa9\x07X");
+}
+
+/// The bytes are file input: only a sequence still open is fed back.
+#[test]
+fn replay_runs_no_complete_sequence_from_a_snapshot() {
+    for hostile in [
+        &b"EVIL"[..],
+        b"\x1b[2JEVIL",
+        b"\x1b]0;x\x07EVIL",
+        b"\x1b[3\r\nEVIL",
+        b"\x1b_Ga=q,i=1;AAAA\x1b\\",
+        b"\x1b_Ga=q\x1b\x1b\\EVIL",
+        b"\x1bP$qm\x1b\\",
+        b"\x1b[6n",
+    ] {
+        let mut snapshot = Terminal::new(20, 4).capture_snapshot();
+        snapshot.unfinished_input = hostile.to_vec();
+        let mut replay = Terminal::new(20, 4);
+        replay.restore_from_snapshot(snapshot);
+        let name = String::from_utf8_lossy(hostile).into_owned();
+        assert_eq!(replay.content().trim(), "", "{name:?}");
+        assert!(replay.drain_responses().is_empty(), "{name:?}");
+        replay.process(b"ok");
+        assert_eq!(replay.content().trim(), "ok", "{name:?}");
+    }
+}
