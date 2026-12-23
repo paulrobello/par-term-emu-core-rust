@@ -10,6 +10,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
+/// cap: Seconds a send to a viewer may go without the socket accepting a byte.
 /// Longest a send may go without the socket accepting a byte. The keepalive
 /// deadline is used when it is shorter.
 const MAX_SEND_STALL_SECS: u64 = 60;
