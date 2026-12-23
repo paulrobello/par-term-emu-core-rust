@@ -908,6 +908,9 @@ pub struct PyStreamingServer {
     /// Held for a whole `shutdown()`, so a second caller returns only once
     /// the first has finished. Taken only without the GIL.
     stopping: parking_lot::Mutex<()>,
+    /// The process that owns the runtime. A forked child has none of its
+    /// threads, so nothing there may wait on it.
+    owner_pid: u32,
     resize_rx: Option<ResizeReceiver>,
 }
 
@@ -1010,6 +1013,7 @@ impl PyStreamingServer {
                 listener: Some((pty_terminal.clone().unbind(), listener)),
             }),
             stopping: parking_lot::Mutex::new(()),
+            owner_pid: std::process::id(),
             resize_rx: Some(resize_rx),
         })
     }
@@ -1733,6 +1737,10 @@ impl PyStreamingServer {
     ///     assert server.client_count() == 0
     ///     ```
     fn shutdown(&self, py: Python<'_>, reason: String) -> PyResult<()> {
+        // The server is the parent's, and so may be the locks.
+        if std::process::id() != self.owner_pid {
+            return Ok(());
+        }
         py.detach(|| {
             let _turn = self.stopping.lock();
             if let Some(stop) = self.take_running(reason) {
@@ -1814,6 +1822,18 @@ impl PyStreamingServer {
 #[cfg(feature = "streaming")]
 impl Drop for PyStreamingServer {
     fn drop(&mut self) {
+        if std::process::id() != self.owner_pid {
+            // Leak it all, as `PtySession` does: dropping would wait for
+            // threads that exist only in the parent.
+            let state = self.state.get_mut();
+            std::mem::forget((
+                state.server.take(),
+                state.runtime.take(),
+                state.serve_task.take(),
+                state.listener.take(),
+            ));
+            return;
+        }
         if let Some(stop) = self.take_running("Server dropped".to_string()) {
             Python::attach(|py| py.detach(stop));
         }
@@ -2388,6 +2408,49 @@ assert term.wait_for_text('ready', timeout=5.0)
             server.call_method0("shutdown").ok();
             term.call_method0("kill").ok();
             assert!(arrived, "the input was lost");
+        });
+    }
+
+    /// BINDINGS-07: a forked child that drops the server it inherited, or
+    /// shuts it down, returns instead of waiting on threads it does not have.
+    #[test]
+    fn a_forked_child_can_exit_holding_a_server() {
+        Python::attach(|py| {
+            for leave in ["server.shutdown('x')", "del server"] {
+                let term = py
+                    .get_type::<PyPtyTerminal>()
+                    .call1((80, 24))
+                    .expect("terminal")
+                    .cast_into::<PyPtyTerminal>()
+                    .expect("type");
+                let globals = pyo3::types::PyDict::new(py);
+                globals.set_item("server", server(py, &term)).expect("bind");
+                globals.set_item("leave", leave).expect("bind");
+                py.run(
+                    c"
+import os, signal, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+pid = os.fork()
+if pid == 0:
+    exec(leave)
+    os._exit(0)
+deadline = time.monotonic() + 10
+done = 0
+while not done and time.monotonic() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    time.sleep(0.01)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+server.shutdown('x')
+assert done, 'the forked child hung'
+assert status == 0, status
+",
+                    Some(&globals),
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("{leave}: {e}"));
+            }
         });
     }
 
