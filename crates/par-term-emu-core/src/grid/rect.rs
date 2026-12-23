@@ -92,14 +92,13 @@ impl Grid {
             }
         }
 
-        let mut buffer_idx = 0;
+        // The buffer holds `width` cells a row, more than are written when
+        // the destination is cut at the right edge.
         for row in dst_top..=dst_bottom {
             for col in dst_left..=dst_right {
-                if buffer_idx < buffer.len() {
-                    if let Some(cell) = self.get_mut(col, row) {
-                        *cell = buffer[buffer_idx].clone();
-                    }
-                    buffer_idx += 1;
+                let index = (row - dst_top) * width + (col - dst_left);
+                if let (Some(source), Some(cell)) = (buffer.get(index), self.get_mut(col, row)) {
+                    *cell = source.clone();
                 }
             }
             // A source edge that cut a wide pair copies one lone half; blank

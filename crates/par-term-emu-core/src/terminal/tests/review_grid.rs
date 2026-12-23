@@ -61,6 +61,18 @@ fn an_erase_below_or_above_ends_the_soft_wrap_of_what_it_erased() {
 }
 
 #[test]
+fn a_rectangle_copy_cut_at_the_edge_keeps_its_rows_aligned() {
+    let mut term = Terminal::new(8, 5);
+    term.process(b"abcdefgh\r\nABCDEFGH\x1b[1;1;2;8;1;4;3;1$v");
+    let row = |n: usize| {
+        let line: String = term.grid().row(n).unwrap().iter().map(|c| c.c).collect();
+        line
+    };
+    assert_eq!(row(3), "  abcdef");
+    assert_eq!(row(4), "  ABCDEF");
+}
+
+#[test]
 fn a_saved_full_line_cursor_stays_after_its_text_across_a_widening() {
     for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
         for (before, after) in [(10, 20), (10, 11)] {
