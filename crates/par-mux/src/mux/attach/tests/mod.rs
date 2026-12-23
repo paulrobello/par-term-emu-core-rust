@@ -17,6 +17,7 @@ mod handshake;
 mod help_and_sidebar;
 mod management_chords;
 mod panels_and_reload;
+mod passthrough_keys;
 mod passthrough_switching;
 mod prefix_and_resync;
 mod replay_fence;
@@ -244,6 +245,8 @@ fn management_session(tag: &str) -> (std::sync::mpsc::Receiver<(String, String)>
         resize_mode: false,
         flash: None,
         paste: PasteTracker::default(),
+        keys: Default::default(),
+        reporting: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,
@@ -334,6 +337,8 @@ fn scripted_passthrough(
         resize_mode: false,
         flash: None,
         paste: PasteTracker::default(),
+        keys: Default::default(),
+        reporting: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,
@@ -370,6 +375,8 @@ fn passthrough_session(conn: conn::AttachConn, window: &str, pane: &str) -> Sess
         resize_mode: false,
         flash: None,
         paste: PasteTracker::default(),
+        keys: Default::default(),
+        reporting: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,

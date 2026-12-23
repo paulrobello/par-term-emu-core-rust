@@ -1507,14 +1507,14 @@ fn rich_like_payload(chunks: usize) -> Vec<u8> {
 }
 
 /// Strip the passthrough client's own status draws from a host capture:
-/// each is one `ESC7 … ESC8 ESC[r;cH` run written between whole `%output`
+/// each is one `ESC7 … ESC8 … ESC[r;cH` run written between whole `%output`
 /// chunks, so what remains is exactly the pane bytes the client forwarded.
 #[cfg(unix)]
 fn strip_status_draws(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i..].starts_with(b"\x1b7\x1b[1;") {
+        if bytes[i..].starts_with(b"\x1b7\x1b[?6l") {
             if let Some(close) = bytes[i..].windows(2).position(|w| w == b"\x1b8") {
                 let mut j = i + close + 2;
                 if bytes[j..].starts_with(b"\x1b[") {

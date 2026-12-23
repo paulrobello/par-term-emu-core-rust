@@ -20,33 +20,6 @@ impl Session {
         ));
     }
 
-    /// Resize-mode byte routing: arrow CSI sequences (`ESC [ A..D`) send
-    /// one resize step for the focused pane (`resize-pane -t <pane>
-    /// -L|-R|-U|-D <step>`, the wire's relative form); `q`/Enter exit; any
-    /// other byte exits the mode and is reprocessed by the normal router
-    /// (the key that cancelled still does its job). Returns true on
-    /// detach.
-    pub(super) fn route_resize_bytes(&mut self, bytes: &[u8]) -> bool {
-        let mut index = 0;
-        while index < bytes.len() {
-            match &bytes[index..] {
-                [0x1b, b'[', dir, ..] if (b'A'..=b'D').contains(dir) => {
-                    self.resize_step_cmd(*dir);
-                    index += 3;
-                }
-                _ => {
-                    let exits = matches!(bytes[index], b'q' | b'\r');
-                    self.resize_mode = false;
-                    index += usize::from(exits);
-                    // The remainder — including the cancelling byte unless
-                    // it was a clean exit key — routes normally.
-                    return self.route_bytes(&bytes[index..]);
-                }
-            }
-        }
-        false
-    }
-
     /// One resize step in the arrow's direction: the wire's relative form
     /// (`resize-pane -t <pane> -U <step>` etc.). Best-effort — the
     /// daemon's repaint rides the pane's %output stream either way.

@@ -340,6 +340,8 @@ fn reload_chord_rebinds_prefix_and_sends_reload_config() {
         resize_mode: false,
         flash: None,
         paste: PasteTracker::default(),
+        keys: Default::default(),
+        reporting: Default::default(),
         output_fence: None,
         history_shown: Default::default(),
         dead_reset: false,

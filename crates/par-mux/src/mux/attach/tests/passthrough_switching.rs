@@ -477,3 +477,145 @@ fn status_line_strips_control_characters() {
         "{line:?}"
     );
 }
+
+fn output(pane: &str, data: &[u8]) -> TmuxNotification {
+    TmuxNotification::Output {
+        pane_id: pane.to_string(),
+        data: data.to_vec(),
+        generation: None,
+    }
+}
+
+fn host_bytes() -> String {
+    String::from_utf8_lossy(&HOST_BYTES.take()).into_owned()
+}
+
+/// A switch takes back the reporting the pane being left asked for, and sets
+/// what the pane being shown asked for, whether it asked while shown or
+/// hidden.
+#[test]
+fn a_pane_switch_moves_the_hosts_reporting_with_the_pane() {
+    let (_rx, mut session) = scripted_passthrough("pt-report", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(
+        &output("%0", b"\x1b[?2048h\x1b[?2031h\x1b[>4;1m\x1b[>1u"),
+        &mut dirty,
+    );
+    let _ = host_bytes();
+
+    session.switch_to_pane("%1");
+    let left = host_bytes();
+    let replay = left.find("\x1b[2J").expect("a replay");
+    for off in ["\x1b[<99u", "\x1b[>4m", "\x1b[?2048l", "\x1b[?2031l"] {
+        assert!(
+            left.find(off).is_some_and(|at| at < replay),
+            "{off:?} precedes the replay: {left:?}"
+        );
+    }
+    for on in ["\x1b[?2048h", "\x1b[?2031h", "\x1b[>4;1m", "\x1b[>1u"] {
+        assert!(!left.contains(on), "{on:?} is not %1's: {left:?}");
+    }
+
+    // %0 turns pixel mouse reports on while hidden, split across two chunks.
+    session.handle_event(&output("%0", b"\x1b[?10"), &mut dirty);
+    session.handle_event(&output("%0", b"16h"), &mut dirty);
+    let _ = host_bytes();
+
+    session.switch_to_pane("%0");
+    let back = host_bytes();
+    let replay = back.find("\x1b[2J").expect("a replay");
+    for on in [
+        "\x1b[?2048h",
+        "\x1b[?2031h",
+        "\x1b[?1016h",
+        "\x1b[>4;1m",
+        "\x1b[>1u",
+    ] {
+        assert!(
+            back.rfind(on).is_some_and(|at| at > replay),
+            "{on:?} follows the replay: {back:?}"
+        );
+    }
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 1);
+    assert_eq!(session.emulator.terminal().modify_other_keys_mode(), 1);
+
+    // The same pane again keeps what it has.
+    session.switch_to_pane("%0");
+    assert!(!host_bytes().contains("\x1b[>4m"));
+
+    // A replacement process starts with nothing.
+    session.switch_to_pane("%1");
+    session.handle_event(
+        &TmuxNotification::PaneRespawned {
+            pane_id: "%0".to_string(),
+        },
+        &mut dirty,
+    );
+    let _ = host_bytes();
+    session.switch_to_pane("%0");
+    assert!(!host_bytes().contains("\x1b[?2048h"));
+}
+
+/// The shadow of a resized pane still honors the application's pop, so a
+/// later switch does not set flags the application turned off.
+#[test]
+fn a_pop_after_a_resize_leaves_no_flags_to_restore() {
+    let (_rx, mut session) = scripted_passthrough("pt-pop", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(&output("%0", b"\x1b[>1u"), &mut dirty);
+    session.redraw_at_grid((90, 30), true);
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 1);
+    session.handle_event(&output("%0", b"\x1b[<u"), &mut dirty);
+    assert_eq!(session.emulator.terminal().keyboard_flags(), 0);
+}
+
+/// A pane's colors are taken back with the switch away and set again on the
+/// return, resizes in between included; a replacement process has none.
+#[test]
+fn a_panes_colors_leave_and_return_with_it() {
+    let (_rx, mut session) = scripted_passthrough("pt-colors", &[]);
+    let mut dirty = StatusDirty(false);
+    session.handle_event(
+        &output("%0", b"\x1b]11;#400000\x07\x1b]4;1;#00ff00\x07"),
+        &mut dirty,
+    );
+    session.redraw_at_grid((90, 30), true);
+    let _ = host_bytes();
+
+    session.switch_to_pane("%1");
+    let left = host_bytes();
+    assert!(left.contains("\x1b]111"), "{left:?}");
+    assert!(!left.contains("#400000"), "{left:?}");
+
+    session.switch_to_pane("%0");
+    let back = host_bytes();
+    let replay = back.find("\x1b[2J").expect("a replay");
+    for on in ["\x1b]11;#400000", "\x1b]4;1;#00ff00"] {
+        assert!(
+            back.rfind(on).is_some_and(|at| at > replay),
+            "{on:?} follows the replay: {back:?}"
+        );
+    }
+
+    session.handle_event(
+        &TmuxNotification::PaneRespawned {
+            pane_id: "%0".to_string(),
+        },
+        &mut dirty,
+    );
+    let _ = host_bytes();
+    session.switch_to_pane("%1");
+    session.switch_to_pane("%0");
+    assert!(!host_bytes().contains("#400000"));
+}
+
+/// A pane that reset a color itself leaves nothing to set again.
+#[test]
+fn a_reset_color_is_not_set_again() {
+    let mut term = par_term_emu_core::terminal::Terminal::new(10, 2);
+    term.process(b"\x1b]11;#400000\x07\x1b]111\x07\x1b]110\x07\x1b]104\x07\x1b]112\x07");
+    assert_eq!(
+        String::from_utf8_lossy(&crate::mux::attach::reporting::colors(&term)),
+        ""
+    );
+}

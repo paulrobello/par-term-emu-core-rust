@@ -59,12 +59,14 @@ pub mod fuzz_support {
 // `Session` impl is split by concern into `pump`, `actions`, `navigate`,
 // and `status_row`.
 mod actions;
+mod keys;
 mod lifecycle;
 mod navigate;
 mod panels;
 mod picker;
 mod prefs;
 mod pump;
+pub(crate) mod reporting;
 mod settings_write;
 mod sound;
 mod status_row;
@@ -319,6 +321,11 @@ fn run_inner(
     // every exit path — including error/panic unwind. The chords were
     // resolved (and any malformed one reported) before this point.
     let guard = TerminalGuard::enter();
+    // Pane bytes reach the host, titles included.
+    if guard.entered() {
+        write_host(TITLE_SAVE);
+        TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let probe = if guard.entered() && chords.cell_borders != "off" {
         conn::probe_host_terminal(conn::ProbeQueries {
@@ -473,6 +480,10 @@ struct Session {
     /// Bracketed-paste tracking over the raw stdin stream: pasted bytes
     /// skip the prefix scan.
     paste: PasteTracker,
+    /// A partial key sequence and the keys whose release is still due.
+    keys: keys::KeyState,
+    /// What the panes shown so far asked the host to report.
+    reporting: reporting::Reporting,
 }
 
 /// The bracketed-paste opener a host in DECSET 2004 mode sends.
@@ -583,6 +594,8 @@ impl Session {
             resize_mode: false,
             flash: None,
             paste: PasteTracker::default(),
+            keys: Default::default(),
+            reporting: Default::default(),
             output_fence: None,
             history_shown: Default::default(),
             dead_reset: false,
@@ -602,12 +615,13 @@ impl Session {
                 data,
                 generation,
             } if *pane_id == self.pane => {
+                // A replay carries none of these, so covered output counts.
+                self.reporting.shown.feed(data);
                 if self.replay_covers(*generation) {
                     return true;
                 }
                 self.emulator.feed(data);
                 self.note_host_tabs();
-                let mut stdout = std::io::stdout().lock();
                 let filtered;
                 let data = if self
                     .conn
@@ -618,8 +632,7 @@ impl Session {
                 } else {
                     data
                 };
-                let _ = write_all_blocking(&mut stdout, data);
-                let _ = stdout.flush();
+                write_host(data);
                 // The startup repaint flood (the daemon's re-fit repaint
                 // after the handshake's size report lands, amplified by
                 // ConPTY) can wipe the one-shot startup status draw. Output
@@ -639,6 +652,8 @@ impl Session {
                 // carries.
                 self.output_fence = None;
                 self.reset_dead_process();
+                self.emulator.feed(PANE_LOOKS_OFF);
+                self.reporting.shown = Default::default();
                 self.dead_reset = true;
                 status_dirty.mark();
             }
@@ -647,6 +662,8 @@ impl Session {
                 if !std::mem::take(&mut self.dead_reset) {
                     self.reset_dead_process();
                 }
+                self.emulator.feed(PANE_LOOKS_OFF);
+                self.reporting.shown = Default::default();
                 self.exited = None;
                 self.output_fence = None;
                 self.border_queries = Default::default();
@@ -659,6 +676,11 @@ impl Session {
             // Its history starts over, whenever it is next shown.
             TmuxNotification::PaneRespawned { pane_id } => {
                 self.history_shown.remove(pane_id);
+                self.reporting.restart(pane_id);
+            }
+            TmuxNotification::PaneExited { pane_id, .. } => self.reporting.restart(pane_id),
+            TmuxNotification::Output { pane_id, data, .. } => {
+                self.reporting.feed_hidden(pane_id, data);
             }
             TmuxNotification::PaneTitleChanged { pane_id, title } if *pane_id == self.pane => {
                 self.pane_title = title.clone();
@@ -691,57 +713,7 @@ impl Session {
     /// Turn off on the host what the shown pane's finished process turned on.
     fn reset_dead_process(&self) {
         let reset = dead_process_reset(self.emulator.terminal().is_alt_screen_active());
-        let mut stdout = std::io::stdout().lock();
-        let _ = write_all_blocking(&mut stdout, &reset);
-        let _ = stdout.flush();
-    }
-
-    /// Route one stdin burst through the prefix scanner and the chunked
-    /// forwarder. Returns true if the burst detached.
-    fn route_bytes(&mut self, bytes: &[u8]) -> bool {
-        if self.resize_mode {
-            // Resize mode owns the burst: arrows resize, exits hand the
-            // remainder back to the normal router (the key that cancelled
-            // still does its job).
-            return self.route_resize_bytes(bytes);
-        }
-        let mut to_send: Vec<u8> = Vec::with_capacity(bytes.len());
-        let mut detached = false;
-        let mut index = 0;
-        while index < bytes.len() {
-            let mut byte = bytes[index];
-            index += 1;
-            let in_paste = self.paste.in_paste;
-            self.paste.observe(byte);
-            if in_paste {
-                // A paste body is text, never a chord.
-                to_send.push(byte);
-                continue;
-            }
-            match self.prefix_chord_byte(byte) {
-                Some(folded) => byte = folded,
-                None => continue,
-            }
-            if self.prefix_pending {
-                self.prefix_pending = false;
-                detached |= self.prefix_chord(byte, bytes, &mut index, &mut to_send);
-            } else if byte == self.prefix {
-                self.prefix_pending = true;
-            } else {
-                to_send.push(byte);
-            }
-        }
-        // A held-dead focused pane takes no bytes: the daemon answers every
-        // send-keys to it with the NotStartedError %error, and the pane's
-        // own PTY write would echo the bytes into its frozen screen either
-        // way. Drop the run (the user sees the (exited N) status cue and a
-        // respawn hint instead of their typing polluting the frozen view);
-        // prefix chords already routed above, so detach/respawn still work.
-        if self.exited.is_some() && !to_send.is_empty() {
-            return detached;
-        }
-        self.send_chunked(&to_send);
-        detached
+        write_host(&reset);
     }
 
     /// A non-ASCII chord key (IME / CJK input): the same rule as render
@@ -783,91 +755,6 @@ impl Session {
         } else {
             Some(byte)
         }
-    }
-
-    /// The key after a pending prefix. `rest` is the burst and `index`
-    /// the position after `byte` (an arrow chord consumes up to two more
-    /// bytes). Bytes that forward go to `to_send`. Returns true when the
-    /// chord detaches.
-    fn prefix_chord(
-        &mut self,
-        byte: u8,
-        rest: &[u8],
-        index: &mut usize,
-        to_send: &mut Vec<u8>,
-    ) -> bool {
-        if byte == 0x1b && rest[*index..].starts_with(&PASTE_START[1..]) {
-            // A paste opener cancels the pending prefix (tmux's
-            // rule); the marker forwards as the pane's framing.
-            to_send.push(byte);
-            return false;
-        }
-        if byte == self.prefix {
-            // prefix prefix: forward the prefix byte itself
-            // (tmux's rule for typing a literal C-b).
-            to_send.push(self.prefix);
-            return false;
-        }
-        if byte == 0x1b {
-            // ESC + a printable that is not a CSI/SS3 opener (or `<`) is an
-            // Alt chord: bound runs, unbound is consumed.
-            if let Some(&alt) = rest.get(*index) {
-                if alt.is_ascii_graphic() && !matches!(alt, b'[' | b'O' | b'<') {
-                    *index += 1;
-                    if let Some(key) = self.management_command(ChordKey {
-                        key: alt,
-                        alt: true,
-                    }) {
-                        self.passthrough_management(key);
-                    }
-                    return false;
-                }
-            }
-            // An arrow chord: collect the rest of the CSI sequence.
-            let taken = rest[*index..].iter().take(2).copied().collect::<Vec<u8>>();
-            *index += taken.len();
-            self.prefix_arrow(&taken);
-            return false;
-        }
-        // The reload chord matches by byte BEFORE the fixed
-        // command table: it is configurable, so it cannot be a
-        // static table arm, and the default (C-r, 0x12) does not
-        // collide with respawn (`r`, 0x72).
-        if byte == self.reload_key {
-            self.reload_config();
-            return false;
-        }
-        // The management chords match by byte BEFORE the fixed
-        // command table: they are configurable, so they cannot be
-        // static arms, and the defaults (`%`, `"`, `x`, `c`) are
-        // consumed unbound by the table today.
-        if let Some(key) = self.management_command(ChordKey::plain(byte)) {
-            self.passthrough_management(key);
-            return false;
-        }
-        // The resize chord: a sticky mode — arrows adjust
-        // the focused pane's edges until Enter/Escape/q.
-        if ChordKey::plain(byte) == self.management.resize {
-            self.enter_resize_mode();
-            return false;
-        }
-        // The help chord: the bindings panel, printed as
-        // plain text (passthrough has no overlay surface;
-        // the pane's next output redraws over it).
-        if ChordKey::plain(byte) == self.management.help {
-            self.show_help();
-            return false;
-        }
-        match prefix_command(byte) {
-            PrefixKey::Detach => return true,
-            PrefixKey::CyclePane => self.cycle_pane(),
-            PrefixKey::NextWindow => self.switch_window(1),
-            PrefixKey::PrevWindow => self.switch_window(-1),
-            PrefixKey::NextSession => self.switch_session(1),
-            PrefixKey::PrevSession => self.switch_session(-1),
-            PrefixKey::None => {}
-        }
-        false
     }
 
     /// One management chord in passthrough mode. Exhaustive on purpose:
@@ -1304,9 +1191,43 @@ pub(crate) fn write_all_blocking<W: std::io::Write>(
     Ok(())
 }
 
+/// Write what passthrough shows to the host terminal.
+fn write_host(bytes: &[u8]) {
+    #[cfg(test)]
+    HOST_BYTES.with_borrow_mut(|host| host.extend_from_slice(bytes));
+    let mut stdout = std::io::stdout().lock();
+    let _ = write_all_blocking(&mut stdout, bytes);
+    let _ = stdout.flush();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What this test's thread wrote to the host.
+    static HOST_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Raised while the host holds the title passthrough saved.
+static TITLE_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What [`TerminalGuard`] writes as it leaves. `shared`: pane bytes reached
+/// the host. The render client never lets them through, so it leaves the
+/// host's keyboard state as it found it.
+fn host_exit_bytes(cols: u16, shared: bool, reset_tabs: bool, title_saved: bool) -> Vec<u8> {
+    let mut out = if shared {
+        passthrough_exit_reset(cols, reset_tabs)
+    } else {
+        HOST_TERMINAL_RESET.to_vec()
+    };
+    out.extend_from_slice(b"\x1b[2J\x1b[H");
+    if title_saved {
+        out.extend_from_slice(TITLE_RESTORE);
+    }
+    out
+}
+
 pub(crate) use crate::mux::host_reset::{
     dead_process_reset, passthrough_exit_reset, passthrough_host_reset, without_history,
-    HOST_TERMINAL_RESET,
+    HOST_TERMINAL_RESET, PANE_LOOKS_OFF, TITLE_RESTORE, TITLE_SAVE,
 };
 
 /// Raised once a pane shown in passthrough has moved the host's tab stops;
@@ -1406,15 +1327,13 @@ impl Drop for TerminalGuard {
         if self.entered {
             let mut stdout = std::io::stdout().lock();
             use std::sync::atomic::Ordering::Relaxed;
-            // The render client never lets a pane's bytes through, so it
-            // leaves the host's keyboard state as it found it.
-            let reset = if HOST_SHARED.load(Relaxed) {
-                passthrough_exit_reset(conn::terminal_grid().0, HOST_TABS_CHANGED.load(Relaxed))
-            } else {
-                HOST_TERMINAL_RESET.to_vec()
-            };
+            let reset = host_exit_bytes(
+                conn::terminal_grid().0,
+                HOST_SHARED.load(Relaxed),
+                HOST_TABS_CHANGED.load(Relaxed),
+                TITLE_SAVED.swap(false, Relaxed),
+            );
             let _ = write_all_blocking(&mut stdout, &reset);
-            let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
             let _ = stdout.flush();
             let _ = crossterm::terminal::disable_raw_mode();
         }

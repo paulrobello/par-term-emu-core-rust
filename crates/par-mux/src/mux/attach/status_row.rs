@@ -2,7 +2,6 @@
 //! reservation draw, and the tracked-cell cursor placement.
 
 use super::*;
-use std::io::Write as _;
 
 /// The pane's grid for a `(cols, rows)` host grid: the host minus the
 /// reserved status row. The ONE source of the passthrough pane geometry —
@@ -97,28 +96,25 @@ impl Session {
         line
     }
 
-    /// The status line: reserve the bottom row with DECSTBM, draw
-    /// `session | title [| N agents] [| (exited N — C-b r respawns)]`
-    /// inverse-video, and re-place the cursor ABSOLUTELY at the pane's
-    /// tracked cell.
+    /// The status line: draw `session | title [| N agents] [| (exited N —
+    /// C-b r respawns)]` inverse-video on the reserved bottom row, set the
+    /// pane's scroll region, margins and origin mode again (the draw needs
+    /// them off), and re-place the cursor ABSOLUTELY at the pane's tracked
+    /// cell.
     ///
-    /// The old emission ended with ESC8 (restore saved cursor), which races
-    /// pane output: a scroll landing between ESC7 and ESC8 leaves the saved
-    /// position one line off and every later output paints over the wrong
-    /// row. The draw keeps the ESC7/ESC8 wrap (protects against output
-    /// interleaved WITHIN the draw itself), but the final position is a
-    /// fresh absolute CUP computed from the shadow emulator's tracked cell
-    /// — a scroll landing between the draw and the placement cannot make a
-    /// fresh absolute position wrong.
+    /// ESC 7/ESC 8 carry the pen across the draw, unless the pane holds a
+    /// cursor save of its own, which ESC 7 would replace: then the pen is
+    /// written out again from the shadow. The final position is a fresh
+    /// absolute CUP either way, computed from the shadow emulator's tracked
+    /// cell, never a restored one: a scroll landing between a save and its
+    /// restore leaves the saved position one line off.
     pub(super) fn draw_status(&mut self) {
         let (cols, rows) = conn::terminal_grid();
         if rows < 2 || cols < 2 {
             return; // nowhere to put a status row
         }
         let bytes = self.status_draw_bytes(rows, cols);
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout.write_all(&bytes);
-        let _ = stdout.flush();
+        write_host(&bytes);
     }
 
     /// The status draw's byte emission, `(rows, cols)` parameterized so the
@@ -133,18 +129,62 @@ impl Session {
         if used < width {
             text.push_str(&" ".repeat(width - used));
         }
-        let scroll_region_bottom = rows - 1;
+        // Re-fits the shadow, so it comes before reading its margins.
         let (tracked_col, tracked_row) = self.tracked_cell(rows, cols);
-        let mut out = Vec::with_capacity(text.len() + 48);
-        out.extend_from_slice(
-            format!(
-                "\x1b7\x1b[1;{scroll_region_bottom}r\x1b[{bottom};1H\x1b[7m{text}\x1b[0m\x1b8\x1b[{};{}H",
-                tracked_row + 1,
-                tracked_col + 1
-            )
-            .as_bytes(),
-        );
-        out
+        let pane_rows = usize::from(pane_grid(cols, rows).1);
+        // Without scrollback: the modes, the pen and the saved slots.
+        let Ok(pane) = self.emulator.terminal().try_capture_snapshot_capped(0) else {
+            return Vec::new();
+        };
+        let (mut top, mut region_bottom) = (pane.scroll_region_top, pane.scroll_region_bottom);
+        region_bottom = region_bottom.min(pane_rows - 1);
+        if top >= region_bottom {
+            top = 0;
+            region_bottom = pane_rows - 1;
+        }
+        let margins = pane
+            .use_lr_margins
+            .then_some((pane.left_margin, pane.right_margin));
+        let holds_a_save = if pane.alt_screen_active {
+            pane.alternate_saved.is_some()
+        } else {
+            pane.saved_cursor.is_some()
+        };
+
+        let mut draw = String::new();
+        if !holds_a_save {
+            draw.push_str("\x1b7");
+        }
+        draw.push_str("\x1b[?6l");
+        if margins.is_some() {
+            draw.push_str("\x1b[?69l");
+        }
+        // ASCII for the text, where ESC 8 can put the pane's set back.
+        if !holds_a_save {
+            draw.push_str("\x1b(B\x0f");
+        }
+        draw.push_str(&format!("\x1b[{bottom};1H\x1b[0m\x1b[7m{text}\x1b[0m"));
+        if holds_a_save {
+            draw.push_str(&pen(&pane));
+        } else {
+            draw.push_str("\x1b8");
+        }
+        // DECSTBM, DECSLRM and origin mode home the cursor, so the cursor
+        // is placed last.
+        draw.push_str(&format!("\x1b[{};{}r", top + 1, region_bottom + 1));
+        let (mut row, mut col) = (usize::from(tracked_row), usize::from(tracked_col));
+        if let Some((left, right)) = margins {
+            draw.push_str(&format!("\x1b[?69h\x1b[{};{}s", left + 1, right + 1));
+            if pane.origin_mode {
+                col = col.saturating_sub(left);
+            }
+        }
+        if pane.origin_mode {
+            draw.push_str("\x1b[?6h");
+            row = row.saturating_sub(top);
+        }
+        draw.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+        draw.into_bytes()
     }
 
     /// The pane's tracked cursor cell, `(col, row)`, 0-based, clamped into
@@ -168,4 +208,64 @@ impl Session {
             row.min(pane_rows.saturating_sub(1)),
         )
     }
+}
+
+/// The SGR run for the pane's current pen. The core's default colors are
+/// omitted, as its own replay omits them.
+fn pen(pane: &par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot) -> String {
+    use par_term_emu_core::cell::UnderlineStyle;
+    use par_term_emu_core::color::{Color, NamedColor};
+
+    let flags = &pane.flags;
+    let mut params = vec!["0".to_string()];
+    for (on, code) in [
+        (flags.bold(), "1"),
+        (flags.dim(), "2"),
+        (flags.italic(), "3"),
+        (flags.blink(), "5"),
+        (flags.reverse(), "7"),
+        (flags.hidden(), "8"),
+        (flags.strikethrough(), "9"),
+        (flags.overline(), "53"),
+    ] {
+        if on {
+            params.push(code.to_string());
+        }
+    }
+    if flags.underline() {
+        params.push(
+            match flags.underline_style {
+                UnderlineStyle::Double => "4:2",
+                UnderlineStyle::Curly => "4:3",
+                UnderlineStyle::Dotted => "4:4",
+                UnderlineStyle::Dashed => "4:5",
+                _ => "4",
+            }
+            .to_string(),
+        );
+    }
+    let color = |color: Color, layer: u8| match color {
+        Color::Named(named) => {
+            let index = named as u8;
+            if layer == 58 {
+                format!("58;5;{index}")
+            } else if index < 8 {
+                format!("{}", layer - 8 + index)
+            } else {
+                format!("{}", layer + 52 + index - 8)
+            }
+        }
+        Color::Indexed(index) => format!("{layer};5;{index}"),
+        Color::Rgb(r, g, b) => format!("{layer};2;{r};{g};{b}"),
+    };
+    if pane.fg != Color::Named(NamedColor::White) {
+        params.push(color(pane.fg, 38));
+    }
+    if pane.bg != Color::Named(NamedColor::Black) {
+        params.push(color(pane.bg, 48));
+    }
+    if let Some(underline) = pane.underline_color {
+        params.push(color(underline, 58));
+    }
+    format!("\x1b[{}m", params.join(";"))
 }
