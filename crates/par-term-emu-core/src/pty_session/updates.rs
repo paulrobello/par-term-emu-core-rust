@@ -40,6 +40,16 @@ impl PtySession {
         self.update_signal.1.notify_all();
     }
 
+    /// Whether the reader thread has applied everything it is going to: the
+    /// current child's output ended, or nothing was spawned. False while the
+    /// reader is behind, and for as long as another process holds the PTY
+    /// open, so a caller waiting on it needs a deadline.
+    pub fn output_ended(&self) -> bool {
+        self.reader_thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
     /// Check if the terminal has been updated since a given generation
     ///
     /// # Arguments

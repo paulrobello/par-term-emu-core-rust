@@ -115,6 +115,40 @@ impl PyPtyTerminal {
 crate::python_bindings::common::impl_terminal_simple_getters!(PyPtyTerminal);
 crate::python_bindings::common::impl_terminal_query_getters!(PyPtyTerminal);
 
+/// How long `wait()` waits, after the child exited, for the reader to apply
+/// the rest of its output.
+const OUTPUT_END_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl PyPtyTerminal {
+    /// Sleeps with neither the GIL nor the session lock held, so the reader
+    /// and its callbacks keep running.
+    fn await_output_end(&self, py: pyo3::Python<'_>) -> PyResult<()> {
+        let started = std::time::Instant::now();
+        // ConPTY keeps the pipe open after the child exits, so on Windows a
+        // quiet screen is the end of the output.
+        #[cfg(windows)]
+        let mut quiet = (self.session().update_generation(), started);
+        loop {
+            // A statement of its own: the lock is released before the sleep.
+            let ended = self.session().output_ended();
+            if ended || started.elapsed() >= OUTPUT_END_LIMIT {
+                return Ok(());
+            }
+            #[cfg(windows)]
+            {
+                let generation = self.session().update_generation();
+                if generation != quiet.0 {
+                    quiet = (generation, std::time::Instant::now());
+                } else if quiet.1.elapsed() >= std::time::Duration::from_millis(100) {
+                    return Ok(());
+                }
+            }
+            py.check_signals()?;
+            py.detach(|| std::thread::sleep(std::time::Duration::from_millis(2)));
+        }
+    }
+}
+
 // Geometry getters served from PtySession's wait-free mirror (ENH-023):
 // a polling UI calling size()/cursor_position() many times per second never
 // contends with the PTY reader thread's write lock during output bursts.
@@ -301,12 +335,8 @@ impl PyPtyTerminal {
 
         py.detach(move || {
             let mut session = self.inner.lock();
-            // Set environment variables if provided
-            for (key, value) in env.into_iter().flatten() {
-                session.set_env(&key, &value);
-            }
-            // `cwd` applies to this spawn only, not to later ones.
-            session.spawn_with_env(command, &args_refs, None, cwd.as_deref())?;
+            // `env` and `cwd` apply to this spawn only, not to later ones.
+            session.spawn_with_env(command, &args_refs, env.as_ref(), cwd.as_deref())?;
             self.spawner_pid.store(std::process::id(), Ordering::SeqCst);
             Ok(())
         })
@@ -433,7 +463,11 @@ impl PyPtyTerminal {
 
     /// Wait for the process to exit and return its exit code
     ///
-    /// This blocks until the process exits
+    /// This blocks until the process exits, then until what it wrote is on the
+    /// screen. The second wait is bounded at 2 seconds: a background process
+    /// that keeps the PTY open (or, on Windows, ConPTY itself) means the
+    /// output never ends, and output can still arrive after this returns.
+    /// try_wait() does not wait for output.
     ///
     /// Returns:
     ///     Exit code of the process
@@ -448,16 +482,18 @@ impl PyPtyTerminal {
         // Polling rather than a blocking wait: the GIL is released between
         // polls and signals (Ctrl-C) are still delivered.
         let mut pause = std::time::Duration::from_millis(1);
-        loop {
+        let code = loop {
             // A statement of its own: the lock is released before the sleep.
             let status = self.session().try_wait()?;
             if let Some(code) = status {
-                return Ok(code);
+                break code;
             }
             py.check_signals()?;
             py.detach(move || std::thread::sleep(pause));
             pause = (pause * 2).min(std::time::Duration::from_millis(20));
-        }
+        };
+        self.await_output_end(py)?;
+        Ok(code)
     }
 
     /// Try to get the exit status without blocking
@@ -1935,6 +1971,46 @@ mod tests {
     // -------------------------------------------------------------------------
     // Output callback tests
     // -------------------------------------------------------------------------
+
+    /// A PtyTerminal whose reader sleeps `stall` after its first chunk.
+    #[cfg(unix)]
+    fn stalled_reader(stall: std::time::Duration) -> PyPtyTerminal {
+        let term = PyPtyTerminal::new(80, 24, 100).expect("terminal");
+        let first = std::sync::atomic::AtomicBool::new(true);
+        term.session()
+            .set_output_callback(std::sync::Arc::new(move |_: &[u8]| {
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(stall);
+                }
+            }));
+        term
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_returns_after_a_late_reader_applied_the_last_line() {
+        pyo3::Python::attach(|py| {
+            let term = stalled_reader(std::time::Duration::from_millis(1000));
+            let script = "echo A; sleep 0.3; echo FINAL";
+            let args = Some(vec!["-c".into(), script.into()]);
+            term.spawn(py, "/bin/sh", args, None, None).expect("spawn");
+            assert_eq!(term.wait(py).expect("wait"), 0);
+            assert!(term.terminal.read().content().contains("FINAL"));
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_is_bounded_when_the_reader_does_not_finish() {
+        pyo3::Python::attach(|py| {
+            let term = stalled_reader(std::time::Duration::from_secs(8));
+            term.spawn(py, "/bin/echo", Some(vec!["x".into()]), None, None)
+                .expect("spawn");
+            let started = std::time::Instant::now();
+            assert_eq!(term.wait(py).expect("wait"), 0);
+            assert!(started.elapsed() < std::time::Duration::from_secs(6));
+        });
+    }
 
     #[test]
     fn test_set_output_callback() {

@@ -76,7 +76,7 @@ term.spawn(
 - `PtyTerminal.get_default_shell()` - Static method that returns the default shell path for current platform
 
 **Implementation Notes:**
-- The Python wrapper calls `set_env()` and `set_cwd()` on the Rust `PtySession` before calling `spawn()`
+- The Python wrapper passes `env` and `cwd` of `spawn()`/`spawn_shell()` to that one spawn only, so a secret given to one child does not reach the next; only an explicit Rust `set_env()`/`set_cwd()` persists
 - Environment variables are stored internally as `Vec<(String, String)>` and applied during process spawn
 - Working directory is stored as `Option<String>` and applied via `CommandBuilder::cwd()` if set
 - The Python API accepts `dict[str, str]` for environment variables and `str` for working directory, which are converted to Rust types

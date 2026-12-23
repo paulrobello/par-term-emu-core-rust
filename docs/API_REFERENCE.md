@@ -1169,11 +1169,11 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 ### PTY-Specific Methods
 
 #### Process Management
-- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments A `cwd` that is missing or is not a directory makes the spawn fail.
+- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments. `env` and `cwd` apply to this spawn only. A `cwd` that is missing or is not a directory makes the spawn fail.
 - `spawn_shell(env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a shell (auto-detected from environment; defaults to /bin/bash on Unix, cmd.exe on Windows)
 - `child_pid() -> int | None`: Return the PID of the spawned child process. `None` before spawn, and after `try_wait()`/`wait()`/`kill()` has observed the exit: the PID is released and may belong to another process
 - `is_running() -> bool`: Check if the child process is still running
-- `wait() -> int | None`: Wait for child process to exit and return exit code. A child killed by a signal reports the negated signal number (`-9` for `SIGKILL`). Other threads can use the terminal while it waits, and if one of them spawns a new child, `wait()` follows the new child.
+- `wait() -> int | None`: Wait for child process to exit and return exit code. A child killed by a signal reports the negated signal number (`-9` for `SIGKILL`). Other threads can use the terminal while it waits, and if one of them spawns a new child, `wait()` follows the new child. It then waits, for at most 2 seconds, until that output is on the screen; a background process that keeps the PTY open (or, on Windows, ConPTY) can leave output arriving after it returns. `try_wait()` does not wait for output.
 - `try_wait() -> int | None`: Non-blocking check if child has exited
 - `kill()`: Forcefully terminate the child process. A no-op once the exit has been observed. It ends a `write()` blocked on a child that reads nothing: that call raises and the queued input is dropped
 - `get_default_shell() -> str`: Get the default shell path

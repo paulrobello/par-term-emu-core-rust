@@ -827,6 +827,40 @@ fn test_has_updates_since_older_generation() {
     // If gen == 0, the session just started with no updates; skip the check.
 }
 
+#[cfg(unix)]
+#[test]
+fn output_has_not_ended_while_the_reader_is_behind_an_exited_child() {
+    let mut session = new_test_session(80, 24, 1000);
+    assert!(session.output_ended(), "nothing was spawned");
+    // Hold the reader in its output callback until the child is reaped.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    session.set_output_callback(std::sync::Arc::new(move |_: &[u8]| {
+        let _ = gate
+            .lock()
+            .expect("gate")
+            .recv_timeout(std::time::Duration::from_secs(30));
+    }));
+    session
+        .spawn("/bin/echo", &["LATE-READ-MARKER"])
+        .expect("spawn echo");
+    assert_eq!(session.wait().expect("wait"), 0);
+    assert!(
+        !session.output_ended(),
+        "the reader is still in the callback"
+    );
+    drop(release);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !session.output_ended() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "reader never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Regression test for issue #60: generation counter must increment
 /// on every successful PTY read, even if terminal processing encounters
 /// unexpected sequences (e.g., Windows ConPTY after Ctrl+C).
