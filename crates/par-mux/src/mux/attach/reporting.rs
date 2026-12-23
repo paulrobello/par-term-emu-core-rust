@@ -126,6 +126,7 @@ impl Reporting {
         };
         let old = emulator.terminal();
         let mut out = modes.restore();
+        out.extend_from_slice(&colors(old));
         if old.is_alt_screen_active() == new.is_alt_screen_active() {
             out.extend_from_slice(&pushed_flags(old.keyboard_flags()));
             if old.modify_other_keys_mode() != 0 {
@@ -136,6 +137,46 @@ impl Reporting {
         self.shown = modes;
         out
     }
+}
+
+/// The sequences that set the colors `term` holds besides the defaults.
+pub(super) fn colors(term: &par_term_emu_core::terminal::Terminal) -> Vec<u8> {
+    use par_term_emu_core::color::Color;
+    let fresh = par_term_emu_core::terminal::Terminal::new(1, 1);
+    // A color reset leaves an explicit value, which is a default too.
+    let mut reset = par_term_emu_core::terminal::Terminal::new(1, 1);
+    reset.process(PANE_LOOKS_OFF);
+    let mut out = String::new();
+    let mut set = |command: String, now: Color, defaults: [Color; 2]| {
+        if let (false, Color::Rgb(r, g, b)) = (defaults.contains(&now), now) {
+            out.push_str(&format!("\x1b]{command};#{r:02x}{g:02x}{b:02x}\x07"));
+        }
+    };
+    for index in 0..16 {
+        if let (Some(now), Some(first), Some(again)) = (
+            term.get_ansi_color(index),
+            fresh.get_ansi_color(index),
+            reset.get_ansi_color(index),
+        ) {
+            set(format!("4;{index}"), now, [first, again]);
+        }
+    }
+    set(
+        "10".into(),
+        term.default_fg(),
+        [fresh.default_fg(), reset.default_fg()],
+    );
+    set(
+        "11".into(),
+        term.default_bg(),
+        [fresh.default_bg(), reset.default_bg()],
+    );
+    set(
+        "12".into(),
+        term.cursor_color(),
+        [fresh.cursor_color(), reset.cursor_color()],
+    );
+    out.into_bytes()
 }
 
 /// `flags` as a push, so that a later pop returns to none.

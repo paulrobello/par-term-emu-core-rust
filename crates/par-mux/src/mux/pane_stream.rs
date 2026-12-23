@@ -326,12 +326,24 @@ struct HostRestore {
     wrote: bool,
 }
 
+impl HostRestore {
+    /// Before the stream's first write to a terminal: save its title.
+    fn enter(&mut self, terminal: bool, out: &mut impl Write) -> io::Result<()> {
+        if !terminal || self.wrote {
+            return Ok(());
+        }
+        self.wrote = true;
+        out.write_all(crate::mux::host_reset::TITLE_SAVE)
+    }
+}
+
 impl Drop for HostRestore {
     fn drop(&mut self) {
         if !self.wrote {
             return;
         }
         let mut out = crate::mux::host_reset::passthrough_exit_reset(0, false);
+        out.extend_from_slice(crate::mux::host_reset::TITLE_RESTORE);
         // Leaving the scroll region homes the cursor; the shell's prompt
         // belongs below the output.
         out.extend_from_slice(b"\x1b[999;1H\r\n");
@@ -540,14 +552,13 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 if options.no_seed {
                     Ok(())
                 } else {
-                    host.wrote = terminal;
-                    stdout.write_all(&seed)
+                    host.enter(terminal, &mut stdout)
+                        .and_then(|()| stdout.write_all(&seed))
                 }
             }
-            StreamEvent::Output(bytes) => {
-                host.wrote = terminal;
-                stdout.write_all(&bytes)
-            }
+            StreamEvent::Output(bytes) => host
+                .enter(terminal, &mut stdout)
+                .and_then(|()| stdout.write_all(&bytes)),
             StreamEvent::Reply { ok: false, body } => {
                 eprintln!("par-mux: {}", body.join(" "));
                 if !seeded {

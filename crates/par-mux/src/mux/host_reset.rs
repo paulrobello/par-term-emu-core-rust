@@ -5,6 +5,15 @@
 /// push. Never a bare `CSI u`, which restores the cursor.
 const KEYBOARD_OFF: &[u8] = b"\x1b[<99u\x1b[=0u";
 
+/// Puts back the palette, the default and cursor colors and the pointer
+/// shape, and closes an open hyperlink. A replay carries none of them.
+pub(crate) const PANE_LOOKS_OFF: &[u8] =
+    b"\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b]22;text\x1b\\\x1b]8;;\x1b\\";
+
+/// Saves the host's window and icon titles, and puts them back.
+pub(crate) const TITLE_SAVE: &[u8] = b"\x1b[22;0t";
+pub(crate) const TITLE_RESTORE: &[u8] = b"\x1b[23;0t";
+
 /// The modes a replay does not carry, turned off on the showing screen.
 fn process_modes_off() -> Vec<u8> {
     // `CSI > 4 m` puts modifyOtherKeys at the host's initial value. A reset
@@ -23,6 +32,7 @@ fn process_modes_off() -> Vec<u8> {
 pub(crate) fn dead_process_reset(alt_screen: bool) -> Vec<u8> {
     let mut out = process_modes_off();
     out.extend_from_slice(b"\x1b[0m");
+    out.extend_from_slice(PANE_LOOKS_OFF);
     if alt_screen {
         out.extend_from_slice(b"\x1b[?47l");
         out.extend_from_slice(KEYBOARD_OFF);
@@ -93,6 +103,7 @@ pub(crate) fn passthrough_host_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
 /// cannot be read back.
 pub(crate) fn passthrough_exit_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
     let mut out = process_modes_off();
+    out.extend_from_slice(PANE_LOOKS_OFF);
     out.extend_from_slice(&passthrough_host_reset(cols, reset_tabs));
     out.extend_from_slice(KEYBOARD_OFF);
     out

@@ -108,6 +108,8 @@ impl Session {
                 .feed(&reporting::pushed_flags(old.terminal().keyboard_flags()));
         }
         self.emulator.feed(&keys);
+        // The host kept the pane's colors across the redraw.
+        self.emulator.feed(&reporting::colors(old.terminal()));
         let returned = self.reporting.restore(self.emulator.terminal());
         self.emulator.feed(&returned);
         self.note_host_tabs();

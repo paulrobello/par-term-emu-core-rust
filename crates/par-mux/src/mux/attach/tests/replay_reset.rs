@@ -353,3 +353,43 @@ fn a_redraw_turns_off_what_the_pane_turned_off() {
     assert!(!host.is_alt_screen_active());
     assert_eq!(host.mouse_mode(), par_term_emu_core::mouse::MouseMode::Off);
 }
+
+/// Colors, the pointer shape and an open hyperlink a pane set do not outlive
+/// the client or a switch to another pane, and the title is restored once.
+#[test]
+fn leaving_a_pane_takes_back_its_colors_pointer_and_link() {
+    // What a host that was never changed shows after the same resets.
+    let mut fresh = Terminal::new(COLS.into(), ROWS.into());
+    fresh.process(b"\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07");
+    let set = b"\x1b]4;1;#00ff00\x07\x1b]10;#112233\x07\x1b]11;#400000\x07\x1b]12;#445566\x07\
+        \x1b]22;pointer\x1b\\\x1b]8;;https://example.com\x1b\\";
+    for (name, reset) in [
+        ("exit", passthrough_exit_reset(COLS, false)),
+        ("switch", dead_process_reset(false)),
+    ] {
+        let mut host = Terminal::new(COLS.into(), ROWS.into());
+        host.process(set);
+        host.process(&reset);
+        assert_eq!(host.get_ansi_color(1), fresh.get_ansi_color(1), "{name}");
+        assert_eq!(host.default_fg(), fresh.default_fg(), "{name}");
+        assert_eq!(host.default_bg(), fresh.default_bg(), "{name}");
+        assert_eq!(host.cursor_color(), fresh.cursor_color(), "{name}");
+        host.process(b"\x1b[Hx");
+        let cell = host.active_grid().get(0, 0).expect("cell");
+        assert_eq!(cell.flags().hyperlink_id, None, "{name}");
+        let text = String::from_utf8_lossy(&reset);
+        assert!(text.contains("\x1b]22;text\x1b\\"), "{name}: {text:?}");
+    }
+    // A redraw of the same pane keeps them: a replay does not carry them.
+    let redraw = passthrough_replay(&[String::new()], COLS, ROWS, false);
+    assert!(!redraw.windows(2).any(|w| w == b"\x1b]"));
+
+    let count = |bytes: Vec<u8>| {
+        String::from_utf8_lossy(&bytes)
+            .matches("\x1b[23;0t")
+            .count()
+    };
+    assert_eq!(count(host_exit_bytes(COLS, true, false, true)), 1);
+    assert_eq!(count(host_exit_bytes(COLS, true, false, false)), 0);
+    assert_eq!(count(passthrough_exit_reset(COLS, false)), 0);
+}

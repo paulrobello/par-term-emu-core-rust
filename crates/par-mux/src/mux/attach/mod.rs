@@ -321,6 +321,11 @@ fn run_inner(
     // every exit path — including error/panic unwind. The chords were
     // resolved (and any malformed one reported) before this point.
     let guard = TerminalGuard::enter();
+    // Pane bytes reach the host, titles included.
+    if guard.entered() {
+        write_host(TITLE_SAVE);
+        TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let probe = if guard.entered() && chords.cell_borders != "off" {
         conn::probe_host_terminal(conn::ProbeQueries {
@@ -647,6 +652,7 @@ impl Session {
                 // carries.
                 self.output_fence = None;
                 self.reset_dead_process();
+                self.emulator.feed(PANE_LOOKS_OFF);
                 self.reporting.shown = Default::default();
                 self.dead_reset = true;
                 status_dirty.mark();
@@ -656,6 +662,7 @@ impl Session {
                 if !std::mem::take(&mut self.dead_reset) {
                     self.reset_dead_process();
                 }
+                self.emulator.feed(PANE_LOOKS_OFF);
                 self.reporting.shown = Default::default();
                 self.exited = None;
                 self.output_fence = None;
@@ -1199,9 +1206,28 @@ thread_local! {
     static HOST_BYTES: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Raised while the host holds the title passthrough saved.
+static TITLE_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What [`TerminalGuard`] writes as it leaves. `shared`: pane bytes reached
+/// the host. The render client never lets them through, so it leaves the
+/// host's keyboard state as it found it.
+fn host_exit_bytes(cols: u16, shared: bool, reset_tabs: bool, title_saved: bool) -> Vec<u8> {
+    let mut out = if shared {
+        passthrough_exit_reset(cols, reset_tabs)
+    } else {
+        HOST_TERMINAL_RESET.to_vec()
+    };
+    out.extend_from_slice(b"\x1b[2J\x1b[H");
+    if title_saved {
+        out.extend_from_slice(TITLE_RESTORE);
+    }
+    out
+}
+
 pub(crate) use crate::mux::host_reset::{
     dead_process_reset, passthrough_exit_reset, passthrough_host_reset, without_history,
-    HOST_TERMINAL_RESET,
+    HOST_TERMINAL_RESET, PANE_LOOKS_OFF, TITLE_RESTORE, TITLE_SAVE,
 };
 
 /// Raised once a pane shown in passthrough has moved the host's tab stops;
@@ -1301,15 +1327,13 @@ impl Drop for TerminalGuard {
         if self.entered {
             let mut stdout = std::io::stdout().lock();
             use std::sync::atomic::Ordering::Relaxed;
-            // The render client never lets a pane's bytes through, so it
-            // leaves the host's keyboard state as it found it.
-            let reset = if HOST_SHARED.load(Relaxed) {
-                passthrough_exit_reset(conn::terminal_grid().0, HOST_TABS_CHANGED.load(Relaxed))
-            } else {
-                HOST_TERMINAL_RESET.to_vec()
-            };
+            let reset = host_exit_bytes(
+                conn::terminal_grid().0,
+                HOST_SHARED.load(Relaxed),
+                HOST_TABS_CHANGED.load(Relaxed),
+                TITLE_SAVED.swap(false, Relaxed),
+            );
             let _ = write_all_blocking(&mut stdout, &reset);
-            let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
             let _ = stdout.flush();
             let _ = crossterm::terminal::disable_raw_mode();
         }
