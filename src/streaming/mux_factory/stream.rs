@@ -287,13 +287,16 @@ impl Hold {
 
     /// Keep `line` when it is `pane`'s output or damage and a size is awaited.
     fn keeps(&mut self, pane: u32, line: String) -> Option<String> {
+        if self.until.is_none() {
+            return Some(line);
+        }
         let of_pane = ["%output %", "%pane-damage %"].iter().any(|kind| {
             line.strip_prefix(kind)
                 .and_then(|rest| rest.split(' ').next())
                 .and_then(|id| id.parse::<u32>().ok())
                 == Some(pane)
         });
-        if self.until.is_some() && of_pane {
+        if of_pane {
             self.lines.push(line);
             return None;
         }

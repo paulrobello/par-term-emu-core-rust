@@ -129,39 +129,69 @@ pub(crate) struct ImageStore(Mutex<ParkedImages>);
 #[derive(Debug, Default)]
 struct ParkedImages {
     next: u64,
-    pixels: VecDeque<(u64, Vec<u8>)>,
+    pixels: VecDeque<Parked>,
+}
+
+#[derive(Debug)]
+struct Parked {
+    key: u64,
+    /// Subscribers that have not taken the pixels yet.
+    readers: usize,
+    data: Vec<u8>,
 }
 
 impl ImageStore {
-    /// Take the pixels out of a large image frame. The reference left in
-    /// `format` is keyed by this parking, since a caller may reuse an id.
-    fn park(&self, msg: &mut ServerMessage) {
-        let ServerMessage::InlineImage { format, data, .. } = msg else {
-            return;
+    #[cfg(test)]
+    fn held_bytes(&self) -> usize {
+        self.0.lock().pixels.iter().map(|p| p.data.len()).sum()
+    }
+
+    /// Send `msg` to the broadcast, with the pixels of a large image frame
+    /// kept here for its subscribers; `false` when there are none. The
+    /// reference left in `format` is keyed by this parking, since a caller
+    /// may reuse an image id.
+    fn send(&self, tx: &broadcast::Sender<ServerMessage>, mut msg: ServerMessage) -> bool {
+        let ServerMessage::InlineImage { format, data, .. } = &mut msg else {
+            return tx.send(msg).is_ok();
         };
         if data.len() <= RING_IMAGE_BYTES {
-            return;
+            return tx.send(msg).is_ok();
         }
+        // Held across the send, so no reader looks before the entry exists.
         let mut parked = self.0.lock();
         let key = parked.next;
         parked.next += 1;
         format.push_str(&format!("\0{key}"));
-        parked.pixels.push_back((key, std::mem::take(data)));
-        let mut held: usize = parked.pixels.iter().map(|(_, p)| p.len()).sum();
+        let data = std::mem::take(data);
+        let Ok(readers) = tx.send(msg) else {
+            // Nobody is subscribed, so no earlier reference is left either.
+            parked.pixels.clear();
+            return false;
+        };
+        parked.pixels.push_back(Parked { key, readers, data });
+        let mut held: usize = parked.pixels.iter().map(|p| p.data.len()).sum();
         while held > PARKED_IMAGE_BYTES && parked.pixels.len() > 1 {
-            held -= parked.pixels.pop_front().map_or(0, |(_, p)| p.len());
+            held -= parked.pixels.pop_front().map_or(0, |p| p.data.len());
         }
+        true
     }
 
-    /// Put the pixels back; `None` when they are no longer held.
+    /// Put the pixels back; `None` when they are no longer held. The last
+    /// reader takes them.
     fn restore(&self, mut msg: ServerMessage) -> Option<ServerMessage> {
         if let ServerMessage::InlineImage { format, data, .. } = &mut msg {
             if let Some(at) = format.find('\0') {
                 let key: u64 = format[at + 1..].parse().ok()?;
                 format.truncate(at);
-                let parked = self.0.lock();
-                let (_, pixels) = parked.pixels.iter().find(|(k, _)| *k == key)?;
-                data.clone_from(pixels);
+                let mut parked = self.0.lock();
+                let at = parked.pixels.iter().position(|p| p.key == key)?;
+                let entry = &mut parked.pixels[at];
+                entry.readers = entry.readers.saturating_sub(1);
+                *data = if entry.readers == 0 {
+                    parked.pixels.remove(at)?.data
+                } else {
+                    entry.data.clone()
+                };
             }
         }
         Some(msg)
@@ -1729,18 +1759,14 @@ impl StreamSessionState {
     }
 
     /// Broadcast a message to all clients in this session
-    pub fn broadcast(&self, mut msg: ServerMessage) {
-        self.images.park(&mut msg);
-        match self.broadcast_tx.send(msg) {
-            Ok(_) => {
-                self.metrics.messages_sent.fetch_add(1, Ordering::Relaxed);
-            }
-            Err(_) => {
-                self.metrics
-                    .dropped_messages
-                    .fetch_add(1, Ordering::Relaxed);
-                // No receivers — normal when 0 clients connected
-            }
+    pub fn broadcast(&self, msg: ServerMessage) {
+        if self.images.send(&self.broadcast_tx, msg) {
+            self.metrics.messages_sent.fetch_add(1, Ordering::Relaxed);
+        } else {
+            // No receivers — normal when 0 clients connected
+            self.metrics
+                .dropped_messages
+                .fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -4088,5 +4114,23 @@ mod review_tests {
             }
         }
         assert!(held > 0 && held <= 64 << 20, "{held} bytes held");
+    }
+
+    /// STREAMSTATE-08: pixels go once every subscriber has them.
+    #[test]
+    fn image_bytes_are_released_once_read() {
+        let session = session(80, 24, 0);
+        session.broadcast(image(1, 1024));
+        assert_eq!(session.images.held_bytes(), 0, "nobody subscribed");
+        let (_, mut a, mut cut_a) = session.join_output("a", false, false);
+        let (_, mut b, mut cut_b) = session.join_output("b", false, false);
+        session.broadcast(image(2, 1024));
+        for (rx, cut) in [(&mut a, &mut cut_a), (&mut b, &mut cut_b)] {
+            let msg = cut.apply(rx.try_recv().expect("sent")).expect("kept");
+            assert!(
+                matches!(msg, ServerMessage::InlineImage { ref data, .. } if data.len() == 4 << 20)
+            );
+        }
+        assert_eq!(session.images.held_bytes(), 0, "both have read it");
     }
 }
