@@ -411,10 +411,11 @@ impl PyPtyTerminal {
     ///     >>> pty.resize(100, 30)
     ///     >>> pty.size()
     ///     (100, 30)
-    fn resize(&self, cols: usize, rows: usize) -> PyResult<()> {
+    fn resize(&self, py: pyo3::Python<'_>, cols: usize, rows: usize) -> PyResult<()> {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
-        self.session()
-            .resize(to_u16("cols", cols)?, to_u16("rows", rows)?)?;
+        let (cols, rows) = (to_u16("cols", cols)?, to_u16("rows", rows)?);
+        // The resize locks the terminal, so no GIL.
+        py.detach(|| self.inner.lock().resize(cols, rows))?;
         Ok(())
     }
 
@@ -428,10 +429,12 @@ impl PyPtyTerminal {
     /// Example:
     ///     >>> pty = PtyTerminal(80, 24)
     ///     >>> pty.send_resize_pulse()
-    fn send_resize_pulse(&self) -> PyResult<()> {
-        let mut session = self.session();
-        let (cols, rows) = session.size();
-        session.resize(cols as u16, rows as u16)?;
+    fn send_resize_pulse(&self, py: pyo3::Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            let mut session = self.inner.lock();
+            let (cols, rows) = session.size();
+            session.resize(cols as u16, rows as u16)
+        })?;
         Ok(())
     }
 
@@ -1085,6 +1088,12 @@ impl PyPtyTerminal {
     ///     >>> isinstance(PtyTerminal(80, 24).debug_info(), dict)
     ///     True
     fn debug_info(&self) -> PyResult<HashMap<String, String>> {
+        // Session before terminal, and never the session lock under a
+        // terminal guard: a resize holds the first and waits for the second.
+        let (running, generation) = {
+            let session = self.session();
+            (session.is_running(), session.update_generation())
+        };
         let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
 
@@ -1107,14 +1116,8 @@ impl PyPtyTerminal {
             term.scrollback().len().to_string(),
         );
         info.insert("title".to_string(), term.title().to_string());
-        info.insert(
-            "pty_running".to_string(),
-            self.session().is_running().to_string(),
-        );
-        info.insert(
-            "update_generation".to_string(),
-            self.session().update_generation().to_string(),
-        );
+        info.insert("pty_running".to_string(), running.to_string());
+        info.insert("update_generation".to_string(), generation.to_string());
 
         Ok(info)
     }
@@ -1566,6 +1569,81 @@ mod gil_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// BINDINGS-02: `debug_info()` never holds the terminal lock while it
+    /// waits for the session lock, which a resize takes in that order.
+    #[test]
+    fn debug_info_releases_the_terminal_before_the_session() {
+        Python::attach(|py| {
+            let term = Arc::new(PyPtyTerminal::new(80, 24, 100).expect("terminal"));
+            let terminal = Arc::clone(&term.terminal);
+            py.detach(|| {
+                let session = term.inner.lock();
+                let reader = std::thread::spawn({
+                    let term = Arc::clone(&term);
+                    move || Python::attach(|_| term.debug_info().map(|info| info.len()))
+                });
+                // Long enough for `debug_info` to reach the session lock.
+                let settle = Instant::now() + Duration::from_millis(300);
+                let mut free = 0;
+                while Instant::now() < settle {
+                    std::thread::yield_now();
+                }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while free < 3 && Instant::now() < deadline {
+                    match terminal.try_write_for(Duration::from_millis(100)) {
+                        Some(_) => free += 1,
+                        None => break,
+                    }
+                }
+                drop(session);
+                reader.join().expect("join").expect("debug_info");
+                assert_eq!(free, 3, "debug_info held the terminal lock");
+            });
+        });
+    }
+
+    /// BINDINGS-02: a resize that waits for the terminal does not hold the GIL.
+    #[test]
+    fn resize_and_resize_pulse_release_the_gil() {
+        for pulse in [false, true] {
+            Python::attach(|py| {
+                let term = Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal"))
+                    .expect("object");
+                let terminal = Arc::clone(&term.get().terminal);
+                py.detach(|| {
+                    let guard = terminal.write();
+                    let resizer = std::thread::spawn({
+                        let term = Python::attach(|py| term.clone_ref(py));
+                        move || {
+                            Python::attach(|py| {
+                                if pulse {
+                                    term.call_method0(py, "send_resize_pulse")
+                                } else {
+                                    term.call_method1(py, "resize", (90, 24))
+                                }
+                                .map(drop)
+                            })
+                        }
+                    });
+                    // The resizer is inside the call once it holds the session.
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !term.get().inner.is_locked() {
+                        assert!(Instant::now() < deadline, "resize never started");
+                        std::thread::yield_now();
+                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let other = std::thread::spawn(move || Python::attach(|_| tx.send(())));
+                    let attached = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+                    drop(guard);
+                    resizer.join().expect("join").expect("resize");
+                    other.join().expect("join").expect("send");
+                    assert!(attached, "resize held the GIL (pulse={pulse})");
+                });
+            });
+        }
+    }
 
     /// RC-017: another Python thread gets the GIL while `wait()` blocks.
     #[test]
