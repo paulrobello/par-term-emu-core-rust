@@ -62,6 +62,52 @@ const MAX_CONNECT_REPLAY_FRAMES: usize = 24;
 /// cap: Aggregate replay payload bytes carried in one connect handshake.
 const MAX_CONNECT_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 
+/// What the screen, images and borders of one server frame may add up to:
+/// under the decoder's limit, with room for the rest of the message and for
+/// output batched into the same frame.
+const FRAME_BUDGET: usize = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 512 * 1024;
+
+/// Where the history lines of a screen restore `sequence` stop when the
+/// oldest are dropped until it is `limit` bytes. The sequence opens with
+/// `ESC[H` and then one `CR line LF` per history line, oldest first.
+fn history_cut(sequence: &str, limit: usize) -> usize {
+    const HOME: &str = "\x1b[H";
+    let mut end = HOME.len();
+    if !sequence.starts_with("\x1b[H\r") {
+        return end;
+    }
+    while sequence.len() - (end - HOME.len()) > limit && sequence[end..].starts_with('\r') {
+        match sequence[end..].find('\n') {
+            Some(newline) => end += newline + 1,
+            None => break,
+        }
+    }
+    end
+}
+
+/// Shrink a screen restore sequence to `limit` bytes by dropping its oldest
+/// history. The visible screen always stays.
+pub(crate) fn trim_history(mut sequence: String, limit: usize) -> String {
+    if sequence.len() > limit {
+        let end = history_cut(&sequence, limit);
+        if end > 3 {
+            sequence.replace_range(3..end, "");
+        }
+    }
+    sequence
+}
+
+/// The most a screen restore may take of a frame of its own.
+pub(crate) fn screen_frame_budget() -> usize {
+    FRAME_BUDGET
+}
+
+/// About what a border update takes on the wire.
+fn border_bytes(update: &CellBorderUpdate) -> usize {
+    let runs: usize = update.rows.iter().map(|row| row.runs.len()).sum();
+    update.sets.len() * 256 + update.rows.len() * 8 + runs * 16
+}
+
 /// How often an idle input drain thread wakes to notice a dropped session.
 const DRAIN_IDLE_WAKE: Duration = Duration::from_millis(250);
 /// How long the input drain waits for the PTY writer mutex before logging
@@ -953,12 +999,30 @@ impl StreamSessionState {
         let (cols, rows) = terminal.size();
         let pending = pending_input(&terminal);
 
-        let initial_screen = if self.send_initial_screen {
-            // A client may reuse a reset terminal, which keeps its tab stops.
-            Some(default_tab_stops(cols) + &terminal.export_screen_restore_sequence())
-        } else {
-            None
-        };
+        // One frame holds the borders, the images and the screen, and the
+        // decoder limits it. The visible screen goes first, then the images;
+        // history gets what is left (STREAMSTATE-06).
+        let mut borders = Self::border_snapshot_locked(&terminal);
+        if let Some(update) = &mut borders {
+            if border_bytes(update) > FRAME_BUDGET / 4 {
+                update.rows.retain(|row| row.row >= 0);
+            }
+        }
+        let room = FRAME_BUDGET.saturating_sub(borders.as_ref().map_or(0, border_bytes));
+        // A client may reuse a reset terminal, which keeps its tab stops.
+        let screen = self
+            .send_initial_screen
+            .then(|| default_tab_stops(cols) + "\0" + &terminal.export_screen_restore_sequence());
+        let split = screen.as_deref().and_then(|s| s.split_once('\0'));
+        let visible = split.map_or(0, |(tabs, restore)| {
+            tabs.len() + restore.len() - (history_cut(restore, 0) - 3)
+        });
+        let graphics = self.graphics_replay(&terminal, room.saturating_sub(visible));
+        let image_bytes: usize = graphics.iter().map(|g| g.data.len() + 128).sum();
+        let initial_screen = split.map(|(tabs, restore)| {
+            let limit = room.saturating_sub(image_bytes + tabs.len());
+            tabs.to_string() + &trim_history(restore.to_string(), limit)
+        });
 
         let badge = terminal.evaluate_badge();
         let faint_alpha = Some(terminal.faint_text_alpha());
@@ -986,8 +1050,6 @@ impl StreamSessionState {
         };
         let mok_mode = Some(terminal.modify_other_keys_mode() as u32);
 
-        let graphics = self.graphics_replay(&terminal);
-
         let handshake_id = match &*self.connected_pane.read() {
             Some(pane) => format!("pane-{}", *pane.lock()),
             None => self.id.clone(),
@@ -1013,7 +1075,7 @@ impl StreamSessionState {
             .pane_resize_reflow(Some(terminal.xterm_resize()))
             // The borders of `initial_screen`, read under the same lock
             // as the screen; absent when the session holds none.
-            .cell_borders(Self::border_snapshot_locked(&terminal))
+            .cell_borders(borders)
             .drop_cell_supported(Some(self.drop_cells.load(Ordering::Relaxed) && !readonly))
             .build();
         (message, applied, pending)
@@ -1117,7 +1179,12 @@ impl StreamSessionState {
     }
 
     /// The stored graphics as frames, newest first, within the connect caps.
-    pub(crate) fn graphics_replay(&self, terminal: &Terminal) -> Vec<InlineImageFrame> {
+    pub(crate) fn graphics_replay(
+        &self,
+        terminal: &Terminal,
+        max_bytes: usize,
+    ) -> Vec<InlineImageFrame> {
+        let max_bytes = max_bytes.min(MAX_CONNECT_REPLAY_BYTES);
         let store = terminal.all_graphics();
         let graphics_panes = self.graphics_panes.read().clone();
         let mut graphics: Vec<InlineImageFrame> = Vec::new();
@@ -1132,7 +1199,7 @@ impl StreamSessionState {
             if let Some(panes) = &graphics_panes {
                 frame.pane = panes.lock().get(&graphic.id).cloned();
             }
-            if replay_bytes + frame.data.len() > MAX_CONNECT_REPLAY_BYTES {
+            if replay_bytes + frame.data.len() > max_bytes {
                 break;
             }
             replay_bytes += frame.data.len();
@@ -1142,7 +1209,7 @@ impl StreamSessionState {
         if skipped > 0 {
             crate::debug_error!(
                 "STREAMING",
-                "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {MAX_CONNECT_REPLAY_BYTES})",
+                "connect replay capped: {skipped} of {} graphic(s) skipped (frames <= {MAX_CONNECT_REPLAY_FRAMES}, bytes <= {max_bytes})",
                 store.len()
             );
         }
@@ -1167,8 +1234,11 @@ impl StreamSessionState {
     fn screen_resync_locked(terminal: &Terminal) -> ServerMessage {
         // The restore describes a fresh terminal, so reset the stale one
         // first: modes turned off in the lost frames would otherwise stay.
-        let restore = terminal.export_screen_restore_sequence();
         let tabs = default_tab_stops(terminal.size().0);
+        let restore = trim_history(
+            terminal.export_screen_restore_sequence(),
+            FRAME_BUDGET - tabs.len(),
+        );
         ServerMessage::output_with_damage(format!("\x1bc{tabs}{restore}"), None, Vec::new())
     }
 
@@ -1187,7 +1257,7 @@ impl StreamSessionState {
     fn lag_resync_frames_locked(&self, terminal: &Terminal) -> Vec<ServerMessage> {
         let mut frames = vec![Self::screen_resync_locked(terminal)];
         // The reset dropped the viewer's images too.
-        let graphics = self.graphics_replay(terminal);
+        let graphics = self.graphics_replay(terminal, MAX_CONNECT_REPLAY_BYTES);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
         // The lost frames may have changed these; no restore names them.
         if self.graphics_panes.read().is_some() {
@@ -3797,4 +3867,83 @@ fn output_batch_coalesces_the_first_damaged_chunk() {
     OutputChunk::with_damage("a".into(), 5, vec![(6, 7), (0, 2), (3, 4), (1, 3)])
         .merge_into(&mut batch);
     assert_eq!(batch_ranges(&batch), (5, vec![(0, 4), (6, 7)]));
+}
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::streaming::proto::{decode_server_message, encode_server_message};
+
+    fn session(cols: usize, rows: usize, scrollback: usize) -> StreamSessionState {
+        let terminal = Terminal::with_scrollback(cols, rows, scrollback);
+        StreamSessionState::new(
+            "review".to_string(),
+            Arc::new(RwLock::new(terminal)),
+            None,
+            true,
+        )
+    }
+
+    pub(super) fn image(id: u64, side: u32) -> ServerMessage {
+        ServerMessage::InlineImage {
+            image_id: id,
+            pane_id: None,
+            format: "rgba".to_string(),
+            width: side,
+            height: side,
+            data: vec![7; (side * side * 4) as usize],
+            col: 0,
+            row: 0,
+            pane: None,
+        }
+    }
+
+    fn round_trips(msg: &ServerMessage, what: &str) {
+        let bytes = encode_server_message(msg).expect("encode");
+        decode_server_message(&bytes).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+
+    /// STREAMSTATE-06: the connect, resync and restore frames fit the limit
+    /// the decoder enforces, and the visible screen survives.
+    #[test]
+    fn screen_frames_fit_the_decoder_limit() {
+        for images in [0, 2] {
+            let session = session(200, 50, 4000);
+            {
+                let mut term = session.terminal.write();
+                for line in 0..3000u32 {
+                    let row: String = (0..199)
+                        .map(|c| format!("\x1b[38;2;{};{};{}mx", c, line % 251, (c + line) % 241))
+                        .collect();
+                    term.process(format!("{row}\r\n").as_bytes());
+                }
+                term.process(b"LAST-LINE");
+                for id in 0..images {
+                    assert!(crate::streaming::apply_inline_image(
+                        &mut term,
+                        &image(100 + id, 1024)
+                    )
+                    .is_some());
+                }
+                assert!(term.export_screen_restore_sequence().len() > 9 * 1024 * 1024);
+            }
+            let connect = session.build_connect_message("v", false, false);
+            round_trips(&connect, "connected");
+            let ServerMessage::Connected {
+                initial_screen,
+                graphics,
+                ..
+            } = connect
+            else {
+                panic!("connected");
+            };
+            assert!(initial_screen.unwrap().contains("LAST-LINE"));
+            assert!(images == 0 || !graphics.is_empty(), "an image is kept");
+            let resync = session.screen_resync_frame();
+            round_trips(&resync, "resync");
+            let ServerMessage::Output { data, .. } = resync else {
+                panic!("output");
+            };
+            assert!(data.contains("LAST-LINE"));
+        }
+    }
 }

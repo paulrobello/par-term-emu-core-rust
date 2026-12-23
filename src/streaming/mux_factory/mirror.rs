@@ -12,7 +12,10 @@ use crate::mux::{connect_local_stream, LocalStream};
 use crate::streaming::apply_inline_image;
 use crate::streaming::protocol::{ServerMessage, MAX_INLINE_IMAGE_BYTES};
 use crate::streaming::server::StreamingServer;
-use crate::streaming::session::{default_tab_stops, OutputChunk, StreamSessionState, RESIZE_UNIT};
+use crate::streaming::session::{
+    default_tab_stops, screen_frame_budget, trim_history, OutputChunk, StreamSessionState,
+    RESIZE_UNIT,
+};
 use crate::terminal::Terminal;
 use interprocess::TryClone as _;
 use parking_lot::{Mutex, RwLock};
@@ -875,8 +878,11 @@ fn apply_workspace_target(
         .and_then(std::sync::Weak::upgrade);
     let (restore, images) = {
         let term = link.terminal.read();
-        let images = session.map_or_else(Vec::new, |session| session.graphics_replay(&term));
-        (term.export_screen_restore_sequence(), images)
+        let images = session.map_or_else(Vec::new, |session| {
+            session.graphics_replay(&term, usize::MAX)
+        });
+        let restore = term.export_screen_restore_sequence();
+        (trim_history(restore, screen_frame_budget()), images)
     };
     if resized {
         // Queued behind any output and resize still on its way out.
@@ -1013,7 +1019,7 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         // Cut and counted under the lock, for a joiner's snapshot.
         link.pending_utf8.lock().clear();
         let tabs = default_tab_stops(cols);
-        let restore = term.export_screen_restore_sequence();
+        let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
         let push = format!("\x1bc{tabs}{restore}{kept}");
         (ingested, chunk_for(link, push.as_bytes(), None))
     };
