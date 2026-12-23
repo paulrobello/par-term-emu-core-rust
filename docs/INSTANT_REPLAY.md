@@ -383,6 +383,9 @@ Detailed contents:
 - **Modes**: Auto-wrap, origin, insert, reverse video, line feed, application cursor, bracketed paste, focus tracking, mouse mode/encoding, margins, keyboard flags
 - **Scroll Region**: Top and bottom boundaries
 - **Tab Stops**: Per-column tab positions
+- **Hyperlinks**: The OSC 8 link table the cells refer to, and the link still open
+- **Character Sets**: The designated and active character sets
+- **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured)
 - **Metadata**: Timestamp, terminal dimensions, estimated size
 
 Wide characters, Unicode combining characters, and graphics placeholders are preserved exactly.

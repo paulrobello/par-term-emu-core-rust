@@ -432,9 +432,9 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), and Kitty Graphics Protocol (APC G).
 
 - `resize_pixels(cols: int, rows: int, pixel_width: int, pixel_height: int)`: Resize terminal (cols/rows) and set the pixel dimensions of the text area in one call
-- `graphics() -> list[Graphic]`: Get all graphics currently displayed
-- `graphics_count() -> int`: Get count of graphics currently displayed
-- `graphics_at_row(row: int) -> list[Graphic]`: Get graphics at specific row
+- `graphics() -> list[Graphic]`: Get the graphics of the active screen (primary or alternate)
+- `graphics_count() -> int`: Get the count of graphics on the active screen
+- `graphics_at_row(row: int) -> list[Graphic]`: Get the active screen's graphics at a specific row
 - `clear_graphics()`: Clear all graphics
 - `export_graphics_json() -> str`: Export all graphics metadata as JSON for session persistence (includes placements, scrollback, animations with base64-encoded pixel data)
 - `import_graphics_json(json: str) -> int`: Import graphics from JSON string (clears existing graphics first, returns count restored). Raises `RuntimeError` for invalid data, such as a zero cell size
@@ -971,7 +971,7 @@ Single active progress bar state, separate from the multiple concurrent [Named P
 - `use_primary_screen()`: Switch to primary screen buffer (programmatic)
 - `poll_events() -> list[dict]`: Drain all pending terminal events. Each dict has a `type` key plus event-specific fields with **native value types**: `int` for numeric fields (rows, cols, ids, timestamps, exit codes, volumes, byte counts), `bool` for flags (`enabled`, `include_scrollback`), `None` for unset optional fields, `str` for text
 - `drain_bell_events() -> list[str]`: Drain pending bell events. At most 1,024 (`MAX_BELL_EVENTS`) are retained between drains; past that the oldest bell is dropped, while `bell_count()` still counts every bell.
-- `set_event_subscription(kinds: list[str] | None = None)`: Filter which terminal events are returned by `poll_subscribed_events()` (None clears filter)
+- `set_event_subscription(kinds: list[str] | None = None)`: Filter which terminal events are returned by `poll_subscribed_events()`. `None` clears the filter, an empty list blocks every event, and an unknown kind raises `ValueError`
 - `clear_event_subscription()`: Clear event filter (all events are returned)
 - `poll_subscribed_events() -> list[dict]`: Drain events that match subscription filter (same native-typed shape as `poll_events()`)
 - `poll_cwd_events() -> list[dict]`: Drain only CWD change events (fields: new_cwd, old_cwd?, hostname?, username?, timestamp — still stringly-typed)
@@ -1187,13 +1187,14 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 
 #### I/O Operations
 - `write(data: bytes)`: Write bytes to the PTY
+- Device-query replies are queued without blocking the reader thread. When the child does not read them, replies past 1 MiB of backlog are dropped and logged
 - `write_str(s: str)`: Write string to the PTY (convenience method)
 
 #### Update Tracking
 - `update_generation() -> int`: Get current update generation counter
 - `has_updates_since(last_generation: int) -> bool`: Check if terminal updated since generation
 - `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output A NaN `timeout` raises `ValueError`.
-- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking A NaN `timeout` raises `ValueError`.
+- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`.
 - `send_resize_pulse()`: Send SIGWINCH to child process after resize
 - `bell_count() -> int`: Get bell event count (increments on BEL/\\x07)
 
@@ -1229,7 +1230,7 @@ Automate terminal interactions with recorded macros:
 
 Run external processes alongside the terminal session, optionally feeding terminal output to their stdin.
 
-- `start_coprocess(config: CoprocessConfig) -> int`: Start a coprocess and return its ID.
+- `start_coprocess(config: CoprocessConfig) -> int`: Start a coprocess and return its ID. At most 1 MiB of terminal output waits for a coprocess that reads slower than the terminal prints; past that, chunks are dropped and the drop is logged.
 - `stop_coprocess(coprocess_id: int)`: Stop a coprocess by ID. Raises `ValueError` if not found.
 - `write_to_coprocess(coprocess_id: int, data: bytes)`: Queue data for the coprocess's stdin without blocking. Raises `ValueError` if the id is unknown, and fails when data is already queued and the new data would take it past 1 MiB.
 - `read_from_coprocess(coprocess_id: int) -> list[str]`: Read buffered output lines from coprocess. Raises `ValueError` if not found.
@@ -2177,7 +2178,7 @@ WebSocket streaming server for broadcasting terminal state to connected clients.
 StreamingServer(pty_terminal: PtyTerminal, addr: str, config: StreamingConfig | None = None)
 ```
 
-Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches the terminal's PTY writer and adds an output listener of its own, so a callback set on the terminal keeps receiving output and two servers can share one terminal. The server keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
+Create a streaming server bound to `addr` (e.g., `"127.0.0.1:8080"`). Attaches the terminal's PTY writer (viewer input follows respawns and is recorded) and adds an output listener of its own, so a callback set on the terminal keeps receiving output and two servers can share one terminal. The server keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
 
 ### Server Lifecycle
 

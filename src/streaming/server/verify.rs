@@ -50,8 +50,10 @@ pub(super) async fn verify_basic(
     .unwrap_or(false)
 }
 
+/// cap: Bytes of a request head read ahead of the WebSocket handshake.
 /// Most bytes read ahead of the WebSocket handshake; tungstenite's own limit.
 const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// cap: Reads that request head may arrive in.
 /// Most reads that head may arrive in; tungstenite's own limit.
 const MAX_HEAD_READS: usize = 512;
 

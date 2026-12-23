@@ -1619,10 +1619,11 @@ sections; the numbers live here.
 | `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:357` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
-| `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:284` | Nested splits one window layout may hold. |
+| `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:199` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |
+| `MAX_LAYOUT_DEPTH` | 60 | `crates/par-mux/src/mux/layout.rs:325` | Nested splits one window layout may hold. |
 | `DEFAULT_SCROLLBACK_BUDGET_CELLS` | 0 | `crates/par-mux/src/mux/pane/lifecycle.rs:19` | Scrollback cells the daemon reserves across all live panes before new panes shrink (0 = no budget). |
-| `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:29` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
-| `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:34` | Stdin bytes a control-pane client forwards per send-keys line. |
+| `MAX_STREAM_LINE_BYTES` | 64 MiB | `crates/par-mux/src/mux/pane_stream.rs:30` | Bytes accumulated from one daemon line by a pane stream client before it closes the connection. |
+| `CONTROL_CHUNK` | 4,096 | `crates/par-mux/src/mux/pane_stream.rs:35` | Stdin bytes a control-pane client forwards per send-keys line. |
 | `MAX_PERSISTED_SCROLLBACK_CELLS` | 100,000 | `crates/par-mux/src/mux/persist/format.rs:51` | Scrollback cells restored per pane from an untrusted on-disk state file. |
 | `MAX_RESTORED_COLS` | 1,000 | `crates/par-mux/src/mux/persist/format.rs:61` | Columns one restored window may claim from an untrusted state file. |
 | `MAX_RESTORED_ROWS` | 500 | `crates/par-mux/src/mux/persist/format.rs:63` | Rows one restored window may claim from an untrusted state file. |
@@ -1633,8 +1634,8 @@ sections; the numbers live here.
 | `CLIENT_QUEUE_AGGREGATE_BYTES` | `CLIENT_QUEUE_BYTES * 2` | `crates/par-mux/src/mux/server/mod.rs:120` | Bytes of broadcast lines queued across all control-socket clients before the daemon evicts the deepest queue. |
 | `CLIENT_QUEUE_MAX_ITEMS` | `CLIENT_QUEUE_BYTES / MIN_BROADCAST_LINE_BYTES` | `crates/par-mux/src/mux/server/mod.rs:137` | Broadcast queue items per control-socket client before the daemon evicts it (backstop to the CLIENT_QUEUE_BYTES budget). |
 | `HOOK_QUEUE_BYTES` | 64 KiB | `crates/par-mux/src/mux/server/mod.rs:145` | Bytes of undelivered replies queued for one hook connection before the daemon closes it. |
-| `MAX_CONTROL_LINE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/mod.rs:175` | Bytes accumulated from one control-socket client line before the daemon closes it. |
-| `PARTIAL_LINE_STALL` | `Duration::from_secs(10)` | `crates/par-mux/src/mux/server/mod.rs:184` | Seconds a control-socket line may stay partly received with no new bytes before the daemon closes the connection. |
+| `MAX_CONTROL_LINE_BYTES` | 1 MiB | `crates/par-mux/src/mux/server/mod.rs:186` | Bytes accumulated from one control-socket client line before the daemon closes it. |
+| `PARTIAL_LINE_STALL` | `Duration::from_secs(10)` | `crates/par-mux/src/mux/server/mod.rs:195` | Seconds a control-socket line may stay partly received with no new bytes before the daemon closes the connection. |
 | `MAX_UPLOAD_CHUNK_BYTES` | 64 KiB | `crates/par-mux/src/mux/uploads.rs:33` | Base64-decoded bytes accepted for one `upload-chunk`. |
 | `MAX_UPLOAD_TOTAL_BYTES` | 100 MiB | `crates/par-mux/src/mux/uploads.rs:36` | Total bytes one upload may stage. |
 | `MAX_UPLOAD_CHUNKS` | 4,096 | `crates/par-mux/src/mux/uploads.rs:39` | Chunks one upload may accept (bounds a tiny-chunk flood below the |
@@ -1690,11 +1691,11 @@ sections; the numbers live here.
 | `MAX_SYNC_UPDATE_BYTES` | 2 MiB | `crates/par-term-emu-core/src/terminal/state.rs:331` | Bytes of one synchronized update buffered before it is shown anyway. |
 | `MAX_HYPERLINKS` | 16,384 | `crates/par-term-emu-core/src/terminal/state.rs:520` | Distinct OSC 8 links kept while cells still use them. |
 | `MAX_HYPERLINK_BYTES` | 4 MiB | `crates/par-term-emu-core/src/terminal/state.rs:523` | Total bytes of the kept OSC 8 URLs. |
-| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1250` | Named progress bars kept at once; the oldest is removed. |
-| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1253` | Bytes of a progress bar id or label; longer bars are ignored. |
-| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1433` | Payload bytes accepted for one OSC sequence from terminal output. |
-| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1445` | Distinct user variables (OSC 1337 SetUserVar) kept. |
-| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1448` | Total bytes of user variable names and values. |
+| `MAX_NAMED_PROGRESS_BARS` | 128 | `crates/par-term-emu-core/src/terminal/state.rs:1269` | Named progress bars kept at once; the oldest is removed. |
+| `MAX_PROGRESS_TEXT_BYTES` | 1 KiB | `crates/par-term-emu-core/src/terminal/state.rs:1272` | Bytes of a progress bar id or label; longer bars are ignored. |
+| `DEFAULT_MAX_OSC_DATA_LENGTH` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1448` | Payload bytes accepted for one OSC sequence from terminal output. |
+| `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1460` | Distinct user variables (OSC 1337 SetUserVar) kept. |
+| `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1463` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
 | `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:89` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_ARCHIVE_BYTES` | 50 MiB | `src/bin/streaming_server/frontend_download.rs:34` | Bytes accepted from a downloaded web-frontend archive response. |
@@ -1703,18 +1704,24 @@ sections; the numbers live here.
 | `MAX_DECOMPRESSED_SIZE` | 9 MiB | `src/streaming/proto.rs:45` | Decompressed bytes accepted from one zlib-compressed streaming frame. |
 | `MAX_INLINE_IMAGE_BYTES` | 8 MiB | `src/streaming/protocol/common.rs:174` | Image bytes accepted in one InlineImage streaming frame. |
 | `MAX_UPLOAD_CHUNK_BYTES` | 64 KiB | `src/streaming/protocol/common.rs:183` | Bytes accepted in one UploadChunk message payload from a streaming client. |
-| `MAX_SOURCES` | 4,096 | `src/streaming/server/http.rs:257` | Auth-failure sources tracked before the oldest is evicted. |
+| `MAX_SOURCES` | 4,096 | `src/streaming/server/http.rs:267` | Auth-failure sources tracked before the oldest is evicted. |
 | `WS_MAX_MESSAGE_SIZE` | 16 MiB | `src/streaming/server/mod.rs:45` | Bytes accepted in one inbound WebSocket message from a streaming client. |
 | `WS_MAX_FRAME_SIZE` | 16 MiB | `src/streaming/server/mod.rs:47` | Bytes accepted in one inbound WebSocket frame from a streaming client. |
 | `MAX_INPUT_PAYLOAD_BYTES` | 64 KiB | `src/streaming/server/mod.rs:53` | Bytes accepted in one Input message payload from a streaming client. |
 | `MAX_PASTE_PAYLOAD_BYTES` | 256 KiB | `src/streaming/server/mod.rs:57` | Bytes accepted in one Paste message payload from a streaming client. |
-| `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:99` | Columns a streaming client may request for its terminal. |
-| `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:102` | Rows a streaming client may request for its terminal. |
+| `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:103` | Columns a streaming client may request for its terminal. |
+| `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:106` | Rows a streaming client may request for its terminal. |
+| `MAX_SEND_STALL_SECS` | 60 | `src/streaming/server/stall.rs:13` | Seconds a send to a viewer may go without the socket accepting a byte. |
+| `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:53` | Bytes of a request head read ahead of the WebSocket handshake. |
+| `MAX_HEAD_READS` | 512 | `src/streaming/server/verify.rs:56` | Reads that request head may arrive in. |
 | `MAX_CELL_BORDER_FEATURES_BYTES` | `crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES` | `src/streaming/session.rs:29` | Bytes of a cell_border_support feature list the server parses. |
 | `INPUT_QUEUE_MESSAGES` | 256 | `src/streaming/session.rs:42` | Client input chunks queued per session pending write to the PTY. |
 | `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:51` | Client input bytes queued per session pending write to the PTY. |
 | `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:56` | Graphics frames replayed to one client in the connect handshake. |
 | `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:62` | Aggregate replay payload bytes carried in one connect handshake. |
+| `MAX_IDENTITY_CHANGES` | 4 | `src/streaming/session.rs:113` | viewer_identity changes accepted from one connection. |
+| `RING_IMAGE_BYTES` | 256 KiB | `src/streaming/session.rs:118` | Largest image payload held in a session's broadcast ring itself. |
+| `PARKED_IMAGE_BYTES` | 64 MiB | `src/streaming/session.rs:121` | Image bytes a session keeps for viewers that have not read them yet. |
 
 <!-- caps-table:end -->
 

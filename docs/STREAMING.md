@@ -336,7 +336,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_SYSTEM_STATS_INTERVAL` | `--system-stats-interval` | Stats collection interval (seconds, at most 24 hours) |
 | `PAR_TERM_ALLOW_API_KEY_IN_QUERY` | `--allow-api-key-in-query` | Allow API key in URL query param (not recommended) |
 | `PAR_TERM_ALLOW_PANE_CREATE` | `--allow-pane-create` | Let writable clients create panes on the mux daemon (`pane_create_request`; default off, fail-closed; read-only connections always refused) |
-| `PAR_TERM_CSP_CONNECT_ORIGINS` | `--csp-connect-origins` | Append HTTPS origins to the CSP's connect-src so a custom web root can fetch public APIs directly (comma-separated or repeat the flag; each value must be the strict `https://host[:port]` form, anything else is rejected at startup naming the value; default off, the ENH-059 policy stays byte-identical) |
+| `PAR_TERM_CSP_CONNECT_ORIGINS` | `--csp-connect-origins` | Append HTTPS origins to the CSP's connect-src so a custom web root can fetch public APIs directly (comma-separated or repeat the flag; each value must be the strict `https://host[:port]` form in ASCII (punycode for international names) with no `;`, anything else is rejected at startup naming the value, and a Rust embedder's unusable entry is dropped with a warning; default off, the ENH-059 policy stays byte-identical) |
 | `PAR_TERM_ALLOW_UNAUTHENTICATED` | `--allow-unauthenticated` | Let the server bind a non-loopback host with no authentication (SEC-002). Off by default: that configuration refuses to start; prefer `--host 127.0.0.1`, `--api-key`, or HTTP Basic Auth |
 | `PAR_TERM_ALLOW_CLEARTEXT_AUTH` | `--allow-cleartext-auth` | Let the server send auth credentials unencrypted on a non-loopback bind with no TLS (SEC-001). Off by default: that configuration refuses to start; prefer `--tls-pem` or `--tls-cert`/`--tls-key` |
 | `PAR_TERM_MAX_CLIENTS_PER_SESSION` | `--max-clients-per-session` | Maximum clients per session (0=unlimited) |
@@ -346,7 +346,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_SHELL` | `--shell` | Shell to spawn (default: auto-detected) |
 | `PAR_TERM_COMMAND` | `--command` | Command to run instead of a shell |
 | `PAR_TERM_VERBOSE` | `--verbose` / `-v` | Enable verbose logging |
-| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds, at most 24 hours); a client that leaves the pings of max(2× this, 10 s) unanswered is closed |
+| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds, at most 24 hours); a client that leaves the pings of max(2× this, 10 s) unanswered is closed, and so is one whose socket accepts no bytes for that long, capped at 60 s (30 s with keepalive off) |
 | `PAR_TERM_MAX_CLIENTS` | `--max-clients` | Maximum total clients (0 rejects all connections; unlike `--max-clients-per-session`, there is no unlimited zero-case) |
 | `PAR_TERM_USE_TTY_SIZE` | `--use-tty-size` | Use the current TTY size for the terminal |
 | `PAR_TERM_NO_RESTART_SHELL` | `--no-restart-shell` | Don't restart the shell on exit |
@@ -1580,11 +1580,13 @@ Everything else decided when a session is resolved comes after the `101 Switchin
 
 Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 for framing violations (unmasked frames, RSV bits, reserved opcodes), 1007 for undecodable payloads, 1009 for frame/message/decompression limits. A message that decodes cleanly but names no known `ClientMessage` member is ignored (forward compatibility), not treated as a failure. A client that sends nothing while keepalive pings are enabled is closed after `max(2 × keepalive interval, 10 s)` of silence with close status 1000 and reason `keepalive timeout`.
 
+**Stalled viewers.** A viewer is also dropped, without a closing handshake, when its socket accepts no bytes for that keepalive deadline, capped at 60 s, or 30 s with keepalive disabled. After a server shutdown, queued frames get 2 s to leave. A slow viewer that keeps reading stays connected.
+
 **Session ids and admission.** With the mux bridge, `pane-N` names daemon pane N strictly: a number that fits `u32` resolves to that pane; one that does not (or carries a sign) is refused. Any other id mints a new named session by design (ST-006, documented decision): admission control is the operator's `--max-sessions` cap (default 10), and the server binds loopback by default with optional `--api-key` auth, so an idle-connection lockout requires a client that can already reach the server. Raise `--max-sessions` for more concurrent named sessions; front the server with auth if untrusted local clients exist.
 
 ### Sessions Endpoint (`/sessions`)
 
-Returns JSON with active sessions info:
+Returns JSON with active sessions info. Without API-key or Basic authentication, a server bound to a loopback address answers `403 Host not allowed` unless the `Host` header names `127.0.0.1`, `::1`, `localhost` or the bind address. A same-host reverse proxy in front of an unauthenticated server must therefore send one of those as `Host`, or authentication must be configured (with authentication on, the `Host` is not checked here).
 
 ```bash
 curl http://localhost:8081/sessions
@@ -1720,7 +1722,7 @@ The streaming server supports hosting multiple independent terminal sessions sim
 **Connecting to Sessions:**
 - **Default Session:** Connect to `ws://host:port/ws` (creates a default session if none exists)
 - **Named Session:** Connect to `ws://host:port/ws?session=my-dev-session` (joins or creates session "my-dev-session")
-- **Shell Presets:** Connect to `ws://host:port/ws?preset=python`. Each connection without `session` gets its own new session running the preset, which counts toward `--max-sessions` until it is reaped. To rejoin it, connect with `?preset=python&session=<id>`, using `session_id` from the `Connected` message. The web page does this on automatic reconnects; a reload starts a new session. An unknown preset is refused by name.
+- **Shell Presets:** Connect to `ws://host:port/ws?preset=python`. Each connection without `session` gets its own new session running the preset, which counts toward `--max-sessions` until it is reaped. To rejoin it, connect with `?preset=python&session=<id>`, using `session_id` from the `Connected` message. The web page does this on automatic reconnects; a reload starts a new session. An unknown preset is refused by name. An invalid `session` id alongside `preset` is ignored, so the connection gets its own preset session.
 
 **Configuration:** session limits and presets are `par-term-streamer` flags (`StreamingConfig` fields of the same names in Rust). The Python `StreamingConfig` does not accept them.
 ```bash
@@ -1784,7 +1786,7 @@ macro.save_yaml("demo.yaml")
 par-term-streamer --macro-file demo.yaml --macro-speed 1.5 --macro-loop
 ```
 
-The server starts a shell and plays the macro into it. Without `--macro-loop`, the shell and the server stay up after the last event. The server stops when that shell exits.
+The server starts a shell and plays the macro into it. Macro viewers are always read-only: `--read-write` is ignored with `--macro-file`. Without `--macro-loop`, the shell and the server stay up after the last event. The server stops when that shell exits.
 
 **Use Cases:**
 - Interactive demos
@@ -1880,7 +1882,7 @@ Races and reconnects: the cache is updated before the matching broadcast, so a r
 
 #### Metadata-only connections (`?metadata=1`)
 
-A browser that only wants the tree — no pane content, no mirror session, no size contribution — connects to `/ws?metadata=1` (same auth and origin enforcement as any other connection; `ConnectionParams::metadata` from Rust). The connection creates no pane session: it rides a factory-free routing state under the reserved registry id `metadata` (never listed by `/sessions`; do not name a mirror session `metadata`), the connection is forced read-only (every write path refuses), and it receives the normal connect pushes (`mux_tree_snapshot`, and the roster when a watcher is attached) plus every subsequent tree broadcast. `mux_tree_request` works as on any connection. The routing state exists only while a metadata client is connected and disappears with its last client.
+A browser that only wants the tree — no pane content, no mirror session, no size contribution — connects to `/ws?metadata=1` (same auth and origin enforcement as any other connection; `ConnectionParams::metadata` from Rust). The connection creates no pane session: it rides a factory-free routing state under the reserved registry id `metadata` (never listed by `/sessions`; a connection that asks for `session=metadata` without `?metadata=1` is refused), the connection is forced read-only (every write path refuses), and it receives the normal connect pushes (`mux_tree_snapshot`, and the roster when a watcher is attached) plus every subsequent tree broadcast. `mux_tree_request` works as on any connection. The routing state exists only while a metadata client is connected and disappears with its last client.
 
 ### File Transfer Events
 
@@ -2132,6 +2134,7 @@ par-term-streamer --enable-http --allowed-origins https://app.example.com,https:
 # rebinds to 127.0.0.1 cannot load the frontend bundle. Always on for loopback
 # binds (there is no flag: loopback Host values are a closed set, so this cannot
 # break legitimate loopback use); inactive when binding a non-loopback address.
+# Without authentication, /sessions applies the same check.
 
 # Clients can authenticate API key via:
 #   Header: Authorization: Bearer secret-token-here
