@@ -136,7 +136,7 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
         }
         'Z' => {
             // Horizontal tab back (CBT)
-            for _ in 0..count_param(params) {
+            for _ in 0..count_param(params).min(cols) {
                 let mut col = cursor.col;
                 if col > 0 {
                     col -= 1;
@@ -181,7 +181,8 @@ impl Terminal {
         match action {
             'I' => {
                 // Horizontal tab forward (CHT)
-                for _ in 0..count_param(params) {
+                // Past `cols` stops the cursor sits at the line's end.
+                for _ in 0..count_param(params).min(size.0) {
                     self.write_char('\t');
                 }
             }

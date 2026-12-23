@@ -328,7 +328,10 @@ impl Terminal {
         {
             return;
         }
-        for _ in 0..count {
+        // One screenful at most, as in VTE: repeats past it only add
+        // scrollback, and `CSI 65535 b` is 8 bytes of output.
+        let (cols, rows) = self.size();
+        for _ in 0..count.min(cols.saturating_mul(rows)) {
             vte::Perform::print(self, c);
         }
     }
