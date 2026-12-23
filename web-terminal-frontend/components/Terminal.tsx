@@ -418,6 +418,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     }
     const warning = dropped.find((item) => item.kind === 'write' && item.warning);
     if (warning?.kind === 'write') droppedWarningRef.current = warning.data;
+    // Images of a dropped screen replay are drawn after the next one.
+    const undrawn = dropped.flatMap((item) => (item.kind === 'write' && item.image ? [item.image] : []));
+    pendingGraphicsRef.current = [...undrawn, ...pendingGraphicsRef.current];
     if (document.hidden) refreshDueRef.current = true;
     else connectionRef.current?.send(createRefreshMessage());
   }, []);
@@ -1155,8 +1158,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onDecodeError: (reason) => {
           const warning = `\r\n\x1b[1;33mWarning: a server message was dropped (${reason})\x1b[0m\r\n`;
           xtermRef.current?.write(warning);
-          // The dropped message may have been the awaited refresh.
-          forgetDropped();
+          // The dropped message may have been the awaited refresh. One not yet
+          // asked for is still due.
+          if (!refreshDueRef.current) forgetDropped();
           // Without Connected nothing else would ask for the screen.
           const connection = connectionRef.current;
           const term = xtermRef.current;

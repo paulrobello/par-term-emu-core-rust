@@ -376,6 +376,15 @@ describe('output a hidden tab cannot draw', () => {
     expect(drawn()).toBe('later');
   });
 
+  it('still asks after another message is dropped while hidden', () => {
+    start();
+    flood(100);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    act(() => { cb().onDecodeError?.('bad frame'); });
+    show();
+    expect(cases()).toEqual(['refresh']);
+  });
+
   it('starts over on a new connection', () => {
     start();
     flood(100);
