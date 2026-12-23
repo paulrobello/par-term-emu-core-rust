@@ -84,6 +84,7 @@ fn write_and_rename(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        super::read::clear_non_regular(tmp);
         options.open(tmp)?
     };
     let mut writer = std::io::BufWriter::new(file);

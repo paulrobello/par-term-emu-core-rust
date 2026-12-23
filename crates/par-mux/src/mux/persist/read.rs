@@ -25,6 +25,14 @@ pub(super) fn read_state_bytes(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
 }
 
+/// Remove whatever is not a regular file at a temp name this daemon is about
+/// to write: opening a FIFO for writing blocks until a reader arrives.
+pub(super) fn clear_non_regular(tmp: &Path) {
+    if fs::symlink_metadata(tmp).is_ok_and(|meta| !meta.is_file()) {
+        let _ = fs::remove_file(tmp);
+    }
+}
+
 /// The deepest array/object nesting in `bytes`, ignoring string contents.
 fn nesting(bytes: &[u8]) -> usize {
     let (mut depth, mut deepest) = (0usize, 0usize);

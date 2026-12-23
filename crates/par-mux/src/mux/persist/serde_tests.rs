@@ -673,3 +673,35 @@ fn a_fifo_at_the_lock_path_does_not_block_the_claim() {
         let _ = super::acquire_state_lock(&target);
     });
 }
+
+/// Opening a FIFO for writing blocks until a reader arrives.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_temp_name_does_not_block_the_write() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("default.state.json");
+    let sidecar = dir.path().join("session-0.json");
+    let grid = dir.path().join("pane-0-a.grid.json");
+    for path in [&target, &sidecar, &grid] {
+        let mut tmp = path.as_os_str().to_os_string();
+        tmp.push(".tmp");
+        mkfifo(std::path::Path::new(&tmp));
+    }
+    let state = populated_tree().to_persist_state();
+    let snapshot = state.sessions[0].windows[0].panes[0]
+        .terminal
+        .clone()
+        .expect("a captured screen");
+
+    returns_despite_a_fifo("the sidecar write", move || {
+        super::env_store::write_sidecar(&sidecar, &0u8).expect("the sidecar lands");
+    });
+    returns_despite_a_fifo("the grid write", move || {
+        super::grid_store::write_grid_file(&grid, &snapshot).expect("the grid lands");
+    });
+    let saved = target.clone();
+    returns_despite_a_fifo("the state save", move || {
+        write_state(&state, &saved).expect("the save succeeds");
+    });
+    assert!(target.is_file(), "the state file was written");
+}
