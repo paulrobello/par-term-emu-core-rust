@@ -114,7 +114,7 @@ __bp_arrange_prompt_command() {
     local line entries=""
     while IFS= read -r line; do
         case "$line" in
-            ""|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
+            ""|*__bp_install_trap|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
                 continue ;;
         esac
         # A marker joined to other code on one line: keep the syntax valid
@@ -213,18 +213,37 @@ __bp_preexec_invoke_exec() {
     done
 }
 
+# Restores the $? and $_ a chained DEBUG trap would have seen on its own
+__bp_trap_enter() {
+    __bp_trap_last_arg="$2"
+    return "$1"
+}
+
+# Runs once, at the first prompt: only a top-level command can read the DEBUG
+# trap the user's startup files set.
+__bp_install_trap() {
+    local ours='__bp_preexec_invoke_exec "$_"'
+    if [[ -n "${__bp_saved_trap:-}" ]]; then
+        # $__bp_saved_trap is `trap -- 'command' DEBUG`
+        eval "set -- ${__bp_saved_trap}"
+        # `&& :` keeps a failed status from firing the ERR trap or errexit
+        ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
+    fi
+    unset __bp_saved_trap
+    trap "$ours" DEBUG
+}
+
 __bp_install() {
     if [[ "${PROMPT_COMMAND:-}" == *"__bp_precmd_invoke_cmd"* ]]; then
         return 1;
     fi
 
-    trap '__bp_preexec_invoke_exec "$_"' DEBUG
-
     precmd_functions+=(precmd)
     preexec_functions+=(preexec)
 
     __bp_precmd_invoke_cmd
-    __bp_interactive_mode
+
+    PROMPT_COMMAND='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'$'\n'"${PROMPT_COMMAND}"
 }
 
 __bp_install

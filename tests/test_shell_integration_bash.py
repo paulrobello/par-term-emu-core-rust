@@ -241,3 +241,31 @@ def test_prompt_command_appended_at_the_prompt(
 
     for ran in (first, second, third):
         _assert_marked(ran, command)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_existing_debug_trap_keeps_running(
+    bash: str, where: str, tmp_path: Path
+) -> None:
+    # The hook records what a native trap sees: BASH_COMMAND, $? and $_.
+    hook = (
+        'hook() { printf "%s|%s|%s\\n" "$1" "$2" "$BASH_COMMAND" >>"$HOME/log"; }\n'
+        "trap 'hook \"$?\" \"$_\"' DEBUG"
+    )
+    before, after = (hook, "") if where == "before" else ("", hook)
+    ran, underscore, again = _session(
+        bash,
+        tmp_path,
+        before,
+        ["false", ': last-arg; echo "U=$_"', "echo OUT-$((1+1))"],
+        after=after,
+    )
+
+    log = (tmp_path / "log").read_text().splitlines()
+    assert "1|" in "".join(x[:2] for x in log), log
+    assert any(x.endswith('|echo "U=$_"') and "|last-arg|" in x for x in log), log
+    assert any(x.endswith("|echo OUT-$((1+1))") for x in log), log
+    assert b"U=last-arg\r\n" in underscore, underscore
+    assert b"\x1b]133;D;1\x07" in ran, ran
+    _assert_marked(again, "echo OUT-$((1+1))")
