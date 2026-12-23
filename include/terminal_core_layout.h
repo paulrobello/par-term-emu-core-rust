@@ -35,8 +35,11 @@
  * borders — the TERM_ATTR_HAS_BORDERS readback bit and
  * ptec_terminal_read_row_border_masks. Version 8 (breaking):
  * TermModeState.drop_target grew the struct from 20 to 24 bytes; adds
- * ptec_terminal_set_cell_borders and ptec_terminal_set_accept_osc7. */
-#define TERM_CORE_ABI_VERSION 8
+ * ptec_terminal_set_cell_borders and ptec_terminal_set_accept_osc7. Version 9
+ * (breaking): create and resize refuse sizes above the documented maximum;
+ * adds ptec_terminal_drain_responses, TERM_EVENT_NOTIFICATION and
+ * TERM_EVENT_CLIPBOARD_WRITE. */
+#define TERM_CORE_ABI_VERSION 9
 
 /* Cell attribute bits — SharedCell.attrs (mirrors CellBitflags in cell.rs). */
 #define TERM_CELL_BOLD 1u             /* bit 0 */
@@ -147,6 +150,8 @@
 #define TERM_EVENT_INLINE_IMAGE_DROPPED 26
 #define TERM_EVENT_POINTER_SHAPE_CHANGED 27
 #define TERM_EVENT_OUTPUT_BUDGET_EXCEEDED 28
+#define TERM_EVENT_NOTIFICATION 29
+#define TERM_EVENT_CLIPBOARD_WRITE 30
 
 /* Scroll-aware damage (ENH-038) — TermScrollDelta.flags. Bit 0: the scroll
  * movement since the generation cannot be expressed (screen switch, resize,

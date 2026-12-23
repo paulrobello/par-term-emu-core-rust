@@ -20,6 +20,35 @@ impl Terminal {
         std::mem::take(&mut self.notifications_state.notifications)
     }
 
+    /// The number of OSC 52 clipboard writes applied so far.
+    #[cfg(feature = "ffi")]
+    pub fn osc_clipboard_writes(&self) -> u64 {
+        self.clipboard_state.osc_writes
+    }
+
+    /// Drain the queued notifications to the observers, then report the
+    /// clipboard if a program wrote it since `writes_before` (an earlier
+    /// [`osc_clipboard_writes`](Self::osc_clipboard_writes)). Several writes
+    /// in between report only the last. With no observer the notifications
+    /// are dropped.
+    #[cfg(feature = "ffi")]
+    pub fn dispatch_host_notices(&mut self, writes_before: u64) {
+        use crate::terminal::observer::HostNotice;
+        for notification in self.take_notifications() {
+            for observer in self.events.observers() {
+                observer.on_host_notice(&HostNotice::Notification(&notification));
+            }
+        }
+        if self.clipboard_state.osc_writes == writes_before {
+            return;
+        }
+        if let Some(text) = &self.clipboard_state.clipboard_content {
+            for observer in self.events.observers() {
+                observer.on_host_notice(&HostNotice::ClipboardWrite(text));
+            }
+        }
+    }
+
     /// Check if there are pending notifications
     pub fn has_notifications(&self) -> bool {
         !self.notifications_state.notifications.is_empty()

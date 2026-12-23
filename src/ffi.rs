@@ -29,8 +29,8 @@ fn to_c_string(s: &str) -> (*mut c_char, u32) {
 }
 
 use crate::mouse::MouseMode;
-use crate::observer::TerminalObserver;
-use crate::terminal::{Terminal, TerminalEvent, TerminalEventKind};
+use crate::observer::{HostNotice, TerminalObserver};
+use crate::terminal::{grid_size_supported, Terminal, TerminalEvent, TerminalEventKind, Urgency};
 
 // ---------------------------------------------------------------------------
 // SharedCell — one cell in the grid, repr(C)-safe
@@ -349,6 +349,40 @@ pub struct TerminalObserverVtable {
     pub user_data: *mut std::ffi::c_void,
 }
 
+/// `TERM_EVENT_NOTIFICATION`: a [`HostNotice`], not a [`TerminalEventKind`].
+const EVENT_NOTIFICATION: u16 = 29;
+/// `TERM_EVENT_CLIPBOARD_WRITE`: a [`HostNotice`], not a [`TerminalEventKind`].
+const EVENT_CLIPBOARD_WRITE: u16 = 30;
+
+/// The kind, diagnostic text and `on_event_v2` payload of a notice.
+fn notice_parts(notice: &HostNotice<'_>) -> (u16, String, serde_json::Value) {
+    match notice {
+        HostNotice::Notification(n) => {
+            let urgency = match n.urgency {
+                Urgency::Low => "low",
+                Urgency::Normal => "normal",
+                Urgency::Critical => "critical",
+            };
+            (
+                EVENT_NOTIFICATION,
+                format!("{n:?}"),
+                serde_json::json!({
+                    "type": "notification",
+                    "title": n.title,
+                    "message": n.message,
+                    "id": n.id,
+                    "urgency": urgency,
+                }),
+            )
+        }
+        HostNotice::ClipboardWrite(text) => (
+            EVENT_CLIPBOARD_WRITE,
+            format!("ClipboardWrite({text:?})"),
+            serde_json::json!({ "type": "clipboard_write", "text": text }),
+        ),
+    }
+}
+
 /// Declares the `TERM_EVENT_*` code of every [`TerminalEventKind`] once: the
 /// exhaustive match forces a code for a new kind, and the same invocation
 /// feeds the header-define test, so the C constant cannot be forgotten.
@@ -364,7 +398,11 @@ macro_rules! term_event_kinds {
 
         /// Every (`TERM_EVENT_*` name, code) pair, for the header pin test.
         #[cfg(test)]
-        const TERM_EVENT_CODES: &[(&str, u16)] = &[$(($cname, $code)),*];
+        const TERM_EVENT_CODES: &[(&str, u16)] = &[
+            $(($cname, $code),)*
+            ("TERM_EVENT_NOTIFICATION", EVENT_NOTIFICATION),
+            ("TERM_EVENT_CLIPBOARD_WRITE", EVENT_CLIPBOARD_WRITE),
+        ];
     };
 }
 
@@ -441,12 +479,11 @@ impl FfiObserver {
         Self { vtable }
     }
 
-    /// Format a terminal event as a Debug-formatted (`{:?}`) string and call
-    /// an FFI text callback with it. An interior NUL is replaced (U+FFFD)
-    /// rather than dropping the event.
-    fn call_callback(&self, cb: term_event_cb, event: &TerminalEvent) {
+    /// Call an FFI text callback with diagnostic text. An interior NUL is
+    /// replaced (U+FFFD) rather than dropping the event.
+    fn call_text(&self, cb: term_event_cb, text: &str) {
         if let Some(f) = cb {
-            let (ptr, _len) = to_c_string(&format!("{:?}", event));
+            let (ptr, _len) = to_c_string(text);
             // SAFETY: `ptr` came from `CString::into_raw` just above and is
             // reclaimed exactly once, after the call.
             let cstr = unsafe { CString::from_raw(ptr) };
@@ -459,22 +496,43 @@ impl FfiObserver {
         }
     }
 
+    /// Format a terminal event as a Debug-formatted (`{:?}`) string and call
+    /// an FFI text callback with it.
+    fn call_callback(&self, cb: term_event_cb, event: &TerminalEvent) {
+        if cb.is_some() {
+            self.call_text(cb, &format!("{:?}", event));
+        }
+    }
+
+    /// Deliver one structured [`TermEvent`] to `on_event_v2`.
+    fn send_v2(
+        &self,
+        f: unsafe extern "C" fn(*mut std::ffi::c_void, *const TermEvent),
+        kind: u16,
+        payload: &[u8],
+    ) {
+        let ev = TermEvent {
+            kind,
+            _pad: 0,
+            payload_len: u32::try_from(payload.len()).unwrap_or(u32::MAX),
+            payload: payload.as_ptr(),
+        };
+        // SAFETY: `f` and `user_data` come from the caller's vtable, which
+        // `ptec_terminal_add_observer`'s contract keeps valid while
+        // registered; `ev` and `payload` outlive the call.
+        unsafe {
+            f(self.vtable.user_data, &ev);
+        }
+    }
+
     /// Deliver the structured [`TermEvent`] to `on_event_v2`, if set.
     fn call_v2(&self, event: &TerminalEvent) {
         if let Some(f) = self.vtable.on_event_v2 {
-            let payload = event_payload_json(event);
-            let ev = TermEvent {
-                kind: event_kind_code(&event.kind()),
-                _pad: 0,
-                payload_len: u32::try_from(payload.len()).unwrap_or(u32::MAX),
-                payload: payload.as_ptr(),
-            };
-            // SAFETY: `f` and `user_data` come from the caller's vtable,
-            // which `ptec_terminal_add_observer`'s contract keeps valid while
-            // registered; `ev` and `payload` outlive the call.
-            unsafe {
-                f(self.vtable.user_data, &ev);
-            }
+            self.send_v2(
+                f,
+                event_kind_code(&event.kind()),
+                &event_payload_json(event),
+            );
         }
     }
 }
@@ -499,6 +557,20 @@ impl TerminalObserver for FfiObserver {
     fn on_event(&self, event: &TerminalEvent) {
         self.call_callback(self.vtable.on_event, event);
         self.call_v2(event);
+    }
+
+    fn on_host_notice(&self, notice: &HostNotice<'_>) {
+        let (screen, all) = (self.vtable.on_screen_event, self.vtable.on_event);
+        if screen.is_none() && all.is_none() && self.vtable.on_event_v2.is_none() {
+            return;
+        }
+        let (kind, text, payload) = notice_parts(notice);
+        self.call_text(screen, &text);
+        self.call_text(all, &text);
+        if let Some(f) = self.vtable.on_event_v2 {
+            let payload = serde_json::to_vec(&payload).expect("a JSON object always serializes");
+            self.send_v2(f, kind, &payload);
+        }
     }
 
     fn subscriptions(&self) -> Option<&HashSet<TerminalEventKind>> {
@@ -818,8 +890,11 @@ fn ffi_guard<R: Default>(body: impl FnOnce() -> R) -> R {
 /// `ptec_terminal_read_row_border_masks`. Version 8 (breaking):
 /// `TermModeState.drop_target` grew the struct from 20 to 24 bytes (shipped
 /// while the constant still read 7); adds `ptec_terminal_set_cell_borders`
-/// and `ptec_terminal_set_accept_osc7`.
-pub const TERM_CORE_ABI_VERSION: u32 = 8;
+/// and `ptec_terminal_set_accept_osc7`. Version 9 (breaking):
+/// `ptec_terminal_create`/`ptec_terminal_resize` refuse sizes above the
+/// documented maximum; adds `ptec_terminal_drain_responses` and the
+/// notification and clipboard-write observer events.
+pub const TERM_CORE_ABI_VERSION: u32 = 9;
 
 /// The ABI version this library implements. A binary detects a mismatch
 /// by comparing this call's return against its compiled-in header macro.
@@ -831,8 +906,9 @@ pub extern "C" fn ptec_terminal_abi_version() -> u32 {
 
 /// Create a terminal for C embedding.
 ///
-/// Returns NULL when `cols` or `rows` is 0. Allocation failure aborts the
-/// process — this surface has no error channel, so OOM is fatal by design.
+/// Returns NULL when `cols` or `rows` is 0 or above 65535, or when
+/// `cols * rows` is above 4000000. Allocation failure aborts the process —
+/// this surface has no error channel, so OOM is fatal by design.
 ///
 /// # Safety
 /// Caller owns the returned `Terminal` and must release it with
@@ -843,7 +919,7 @@ pub unsafe extern "C" fn ptec_terminal_create(
     rows: u32,
     scrollback: u32,
 ) -> *mut Terminal {
-    if cols == 0 || rows == 0 {
+    if !grid_size_supported(cols as usize, rows as usize) {
         return std::ptr::null_mut();
     }
     ffi_guard(|| {
@@ -894,12 +970,55 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
         // SAFETY: `bytes` is non-null (checked above) and the caller guarantees
         // it is valid for reads of `len` bytes.
         let data = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
+        let writes = term_ref.osc_clipboard_writes();
         term_ref.process(data);
         discard_dispatched_events(term_ref);
+        term_ref.dispatch_host_notices(writes);
     });
 }
 
-/// Resize the terminal grid. A zero `cols` or `rows` is a no-op.
+/// Take the replies the terminal owes the program (device attributes, cursor
+/// position, colour queries, …). A host writes them to the PTY after each
+/// `ptec_terminal_feed` or `ptec_terminal_resize`.
+///
+/// Returns the total pending length. The replies are copied into `out` and
+/// removed only when all of them fit in `cap`; otherwise nothing is written
+/// or lost, so call again with a buffer of the returned size. `out` may be
+/// NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
+/// 65536 bytes of replies are retained between drains.
+///
+/// # Safety
+/// `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
+/// `term` must be a valid pointer to a `Terminal`.
+#[no_mangle]
+pub unsafe extern "C" fn ptec_terminal_drain_responses(
+    term: *mut Terminal,
+    out: *mut u8,
+    cap: u32,
+) -> u32 {
+    if term.is_null() {
+        return 0;
+    }
+    ffi_guard(|| {
+        // SAFETY: `term` is non-null (checked above) and, per this fn's
+        // contract, points to a live `Terminal` with no other live borrow.
+        let term_ref = unsafe { &mut *term };
+        let pending = term_ref.pending_responses();
+        let total = u32::try_from(pending.len()).unwrap_or(u32::MAX);
+        if total == 0 || total > cap || out.is_null() {
+            return total;
+        }
+        // SAFETY: `pending.len() == total <= cap`, `out` is non-null and the
+        // caller guarantees it is valid for `cap` byte writes; `pending` is a
+        // separate allocation.
+        unsafe { std::ptr::copy_nonoverlapping(pending.as_ptr(), out, pending.len()) };
+        drop(term_ref.drain_responses());
+        total
+    })
+}
+
+/// Resize the terminal grid. A size `ptec_terminal_create` would refuse (a
+/// zero side, a side above 65535, or more than 4000000 cells) is a no-op.
 ///
 /// Observers receive any `ZoneScrolledOut` events the resize causes
 /// before this returns (same no-re-entry rule as `ptec_terminal_feed`).
@@ -908,15 +1027,17 @@ pub unsafe extern "C" fn ptec_terminal_feed(term: *mut Terminal, bytes: *const u
 /// `term` must be a valid pointer to a `Terminal`.
 #[no_mangle]
 pub unsafe extern "C" fn ptec_terminal_resize(term: *mut Terminal, cols: u32, rows: u32) {
-    if term.is_null() || cols == 0 || rows == 0 {
+    if term.is_null() || !grid_size_supported(cols as usize, rows as usize) {
         return;
     }
     ffi_guard(|| {
         // SAFETY: `term` is non-null (checked above) and, per this fn's
         // contract, points to a live `Terminal` with no other live borrow.
         let term_ref = unsafe { &mut *term };
+        let writes = term_ref.osc_clipboard_writes();
         term_ref.resize(cols as usize, rows as usize);
         discard_dispatched_events(term_ref);
+        term_ref.dispatch_host_notices(writes);
     });
 }
 
@@ -2370,7 +2491,7 @@ mod tests {
         ))
         .expect("header readable");
         assert!(
-            header.contains("#define TERM_CORE_ABI_VERSION 8"),
+            header.contains("#define TERM_CORE_ABI_VERSION 9"),
             "header TERM_CORE_ABI_VERSION drifted from ptec_terminal_abi_version()"
         );
     }
@@ -3127,6 +3248,105 @@ mod embedder_surface_tests {
             ptec_terminal_resize(&mut term, 30, 5);
         }
         assert!(term.poll_events().is_empty());
+    }
+
+    fn drain(term: &mut Terminal, cap: usize) -> (u32, Vec<u8>) {
+        let mut out = vec![0u8; cap];
+        // SAFETY: `term` is live; `out` is valid for `cap` writes.
+        let total = unsafe { ptec_terminal_drain_responses(term, out.as_mut_ptr(), cap as u32) };
+        (total, out)
+    }
+
+    #[test]
+    fn drain_responses_returns_a_da1_reply_once() {
+        let mut term = Terminal::new(20, 4);
+        feed(&mut term, b"\x1b[c");
+        // SAFETY: NULL with cap 0 is the sizing call.
+        let total = unsafe { ptec_terminal_drain_responses(&mut term, std::ptr::null_mut(), 0) };
+        assert!(total > 0);
+        let (got, out) = drain(&mut term, 64);
+        assert_eq!(got, total);
+        assert!(out.starts_with(b"\x1b[?"));
+        assert_eq!(out[total as usize - 1], b'c');
+        assert_eq!(drain(&mut term, 64).0, 0);
+    }
+
+    #[test]
+    fn a_small_drain_buffer_loses_no_reply_bytes() {
+        let mut term = Terminal::new(20, 4);
+        feed(&mut term, b"\x1b[6n");
+        let (total, out) = drain(&mut term, 3);
+        assert_eq!(out, [0, 0, 0], "a short buffer is left untouched");
+        let (got, out) = drain(&mut term, total as usize);
+        assert_eq!((got, &out[..]), (total, &b"\x1b[1;1R"[..]));
+    }
+
+    unsafe extern "C" fn record_notice(user_data: *mut std::ffi::c_void, ev: *const TermEvent) {
+        // SAFETY: the test passes a live `Vec` and the library a live event.
+        let (seen, ev) = unsafe { (&mut *user_data.cast::<Vec<(u16, String)>>(), &*ev) };
+        // SAFETY: the payload is valid for `payload_len` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(ev.payload, ev.payload_len as usize) };
+        seen.push((ev.kind, String::from_utf8_lossy(bytes).into_owned()));
+    }
+
+    #[test]
+    fn observers_hear_notifications_and_clipboard_writes() {
+        let mut term = Terminal::new(20, 4);
+        let mut seen: Vec<(u16, String)> = Vec::new();
+        let vtable = TerminalObserverVtable {
+            on_zone_event: None,
+            on_command_event: None,
+            on_environment_event: None,
+            on_screen_event: None,
+            on_event: None,
+            on_event_v2: Some(record_notice),
+            user_data: std::ptr::from_mut(&mut seen).cast(),
+        };
+        // SAFETY: `term` and `seen` outlive the registration's use.
+        unsafe { ptec_terminal_add_observer(&mut term, vtable) };
+        // Longer than the clipboard sync log keeps, so the event must not
+        // come from that log.
+        let text = "x".repeat(6000);
+        let b64 = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(&text)
+        };
+        let input = format!("\x1b]9;build done\x07\x1b]52;c;{b64}\x07");
+        for _ in 0..2 {
+            seen.clear();
+            // SAFETY: `input` is valid for its length.
+            unsafe { ptec_terminal_feed(&mut term, input.as_ptr(), input.len() as u32) };
+            let kinds: Vec<u16> = seen.iter().map(|(kind, _)| *kind).collect();
+            assert_eq!(kinds, [EVENT_NOTIFICATION, EVENT_CLIPBOARD_WRITE]);
+            assert!(seen[0].1.contains("\"message\":\"build done\""));
+            assert!(seen[1].1.contains(&text), "the whole text arrives");
+        }
+        seen.clear();
+        // SAFETY: the bytes are valid for their length.
+        unsafe { ptec_terminal_feed(&mut term, b"plain".as_ptr(), 5) };
+        assert!(seen.is_empty(), "an old write is not reported again");
+    }
+
+    #[test]
+    fn create_and_resize_refuse_sizes_above_the_maximum() {
+        // SAFETY: the call takes no pointers; a non-null result is freed.
+        unsafe {
+            for (cols, rows) in [(u32::MAX, 1), (1, 65536), (2001, 2000), (0, 1)] {
+                assert!(
+                    ptec_terminal_create(cols, rows, 0).is_null(),
+                    "{cols}x{rows}"
+                );
+            }
+            let term = ptec_terminal_create(65535, 1, 0);
+            assert!(!term.is_null());
+            ptec_terminal_free(term);
+        }
+        let mut term = Terminal::new(20, 4);
+        for (cols, rows) in [(u32::MAX, 1), (1, u32::MAX), (2001, 2000), (0, 1)] {
+            // SAFETY: `term` is live and exclusively borrowed.
+            unsafe { ptec_terminal_resize(&mut term, cols, rows) };
+            assert_eq!(term.size(), (20, 4), "{cols}x{rows}");
+        }
     }
 
     /// RC-131: the alternate screen reports no scrollback.

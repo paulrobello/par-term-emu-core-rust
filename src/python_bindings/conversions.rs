@@ -4,25 +4,21 @@
 //! Note: Type conversion implementations (e.g., PtyError to PyErr) are defined in lib.rs
 //! to avoid conflicting trait implementations.
 
+use crate::terminal::{grid_size_supported, MAX_GRID_CELLS, MAX_GRID_SIDE};
 use pyo3::prelude::*;
 
-/// Largest grid a constructor or resize accepts. Both screens are allocated
-/// eagerly and a failed allocation aborts the interpreter.
-const MAX_GRID_CELLS: usize = 4_000_000;
-
 /// The size check every `Terminal`/`PtyTerminal` constructor and resize
-/// binding applies: both dimensions must be non-zero (QA-214), no more than
-/// `u16::MAX`, and their product at most [`MAX_GRID_CELLS`].
+/// binding applies: both dimensions must be non-zero (QA-214) and within
+/// [`grid_size_supported`], the limits the C surface shares.
 pub(crate) fn check_positive_dims(cols: usize, rows: usize) -> PyResult<()> {
     if cols == 0 || rows == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "Dimensions must be greater than 0",
         ));
     }
-    let limit = usize::from(u16::MAX);
-    if cols > limit || rows > limit || cols.saturating_mul(rows) > MAX_GRID_CELLS {
+    if !grid_size_supported(cols, rows) {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "Dimensions {cols}x{rows} are too large: each must be at most {limit} \
+            "Dimensions {cols}x{rows} are too large: each must be at most {MAX_GRID_SIDE} \
              and cols * rows at most {MAX_GRID_CELLS}"
         )));
     }

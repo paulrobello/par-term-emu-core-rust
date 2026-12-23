@@ -583,6 +583,9 @@ pub(crate) struct ClipboardState {
     pub(crate) allow_clipboard_read: bool,
     /// Allow clipboard write operations (security flag for OSC 52 writes)
     pub(crate) allow_clipboard_write: bool,
+    /// OSC 52 writes applied so far; a host compares it across a parse to
+    /// learn that the program wrote the clipboard.
+    pub(crate) osc_writes: u64,
     /// Clipboard history (multiple slots)
     pub(crate) clipboard_history: HashMap<ClipboardSlot, Vec<ClipboardEntry>>,
     /// Maximum clipboard history entries per slot
@@ -595,6 +598,7 @@ impl Default for ClipboardState {
             clipboard_content: None,
             allow_clipboard_read: false,
             allow_clipboard_write: true,
+            osc_writes: 0,
             clipboard_history: HashMap::new(),
             max_clipboard_history: 10,
         }

@@ -77,6 +77,24 @@ pub(crate) use event_broker::{MAX_BELL_EVENTS, MAX_TERMINAL_EVENTS};
 pub use export_snapshot::TextExportSnapshot;
 pub use write::MAX_COMBINING_MARKS;
 
+/// Largest side of a grid the constructors and resizes of the language
+/// bindings accept.
+pub const MAX_GRID_SIDE: usize = u16::MAX as usize;
+
+/// Largest cell count of a grid the language bindings accept. Both screens are
+/// allocated eagerly and a failed allocation aborts the process.
+pub const MAX_GRID_CELLS: usize = 4_000_000;
+
+/// Whether a binding may create or resize a grid of this size: both sides
+/// non-zero and at most [`MAX_GRID_SIDE`], at most [`MAX_GRID_CELLS`] cells.
+pub fn grid_size_supported(cols: usize, rows: usize) -> bool {
+    cols != 0
+        && rows != 0
+        && cols <= MAX_GRID_SIDE
+        && rows <= MAX_GRID_SIDE
+        && cols.saturating_mul(rows) <= MAX_GRID_CELLS
+}
+
 /// Maximum undrained device-query response bytes retained (SEC-207). A
 /// parse pass that would grow the queue past this drops the replies it
 /// generated beyond it, so a query flood (`ESC[6n` …) into a terminal whose
@@ -975,6 +993,12 @@ impl Terminal {
         std::mem::take(&mut self.response_buffer)
     }
 
+    /// The pending responses, without draining them.
+    #[cfg(feature = "ffi")]
+    pub fn pending_responses(&self) -> &[u8] {
+        &self.response_buffer
+    }
+
     /// Check if there are pending responses
     pub fn has_pending_responses(&self) -> bool {
         !self.response_buffer.is_empty()
@@ -1630,6 +1654,7 @@ impl Terminal {
         fresh.clipboard_state.allow_clipboard_read = self.clipboard_state.allow_clipboard_read;
         fresh.clipboard_state.allow_clipboard_write = self.clipboard_state.allow_clipboard_write;
         fresh.clipboard_state.max_clipboard_history = self.clipboard_state.max_clipboard_history;
+        fresh.clipboard_state.osc_writes = self.clipboard_state.osc_writes;
         fresh.clipboard_sync.max_history = self.clipboard_sync.max_history;
         fresh.clipboard_sync.max_events = self.clipboard_sync.max_events;
         fresh.clipboard_sync.max_event_bytes = self.clipboard_sync.max_event_bytes;

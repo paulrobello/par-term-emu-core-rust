@@ -38,6 +38,7 @@ pub(crate) fn handle_osc_clipboard(
                         if let Ok(decoded_bytes) = BASE64.decode(data.as_bytes()) {
                             if let Ok(text) = String::from_utf8(decoded_bytes) {
                                 clipboard.clipboard_content = Some(text.clone());
+                                clipboard.osc_writes += 1;
                                 return Some((ClipboardOperation::Set, Some(text)));
                             }
                         }

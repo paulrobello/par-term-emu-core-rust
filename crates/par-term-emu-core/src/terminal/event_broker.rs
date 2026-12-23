@@ -181,6 +181,12 @@ impl EventBroker {
         }
     }
 
+    /// The registered observers.
+    #[cfg(feature = "ffi")]
+    pub(crate) fn observers(&self) -> impl Iterator<Item = &dyn TerminalObserver> {
+        self.observers.iter().map(|entry| entry.observer.as_ref())
+    }
+
     /// Number of registered observers.
     pub(crate) fn observer_count(&self) -> usize {
         self.observers.len()

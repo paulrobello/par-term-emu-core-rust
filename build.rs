@@ -28,6 +28,24 @@ fn main() {
     // checkout and clone do not preserve mtime ordering, which made the
     // original mtime comparison fire on every build of an unmodified tree.
     check_proto_staleness();
+    set_ffi_soname();
+}
+
+/// Give the Linux C library a SONAME carrying the ABI version. Only builds
+/// with the `ffi` feature: the Python extension must keep its name.
+fn set_ffi_soname() {
+    println!("cargo:rerun-if-changed=src/ffi.rs");
+    let linux = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux");
+    if std::env::var_os("CARGO_FEATURE_FFI").is_none() || !linux {
+        return;
+    }
+    let source = std::fs::read_to_string("src/ffi.rs").expect("src/ffi.rs is readable");
+    let abi: u32 = source
+        .split_once("pub const TERM_CORE_ABI_VERSION: u32 = ")
+        .and_then(|(_, rest)| rest.split(';').next())
+        .and_then(|value| value.parse().ok())
+        .expect("src/ffi.rs declares TERM_CORE_ABI_VERSION");
+    println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libpar_term_emu_core_rust.so.{abi}");
 }
 
 /// FNV-1a 64-bit checksum, matching the stamp written by `make proto-rust`.

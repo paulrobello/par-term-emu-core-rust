@@ -481,8 +481,9 @@ uint32_t ptec_terminal_abi_version(void);
 /**
  * Create a terminal for C embedding.
  *
- * Returns NULL when `cols` or `rows` is 0. Allocation failure aborts the
- * process — this surface has no error channel, so OOM is fatal by design.
+ * Returns NULL when `cols` or `rows` is 0 or above 65535, or when
+ * `cols * rows` is above 4000000. Allocation failure aborts the process —
+ * this surface has no error channel, so OOM is fatal by design.
  *
  * # Safety
  * Caller owns the returned `Terminal` and must release it with
@@ -509,7 +510,25 @@ void ptec_terminal_free(Terminal *term);
 void ptec_terminal_feed(Terminal *term, const uint8_t *bytes, uint32_t len);
 
 /**
- * Resize the terminal grid. A zero `cols` or `rows` is a no-op.
+ * Take the replies the terminal owes the program (device attributes, cursor
+ * position, colour queries, …). A host writes them to the PTY after each
+ * `ptec_terminal_feed` or `ptec_terminal_resize`.
+ *
+ * Returns the total pending length. The replies are copied into `out` and
+ * removed only when all of them fit in `cap`; otherwise nothing is written
+ * or lost, so call again with a buffer of the returned size. `out` may be
+ * NULL with `cap` 0 as a sizing call. No NUL terminator is written. At most
+ * 65536 bytes of replies are retained between drains.
+ *
+ * # Safety
+ * `out` must be valid for writes of `cap` bytes, or NULL with `cap` 0.
+ * `term` must be a valid pointer to a `Terminal`.
+ */
+uint32_t ptec_terminal_drain_responses(Terminal *term, uint8_t *out, uint32_t cap);
+
+/**
+ * Resize the terminal grid. A size `ptec_terminal_create` would refuse (a
+ * zero side, a side above 65535, or more than 4000000 cells) is a no-op.
  *
  * Observers receive any `ZoneScrolledOut` events the resize causes
  * before this returns (same no-re-entry rule as `ptec_terminal_feed`).
