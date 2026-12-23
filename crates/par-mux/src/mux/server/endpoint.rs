@@ -390,3 +390,30 @@ mod shutdown_sweep_tests {
         assert!(control.exists(), "the control socket stays");
     }
 }
+
+#[cfg(all(test, unix))]
+mod shared_endpoint_tests {
+    use crate::mux::ids::PaneId;
+
+    /// A replacement pane's spawn takes the live endpoint; dropping its
+    /// handle (the spawn failed) leaves the old pane's endpoint serving, and
+    /// the socket goes with the last holder.
+    #[test]
+    fn a_dropped_replacement_leaves_the_endpoint_serving() {
+        let dir = tempfile::Builder::new()
+            .prefix("pm-ep-")
+            .tempdir()
+            .expect("tempdir");
+        let control = dir.path().join("c.sock");
+        let (tx, _rx) = crate::mux::server::pane_endpoint_channel();
+        let old = tx.endpoint(&control, PaneId(0)).expect("bind");
+        let path = old.socket_path.clone();
+
+        drop(tx.endpoint(&control, PaneId(0)).expect("shared"));
+        crate::mux::ipc::connect_local_stream(&path).expect("still accepting");
+
+        drop(old);
+        assert!(!path.exists(), "the last holder removes the socket");
+        drop(tx.endpoint(&control, PaneId(0)).expect("bind again"));
+    }
+}

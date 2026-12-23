@@ -1498,9 +1498,33 @@ pub struct PaneEndpointTx {
     /// set once a server has that half, and a queued connection pokes it.
     #[cfg(unix)]
     wake: Arc<Mutex<Option<Arc<WakePipe>>>>,
+    /// The endpoints panes hold, by socket path.
+    bound: Arc<Mutex<BoundEndpoints>>,
 }
 
+type BoundEndpoints = std::collections::HashMap<PathBuf, std::sync::Weak<PaneEndpoint>>;
+
 impl PaneEndpointTx {
+    /// `pane_id`'s endpoint beside `control_socket`: the one a pane already
+    /// holds, else a new bind. A pane replacing one with the same id
+    /// (`respawn-pane`, `load-layout -f`) is spawned while the old pane is
+    /// still alive, and the socket closes when the last holder drops it.
+    pub(crate) fn endpoint(
+        &self,
+        control_socket: &Path,
+        pane_id: PaneId,
+    ) -> std::io::Result<Arc<PaneEndpoint>> {
+        let path = pane_endpoint_path(control_socket, pane_id);
+        let mut bound = self.bound.lock();
+        bound.retain(|_, endpoint| endpoint.strong_count() > 0);
+        if let Some(live) = bound.get(&path).and_then(std::sync::Weak::upgrade) {
+            return Ok(live);
+        }
+        let endpoint = Arc::new(PaneEndpoint::bind(control_socket, pane_id, self.clone())?);
+        bound.insert(path, Arc::downgrade(&endpoint));
+        Ok(endpoint)
+    }
+
     /// Queue a connection for the accept loop and wake it (IMP-004). Blocks
     /// only while the queue is full, which backpressures the caller as the
     /// bare channel does.
@@ -1547,6 +1571,7 @@ pub fn pane_endpoint_channel() -> (PaneEndpointTx, PaneEndpointRx) {
             inner: tx,
             #[cfg(unix)]
             wake: Arc::clone(&wake),
+            bound: Arc::default(),
         },
         PaneEndpointRx {
             inner: rx,

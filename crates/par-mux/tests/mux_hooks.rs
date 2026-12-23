@@ -235,9 +235,14 @@ fn hook_round_trip(path: &std::path::Path, report: &str) -> String {
 /// the first character a socket file name cannot contain; the `.pane-`
 /// requirement skips the echoed command, which also contains the marker.
 fn pane_endpoint_of(stage: &mut Stage, pane: &str) -> std::path::PathBuf {
+    pane_endpoint_marked(stage, pane, "PS=")
+}
+
+/// [`pane_endpoint_of`] with its own marker, for a screen that already holds
+/// an earlier answer.
+fn pane_endpoint_marked(stage: &mut Stage, pane: &str, marker: &str) -> std::path::PathBuf {
     stage.control.command(&format!(
-        "send-keys -t {pane} -l '{}'",
-        r"echo PS=${PAR_MUX_SOCKET##*/}"
+        "send-keys -t {pane} -l 'echo {marker}${{PAR_MUX_SOCKET##*/}}'"
     ));
     stage.control.command(&format!("send-keys -t {pane} Enter"));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -254,10 +259,10 @@ fn pane_endpoint_of(stage: &mut Stage, pane: &str) -> std::path::PathBuf {
         // runner, run 39710987499 — the assert's own screen held the
         // value the first-occurrence search never reached).
         let mut from = 0;
-        while let Some(offset) = screen[from..].find("PS=") {
+        while let Some(offset) = screen[from..].find(marker) {
             let idx = from + offset;
-            from = idx + "PS=".len();
-            let rest = &screen[idx + "PS=".len()..];
+            from = idx + marker.len();
+            let rest = &screen[from..];
             let value: String = rest
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '%'))
@@ -272,7 +277,7 @@ fn pane_endpoint_of(stage: &mut Stage, pane: &str) -> std::path::PathBuf {
         }
         assert!(
             Instant::now() < deadline,
-            "pane {pane} never printed PS=<endpoint>; screen:\n{screen}"
+            "pane {pane} never printed {marker}<endpoint>; screen:\n{screen}"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -1439,5 +1444,27 @@ fn killing_a_pane_closes_its_endpoint_connections() {
             conns.len()
         );
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A pane that replaces one with the same id (`respawn-pane`,
+/// `load-layout -f`) is spawned while the old pane's endpoint still listens.
+/// It must still be handed a working `PAR_MUX_SOCKET`.
+#[test]
+fn a_replaced_pane_keeps_a_working_endpoint() {
+    let mut stage = stage_with("endpoint-replace", &["--pane-endpoints"]);
+    let pane = stage.pane.clone();
+    pane_endpoint_of(&mut stage, &pane);
+    stage.control.command("save-layout replace");
+
+    for (seq, replace) in [
+        (1, format!("respawn-pane -k -t {pane}")),
+        (2, "load-layout -f replace".to_string()),
+    ] {
+        let reply = stage.control.command(&replace).join("");
+        assert!(!reply.contains("%error"), "{replace}: {reply}");
+        let endpoint = pane_endpoint_marked(&mut stage, &pane, &format!("R{seq}="));
+        let reply = hook_round_trip(&endpoint, &report(&pane, "working", seq));
+        assert!(!reply.contains("error"), "{replace}: {reply}");
     }
 }
