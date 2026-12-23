@@ -155,10 +155,8 @@ fn every_pen_attribute_survives() {
     ] {
         let pen = format!("\x1b[{sgr}m");
         round_trip(pen.as_bytes(), b"text");
-        // On a cell already on screen (underline colour is not carried).
-        if !sgr.contains("58") {
-            round_trip(format!("{pen}ab").as_bytes(), b"cd");
-        }
+        // On a cell already on screen.
+        round_trip(format!("{pen}ab").as_bytes(), b"cd");
     }
 }
 
