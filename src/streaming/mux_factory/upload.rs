@@ -202,7 +202,11 @@ impl UploadWorker {
         // The daemon refuses a cell of 0, and an older one the flag itself;
         // the path still goes in.
         let drop = drop_cell
-            .filter(|&(col, row)| self.link.drop_commits && col > 0 && row > 0)
+            .filter(|&(col, row)| {
+                // u16::MAX is what an out-of-range cell decodes to.
+                let in_range = |n: u16| n > 0 && n < u16::MAX;
+                self.link.drop_commits && in_range(col) && in_range(row)
+            })
             .map_or_else(String::new, |(col, row)| format!(" -D {col},{row}"));
         let reply = command(
             &mut conn.writer,
