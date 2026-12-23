@@ -2633,3 +2633,36 @@ fn csp_connect_origin_refuses_non_ascii_and_semicolons() {
         assert!(validate_csp_connect_origin(origin).is_ok(), "{origin}");
     }
 }
+
+/// STREAMCONN-21: only a `?metadata=1` connection reaches the reserved id.
+#[tokio::test]
+async fn the_reserved_metadata_id_cannot_be_claimed() {
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        crate::streaming::StreamingConfig::default(),
+        Arc::new(CountingFactory {
+            spawns: Arc::clone(&spawns),
+        }),
+    ));
+    assert!(server.resolve_session(&params_for("metadata")).is_err());
+    assert_eq!(spawns.load(Ordering::Relaxed), 0);
+
+    // The listener's own state is not joinable either.
+    let listener_state = Arc::new(StreamSessionState::new(
+        "metadata".to_string(),
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        None,
+        false,
+    ));
+    server
+        .sessions
+        .insert("metadata".to_string(), listener_state)
+        .expect("metadata listener");
+    assert!(server.resolve_session(&params_for("metadata")).is_err());
+    // The connection path has its own lookup of registered sessions.
+    assert!(server
+        .resolve_session_off_runtime(&params_for("metadata"))
+        .await
+        .is_err());
+}
