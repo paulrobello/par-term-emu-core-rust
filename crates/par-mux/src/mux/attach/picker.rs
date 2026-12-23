@@ -281,20 +281,31 @@ struct PickerGuard;
 
 impl PickerGuard {
     fn enter() -> std::io::Result<Self> {
+        Self::take()?;
+        Ok(Self)
+    }
+
+    fn take() -> std::io::Result<()> {
         crossterm::terminal::enable_raw_mode()?;
         let mut out = std::io::stdout().lock();
         let _ = super::write_all_blocking(&mut out, b"\x1b[?25l");
         let _ = out.flush();
-        Ok(Self)
+        Ok(())
+    }
+
+    fn give_back() {
+        let mut out = std::io::stdout().lock();
+        let _ = super::write_all_blocking(&mut out, b"\x1b[?25h");
+        let _ = out.flush();
+        let _ = crossterm::terminal::disable_raw_mode();
     }
 }
 
 impl Drop for PickerGuard {
     fn drop(&mut self) {
-        let mut out = std::io::stdout().lock();
-        let _ = super::write_all_blocking(&mut out, b"\x1b[?25h");
-        let _ = out.flush();
-        let _ = crossterm::terminal::disable_raw_mode();
+        if !super::lifecycle::suspended() {
+            Self::give_back();
+        }
     }
 }
 
@@ -309,9 +320,21 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
         if super::lifecycle::pending_signal().is_some() {
             break PickerKey::Abort;
         }
+        if super::lifecycle::take_stop() {
+            match super::lifecycle::stop(PickerGuard::give_back) {
+                super::lifecycle::Stopped::SetUp => {
+                    let _ = PickerGuard::take();
+                    break PickerKey::Resize;
+                }
+                super::lifecycle::Stopped::CarryOn => continue,
+                super::lifecycle::Stopped::End => break PickerKey::Abort,
+            }
+        }
         match crossterm::event::poll(std::time::Duration::from_millis(100)) {
             Ok(false) => continue,
             Ok(true) => {}
+            // A stop request interrupts the wait; the flag says what to do.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break PickerKey::Abort,
         }
         break match crossterm::event::read() {

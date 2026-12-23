@@ -73,7 +73,7 @@ impl HostModes {
 /// A pane that was shown and is not now.
 pub(super) struct Hidden {
     pub(super) emulator: render::PaneEmulator,
-    modes: HostModes,
+    pub(super) modes: HostModes,
 }
 
 /// The reporting state of the shown pane and of those left behind.
@@ -82,7 +82,7 @@ pub(super) struct Reporting {
     pub(super) shown: HostModes,
     hidden: HashMap<String, Hidden>,
     /// What the redraw after a switch sets again.
-    returning: Option<Hidden>,
+    pub(super) returning: Option<Hidden>,
     /// The pane just left had moved the host's tab stops.
     left_tabs: bool,
 }

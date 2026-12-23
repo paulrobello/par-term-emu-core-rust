@@ -3,11 +3,82 @@
 //! host is never left in raw mode or with a report mode on.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 
 /// The termination signal that arrived, 0 while none has.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// SIGTSTP arrived and the client has not stopped yet.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// The terminal has been given back for a stop: nothing may write to it.
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// Whether to stop now; asking takes the request.
+pub(crate) fn take_stop() -> bool {
+    STOP.swap(false, Ordering::Relaxed)
+}
+
+/// Whether the guards have already given the terminal back.
+pub(crate) fn suspended() -> bool {
+    SUSPENDED.load(Ordering::Relaxed)
+}
+
+/// What a stop leaves the client to do.
+pub(crate) enum Stopped {
+    /// Set the terminal up again and repaint.
+    SetUp,
+    /// Carry on: there is no terminal to set up.
+    CarryOn,
+    /// A termination signal arrived while stopped. Leave, writing nothing:
+    /// the terminal is no longer ours.
+    End,
+}
+
+/// Give the terminal back with `leave`, stop, and return once the client is
+/// continued in the foreground or told to end.
+pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
+    use std::io::IsTerminal as _;
+    // Without a terminal on stdin nothing was set up, and entering raw mode
+    // would reach for the controlling terminal instead.
+    let terminal = std::io::stdin().is_terminal();
+    if terminal {
+        leave();
+        SUSPENDED.store(true, Ordering::Relaxed);
+    }
+    loop {
+        // SIGSTOP, not SIGTSTP: the kernel discards the latter's default
+        // action in an orphaned process group, which a client a terminal
+        // runs directly is in.
+        #[cfg(unix)]
+        let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
+        if pending_signal().is_some() {
+            return Stopped::End;
+        }
+        if !terminal {
+            return Stopped::CarryOn;
+        }
+        // `bg` continues a job without the terminal: wait for `fg`.
+        if in_foreground() {
+            break;
+        }
+    }
+    SUSPENDED.store(false, Ordering::Relaxed);
+    Stopped::SetUp
+}
+
+#[cfg(unix)]
+fn in_foreground() -> bool {
+    // SAFETY: both only read process and terminal ids.
+    let (terminal, own) = unsafe { (libc::tcgetpgrp(libc::STDIN_FILENO), libc::getpgrp()) };
+    terminal < 0 || terminal == own
+}
+
+#[cfg(not(unix))]
+fn in_foreground() -> bool {
+    true
+}
 
 /// The pending termination signal. The pumps and the picker poll this and
 /// leave through their normal teardown.
@@ -28,6 +99,23 @@ fn install_signal_handlers() {
 
     extern "C" fn record(signal: std::ffi::c_int) {
         SIGNAL.store(signal, Ordering::Relaxed);
+    }
+
+    extern "C" fn record_stop(_: std::ffi::c_int) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+
+    let stop = SigAction::new(
+        SigHandler::Handler(record_stop),
+        SaFlags::SA_RESTART,
+        SigSet::empty(),
+    );
+    // SAFETY: the handler only stores to an atomic.
+    if let Ok(previous) = unsafe { sigaction(Signal::SIGTSTP, &stop) } {
+        if matches!(previous.handler(), SigHandler::SigIgn) {
+            // SAFETY: restores the disposition read just above.
+            let _ = unsafe { sigaction(Signal::SIGTSTP, &previous) };
+        }
     }
 
     let action = SigAction::new(

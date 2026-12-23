@@ -1896,7 +1896,7 @@ fn resize_storm_post_reply_output_matches_daemon_ground_truth() {
 
 /// What the passthrough client's writes leave a host of its size in.
 #[cfg(unix)]
-fn host_terminal(bytes: &[u8]) -> par_term_emu_core::terminal::Terminal {
+pub(super) fn host_terminal(bytes: &[u8]) -> par_term_emu_core::terminal::Terminal {
     let mut term = par_term_emu_core::terminal::Terminal::with_scrollback(80, 24, 10_000);
     term.process(bytes);
     term

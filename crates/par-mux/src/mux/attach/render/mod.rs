@@ -343,6 +343,8 @@ pub(crate) trait FlushSink {
 struct WindowSession {
     /// The window id this session mirrors, `@N`.
     window: String,
+    /// The host was set up again: everything on it has to be drawn.
+    repaint_owed: bool,
     renderer: PaneRenderer,
     /// Work the nonblocking handlers parked for the pump (it needs the
     /// connection or the flush sink): see [`PendingWork`].
@@ -835,6 +837,7 @@ impl WindowSession {
             nav_landing: None,
             click_landing: None,
             cursor: CursorState::new(std::time::Instant::now()),
+            repaint_owed: false,
             pointer: pointer::PointerState::default(),
             kitty: kitty::HostGraphics::default(),
             borders: cell_borders::HostBorders::default(),
@@ -901,6 +904,13 @@ impl WindowSession {
             if crate::mux::attach::lifecycle::pending_signal().is_some() {
                 return Ok(());
             }
+            if crate::mux::attach::lifecycle::take_stop() && !self.stop_and_resume(sink) {
+                return Ok(());
+            }
+            // A stop cleared the size on record: the resize step repaints.
+            if std::mem::take(&mut self.repaint_owed) {
+                *current_size = (0, 0);
+            }
             // 0. This tick's frame geometry: every hit-test and paint
             //    below reads this snapshot rather than the live tty size.
             self.refresh_geometry();
@@ -961,6 +971,30 @@ impl WindowSession {
             if self.pump_frame(conn, sink, stdin).is_break() {
                 return Ok(());
             }
+        }
+    }
+
+    /// Give the terminal back, stop, and take it again. False when the
+    /// client was told to end while stopped.
+    fn stop_and_resume(&mut self, sink: &mut dyn FlushSink) -> bool {
+        let images = self.kitty.invalidate();
+        if !images.is_empty() {
+            sink.write_raw(&images);
+        }
+        use crate::mux::attach::lifecycle::Stopped;
+        match crate::mux::attach::lifecycle::stop(|| {
+            entry::RenderScreenGuard::write_exit();
+            crate::mux::attach::TerminalGuard::give_back_host();
+        }) {
+            Stopped::SetUp => {
+                crate::mux::attach::TerminalGuard::resume();
+                entry::RenderScreenGuard::write_enter();
+                self.pointer = Default::default();
+                self.repaint_owed = true;
+                true
+            }
+            Stopped::CarryOn => true,
+            Stopped::End => false,
         }
     }
 

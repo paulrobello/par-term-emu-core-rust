@@ -394,6 +394,26 @@ impl Session {
         write_host(&reset);
     }
 
+    /// Set the host up again and draw the pane as on a return to it: the
+    /// screen from the daemon's, the reporting from the shadow's.
+    fn resume_after_stop(&mut self) {
+        super::TerminalGuard::resume();
+        write_host(TITLE_SAVE);
+        TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (cols, rows) = self.emulator.terminal().size();
+        let fresh = render::PaneEmulator::shadow(cols as u16, rows as u16);
+        let shadow = std::mem::replace(&mut self.emulator, fresh);
+        let title = shadow.terminal().title().to_string();
+        self.reporting.returning = Some(reporting::Hidden {
+            emulator: shadow,
+            modes: std::mem::take(&mut self.reporting.shown),
+        });
+        self.redraw_at_grid(conn::terminal_grid(), false);
+        if !title.is_empty() {
+            write_host(format!("\x1b]2;{title}\x07").as_bytes());
+        }
+    }
+
     fn report_border_features(
         &mut self,
         features: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
@@ -429,6 +449,18 @@ impl Session {
         loop {
             if super::lifecycle::pending_signal().is_some() {
                 return PumpOutcome::Detached;
+            }
+            if super::lifecycle::take_stop() {
+                use super::lifecycle::Stopped;
+                match super::lifecycle::stop(super::TerminalGuard::give_back_host) {
+                    Stopped::SetUp => {
+                        self.resume_after_stop();
+                        self.report_border_features(*features);
+                        status_dirty.mark();
+                    }
+                    Stopped::CarryOn => {}
+                    Stopped::End => return PumpOutcome::Detached,
+                }
             }
             // 1. Drain daemon pushes.
             loop {
