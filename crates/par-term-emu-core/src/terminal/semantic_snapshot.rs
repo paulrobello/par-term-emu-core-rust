@@ -773,18 +773,23 @@ impl Terminal {
         // Main-screen scrollback first, on the main screen, top-down from
         // the home position: each line is written and line-fed, so once the
         // screen fills every line feed scrolls the oldest line into the
-        // replay target's scrollback. The lines still on screen are then
-        // pushed off from the bottom row, leaving the visible screen blank
-        // for the content block below. Each line starts with CR (line feed
+        // replay target's scrollback. The rows still on screen are then
+        // pushed off from the bottom row, and erased for a target whose size
+        // differs, leaving the visible screen blank for the content block
+        // below. A line kept from a wider screen fills more than one row. Each line starts with CR (line feed
         // does not return the carriage) — which also keeps a line's text
         // from starting a control-mode reply line with `%`.
         let history = self.grid.scrollback_len();
         if history > 0 {
             let rows = self.grid.rows();
             out.push_str("\x1b[H");
+            let mut filled = 0usize;
             for index in 0..history {
                 out.push('\r');
-                if let Some(line) = self.grid.scrollback_line(index) {
+                let line = self.grid.scrollback_line(index);
+                filled =
+                    filled.saturating_add(line.map_or(1, |line| self.grid.replayed_rows(line)));
+                if let Some(line) = line {
                     out.push_str(&self.grid.export_row_styled_with_borders_and_links(
                         line,
                         self.border_store(),
@@ -793,11 +798,12 @@ impl Terminal {
                 }
                 out.push('\n');
             }
-            let on_screen = history.min(rows.saturating_sub(1));
+            let on_screen = filled.min(rows.saturating_sub(1));
             out.push_str(&format!("\x1b[{rows};1H"));
             for _ in 0..on_screen {
                 out.push('\n');
             }
+            out.push_str("\x1b[H\x1b[J");
         }
 
         // Buffer selection first, so the replayed content lands on the

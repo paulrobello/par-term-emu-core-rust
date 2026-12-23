@@ -215,3 +215,52 @@ fn both_saved_slots_survive() {
         }
     }
 }
+
+/// History lines keep their old width across a narrowing resize, so they
+/// take more rows on the joiner than they are lines (CORE-06).
+#[test]
+fn history_wider_than_the_screen_leaves_the_visible_screen() {
+    for (before, after) in [(20, 10), (20, 7), (40, 13), (10, 30), (21, 9), (20, 20)] {
+        for (lines, wide) in [(26, false), (26, true), (7, false), (80, true)] {
+            let case = format!("{before}->{after}, {lines} lines, wide {wide}");
+            let mut live = Terminal::with_scrollback(before, 24, 1000);
+            for n in 0..lines {
+                let line = if wide {
+                    format!("{n:02}{}", "漢".repeat((before - 2) / 2))
+                } else {
+                    format!("{n:02}{}", "a".repeat(before - 2))
+                };
+                live.process(line.as_bytes());
+                live.process(b"\r\n");
+            }
+            live.process(b"\x1b[2J\x1b[H$ ");
+            live.resize(after, 24);
+
+            let restore = live.export_screen_restore_sequence();
+            let mut joiner = Terminal::with_scrollback(after, 24, 1000);
+            joiner.process(restore.as_bytes());
+
+            for row in 0..24 {
+                let cells = |t: &Terminal| t.active_grid().row(row).unwrap().to_vec();
+                assert_eq!(cells(&joiner), cells(&live), "{case}: row {row}");
+            }
+            // Every history line arrives once, with no blank rows added.
+            let text = |t: &Terminal| {
+                let grid = t.active_grid();
+                (0..grid.scrollback_len())
+                    .flat_map(|i| grid.scrollback_line(i).unwrap().iter())
+                    .filter(|c| !c.flags.wide_char_spacer() && c.c != ' ')
+                    .map(|c| c.c)
+                    .collect::<String>()
+            };
+            assert_eq!(text(&joiner), text(&live), "{case}: history");
+            let grid = joiner.active_grid();
+            for i in 0..grid.scrollback_len() {
+                assert!(
+                    grid.scrollback_line(i).unwrap().iter().any(|c| c.c != ' '),
+                    "{case}: blank history row {i}"
+                );
+            }
+        }
+    }
+}

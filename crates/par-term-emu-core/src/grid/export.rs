@@ -485,6 +485,26 @@ impl Grid {
         last_significant
     }
 
+    /// Screen rows a replay of this row's styled export fills at `cols`
+    /// columns: a scrollback row kept from a wider screen wraps, and a wide
+    /// character that does not fit starts the next row.
+    pub(crate) fn replayed_rows(&self, row_cells: &[Cell]) -> usize {
+        let last_sig = self.find_last_significant(row_cells);
+        let (mut rows, mut col) = (1, 0);
+        for cell in row_cells[..last_sig]
+            .iter()
+            .filter(|cell| !cell.flags.wide_char_spacer())
+        {
+            let width = if cell.flags.wide_char() { 2 } else { 1 };
+            if col + width > self.cols && col > 0 {
+                rows += 1;
+                col = 0;
+            }
+            col += width;
+        }
+        rows
+    }
+
     /// One logical line (the rows it wraps over) with SGR styling, ending in
     /// the reset state. Trailing unstyled blanks are dropped, and a control
     /// character held by a cell is written as a space. Borders and links are
