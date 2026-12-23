@@ -198,13 +198,20 @@ __bp_preexec_invoke_exec() {
         return
     fi
 
-    local this_command
-    this_command=$(
-        export LC_ALL=C
-        HISTTIMEFORMAT= builtin history 1 | sed '1 s/^ *[0-9][0-9]*[* ] //'
-    )
+    local entry this_command unrecorded=""
+    entry=$(__bp_history_entry)
+    this_command=$(LC_ALL=C sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$entry")
 
-    if [[ -z "$this_command" ]]; then
+    # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
+    # then still ends with an earlier one. Name it only if it is what runs.
+    if [[ "$entry" == "${__bp_last_history:-}" && "$this_command" != "${BASH_COMMAND:-}" ]] &&
+        [[ "${HISTCONTROL:-}" == *ignorespace* || "${HISTCONTROL:-}" == *ignoreboth* || -n "${HISTIGNORE:-}" ]]; then
+        this_command=""
+        unrecorded="yes"
+    fi
+    __bp_last_history="$entry"
+
+    if [[ -z "$this_command" && -z "$unrecorded" ]]; then
         return
     fi
 
@@ -214,6 +221,12 @@ __bp_preexec_invoke_exec() {
             "$preexec_function" "$this_command"
         fi
     done
+}
+
+# The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
+__bp_history_entry() {
+    export LC_ALL=C
+    HISTTIMEFORMAT= builtin history 1
 }
 
 # Restores the $? and $_ a chained DEBUG trap would have seen on its own
@@ -233,6 +246,8 @@ __bp_install_trap() {
         ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
     fi
     unset __bp_saved_trap
+    # Loaded from HISTFILE by now; none of it ran in this shell
+    __bp_last_history=$(__bp_history_entry)
     trap "$ours" DEBUG
 }
 

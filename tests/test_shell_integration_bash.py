@@ -286,3 +286,50 @@ def test_nested_shell_keeps_its_own_prompt(bash: str, tmp_path: Path) -> None:
 
     assert b"INNER> \x1b]133;B\x07" in nested, nested
     assert b"_PS1=" not in env.split(b"\r\n", 1)[1], env
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("control", ["ignorespace", "ignoreboth"])
+def test_unrecorded_command_is_not_named_after_an_earlier_one(
+    bash: str, control: str, tmp_path: Path
+) -> None:
+    (tmp_path / "history").write_text("echo from-last-session\n")
+    first, recorded, hidden, repeat, piped, repiped, check = _session(
+        bash,
+        tmp_path,
+        f"HISTCONTROL={control}",
+        [
+            " echo leading",
+            "echo first",
+            " echo second",
+            "echo first",
+            "echo p | cat",
+            "echo p | cat",
+            'echo "HC=$HISTCONTROL"',
+        ],
+    )
+
+    assert b"\x1b]133;C;\x07" in first, first
+    assert b"\x1b]133;C;echo first\x07" in recorded, recorded
+    assert b"\x1b]133;C;\x07" in hidden, hidden
+    assert hidden.index(b"\x1b]133;C;\x07") < hidden.index(b"second\r\n", 14), hidden
+    assert b"\x1b]133;C;echo first\x07" in repeat, repeat
+    assert b"\x1b]133;C;echo p | cat\x07" in piped, piped
+    # A repeated pipeline is not recorded either, and no single command of it
+    # matches the entry, so it goes unnamed rather than guessed.
+    # ignorespace alone does record a repeat.
+    unnamed = b"" if control == "ignoreboth" else b"echo p | cat"
+    assert b"\x1b]133;C;%s\x07" % unnamed in repiped, repiped
+    assert f"HC={control}\r\n".encode() in check, check
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_repeated_command_keeps_its_name(bash: str, tmp_path: Path) -> None:
+    _, repeated = _session(
+        bash,
+        tmp_path,
+        "HISTCONTROL=ignoredups",
+        ["echo p | cat", "echo p | cat"],
+    )
+
+    assert b"\x1b]133;C;echo p | cat\x07" in repeated, repeated
