@@ -2929,6 +2929,30 @@ fn redact_secret_assignments_unit_cases() {
         redact_secret_assignments("bash -c 'MY_TOKEN=x make dev'"),
         "bash -c 'MY_TOKEN=<redacted> make dev'"
     );
+    // An assignment that is itself the value of an option (BINDINGS-15).
+    for (input, expected) in [
+        ("x --env=API_KEY=v y", "x --env=API_KEY=<redacted> y"),
+        (
+            "--build-arg=NPM_TOKEN=abc .",
+            "--build-arg=NPM_TOKEN=<redacted> .",
+        ),
+        (
+            r#"--env="API_KEY=v w" y"#,
+            r#"--env="API_KEY=<redacted>" y"#,
+        ),
+        ("--env='API_KEY=v' y", "--env='API_KEY=<redacted>' y"),
+        (
+            "sh -c 'd run --env=API_KEY=v i'",
+            "sh -c 'd run --env=API_KEY=<redacted> i'",
+        ),
+        ("--set=--env=API_KEY=v", "--set=--env=API_KEY=<redacted>"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected);
+    }
+    assert_eq!(
+        super::lifecycle::redact_args(&["run", "--env=API_KEY=a b", "--env=PATH=/bin"]),
+        ["run", "--env=API_KEY=<redacted>", "--env=PATH=/bin"]
+    );
     // The whole quoted value goes, spaces included (RC-135).
     for (input, expected) in [
         ("env MY_TOKEN='one two' x", "env MY_TOKEN=<redacted> x"),
@@ -3319,4 +3343,77 @@ fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
         }
     }
     assert_eq!(seen, b"hello");
+}
+
+/// BINDINGS-03: a child that never reads its replies does not stop the
+/// reader, so its later output still reaches the screen.
+#[cfg(unix)]
+#[test]
+fn a_flood_of_queries_a_child_never_reads_does_not_stop_output() {
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "stty raw -echo; awk 'BEGIN{for(i=0;i<20000;i++)printf \"\\033[c\"}'; printf DONE; sleep 20",
+            ],
+        )
+        .expect("spawn");
+    let content = wait_for_text(&session, "DONE");
+    let dropping = std::time::Instant::now();
+    drop(session);
+    let dropped_in = dropping.elapsed();
+    assert!(content.contains("DONE"), "the reader stopped: {content:?}");
+    assert!(
+        dropped_in < std::time::Duration::from_millis(1500),
+        "drop took {dropped_in:?}"
+    );
+}
+
+/// BINDINGS-03: a reply waiting behind blocked host input does not stop the
+/// reader, so a child that reads afterwards still finishes.
+#[cfg(unix)]
+#[test]
+fn a_query_behind_blocked_host_input_does_not_stop_output() {
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "stty raw -echo; printf ready; sleep 1; printf '\\033[c'; \
+                 dd if=/dev/zero bs=1000 count=100 2>/dev/null | tr '\\0' x; \
+                 head -c 200000 >/dev/null; printf ALLREAD; sleep 20",
+            ],
+        )
+        .expect("spawn");
+    assert!(wait_for_text(&session, "ready").contains("ready"));
+    session.write(&vec![b'y'; 200_000]).expect("write");
+    let content = wait_for_text(&session, "ALLREAD");
+    assert!(content.contains("ALLREAD"), "the child never finished");
+}
+
+/// BINDINGS-01: dropping a session reaps a child that exited by itself.
+#[cfg(unix)]
+#[test]
+fn drop_reaps_a_child_that_exited_by_itself() {
+    let mut session = new_test_session(80, 24, 100);
+    session.spawn("/usr/bin/true", &[]).expect("spawn");
+    let pid = session.child_pid().expect("pid") as libc::pid_t;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while session.is_running() {
+        assert!(std::time::Instant::now() < deadline, "no end of output");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(session);
+    let mut status = 0;
+    // SAFETY: `status` outlives the call.
+    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    assert_eq!(
+        (waited, error),
+        (-1, Some(libc::ECHILD)),
+        "the child was left for this process to reap"
+    );
 }

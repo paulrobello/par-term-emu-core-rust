@@ -11,6 +11,10 @@ use std::collections::VecDeque;
 /// of 64 KiB caps the queue at 1 MiB per session.
 const INPUT_QUEUE_CHUNKS: usize = 16;
 
+/// Most bytes of device-query replies that wait for the tty. The reader must
+/// not block, so a child that does not read them loses the rest.
+const REPLY_QUEUE_BYTES: usize = 1024 * 1024;
+
 /// Per-session background input writer (card 01a218f2). `PtySession::write`
 /// and [`PtyInputHandle::write`] enqueue onto a bounded queue instead of
 /// blocking on the tty round trip under the writer mutex; a dedicated
@@ -47,6 +51,13 @@ struct QueueShared {
 #[derive(Default)]
 struct QueueState {
     chunks: VecDeque<Vec<u8>>,
+    /// Device-query replies. They take turns with `chunks`.
+    replies: VecDeque<Vec<u8>>,
+    reply_bytes: usize,
+    /// Set from the first dropped reply until one is accepted again.
+    reply_overflow: bool,
+    /// Whether the last thing popped was a reply.
+    replied_last: bool,
     /// No more chunks are accepted.
     closed: bool,
     /// A kill is in progress: senders wait for its outcome.
@@ -73,13 +84,47 @@ impl QueueShared {
         true
     }
 
-    /// The next chunk to write, or `None` once closed and empty.
-    fn pop(&self) -> Option<Vec<u8>> {
+    /// Queue a reply without waiting. A reply that does not fit is dropped
+    /// whole: part of an escape sequence would be worse than none.
+    fn push_reply(&self, reply: Vec<u8>) {
+        let mut state = self.state.lock();
+        if state.closed {
+            return;
+        }
+        if state.reply_bytes + reply.len() > REPLY_QUEUE_BYTES {
+            // Once per episode: the child controls the rate.
+            if !std::mem::replace(&mut state.reply_overflow, true) {
+                log::warn!(
+                    "par-term-emu: dropping device-query replies: the child is not \
+                     reading its input"
+                );
+            }
+            return;
+        }
+        state.reply_overflow = false;
+        state.reply_bytes += reply.len();
+        state.replies.push_back(reply);
+        self.changed.notify_all();
+    }
+
+    /// The next thing to write, and whether it is a reply, or `None` once
+    /// closed and empty.
+    fn pop(&self) -> Option<(Vec<u8>, bool)> {
         let mut state = self.state.lock();
         loop {
+            // Alternate while both wait: a child that keeps asking must not
+            // starve host input, nor a long input queue its replies.
+            if !(state.replied_last && !state.chunks.is_empty()) {
+                if let Some(reply) = state.replies.pop_front() {
+                    state.reply_bytes -= reply.len();
+                    state.replied_last = true;
+                    return Some((reply, true));
+                }
+            }
             if let Some(chunk) = state.chunks.pop_front() {
+                state.replied_last = false;
                 self.changed.notify_all();
-                return Some(chunk);
+                return Some((chunk, false));
             }
             if state.closed {
                 return None;
@@ -140,6 +185,7 @@ impl InputWriterQueue {
         self.shared.update(|state| {
             state.closed = true;
             state.chunks.clear();
+            state.replies.clear();
         });
     }
 
@@ -149,7 +195,10 @@ impl InputWriterQueue {
     /// `write_all` on a live tty is detached (the master close that follows
     /// fails it fast).
     pub(super) fn shutdown(&self) {
-        self.shared.update(|state| state.closed = true);
+        self.shared.update(|state| {
+            state.closed = true;
+            state.replies.clear();
+        });
         let handle = self.thread.lock().take();
         if let Some(handle) = handle {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -176,13 +225,16 @@ impl InputWriterQueue {
         self.write_parts(&[data])
     }
 
-    /// [`Self::write`] for several chunks that no other writer may split.
-    pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
-        let _turn = self.turn.lock();
-        parts.iter().try_for_each(|data| self.enqueue(data))
+    /// Queue a device-query reply for the drain thread. Never blocks on the
+    /// tty or on host input, and is not recorded as input.
+    pub(super) fn push_reply(&self, reply: Vec<u8>) {
+        self.shared.push_reply(reply);
     }
 
-    fn enqueue(&self, data: &[u8]) -> Result<(), PtyError> {
+    /// [`Self::write`] for several parts that nothing may split: they are
+    /// one chunk, so neither another writer nor a reply lands between them.
+    pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
+        let _turn = self.turn.lock();
         if let Some(err) = self.error.lock().clone() {
             return Err(PtyError::IoError(std::io::Error::other(err)));
         }
@@ -190,16 +242,17 @@ impl InputWriterQueue {
         // gate means the exclusive Terminal lock is paid only while a
         // recording is actually running (card 01a218f2 criterion 2).
         if self.recording.load(Ordering::SeqCst) {
-            self.terminal.write().record_input(data);
+            let mut terminal = self.terminal.write();
+            parts.iter().for_each(|data| terminal.record_input(data));
         }
-        if !self.shared.push(data.to_vec()) {
+        if !self.shared.push(parts.concat()) {
             let latched = self.error.lock().clone();
             return Err(input_writer_gone_error(latched));
         }
         // The documented write-side twin of the reader's `log_pty_read`
         // (QA-005): the drain thread logs nothing, so enqueue time is the
         // write's only synchronous observation point.
-        debug::log_pty_write(data);
+        parts.iter().for_each(|data| debug::log_pty_write(data));
         Ok(())
     }
 }
@@ -235,15 +288,16 @@ fn input_writer_thread(
         }
     }
     let _close = CloseOnExit(shared);
-    while let Some(data) = shared.pop() {
-        if error.lock().is_some() {
+    while let Some((data, is_reply)) = shared.pop() {
+        // A reply is best-effort: it neither latches an error nor obeys one.
+        if !is_reply && error.lock().is_some() {
             continue;
         }
         let result = {
             let mut w = writer.lock();
             w.write_all(&data).and_then(|()| w.flush())
         };
-        if let Err(e) = result {
+        if let (false, Err(e)) = (is_reply, result) {
             *error.lock() = Some(e.to_string());
         }
     }
@@ -289,6 +343,26 @@ impl PtyInputHandle {
             return Err(PtyError::NotStartedError);
         }
         self.queue.write_parts(parts)
+    }
+}
+
+/// The input of whichever child the session has when a write happens: what
+/// [`PtySession::input_writer`] returns.
+struct CurrentInput(Arc<Mutex<Option<PtyInputHandle>>>);
+
+impl Write for CurrentInput {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        // A statement of its own: the slot is free while the write waits.
+        let input = self.0.lock().clone();
+        input
+            .ok_or(PtyError::NotStartedError)
+            .and_then(|input| input.write(data))
+            .map_err(std::io::Error::other)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -462,6 +536,17 @@ impl PtySession {
     /// Returns None if the PTY is not running.
     pub fn get_writer(&self) -> Option<Arc<Mutex<Box<dyn Write + Send>>>> {
         self.writer.clone()
+    }
+
+    /// A writer that outlives respawns, for a consumer that keeps one: each
+    /// write goes to the child the session has at that moment, on the same
+    /// queue as [`Self::write`], and fails while there is none. It needs no
+    /// lock on the session.
+    #[doc(hidden)]
+    pub fn input_writer(&self) -> Arc<Mutex<Box<dyn Write + Send>>> {
+        Arc::new(Mutex::new(Box::new(CurrentInput(Arc::clone(
+            &self.current_input,
+        )))))
     }
 
     /// Write data to the PTY (send to the child process)
@@ -781,6 +866,31 @@ impl PtySession {
 mod tests {
     use super::*;
     use crate::debug::test_support::{install_facade_capture, lock_facade};
+
+    /// BINDINGS-03: replies that keep arriving do not starve host input,
+    /// and each side stays in order.
+    #[test]
+    fn a_stream_of_replies_does_not_starve_host_input() {
+        let shared = QueueShared::default();
+        let mut sent = 0u8;
+        let mut reply = |shared: &QueueShared| {
+            sent += 1;
+            shared.push_reply(vec![b'r', sent]);
+        };
+        reply(&shared);
+        reply(&shared);
+        for chunk in [b"h1", b"h2", b"h3"] {
+            assert!(shared.push(chunk.to_vec()));
+        }
+        let mut popped = Vec::new();
+        for _ in 0..6 {
+            popped.push(shared.pop().expect("open").0);
+            // The child never stops asking.
+            reply(&shared);
+        }
+        let expected: [&[u8]; 6] = [b"r\x01", b"h1", b"r\x02", b"h2", b"r\x03", b"h3"];
+        assert_eq!(popped, expected);
+    }
 
     /// The enqueue path logs the write synchronously (QA-005): an
     /// in-memory writer stands in for the tty, and the PTY_WRITE record

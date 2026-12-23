@@ -126,6 +126,27 @@ impl PyPtyTerminal {
 crate::python_bindings::common::impl_terminal_simple_getters!(PyPtyTerminal);
 crate::python_bindings::common::impl_terminal_query_getters!(PyPtyTerminal);
 
+/// [`pty_session::UpdateWaiter::wait_for_update`] without the GIL, in slices
+/// so that signal handlers (Ctrl-C) run while it waits.
+fn wait_for_update_or_signal(
+    py: pyo3::Python<'_>,
+    waiter: &pty_session::UpdateWaiter,
+    since: u64,
+    deadline: std::time::Instant,
+) -> PyResult<Option<u64>> {
+    let slice = std::time::Duration::from_millis(100);
+    loop {
+        // Sampled first: the last update of an exiting child is still seen.
+        let running = waiter.is_running();
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let next = py.detach(|| waiter.wait_for_update(since, remaining.min(slice)));
+        if next.is_some() || !running || remaining <= slice {
+            return Ok(next);
+        }
+        py.check_signals()?;
+    }
+}
+
 /// How long `wait()` waits, after the child exited, for the reader to apply
 /// the rest of its output.
 const OUTPUT_END_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -411,10 +432,11 @@ impl PyPtyTerminal {
     ///     >>> pty.resize(100, 30)
     ///     >>> pty.size()
     ///     (100, 30)
-    fn resize(&self, cols: usize, rows: usize) -> PyResult<()> {
+    fn resize(&self, py: pyo3::Python<'_>, cols: usize, rows: usize) -> PyResult<()> {
         crate::python_bindings::conversions::check_positive_dims(cols, rows)?;
-        self.session()
-            .resize(to_u16("cols", cols)?, to_u16("rows", rows)?)?;
+        let (cols, rows) = (to_u16("cols", cols)?, to_u16("rows", rows)?);
+        // The resize locks the terminal, so no GIL.
+        py.detach(|| self.inner.lock().resize(cols, rows))?;
         Ok(())
     }
 
@@ -428,10 +450,12 @@ impl PyPtyTerminal {
     /// Example:
     ///     >>> pty = PtyTerminal(80, 24)
     ///     >>> pty.send_resize_pulse()
-    fn send_resize_pulse(&self) -> PyResult<()> {
-        let mut session = self.session();
-        let (cols, rows) = session.size();
-        session.resize(cols as u16, rows as u16)?;
+    fn send_resize_pulse(&self, py: pyo3::Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            let mut session = self.inner.lock();
+            let (cols, rows) = session.size();
+            session.resize(cols as u16, rows as u16)
+        })?;
         Ok(())
     }
 
@@ -657,7 +681,7 @@ impl PyPtyTerminal {
         // wait runs on a cloned waiter instead of a &self borrow.
         let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
         let waiter = self.session().update_waiter();
-        Ok(py.detach(move || waiter.wait_for_update(since, timeout)))
+        wait_for_update_or_signal(py, &waiter, since, std::time::Instant::now() + timeout)
     }
 
     /// Block until a string appears in the terminal content
@@ -691,18 +715,30 @@ impl PyPtyTerminal {
         scrollback: bool,
     ) -> PyResult<bool> {
         let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
-        let waiter = self.session().update_waiter();
-        Ok(py.detach(move || {
-            waiter.wait_until(timeout, move |t| {
-                if scrollback {
-                    use crate::terminal::ExportFormat;
-                    t.export_scrollback(ExportFormat::Plain, None)
-                        .contains(&needle)
-                } else {
-                    t.content().contains(&needle)
-                }
-            })
-        }))
+        let deadline = std::time::Instant::now() + timeout;
+        let (waiter, mut seen) = {
+            let session = self.session();
+            (session.update_waiter(), session.update_generation())
+        };
+        let found = || {
+            use crate::terminal::ExportFormat;
+            let t = self.terminal.read();
+            t.content().contains(&needle)
+                || (scrollback
+                    && t.export_scrollback(ExportFormat::Plain, None)
+                        .contains(&needle))
+        };
+        loop {
+            if py.detach(found) {
+                return Ok(true);
+            }
+            match wait_for_update_or_signal(py, &waiter, seen, deadline)? {
+                Some(next) => seen = next,
+                // Content that raced the last generation check gets one look.
+                None => return Ok(py.detach(found)),
+            }
+            py.check_signals()?;
+        }
     }
 
     /// Get the current bell event count
@@ -726,6 +762,9 @@ impl PyPtyTerminal {
     ///
     /// The coprocess receives terminal output on its stdin (if copy_terminal_output
     /// is True) and its stdout is buffered for reading via read_from_coprocess().
+    /// At most 1 MiB of output waits for a coprocess that reads slower than
+    /// the terminal prints; past that, chunks are dropped (lines are cut at
+    /// the gap) and the drop is logged.
     ///
     /// Args:
     ///     config: CoprocessConfig with command and options
@@ -1085,6 +1124,12 @@ impl PyPtyTerminal {
     ///     >>> isinstance(PtyTerminal(80, 24).debug_info(), dict)
     ///     True
     fn debug_info(&self) -> PyResult<HashMap<String, String>> {
+        // Session before terminal, and never the session lock under a
+        // terminal guard: a resize holds the first and waits for the second.
+        let (running, generation) = {
+            let session = self.session();
+            (session.is_running(), session.update_generation())
+        };
         let terminal = std::sync::Arc::clone(&self.terminal);
         let term = terminal.read();
 
@@ -1107,14 +1152,8 @@ impl PyPtyTerminal {
             term.scrollback().len().to_string(),
         );
         info.insert("title".to_string(), term.title().to_string());
-        info.insert(
-            "pty_running".to_string(),
-            self.session().is_running().to_string(),
-        );
-        info.insert(
-            "update_generation".to_string(),
-            self.session().update_generation().to_string(),
-        );
+        info.insert("pty_running".to_string(), running.to_string());
+        info.insert("update_generation".to_string(), generation.to_string());
 
         Ok(info)
     }
@@ -1151,12 +1190,15 @@ impl PyPtyTerminal {
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        // Kill process if still running. A forked child leaving the block
-        // shares the handle but does not own the process.
-        if self.spawner_pid.load(Ordering::SeqCst) == std::process::id()
-            && self.session().is_running()
-        {
-            let _ = self.kill(py);
+        // Kill the process if still running, or reap it if it has exited. A
+        // forked child leaving the block shares the handle but does not own
+        // the process.
+        if self.spawner_pid.load(Ordering::SeqCst) == std::process::id() {
+            if self.session().is_running() {
+                let _ = self.kill(py);
+            } else {
+                py.detach(|| self.inner.lock().reap_exited());
+            }
         }
         Ok(false) // Don't suppress exceptions
     }
@@ -1551,13 +1593,11 @@ impl PyPtyTerminal {
         self.session().remove_output_listener(id)
     }
 
-    /// Get the PTY writer for streaming server input handling
-    ///
-    /// Returns: A thread-safe writer that can be used to send input to the PTY
-    pub(crate) fn get_pty_writer(
+    /// The writer a streaming server sends input to; it follows respawns.
+    pub(crate) fn input_writer(
         &self,
-    ) -> Option<std::sync::Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>>> {
-        self.session().get_writer()
+    ) -> std::sync::Arc<parking_lot::Mutex<Box<dyn std::io::Write + Send>>> {
+        self.session().input_writer()
     }
 }
 
@@ -1566,6 +1606,176 @@ mod gil_tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// BINDINGS-02: `debug_info()` never holds the terminal lock while it
+    /// waits for the session lock, which a resize takes in that order.
+    #[test]
+    fn debug_info_releases_the_terminal_before_the_session() {
+        Python::attach(|py| {
+            let term = Arc::new(PyPtyTerminal::new(80, 24, 100).expect("terminal"));
+            let terminal = Arc::clone(&term.terminal);
+            py.detach(|| {
+                let session = term.inner.lock();
+                let reader = std::thread::spawn({
+                    let term = Arc::clone(&term);
+                    move || Python::attach(|_| term.debug_info().map(|info| info.len()))
+                });
+                // Long enough for `debug_info` to reach the session lock.
+                let settle = Instant::now() + Duration::from_millis(300);
+                let mut free = 0;
+                while Instant::now() < settle {
+                    std::thread::yield_now();
+                }
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while free < 3 && Instant::now() < deadline {
+                    match terminal.try_write_for(Duration::from_millis(100)) {
+                        Some(_) => free += 1,
+                        None => break,
+                    }
+                }
+                drop(session);
+                reader.join().expect("join").expect("debug_info");
+                assert_eq!(free, 3, "debug_info held the terminal lock");
+            });
+        });
+    }
+
+    /// BINDINGS-02: a resize that waits for the terminal does not hold the GIL.
+    #[test]
+    fn resize_and_resize_pulse_release_the_gil() {
+        for pulse in [false, true] {
+            Python::attach(|py| {
+                let term = Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal"))
+                    .expect("object");
+                let terminal = Arc::clone(&term.get().terminal);
+                py.detach(|| {
+                    let guard = terminal.write();
+                    let resizer = std::thread::spawn({
+                        let term = Python::attach(|py| term.clone_ref(py));
+                        move || {
+                            Python::attach(|py| {
+                                if pulse {
+                                    term.call_method0(py, "send_resize_pulse")
+                                } else {
+                                    term.call_method1(py, "resize", (90, 24))
+                                }
+                                .map(drop)
+                            })
+                        }
+                    });
+                    // The resizer is inside the call once it holds the session.
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !term.get().inner.is_locked() {
+                        assert!(Instant::now() < deadline, "resize never started");
+                        std::thread::yield_now();
+                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let other = std::thread::spawn(move || Python::attach(|_| tx.send(())));
+                    let attached = rx.recv_timeout(Duration::from_secs(3)).is_ok();
+                    drop(guard);
+                    resizer.join().expect("join").expect("resize");
+                    other.join().expect("join").expect("send");
+                    assert!(attached, "resize held the GIL (pulse={pulse})");
+                });
+            });
+        }
+    }
+
+    /// BINDINGS-01: leaving the block reaps a child that exited by itself.
+    #[test]
+    fn exit_reaps_a_child_that_exited_by_itself() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/usr/bin/true",))
+                .expect("spawn");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while term.get().session().is_running() {
+                assert!(Instant::now() < deadline, "no end of output");
+                py.detach(|| std::thread::sleep(Duration::from_millis(5)));
+            }
+            term.call_method1(py, "__exit__", (py.None(), py.None(), py.None()))
+                .expect("exit");
+            // The PID is reported until the child has been reaped.
+            assert_eq!(term.get().session().child_pid(), None);
+        });
+    }
+
+    /// BINDINGS-08: `scrollback=True` searches the history as well as the
+    /// screen, not instead of it.
+    #[test]
+    fn wait_for_text_with_scrollback_finds_screen_and_history() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 4, 100).expect("terminal")).expect("object");
+            let script =
+                "echo HISTORY; for i in 1 2 3 4 5 6 7 8; do echo $i; done; echo VISIBLE; sleep 20";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            let found = |needle: &str, scrollback: bool| -> bool {
+                term.call_method1(py, "wait_for_text", (needle, 5.0, scrollback))
+                    .and_then(|found| found.extract(py))
+                    .expect("wait_for_text")
+            };
+            assert!(found("VISIBLE", false));
+            assert!(found("HISTORY", true), "history not searched");
+            assert!(found("VISIBLE", true), "screen not searched");
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// BINDINGS-11: SIGINT ends `wait_for_text()` and `wait_for_update()`
+    /// long before their timeout.
+    #[test]
+    fn a_signal_interrupts_the_waits() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", "sleep 30"]))
+                .expect("spawn");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            // Only Python's main thread handles signals; a forked child's one
+            // thread is that.
+            py.run(
+                c"
+import os, signal, threading, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+for wait in (lambda: term.wait_for_text('never', 8.0),
+             lambda: term.wait_for_update(term.update_generation() + 1000, 8.0)):
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+            started = time.monotonic()
+            try:
+                wait()
+            except KeyboardInterrupt:
+                code = 0 if time.monotonic() - started < 3 else 2
+        finally:
+            os._exit(code)
+    deadline = time.monotonic() + 20
+    done = 0
+    while not done and time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        time.sleep(0.01)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    assert done, 'the forked child hung'
+    code = os.waitstatus_to_exitcode(status)
+    assert code == 0, f'not interrupted in time: {code}'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
 
     /// RC-017: another Python thread gets the GIL while `wait()` blocks.
     #[test]

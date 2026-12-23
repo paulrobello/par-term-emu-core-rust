@@ -6,6 +6,7 @@ import contextlib
 import faulthandler
 import itertools
 import os
+import signal
 import sys
 import threading
 import time
@@ -1049,3 +1050,33 @@ def test_no_method_is_already_borrowed_during_wait():
         term.kill()
         thread.join(10.0)
     assert not thread.is_alive()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+def test_wait_for_text_with_scrollback_finds_visible_text():
+    """scrollback=True searches the screen as well as the history."""
+    with PtyTerminal(80, 24) as term:
+        term.spawn("/bin/sh", ["-c", "echo VISIBLE; sleep 5"])
+        assert term.wait_for_text("VISIBLE", 2.0, scrollback=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses SIGINT and /bin/sh")
+@pytest.mark.parametrize("method", ["wait_for_text", "wait_for_update"])
+def test_sigint_interrupts_a_wait(method):
+    """Ctrl-C ends the wait long before its timeout."""
+    with PtyTerminal(80, 24) as term:
+        term.spawn("/bin/sh", ["-c", "sleep 30"])
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        timer = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT))
+        started = time.monotonic()
+        try:
+            timer.start()
+            with pytest.raises(KeyboardInterrupt):
+                if method == "wait_for_text":
+                    term.wait_for_text("never", timeout=8.0)
+                else:
+                    term.wait_for_update(term.update_generation() + 1000, timeout=8.0)
+        finally:
+            timer.cancel()
+            signal.signal(signal.SIGINT, previous)
+        assert time.monotonic() - started < 3.0

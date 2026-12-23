@@ -334,6 +334,12 @@ pub struct PtySession {
     /// with the reader thread for its alt-screen pulse; each spawn installs
     /// a fresh record so a still-draining old reader keeps its own child's.
     reaped: Arc<Mutex<Option<i32>>>,
+    /// True once the current reader thread has been given up on. Each reader
+    /// gets a fresh one.
+    reader_retired: Arc<Mutex<bool>>,
+    /// The current child's input, for the writers [`Self::input_writer`] hands
+    /// out.
+    current_input: Arc<Mutex<Option<PtyInputHandle>>>,
     /// Test seam: the reader thread sleeps this long before its first read,
     /// so a test can make the child exit before any output is read.
     #[cfg(test)]
@@ -462,6 +468,8 @@ impl PtySession {
             child_pid: None,
             owner_pid: std::process::id(),
             reaped: Arc::new(Mutex::new(None)),
+            reader_retired: Arc::default(),
+            current_input: Arc::default(),
             #[cfg(test)]
             first_read_delay: None,
             #[cfg(test)]
@@ -519,6 +527,7 @@ impl Drop for PtySession {
         // tty instead of blocking (card 01a218f2). Bounded join: a thread
         // still blocked in write_all on a live tty is detached, and the
         // master close below fails it (same policy as the reader thread).
+        self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
             queue.shutdown();
         }
@@ -564,6 +573,10 @@ impl Drop for PtySession {
             }
         }
 
+        // A child that exited by itself has not been reaped. Last, because an
+        // exiting session leader stalls on macOS while its tty is open.
+        self.reap_exited();
+
         debug_log!("PTY_SHUTDOWN", "PtySession dropped");
     }
 }
@@ -581,6 +594,13 @@ pub struct UpdateWaiter {
 }
 
 impl UpdateWaiter {
+    /// Whether output can still arrive: false tells a `None` from
+    /// [`Self::wait_for_update`] that means the child is gone from a timeout.
+    #[doc(hidden)]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
     /// Block until the update generation advances past `since` or `timeout`
     /// elapses.
     ///

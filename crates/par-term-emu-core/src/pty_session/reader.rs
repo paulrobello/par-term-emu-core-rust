@@ -7,7 +7,7 @@ use super::send_sigwinch;
 use super::PtySession;
 use crate::debug;
 use parking_lot::{Condvar, Mutex};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(test)]
@@ -79,6 +79,13 @@ fn end_of_output(
     }
 }
 
+/// Wake every [`UpdateWaiter`](super::UpdateWaiter). Under its mutex, or the
+/// wake-up can fall between a waiter's check and its sleep and be lost.
+fn wake_waiters(update_signal: &(Mutex<()>, Condvar)) {
+    let _guard = update_signal.0.lock();
+    update_signal.1.notify_all();
+}
+
 /// Shared exit path for a dead PTY (a zero-byte read or a terminal read
 /// error): publish the exit, wake anyone blocked on the update signal,
 /// then advance the generation. The notify must come first — `running` is
@@ -96,6 +103,7 @@ fn reader_dead(
     exit_callback: &Mutex<Option<super::ExitCallback>>,
     exit_seen_at: &AtomicU64,
     input_queue: Option<&super::io::InputWriterQueue>,
+    current: parking_lot::MutexGuard<'_, bool>,
 ) {
     // Before the flag: a reaper that sees the flag down must also see the
     // stamp, or it reads the moment as "the output ended long ago".
@@ -112,9 +120,10 @@ fn reader_dead(
     if let Some(queue) = input_queue {
         queue.abort();
     }
-    update_signal.1.notify_all();
+    wake_waiters(update_signal);
     let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
     debug::log_generation_change(old_gen, old_gen + 1, "reader EOF");
+    drop(current);
     // The lock is released before the callback runs: it is embedder code.
     let callback = exit_callback.lock().clone();
     if let Some(callback) = callback {
@@ -127,7 +136,6 @@ impl PtySession {
     pub(super) fn start_reader_thread(
         &mut self,
         mut reader: Box<dyn Read + Send>,
-        writer: Arc<Mutex<Box<dyn Write + Send>>>,
         child_pid: Option<u32>,
     ) -> std::io::Result<()> {
         let terminal = Arc::clone(&self.terminal);
@@ -146,6 +154,11 @@ impl PtySession {
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
         let input_queue = self.input_queue.clone();
+        // Set by the cleanup that gives up on this thread. Held while the
+        // thread touches what the next child shares, so it cannot be set in
+        // between.
+        let retired = Arc::new(Mutex::new(false));
+        self.reader_retired = Arc::clone(&retired);
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
         #[cfg(not(unix))]
         let _ = (child_pid, reaped);
@@ -174,6 +187,10 @@ impl PtySession {
                 match reader.read(&mut buffer) {
                     Ok(0) => {
                         // EOF - process has exited
+                        let current = retired.lock();
+                        if *current {
+                            break;
+                        }
                         end_of_output(&applied_output, &terminal);
                         reader_dead(
                             &running,
@@ -182,11 +199,16 @@ impl PtySession {
                             &exit_callback,
                             &exit_seen_at,
                             input_queue.as_deref(),
+                            current,
                         );
                         break;
                     }
                     Ok(n) => {
                         debug::log_pty_read(n);
+                        let current = retired.lock();
+                        if *current {
+                            break;
+                        }
                         // The last-activity stamp: one relaxed store per read,
                         // the clock the par-mux roster's staleness signal
                         // reads. Same granularity as the generation bump.
@@ -234,14 +256,8 @@ impl PtySession {
                         // queries), nullifying the Mutex->RwLock migration
                         // (ARC-009). The returned batch is delivered after the
                         // write guard is dropped.
-                        // ARC-027: bytes to write back to the PTY master for pending
-                        // device-query responses. Populated inside the write guard
-                        // below (where has_pending_responses/drain_responses/XTWINOPS
-                        // filtering must run), but the actual blocking `write_all` +
-                        // `flush` syscall is deferred until AFTER the guard is
-                        // dropped, so it no longer stalls concurrent readers of this
-                        // terminal (streaming clients, Python queries, screenshot
-                        // rendering) for the syscall's duration.
+                        // Pending device-query replies, staged inside the
+                        // write guard below and queued after it is dropped.
                         let mut response_bytes: Vec<u8> = Vec::new();
                         // Assigned inside the write guard below; the output
                         // callback dispatch after it reads the pair.
@@ -388,26 +404,26 @@ impl PtySession {
 
                             batch
                         }; // write guard (`term`) dropped here
+                           // The callbacks below are embedder code and may call
+                           // back into the session.
+                        drop(current);
 
                         // Applied content is now visible to read locks.
                         // Wake wait_for_update callers here — after the
                         // guard drop — so a woken reader takes the terminal
                         // lock without contending with this thread.
-                        update_signal.1.notify_all();
+                        wake_waiters(&update_signal);
 
-                        // ARC-027: write staged device-query responses back to the
-                        // PTY master now that the write guard is released, so the
-                        // blocking write_all/flush syscall no longer holds up
-                        // concurrent readers of this terminal. Done before
-                        // dispatch_batch.deliver() below so device replies (which
-                        // nested TUI apps like vim/htop block on) stay as prompt as
-                        // possible.
+                        // Device-query replies go to the input writer thread:
+                        // this thread is the only reader of the output, so it
+                        // must never wait for the child to read. Queued before
+                        // dispatch_batch.deliver() below so replies (which
+                        // nested TUI apps like vim/htop block on) stay prompt.
                         if !response_bytes.is_empty() {
                             debug::log_device_query("pending", &response_bytes);
-                            let mut w = writer.lock();
-                            // Write responses back to PTY master so child can read them
-                            let _ = w.write_all(&response_bytes);
-                            let _ = w.flush();
+                            if let Some(queue) = &input_queue {
+                                queue.push_reply(response_bytes);
+                            }
                         }
 
                         // Call output callback if set (for streaming, logging,
@@ -421,6 +437,9 @@ impl PtySession {
                         // callback, when set, takes the chunk's slot instead
                         // of the plain one, with the (generation, ranges)
                         // pair computed under the write guard above.
+                        if *retired.lock() {
+                            break;
+                        }
                         {
                             let damage_callback_guard = output_damage_callback.lock().clone();
                             if let Some(ref callback) = damage_callback_guard {
@@ -450,6 +469,10 @@ impl PtySession {
                         // `read_error_is_terminal`), mean the pty is dead:
                         // exit like EOF rather than spinning on retries.
                         if read_error_is_terminal(&e) {
+                            let current = retired.lock();
+                            if *current {
+                                break;
+                            }
                             end_of_output(&applied_output, &terminal);
                             reader_dead(
                                 &running,
@@ -458,6 +481,7 @@ impl PtySession {
                                 &exit_callback,
                                 &exit_seen_at,
                                 input_queue.as_deref(),
+                                current,
                             );
                             break;
                         }
@@ -565,11 +589,7 @@ mod tests {
         // requests the terminal write lock. A seed can still take a read lock.
         let block_apply = manager.lock();
         session
-            .start_reader_thread(
-                Box::new(GatedRead(Some(gate))),
-                Arc::new(Mutex::new(Box::new(std::io::sink()))),
-                None,
-            )
+            .start_reader_thread(Box::new(GatedRead(Some(gate))), None)
             .expect("the reader starts");
         let before = session.update_generation();
         start.send(()).unwrap();
@@ -597,6 +617,92 @@ mod tests {
             stamp > fence,
             "seed missed BACK but its fence {fence} suppresses chunk {stamp}"
         );
+    }
+
+    /// BINDINGS-04: a reader left over from a previous child neither writes
+    /// to the screen nor marks the new child as exited.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_reader_does_not_touch_the_next_child() {
+        /// One chunk once released, then EOF. Reports when it is dropped.
+        struct Stale {
+            gate: Option<std::sync::mpsc::Receiver<()>>,
+            gone: std::sync::mpsc::Sender<()>,
+        }
+        impl Read for Stale {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some(gate) = self.gate.take() else {
+                    return Ok(0);
+                };
+                gate.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("release read");
+                buf[..3].copy_from_slice(b"OLD");
+                Ok(3)
+            }
+        }
+        impl Drop for Stale {
+            fn drop(&mut self) {
+                let _ = self.gone.send(());
+            }
+        }
+        let mut session = PtySession::new(80, 24, 100);
+        let (release, gate) = std::sync::mpsc::channel();
+        let (gone, finished) = std::sync::mpsc::channel();
+        let stale = Stale {
+            gate: Some(gate),
+            gone,
+        };
+        session
+            .start_reader_thread(Box::new(stale), None)
+            .expect("the reader starts");
+        // The blocked reader is detached after the bounded join.
+        session.spawn("/bin/cat", &[]).expect("spawn");
+        release.send(()).expect("release");
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the old reader ends");
+        assert!(session.is_running(), "the new child was marked as exited");
+        assert!(
+            !session.content().contains("OLD"),
+            "old output reached the new screen"
+        );
+    }
+
+    /// BINDINGS-12: a waiter that has checked the generation and not yet
+    /// slept still gets the reader's wake-up.
+    #[test]
+    fn the_reader_wakes_a_waiter_that_is_about_to_sleep() {
+        let signal = Arc::new((Mutex::new(()), Condvar::new()));
+        let generation = Arc::new(AtomicU64::new(0));
+        // Where a waiter stands between its check and its wait.
+        let mut waiting = signal.0.lock();
+        let reader = thread::spawn({
+            let (signal, generation) = (Arc::clone(&signal), Arc::clone(&generation));
+            move || {
+                reader_dead(
+                    &AtomicBool::new(true),
+                    &signal,
+                    &generation,
+                    &Mutex::new(None),
+                    &AtomicU64::new(0),
+                    None,
+                    Mutex::new(false).lock(),
+                )
+            }
+        });
+        // The bump follows the notify, so this ends early only if the notify
+        // did not need the waiter's mutex.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while generation.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let timed_out = signal
+            .1
+            .wait_for(&mut waiting, std::time::Duration::from_secs(5))
+            .timed_out();
+        drop(waiting);
+        reader.join().expect("join");
+        assert!(!timed_out, "the wake-up was lost");
     }
 
     /// A fake source that always fails with the given error, so the
@@ -644,12 +750,10 @@ mod tests {
             err: injected,
             reads: Arc::clone(&reads),
         };
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
-            Arc::new(Mutex::new(Box::new(std::io::sink())));
         let gen_before = session.update_generation();
 
         session
-            .start_reader_thread(Box::new(reader), writer, None)
+            .start_reader_thread(Box::new(reader), None)
             .expect("the reader starts");
 
         // The reader must exit promptly: running flips and the read count

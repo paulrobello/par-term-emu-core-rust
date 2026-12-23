@@ -908,6 +908,9 @@ pub struct PyStreamingServer {
     /// Held for a whole `shutdown()`, so a second caller returns only once
     /// the first has finished. Taken only without the GIL.
     stopping: parking_lot::Mutex<()>,
+    /// The process that owns the runtime. A forked child has none of its
+    /// threads, so nothing there may wait on it.
+    owner_pid: u32,
     resize_rx: Option<ResizeReceiver>,
 }
 
@@ -960,9 +963,6 @@ impl PyStreamingServer {
         // Get the terminal Arc from PyPtyTerminal
         let terminal_arc = pty.get_terminal_arc();
 
-        // Get the PTY writer for input handling
-        let pty_writer = pty.get_pty_writer();
-
         let tls = config.as_ref().and_then(|cfg| cfg.inner.tls.clone());
         let server = if let Some(cfg) = config {
             StreamingServer::with_config(terminal_arc, addr.clone(), cfg.inner)
@@ -970,10 +970,8 @@ impl PyStreamingServer {
             StreamingServer::new(terminal_arc, addr.clone())
         };
 
-        // Set the PTY writer if available
-        if let Some(writer) = pty_writer {
-            server.set_pty_writer(writer);
-        }
+        // Input follows the terminal to whichever child it has.
+        server.set_pty_writer(pty.input_writer());
 
         // Get channels before wrapping server in Arc
         let output_sender = server.get_output_sender();
@@ -993,49 +991,10 @@ impl PyStreamingServer {
                 let mut buffer = utf8_buffer.lock();
                 buffer.extend_from_slice(data);
 
-                // Try to convert as much as possible to valid UTF-8
-                match std::str::from_utf8(&buffer) {
-                    Ok(valid_str) => {
-                        // All bytes are valid UTF-8
-                        let output = valid_str.to_string();
-                        buffer.clear();
-                        if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                            crate::debug_info!("STREAMING", "Output channel full, message dropped");
-                        }
-                    }
-                    Err(error) => {
-                        // Find how much is valid
-                        let valid_up_to = error.valid_up_to();
-
-                        if valid_up_to > 0 {
-                            // Send the valid portion
-                            let valid_str = std::str::from_utf8(&buffer[..valid_up_to])
-                                .expect("valid_up_to guarantees valid UTF-8");
-                            let output = valid_str.to_string();
-                            if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                                crate::debug_info!(
-                                    "STREAMING",
-                                    "Output channel full, message dropped"
-                                );
-                            }
-
-                            // Keep only the incomplete sequence for next time
-                            buffer.drain(..valid_up_to);
-                        }
-
-                        // If buffer gets too large (>100 bytes of invalid data),
-                        // it's probably not a partial sequence, flush it
-                        if buffer.len() > 100 {
-                            let output = String::from_utf8_lossy(&buffer).to_string();
-                            buffer.clear();
-                            if output_sender.try_send(OutputChunk::plain(output)).is_err() {
-                                crate::debug_info!(
-                                    "STREAMING",
-                                    "Output channel full, message dropped"
-                                );
-                            }
-                        }
-                    }
+                let output = crate::streaming::session::take_complete_utf8(&mut buffer);
+                if !output.is_empty() && output_sender.try_send(OutputChunk::plain(output)).is_err()
+                {
+                    crate::debug_info!("STREAMING", "Output channel full, message dropped");
                 }
             })
         };
@@ -1054,6 +1013,7 @@ impl PyStreamingServer {
                 listener: Some((pty_terminal.clone().unbind(), listener)),
             }),
             stopping: parking_lot::Mutex::new(()),
+            owner_pid: std::process::id(),
             resize_rx: Some(resize_rx),
         })
     }
@@ -1777,6 +1737,10 @@ impl PyStreamingServer {
     ///     assert server.client_count() == 0
     ///     ```
     fn shutdown(&self, py: Python<'_>, reason: String) -> PyResult<()> {
+        // The server is the parent's, and so may be the locks.
+        if std::process::id() != self.owner_pid {
+            return Ok(());
+        }
         py.detach(|| {
             let _turn = self.stopping.lock();
             if let Some(stop) = self.take_running(reason) {
@@ -1858,6 +1822,18 @@ impl PyStreamingServer {
 #[cfg(feature = "streaming")]
 impl Drop for PyStreamingServer {
     fn drop(&mut self) {
+        if std::process::id() != self.owner_pid {
+            // Leak it all, as `PtySession` does: dropping would wait for
+            // threads that exist only in the parent.
+            let state = self.state.get_mut();
+            std::mem::forget((
+                state.server.take(),
+                state.runtime.take(),
+                state.serve_task.take(),
+                state.listener.take(),
+            ));
+            return;
+        }
         if let Some(stop) = self.take_running("Server dropped".to_string()) {
             Python::attach(|py| py.detach(stop));
         }
@@ -2350,6 +2326,132 @@ assert term.wait_for_text('ready', timeout=5.0)
             py.detach(|| std::thread::sleep(Duration::from_millis(10)));
         }
         panic!("the user callback never saw {marker}");
+    }
+
+    /// BINDINGS-05: a byte that can never be UTF-8 is replaced at once, not
+    /// held back with everything after it.
+    #[test]
+    fn invalid_utf8_does_not_hold_back_later_output() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let mut client = py.detach(|| runtime.block_on(connect(&addr)));
+            term.get()
+                .session_for_test(|session| session.fire_output_callback(b"A\xffB"));
+            let seen = py.detach(|| runtime.block_on(receives(&mut client, "A\u{fffd}B")));
+            server.call_method0("shutdown").ok();
+            assert!(seen, "the viewer did not get the output");
+        });
+    }
+
+    /// Spawn a child that reports the line it reads, send it one through
+    /// the server, and report whether it arrived.
+    fn input_reaches_a_child_spawned_now(
+        py: Python<'_>,
+        term: &Bound<'_, PyPtyTerminal>,
+        server: &Bound<'_, PyStreamingServer>,
+    ) -> bool {
+        term.call_method1(
+            "spawn",
+            (
+                "/bin/sh",
+                [
+                    "-c",
+                    "stty -echo; printf ready; read x; echo got-$x; sleep 20",
+                ],
+            ),
+        )
+        .expect("spawn");
+        let wait = |text: &str| -> bool {
+            term.call_method1("wait_for_text", (text, 5.0))
+                .and_then(|found| found.extract())
+                .expect("wait_for_text")
+        };
+        assert!(wait("ready"), "the child did not start");
+        server
+            .call_method1("send_input", (pyo3::types::PyBytes::new(py, b"hi\n"),))
+            .expect("send_input");
+        wait("got-hi")
+    }
+
+    /// BINDINGS-06: a server created before the first spawn delivers input.
+    #[test]
+    fn a_server_created_before_the_spawn_delivers_input() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((80, 24))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert!(arrived, "the input was lost");
+        });
+    }
+
+    /// BINDINGS-06: input follows a respawn under a running server.
+    #[test]
+    fn a_server_delivers_input_to_a_respawned_child() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let server = server(py, &term);
+            term.call_method0("kill").expect("kill");
+            let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert!(arrived, "the input was lost");
+        });
+    }
+
+    /// BINDINGS-07: a forked child that drops the server it inherited, or
+    /// shuts it down, returns instead of waiting on threads it does not have.
+    #[test]
+    fn a_forked_child_can_exit_holding_a_server() {
+        Python::attach(|py| {
+            for leave in ["server.shutdown('x')", "del server"] {
+                let term = py
+                    .get_type::<PyPtyTerminal>()
+                    .call1((80, 24))
+                    .expect("terminal")
+                    .cast_into::<PyPtyTerminal>()
+                    .expect("type");
+                let globals = pyo3::types::PyDict::new(py);
+                globals.set_item("server", server(py, &term)).expect("bind");
+                globals.set_item("leave", leave).expect("bind");
+                py.run(
+                    c"
+import os, signal, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+pid = os.fork()
+if pid == 0:
+    exec(leave)
+    os._exit(0)
+deadline = time.monotonic() + 10
+done = 0
+while not done and time.monotonic() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    time.sleep(0.01)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+server.shutdown('x')
+assert done, 'the forked child hung'
+assert status == 0, status
+",
+                    Some(&globals),
+                    None,
+                )
+                .unwrap_or_else(|e| panic!("{leave}: {e}"));
+            }
+        });
     }
 
     #[test]

@@ -144,6 +144,18 @@ fn value_end(input: &[u8], start: usize, bounds: &ValueBounds) -> usize {
     input.len()
 }
 
+/// `word` without the `--opt=` prefixes of options whose own names are not
+/// secret, so that in `--env=NAME=value` the assignment is examined.
+fn skip_option_names(mut word: &str) -> &str {
+    while let Some((name, rest)) = word.split_once('=') {
+        if !name.starts_with('-') || (is_env_name_shape(name) && is_secret_env_name(name)) {
+            break;
+        }
+        word = rest;
+    }
+    word
+}
+
 /// The value of every `NAME=value` whitespace token with a secret name, less
 /// closing punctuation. [`redact_secret_assignments`] always covers these:
 /// its quote and shell-break rules may only widen what a token redacts.
@@ -151,7 +163,8 @@ fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
     input
         .split(|c: char| c.is_ascii_whitespace())
         .filter_map(|token| {
-            let (name, value) = token.trim_start_matches(is_quote).split_once('=')?;
+            let word = skip_option_names(token.trim_start_matches(is_quote));
+            let (name, value) = word.trim_start_matches(is_quote).split_once('=')?;
             if !(is_env_name_shape(name) && is_secret_env_name(name)) {
                 return None;
             }
@@ -203,6 +216,15 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             i += 1;
         }
         let word = &input[start..i];
+        // `--env=NAME=value`: what follows the option is a word of its own.
+        if bytes.get(i) == Some(&b'=')
+            && word.starts_with('-')
+            && !(is_env_name_shape(word) && is_secret_env_name(word))
+        {
+            value_next = false;
+            i += 1;
+            continue;
+        }
         let substitution = bytes.get(i) == Some(&b'`');
         let secret_value =
             if value_next && !word.starts_with('-') && (!word.is_empty() || substitution) {
@@ -266,14 +288,15 @@ pub(super) fn redact_args(args: &[&str]) -> Vec<String> {
                 && !arg.starts_with('-');
             let script = previous == "-c";
             previous = arg;
-            let assigned = arg.split_once('=').filter(|(name, _)| {
+            let word = skip_option_names(arg);
+            let assigned = word.split_once('=').filter(|(name, _)| {
                 let name = name.strip_suffix('+').unwrap_or(name);
                 !script && is_env_name_shape(name) && is_secret_env_name(name)
             });
             if is_value {
                 "<redacted>".to_string()
-            } else if let Some((name, _)) = assigned {
-                format!("{name}=<redacted>")
+            } else if let Some((_, value)) = assigned {
+                format!("{}<redacted>", &arg[..arg.len() - value.len()])
             } else {
                 redact_secret_assignments(arg).into_owned()
             }
@@ -460,6 +483,7 @@ impl PtySession {
         // Shut down the input writer queue first so the old drain thread
         // fails fast against the closing tty (card 01a218f2); the bounded
         // join matches the reader thread's 2 s policy.
+        self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
             queue.shutdown();
         }
@@ -520,6 +544,9 @@ impl PtySession {
                 // Thread will be detached - it should exit soon once it sees the PTY is closed
             }
         }
+
+        // A detached reader must not reach the next child's screen or flags.
+        *self.reader_retired.lock() = true;
 
         // Clean up child process handle (should already be exited). Every
         // reap here is recorded under the old child's reap record, which a
@@ -850,7 +877,7 @@ impl PtySession {
         self.pty_master = Some(master);
         self.held_slave = held_slave;
         self.child = Some(child);
-        self.writer = Some(Arc::clone(&writer));
+        self.writer = Some(writer);
         self.input_queue = Some(Arc::new(queue));
         self.running.store(true, Ordering::SeqCst);
         self.child_pid = child_pid;
@@ -858,9 +885,10 @@ impl PtySession {
         // A fresh record, not a cleared one: a previous reader still
         // draining keeps the old child's record (SEC-125).
         self.reaped = Arc::new(Mutex::new(None));
+        let input = self.input_handle();
+        *self.current_input.lock() = input;
 
-        // Spawn the reader thread (shares writer for device query responses)
-        if let Err(e) = self.start_reader_thread(reader, writer, child_pid) {
+        if let Err(e) = self.start_reader_thread(reader, child_pid) {
             // Everything is installed and the child is live: the same
             // teardown a respawn runs stops the queue, closes the master
             // and reaps the child, leaving the never-started shape.
@@ -1044,6 +1072,27 @@ impl PtySession {
         self.running.store(false, Ordering::SeqCst);
         self.notify_exit();
         Ok(Some(code))
+    }
+
+    /// Reap a child that has already exited, waiting briefly for a status
+    /// that lags the end of the output. A child that is still alive is left
+    /// alone and nothing is signalled. For teardown: no exit callback runs.
+    #[doc(hidden)]
+    pub fn reap_exited(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let mut record = self.reaped.lock();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while record.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => *record = Some(exit_code_of(child.as_mut(), &status)),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                _ => break,
+            }
+        }
     }
 
     /// Kill the process
