@@ -3176,10 +3176,14 @@ mod blocked_input {
 
     /// A session whose input queue is full, and the thread blocked on it.
     fn blocked_session() -> (PtySession, u32, Receiver<usize>, usize) {
+        blocked_session_of(HELD_TTY)
+    }
+
+    /// [`blocked_session`] over a shell script that prints `ready` and then
+    /// reads nothing.
+    fn blocked_session_of(script: &str) -> (PtySession, u32, Receiver<usize>, usize) {
         let mut session = new_test_session(80, 24, 100);
-        session
-            .spawn("/bin/sh", &["-c", HELD_TTY])
-            .expect("spawn sh");
+        session.spawn("/bin/sh", &["-c", script]).expect("spawn sh");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !session.content().contains("ready") {
             assert!(Instant::now() < deadline, "the child never became ready");
@@ -3248,6 +3252,17 @@ mod blocked_input {
             session.write(b"after"),
             Err(PtyError::NotStartedError)
         ));
+        assert_returns(pid, move || drop(session));
+    }
+
+    #[test]
+    fn an_exit_nobody_asked_for_releases_a_blocked_write() {
+        let (session, pid, failure, _) =
+            blocked_session_of("stty raw -echo; printf ready; exec sleep 4");
+        let result = failure.recv_timeout(Duration::from_secs(15));
+        kill_group(pid);
+        result.expect("the blocked write never returned");
+        assert!(!session.is_running());
         assert_returns(pid, move || drop(session));
     }
 

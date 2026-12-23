@@ -95,6 +95,7 @@ fn reader_dead(
     update_generation: &AtomicU64,
     exit_callback: &Mutex<Option<super::ExitCallback>>,
     exit_seen_at: &AtomicU64,
+    input_queue: Option<&super::io::InputWriterQueue>,
 ) {
     // Before the flag: a reaper that sees the flag down must also see the
     // stamp, or it reads the moment as "the output ended long ago".
@@ -106,6 +107,11 @@ fn reader_dead(
         Ordering::SeqCst,
     );
     running.store(false, Ordering::SeqCst);
+    // Linux does not fail a tty write that was blocked when the last slave
+    // closed, so a sender waiting for queue space would wait for ever.
+    if let Some(queue) = input_queue {
+        queue.abort();
+    }
     update_signal.1.notify_all();
     let old_gen = update_generation.fetch_add(1, Ordering::SeqCst);
     debug::log_generation_change(old_gen, old_gen + 1, "reader EOF");
@@ -139,6 +145,7 @@ impl PtySession {
         let applied_output = Arc::clone(&self.applied_output_callback);
         let coprocess_manager = Arc::clone(&self.coprocess_manager);
         let reaped = Arc::clone(&self.reaped);
+        let input_queue = self.input_queue.clone();
         // Only the unix SIGWINCH pulse on alt-screen entry signals the child.
         #[cfg(not(unix))]
         let _ = (child_pid, reaped);
@@ -174,6 +181,7 @@ impl PtySession {
                             &update_generation,
                             &exit_callback,
                             &exit_seen_at,
+                            input_queue.as_deref(),
                         );
                         break;
                     }
@@ -449,6 +457,7 @@ impl PtySession {
                                 &update_generation,
                                 &exit_callback,
                                 &exit_seen_at,
+                                input_queue.as_deref(),
                             );
                             break;
                         }
