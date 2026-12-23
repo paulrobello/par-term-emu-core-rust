@@ -98,6 +98,7 @@ pub(crate) fn trim_history(mut sequence: String, limit: usize) -> String {
 }
 
 /// The most a screen restore may take of a frame of its own.
+#[cfg_attr(not(feature = "mux"), allow(dead_code))]
 pub(crate) fn screen_frame_budget() -> usize {
     FRAME_BUDGET
 }
@@ -954,13 +955,14 @@ impl StreamSessionState {
     /// even the first client connecting after a `cd` sees the pane's new
     /// directory in the handshake.
     #[cfg_attr(not(feature = "mux"), allow(dead_code))]
-    /// The mirrored pane has no known directory: stop naming the last one.
-    pub(crate) fn clear_mux_cwd(&self) {
-        *self.mux_cwd.lock() = None;
-    }
-
     pub(crate) fn update_mux_cwd(&self, cwd: String, host: Option<String>) {
         *self.mux_cwd.lock() = Some((cwd, host));
+    }
+
+    /// The mirrored pane has no known directory: stop naming the last one.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
+    pub(crate) fn clear_mux_cwd(&self) {
+        *self.mux_cwd.lock() = None;
     }
 
     /// Record the pane's process lifecycle and broadcast it to the
