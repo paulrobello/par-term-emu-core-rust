@@ -93,8 +93,9 @@ fn a_saved_full_line_cursor_keeps_its_wrap_at_a_new_full_width() {
     term.process(b"0123456789\x1b7");
     term.resize(5, 4);
     term.process(b"\x1b8X");
-    assert_eq!(
-        term.content().lines().take(3).collect::<Vec<_>>(),
-        ["01234", "56789", "X"]
-    );
+    let row = |n: usize| {
+        let line: String = term.grid().row(n).unwrap().iter().map(|c| c.c).collect();
+        line
+    };
+    assert_eq!([row(0), row(1), row(2)], ["01234", "56789", "X    "]);
 }
