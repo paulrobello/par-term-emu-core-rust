@@ -105,7 +105,14 @@ impl UploadWorker {
                     total_bytes,
                     reply,
                 } => {
-                    let _ = reply.send(self.begin(&filename, total_bytes));
+                    let result = self.begin(&filename, total_bytes);
+                    let opened = result.is_ok();
+                    // A caller that gave up was told the begin failed, so
+                    // nothing may stay open.
+                    if reply.send(result).is_err() && opened {
+                        let _ = self.abort();
+                        *self.upload_id.lock() = None;
+                    }
                 }
                 UploadOp::Chunk { data, reply } => {
                     let _ = reply.send(self.chunk(&data));
@@ -258,7 +265,9 @@ impl MuxUploadPipe {
         &self,
         make: impl FnOnce(std::sync::mpsc::SyncSender<io::Result<T>>) -> UploadOp,
     ) -> io::Result<T> {
-        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        // A rendezvous: the worker's send fails exactly when the caller no
+        // longer takes the reply.
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(0);
         {
             let mut ops = self.ops.lock();
             if ops.is_none() {
@@ -330,5 +339,66 @@ impl UploadForwarder for MuxUploadPipe {
 
     fn upload_id(&self) -> Option<u64> {
         *self.upload_id.lock()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// STREAMSTATE-11: a begin reported as failed leaves nothing open. The
+    /// begin waits behind a slow abort, so its caller gives up while the
+    /// daemon goes on to accept it.
+    #[test]
+    fn a_begin_that_timed_out_in_the_queue_leaves_no_upload_open() {
+        const DEADLINE: Duration = Duration::from_secs(2);
+        const SLOW: Duration = Duration::from_millis(1400);
+        let dir = tempfile::Builder::new()
+            .prefix("par-up-")
+            .tempdir()
+            .expect("temp dir");
+        let socket = dir.path().join("s");
+        let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+        let (aborting, abort_seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut begins = 0;
+            let mut aborts = 0;
+            while let Ok((stream, _)) = crate::mux::ipc::accept_connection(&listener) {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while matches!(reader.read_line(&mut line), Ok(1..)) {
+                    if line.starts_with("upload-begin") {
+                        begins += 1;
+                        if begins == 2 {
+                            std::thread::sleep(SLOW);
+                        }
+                    } else if line.starts_with("upload-abort") {
+                        aborts += 1;
+                        if aborts == 1 {
+                            let _ = aborting.send(());
+                            std::thread::sleep(SLOW);
+                        }
+                    } else {
+                        break;
+                    }
+                    let reply = format!("%begin 0 1 1\n{begins}\n%end 0 1 1\n");
+                    let _ = reader.get_mut().write_all(reply.as_bytes());
+                    line.clear();
+                }
+            }
+        });
+        let link = super::super::stream::tests::buffering_link();
+        let pipe = Arc::new(MuxUploadPipe::new(link, socket, DEADLINE));
+        pipe.begin("a", 1).expect("first begin");
+        let aborter = {
+            let pipe = Arc::clone(&pipe);
+            std::thread::spawn(move || pipe.abort())
+        };
+        abort_seen.recv_timeout(DEADLINE).expect("abort sent");
+        let late = pipe.begin("b", 1).expect_err("behind a slow abort");
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut, "{late}");
+        aborter.join().expect("join").expect("abort");
+        pipe.begin("c", 1).expect("a later begin");
     }
 }
