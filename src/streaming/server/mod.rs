@@ -256,9 +256,11 @@ impl ConnectionParams {
         let preset = params.get("preset").cloned();
         // A preset runs in a session of its own unless one is named: joining
         // `default` would hand the client the shared shell instead.
+        // With a preset an unusable id is treated as absent: the fallback
+        // below would join the shared shell and ignore the preset.
         let session_id = params
             .get("session")
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.is_empty() && (preset.is_none() || is_valid_session_id(id)))
             .cloned()
             .unwrap_or_else(|| match preset {
                 Some(_) => format!("preset-{}", uuid::Uuid::new_v4().simple()),

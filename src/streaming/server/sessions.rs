@@ -196,6 +196,7 @@ impl StreamingServer {
     ) -> Result<Arc<StreamSessionState>> {
         let session_id = &params.session_id;
         self.check_preset(params)?;
+        Self::check_reserved_id(params)?;
 
         // Check if session already exists
         if let Some(session) = self.sessions.get(session_id) {
@@ -307,6 +308,18 @@ impl StreamingServer {
         Err(StreamingError::SessionNotFound(session_id.clone()))
     }
 
+    /// Refuse the metadata listener's id to any other connection, both for
+    /// joining its state and for creating a pane session under it.
+    fn check_reserved_id(params: &ConnectionParams) -> Result<()> {
+        if params.session_id == SessionRegistry::METADATA_SESSION_ID && !params.metadata {
+            return Err(StreamingError::InvalidInput(format!(
+                "session id '{}' is reserved for ?metadata=1",
+                SessionRegistry::METADATA_SESSION_ID
+            )));
+        }
+        Ok(())
+    }
+
     /// Refuse a preset the server does not have, whether or not the session
     /// exists. The name is client input, echoed to logs and the client, so it
     /// is cut and escaped.
@@ -362,6 +375,7 @@ impl StreamingServer {
         let params = params.clone();
         tokio::task::spawn_blocking(move || {
             this.check_preset(&params)?;
+            Self::check_reserved_id(&params)?;
             // Fast path under the narrow lock (ARC-003): an existing
             // session admits with just the viewer-slot claim — no daemon
             // contact, so a stalled daemon's handshake can no longer

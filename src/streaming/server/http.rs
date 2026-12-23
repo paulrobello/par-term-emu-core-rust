@@ -740,6 +740,14 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
     if rest.is_empty() {
         return Err(invalid("empty host"));
     }
+    if !rest.is_ascii() {
+        return Err(invalid(
+            "not ASCII; give the punycode (xn--) form of the host",
+        ));
+    }
+    if rest.contains(';') {
+        return Err(invalid("';' would start another policy directive"));
+    }
     if rest.chars().any(|c| {
         matches!(c, '/' | '?' | '#' | '@' | '\\' | '%') || c.is_whitespace() || c.is_ascii_control()
     }) {
@@ -801,6 +809,24 @@ pub(super) fn csp_header_value(csp_connect_origins: Option<&[String]>) -> String
     let (connect, rest) = tail
         .split_once(';')
         .expect("connect-src terminator in the CSP constant");
+    // Embedders set the config directly, past the validator. An entry that
+    // cannot go in a header, or would add a directive, is left out.
+    let origins: Vec<&str> = origins
+        .iter()
+        .map(String::as_str)
+        .filter(|origin| {
+            let usable = origin
+                .bytes()
+                .all(|b| (b' '..=b'~').contains(&b) && b != b';');
+            if !usable {
+                log::warn!(
+                    "[STREAMING] ignoring unusable CSP connect-src origin '{}'",
+                    escape_ctl(origin)
+                );
+            }
+            usable
+        })
+        .collect();
     format!("{head}connect-src {connect} {};{rest}", origins.join(" "))
 }
 
@@ -1241,6 +1267,15 @@ pub(super) async fn sessions_handler(
     let origin = headers.get("origin").and_then(|v| v.to_str().ok());
     if !check_ws_origin(origin, server.config.allowed_origins.as_deref()) {
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
+    }
+
+    // A same-origin GET sends no Origin, so without auth a rebound DNS name
+    // is told apart only by its Host. With auth configured the Host is left
+    // alone, for proxies that forward their public one.
+    let authenticated = server.config.api_key.is_some() || server.config.http_basic_auth.is_some();
+    let host = headers.get("host").and_then(|v| v.to_str().ok());
+    if !authenticated && !StaticHostGuard::from_bind_addr(&server.addr).allows(host) {
+        return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }
 
     // The `?metadata=1` listener state is a routing shell, not a pane

@@ -2601,3 +2601,68 @@ async fn pane_create_does_not_block_the_runtime() {
         "a 20 ms timer waited {waited:?}"
     );
 }
+
+/// STREAMCONN-13: a preset never lands in the shared default session.
+#[test]
+fn a_preset_with_an_invalid_session_id_gets_its_own() {
+    let params = ConnectionParams::from_uri_query(Some("preset=p&session=a.b"));
+    assert!(
+        params.session_id.starts_with("preset-"),
+        "{}",
+        params.session_id
+    );
+    // Without a preset the documented fallback stays.
+    let params = ConnectionParams::from_uri_query(Some("session=a.b"));
+    assert_eq!(params.session_id, "default");
+}
+
+/// STREAMCONN-18
+#[test]
+fn csp_connect_origin_refuses_non_ascii_and_semicolons() {
+    for origin in [
+        "https://b\u{fc}cher.example",
+        "https://a.example;",
+        "https://a.example:443;x",
+    ] {
+        assert!(validate_csp_connect_origin(origin).is_err(), "{origin}");
+    }
+    for origin in [
+        "https://xn--bcher-kva.example",
+        "https://*.example.com:8443",
+    ] {
+        assert!(validate_csp_connect_origin(origin).is_ok(), "{origin}");
+    }
+}
+
+/// STREAMCONN-21: only a `?metadata=1` connection reaches the reserved id.
+#[tokio::test]
+async fn the_reserved_metadata_id_cannot_be_claimed() {
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let server = Arc::new(StreamingServer::with_factory(
+        "127.0.0.1:0".to_string(),
+        crate::streaming::StreamingConfig::default(),
+        Arc::new(CountingFactory {
+            spawns: Arc::clone(&spawns),
+        }),
+    ));
+    assert!(server.resolve_session(&params_for("metadata")).is_err());
+    assert_eq!(spawns.load(Ordering::Relaxed), 0);
+
+    // The listener's own state is not joinable either.
+    let listener_state = Arc::new(StreamSessionState::new(
+        "metadata".to_string(),
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        None,
+        false,
+    ));
+    server
+        .sessions
+        .insert("metadata".to_string(), listener_state)
+        .expect("metadata listener");
+    assert!(server.resolve_session(&params_for("metadata")).is_err());
+    // The connection path has its own lookup of registered sessions.
+    assert!(server
+        .resolve_session_off_runtime(&params_for("metadata"))
+        .await
+        .is_err());
+}

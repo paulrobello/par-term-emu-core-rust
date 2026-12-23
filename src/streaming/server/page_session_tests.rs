@@ -418,3 +418,85 @@ fn origin_and_host_compare_case_and_default_ports() {
         assert!(!same_origin(origin, authority, tls), "{origin} {authority}");
     }
 }
+
+/// STREAMCONN-03: the HTTPS listener hands its socket's progress to the
+/// session too, or a slow viewer of a large frame would be dropped.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_tls_viewer_outlasting_the_bound_survives() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_rustls::rustls;
+
+    let dir = tempfile::tempdir().expect("cert dir");
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args([
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ])
+        .args(["-addext", "basicConstraints=critical,CA:FALSE", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "openssl failed");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let config = TlsConfig::from_files(&cert, &key).expect("tls");
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in &config.certs {
+        roots.add(cert.clone()).expect("root");
+    }
+    let running = start(|c| {
+        c.tls = Some(config);
+        c.http_basic_auth = None;
+        c.keepalive_interval = 1; // a 10 s bound
+    });
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .expect("connect");
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").expect("name");
+    let mut stream = connector.connect(name, tcp).await.expect("handshake");
+    let head = exchange(&mut stream, upgrade("/ws", running.port, "")).await;
+    assert_eq!(status(&head), "101", "{head}");
+
+    // Output that compression cannot shrink.
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: String = (0..8 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect();
+    running
+        .server
+        .broadcast(crate::streaming::protocol::ServerMessage::output(noise));
+    let started = std::time::Instant::now();
+    let mut chunk = vec![0u8; 40 * 1024];
+    let mut total = 0;
+    while total < 6 * 1024 * 1024 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // One TLS read returns at most one record.
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut chunk))
+            .await
+            .expect("output")
+            .unwrap_or_else(|e| panic!("dropped after {total} bytes: {e}"));
+        total += n;
+    }
+    assert!(started.elapsed() > Duration::from_secs(12));
+    assert_eq!(running.server.client_count(), 1);
+}
