@@ -228,12 +228,6 @@ pub struct HttpBasicAuthConfig {
     pub password: PasswordConfig,
 }
 
-/// Fixed bcrypt hash (cost 10) of a meaningless constant string, used as the
-/// dummy verification target when the username does not match (SEC-008), so
-/// the bcrypt work — and therefore the response timing — is identical whether
-/// or not the guessed username exists.
-const DUMMY_BCRYPT_HASH: &str = "$2b$10$HFz709l6DqV3WWAW.cpJrulajF3FVSf36C8Kh56zRga9.uCFtDQTi";
-
 /// Password storage configuration.
 /// Sensitive data is zeroized on drop to prevent leaking credentials in memory.
 pub enum PasswordConfig {
@@ -343,10 +337,9 @@ impl HttpBasicAuthConfig {
     /// combined at the end (SEC-008): returning early on a username
     /// mismatch would skip the expensive hash verification for every wrong
     /// username while running it for the correct one, letting an attacker
-    /// enumerate valid usernames by timing responses. When the username
-    /// does not match and the password is stored as a hash, the bcrypt
-    /// work runs against a fixed dummy hash so the amount of work is
-    /// identical either way.
+    /// enumerate valid usernames by timing responses. A wrong username is
+    /// checked against the configured hash too, so its format and cost, and
+    /// with them the work, are identical either way.
     pub fn verify_with_policy(&self, username: &str, password: &str, allow_legacy: bool) -> bool {
         use subtle::ConstantTimeEq;
         let user_ok = bool::from(username.as_bytes().ct_eq(self.username.as_bytes()));
@@ -358,13 +351,8 @@ impl HttpBasicAuthConfig {
                 // Verify htpasswd-format hashes (bcrypt / apr1 / md5crypt / {SHA})
                 // using maintained RustCrypto crates — see `auth_hash`. The
                 // legacy gate applies only to the legacy arms (SEC-002).
-                let target = if user_ok {
-                    hash.as_str()
-                } else {
-                    DUMMY_BCRYPT_HASH
-                };
                 crate::streaming::auth_hash::verify_htpasswd_hash_gated(
-                    target,
+                    hash,
                     password,
                     allow_legacy,
                 )
@@ -853,9 +841,9 @@ mod tests {
         assert!(!config.allow_legacy_password_hashes);
     }
     #[tokio::test]
-    async fn test_http_basic_auth_hash_wrong_username_runs_dummy_verify() {
+    async fn test_http_basic_auth_hash_wrong_username_is_refused() {
         // SEC-008: a wrong username with a hashed password must still return
-        // false (the dummy-hash path must not accidentally verify).
+        // false even with the right password, which the hash itself accepts.
         let hashed = bcrypt::hash("secret123", 4).unwrap();
         let auth = HttpBasicAuthConfig::with_hash("admin".to_string(), hashed);
         assert!(!auth.verify("root", "secret123"));
@@ -1007,5 +995,37 @@ mod tests {
         };
         // Even if allow_api_key_in_query is true, no auth is configured
         assert!(!config.is_configured());
+    }
+}
+
+#[cfg(test)]
+mod username_timing_tests {
+    use super::*;
+
+    /// STREAMCONN-11: a wrong user name costs what a right one does, at
+    /// whatever cost the configured hash has.
+    #[test]
+    fn a_wrong_user_name_costs_what_a_right_one_does() {
+        for cost in [6, 11] {
+            let hash = bcrypt::hash("secret", cost).expect("hash");
+            let auth = HttpBasicAuthConfig::with_hash("admin".into(), hash);
+            let fastest = |user: &str| {
+                (0..3)
+                    .map(|_| {
+                        let started = std::time::Instant::now();
+                        assert!(!auth.verify(user, "wrong"));
+                        started.elapsed()
+                    })
+                    .min()
+                    .expect("samples")
+            };
+            let (right, wrong) = (fastest("admin"), fastest("nobody"));
+            assert!(
+                wrong < right * 4 && right < wrong * 4,
+                "cost {cost}: right user {right:?}, wrong user {wrong:?}"
+            );
+            assert!(auth.verify("admin", "secret"));
+            assert!(!auth.verify("nobody", "secret"));
+        }
     }
 }
