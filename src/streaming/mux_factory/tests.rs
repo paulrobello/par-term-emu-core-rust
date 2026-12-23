@@ -791,8 +791,26 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
         (!has_line(&text, "GFX2-PLACED")).then_some(text)
     });
 
+    let mut updates = session.broadcast_tx.subscribe();
     control.send("select-workspace -t second").expect("switch");
     wait_mirror(&session, "GFX2-PLACED");
+    // STREAMSTATE-15: connected viewers get the new pane's image, after the
+    // reset that would erase it.
+    let mut reset = false;
+    wait("the new pane's image behind the reset", || {
+        while let Ok(msg) = updates.try_recv() {
+            match msg {
+                ServerMessage::Output { data, .. } if data.starts_with("\x1bc") => reset = true,
+                ServerMessage::InlineImage { image_id, .. } => {
+                    assert!(reset, "the image went out before the reset");
+                    assert!(image_id >= SEED_GRAPHICS_ID_OFFSET);
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        Some(format!("reset seen: {reset}"))
+    });
 
     let connected = session.build_connect_message("late-joiner", false, false);
     let ServerMessage::Connected { graphics, .. } = connected else {
@@ -3859,4 +3877,128 @@ fn the_mirror_follows_the_pane_grid_under_borders_and_zoom() {
     let zoomed = pane_size(&mut control, &pane);
     assert!(zoomed.0 > split.0, "{zoomed:?} after {split:?}");
     follow(&mut control, "the zoomed grid", zoomed);
+}
+
+/// Type `script` into the pane's shell from the desktop side.
+#[cfg(unix)]
+fn run_in_pane(control: &mut MuxClient, pane: &str, script: &str) {
+    let hex: Vec<String> = script
+        .bytes()
+        .chain(*b"\r")
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    control
+        .send(&format!("send-keys -t {pane} -H {}", hex.join(" ")))
+        .expect("send-keys");
+}
+
+/// Collect broadcasts until `done` says so.
+#[cfg(unix)]
+fn collect_until(
+    updates: &mut tokio::sync::broadcast::Receiver<ServerMessage>,
+    what: &str,
+    mut done: impl FnMut(&[ServerMessage]) -> bool,
+) -> Vec<ServerMessage> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done(&seen) {
+        match updates.try_recv() {
+            Ok(msg) => seen.push(msg),
+            Err(_) => {
+                assert!(Instant::now() < deadline, "never saw {what}: {seen:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    seen
+}
+
+/// STREAMSTATE-03: a mode the program turns off reaches the viewers.
+#[cfg(unix)]
+#[test]
+fn a_mode_turned_off_in_the_pane_is_broadcast() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let mut updates = session.broadcast_tx.subscribe();
+    let changed = |m: &ServerMessage, on: bool| {
+        matches!(m, ServerMessage::ModeChanged { mode, enabled }
+            if mode == "mouse_button_event" && *enabled == on)
+    };
+    run_in_pane(&mut control, &pane, r"printf '\033[?1002h'");
+    collect_until(&mut updates, "the mode on", |s| {
+        s.iter().any(|m| changed(m, true))
+    });
+    run_in_pane(&mut control, &pane, r"printf '\033[?1002l'");
+    collect_until(&mut updates, "the mode off", |s| {
+        s.iter().any(|m| changed(m, false))
+    });
+}
+
+/// STREAMSTATE-04: title, pointer shape and badge follow the pane.
+#[cfg(unix)]
+#[test]
+fn title_pointer_and_badge_changes_are_broadcast() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let mut updates = session.broadcast_tx.subscribe();
+    run_in_pane(
+        &mut control,
+        &pane,
+        r"printf '\033]0;NEW-TITLE\007\033]22;pointer\007\033]1337;SetBadgeFormat=cGFuZQ==\007'",
+    );
+    collect_until(&mut updates, "all three", |s| {
+        s.iter()
+            .any(|m| matches!(m, ServerMessage::Title { title } if title == "NEW-TITLE"))
+            && s.iter().any(|m| {
+                matches!(m, ServerMessage::PointerShapeChanged { shape: Some(p) } if p == "pointer")
+            })
+            && s.iter().any(|m| {
+                matches!(m, ServerMessage::BadgeChanged { badge: Some(b) } if b == "pane")
+            })
+    });
+}
+
+/// STREAMSTATE-14: an image frame follows the output that placed it.
+#[cfg(unix)]
+#[test]
+fn an_image_frame_never_overtakes_its_output() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let mut updates = session.broadcast_tx.subscribe();
+    run_in_pane(
+        &mut control,
+        &pane,
+        r"i=10; while [ $i -lt 40 ]; do printf 'M%s\n' $i; printf '\033[2J\033[H@%s\033_Ga=T,f=24,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\033\\' $i; i=$((i+1)); sleep 0.02; done",
+    );
+    let frames = |s: &[ServerMessage]| {
+        s.iter()
+            .filter(|m| matches!(m, ServerMessage::InlineImage { .. }))
+            .count()
+    };
+    let seen = collect_until(&mut updates, "thirty frames", |s| frames(s) >= 30);
+    let mut text = String::new();
+    let mut next = 10;
+    for msg in &seen {
+        match msg {
+            ServerMessage::Output { data, .. } => text.push_str(data),
+            ServerMessage::InlineImage { .. } => {
+                // The typed line echoes `@%s`; only the run prints a number.
+                assert!(
+                    text.contains(&format!("@{next}")),
+                    "frame {next} overtook its output"
+                );
+                next += 1;
+            }
+            _ => {}
+        }
+    }
 }

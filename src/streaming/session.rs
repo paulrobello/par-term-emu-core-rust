@@ -136,6 +136,10 @@ pub struct OutputChunk {
     /// A size change, queued in order with the output around it. A chunk
     /// that carries one carries no output.
     pub(crate) resize: Option<(u16, u16)>,
+    /// A frame about the pane (mode, title, image, ...), queued in order
+    /// with the output that raised it. Such a chunk carries no output, and
+    /// is not counted in `output_applied`.
+    pub(crate) event: Option<Box<ServerMessage>>,
 }
 
 impl OutputChunk {
@@ -147,6 +151,15 @@ impl OutputChunk {
         }
     }
 
+    /// A pane event at this point in the output stream.
+    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
+    pub(crate) fn event(msg: ServerMessage) -> Self {
+        Self {
+            event: Some(Box::new(msg)),
+            ..Self::plain(String::new())
+        }
+    }
+
     /// A chunk without damage information.
     pub fn plain(data: String) -> Self {
         Self {
@@ -154,6 +167,7 @@ impl OutputChunk {
             damage: Vec::new(),
             damage_generation: None,
             resize: None,
+            event: None,
         }
     }
 
@@ -168,6 +182,7 @@ impl OutputChunk {
                 .collect(),
             damage_generation: Some(generation),
             resize: None,
+            event: None,
         }
     }
 
@@ -207,6 +222,31 @@ impl OutputChunk {
 /// without damage information; `Some(Some((generation, ranges)))` = every
 /// chunk carried damage.
 type DamageBatch = Option<Option<(u64, Vec<DamageRange>)>>;
+
+/// The broadcaster's pending output frame.
+#[derive(Default)]
+struct OutputBatch {
+    buffer: String,
+    damage: DamageBatch,
+    /// Events that change no screen content; they follow the frame.
+    held: Vec<ServerMessage>,
+}
+
+/// How long a shutdown waits for output still on its way to the broadcaster.
+/// The connection loop sends its own `Shutdown` after 250 ms.
+const SHUTDOWN_DRAIN: Duration = Duration::from_millis(150);
+
+/// Whether only the latest of these matters, so one batch keeps one per key.
+fn same_state(a: &ServerMessage, b: &ServerMessage) -> bool {
+    use ServerMessage as M;
+    match (a, b) {
+        (M::ModeChanged { mode: a, .. }, M::ModeChanged { mode: b, .. }) => a == b,
+        (M::Title { .. }, M::Title { .. }) => true,
+        (M::BadgeChanged { .. }, M::BadgeChanged { .. }) => true,
+        (M::PointerShapeChanged { .. }, M::PointerShapeChanged { .. }) => true,
+        _ => false,
+    }
+}
 
 /// The one path from a locally owned terminal to a session's broadcaster.
 ///
@@ -464,6 +504,12 @@ pub struct StreamSessionState {
     created_at: u64,
     /// Shutdown signal for this session's broadcaster loop
     pub(crate) shutdown: Arc<tokio::sync::Notify>,
+    /// The `Shutdown` still to be sent: its reason, and the `output_applied`
+    /// count that goes ahead of it.
+    pending_shutdown: Mutex<Option<(String, Option<u64>)>>,
+    /// The broadcaster's pending frame. It takes each chunk off the queue
+    /// under this lock, so an empty queue and batch mean nothing is on its way.
+    output_batch: Mutex<OutputBatch>,
     /// Optional theme for this session
     pub(crate) theme: RwLock<Option<ThemeInfo>>,
     /// Whether to send initial screen content on connect
@@ -567,6 +613,8 @@ impl StreamSessionState {
             drop_cells: AtomicBool::new(false),
             output_applied: RwLock::new(None),
             output_sent: Mutex::new(0),
+            pending_shutdown: Mutex::new(None),
+            output_batch: Mutex::default(),
             upload_owner: parking_lot::Mutex::new(None),
             metrics: SessionMetrics::new(),
         }
@@ -1069,7 +1117,7 @@ impl StreamSessionState {
     }
 
     /// The stored graphics as frames, newest first, within the connect caps.
-    fn graphics_replay(&self, terminal: &Terminal) -> Vec<InlineImageFrame> {
+    pub(crate) fn graphics_replay(&self, terminal: &Terminal) -> Vec<InlineImageFrame> {
         let store = terminal.all_graphics();
         let graphics_panes = self.graphics_panes.read().clone();
         let mut graphics: Vec<InlineImageFrame> = Vec::new();
@@ -1141,6 +1189,14 @@ impl StreamSessionState {
         // The reset dropped the viewer's images too.
         let graphics = self.graphics_replay(terminal);
         frames.extend(graphics.into_iter().rev().map(ServerMessage::from));
+        // The lost frames may have changed these; no restore names them.
+        if self.graphics_panes.read().is_some() {
+            frames.push(ServerMessage::title(terminal.title().to_string()));
+            frames.push(ServerMessage::badge_changed(terminal.evaluate_badge()));
+            frames.push(ServerMessage::pointer_shape_changed(
+                terminal.pointer_shape().map(str::to_string),
+            ));
+        }
         if let Some(borders) = Self::border_snapshot_message_locked(terminal) {
             frames.push(borders);
         }
@@ -1540,97 +1596,37 @@ impl StreamSessionState {
     /// frames' damage and force a client full-scan.
     pub async fn output_broadcaster_loop(&self) {
         let mut rx = self.output_rx.lock().await;
-        let mut buffer = String::new();
-        let mut batch: DamageBatch = None;
         let mut last_flush = tokio::time::Instant::now();
 
         const BATCH_WINDOW: Duration = Duration::from_millis(16);
-        const MAX_BATCH_SIZE: usize = 8192;
 
         loop {
+            let pending = self.output_batch.lock().damage.is_some();
             tokio::select! {
                 _ = self.shutdown.notified() => {
                     crate::debug_info!("STREAMING", "Session {} broadcaster received shutdown signal", self.id);
-                    if batch.is_some() {
-                        self.flush_output_batch(&mut buffer, &mut batch);
-                    }
+                    self.finish_output(&mut rx).await;
                     break;
                 }
-                msg = rx.recv() => {
-                    match msg {
-                        Some(chunk) => {
-                            if let Some((cols, rows)) = chunk.resize {
-                                // Output applied before the resize goes first.
-                                if !buffer.is_empty() || batch.is_some() {
-                                    self.flush_output_batch(&mut buffer, &mut batch);
-                                    last_flush = tokio::time::Instant::now();
-                                }
-                                {
-                                    let mut sent = self.output_sent.lock();
-                                    self.broadcast(ServerMessage::resize(cols, rows));
-                                    *sent = sent.wrapping_add(RESIZE_UNIT);
-                                }
-                                continue;
-                            }
-                            if !chunk.data.is_empty() || chunk.damage_generation.is_some() {
-                                #[cfg(feature = "mux")]
-                                if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
-                                    if batch.is_some() {
-                                        self.flush_output_batch(&mut buffer, &mut batch);
-                                    }
-                                    let ris_len = chunk.data.len() as u64;
-                                    {
-                                        let mut sent = self.output_sent.lock();
-                                        self.broadcast(ServerMessage::output_with_damage(chunk.data, None, Vec::new()));
-                                        *sent = sent.wrapping_add(ris_len);
-                                    }
-                                    // RIS invalidates the old border table and rows even when
-                                    // the replacement screen has no borders.
-                                    let CellBorderUpdate { sets, rows } = self
-                                        .border_stream
-                                        .lock()
-                                        .replace(&self.terminal.read());
-                                    self.broadcast(ServerMessage::cell_borders(sets, rows));
-                                    last_flush = tokio::time::Instant::now();
-                                    continue;
-                                }
-                                // A batch never mixes kinds (see the method
-                                // doc): the batch's kind follows its damage
-                                // state — `Some(Some(_))` holds only
-                                // damage-bearing chunks, `Some(None)` was
-                                // poisoned by a plain chunk. On a mismatch
-                                // with data pending, flush first so the
-                                // pending frames keep their damage; the
-                                // incoming chunk then starts a fresh
-                                // same-kind batch.
-                                let chunk_damaged = chunk.damage_generation.is_some();
-                                let batch_damaged = matches!(batch, Some(Some(_)));
-                                if batch.is_some() && chunk_damaged != batch_damaged {
-                                    self.flush_output_batch(&mut buffer, &mut batch);
-                                    self.metrics
-                                        .last_broadcast_time
-                                        .store(now_millis(), Ordering::Relaxed);
-                                    last_flush = tokio::time::Instant::now();
-                                }
-                                buffer.push_str(&chunk.data);
-                                chunk.merge_into(&mut batch);
-                                if buffer.len() > MAX_BATCH_SIZE {
-                                    self.flush_output_batch(&mut buffer, &mut batch);
-                                    self.metrics.last_broadcast_time.store(now_millis(), Ordering::Relaxed);
-                                    last_flush = tokio::time::Instant::now();
-                                }
-                            }
+                flushed = std::future::poll_fn(|cx| {
+                    let mut batch = self.output_batch.lock();
+                    rx.poll_recv(cx)
+                        .map(|chunk| chunk.map(|chunk| self.take_chunk(chunk, &mut batch)))
+                }) => {
+                    match flushed {
+                        Some(true) => {
+                            self.metrics.last_broadcast_time.store(now_millis(), Ordering::Relaxed);
+                            last_flush = tokio::time::Instant::now();
                         }
+                        Some(false) => {}
                         None => {
-                            if batch.is_some() {
-                                self.flush_output_batch(&mut buffer, &mut batch);
-                            }
+                            self.flush_pending(&mut self.output_batch.lock());
                             break;
                         }
                     }
                 }
-                _ = tokio::time::sleep_until(last_flush + BATCH_WINDOW), if batch.is_some() => {
-                    self.flush_output_batch(&mut buffer, &mut batch);
+                _ = tokio::time::sleep_until(last_flush + BATCH_WINDOW), if pending => {
+                    self.flush_pending(&mut self.output_batch.lock());
                     self.metrics.last_broadcast_time.store(now_millis(), Ordering::Relaxed);
                     last_flush = tokio::time::Instant::now();
                 }
@@ -1641,23 +1637,169 @@ impl StreamSessionState {
         rx.close();
     }
 
-    /// Emit `buffer` as one `output` frame with the batch's merged damage,
-    /// then the border row update for the rows the batch changed (a session
-    /// that holds borders only), then clear both accumulators. Metrics match
+    /// Add one queued chunk to the stream. Returns whether a frame went out.
+    fn take_chunk(&self, chunk: OutputChunk, batch: &mut OutputBatch) -> bool {
+        const MAX_BATCH_SIZE: usize = 8192;
+
+        if let Some((cols, rows)) = chunk.resize {
+            // Output applied before the resize goes first.
+            let flushed = batch.damage.is_some();
+            if flushed {
+                self.flush_output_batch(batch);
+            }
+            let mut sent = self.output_sent.lock();
+            self.broadcast(ServerMessage::resize(cols, rows));
+            *sent = sent.wrapping_add(RESIZE_UNIT);
+            return flushed;
+        }
+        if let Some(msg) = chunk.event {
+            use ServerMessage as M;
+            let pending = batch.damage.is_some();
+            match *msg {
+                // These change nothing on screen, so they wait for the frame
+                // rather than cut it short.
+                msg @ (M::ModeChanged { .. }
+                | M::Title { .. }
+                | M::BadgeChanged { .. }
+                | M::PointerShapeChanged { .. }
+                | M::Bell)
+                    if pending =>
+                {
+                    batch.held.retain(|held| !same_state(held, &msg));
+                    batch.held.push(msg);
+                    return false;
+                }
+                // Anything else is drawn on the output before it.
+                msg => {
+                    if pending {
+                        self.flush_output_batch(batch);
+                    }
+                    self.broadcast(msg);
+                    return pending;
+                }
+            }
+        }
+        if chunk.data.is_empty() && chunk.damage_generation.is_none() {
+            return false;
+        }
+        #[cfg(feature = "mux")]
+        if chunk.data.starts_with("\x1bc") && self.graphics_panes.read().is_some() {
+            if batch.damage.is_some() {
+                self.flush_output_batch(batch);
+            }
+            let ris_len = chunk.data.len() as u64;
+            {
+                let mut sent = self.output_sent.lock();
+                self.broadcast(ServerMessage::output_with_damage(
+                    chunk.data,
+                    None,
+                    Vec::new(),
+                ));
+                *sent = sent.wrapping_add(ris_len);
+            }
+            // RIS invalidates the old border table and rows even when
+            // the replacement screen has no borders.
+            let CellBorderUpdate { sets, rows } =
+                self.border_stream.lock().replace(&self.terminal.read());
+            self.broadcast(ServerMessage::cell_borders(sets, rows));
+            return true;
+        }
+        // A batch never mixes kinds (see the loop's doc): the batch's kind
+        // follows its damage state — `Some(Some(_))` holds only
+        // damage-bearing chunks, `Some(None)` was poisoned by a plain chunk.
+        // On a mismatch with data pending, flush first so the pending frames
+        // keep their damage; the incoming chunk then starts a fresh
+        // same-kind batch.
+        let chunk_damaged = chunk.damage_generation.is_some();
+        let batch_damaged = matches!(batch.damage, Some(Some(_)));
+        let mut flushed = false;
+        if batch.damage.is_some() && chunk_damaged != batch_damaged {
+            self.flush_output_batch(batch);
+            flushed = true;
+        }
+        batch.buffer.push_str(&chunk.data);
+        chunk.merge_into(&mut batch.damage);
+        if batch.buffer.len() > MAX_BATCH_SIZE {
+            self.flush_output_batch(batch);
+            flushed = true;
+        }
+        flushed
+    }
+
+    fn flush_pending(&self, batch: &mut OutputBatch) {
+        if batch.damage.is_some() {
+            self.flush_output_batch(batch);
+        }
+    }
+
+    /// Send what is still queued, then the pending `Shutdown`. Waits, within
+    /// [`SHUTDOWN_DRAIN`], for output counted before the shutdown that has
+    /// not reached the queue yet.
+    async fn finish_output(&self, rx: &mut mpsc::Receiver<OutputChunk>) {
+        let target = self
+            .pending_shutdown
+            .lock()
+            .as_ref()
+            .and_then(|(_, target)| *target);
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_DRAIN;
+        while tokio::time::Instant::now() < deadline {
+            let chunk = match rx.try_recv() {
+                Ok(chunk) => chunk,
+                Err(_) => {
+                    let held = self.output_batch.lock().buffer.len() as u64;
+                    if self.all_out(target, held) {
+                        break;
+                    }
+                    match tokio::time::timeout_at(deadline, rx.recv()).await {
+                        Ok(Some(chunk)) => chunk,
+                        _ => break,
+                    }
+                }
+            };
+            self.take_chunk(chunk, &mut self.output_batch.lock());
+        }
+        self.flush_pending(&mut self.output_batch.lock());
+        self.send_shutdown();
+    }
+
+    /// Whether the text and resizes counted up to `target` have gone out,
+    /// taking `held` more bytes as gone.
+    fn all_out(&self, target: Option<u64>, held: u64) -> bool {
+        let sent = self.output_sent.lock().wrapping_add(held);
+        let missing = target.map_or(0, |target| target.wrapping_sub(sent));
+        missing == 0 || missing > u64::MAX / 2
+    }
+
+    fn send_shutdown(&self) {
+        if let Some((reason, _)) = self.pending_shutdown.lock().take() {
+            self.broadcast(ServerMessage::shutdown(reason));
+        }
+    }
+
+    /// Emit the batch as one `output` frame with its merged damage, then the
+    /// border row update for the rows the batch changed (a session that holds
+    /// borders only), then the held events, and clear the batch. Metrics match
     /// the pre-damage loop: `bytes_sent` counts the text length only.
-    fn flush_output_batch(&self, buffer: &mut String, batch: &mut DamageBatch) {
-        let data_len = buffer.len();
-        let (generation, ranges) = match batch.take() {
+    fn flush_output_batch(&self, batch: &mut OutputBatch) {
+        let data_len = batch.buffer.len();
+        let (generation, ranges) = match batch.damage.take() {
             Some(Some((gen, ranges))) => (Some(gen), ranges),
             _ => (None, Vec::new()),
         };
-        let msg = ServerMessage::output_with_damage(std::mem::take(buffer), generation, ranges);
+        let msg = ServerMessage::output_with_damage(
+            std::mem::take(&mut batch.buffer),
+            generation,
+            ranges,
+        );
         {
             let mut sent = self.output_sent.lock();
             self.broadcast(msg);
             *sent = sent.wrapping_add(data_len as u64);
         }
         if let Some(msg) = self.border_update_message() {
+            self.broadcast(msg);
+        }
+        for msg in batch.held.drain(..) {
             self.broadcast(msg);
         }
         self.metrics
@@ -1675,11 +1817,16 @@ impl StreamSessionState {
             .map(|CellBorderUpdate { sets, rows }| ServerMessage::cell_border_rows(sets, rows))
     }
 
-    /// Signal this session to shut down
+    /// Signal this session to shut down. Viewers get `Shutdown` behind the
+    /// output queued before this call.
     pub fn shutdown(&self, reason: String) {
         crate::debug_info!("STREAMING", "Shutting down session {}: {}", self.id, reason);
-        let msg = ServerMessage::shutdown(reason);
-        self.broadcast(msg);
+        let applied = self
+            .output_applied
+            .read()
+            .as_ref()
+            .map(|applied| applied.load(Ordering::Acquire));
+        *self.pending_shutdown.lock() = Some((reason, applied));
         // Detach the PTY writer so input arriving after shutdown hits the
         // server's writer-detached guard (dropped, logged, counted) instead
         // of queueing bytes for a process that is gone.
@@ -1688,6 +1835,24 @@ impl StreamSessionState {
         // permit, so a shutdown that lands before the loop first parks
         // still ends it instead of pinning the session (ST-001).
         self.shutdown.notify_one();
+        // With nothing on its way, the viewers are told before this returns.
+        // Without a running loop the queue is sent from here.
+        if let Ok(mut rx) = self.output_rx.try_lock() {
+            let mut batch = self.output_batch.lock();
+            while let Ok(chunk) = rx.try_recv() {
+                self.take_chunk(chunk, &mut batch);
+            }
+            self.flush_pending(&mut batch);
+            self.send_shutdown();
+        } else {
+            let batch = self.output_batch.lock();
+            if batch.damage.is_none()
+                && self.output_tx.capacity() == self.output_tx.max_capacity()
+                && self.all_out(applied, 0)
+            {
+                self.send_shutdown();
+            }
+        }
     }
 
     /// Get the number of clients connected to this session
@@ -2019,6 +2184,51 @@ mod tests {
 
         session.shutdown("done".to_string());
         broadcaster.await.expect("broadcaster task");
+    }
+
+    /// STREAMSTATE-05: output queued before a shutdown reaches the viewers
+    /// ahead of the `Shutdown` frame.
+    #[tokio::test]
+    async fn shutdown_goes_behind_the_queued_output() {
+        for running in [true, false] {
+            let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+            let session = Arc::new(StreamSessionState::new(
+                "tail".to_string(),
+                terminal,
+                None,
+                true,
+            ));
+            let mut rx = session.broadcast_tx.subscribe();
+            let tx = session.get_output_sender();
+            let broadcaster = running.then(|| {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move { session.output_broadcaster_loop().await })
+            });
+            tokio::task::yield_now().await;
+            for i in 0..50 {
+                tx.try_send(OutputChunk::plain(format!("{i};")))
+                    .expect("queued");
+            }
+            session.shutdown("done".to_string());
+
+            let mut text = String::new();
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(5), rx.recv());
+                match next.await.expect("a frame").expect("open") {
+                    ServerMessage::Output { data, .. } => text.push_str(&data),
+                    ServerMessage::Shutdown { reason } => {
+                        assert_eq!(reason, "done");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let expected: String = (0..50).map(|i| format!("{i};")).collect();
+            assert_eq!(text, expected, "broadcaster running: {running}");
+            if let Some(broadcaster) = broadcaster {
+                broadcaster.await.expect("broadcaster task");
+            }
+        }
     }
 
     /// Highest and lowest `L<n>` counter in `text`, plus whether the

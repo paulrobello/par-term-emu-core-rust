@@ -10,13 +10,12 @@ use super::mirror::{
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
 use crate::streaming::inline_image_frame_struct;
-use crate::streaming::protocol::ServerMessage;
+use crate::streaming::protocol::{terminal_event_to_server_message, ServerMessage};
 use crate::streaming::server::StreamingServer;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
 use crate::terminal::TerminalEvent;
 use crate::tmux_control::{TmuxControlParser, TmuxNotification};
-use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -735,7 +734,8 @@ impl ReplyScan {
     }
 }
 
-/// Forward the events one `%output` batch raised on the pane's terminal.
+/// Forward the events one `%output` batch raised on the pane's terminal,
+/// queued behind that output.
 fn forward_pane_events(
     link: &MirrorLink,
     server: &Option<std::sync::Weak<StreamingServer>>,
@@ -748,9 +748,13 @@ fn forward_pane_events(
             // drain thread owns one session_id per pane, so the frame
             // reaches exactly the clients subscribed to it (per-client
             // EventType filters apply in ws_session's should_send).
-            TerminalEvent::BellRang(_) => {
-                if let Some(server) = upgrade_server(server) {
-                    server.send_to_session(session_id, ServerMessage::bell());
+            TerminalEvent::BellRang(_)
+            | TerminalEvent::TitleChanged(_)
+            | TerminalEvent::BadgeChanged(_)
+            | TerminalEvent::PointerShapeChanged(_)
+            | TerminalEvent::ModeChanged(..) => {
+                if let Some(msg) = terminal_event_to_server_message(event) {
+                    send_chunk(link, OutputChunk::event(msg));
                 }
             }
             // Mirror terminals never set `accept_osc7`, so they do not raise
@@ -759,41 +763,25 @@ fn forward_pane_events(
             // with the SEC-128 locality verdict and keep the link's copy.
             TerminalEvent::CwdChanged(cwd) => {
                 record_cwd(link, cwd.new_cwd.clone(), cwd.hostname.clone());
-                let is_local = par_term_emu_core::shell_integration::osc7_host_is_local(
-                    cwd.hostname.as_deref(),
-                );
                 if let Some(server) = upgrade_server(server) {
-                    server.send_to_session(
-                        session_id,
-                        ServerMessage::cwd_changed_full(
-                            cwd.old_cwd,
-                            cwd.new_cwd,
-                            cwd.hostname,
-                            cwd.username,
-                            cwd.timestamp,
-                            is_local,
-                        ),
-                    );
+                    if let Some(msg) =
+                        terminal_event_to_server_message(TerminalEvent::CwdChanged(cwd))
+                    {
+                        server.send_to_session(session_id, msg);
+                    }
                 }
             }
             TerminalEvent::GraphicsAdded { image_id, row } => {
-                forward_graphics_added(link, server, session_id, image_id, row);
+                forward_graphics_added(link, image_id, row);
             }
-            // Mirrors stream text via %output itself; only the
-            // frame-bearing event needs converting.
+            // Mirrors stream text via %output itself.
             _ => {}
         }
     }
 }
 
-/// Send the inline-image frame for a newly added graphic, once per image.
-fn forward_graphics_added(
-    link: &MirrorLink,
-    server: &Option<std::sync::Weak<StreamingServer>>,
-    session_id: &str,
-    image_id: u64,
-    row: usize,
-) {
+/// Queue the inline-image frame for a newly added graphic, once per image.
+fn forward_graphics_added(link: &MirrorLink, image_id: u64, row: usize) {
     if !link.claim_image(image_id) {
         return;
     }
@@ -807,13 +795,9 @@ fn forward_graphics_added(
         return;
     };
     frame.pane = Some(pane_label.clone());
-    if let Some(server) = upgrade_server(server) {
-        server.send_to_session(
-            session_id,
-            ServerMessage::graphics_added_with_pane(row as u16, Some(pane_label)),
-        );
-        server.send_to_session(session_id, ServerMessage::from(frame));
-    }
+    let announce = ServerMessage::graphics_added_with_pane(row as u16, Some(pane_label));
+    send_chunk(link, OutputChunk::event(announce));
+    send_chunk(link, OutputChunk::event(ServerMessage::from(frame)));
 }
 
 /// Incrementally decode pane bytes into text, holding back a trailing
@@ -976,7 +960,7 @@ pub(super) mod tests {
     use super::*;
     use crate::streaming::mux_factory::mirror::MirrorTarget;
     use crate::terminal::Terminal;
-    use parking_lot::RwLock;
+    use parking_lot::{Mutex, RwLock};
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::AtomicBool;
 
@@ -1495,6 +1479,7 @@ pub(super) mod tests {
             match &*self.link.sink.lock() {
                 Sink::Buffering(v) => v
                     .iter()
+                    .filter(|c| c.event.is_none())
                     .map(|c| {
                         (
                             c.data.clone(),
