@@ -45,10 +45,16 @@ pub(crate) fn pen_sequence(
     underline_color: Option<Color>,
     flags: &crate::cell::CellFlags,
 ) -> String {
-    use std::fmt::Write as _;
     let mut out = String::new();
     push_sgr_style(&mut out, fg, bg, flags);
-    match underline_color {
+    push_underline_color(&mut out, underline_color);
+    out
+}
+
+/// Append the SGR 58 run for `color`; nothing for the default.
+fn push_underline_color(out: &mut String, color: Option<Color>) {
+    use std::fmt::Write as _;
+    match color {
         Some(Color::Rgb(r, g, b)) => {
             let _ = write!(out, "\x1b[58;2;{r};{g};{b}m");
         }
@@ -62,7 +68,6 @@ pub(crate) fn pen_sequence(
         }
         None => {}
     }
-    out
 }
 
 /// Which SGR color slot a color is emitted into.
@@ -182,6 +187,7 @@ struct SgrState {
     fg: Color,
     bg: Color,
     flags: crate::cell::CellFlags,
+    underline_color: Option<Color>,
     pen: BorderSet,
     /// The OSC 8 link the export left open. OSC 8 state is independent of
     /// SGR, so a style run neither closes nor reopens it.
@@ -194,12 +200,13 @@ impl SgrState {
             fg: Color::Named(NamedColor::White),
             bg: Color::Named(NamedColor::Black),
             flags: crate::cell::CellFlags::default(),
+            underline_color: None,
             pen: BorderSet::EMPTY,
             link: None,
         }
     }
 
-    /// Emit the SGR run for `fg`/`bg`/`flags` and record it: the style is now
+    /// Emit the SGR run for `fg`/`bg`/`flags`/`underline_color` and record it: the style is now
     /// current and the receiver's pen is clear.
     fn push_style(
         &mut self,
@@ -207,8 +214,12 @@ impl SgrState {
         fg: &Color,
         bg: &Color,
         flags: &crate::cell::CellFlags,
+        underline_color: Option<Color>,
     ) {
+        // The run starts with SGR 0, so every attribute is sent again.
         push_sgr_style(result, fg, bg, flags);
+        push_underline_color(result, underline_color);
+        self.underline_color = underline_color;
         self.fg = *fg;
         self.bg = *bg;
         self.flags = *flags;
@@ -255,8 +266,19 @@ fn push_styled_cells_inner(
             flags.set_wide_char_spacer(false);
             flags
         };
-        if cell_fg != state.fg || cell_bg != state.bg || cell_style_flags != state.flags {
-            state.push_style(result, &cell_fg, &cell_bg, &cell_style_flags);
+        let underline_color = cell.underline_color();
+        if cell_fg != state.fg
+            || cell_bg != state.bg
+            || cell_style_flags != state.flags
+            || underline_color != state.underline_color
+        {
+            state.push_style(
+                result,
+                &cell_fg,
+                &cell_bg,
+                &cell_style_flags,
+                underline_color,
+            );
             emitted_sgr = true;
         }
         if let Some(links) = links {
@@ -350,7 +372,7 @@ fn push_cell_pen(result: &mut String, state: &mut SgrState, set: BorderSet) -> b
         // style is sent again and the transition is made from the empty set,
         // which is always exact.
         let (fg, bg, flags) = (state.fg, state.bg, state.flags);
-        state.push_style(result, &fg, &bg, &flags);
+        state.push_style(result, &fg, &bg, &flags, state.underline_color);
     }
     result.push_str(&encode_pen_transition(state.pen, set));
     state.pen = set;
@@ -476,8 +498,10 @@ impl Grid {
                 continue;
             }
             let has_content = cell.c != ' ' || cell.has_combining_chars();
-            let has_styling =
-                cell.fg() != default_fg || cell.bg() != default_bg || cell.flags != default_flags;
+            let has_styling = cell.fg() != default_fg
+                || cell.bg() != default_bg
+                || cell.flags != default_flags
+                || cell.underline_color().is_some();
             if has_content || has_styling || cell.border_id() != 0 {
                 last_significant = col + 1;
             }

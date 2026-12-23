@@ -2,6 +2,7 @@
 //! the cursor, the saved cursor, the alternate screen, the viewport and images around
 //! `Grid::resize_xterm`, and any stream followed by any resizes keeping the grid's invariants.
 
+use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
 use crate::terminal::Terminal;
 use proptest::prelude::*;
@@ -100,6 +101,13 @@ fn images_keep_their_lines() {
     assert_eq!(term.all_graphics()[0].scroll_offset_rows, 0);
 }
 
+/// The images of both screens, in the order they were placed.
+fn both_screens(term: &Terminal) -> Vec<TerminalGraphic> {
+    let mut images = term.graphics_store().placements_of_both_screens().to_vec();
+    images.sort_by_key(|g| g.id);
+    images
+}
+
 /// A 2x2 kitty image at the cursor.
 fn place_image(term: &mut Terminal) {
     term.process(b"\x1b_Ga=T,f=32,s=2,v=2;/////////////////////w==\x1b\\");
@@ -128,19 +136,19 @@ fn placements_stamp_their_owning_buffer() {
     let mut term = terminal(10, 8, 100);
     place_image(&mut term);
     assert_eq!(
-        term.all_graphics()[0].placement.buffer,
+        both_screens(&term)[0].placement.buffer,
         crate::graphics::PlacementBuffer::Primary
     );
     term.process(b"\x1b[?1049h");
     place_image(&mut term);
     assert_eq!(
-        term.all_graphics()[1].placement.buffer,
+        both_screens(&term)[1].placement.buffer,
         crate::graphics::PlacementBuffer::Alternate
     );
     term.process(b"\x1b[?1049l");
     place_image(&mut term);
     assert_eq!(
-        term.all_graphics()[2].placement.buffer,
+        both_screens(&term)[2].placement.buffer,
         crate::graphics::PlacementBuffer::Primary
     );
 }
@@ -148,20 +156,20 @@ fn placements_stamp_their_owning_buffer() {
 #[test]
 fn a_resize_while_the_alternate_screen_is_shown_moves_each_image_with_its_own_buffer() {
     let mut term = terminal_with_images_on_both_buffers();
-    assert_eq!(term.all_graphics()[0].position.1, 2);
-    assert_eq!(term.all_graphics()[1].position.1, 6);
+    assert_eq!(both_screens(&term)[0].position.1, 2);
+    assert_eq!(both_screens(&term)[1].position.1, 6);
     term.resize(10, 4);
     // The alternate screen dropped its top four lines (its text proves it);
     // its image followed them from row 6 to row 2.
     assert_eq!(screen(term.alt_grid())[2], "alt");
-    assert_eq!(term.all_graphics()[1].position.1, 2);
-    assert_eq!(term.all_graphics()[1].scroll_offset_rows, 0);
+    assert_eq!(both_screens(&term)[1].position.1, 2);
+    assert_eq!(both_screens(&term)[1].scroll_offset_rows, 0);
     // The primary screen pushed its top four lines into scrollback; its
     // image's top edge went with them even though the alternate screen is
     // shown (rows 0-1 held the wrapped pair).
     assert_eq!(term.grid().scrollback_len(), 4);
-    assert_eq!(term.all_graphics()[0].position.1, 0);
-    assert_eq!(term.all_graphics()[0].scroll_offset_rows, 2);
+    assert_eq!(both_screens(&term)[0].position.1, 0);
+    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 2);
 }
 
 #[test]
@@ -171,12 +179,12 @@ fn a_resize_while_the_primary_screen_is_shown_moves_each_image_with_its_own_buff
     term.resize(10, 4);
     // The alternate screen dropped its top four lines; its image followed.
     assert_eq!(screen(term.alt_grid())[2], "alt");
-    assert_eq!(term.all_graphics()[1].position.1, 2);
+    assert_eq!(both_screens(&term)[1].position.1, 2);
     // The primary screen pushed its top four lines into scrollback; its
     // image's top edge went with them.
     assert_eq!(term.grid().scrollback_len(), 4);
-    assert_eq!(term.all_graphics()[0].position.1, 0);
-    assert_eq!(term.all_graphics()[0].scroll_offset_rows, 2);
+    assert_eq!(both_screens(&term)[0].position.1, 0);
+    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 2);
 }
 
 #[test]
@@ -186,11 +194,11 @@ fn a_width_change_moves_only_the_primary_images_while_the_alternate_screen_is_sh
     // The primary screen rewraps: the wrapped pair above its image joins and
     // the image's line follows onto the joined pair.
     assert_eq!(screen(term.grid())[0], "0123456789abc");
-    assert_eq!(term.all_graphics()[0].position.1, 1);
+    assert_eq!(both_screens(&term)[0].position.1, 1);
     // The alternate screen never rewraps: its lines stay put, its image
     // with them.
     assert_eq!(screen(term.alt_grid())[6], "alt");
-    assert_eq!(term.all_graphics()[1].position.1, 6);
+    assert_eq!(both_screens(&term)[1].position.1, 6);
 }
 
 #[test]
@@ -206,11 +214,11 @@ fn a_legacy_resize_moves_placements_only_with_a_scrolled_screen() {
     place_image(&mut term);
     term.process(b"\x1b[?1049l");
     term.resize(10, 4);
-    assert_eq!(term.all_graphics()[0].position.1, 2);
-    assert_eq!(term.all_graphics()[0].scroll_offset_rows, 0);
+    assert_eq!(both_screens(&term)[0].position.1, 2);
+    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 0);
     // The alternate cursor was below the new height, so three rows left.
-    assert_eq!(term.all_graphics()[1].position.1, 2);
-    assert_eq!(term.all_graphics()[1].scroll_offset_rows, 0);
+    assert_eq!(both_screens(&term)[1].position.1, 2);
+    assert_eq!(both_screens(&term)[1].scroll_offset_rows, 0);
 }
 
 #[test]

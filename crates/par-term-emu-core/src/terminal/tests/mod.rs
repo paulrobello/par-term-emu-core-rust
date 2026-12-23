@@ -37,6 +37,8 @@ mod fast_paths;
 #[cfg(test)]
 mod grid_integration_tests;
 #[cfg(test)]
+mod image_screens;
+#[cfg(test)]
 mod keyboard;
 #[cfg(test)]
 mod kitty_apc;
@@ -61,6 +63,8 @@ mod replay_snapshot_tests;
 #[cfg(test)]
 mod resize_cursor;
 mod restore_round_trip;
+#[cfg(test)]
+mod review_grid;
 #[cfg(test)]
 mod scrolling;
 #[cfg(test)]

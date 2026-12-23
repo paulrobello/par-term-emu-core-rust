@@ -40,7 +40,8 @@ pub fn inline_image_frame_struct(
     image_id: u64,
     pane_id: Option<u32>,
 ) -> Option<InlineImageFrame> {
-    let graphic = term.all_graphics().iter().find(|g| g.id == image_id)?;
+    // Either screen: it may have switched since the image was placed.
+    let graphic = term.graphics_store().placement_by_id(image_id)?;
     if graphic.pixels.len() > MAX_INLINE_IMAGE_BYTES {
         crate::debug_error!(
             "STREAMING",

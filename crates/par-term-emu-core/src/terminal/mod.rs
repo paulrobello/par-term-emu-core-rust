@@ -632,7 +632,10 @@ impl Terminal {
                 _ => 0,
             };
             let history = self.grid.scrollback_len();
-            self.grid.resize_with_cursor(cols, rows, &mut positions);
+            let same_width = cols == self.grid.cols();
+            let mut saved_wrap = self.saved_state[0].saved_dec.pending_wrap;
+            self.grid
+                .resize_with_saved_wrap(cols, rows, &mut positions, &mut saved_wrap);
             self.scroll_images_off(PlacementBuffer::Primary, pushed, old_rows, history);
             let (col, row, pending_wrap) = positions.cursor;
             if primary_active {
@@ -646,9 +649,14 @@ impl Terminal {
             if let Some((col, row)) = positions.saved {
                 let slot = &mut self.saved_state[0];
                 if let Some(saved) = slot.saved_cursor.as_mut() {
-                    // A save that moved up with its line keeps its wrap.
-                    slot.saved_dec.pending_wrap &=
-                        saved.col == col && saved.row.checked_sub(pushed) == Some(row);
+                    // A save that moved up with its line keeps its wrap; a
+                    // reflow says for itself whether it still does.
+                    if same_width {
+                        slot.saved_dec.pending_wrap &=
+                            saved.col == col && saved.row.checked_sub(pushed) == Some(row);
+                    } else {
+                        slot.saved_dec.pending_wrap = saved_wrap;
+                    }
                     saved.col = col;
                     saved.row = row;
                 }

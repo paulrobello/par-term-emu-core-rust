@@ -181,6 +181,13 @@ impl Grid {
         }
     }
 
+    /// An erased row no longer continues on the next one.
+    fn end_soft_wrap(&mut self, row: usize) {
+        if let Some(wrapped) = self.wrapped.get_mut(row) {
+            *wrapped = false;
+        }
+    }
+
     /// Clear from cursor to end of screen, filling cells with the given background color (BCE)
     pub fn clear_screen_below(&mut self, col: usize, row: usize, bg: Color) {
         self.clear_screen_below_with_pen(col, row, bg, 0);
@@ -197,6 +204,7 @@ impl Grid {
         self.clear_line_right_with_pen(col, row, bg, border_id);
         for r in (row + 1)..self.rows {
             self.clear_row_with_pen(r, bg, border_id);
+            self.end_soft_wrap(r);
         }
     }
 
@@ -215,8 +223,12 @@ impl Grid {
     ) {
         for r in 0..row {
             self.clear_row_with_pen(r, bg, border_id);
+            self.end_soft_wrap(r);
         }
         self.clear_line_left_with_pen(col, row, bg, border_id);
+        if col >= self.cols.saturating_sub(1) {
+            self.end_soft_wrap(row);
+        }
     }
 
     /// Erase characters at (col, row), filling cells with the given background color (BCE)
@@ -310,8 +322,11 @@ impl Grid {
         border_id: u32,
     ) {
         self.selective_clear_line_right_with_pen(col, row, bg, border_id);
+        // As the selective whole-screen erase does, protected cells or not.
+        self.end_soft_wrap(row);
         for r in (row + 1)..self.rows {
             self.selective_clear_row_with_pen(r, bg, border_id);
+            self.end_soft_wrap(r);
         }
     }
 
@@ -330,8 +345,12 @@ impl Grid {
     ) {
         for r in 0..row {
             self.selective_clear_row_with_pen(r, bg, border_id);
+            self.end_soft_wrap(r);
         }
         self.selective_clear_line_left_with_pen(col, row, bg, border_id);
+        if col >= self.cols.saturating_sub(1) {
+            self.end_soft_wrap(row);
+        }
     }
 
     /// DECSED 2: clear the unprotected cells of the screen; the wrap and

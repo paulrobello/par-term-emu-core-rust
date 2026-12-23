@@ -15,20 +15,17 @@ pub(super) fn adjust_graphics_for_scroll_up(
     top: usize,
     bottom: usize,
 ) {
-    // Get the current scrollback length from the grid (AFTER it has already scrolled)
-    // We need to pass the OLD scrollback length (before scroll) to graphics store
-    // Since the grid has already grown by `n` lines, subtract `n` to get the old length
+    // The grid has already scrolled. The store wants the scrollback length
+    // from before, counted as if nothing had been evicted: at capacity the
+    // scrollback did not grow, and each eviction moved the lines up one.
+    let evictions = grid.take_scrollback_evictions();
     let scrollback_len = grid.scrollback_len();
-    let old_scrollback_len = scrollback_len.saturating_sub(n);
-
-    // Adjust graphics - pass old_scrollback_len so graphics are placed at the correct position
-    // Graphics entering scrollback should be placed where the text they align with went
+    let pushed = n.min(bottom.saturating_sub(top) + 1);
+    let old_scrollback_len = (scrollback_len + evictions).saturating_sub(pushed);
     graphics.adjust_for_scroll_up_with_scrollback(n, top, bottom, old_scrollback_len);
 
-    // At-capacity scrollback eviction shifted every scrollback line up:
-    // the store's scrollback graphics follow, and the evicted lines'
-    // graphics leave the store.
-    let evictions = grid.take_scrollback_evictions();
+    // Then every scrollback graphic moves up with its line, and the evicted
+    // lines' graphics leave the store.
     if evictions > 0 {
         graphics.rebase_scrollback_after_shrink(evictions);
     }
@@ -129,6 +126,14 @@ impl Terminal {
         } else {
             crate::graphics::PlacementBuffer::Primary
         }
+    }
+
+    /// Blank the alternate screen: its text and its images.
+    pub(crate) fn clear_alternate_screen(&mut self) {
+        self.alt_grid.clear();
+        self.graphics
+            .graphics_store
+            .clear_buffer(crate::graphics::PlacementBuffer::Alternate);
     }
 
     /// Stamp a placement's owning buffer from the screen state and add it

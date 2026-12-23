@@ -1,0 +1,114 @@
+//! Kitty animation data, erases, rectangle copies, reflow and exports
+//! (CORE-05, 07, 08, 09, 14, 22).
+
+use crate::terminal::Terminal;
+
+/// A one-pixel Kitty command for image 1.
+fn kitty(control: &str, pixel: &str) -> Vec<u8> {
+    format!("\x1b_G{control},q=2;{pixel}\x1b\\").into_bytes()
+}
+
+const RED: &str = "/wAA/w==";
+const GREEN: &str = "AP8A/w==";
+
+#[test]
+fn deleting_an_image_frees_its_animation() {
+    let mut term = Terminal::new(20, 4);
+    term.process(&kitty("a=T,f=32,s=1,v=1,i=1", RED));
+    term.process(&kitty("a=f,f=32,s=1,v=1,i=1", GREEN));
+    assert!(term.graphics_store().get_animation(1).is_some());
+    term.process(b"\x1b_Ga=d,d=I,i=1\x1b\\");
+    assert!(term.graphics_store().get_animation(1).is_none());
+    assert_eq!(term.graphics_store().retained_bytes(), 0);
+}
+
+#[test]
+fn animation_frames_are_charged_to_the_shared_budget() {
+    let mut term = Terminal::new(20, 4);
+    let charged = |term: &Terminal| {
+        (
+            term.output_budget.budget.graphics_bytes(),
+            term.graphics_store().retained_bytes(),
+        )
+    };
+    term.process(&kitty("a=T,f=32,s=1,v=1,i=1", RED));
+    term.process(&kitty("a=f,f=32,s=1,v=1,i=1", GREEN));
+    let (budget, retained) = charged(&term);
+    assert_eq!(budget, retained);
+    term.graphics_store_mut().remove_animation(1);
+    let (budget, retained) = charged(&term);
+    assert_eq!(budget, retained);
+}
+
+#[test]
+fn an_erase_below_or_above_ends_the_soft_wrap_of_what_it_erased() {
+    for erase in ["\x1b[H\x1b[J", "\x1b[H\x1b[?J"] {
+        let mut term = Terminal::new(10, 3);
+        term.process(format!("0123456789ABC{erase}a\r\nb").as_bytes());
+        assert!(term.content().starts_with("a\nb"), "{erase:?}");
+    }
+    // ED 1 from the end of the wrapped-into row erases both rows whole.
+    for erase in ["\x1b[2;10H\x1b[1J", "\x1b[2;10H\x1b[?1J"] {
+        let mut term = Terminal::new(10, 3);
+        term.process(format!("0123456789ABC{erase}\x1b[Ha\r\nb").as_bytes());
+        assert!(term.content().starts_with("a\nb"), "{erase:?}");
+        assert!(!term.grid().is_line_wrapped(1), "{erase:?}");
+    }
+    // An ED 1 ending inside a wrapped row leaves it joined to the next.
+    let mut term = Terminal::new(10, 3);
+    term.process(b"0123456789ABC\x1b[1;5H\x1b[1J");
+    assert!(term.grid().is_line_wrapped(0));
+}
+
+#[test]
+fn a_rectangle_copy_cut_at_the_edge_keeps_its_rows_aligned() {
+    let mut term = Terminal::new(8, 5);
+    term.process(b"abcdefgh\r\nABCDEFGH\x1b[1;1;2;8;1;4;3;1$v");
+    let row = |n: usize| {
+        let line: String = term.grid().row(n).unwrap().iter().map(|c| c.c).collect();
+        line
+    };
+    assert_eq!(row(3), "  abcdef");
+    assert_eq!(row(4), "  ABCDEF");
+}
+
+#[test]
+fn a_saved_full_line_cursor_stays_after_its_text_across_a_widening() {
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+        for (before, after) in [(10, 20), (10, 11)] {
+            let mut term = Terminal::with_scrollback(before, 4, 20);
+            term.process(format!("0123456789{save}").as_bytes());
+            term.resize(after, 4);
+            term.process(format!("{restore}X").as_bytes());
+            let first = term.content().lines().next().unwrap().to_string();
+            assert_eq!(first, "0123456789X", "{save:?} {before}->{after}");
+        }
+    }
+}
+
+/// Narrowed to a width the line fills, the save waits to wrap again.
+#[test]
+fn a_saved_full_line_cursor_keeps_its_wrap_at_a_new_full_width() {
+    let mut term = Terminal::with_scrollback(10, 4, 20);
+    term.process(b"0123456789\x1b7");
+    term.resize(5, 4);
+    term.process(b"\x1b8X");
+    let row = |n: usize| {
+        let line: String = term.grid().row(n).unwrap().iter().map(|c| c.c).collect();
+        line
+    };
+    assert_eq!([row(0), row(1), row(2)], ["01234", "56789", "X    "]);
+}
+
+#[test]
+fn cell_underline_colours_survive_the_restore_sequence() {
+    let mut live = Terminal::new(20, 3);
+    live.process(b"\x1b[4;58;2;1;2;3mred\x1b[58;5;9mnine\x1b[59mnone\x1b[58;5;7;31mz\x1b[0m.");
+    let mut replay = Terminal::new(20, 3);
+    replay.process(live.export_screen_restore_sequence().as_bytes());
+    let colours = |term: &Terminal| {
+        let row = term.grid().row(0).unwrap();
+        row.iter().map(|c| c.underline_color()).collect::<Vec<_>>()
+    };
+    assert_eq!(colours(&replay), colours(&live));
+}

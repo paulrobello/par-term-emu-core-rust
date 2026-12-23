@@ -183,7 +183,7 @@ fn images_follow_their_screen() {
     let mut rows: Vec<_> = term
         .graphics
         .graphics_store
-        .all_graphics()
+        .placements_of_both_screens()
         .iter()
         .map(|g| (g.kitty_image_id, g.position.1))
         .collect();
@@ -230,7 +230,7 @@ fn alternate_images_follow_only_the_alternate_screen() {
     term.resize(20, 3);
     let store = &term.graphics.graphics_store;
     let rows: Vec<_> = store
-        .all_graphics()
+        .placements_of_both_screens()
         .iter()
         .map(|g| (g.kitty_image_id, g.position.1))
         .collect();
