@@ -2,14 +2,13 @@
 //! applies `%output` and layout changes to the mirror and forwards them,
 //! and the `send-keys -H` input path back to the pane.
 
-use super::control::MuxLines;
+use super::control::{InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
     publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
-use crate::mux::LocalStream;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::ServerMessage;
 use crate::streaming::server::StreamingServer;
@@ -89,36 +88,43 @@ fn send_keys_line_reference(pane: u32, chunk: &[u8]) -> String {
     line
 }
 
-/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands.
-/// Hex bypasses the command grammar's quoting entirely. The pane is read
-/// at write time so a `workspace-active` mirror's input follows its
-/// retarget; one write() call stays on one pane even across a mid-paste
-/// switch.
+/// A `Write` that turns bytes into `send-keys -t %N -H <hex>` commands on
+/// its own daemon connection, opened by the first input. Hex bypasses the
+/// command grammar's quoting entirely. The pane is read at write time so a
+/// `workspace-active` mirror's input follows its retarget; one write() call
+/// stays on one pane even across a mid-paste switch.
 pub(super) struct SendKeysWriter {
     pub(super) link: Arc<MirrorLink>,
-    pub(super) stream: Arc<Mutex<Option<LocalStream>>>,
+    pub(super) socket: PathBuf,
+    pub(super) conn: Option<InputConn>,
 }
 
 impl Write for SendKeysWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let pane = self.link.pane();
-        let mut guard = self.stream.lock();
-        let stream = guard
-            .as_mut()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        for chunk in buf.chunks(INPUT_CHUNK) {
-            writeln!(stream, "{}", send_keys_line(pane, chunk))?;
+        let link = &self.link;
+        let gone = || link.closed.load(Ordering::Relaxed) || !link.alive.load(Ordering::Relaxed);
+        if gone() {
+            return Err(io::ErrorKind::BrokenPipe.into());
         }
-        stream.flush()?;
+        let pane = link.pane();
+        let conn = match &mut self.conn {
+            Some(conn) => conn,
+            none => none.insert(InputConn::open(&self.socket)?),
+        };
+        for chunk in buf.chunks(INPUT_CHUNK) {
+            let mut line = send_keys_line(pane, chunk);
+            line.push('\n');
+            if let Err(err) = conn.send(line.as_bytes(), gone) {
+                // Part of a line may be out: the connection is done for.
+                self.conn = None;
+                return Err(err);
+            }
+        }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stream
-            .lock()
-            .as_mut()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?
-            .flush()
+        Ok(())
     }
 }
 

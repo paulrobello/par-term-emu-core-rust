@@ -414,7 +414,7 @@ impl MirrorLink {
     /// a closed link then ends the loop at once instead of at the next
     /// once-a-second poll (ST-001: a reconnecting viewer otherwise stacks
     /// one dead mirror, with its whole terminal, per poll interval). Never
-    /// blocks: a writer held by an input write or the drain itself means the
+    /// blocks: a writer held by a resize or the drain itself means the
     /// drain is already awake.
     pub(super) fn wake_drain(&self) {
         let Some(mut writer) = self.writer.try_lock() else {

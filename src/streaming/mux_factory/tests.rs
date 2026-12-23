@@ -3773,3 +3773,50 @@ fn a_mirror_attached_after_the_title_was_set_has_it() {
     let session = mirror(&server, &pane);
     assert_eq!(session.terminal.read().title(), "MUX-TITLE");
 }
+
+/// STREAMSTATE-02: a paste into a program that never reads its input must
+/// not stop the pane's output from reaching the mirror.
+#[cfg(unix)]
+#[test]
+fn a_paste_nobody_reads_does_not_freeze_the_mirror() {
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, _serving, mut control, pane) = daemon();
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'stty raw -echo; \
+             (i=0; while :; do i=$((i+1)); printf \"tick %s\\r\\n\" $i; sleep 0.1; done) & \
+             exec sleep 120'"
+        ))
+        .expect("respawn");
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    let tick = || {
+        session
+            .terminal
+            .read()
+            .content()
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("tick ")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+    };
+    wait("the first tick", || (tick() == 0).then(String::new));
+
+    let before = tick();
+    let paste = "0123456789abcdef\n".repeat(256 * 1024 / 17);
+    session.send_input(paste.into_bytes());
+
+    // Past the once-a-second status poll several times over.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while tick() < before + 40 {
+        assert!(
+            Instant::now() < deadline,
+            "output stopped at tick {} (paste sent at {before})",
+            tick()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Release the blocked input: a dead pane fails the daemon's write.
+    control.send(&format!("kill-pane -t {pane}")).ok();
+}
