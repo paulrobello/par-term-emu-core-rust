@@ -17,8 +17,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alone, for example from `list-panes -F '#{pane_id}'`. (IMP-004)
 - par-mux: `rename-window -t @N 'dev server'` stores the name without the
   quotes, like the other rename verbs. (IMP-005)
+- C interface (ABI 9): `ptec_terminal_create` returns NULL and
+  `ptec_terminal_resize` does nothing above 65535 per side or 4,000,000 cells,
+  the limits the Python bindings already had. (IMP-003)
+- Python: `env` passed to `PtyTerminal.spawn()` applies to that spawn only, not
+  to later ones on the same object. (IMP-008)
+
+### Changed
+- A full reset from the program (`ESC c`) emits `ScreenCleared` with
+  `include_scrollback: true`.
+- Legacy-encoded Alt+Shift+letter sends the capital, so it differs from
+  Alt+letter.
+- Python: `PtyTerminal.wait()` waits up to 2 seconds after the exit for the
+  child's last output to reach the screen. (IMP-002)
 
 ### Added
+- C interface: `ptec_terminal_drain_responses`, and observer events for
+  notifications and OSC 52 clipboard writes. (IMP-001)
+- C interface: `ptec_terminal_read_scrollback_cell_grapheme` reads the full
+  grapheme cluster of a history cell.
+- C interface: the Linux shared library built with `ffi` has a SONAME carrying
+  the ABI version. (IMP-010)
+- Python: exported enums are hashable, and enums and config classes support
+  `copy` and `pickle`. A `StreamingConfig` that holds credentials can be copied
+  but not pickled. (IMP-013)
 - par-mux: `-d` on `new-session`, `new-workspace` and `worktree-create` creates
   without moving the displayed session, and `split-window -d` keeps the active
   pane. It used to be accepted and ignored. `list-commands` advertises it as
