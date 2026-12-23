@@ -212,6 +212,13 @@ impl<T: WsTransport> Bounded<T> {
     }
 }
 
+/// Echo frames must not wait for the previous frame's ACK.
+pub(super) fn set_nodelay(stream: &TcpStream) {
+    if let Err(e) = stream.set_nodelay(true) {
+        crate::debug_error!("STREAMING", "Failed to set TCP_NODELAY: {}", e);
+    }
+}
+
 /// The HTTP listener: each accepted socket counts its writes.
 pub(super) struct ProgressListener(pub(super) TcpListener);
 
@@ -221,6 +228,7 @@ impl axum::serve::Listener for ProgressListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (stream, addr) = axum::serve::Listener::accept(&mut self.0).await;
+        set_nodelay(&stream);
         (ProgressIo::new(stream), addr)
     }
 
@@ -271,6 +279,7 @@ impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
         use tower::Layer;
+        set_nodelay(&stream);
         let io = ProgressIo::new(stream);
         let service = axum::Extension(io.progress()).layer(service);
         std::future::ready(Ok((io, service)))
@@ -318,5 +327,24 @@ mod tests {
             while_progressing(server.write_all(&[7u8; 1024]), &progress, limit, &shutdown).await;
         assert!(sent.is_none());
         assert!(started.elapsed() < limit + Duration::from_secs(1));
+    }
+
+    /// STREAMCONN-15: both HTTP accept paths turn Nagle off.
+    #[tokio::test]
+    async fn http_accept_paths_set_nodelay() {
+        use axum::serve::Listener;
+        use axum_server::accept::Accept;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let mut plain = ProgressListener(listener);
+        let _client = TcpStream::connect(addr).await.expect("connect");
+        let (io, _) = plain.accept().await;
+        assert!(io.inner.nodelay().expect("nodelay"), "plain HTTP");
+
+        let _client = TcpStream::connect(addr).await.expect("connect");
+        let (stream, _) = plain.0.accept().await.expect("accept");
+        let (io, _) = ProgressAcceptor.accept(stream, ()).await.expect("acceptor");
+        assert!(io.inner.nodelay().expect("nodelay"), "HTTPS");
     }
 }

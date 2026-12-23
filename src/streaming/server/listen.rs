@@ -399,9 +399,7 @@ impl StreamingServer {
                 write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
                 continue;
             }
-            if let Err(e) = stream.set_nodelay(true) {
-                crate::debug_error!("STREAMING", "Failed to set TCP_NODELAY: {}", e);
-            }
+            stall::set_nodelay(&stream);
             crate::debug_info!("STREAMING", "New {} connection from {}", label, addr);
             let server = Arc::clone(&self);
             let upgrade = Arc::clone(&upgrade);
