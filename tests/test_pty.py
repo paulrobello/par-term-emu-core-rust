@@ -1049,3 +1049,11 @@ def test_no_method_is_already_borrowed_during_wait():
         term.kill()
         thread.join(10.0)
     assert not thread.is_alive()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+def test_wait_for_text_with_scrollback_finds_visible_text():
+    """scrollback=True searches the screen as well as the history."""
+    with PtyTerminal(80, 24) as term:
+        term.spawn("/bin/sh", ["-c", "echo VISIBLE; sleep 5"])
+        assert term.wait_for_text("VISIBLE", 2.0, scrollback=True)

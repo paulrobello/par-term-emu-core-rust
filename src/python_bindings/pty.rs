@@ -697,13 +697,11 @@ impl PyPtyTerminal {
         let waiter = self.session().update_waiter();
         Ok(py.detach(move || {
             waiter.wait_until(timeout, move |t| {
-                if scrollback {
-                    use crate::terminal::ExportFormat;
-                    t.export_scrollback(ExportFormat::Plain, None)
-                        .contains(&needle)
-                } else {
-                    t.content().contains(&needle)
-                }
+                use crate::terminal::ExportFormat;
+                t.content().contains(&needle)
+                    || (scrollback
+                        && t.export_scrollback(ExportFormat::Plain, None)
+                            .contains(&needle))
             })
         }))
     }
@@ -1663,6 +1661,29 @@ mod gil_tests {
                 .expect("exit");
             // The PID is reported until the child has been reaped.
             assert_eq!(term.get().session().child_pid(), None);
+        });
+    }
+
+    /// BINDINGS-08: `scrollback=True` searches the history as well as the
+    /// screen, not instead of it.
+    #[test]
+    fn wait_for_text_with_scrollback_finds_screen_and_history() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 4, 100).expect("terminal")).expect("object");
+            let script =
+                "echo HISTORY; for i in 1 2 3 4 5 6 7 8; do echo $i; done; echo VISIBLE; sleep 20";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            let found = |needle: &str, scrollback: bool| -> bool {
+                term.call_method1(py, "wait_for_text", (needle, 5.0, scrollback))
+                    .and_then(|found| found.extract(py))
+                    .expect("wait_for_text")
+            };
+            assert!(found("VISIBLE", false));
+            assert!(found("HISTORY", true), "history not searched");
+            assert!(found("VISIBLE", true), "screen not searched");
+            term.call_method0(py, "kill").expect("kill");
         });
     }
 
