@@ -746,3 +746,33 @@ async fn an_unusable_configured_csp_origin_is_left_out() {
     assert!(head.contains("https://ok.example"), "{head}");
     assert!(!head.contains("script-src *"), "{head}");
 }
+
+/// STREAMCONN-03: each listener reports its socket's progress to the
+/// session, so one frame that takes longer than the stall bound to read does
+/// not drop the viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_viewer_outlasting_the_bound_survives_on_a_real_socket() {
+    let viewer = |enable_http: bool| async move {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 1; // a 10 s bound
+        });
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        running
+            .server
+            .broadcast(ServerMessage::output(noise(8 * 1024 * 1024)));
+        let started = std::time::Instant::now();
+        let mut chunk = vec![0u8; 40 * 1024];
+        let mut total = 0;
+        while total < 6 * 1024 * 1024 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let n = stream.read(&mut chunk).await.expect("read");
+            assert!(n > 0, "http={enable_http}: dropped after {total} bytes");
+            total += n;
+        }
+        assert!(started.elapsed() > Duration::from_secs(12));
+        assert_eq!(running.server.client_count(), 1, "http={enable_http}");
+    };
+    tokio::join!(viewer(false), viewer(true));
+}
