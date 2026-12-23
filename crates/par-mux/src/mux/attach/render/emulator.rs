@@ -45,6 +45,17 @@ impl PaneEmulator {
         }
     }
 
+    /// Passthrough's shadow of a pane. The host terminal gets the pane's
+    /// bytes itself and reads a temp-file image from them, so the shadow
+    /// must not read it: reading deletes the file.
+    pub(crate) fn shadow(cols: u16, rows: u16) -> Self {
+        let mut emulator = Self::new(cols, rows);
+        emulator
+            .term
+            .set_allow_file_media(par_term_emu_core::graphics::kitty::FileMediaMode::Off);
+        emulator
+    }
+
     /// A fresh emulator whose image math uses `cell_px` pixels per cell.
     pub(crate) fn with_cell_px(cols: u16, rows: u16, cell_px: (u32, u32)) -> Self {
         let mut emulator = Self::new(cols, rows);
@@ -143,6 +154,7 @@ impl PaneEmulator {
         term.set_xterm_resize(self.term.xterm_resize());
         term.set_title(self.term.title().to_string());
         term.set_clipboard(self.term.get_clipboard());
+        term.set_allow_file_media(self.term.allow_file_media());
 
         let history = self.term.active_grid().scrollback_len();
         let was_alt = self.term.is_alt_screen_active();
