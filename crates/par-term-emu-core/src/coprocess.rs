@@ -39,7 +39,9 @@ pub struct CoprocessConfig {
     pub cwd: Option<String>,
     /// Additional environment variables
     pub env: HashMap<String, String>,
-    /// Whether to copy terminal output to this coprocess's stdin
+    /// Whether to copy terminal output to this coprocess's stdin. At most
+    /// 1 MiB waits for a coprocess that reads slower than the terminal
+    /// prints; output past that is dropped and logged.
     pub copy_terminal_output: bool,
     /// Restart policy when the coprocess exits
     pub restart_policy: RestartPolicy,
@@ -176,6 +178,14 @@ impl StdinQueue {
         // An empty queue takes any size, so one large write still works.
         if state.bytes > 0 && state.bytes + data.len() > MAX_STDIN_BYTES {
             state.dropped += 1;
+            // Once per run: the output rate is the terminal's.
+            if state.dropped == 1 {
+                log::warn!(
+                    target: crate::debug::LOG_TARGET,
+                    "[COPROCESS] dropping output: the coprocess is not reading its stdin \
+                     ({MAX_STDIN_BYTES} bytes queued)"
+                );
+            }
             return Err("Write error: coprocess is not reading its stdin".to_string());
         }
         state.bytes += data.len();
@@ -188,6 +198,13 @@ impl StdinQueue {
         let mut state = self.state.lock();
         state.closed = true;
         state.chunks.clear();
+        let dropped = std::mem::take(&mut state.dropped);
+        if dropped > 0 {
+            log::warn!(
+                target: crate::debug::LOG_TARGET,
+                "[COPROCESS] run ended with {dropped} chunks dropped"
+            );
+        }
         self.ready.notify_one();
     }
 
@@ -1007,4 +1024,32 @@ mod tests {
             assert!(largest_drain <= 8 << 20, "buffered {largest_drain} bytes");
         }
     }
+
+    /// BINDINGS-09: dropped output is logged when it starts and counted when
+    /// the run ends.
+    #[test]
+    fn dropped_stdin_chunks_are_logged() {
+        use crate::debug::test_support::{install_facade_capture, lock_facade};
+        let _facade = lock_facade();
+        let capture = install_facade_capture();
+        capture.lock().clear();
+        // No writer thread: a coprocess that reads nothing.
+        let queue = StdinQueue::default();
+        queue.push(&vec![b'x'; MAX_STDIN_BYTES]).expect("fits");
+        for _ in 0..7 {
+            assert!(queue.push(b"more").is_err());
+        }
+        queue.close();
+        queue.close();
+        let records: Vec<String> = capture
+            .lock()
+            .iter()
+            .filter(|(_, category)| category == "COPROCESS")
+            .map(|(message, _)| message.clone())
+            .collect();
+        let count = |text: &str| records.iter().filter(|r| r.contains(text)).count();
+        assert_eq!(count("dropping output"), 1, "{records:?}");
+        assert_eq!(count("7 chunks dropped"), 1, "{records:?}");
+    }
+
 }
