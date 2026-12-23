@@ -291,7 +291,7 @@ impl Grid {
     /// keeps the cursor's line. Every visible row is marked damaged. A no-op when the size is unchanged or either
     /// dimension is zero.
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.resize_inner(cols, rows, None);
+        self.resize_inner(cols, rows, None, &mut false);
     }
 
     /// [`Grid::resize`] for a screen with a cursor, which follows its text
@@ -312,10 +312,30 @@ impl Grid {
         rows: usize,
         positions: &mut ScreenPositions,
     ) {
-        self.resize_inner(cols, rows, Some(positions));
+        self.resize_inner(cols, rows, Some(positions), &mut false);
     }
 
-    fn resize_inner(&mut self, cols: usize, rows: usize, positions: Option<&mut ScreenPositions>) {
+    /// [`Grid::resize_with_cursor`] for a saved cursor that may hold a
+    /// pending wrap. `saved_wrap` says whether it does, and on a width change
+    /// comes back saying whether it still does; otherwise it is left as it
+    /// was.
+    pub(crate) fn resize_with_saved_wrap(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        positions: &mut ScreenPositions,
+        saved_wrap: &mut bool,
+    ) {
+        self.resize_inner(cols, rows, Some(positions), saved_wrap);
+    }
+
+    fn resize_inner(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        positions: Option<&mut ScreenPositions>,
+        saved_wrap: &mut bool,
+    ) {
         if self.cols == cols && self.rows == rows {
             return;
         }
@@ -362,7 +382,14 @@ impl Grid {
         // way: the scrollback and the screen reflow as one buffer.)
         let old_cols = self.cols;
         let old_rows = self.rows;
-        let moved = self.reflow_main_grid(old_cols, old_rows, cols, rows, positions.as_deref());
+        let moved = self.reflow_main_grid(
+            old_cols,
+            old_rows,
+            cols,
+            rows,
+            positions.as_deref(),
+            saved_wrap,
+        );
         self.reset_damage_for_resize();
         if let (Some(positions), Some(moved)) = (positions, moved) {
             *positions = moved;
@@ -403,12 +430,13 @@ impl Grid {
         new_cols: usize,
         new_rows: usize,
         positions: Option<&ScreenPositions>,
+        saved_wrap: &mut bool,
     ) -> Option<ScreenPositions> {
         let positions = positions.copied();
         let tracked = positions.map(|positions| {
             [
                 Some(positions.cursor),
-                positions.saved.map(|(col, row)| (col, row, false)),
+                positions.saved.map(|(col, row)| (col, row, *saved_wrap)),
             ]
             .map(|position| {
                 position.map(|(col, row, pending_wrap)| {
@@ -489,20 +517,21 @@ impl Grid {
                 }
             })
         });
+        // Still pending only past a full row, not on a free last column.
+        let still_wraps = |slot: usize, wrapped: bool, col: usize| {
+            wrapped
+                && col == new_cols - 1
+                && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
+        };
+        if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
+            *saved_wrap = tracked[1].is_some_and(|(_, wrapped)| still_wraps(1, wrapped, col));
+        }
         let moved = match (positions, tracked) {
             (Some(positions), Some(tracked)) => {
                 tracked[0]
                     .zip(landed[0])
                     .map(|((_, pending_wrap), (col, row))| ScreenPositions {
-                        // Still pending only past a full row, not on a free
-                        // last column.
-                        cursor: (
-                            col,
-                            row,
-                            pending_wrap
-                                && col == new_cols - 1
-                                && tracked_screen[0].is_some_and(|(_, col)| col >= new_cols),
-                        ),
+                        cursor: (col, row, still_wraps(0, pending_wrap, col)),
                         saved: landed[1].or(positions.saved),
                     })
             }
@@ -539,7 +568,13 @@ impl Grid {
         let line_index = (0..line_start)
             .filter(|row_above| !self.is_line_wrapped(*row_above))
             .count();
-        let col = if pending_wrap { self.cols } else { col };
+        // A wrap pending at a right margin inside the screen is not one past
+        // the row.
+        let col = if pending_wrap && col + 1 == self.cols {
+            self.cols
+        } else {
+            col
+        };
         (line_index, (row - line_start) * self.cols + col)
     }
 

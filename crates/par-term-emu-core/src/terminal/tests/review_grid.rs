@@ -59,3 +59,30 @@ fn an_erase_below_or_above_ends_the_soft_wrap_of_what_it_erased() {
     term.process(b"0123456789ABC\x1b[1;5H\x1b[1J");
     assert!(term.grid().is_line_wrapped(0));
 }
+
+#[test]
+fn a_saved_full_line_cursor_stays_after_its_text_across_a_widening() {
+    for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+        for (before, after) in [(10, 20), (10, 11)] {
+            let mut term = Terminal::with_scrollback(before, 4, 20);
+            term.process(format!("0123456789{save}").as_bytes());
+            term.resize(after, 4);
+            term.process(format!("{restore}X").as_bytes());
+            let first = term.content().lines().next().unwrap().to_string();
+            assert_eq!(first, "0123456789X", "{save:?} {before}->{after}");
+        }
+    }
+}
+
+/// Narrowed to a width the line fills, the save waits to wrap again.
+#[test]
+fn a_saved_full_line_cursor_keeps_its_wrap_at_a_new_full_width() {
+    let mut term = Terminal::with_scrollback(10, 4, 20);
+    term.process(b"0123456789\x1b7");
+    term.resize(5, 4);
+    term.process(b"\x1b8X");
+    assert_eq!(
+        term.content().lines().take(3).collect::<Vec<_>>(),
+        ["01234", "56789", "X"]
+    );
+}
