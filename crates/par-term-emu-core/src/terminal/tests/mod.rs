@@ -18,6 +18,8 @@ mod cell_border_export;
 #[cfg(test)]
 mod cell_borders;
 #[cfg(test)]
+mod cell_placement;
+#[cfg(test)]
 mod clipboard;
 #[cfg(test)]
 mod coverage_gaps;
