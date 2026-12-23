@@ -306,6 +306,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   const [access, setAccessState] = useState<Access>('unknown');
   const [sessionName, setSessionName] = useState('');
   const sessionNameRef = useRef('');
+  // The page's own title, kept from before the first session title.
+  const pageTitleRef = useRef<string | null>(null);
   const setAccess = useCallback((next: Access) => {
     accessRef.current = next;
     setAccessState(next);
@@ -1163,6 +1165,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             applyTheme(connected.theme);
           }
 
+          // The server sends the session's title after Connected, if it has one.
+          if (pageTitleRef.current !== null) document.title = pageTitleRef.current;
+
           // Apply the OSC 22 pointer shape the session already carries
           applyCursor(connected.pointerShape ?? null);
 
@@ -1275,7 +1280,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onTitle: (title) => {
           if (!xtermRef.current) return;
-          document.title = title.title + ' - Terminal Streaming';
+          pageTitleRef.current ??= document.title;
+          document.title = title.title ? `${title.title} - Terminal Streaming` : pageTitleRef.current;
           debugLog(`Title changed: ${title.title}`);
         },
         onPaneProcessState: ({ paneId }) => {

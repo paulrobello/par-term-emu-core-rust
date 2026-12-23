@@ -255,3 +255,27 @@ describe('session access', () => {
     expect(onSessionChange).toHaveBeenLastCalledWith('pane-7');
   });
 });
+
+describe('window title', () => {
+  const PAGE = 'Par Terminal Streamer';
+  const title = (text: string) => act(() => { cb().onTitle?.({ title: text } as never); });
+
+  beforeEach(() => { document.title = PAGE; });
+
+  it('falls back to the page title when the session clears its own', () => {
+    mount();
+    greet();
+    title('vim');
+    expect(document.title).toBe('vim - Terminal Streaming');
+    title('');
+    expect(document.title).toBe(PAGE);
+  });
+
+  it('drops the previous session title on a new Connected', () => {
+    mount();
+    greet();
+    title('old');
+    greet();
+    expect(document.title).toBe(PAGE);
+  });
+});
