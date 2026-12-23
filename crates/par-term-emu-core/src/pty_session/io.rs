@@ -11,6 +11,10 @@ use std::collections::VecDeque;
 /// of 64 KiB caps the queue at 1 MiB per session.
 const INPUT_QUEUE_CHUNKS: usize = 16;
 
+/// Most bytes of device-query replies that wait for the tty. The reader must
+/// not block, so a child that does not read them loses the rest.
+const REPLY_QUEUE_BYTES: usize = 1024 * 1024;
+
 /// Per-session background input writer (card 01a218f2). `PtySession::write`
 /// and [`PtyInputHandle::write`] enqueue onto a bounded queue instead of
 /// blocking on the tty round trip under the writer mutex; a dedicated
@@ -47,6 +51,11 @@ struct QueueShared {
 #[derive(Default)]
 struct QueueState {
     chunks: VecDeque<Vec<u8>>,
+    /// Device-query replies, written ahead of `chunks`.
+    replies: VecDeque<Vec<u8>>,
+    reply_bytes: usize,
+    /// Set from the first dropped reply until one is accepted again.
+    reply_overflow: bool,
     /// No more chunks are accepted.
     closed: bool,
     /// A kill is in progress: senders wait for its outcome.
@@ -73,13 +82,41 @@ impl QueueShared {
         true
     }
 
-    /// The next chunk to write, or `None` once closed and empty.
-    fn pop(&self) -> Option<Vec<u8>> {
+    /// Queue a reply without waiting. A reply that does not fit is dropped
+    /// whole: part of an escape sequence would be worse than none.
+    fn push_reply(&self, reply: Vec<u8>) {
+        let mut state = self.state.lock();
+        if state.closed {
+            return;
+        }
+        if state.reply_bytes + reply.len() > REPLY_QUEUE_BYTES {
+            // Once per episode: the child controls the rate.
+            if !std::mem::replace(&mut state.reply_overflow, true) {
+                log::warn!(
+                    "par-term-emu: dropping device-query replies: the child is not \
+                     reading its input"
+                );
+            }
+            return;
+        }
+        state.reply_overflow = false;
+        state.reply_bytes += reply.len();
+        state.replies.push_back(reply);
+        self.changed.notify_all();
+    }
+
+    /// The next thing to write, and whether it is a reply, or `None` once
+    /// closed and empty.
+    fn pop(&self) -> Option<(Vec<u8>, bool)> {
         let mut state = self.state.lock();
         loop {
+            if let Some(reply) = state.replies.pop_front() {
+                state.reply_bytes -= reply.len();
+                return Some((reply, true));
+            }
             if let Some(chunk) = state.chunks.pop_front() {
                 self.changed.notify_all();
-                return Some(chunk);
+                return Some((chunk, false));
             }
             if state.closed {
                 return None;
@@ -140,6 +177,7 @@ impl InputWriterQueue {
         self.shared.update(|state| {
             state.closed = true;
             state.chunks.clear();
+            state.replies.clear();
         });
     }
 
@@ -149,7 +187,10 @@ impl InputWriterQueue {
     /// `write_all` on a live tty is detached (the master close that follows
     /// fails it fast).
     pub(super) fn shutdown(&self) {
-        self.shared.update(|state| state.closed = true);
+        self.shared.update(|state| {
+            state.closed = true;
+            state.replies.clear();
+        });
         let handle = self.thread.lock().take();
         if let Some(handle) = handle {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -176,13 +217,16 @@ impl InputWriterQueue {
         self.write_parts(&[data])
     }
 
-    /// [`Self::write`] for several chunks that no other writer may split.
-    pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
-        let _turn = self.turn.lock();
-        parts.iter().try_for_each(|data| self.enqueue(data))
+    /// Queue a device-query reply for the drain thread. Never blocks on the
+    /// tty or on host input, and is not recorded as input.
+    pub(super) fn push_reply(&self, reply: Vec<u8>) {
+        self.shared.push_reply(reply);
     }
 
-    fn enqueue(&self, data: &[u8]) -> Result<(), PtyError> {
+    /// [`Self::write`] for several parts that nothing may split: they are
+    /// one chunk, so neither another writer nor a reply lands between them.
+    pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
+        let _turn = self.turn.lock();
         if let Some(err) = self.error.lock().clone() {
             return Err(PtyError::IoError(std::io::Error::other(err)));
         }
@@ -190,16 +234,17 @@ impl InputWriterQueue {
         // gate means the exclusive Terminal lock is paid only while a
         // recording is actually running (card 01a218f2 criterion 2).
         if self.recording.load(Ordering::SeqCst) {
-            self.terminal.write().record_input(data);
+            let mut terminal = self.terminal.write();
+            parts.iter().for_each(|data| terminal.record_input(data));
         }
-        if !self.shared.push(data.to_vec()) {
+        if !self.shared.push(parts.concat()) {
             let latched = self.error.lock().clone();
             return Err(input_writer_gone_error(latched));
         }
         // The documented write-side twin of the reader's `log_pty_read`
         // (QA-005): the drain thread logs nothing, so enqueue time is the
         // write's only synchronous observation point.
-        debug::log_pty_write(data);
+        parts.iter().for_each(|data| debug::log_pty_write(data));
         Ok(())
     }
 }
@@ -235,15 +280,16 @@ fn input_writer_thread(
         }
     }
     let _close = CloseOnExit(shared);
-    while let Some(data) = shared.pop() {
-        if error.lock().is_some() {
+    while let Some((data, is_reply)) = shared.pop() {
+        // A reply is best-effort: it neither latches an error nor obeys one.
+        if !is_reply && error.lock().is_some() {
             continue;
         }
         let result = {
             let mut w = writer.lock();
             w.write_all(&data).and_then(|()| w.flush())
         };
-        if let Err(e) = result {
+        if let (false, Err(e)) = (is_reply, result) {
             *error.lock() = Some(e.to_string());
         }
     }

@@ -3320,3 +3320,52 @@ fn applied_output_hook_runs_under_the_terminal_lock_then_marks_the_end() {
     }
     assert_eq!(seen, b"hello");
 }
+
+/// BINDINGS-03: a child that never reads its replies does not stop the
+/// reader, so its later output still reaches the screen.
+#[cfg(unix)]
+#[test]
+fn a_flood_of_queries_a_child_never_reads_does_not_stop_output() {
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "stty raw -echo; awk 'BEGIN{for(i=0;i<20000;i++)printf \"\\033[c\"}'; printf DONE; sleep 20",
+            ],
+        )
+        .expect("spawn");
+    let content = wait_for_text(&session, "DONE");
+    let dropping = std::time::Instant::now();
+    drop(session);
+    let dropped_in = dropping.elapsed();
+    assert!(content.contains("DONE"), "the reader stopped: {content:?}");
+    assert!(
+        dropped_in < std::time::Duration::from_millis(1500),
+        "drop took {dropped_in:?}"
+    );
+}
+
+/// BINDINGS-03: a reply waiting behind blocked host input does not stop the
+/// reader, so a child that reads afterwards still finishes.
+#[cfg(unix)]
+#[test]
+fn a_query_behind_blocked_host_input_does_not_stop_output() {
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "stty raw -echo; printf ready; sleep 1; printf '\\033[c'; \
+                 dd if=/dev/zero bs=1000 count=100 2>/dev/null | tr '\\0' x; \
+                 head -c 200000 >/dev/null; printf ALLREAD; sleep 20",
+            ],
+        )
+        .expect("spawn");
+    assert!(wait_for_text(&session, "ready").contains("ready"));
+    session.write(&vec![b'y'; 200_000]).expect("write");
+    let content = wait_for_text(&session, "ALLREAD");
+    assert!(content.contains("ALLREAD"), "the child never finished");
+}

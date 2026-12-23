@@ -850,7 +850,7 @@ impl PtySession {
         self.pty_master = Some(master);
         self.held_slave = held_slave;
         self.child = Some(child);
-        self.writer = Some(Arc::clone(&writer));
+        self.writer = Some(writer);
         self.input_queue = Some(Arc::new(queue));
         self.running.store(true, Ordering::SeqCst);
         self.child_pid = child_pid;
@@ -859,8 +859,7 @@ impl PtySession {
         // draining keeps the old child's record (SEC-125).
         self.reaped = Arc::new(Mutex::new(None));
 
-        // Spawn the reader thread (shares writer for device query responses)
-        if let Err(e) = self.start_reader_thread(reader, writer, child_pid) {
+        if let Err(e) = self.start_reader_thread(reader, child_pid) {
             // Everything is installed and the child is live: the same
             // teardown a respawn runs stops the queue, closes the master
             // and reaps the child, leaving the never-started shape.

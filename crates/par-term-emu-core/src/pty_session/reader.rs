@@ -7,7 +7,7 @@ use super::send_sigwinch;
 use super::PtySession;
 use crate::debug;
 use parking_lot::{Condvar, Mutex};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(test)]
@@ -127,7 +127,6 @@ impl PtySession {
     pub(super) fn start_reader_thread(
         &mut self,
         mut reader: Box<dyn Read + Send>,
-        writer: Arc<Mutex<Box<dyn Write + Send>>>,
         child_pid: Option<u32>,
     ) -> std::io::Result<()> {
         let terminal = Arc::clone(&self.terminal);
@@ -234,14 +233,8 @@ impl PtySession {
                         // queries), nullifying the Mutex->RwLock migration
                         // (ARC-009). The returned batch is delivered after the
                         // write guard is dropped.
-                        // ARC-027: bytes to write back to the PTY master for pending
-                        // device-query responses. Populated inside the write guard
-                        // below (where has_pending_responses/drain_responses/XTWINOPS
-                        // filtering must run), but the actual blocking `write_all` +
-                        // `flush` syscall is deferred until AFTER the guard is
-                        // dropped, so it no longer stalls concurrent readers of this
-                        // terminal (streaming clients, Python queries, screenshot
-                        // rendering) for the syscall's duration.
+                        // Pending device-query replies, staged inside the
+                        // write guard below and queued after it is dropped.
                         let mut response_bytes: Vec<u8> = Vec::new();
                         // Assigned inside the write guard below; the output
                         // callback dispatch after it reads the pair.
@@ -395,19 +388,16 @@ impl PtySession {
                         // lock without contending with this thread.
                         update_signal.1.notify_all();
 
-                        // ARC-027: write staged device-query responses back to the
-                        // PTY master now that the write guard is released, so the
-                        // blocking write_all/flush syscall no longer holds up
-                        // concurrent readers of this terminal. Done before
-                        // dispatch_batch.deliver() below so device replies (which
-                        // nested TUI apps like vim/htop block on) stay as prompt as
-                        // possible.
+                        // Device-query replies go to the input writer thread:
+                        // this thread is the only reader of the output, so it
+                        // must never wait for the child to read. Queued before
+                        // dispatch_batch.deliver() below so replies (which
+                        // nested TUI apps like vim/htop block on) stay prompt.
                         if !response_bytes.is_empty() {
                             debug::log_device_query("pending", &response_bytes);
-                            let mut w = writer.lock();
-                            // Write responses back to PTY master so child can read them
-                            let _ = w.write_all(&response_bytes);
-                            let _ = w.flush();
+                            if let Some(queue) = &input_queue {
+                                queue.push_reply(response_bytes);
+                            }
                         }
 
                         // Call output callback if set (for streaming, logging,
@@ -565,11 +555,7 @@ mod tests {
         // requests the terminal write lock. A seed can still take a read lock.
         let block_apply = manager.lock();
         session
-            .start_reader_thread(
-                Box::new(GatedRead(Some(gate))),
-                Arc::new(Mutex::new(Box::new(std::io::sink()))),
-                None,
-            )
+            .start_reader_thread(Box::new(GatedRead(Some(gate))), None)
             .expect("the reader starts");
         let before = session.update_generation();
         start.send(()).unwrap();
@@ -644,12 +630,10 @@ mod tests {
             err: injected,
             reads: Arc::clone(&reads),
         };
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
-            Arc::new(Mutex::new(Box::new(std::io::sink())));
         let gen_before = session.update_generation();
 
         session
-            .start_reader_thread(Box::new(reader), writer, None)
+            .start_reader_thread(Box::new(reader), None)
             .expect("the reader starts");
 
         // The reader must exit promptly: running flips and the read count
