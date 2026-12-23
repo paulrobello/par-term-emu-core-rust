@@ -1559,6 +1559,8 @@ fn start_macro_playback(
             let mut playback = MacroPlayback::with_speed(macro_data.clone(), macro_speed);
             info!("Starting macro playback: {}", playback.name());
 
+            // A delay runs from here: the previous event, or the start.
+            let mut previous = time::Instant::now();
             while !playback.is_finished() {
                 if let Some(event) = playback.next_event() {
                     match event {
@@ -1577,10 +1579,11 @@ fn start_macro_playback(
                             }
                         }
                         MacroEvent::Delay { duration, .. } => {
-                            tokio::time::sleep(Duration::from_millis(
-                                (duration as f64 / macro_speed) as u64,
-                            ))
-                            .await;
+                            // `next_event` has already held the event back
+                            // until its timestamp: wait only what remains.
+                            let delay =
+                                Duration::from_millis((duration as f64 / macro_speed) as u64);
+                            time::sleep(delay.saturating_sub(previous.elapsed())).await;
                         }
                         MacroEvent::Screenshot { label, .. } => {
                             if let Some(label) = label {
@@ -1590,8 +1593,10 @@ fn start_macro_playback(
                             }
                         }
                     }
+                    previous = time::Instant::now();
+                } else {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
 
             info!("Macro playback finished");

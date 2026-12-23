@@ -562,3 +562,26 @@ async fn macro_mode_ignores_sighup_and_shuts_down_on_sigterm() {
     assert_eq!(told, Ok(true), "no Shutdown message");
     assert!(exits_within(&mut server, Duration::from_secs(10)).await);
 }
+
+/// A delay written by `add_delay` is waited for once.
+#[tokio::test]
+async fn a_macro_delay_is_waited_for_once() {
+    let home = tempfile::tempdir().expect("home");
+    let file = macro_events(
+        "- type: delay\n  duration: 1000\n  timestamp: 1000\n\
+         - type: key\n  key: QQQ\n  timestamp: 1000\n\
+         - type: delay\n  duration: 3000\n  timestamp: 4000\n\
+         - type: key\n  key: ZZZ\n  timestamp: 4000",
+    );
+    let path = file.path().to_str().expect("path");
+    let server = serve(home.path(), &["--macro-file", path]);
+    let (mut socket, mut streamed) = join(&server.1).await;
+    read_until(&mut socket, &mut streamed, "QQQ").await;
+    let first = std::time::Instant::now();
+    read_until(&mut socket, &mut streamed, "ZZZ").await;
+    let gap = first.elapsed();
+    assert!(
+        gap > Duration::from_millis(2500) && gap < Duration::from_millis(4500),
+        "a 3 s delay took {gap:?}"
+    );
+}

@@ -470,7 +470,7 @@ The macro system uses human-readable key names instead of raw bytes or escape se
 ```yaml
 - type: delay
   duration: 1000    # Wait 1000ms (1 second)
-  timestamp: 5000   # At 5 seconds into macro
+  timestamp: 5000   # Ends 5 seconds into the macro
 ```
 
 **Timing Calculation:**
@@ -527,7 +527,8 @@ let mut playback = MacroPlayback::new(macro_data);
 // `terminal` is the Terminal the PTY's output feeds, so key encoding
 // follows the modes the running application negotiated.
 
-// Playback loop
+// Playback loop. A delay runs from the previous event.
+let mut previous = Instant::now();
 while !playback.is_finished() {
     if let Some(event) = playback.next_event() {
         match event {
@@ -537,15 +538,20 @@ while !playback.is_finished() {
                 writer.write_all(&bytes)?;
             }
             MacroEvent::Delay { duration, .. } => {
-                std::thread::sleep(Duration::from_millis(duration));
+                // `next_event` has already held the event back until its
+                // timestamp: sleep only what remains.
+                let delay = Duration::from_millis(duration);
+                std::thread::sleep(delay.saturating_sub(previous.elapsed()));
             }
             MacroEvent::Screenshot { label, .. } => {
                 println!("Screenshot: {:?}", label);
                 // Trigger screenshot
             }
         }
+        previous = Instant::now();
+    } else {
+        std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(10));
 }
 ```
 
