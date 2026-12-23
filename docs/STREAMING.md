@@ -752,6 +752,8 @@ npm run proto:generate
 
 The web frontend is fully responsive and optimized for mobile devices:
 
+**Server sizes:** the frontend refuses a server-sent size above 1000x500, the limit a client may request, and logs one warning. The standalone server holds `--size`, `--cols`, `--rows` and `--use-tty-size` to the same limit.
+
 **Responsive Features:**
 
 | Feature | Mobile | Tablet | Desktop |
@@ -884,7 +886,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 |---------|--------|-------------|
 | `output` | `data: bytes`, `timestamp?: uint64`, `damage?: DamageRange[]`, `damage_generation?: uint64` | Terminal output data (the timestamp is never populated; see the note below the table). `damage` is a list of `{start_row, end_row}` — 0-based, inclusive, viewport-relative, ascending, non-overlapping — the rows those `data` bytes changed relative to the pane’s previous state. Absent damage fields (both keys missing) mean `“unknown — full scan”`; `damage_generation` present with an empty `damage` list means the chunk changed no viewport row. A chunk whose change cannot be expressed compactly (scroll, alternate-screen switch, RIS, resize, snapshot restore) carries ranges covering the whole viewport — the complete-coverage form; there is no sentinel variant. Clients may always ignore the fields and full-scan. Damage flows end-to-end from the pane terminal’s tracker through `%pane-damage` (docs/MUX.md “Notifications”); mux-backed mirrors attach it when the daemon supplied it, and any chunk without damage information flushes with the fields absent |
 | `resize` | `cols: uint32`, `rows: uint32` | Terminal size changed |
-| `title` | `title: string` | Terminal title changed |
+| `title` | `title: string` | Terminal title changed. Also sent right after `connected` when the session already has a title; empty means none |
 | `connected` | `cols`, `rows`, `initial_screen?: bytes`, `session_id: string`, `theme?: ThemeInfo`, `badge?: string`, `faint_text_alpha?: float`, `cwd?: string`, `cwd_hostname?: string`, `cwd_is_local?: bool`, `modify_other_keys?: uint32`, `client_id?: string`, `readonly?: bool`, `pointer_shape?: string`, `graphics: InlineImageFrame[]`, `pane_create_allowed?: bool`, `pane_resize_reflow?: bool`, `cell_borders?: CellBorderUpdate` | Connection established. `pane_create_allowed` is the server's opt-in answer (`--allow-pane-create` AND a writable connection): present means a modern server (a `pane_create_request` is admitted when true and refused with `pane_create_read_only`/`pane_create_disabled` when false), absent means a pre-feature server. The cwd fields carry the pane's working directory and its locality: `cwd` is the daemon's known pane path (OSC 7 → child kernel cwd → spawn floor), `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; `cwd_hostname`/`cwd_is_local` report the OSC 7 host and its SEC-128 locality verdict; both absent on pre-feature servers. `pane_resize_reflow` (ENH-045) reports the session terminal's resize mode — `true` when mux panes run `[daemon] xterm-resize-reflow` and the session mirror locked onto it (a mirroring client reflows identically), `false` = classic visible-screen-only reflow, absent = a pre-0.84 server |
 | `refresh` | `cols`, `rows`, `screen_content: bytes` | Full screen content. It restores input modes, origin mode, the scroll region and the cursor, and drops the oldest scrollback lines to keep the snapshot within 1 MiB |
 | `cursor` | `col: uint32`, `row: uint32`, `visible: bool` | Cursor position |
@@ -1759,6 +1761,8 @@ let client = Client::new(ws_stream, read_only=true);
 ```
 
 > **📝 Note:** Read-only clients receive all output. A write-class frame (input, paste, mouse, focus, selection or resize) is refused with one `error` reply carrying code `read_only` per connection; later write frames are silent again. Upload and pane-create refusals keep their own, more specific replies.
+
+The bundled web frontend reads `connected.readonly`: a read-only session shows a badge with the session name, sends nothing and has Upload disabled. It also sends nothing before `connected` arrives.
 
 ### Macro Playback
 

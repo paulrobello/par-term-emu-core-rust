@@ -217,10 +217,10 @@ export default function Home() {
                 value={urlDraft}
                 onChange={(e) => {
                   const edit = (e.nativeEvent as InputEvent).inputType ?? '';
-                  const typing = edit === 'insertText' || edit.startsWith('delete');
                   // A pasted or dropped URL arrives whole, so its key goes now.
-                  if (typing || splitApiKey(e.target.value).apiKey === null) setUrlDraft(e.target.value);
-                  else takeKey(e.target.value);
+                  const whole = edit === 'insertFromPaste' || edit === 'insertFromDrop';
+                  if (whole && splitApiKey(e.target.value).apiKey !== null) takeKey(e.target.value);
+                  else setUrlDraft(e.target.value);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') applyDraft();
