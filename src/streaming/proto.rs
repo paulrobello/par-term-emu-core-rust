@@ -273,7 +273,7 @@ identity_copy_wire!(
 identity_clone_wire!(String, Option<String>, Vec<String>, Vec<f64>);
 
 /// Grid coordinates and sizes: `u16` in the app, `uint32` on the wire. The
-/// decode truncates (`as u16`), as the hand-written conversions did.
+/// decode saturates: a wrapped value would pass the range checks behind it.
 impl ToWire<u32> for u16 {
     fn to_wire(&self) -> u32 {
         *self as u32
@@ -281,7 +281,7 @@ impl ToWire<u32> for u16 {
 }
 impl FromWire<u32> for u16 {
     fn from_wire(w: u32) -> Result<Self> {
-        Ok(w as u16)
+        Ok(u16::try_from(w).unwrap_or(u16::MAX))
     }
 }
 impl ToWire<Option<u32>> for Option<u16> {
@@ -291,7 +291,7 @@ impl ToWire<Option<u32>> for Option<u16> {
 }
 impl FromWire<Option<u32>> for Option<u16> {
     fn from_wire(w: Option<u32>) -> Result<Self> {
-        Ok(w.map(|v| v as u16))
+        Ok(w.map(|v| u16::try_from(v).unwrap_or(u16::MAX)))
     }
 }
 
@@ -660,6 +660,16 @@ mod golden_tests;
 
 #[cfg(test)]
 mod tests {
+    /// STREAMSTATE-12: out-of-range sizes and cells stay out of range.
+    #[test]
+    fn oversized_u16_fields_saturate_instead_of_wrapping() {
+        let resize: u16 = super::FromWire::<u32>::from_wire(65616).unwrap();
+        assert_eq!(resize, u16::MAX);
+        let cell: Option<u16> = super::FromWire::<Option<u32>>::from_wire(Some(65537)).unwrap();
+        assert_eq!(cell, Some(u16::MAX));
+        assert!(crate::streaming::server::validate_terminal_size(resize, resize).is_err());
+    }
+
     use super::*;
 
     #[test]

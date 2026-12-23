@@ -179,9 +179,9 @@ LS empty server oneof
 LS output invalid utf8
   = Ok(Output { data: "o�(", timestamp: None, damage: [], damage_generation: None })
 LS resize truncates u16
-  = Ok(Resize { cols: 1, rows: 4464 })
+  = Ok(Resize { cols: 65535, rows: 65535 })
 LS connected wide theme truncates channels
-  = Ok(Connected { cols: 4464, rows: 0, initial_screen: Some("�a"), session_id: "s", theme: Some(ThemeInfo { name: "w", background: (0, 1, 255), foreground: (1, 2, 3), normal: [(44, 0, 0), (45, 0, 0), (46, 0, 0), (47, 0, 0), (48, 0, 0), (49, 0, 0), (50, 0, 0), (51, 0, 0)], bright: [(0, 0, 144), (0, 0, 145), (0, 0, 146), (0, 0, 147), (0, 0, 148), (0, 0, 149), (0, 0, 150), (0, 0, 151)] }), badge: None, faint_text_alpha: None, cwd: None, modify_other_keys: None, client_id: None, readonly: None, pointer_shape: None, graphics: [], pane_create_allowed: None, cwd_hostname: None, cwd_is_local: None, pane_resize_reflow: None, cell_borders: None, drop_cell_supported: None })
+  = Ok(Connected { cols: 65535, rows: 65535, initial_screen: Some("�a"), session_id: "s", theme: Some(ThemeInfo { name: "w", background: (0, 1, 255), foreground: (1, 2, 3), normal: [(44, 0, 0), (45, 0, 0), (46, 0, 0), (47, 0, 0), (48, 0, 0), (49, 0, 0), (50, 0, 0), (51, 0, 0)], bright: [(0, 0, 144), (0, 0, 145), (0, 0, 146), (0, 0, 147), (0, 0, 148), (0, 0, 149), (0, 0, 150), (0, 0, 151)] }), badge: None, faint_text_alpha: None, cwd: None, modify_other_keys: None, client_id: None, readonly: None, pointer_shape: None, graphics: [], pane_create_allowed: None, cwd_hostname: None, cwd_is_local: None, pane_resize_reflow: None, cell_borders: None, drop_cell_supported: None })
 LS connected theme missing background
   = Err(InvalidMessage("Missing background color"))
 LS connected theme missing foreground
@@ -191,13 +191,13 @@ LS connected theme 7 normal colors
 LS connected theme 9 bright colors
   = Err(InvalidMessage("Expected 8 bright colors, got 9"))
 LS mark line color truncates
-  = Ok(ActionMarkLine { trigger_id: 1, row: 464, label: None, color: Some((0, 44, 255)) })
+  = Ok(ActionMarkLine { trigger_id: 1, row: 65535, label: None, color: Some((0, 44, 255)) })
 LS progress percent clamps to 100
   = Ok(ProgressBarChanged { action: "set", id: "p", state: None, percent: Some(100), label: None })
 LS progress percent above u8
   = Ok(ProgressBarChanged { action: "set", id: "p", state: None, percent: Some(100), label: None })
 LS selection truncates u16
-  = Ok(SelectionChanged { start_col: Some(0), start_row: Some(1), end_col: None, end_row: Some(1), text: None, mode: "m", cleared: false })
+  = Ok(SelectionChanged { start_col: Some(65535), start_row: Some(65535), end_col: None, end_row: Some(1), text: None, mode: "m", cleared: false })
 LS agent state missing agent
   = Err(InvalidMessage("AgentStateChanged is missing its agent field"))
 LS agent state pane zero default entry
@@ -213,10 +213,10 @@ LC empty client oneof
 LC input invalid utf8
   = Ok(Input { data: "�z" })
 LC mouse button clamps to 255
-  = Ok(Mouse { col: 4464, row: 3, button: 255, shift: false, ctrl: true, alt: false, event_type: Release })
+  = Ok(Mouse { col: 65535, row: 3, button: 255, shift: false, ctrl: true, alt: false, event_type: Release })
 LC mouse unknown event type is press
-  = Ok(Mouse { col: 4464, row: 3, button: 1, shift: false, ctrl: true, alt: false, event_type: Press })
+  = Ok(Mouse { col: 65535, row: 3, button: 1, shift: false, ctrl: true, alt: false, event_type: Press })
 LC subscribe drops unknown ints
   = Ok(Subscribe { events: [Output, Output, ScreenCleared] })
 LC selection request truncates u16
-  = Ok(SelectionRequest { start_col: 0, start_row: 1, end_col: 2, end_row: 3, mode: "w" })
+  = Ok(SelectionRequest { start_col: 65535, start_row: 1, end_col: 2, end_row: 65535, mode: "w" })
