@@ -508,6 +508,8 @@ void observer_example(void) {
 | `on_event` | catch-all: every event, in addition to its category callback |
 | `on_event_v2` | every event, as a structured `TermEvent` (see [Structured events](#structured-events-on_event_v2)) |
 
+`ScreenCleared` with `include_scrollback: true` also reports a program's full reset (`ESC c`), which empties the history and restarts the scrollback counters. A host that mirrors the history re-reads it then. Events the same feed raised before the reset are discarded by it. A reset the host performs itself raises no event.
+
 Desktop notifications (OSC 9, 99, 777) and OSC 52 clipboard writes reach `on_screen_event`, `on_event` and `on_event_v2`, after the other events of the same feed:
 
 | Kind | Payload |
@@ -576,7 +578,7 @@ The Swift names are the C names unchanged; struct initializers are memberwise. W
 | v6 | 0.83.0 | Additive: the v0.82.0 feature opt-ins — `ptec_terminal_set_xterm_resize` (xterm.js-style reflow resize mode), `ptec_terminal_set_codepoint_widths` (per-code-point emoji widths), `ptec_terminal_set_max_scrollback` (live scrollback capacity), `ptec_terminal_remove_graphic_everywhere` (evict one graphic from screen and scrollback). Every v5 call behaves identically. |
 | v7 | 0.93.0 | Additive: cell borders — `TERM_ATTR_HAS_BORDERS` (bit 15 of `SharedCell.attrs`, the last free bit) and `ptec_terminal_read_row_border_masks` (per-cell segment masks for one row). `SharedCell`'s layout is unchanged; every v6 call behaves identically. |
 | v8 | unreleased | **Breaking.** `TermModeState` grew from 20 to 24 bytes when `drop_target` was added (the constant still read 7), so recompile against the new header. Adds `ptec_terminal_set_cell_borders` and `ptec_terminal_set_accept_osc7`. Scrollback rows stored before a narrowing resize are readable to their full length, the alternate screen reports zero scrollback, and feed and resize discard events after dispatch. |
-| v9 | unreleased | **Breaking.** `ptec_terminal_create` returns NULL and `ptec_terminal_resize` does nothing above 65535 per side or 4000000 cells. Adds `ptec_terminal_drain_responses`, and `TERM_EVENT_NOTIFICATION` and `TERM_EVENT_CLIPBOARD_WRITE` for observers. The Linux shared library gains a versioned SONAME. Adds `ptec_terminal_read_scrollback_cell_grapheme`. No struct layout changed. |
+| v9 | unreleased | **Breaking.** `ptec_terminal_create` returns NULL and `ptec_terminal_resize` does nothing above 65535 per side or 4000000 cells. Adds `ptec_terminal_drain_responses`, and `TERM_EVENT_NOTIFICATION` and `TERM_EVENT_CLIPBOARD_WRITE` for observers. The Linux shared library gains a versioned SONAME. Adds `ptec_terminal_read_scrollback_cell_grapheme`. A program's RIS (`ESC c`) raises `TERM_EVENT_SCREEN_CLEARED`. No struct layout changed. |
 
 The `ffi` feature gate (see [Building](#building)) changes how the surface is compiled, not the surface itself.
 

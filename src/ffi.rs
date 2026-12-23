@@ -3412,6 +3412,30 @@ mod embedder_surface_tests {
         assert_eq!(read(&term, 99, 0, 16).0, 0);
     }
 
+    #[test]
+    fn a_ris_inside_a_feed_reaches_a_c_observer() {
+        let mut term = Terminal::new(20, 4);
+        let mut seen: Vec<(u16, String)> = Vec::new();
+        let vtable = TerminalObserverVtable {
+            on_zone_event: None,
+            on_command_event: None,
+            on_environment_event: None,
+            on_screen_event: None,
+            on_event: None,
+            on_event_v2: Some(record_notice),
+            user_data: std::ptr::from_mut(&mut seen).cast(),
+        };
+        // SAFETY: `term` and `seen` outlive the registration's use.
+        unsafe { ptec_terminal_add_observer(&mut term, vtable) };
+        let input = b"a\r\nb\x1bcafter";
+        // SAFETY: `input` is valid for its length.
+        unsafe { ptec_terminal_feed(&mut term, input.as_ptr(), input.len() as u32) };
+        assert!(seen.iter().any(|(kind, payload)| {
+            *kind == TermEventKind::ScreenCleared as u16
+                && payload.contains("\"include_scrollback\"")
+        }));
+    }
+
     /// RC-131: the alternate screen reports no scrollback.
     #[test]
     fn alternate_screen_snapshot_has_no_scrollback() {

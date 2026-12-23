@@ -58,6 +58,11 @@ impl Terminal {
             (b'c', []) => {
                 // Reset to initial state (RIS)
                 self.reset();
+                // After the reset, which discards buffered events.
+                self.events
+                    .push(crate::terminal::TerminalEvent::ScreenCleared {
+                        include_scrollback: true,
+                    });
             }
             (b'V', []) => {
                 // SPA - Start of Protected Area (DECSCA)

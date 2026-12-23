@@ -74,7 +74,7 @@ Screen content and metadata changes:
 | `GraphicsAdded` | Graphics image added |
 | `HyperlinkAdded` | Hyperlink detected |
 | `DirtyRegion` | Reserved. Never emitted; use the damage APIs |
-| `ScreenCleared` | Screen cleared via ED (ESC[2J or ESC[3J) |
+| `ScreenCleared` | Screen cleared via ED (ESC[2J or ESC[3J) or a full reset (ESC c) |
 | `InlineImageDropped` | An OSC 1337 inline image was dropped (malformed, rejected, or failed to decode) |
 | `UserVarChanged` | User variable set via OSC 1337 |
 | `ProgressBarChanged` | Progress bar updated via OSC 934 |

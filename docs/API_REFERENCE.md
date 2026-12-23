@@ -977,7 +977,7 @@ Single active progress bar state, separate from the multiple concurrent [Named P
 - `poll_cwd_events() -> list[dict]`: Drain only CWD change events (fields: new_cwd, old_cwd?, hostname?, username?, timestamp — still stringly-typed)
 - `poll_shell_integration_events() -> list[dict]`: Drain only shell integration events (fields: event_type, command?, exit_code?, timestamp?, cursor_line?)
 - `poll_upload_requests() -> list[str]`: Drain only upload request events, returning format strings from pending `UploadRequested` events
-- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was also cleared (ED 3J), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
+- `poll_screen_cleared_events() -> list[bool]`: Drain pending `ScreenCleared` events. Each `bool` is `True` if the scrollback was also cleared (ED 3J, or a program's full reset `ESC c`), `False` for screen-only clears (ED 2J). Use this to invalidate scrollback zone/mark metadata on the frontend.
 
 **Event types returned by `poll_events()` / `poll_subscribed_events()`:**
 `bell`, `title_changed`, `size_changed`, `mode_changed`, `graphics_added`, `hyperlink_added`, `dirty_region` (reserved, never emitted), `cwd_changed`, `trigger_matched`, `user_var_changed`, `progress_bar_changed`, `badge_changed`, `shell_integration`, `zone_opened`, `zone_closed`, `zone_scrolled_out`, `environment_changed`, `remote_host_transition`, `sub_shell_detected`, `file_transfer_started`, `file_transfer_progress`, `file_transfer_completed`, `file_transfer_failed`, `upload_requested`, `screen_cleared`, `inline_image_dropped`, `output_budget_exceeded`, `pointer_shape_changed`
@@ -2344,7 +2344,7 @@ Encode a server message into binary protobuf format.
 | `"file_transfer_completed"` | `id`, `filename`, `size` | Transfer finished successfully |
 | `"file_transfer_failed"` | `id`, `reason` | Transfer failed (decode error, size exceeded, cancelled) |
 | `"upload_requested"` | `format` | Host requested a file upload (e.g., `"tgz"`) |
-| `"screen_cleared"` | `include_scrollback` | Screen cleared (`True` if scrollback was also cleared via ED 3J) |
+| `"screen_cleared"` | `include_scrollback` | Screen cleared (`True` if scrollback was also cleared, via ED 3J or `ESC c`) |
 | `"system_stats"` | *(none — server-generated)* | System resource statistics (CPU, memory, disk, network) |
 
 **Example:**

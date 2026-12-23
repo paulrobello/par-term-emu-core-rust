@@ -215,10 +215,10 @@ pub enum TerminalEvent {
         /// Upload format (e.g., "base64")
         format: String,
     },
-    /// The screen was cleared (ESC[2J or ESC[3J).
+    /// The screen was cleared (ESC[2J or ESC[3J, or a full reset, ESC c).
     ///
     /// `include_scrollback` is true when ESC[3J (erase display + scrollback)
-    /// was received.  Consumers such as par-term use this to invalidate
+    /// or ESC c was received.  Consumers such as par-term use this to invalidate
     /// scrollback zone/mark metadata so the scrollbar is consistent with the
     /// visible terminal state.
     ScreenCleared {
