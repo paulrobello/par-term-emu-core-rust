@@ -124,3 +124,33 @@ preexec_functions=(c d)"""
     assert b"ran-b\r\n" in first, first
     assert b"ran-b\r\n" in ran and b"ran-d\r\n" in ran, ran
     assert b"\x1b]133;C;true\x07" in ran, ran
+
+
+@pytest.mark.parametrize("variable", ["LANG", "LC_CTYPE"])
+def test_encoding_leaves_an_unset_locale_alone(variable: str, tmp_path: Path) -> None:
+    import pty
+
+    (tmp_path / ".zshrc").write_text(f'PS1="$ "\nsource "{SCRIPT}"\n')
+    pid, fd = pty.fork()
+    if pid == 0:
+        assert ZSH is not None
+        os.execve(
+            ZSH,
+            ["zsh", "-d", "-i"],
+            {
+                "HOME": str(tmp_path),
+                "TERM": "xterm-256color",
+                "PATH": "/usr/bin:/bin",
+                variable: "en_US.UTF-8",
+            },
+        )
+    try:
+        _read_prompt(fd)
+        os.write(fd, b"true\n")
+        _read_prompt(fd)
+        os.write(fd, b"x=$'\\xc3\\xa9'; echo \"LEN=${#x}\"\n")
+        seen = _read_prompt(fd)
+    finally:
+        os.close(fd)
+        os.waitpid(pid, 0)
+    assert b"LEN=1\r\n" in seen, seen

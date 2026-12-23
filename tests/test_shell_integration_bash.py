@@ -7,6 +7,7 @@ the PTY.
 import os
 import select
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -336,3 +337,66 @@ def test_repeated_command_keeps_its_name(bash: str, tmp_path: Path) -> None:
     )
 
     assert b"\x1b]133;C;echo p | cat\x07" in repeated, repeated
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_prompt_is_marked_beside_an_existing_bash_preexec(
+    bash: str, tmp_path: Path
+) -> None:
+    before = (
+        "bash_preexec_imported=defined\n"
+        "__bp_interactive_mode() { :; }\n"
+        "PROMPT_COMMAND=__bp_interactive_mode"
+    )
+    (ran,) = _session(bash, tmp_path, before, ["true"])
+
+    assert b"\x1b]133;D;0\x07" in ran and PROMPT_END in ran, ran
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    ("before", "after", "names"),
+    [
+        ("PROMPT_COMMAND=(f g)", "", "fg"),
+        ("", "PROMPT_COMMAND+=(h)", "h"),
+        ("PROMPT_COMMAND=f", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"', "fh"),
+        ("PROMPT_COMMAND=f", 'PROMPT_COMMAND="h;$PROMPT_COMMAND"', "fh"),
+    ],
+    ids=["array", "array-append", "string-append", "string-prepend"],
+)
+def test_every_prompt_command_runs_once_per_prompt(
+    bash: str, before: str, after: str, names: str, tmp_path: Path
+) -> None:
+    version = subprocess.check_output([bash, "-c", "echo $BASH_VERSINFO"])
+    if "(" in before + after and int(version) < 5:
+        if before:
+            names = "f"  # only element 0 ever runs before 5.1
+        else:
+            names = ""
+    hooks = "; ".join(f'{n}() {{ printf {n} >>"$HOME/ran"; }}' for n in "fgh")
+    ran = tmp_path / "ran"
+    _session(bash, tmp_path, f"{hooks}\n{before}", [": >$HOME/ran", ""], after=after)
+
+    # The command truncates the file, so it holds two prompts' worth.
+    assert sorted(ran.read_text()) == sorted(names * 2), ran.read_text()
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize(
+    "env",
+    [{"LANG": "en_US.UTF-8"}, {"LC_CTYPE": "en_US.UTF-8"}, {"LC_ALL": "xx_XX.UTF-8"}],
+    ids=["LANG", "LC_CTYPE", "missing-locale"],
+)
+def test_encoding_leaves_an_unset_locale_alone(
+    bash: str, env: dict[str, str], tmp_path: Path
+) -> None:
+    _, seen = _session(
+        bash,
+        tmp_path,
+        "",
+        ["true", "x=$'\\xc3\\xa9'; echo \"LEN=${#x}\""],
+        env=env,
+    )
+    expected = b"LEN=2" if "LC_ALL" in env else b"LEN=1"
+    assert expected + b"\r\n" in seen, seen
+    assert b"warning" not in seen, seen
