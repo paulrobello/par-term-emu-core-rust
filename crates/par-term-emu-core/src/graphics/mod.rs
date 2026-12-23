@@ -1655,10 +1655,10 @@ impl GraphicsStore {
 
                 // Check if completely scrolled off
                 if g.scroll_offset_rows >= graphic_height_in_rows {
-                    // Move to scrollback - set scrollback_row to match text scrollback position
-                    // The graphic was originally at graphic_row, which is now at scrollback position
+                    // Into the scrollback, beside the line its first
+                    // visible row was on.
                     let mut scrollback_graphic = g.clone();
-                    scrollback_graphic.scrollback_row = Some(grid_scrollback_len);
+                    scrollback_graphic.scrollback_row = Some(grid_scrollback_len + graphic_row);
 
                     // Text leaving below the screen's first row does not
                     // enter the scrollback, and neither does its image.

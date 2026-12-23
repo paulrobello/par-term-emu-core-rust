@@ -120,3 +120,27 @@ fn an_image_leaving_a_scroll_region_counts_rows_from_the_margin() {
     term.process("\n".repeat(rows - 1).as_bytes());
     assert_eq!(shown(&term), []);
 }
+
+/// An image enters the scrollback beside its line, full scrollback or not.
+#[test]
+fn an_image_keeps_its_line_at_a_full_scrollback() {
+    for capacity in [100, 5, 8, 1] {
+        for step in ["\n", "\x1b[3S"] {
+            let mut term = Terminal::with_scrollback(20, 4, capacity);
+            term.process("x\r\n".repeat(10).as_bytes());
+            term.process(b"\x1b[3;1HMARK");
+            term.process(&image(1));
+            term.process(b"\x1b[4;1H");
+            for _ in 0..4 {
+                term.process(step.as_bytes());
+                let Some(graphic) = term.all_scrollback_graphics().first() else {
+                    continue;
+                };
+                let row = graphic.scrollback_row.unwrap();
+                let line = term.grid().scrollback_line(row).unwrap();
+                let text: String = line.iter().take(4).map(|c| c.c).collect();
+                assert_eq!(text, "MARK", "capacity {capacity}, {step:?}");
+            }
+        }
+    }
+}
