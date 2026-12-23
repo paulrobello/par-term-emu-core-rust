@@ -7,6 +7,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- Python: `set_event_subscription` raises `ValueError` on an unknown event kind,
+  which used to be ignored. `None` now clears the filter, as documented; it used
+  to block every event.
+- `all_graphics()` (Rust), and `graphics()` and `graphics_count()` (Rust and
+  Python), return only the images of the active screen.
+- `par-term-streamer`: macro viewers are always read-only, and `--read-write` is
+  ignored with `--macro-file`.
+- Macro text with a `+` that is not a known chord, such as `cmd+c` or `a+b`, is
+  typed literally instead of becoming its last character. `ctrl++` and `alt++`
+  press `+`. Keys that share a timestamp are typed back to back, without the
+  10 ms gap.
+- par-mux: `--restart --state-dir DIR` is refused, before anything stops, when
+  the macOS launchd job is running a daemon that uses another directory or does
+  not say which it uses. The job restarts with its own command line, so the flag
+  used to be dropped.
+
+### Security
+- An in-stream RIS, a control byte inside `ESC ]` or back-to-back OSCs could
+  disable the OSC size cap and let program output grow memory without limit. An
+  over-cap OSC no longer drops or truncates a neighbouring one.
+- REP (`CSI n b`) repeats at most one screenful (columns x rows) per sequence,
+  and the CHT and CBT loops stop at the width. One 16 KiB read could hold the
+  terminal lock for seconds.
+- Device-query replies no longer block the PTY reader thread when the child is
+  not reading its input. Replies past 1 MiB of backlog are dropped and logged.
+- Shell integration: directory names and command lines can no longer inject
+  escape sequences (OSC 7 paths are percent-encoded), and the fish prompt is no
+  longer passed through `printf %b`.
+- Snapshots carry the OSC 8 link table, so restored link text cannot open a URL
+  that a later program registered.
+- The PTY spawn log redacts secrets passed as `--option=NAME=value`.
+- Streaming: a viewer whose socket accepts no bytes for the keepalive deadline
+  is dropped (at most 60 s; 30 s with keepalive off; 2 s once the server is
+  shutting down). A slow viewer that keeps reading stays.
+- Streaming: password hashes are verified off the async runtime, on at most half
+  the cores at once, and a wrong user name costs the same as a wrong password.
+- Streaming: without authentication, `/sessions` on a loopback bind refuses a
+  foreign `Host`, closing a DNS-rebinding read of the session list. A same-host
+  reverse proxy that forwards its public `Host` gets 403 there, as it already
+  did for static files.
+- Streaming: the session id `metadata` is reserved for `?metadata=1`
+  connections.
+- Streaming: `viewer_identity` changes are bounded per connection, the image
+  bytes a session holds for lagging viewers are bounded, and `u16` wire fields
+  above 65535 saturate instead of wrapping to small values.
+- par-mux: every reply line counts against the client's reply limit, a FIFO in
+  the state directory can no longer hang startup or saving, and a pane accepts
+  reports from at most 32 sources until its claim is released.
+- par-mux attach: passthrough no longer reads a temp-file image ahead of the
+  host terminal, which is left to read it.
+
+### Changed
+- `StreamingServer::set_theme` (Rust) also updates existing sessions, so
+  `--theme` reaches viewers in macro mode.
+- Streaming: a password file or `--http-password` value that looks like a hash
+  in an unsupported format is still used as clear text, and now logs a warning.
+- Streaming: `--system-stats-interval` is held between 1 second and 24 hours.
+- Streaming: CSP connect origins refuse `;` and non-ASCII characters (give the
+  punycode form). Such an origin set by an embedder is dropped with a warning
+  instead of panicking every response.
+- Streaming: a `?preset=` connection with an invalid `session` id gets its own
+  session instead of joining `default`.
+
+### Added
+- Rust: `PtySession::input_writer()`, a writer that follows respawns, and
+  `UpdateWaiter::is_running()`.
+
+### Fixed
+- par-mux: fixed a daemon deadlock when an attach replay raced a client
+  registration.
+- par-mux: a relative `resize-pane` could store an unreadable split ratio and
+  lose the session tree on the next start. Damaged ratios are repaired on load.
+- par-mux: `--restart --state-dir` through Par-mux.app no longer stops the
+  daemon without starting a new one.
+- par-mux: large trees no longer restore with dead panes under a low descriptor
+  limit. A pane replaced by `respawn-pane` or `load-layout -f` keeps its hook
+  endpoint, `load-layout` keeps the event ring and id counters, saves cannot
+  apply out of order, a failed create leaves no empty workspace, and
+  `select-layout` accepts a quoted target.
+- par-mux attach: prefix chords work when the host sends them as key reports. A
+  pane's keyboard reporting survives resizes and follows passthrough pane
+  switches, the passthrough status row leaves the pane's scroll region and saved
+  cursor alone, and a switch to an exited pane shows the exit cue.
+- par-mux attach: leaving passthrough restores the host's colors (default,
+  cursor and palette entries 0-15), pointer shape, open hyperlink and title, and
+  leaving render mode restores the cursor shape. `observe` and `control` on a
+  terminal clear it before the seed and after a respawn.
+- Snapshots keep hyperlinks, character sets and unfinished escape sequences. A
+  pane restarted after a daemon restart starts with default modes, pen
+  attributes and tab stops. The restore sequence no longer leaves history on the screen after a
+  narrowing resize, and it and the styled exports keep underline colors.
+- Images stay with their screen, their scroll region and their line in the
+  scrollback. Deleting an animated Kitty image frees its animation, and
+  animation frames count against the output memory budget.
+- A pending wrap ends on cursor homing, DECSTBM, DECOM, screen switches, autowrap
+  off, ED 0/2 and resizes that free the last column. A reflow keeps a saved
+  cursor's pending wrap.
+- ED 0, ED 1 and DECSED no longer leave soft-wrap flags on erased rows, VPA
+  follows origin mode, a clipped DECCRA keeps its rows aligned, selective erase
+  keeps protected wide characters whole, characters no longer combine across
+  rows, and RIS no longer loses a split sequence that follows it.
+- PTY: a child that exited by itself is reaped on drop and at the end of a
+  `with` block, a respawn is no longer disturbed by the previous child's reader,
+  and update waiters no longer miss the last wake-up.
+- Python: `debug_info()` and resizes no longer deadlock, a forked child that
+  inherits a `StreamingServer` no longer hangs, `wait_for_text(scrollback=True)`
+  also searches the screen, and Ctrl-C interrupts `wait_for_text()` and
+  `wait_for_update()`.
+- Python `StreamingServer`: viewer input follows respawns and is recorded, and
+  an invalid UTF-8 byte no longer withholds later output.
+- Coprocess output dropped past the 1 MiB backlog is logged, and splitting an
+  over-long line keeps multi-byte characters whole.
+- Streaming mux mirrors: the mirror is sized from the pane's grid, live mode,
+  title, pointer-shape and badge changes reach viewers, images arrive in order
+  and after a workspace switch, cursor-only output is no longer 200 ms late,
+  large screen frames fit the decoder limit, and a paste into a program that is
+  not reading no longer freezes every viewer.
+- Streaming: the last output is delivered before `Shutdown`, a timed-out upload
+  no longer blocks later uploads, and evicted images and a previous pane's
+  directory no longer linger in mirror state.
+- `par-term-streamer`: HTTPS starts when `--host` is a name such as `localhost`,
+  a macro blocked on input no longer prevents shutdown, macro mode handles
+  SIGTERM and SIGHUP, macro delays are no longer waited twice or affected by
+  wall-clock steps, system statistics use one collector and reach macro and mux
+  viewers, `pane_create` no longer stalls other connections, undecodable frames
+  close with 1007 or 1009 under `--enable-http` too, and HTTP and HTTPS sockets
+  set `TCP_NODELAY`.
+- Web terminal: a refresh or reconnect no longer leaves stale text or the wrong
+  screen buffer, hidden tabs no longer queue output without limit, and the
+  on-screen arrow, Home and End keys follow application cursor mode.
+- Shell integration: bash keeps an existing DEBUG trap and `PROMPT_COMMAND`
+  hooks, nested shells keep their own prompt, and a command hidden from history
+  is not named after an earlier one. zsh keeps all hooks under `ksharrays`.
+
 ## [0.102.0] - 2026-12-23
 
 ### Breaking
