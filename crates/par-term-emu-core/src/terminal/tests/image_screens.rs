@@ -131,6 +131,7 @@ fn an_image_keeps_its_line_at_a_full_scrollback() {
             term.process(b"\x1b[3;1HMARK");
             term.process(&image(1));
             term.process(b"\x1b[4;1H");
+            let mut seen = false;
             for _ in 0..4 {
                 term.process(step.as_bytes());
                 let Some(graphic) = term.all_scrollback_graphics().first() else {
@@ -140,7 +141,41 @@ fn an_image_keeps_its_line_at_a_full_scrollback() {
                 let line = term.grid().scrollback_line(row).unwrap();
                 let text: String = line.iter().take(4).map(|c| c.c).collect();
                 assert_eq!(text, "MARK", "capacity {capacity}, {step:?}");
+                seen = true;
             }
+            // MARK stays in the scrollback for two more steps of one line,
+            // and one of three lines, unless it holds fewer lines than that.
+            assert!(seen, "capacity {capacity}, {step:?}");
         }
+    }
+}
+
+#[test]
+fn an_image_starting_above_a_scroll_region_is_left_alone() {
+    let mut term = Terminal::with_scrollback(20, 8, 50);
+    let pixels = "A".repeat(427) + "=";
+    term.process(format!("\x1b_Ga=T,f=32,s=1,v=80,i=1,q=2,C=1;{pixels}\x1b\\").as_bytes());
+    term.process(b"\x1b[3;6r\x1b[6;1H\n\n");
+    assert_eq!(shown(&term), [(1, 0, 0)]);
+}
+
+/// A tall image is kept beside the line it started on, however it left.
+#[test]
+fn a_tall_image_enters_the_scrollback_beside_its_first_line() {
+    for step in ["\n", "\x1b[8S"] {
+        let mut term = Terminal::with_scrollback(20, 8, 500);
+        term.process(b"MARK\x1b[1;6H");
+        let pixels = "A".repeat(427) + "=";
+        term.process(format!("\x1b_Ga=T,f=32,s=1,v=80,i=1,q=2,C=1;{pixels}\x1b\\").as_bytes());
+        term.process(b"\x1b[8;1H");
+        let rows = term.all_graphics()[0].height_in_rows(1, 2);
+        term.process(step.repeat(rows).as_bytes());
+        let graphic = term
+            .all_scrollback_graphics()
+            .first()
+            .expect("scrolled off");
+        let line = term.grid().scrollback_line(graphic.scrollback_row.unwrap());
+        let text: String = line.unwrap().iter().take(4).map(|c| c.c).collect();
+        assert_eq!(text, "MARK", "{step:?}");
     }
 }
