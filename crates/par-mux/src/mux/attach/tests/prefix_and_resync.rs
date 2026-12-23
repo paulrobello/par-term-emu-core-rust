@@ -637,3 +637,76 @@ pub(super) fn test_dead_conn(tag: &str) -> conn::AttachConn {
         }
     }
 }
+
+/// The status draw leaves the pane's scroll region, margins and origin mode
+/// on the host as the pane set them, so both screens scroll alike.
+#[test]
+fn the_status_draw_keeps_the_panes_margins() {
+    use par_term_emu_core::terminal::Terminal;
+    let lines: String = (1..=23)
+        .map(|n| format!("\x1b[{n};1Hline {n:02}"))
+        .collect();
+    for (tag, setup) in [
+        ("region", "\x1b[3;10r\x1b[10;1H"),
+        ("origin", "\x1b[3;10r\x1b[?6h\x1b[8;4H"),
+        ("margins", "\x1b[3;10r\x1b[?69h\x1b[3;30s\x1b[10;5H"),
+        ("reset", "\x1b[r\x1b[23;1H"),
+        // A region reaching the status row is held to the pane's rows.
+        ("tall", "\x1b[1;24r\x1b[23;1H"),
+    ] {
+        let (_rx, mut session) = scripted_passthrough(&format!("pt-margins-{tag}"), &[]);
+        session.emulator = render::PaneEmulator::new(40, 23);
+        let mut pane = Terminal::new(40, 23);
+        let mut host = Terminal::new(40, 24);
+        let stream = format!("{lines}{setup}");
+        session.emulator.feed(stream.as_bytes());
+        pane.process(stream.as_bytes());
+        // The host starts with the row reserved, as a replay leaves it.
+        host.process(b"\x1b[1;23r\x1b[H");
+        host.process(stream.as_bytes());
+        if tag == "tall" {
+            host.process(b"\x1b[1;24r\x1b[23;1H");
+        }
+
+        host.process(&session.status_draw_bytes(24, 40));
+        for terminal in [&mut pane, &mut host] {
+            terminal.process(b"\nA\r\nB");
+        }
+        let rows = |terminal: &Terminal| {
+            terminal
+                .content()
+                .lines()
+                .take(23)
+                .map(|line| line.trim_end().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&host), rows(&pane), "{tag}");
+    }
+}
+
+/// The status draw leaves the cursor the pane saved, and its pen, as they
+/// were.
+#[test]
+fn the_status_draw_keeps_the_panes_saved_cursor() {
+    use par_term_emu_core::terminal::Terminal;
+    let (_rx, mut session) = scripted_passthrough("pt-saved", &[]);
+    session.emulator = render::PaneEmulator::new(40, 23);
+    let mut pane = Terminal::new(40, 23);
+    let mut host = Terminal::new(40, 24);
+    // Save at one place with one pen, then move and change the pen.
+    let stream = "\x1b[5;7H\x1b[1;34m\x1b7\x1b[12;2H\
+        \x1b[0;3;4:3;38;5;200;48;2;1;2;3;58;5;9m";
+    session.emulator.feed(stream.as_bytes());
+    pane.process(stream.as_bytes());
+    host.process(b"\x1b[1;23r\x1b[H");
+    host.process(stream.as_bytes());
+
+    host.process(&session.status_draw_bytes(24, 40));
+    for terminal in [&mut pane, &mut host] {
+        terminal.process(b"now\x1b8then");
+    }
+    for row in 0..23 {
+        let cells = |terminal: &Terminal| terminal.active_grid().row(row).map(<[_]>::to_vec);
+        assert_eq!(cells(&host), cells(&pane), "row {row}");
+    }
+}
