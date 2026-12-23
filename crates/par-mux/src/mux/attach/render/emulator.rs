@@ -26,6 +26,8 @@ pub struct PaneEmulator {
     /// History rows the resizes pushed under the scroll hold, for the next
     /// replay to report with its own.
     resize_pushed: usize,
+    /// Read a `t=t` image file and leave it: another terminal draws it.
+    retain_temp_files: bool,
 }
 
 impl PaneEmulator {
@@ -42,17 +44,18 @@ impl PaneEmulator {
             hold_scroll: false,
             resized: false,
             resize_pushed: 0,
+            retain_temp_files: false,
         }
     }
 
     /// Passthrough's shadow of a pane. The host terminal gets the pane's
     /// bytes itself and reads a temp-file image from them, so the shadow
-    /// must not read it: reading deletes the file.
+    /// reads it too, to move its cursor as the host does, and leaves the
+    /// file in place.
     pub(crate) fn shadow(cols: u16, rows: u16) -> Self {
         let mut emulator = Self::new(cols, rows);
-        emulator
-            .term
-            .set_allow_file_media(par_term_emu_core::graphics::kitty::FileMediaMode::Off);
+        emulator.retain_temp_files = true;
+        emulator.term.set_retain_kitty_temp_files(true);
         emulator
     }
 
@@ -154,7 +157,7 @@ impl PaneEmulator {
         term.set_xterm_resize(self.term.xterm_resize());
         term.set_title(self.term.title().to_string());
         term.set_clipboard(self.term.get_clipboard());
-        term.set_allow_file_media(self.term.allow_file_media());
+        term.set_retain_kitty_temp_files(self.retain_temp_files);
 
         let history = self.term.active_grid().scrollback_len();
         let was_alt = self.term.is_alt_screen_active();

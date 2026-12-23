@@ -693,3 +693,31 @@ fn a_shadow_leaves_a_temp_file_image_for_the_host() {
     }
     assert_eq!(lost, Vec::<&str>::new());
 }
+
+/// The shadow follows a temp-file image as the host does: the cursor, which
+/// the status draw puts the host's back at, ends below it.
+#[test]
+fn a_shadow_follows_a_temp_file_image_and_keeps_the_file() {
+    use base64::Engine as _;
+    let (_rx, mut session) = scripted_passthrough("pt-tempcursor", &[]);
+    let mut dirty = StatusDirty(false);
+    let mut check = |session: &mut Session, tag: &str| {
+        let file = std::env::temp_dir().join(format!(
+            "tty-graphics-protocol-{tag}-{}",
+            std::process::id()
+        ));
+        std::fs::write(&file, vec![0u8; 10 * 100 * 4]).expect("temp image");
+        let path =
+            base64::engine::general_purpose::STANDARD.encode(file.to_str().expect("utf-8 path"));
+        let image = format!("\x1b[H\x1b_Ga=T,t=t,f=32,s=10,v=100;{path}\x1b\\");
+        session.handle_event(&output("%0", image.as_bytes()), &mut dirty);
+        let row = session.emulator.terminal().cursor().row;
+        let kept = file.exists();
+        let _ = std::fs::remove_file(&file);
+        assert!(row >= 4, "{tag}: the cursor is at row {row}");
+        assert!(kept, "{tag}: the file is gone");
+    };
+    check(&mut session, "cursor-shown");
+    session.redraw_at_grid((90, 30), true);
+    check(&mut session, "cursor-redrawn");
+}
