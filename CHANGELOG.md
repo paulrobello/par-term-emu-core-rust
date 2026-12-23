@@ -61,7 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming and par-mux: an upload can carry the cell a file was dropped on
   (`drop_col` and `drop_row` on `upload_commit`, `-D <col>,<row>` on
   `upload-commit`). A pane with drop-target reporting on gets the report and the
-  path in that order in one write.
+  path in that order in one write. `drop_cell_supported` in the `connected`
+  message says whether the streamer and its daemon honour the cell.
 - par-mux: `reload-config` names each unknown key and invalid value it ignored.
   (IMP-012)
 

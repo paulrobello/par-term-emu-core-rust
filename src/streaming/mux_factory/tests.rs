@@ -1966,6 +1966,73 @@ fn an_uploads_drop_report_precedes_its_path_without_the_input_connection() {
     }
 }
 
+/// The handshake claims drop-cell support only for a daemon that advertises
+/// it, and a mirror does not carry the claim over to an older daemon that
+/// takes the socket.
+#[test]
+fn the_handshake_claims_drop_cells_only_for_a_daemon_that_takes_them() {
+    use interprocess::TryClone as _;
+    use std::io::{BufRead, BufReader};
+
+    fn supported(session: &StreamSessionState, readonly: bool) -> Option<bool> {
+        let ServerMessage::Connected {
+            drop_cell_supported,
+            ..
+        } = session.build_connect_message("viewer", readonly, false)
+        else {
+            panic!("not a Connected message");
+        };
+        drop_cell_supported
+    }
+
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (_dir, socket, serving, control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+    assert_eq!(supported(&session, false), Some(true));
+    assert_eq!(
+        supported(&session, true),
+        Some(false),
+        "a read-only viewer cannot upload"
+    );
+
+    let id = session.id.clone();
+    drop(control);
+    drop(serving);
+    wait("the mirror to end with its daemon", || {
+        server
+            .get_session(&id)
+            .map(|_| "still registered".to_string())
+    });
+
+    let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+    let older = std::thread::spawn(move || {
+        let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
+        let mut writer = stream.try_clone().expect("clone socket");
+        for (i, line) in BufReader::new(stream).lines().enumerate() {
+            let Ok(line) = line else { break };
+            let (body, ok) = match line.as_str() {
+                "version" => ("0.101.0", true),
+                "list-commands" => ("upload-begin\nupload-commit targeted", true),
+                "list-panes" => ("%0", true),
+                l if l.starts_with("pane-info") => ("%0 @1 80x24", true),
+                l if l.starts_with("refresh-client") => ("OLDER", true),
+                _ => ("unknown command", false),
+            };
+            let reply = crate::mux::emit_block(i as u32, body, ok);
+            if writer.write_all(reply.as_bytes()).is_err() {
+                break;
+            }
+        }
+    });
+    let session = mirror(&server, "%0");
+    assert!(has_line(&session.terminal.read().content(), "OLDER"));
+    assert_eq!(supported(&session, false), Some(false));
+    assert!(server.close_session(&session.id, "test cleanup".into()));
+    older.join().expect("older daemon thread");
+}
+
 /// ST-003: upload state belongs to the connection that received
 /// `upload_started`. A second viewer of the same pane can neither feed
 /// bytes into, nor commit, the first viewer's upload; the owner's

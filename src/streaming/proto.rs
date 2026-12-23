@@ -1079,6 +1079,7 @@ mod tests {
             cwd_is_local: None,
             pane_resize_reflow: None,
             cell_borders: None,
+            drop_cell_supported: None,
         };
         let encoded = encode_server_message(&msg).unwrap();
         let decoded = decode_server_message(&encoded).unwrap();
@@ -1426,6 +1427,7 @@ mod tests {
             .cwd_hostname(Some("mirror-host".to_string()))
             .cwd_is_local(Some(false))
             .pane_resize_reflow(Some(true))
+            .drop_cell_supported(Some(true))
             .build();
         let encoded = encode_server_message(&msg).unwrap();
         let decoded = decode_server_message(&encoded).unwrap();
@@ -1447,6 +1449,7 @@ mod tests {
             cwd_hostname,
             cwd_is_local,
             pane_resize_reflow,
+            drop_cell_supported,
             ..
         } = decoded
         else {
@@ -1472,6 +1475,7 @@ mod tests {
         assert_eq!(cwd_hostname, Some("mirror-host".to_string()));
         assert_eq!(cwd_is_local, Some(false));
         assert_eq!(pane_resize_reflow, Some(true));
+        assert_eq!(drop_cell_supported, Some(true));
     }
 
     #[test]

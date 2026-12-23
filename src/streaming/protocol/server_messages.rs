@@ -286,6 +286,17 @@ pub enum ServerMessage {
             pydict(nested)
         )]
         cell_borders: Option<CellBorderUpdate>,
+        /// An `upload_commit`'s drop cell on this connection reaches a pane
+        /// that asked for drop reports. `None` = field absent, unsupported.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(
+            all(
+                any(feature = "python", feature = "python-test"),
+                feature = "streaming"
+            ),
+            pydict(encode_skip)
+        )]
+        drop_cell_supported: Option<bool>,
     },
 
     /// Screen refresh response (full screen content)
@@ -1137,6 +1148,9 @@ pub struct ConnectedBuilder {
     /// The cell borders of `initial_screen`; `None` (the session holds no
     /// borders) leaves the field absent on the wire
     pub cell_borders: Option<CellBorderUpdate>,
+    /// An upload's drop cell is honoured on this connection; `None` leaves
+    /// the field absent on the wire
+    pub drop_cell_supported: Option<bool>,
 }
 
 impl ConnectedBuilder {
@@ -1253,6 +1267,13 @@ impl ConnectedBuilder {
         self
     }
 
+    /// Set whether an upload's drop cell is honoured; `None` leaves the
+    /// field absent on the wire
+    pub fn drop_cell_supported(mut self, supported: Option<bool>) -> Self {
+        self.drop_cell_supported = supported;
+        self
+    }
+
     /// Finish and produce the `Connected` message
     pub fn build(self) -> ServerMessage {
         ServerMessage::Connected {
@@ -1274,6 +1295,7 @@ impl ConnectedBuilder {
             cwd_is_local: self.cwd_is_local,
             pane_resize_reflow: self.pane_resize_reflow,
             cell_borders: self.cell_borders,
+            drop_cell_supported: self.drop_cell_supported,
         }
     }
 }

@@ -17,7 +17,7 @@ use crate::streaming::protocol::{
 use crate::terminal::Terminal;
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
@@ -487,6 +487,9 @@ pub struct StreamSessionState {
     /// sessions and mux sessions whose daemon predates the pane-info cwd
     /// tokens.
     pub(crate) mux_cwd: Mutex<Option<(String, Option<String>)>>,
+    /// The daemon behind this session takes an upload's drop cell. A mirror
+    /// does not outlive its daemon connection, so this cannot go stale.
+    pub(crate) drop_cells: AtomicBool,
     /// Cumulative output text the producer has applied to `terminal`,
     /// advanced under the terminal's write lock so a snapshot read under
     /// that lock sees it exact. `None` for sessions whose producer does not
@@ -561,6 +564,7 @@ impl StreamSessionState {
             graphics_panes: RwLock::new(None),
             connected_pane: RwLock::new(None),
             mux_cwd: Mutex::new(None),
+            drop_cells: AtomicBool::new(false),
             output_applied: RwLock::new(None),
             output_sent: Mutex::new(0),
             upload_owner: parking_lot::Mutex::new(None),
@@ -962,6 +966,7 @@ impl StreamSessionState {
             // The borders of `initial_screen`, read under the same lock
             // as the screen; absent when the session holds none.
             .cell_borders(Self::border_snapshot_locked(&terminal))
+            .drop_cell_supported(Some(self.drop_cells.load(Ordering::Relaxed) && !readonly))
             .build();
         (message, applied, pending)
     }

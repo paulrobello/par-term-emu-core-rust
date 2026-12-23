@@ -179,6 +179,7 @@ SERVER_CASES = [
             "cwd_hostname": None,
             "cwd_is_local": None,
             "pane_resize_reflow": None,
+            "drop_cell_supported": None,
         },
     ),
     (
@@ -201,6 +202,7 @@ SERVER_CASES = [
             "cwd_hostname": None,
             "cwd_is_local": None,
             "pane_resize_reflow": None,
+            "drop_cell_supported": None,
         },
     ),
     ("error", {"message": "boom", "code": "E42"}, {"message": "boom", "code": "E42"}),

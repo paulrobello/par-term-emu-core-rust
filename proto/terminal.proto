@@ -393,6 +393,9 @@ message Connected {
   // bordered screen and scrollback row, taken with the screen. Absent when
   // the session holds no borders or the server predates the side channel.
   optional CellBorderUpdate cell_borders = 18;
+  // An upload_commit's drop_col and drop_row on this connection reach a pane
+  // that asked for drop reports; absent = unsupported
+  optional bool drop_cell_supported = 19;
 }
 
 // Full screen refresh response

@@ -437,6 +437,9 @@ impl SessionFactory for MuxSessionFactory {
             *link.session.write() = Some(Arc::downgrade(session));
             *session.output_applied.write() = Some(Arc::clone(&link.output_applied));
             *session.graphics_panes.write() = Some(Arc::clone(&link.graphics_panes));
+            session
+                .drop_cells
+                .store(link.drop_commits, Ordering::Relaxed);
             if link.follows_active {
                 *session.connected_pane.write() = Some(link.shared_pane());
             }
