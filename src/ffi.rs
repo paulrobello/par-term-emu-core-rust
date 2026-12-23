@@ -3431,7 +3431,7 @@ mod embedder_surface_tests {
         // SAFETY: `input` is valid for its length.
         unsafe { ptec_terminal_feed(&mut term, input.as_ptr(), input.len() as u32) };
         assert!(seen.iter().any(|(kind, payload)| {
-            *kind == TermEventKind::ScreenCleared as u16
+            *kind == event_kind_code(&TerminalEventKind::ScreenCleared)
                 && payload.contains("\"include_scrollback\"")
         }));
     }
