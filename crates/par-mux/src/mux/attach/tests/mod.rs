@@ -297,7 +297,10 @@ fn scripted_passthrough(
             }
             let reply = match trimmed {
                 "version" => "9.9.9+deadbeef".to_string(),
-                "list-commands" => "list-commands\nfeatures replay-held-state\n".to_string(),
+                "list-commands" => table
+                    .get("list-commands")
+                    .cloned()
+                    .unwrap_or_else(|| "list-commands\nfeatures replay-held-state\n".to_string()),
                 other => table.get(other).cloned().unwrap_or_default(),
             };
             number += 1;
