@@ -435,6 +435,9 @@ impl Drain {
             pane_prefix,
             line,
         ) else {
+            if let Some((cols, rows)) = self.reply_scan.size.take() {
+                self.resize_mirror(cols, rows);
+            }
             if std::mem::take(&mut self.reply_scan.failed) {
                 self.reseed.failed();
             }
@@ -581,15 +584,22 @@ impl Drain {
         forward_pane_events(&self.link, &self.server, &self.session_id, events);
     }
 
-    /// Re-fit the mirror to the window's new layout, or mark the link dead
-    /// when the layout no longer holds the pane.
+    /// Ask for the pane's size after a layout change, or mark the link dead
+    /// when the layout no longer holds the pane. The layout's rectangle is
+    /// not the pane's grid: borders and zoom change that without moving it
+    /// (STREAMSTATE-01). The reply is ordered with `%output`.
     fn on_layout_change(&mut self, window_layout: &str) {
-        let Some((cols, rows)) = pane_size_in_layout(window_layout, self.link.pane()) else {
+        if pane_size_in_layout(window_layout, self.link.pane()).is_none() {
             // The window's new layout no longer holds the
             // pane: it was killed or reaped.
             self.link.alive.store(false, Ordering::Relaxed);
             return;
-        };
+        }
+        self.next_status = Instant::now();
+    }
+
+    /// Re-fit the mirror to the grid the daemon reports for its pane.
+    fn resize_mirror(&mut self, cols: usize, rows: usize) {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
         let dispatch_batch = {
@@ -657,6 +667,10 @@ struct ReplyScan {
     seed: Option<(Vec<String>, u64)>,
     /// An `%error` reply just ended.
     failed: bool,
+    /// The pane grid of the last row read in the open reply.
+    row_size: Option<(usize, usize)>,
+    /// The pane grid a finished `pane-info` reply reported.
+    size: Option<(usize, usize)>,
 }
 
 impl ReplyScan {
@@ -680,6 +694,7 @@ impl ReplyScan {
         if line.starts_with("%begin") {
             self.in_reply = true;
             self.body.clear();
+            self.row_size = None;
             return None;
         }
         if !self.in_reply {
@@ -693,6 +708,8 @@ impl ReplyScan {
                 .and_then(|value| value.parse().ok());
             if let Some(stamp) = stamp {
                 self.seed = Some((std::mem::take(&mut self.body), stamp));
+            } else if self.body.len() == 1 {
+                self.size = self.row_size.take();
             }
         } else if line.starts_with("%error") {
             self.in_reply = false;
@@ -705,7 +722,9 @@ impl ReplyScan {
                 self.body.join(" | ")
             );
         } else {
-            if let Some(update) = apply_polled_row(link, &line, pane_prefix) {
+            let row = apply_polled_row(link, &line, pane_prefix);
+            self.row_size = row.size;
+            if let Some(update) = row.cwd {
                 if let Some(server) = upgrade_server(server) {
                     server.send_to_session(session_id, cwd_changed_message(&update));
                 }
@@ -1405,6 +1424,17 @@ pub(super) mod tests {
             self.daemon.flush().expect("daemon flush");
         }
 
+        /// What a daemon sends for a resize: the layout, then the reply to
+        /// the size query the drain answers it with.
+        fn resize_pane(&mut self, cols: usize, rows: usize) {
+            self.send(&[
+                &format!("%layout-change @0 f00d,{cols}x{rows},0,0,1 f00d,{cols}x{rows},0,0,1 *"),
+                "%begin 0 5 1",
+                &format!("%1 @0 {cols}x{rows}"),
+                "%end 0 5 1",
+            ]);
+        }
+
         /// Send `lines` then `%exit`, and wait for the drain to observe the
         /// exit: every earlier line has been applied by then.
         fn run(&mut self, lines: &[&str]) {
@@ -1678,6 +1708,9 @@ pub(super) mod tests {
             // Another window's layout is ignored.
             "%layout-change @9 abc,10x10,0,0,1 abc,10x10,0,0,1 *",
             "%layout-change @0 abc,100x30,0,0,1 abc,100x30,0,0,1 *",
+            "%begin 0 5 1",
+            "%1 @0 100x30",
+            "%end 0 5 1",
         ]);
         h.wait_for("the layout refit", |h| {
             h.link.terminal.read().size() == (100, 30)
@@ -1694,6 +1727,9 @@ pub(super) mod tests {
         h.run(&[
             "%output %1 before",
             "%layout-change @0 abc,100x30,0,0,1 abc,100x30,0,0,1 *",
+            "%begin 0 5 1",
+            "%1 @0 100x30",
+            "%end 0 5 1",
             "%output %1 after",
         ]);
         let Sink::Buffering(chunks) = &*h.link.sink.lock() else {
@@ -1794,10 +1830,6 @@ pub(super) mod tests {
             format!("%output %1 gen={stamp} {escaped}")
         }
 
-        fn layout_line(cols: usize, rows: usize) -> String {
-            format!("%layout-change @0 f00d,{cols}x{rows},0,0,1 f00d,{cols}x{rows},0,0,1 *")
-        }
-
         /// What a viewer joining at 80x24 makes of the chunks sent so far.
         fn viewer_of(h: &DrainHarness, seed: &str) -> Terminal {
             let mut viewer = Terminal::with_scrollback(80, 24, 100);
@@ -1830,11 +1862,13 @@ pub(super) mod tests {
                 pane.resize(size.0, size.1);
                 pane.process(output.as_bytes());
             }
-            let mut lines = [output_line(output, 2), layout_line(size.0, size.1)];
             if output_first_in_pane {
-                lines.reverse();
+                h.resize_pane(size.0, size.1);
+                h.send(&[&output_line(output, 2)]);
+            } else {
+                h.send(&[&output_line(output, 2)]);
+                h.resize_pane(size.0, size.1);
             }
-            h.send(&[&lines[0], &lines[1]]);
             h.wait_for("both applied", |h| h.chunks().len() == 2);
             assert_ne!(
                 h.link.terminal.read().content(),
@@ -1880,7 +1914,7 @@ pub(super) mod tests {
             let seed = numbered(40) + "$ ";
             let (mut h, mut pane) = resize_rig(&seed);
             pane.resize(80, 10);
-            h.send(&[&layout_line(80, 10)]);
+            h.resize_pane(80, 10);
             h.reseed_request(Duration::from_secs(10))
                 .expect("a re-seed");
             h.reply_seed(&pane, 5);
@@ -1901,7 +1935,7 @@ pub(super) mod tests {
             for (step, (rows, chunks)) in [(24, 2), (10, 3), (12, 4)].into_iter().enumerate() {
                 let stamp = step as u64 + 5;
                 pane.resize(40, rows);
-                h.send(&[&layout_line(40, rows)]);
+                h.resize_pane(40, rows);
                 h.reseed_request(Duration::from_secs(10))
                     .expect("a re-seed");
                 h.reply_seed(&pane, stamp);
@@ -1952,7 +1986,7 @@ pub(super) mod tests {
                             .contains("cell-border"));
                     }
                     pane.resize(80, 10);
-                    h.send(&[&layout_line(80, 10)]);
+                    h.resize_pane(80, 10);
                     h.reseed_request(Duration::from_secs(10))
                         .expect("a re-seed");
                     h.reply_seed(&pane, 5);
@@ -1987,7 +2021,8 @@ pub(super) mod tests {
         #[test]
         fn a_burst_that_ends_at_the_starting_size_still_asks() {
             let (mut h, _pane) = resize_rig("$ ");
-            h.send(&[&layout_line(80, 12), &layout_line(80, 24)]);
+            h.resize_pane(80, 12);
+            h.resize_pane(80, 24);
             assert!(h.reseed_request(Duration::from_secs(10)).is_some());
             h.run(&[]);
         }
@@ -2003,7 +2038,7 @@ pub(super) mod tests {
             let process = format!("{:?}", h.link.target.lock().process);
             pane.resize(80, 10);
             pane.process(b"new\x1b[?2026h");
-            h.send(&[&layout_line(80, 10)]);
+            h.resize_pane(80, 10);
             h.reseed_request(Duration::from_secs(10))
                 .expect("a re-seed");
             h.reply_seed(&pane, 3);
@@ -2077,12 +2112,13 @@ pub(super) mod tests {
         #[test]
         fn a_failed_reseed_leaves_the_mirror_usable() {
             let (mut h, _pane) = resize_rig("$ ");
-            h.send(&[&layout_line(80, 10)]);
+            h.resize_pane(80, 10);
             h.reseed_request(Duration::from_secs(10))
                 .expect("a re-seed");
             h.send(&["%begin 0 9 1", "no such pane: %1", "%error 0 9 1"]);
             // The next resize is not held back by the failed request.
-            h.send(&[&layout_line(80, 10), &layout_line(80, 12)]);
+            h.resize_pane(80, 10);
+            h.resize_pane(80, 12);
             h.reseed_request(Duration::from_secs(5))
                 .expect("a re-seed after a failed one");
             h.run(&[&output_line("after", 2)]);
