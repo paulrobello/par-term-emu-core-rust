@@ -239,8 +239,15 @@ impl From<&crate::graphics::TerminalGraphic> for PyGraphic {
 }
 
 /// Image protocol
-#[pyclass(name = "ImageProtocol", from_py_object)]
-#[derive(Clone)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "ImageProtocol",
+    frozen,
+    eq,
+    hash,
+    from_py_object
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PyImageProtocol {
     /// Sixel graphics.
     Sixel,
@@ -251,8 +258,15 @@ pub enum PyImageProtocol {
 }
 
 /// Image format
-#[pyclass(name = "ImageFormat", from_py_object)]
-#[derive(Clone)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "ImageFormat",
+    frozen,
+    eq,
+    hash,
+    from_py_object
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PyImageFormat {
     /// PNG image.
     PNG,
@@ -379,6 +393,10 @@ impl From<&crate::terminal::InlineImage> for PyInlineImage {
         }
     }
 }
+
+crate::python_bindings::common::impl_enum_reduce!(PyImageProtocol);
+
+crate::python_bindings::common::impl_enum_reduce!(PyImageFormat);
 
 /// Registers this module's pyclasses on the `_native` module (ENH-054).
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

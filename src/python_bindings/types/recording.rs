@@ -5,7 +5,11 @@
 use pyo3::prelude::*;
 
 /// Coprocess configuration (constructable from Python)
-#[pyclass(name = "CoprocessConfig", from_py_object)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "CoprocessConfig",
+    from_py_object
+)]
 #[derive(Clone)]
 pub struct PyCoprocessConfig {
     /// Command to execute
@@ -75,6 +79,37 @@ impl PyCoprocessConfig {
             restart_policy: restart_policy.to_string(),
             restart_delay_ms,
         })
+    }
+
+    /// Pickle and copy support.
+    #[allow(clippy::type_complexity)]
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> (
+        Bound<'py, pyo3::types::PyType>,
+        (
+            String,
+            Vec<String>,
+            Option<String>,
+            std::collections::HashMap<String, String>,
+            bool,
+            String,
+            u64,
+        ),
+    ) {
+        let this = slf.borrow().clone();
+        (
+            slf.get_type(),
+            (
+                this.command,
+                this.args,
+                this.cwd,
+                this.env,
+                this.copy_terminal_output,
+                this.restart_policy,
+                this.restart_delay_ms,
+            ),
+        )
     }
 
     /// Set the restart policy

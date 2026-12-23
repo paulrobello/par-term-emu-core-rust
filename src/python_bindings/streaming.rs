@@ -17,7 +17,11 @@ type ResizeReceiver =
 
 /// Python wrapper for StreamingConfig
 #[cfg(feature = "streaming")]
-#[pyclass(name = "StreamingConfig", from_py_object)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "StreamingConfig",
+    from_py_object
+)]
 pub struct PyStreamingConfig {
     inner: StreamingConfig,
 }
@@ -115,6 +119,82 @@ impl PyStreamingConfig {
                 allow_legacy_password_hashes,
             },
         })
+    }
+
+    /// An independent copy, credentials and TLS key included.
+    fn __copy__(&self) -> Self {
+        self.clone()
+    }
+
+    /// Same as `__copy__`: the config holds no Python objects.
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
+
+    /// Pickle support. Refused while an API key or TLS key is set, so a
+    /// pickle never carries a credential.
+    #[allow(clippy::type_complexity)]
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyType>,
+        Bound<'py, pyo3::types::PyTuple>,
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        {
+            let this = slf.borrow();
+            if this.inner.api_key.is_some()
+                || this.inner.tls.is_some()
+                || this.inner.http_basic_auth.is_some()
+            {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "cannot pickle a StreamingConfig that holds credentials; \
+                     use copy.copy, or clear api_key and TLS first",
+                ));
+            }
+        }
+        // Constructor order.
+        let args = [
+            "max_clients",
+            "send_initial_screen",
+            "keepalive_interval",
+            "default_read_only",
+            "initial_cols",
+            "initial_rows",
+            "enable_http",
+            "web_root",
+            "max_clients_per_session",
+            "input_rate_limit_bytes_per_sec",
+            "enable_system_stats",
+            "system_stats_interval_secs",
+            "api_key",
+            "allow_api_key_in_query",
+            "allowed_origins",
+            "kitty_file_media",
+            "allow_pane_create",
+            "csp_connect_origins",
+            "allow_legacy_password_hashes",
+        ]
+        .iter()
+        .map(|name| slf.getattr(*name))
+        .collect::<PyResult<Vec<_>>>()?;
+        let state = pyo3::types::PyDict::new(slf.py());
+        for name in ["max_sessions", "session_idle_timeout"] {
+            state.set_item(name, slf.getattr(name)?)?;
+        }
+        Ok((
+            slf.get_type(),
+            pyo3::types::PyTuple::new(slf.py(), args)?,
+            state,
+        ))
+    }
+
+    /// Restore the fields the constructor does not take.
+    fn __setstate__(slf: &Bound<'_, Self>, state: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
+        for (name, value) in state.iter() {
+            slf.setattr(name.cast::<pyo3::types::PyString>()?, value)?;
+        }
+        Ok(())
     }
 
     /// Get the maximum number of clients
@@ -1808,7 +1888,7 @@ impl PyStreamingServer {
 /// Placeholder `StreamingConfig` for builds without the `streaming` feature;
 /// its constructor always raises `RuntimeError`.
 #[cfg(not(feature = "streaming"))]
-#[pyclass(name = "StreamingConfig")]
+#[pyclass(module = "par_term_emu_core_rust._native", name = "StreamingConfig")]
 pub struct PyStreamingConfig;
 
 #[cfg(not(feature = "streaming"))]

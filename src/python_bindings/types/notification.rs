@@ -343,7 +343,11 @@ impl From<&crate::terminal::NotificationEvent> for PyNotificationEvent {
 }
 
 /// Notification configuration
-#[pyclass(name = "NotificationConfig", from_py_object)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "NotificationConfig",
+    from_py_object
+)]
 #[derive(Clone)]
 pub struct PyNotificationConfig {
     /// Whether BEL triggers a desktop notification
@@ -374,6 +378,37 @@ impl PyNotificationConfig {
     #[new]
     fn new() -> Self {
         PyNotificationConfig::default()
+    }
+
+    /// Pickle and copy support.
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(
+        Bound<'py, pyo3::types::PyType>,
+        (),
+        Bound<'py, pyo3::types::PyDict>,
+    )> {
+        let state = pyo3::types::PyDict::new(slf.py());
+        for name in [
+            "bell_desktop",
+            "bell_sound",
+            "bell_visual",
+            "activity_enabled",
+            "activity_threshold",
+            "silence_enabled",
+            "silence_threshold",
+        ] {
+            state.set_item(name, slf.getattr(name)?)?;
+        }
+        Ok((slf.get_type(), (), state))
+    }
+
+    /// Restore the fields written by `__reduce__`.
+    fn __setstate__(slf: &Bound<'_, Self>, state: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
+        for (name, value) in state.iter() {
+            slf.setattr(name.cast::<pyo3::types::PyString>()?, value)?;
+        }
+        Ok(())
     }
 
     fn __repr__(&self) -> String {

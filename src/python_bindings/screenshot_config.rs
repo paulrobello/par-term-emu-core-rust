@@ -9,6 +9,7 @@
 //! one-off use.
 
 use pyo3::prelude::*;
+use pyo3::types::{PyTuple, PyType};
 
 use crate::screenshot::ScreenshotConfig;
 
@@ -29,7 +30,7 @@ pub(crate) fn unit_or(value: f64, default: f64) -> f64 {
 /// ``screenshot_to_file_config(path, config, scrollback_offset=0)`` instead of
 /// repeating the keyword arguments on every call.
 #[par_term_emu_derive::pyo3_get_all]
-#[pyclass(name = "ScreenshotConfig")]
+#[pyclass(module = "par_term_emu_core_rust._native", name = "ScreenshotConfig")]
 #[derive(Clone)]
 pub struct PyScreenshotConfig {
     /// Output image format: "png" | "jpeg" | "svg" | "bmp".
@@ -68,6 +69,35 @@ pub struct PyScreenshotConfig {
 
 #[pymethods]
 impl PyScreenshotConfig {
+    /// Pickle and copy support: the constructor arguments, in its order.
+    fn __reduce__<'py>(
+        slf: &Bound<'py, Self>,
+    ) -> PyResult<(Bound<'py, PyType>, Bound<'py, PyTuple>)> {
+        let fields = [
+            "format",
+            "font_path",
+            "font_size",
+            "include_scrollback",
+            "padding",
+            "quality",
+            "render_cursor",
+            "cursor_color",
+            "sixel_mode",
+            "link_color",
+            "bold_color",
+            "use_bold_color",
+            "bold_brightening",
+            "background_color",
+            "faint_text_alpha",
+            "minimum_contrast",
+        ];
+        let values = fields
+            .iter()
+            .map(|name| slf.getattr(*name))
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok((slf.get_type(), PyTuple::new(slf.py(), values)?))
+    }
+
     /// Create a screenshot config with defaults (QA-005).
     ///
     /// All arguments are optional keyword arguments; only set the ones you

@@ -2128,6 +2128,10 @@ Text underline styles.
 - `UnderlineStyle.Dotted`: Dotted underline
 - `UnderlineStyle.Dashed`: Dashed underline
 
+### Enum and config object protocols
+
+Every exported enum is hashable and survives `copy.copy`, `copy.deepcopy` and `pickle`. So do `WidthConfig`, `NotificationConfig`, `CoprocessConfig`, `ScreenshotConfig` and `StreamingConfig`, except that pickling a `StreamingConfig` that holds an API key or TLS key raises `TypeError` (copying one works).
+
 ### ProgressState
 
 Progress bar state (OSC 9;4).

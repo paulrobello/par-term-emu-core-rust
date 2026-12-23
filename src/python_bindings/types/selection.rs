@@ -68,8 +68,15 @@ impl PyDetectedItem {
 }
 
 /// Selection mode
-#[pyclass(name = "SelectionMode", from_py_object)]
-#[derive(Clone)]
+#[pyclass(
+    module = "par_term_emu_core_rust._native",
+    name = "SelectionMode",
+    frozen,
+    eq,
+    hash,
+    from_py_object
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PySelectionMode {
     /// Character-wise selection.
     Character,
@@ -145,6 +152,8 @@ impl From<&crate::terminal::RegexMatch> for PyRegexMatch {
         }
     }
 }
+
+crate::python_bindings::common::impl_enum_reduce!(PySelectionMode);
 
 /// Registers this module's pyclasses on the `_native` module (ENH-054).
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -104,6 +104,29 @@ pub type ScrollbackCell = (
     crate::python_bindings::types::PyAttributes,
 );
 
+/// `__reduce__` for a fieldless pyclass enum: pickle and copy look the member
+/// up by name on the class. The derived `Debug` name is the attribute name.
+macro_rules! impl_enum_reduce {
+    ($ty:ty) => {
+        #[pyo3::pymethods]
+        impl $ty {
+            fn __reduce__<'py>(
+                &self,
+                py: pyo3::Python<'py>,
+            ) -> pyo3::PyResult<(
+                pyo3::Bound<'py, pyo3::PyAny>,
+                (pyo3::Bound<'py, pyo3::types::PyType>, String),
+            )> {
+                use pyo3::types::{PyAnyMethods, PyModule};
+                use pyo3::PyTypeInfo;
+                let getattr = PyModule::import(py, "builtins")?.getattr("getattr")?;
+                Ok((getattr, (<$ty>::type_object(py), format!("{self:?}"))))
+            }
+        }
+    };
+}
+pub(crate) use impl_enum_reduce;
+
 /// Emit a pyclass `__repr__` dunder from a body closure (QA-008: the six
 /// hand-written `fn __repr__(&self) -> String` impls differed only in the
 /// body). Generates its own `#[pymethods]` block — pyo3 rejects macro
