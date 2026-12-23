@@ -583,15 +583,21 @@ async fn shutdown_ends_a_viewer_that_stopped_reading() {
     }
 }
 
-/// Send one frame to a fresh viewer and return the server's close code, or
-/// `None` when it answers a following ping instead of closing.
-async fn close_code_for(running: &Running, frame: Message) -> Option<u16> {
+/// Send one frame to a fresh viewer and return the server's close code. With
+/// `survives`, follow it with a ping and return `None` when that is answered.
+///
+/// Nothing may follow a frame that closes the connection: the server drops
+/// the socket with it unread, and the reset can destroy the close frame.
+async fn close_code_for(running: &Running, frame: Message, survives: bool) -> Option<u16> {
     let url = format!("ws://127.0.0.1:{}/ws", running.port);
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.expect("dial");
     ws.send(frame).await.expect("frame");
-    // An answered `ping` client message shows the connection survived.
-    let ping = crate::streaming::proto::encode_client_message(&ClientMessage::Ping).expect("ping");
-    let _ = ws.send(Message::Binary(ping.into())).await;
+    if survives {
+        // An answered `ping` client message shows the connection survived.
+        let ping =
+            crate::streaming::proto::encode_client_message(&ClientMessage::Ping).expect("ping");
+        ws.send(Message::Binary(ping.into())).await.expect("ping");
+    }
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(message)) = ws.next().await {
             match message {
@@ -642,7 +648,7 @@ async fn undecodable_frames_close_with_the_documented_code() {
         ];
         for (index, (frame, expected)) in cases.into_iter().enumerate() {
             assert_eq!(
-                close_code_for(&running, frame).await,
+                close_code_for(&running, frame, expected.is_none()).await,
                 expected,
                 "http={enable_http} case {index}"
             );
