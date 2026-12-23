@@ -398,3 +398,82 @@ async fn a_restarted_preset_session_runs_its_preset_again() {
     .await;
     assert!(restarted.is_ok(), "the preset did not return: {streamed:?}");
 }
+
+/// Start the server with exactly `args`, stdout piped.
+fn start(home: &std::path::Path, args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
+        .args(args)
+        .env("HOME", home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the server")
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port()
+}
+
+/// A named host must be listened on over HTTPS, not only over the others.
+#[tokio::test]
+async fn https_listens_on_a_named_host() {
+    let home = tempfile::tempdir().expect("home");
+    let cert = home.path().join("cert.pem");
+    let key = home.path().join("key.pem");
+    let made = Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=localhost"])
+        .args(["-addext", "subjectAltName=DNS:localhost"])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stderr(Stdio::null())
+        .status()
+        .expect("openssl");
+    assert!(made.success(), "openssl made no certificate");
+    let port = free_port().to_string();
+    let child = start(
+        home.path(),
+        &[
+            "--host",
+            "localhost",
+            "--port",
+            &port,
+            "--shell",
+            "/bin/sh",
+            "--enable-http",
+            "--tls-cert",
+            cert.to_str().expect("path"),
+            "--tls-key",
+            key.to_str().expect("path"),
+        ],
+    );
+    let mut server = Server(child, String::new());
+    let stdout = server.0.stdout.take().expect("stdout");
+    let (seen, banner) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line.contains("Press Ctrl+C") {
+                let _ = seen.send(());
+            }
+        }
+    });
+    banner
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the banner");
+    let address = format!("localhost:{port}");
+    let connected = tokio::time::timeout(Duration::from_secs(10), async {
+        while tokio::net::TcpStream::connect(&address).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(connected.is_ok(), "nothing listens on {address}");
+}

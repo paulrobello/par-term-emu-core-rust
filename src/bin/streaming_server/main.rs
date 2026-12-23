@@ -118,7 +118,7 @@ async fn run_mux_mode(
     config: StreamingConfig,
     theme: Theme,
     args: &Args,
-    pre_bound: Option<std::net::TcpListener>,
+    listener: std::net::TcpListener,
 ) -> anyhow::Result<()> {
     use par_term_emu_core_rust::streaming::{
         MuxPaneSelector, MuxSessionFactory, RosterWatcher, TreeWatcher,
@@ -168,11 +168,10 @@ async fn run_mux_mode(
     println!("  WebSocket: ws://{addr}{path}");
     println!("\nPress Ctrl+C to stop the server\n");
 
-    let handle = spawn_server_task(Arc::clone(&server), pre_bound);
-    wait_for_shutdown_signal().await?;
-    info!("Received shutdown signal");
+    let mut handle = spawn_server_task(Arc::clone(&server), listener);
+    let served = while_serving(&mut handle, wait_for_shutdown_signal()).await;
     stop_server(&server, handle, || {}).await;
-    Ok(())
+    served
 }
 
 /// Startup triage of the `--mux-socket` path (ST-007), run before any
@@ -285,6 +284,7 @@ async fn wait_for_shutdown_signal() -> Result<()> {
             .await
             .context("Failed to listen for Ctrl+C")?;
     }
+    info!("Received shutdown signal");
     Ok(())
 }
 
@@ -738,29 +738,41 @@ mod mux_socket_triage_tests {
     }
 }
 
-/// Run the streaming server on a background task until it is aborted. When
-/// the bootstrap bound the listener (ephemeral port, ST-023) the server
-/// serves that exact listener instead of re-binding.
+/// Run the streaming server on a background task until it is aborted, on the
+/// listener the bootstrap bound, so what the startup check accepted is what
+/// gets served.
 fn spawn_server_task(
     server: Arc<StreamingServer>,
-    pre_bound: Option<std::net::TcpListener>,
-) -> tokio::task::JoinHandle<()> {
+    listener: std::net::TcpListener,
+) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
-        let result = match pre_bound {
-            Some(listener) => server.start_with_listener(listener).await,
-            None => server.start().await,
-        };
-        if let Err(e) = result {
-            error!("Streaming server error: {}", e);
-        }
+        server
+            .start_with_listener(listener)
+            .await
+            .context("Streaming server error")
     })
+}
+
+/// Drive `until` while the server task runs. A server that ends first is an
+/// error: the process would otherwise stay up with no listener.
+async fn while_serving(
+    server: &mut tokio::task::JoinHandle<Result<()>>,
+    until: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::select! {
+        result = until => result,
+        served = server => {
+            served.context("the streaming server task failed")??;
+            anyhow::bail!("the streaming server stopped")
+        }
+    }
 }
 
 /// Announce the shutdown to every client, run `teardown`, give clients a
 /// moment to receive the shutdown message, then cancel the server task.
 async fn stop_server(
     server: &StreamingServer,
-    handle: tokio::task::JoinHandle<()>,
+    handle: tokio::task::JoinHandle<Result<()>>,
     teardown: impl FnOnce(),
 ) {
     info!("Shutting down...");
@@ -778,7 +790,7 @@ async fn run_mux_mode(
     _config: StreamingConfig,
     _theme: Theme,
     _args: &Args,
-    _pre_bound: Option<std::net::TcpListener>,
+    _listener: std::net::TcpListener,
 ) -> anyhow::Result<()> {
     anyhow::bail!("--mux-socket needs a par-term-streamer built with the `mux` feature")
 }
@@ -1078,12 +1090,11 @@ async fn run() -> Result<()> {
     info!("Creating streaming server on {}", addr);
 
     enforce_bind_security(&args, &addr, http_basic_auth.is_some(), use_tls)?;
-    // ST-023: bind once during bootstrap. For an ephemeral port the bound
-    // listener is kept and later served, so the banner's port is the port
-    // the server actually listens on.
-    let probe = preflight_bind(&addr)?;
-    let pre_bound = if args.port == 0 {
-        let bound = probe
+    // ST-023: bind once during bootstrap and serve that listener. For an
+    // ephemeral port the banner then names the port the server listens on.
+    let listener = preflight_bind(&addr)?;
+    if args.port == 0 {
+        let bound = listener
             .local_addr()
             .context("the bootstrap listener has no local address")?;
         anyhow::ensure!(
@@ -1092,11 +1103,7 @@ async fn run() -> Result<()> {
         );
         info!("Ephemeral port bound at {}", bound);
         addr = bound.to_string();
-        Some(probe)
-    } else {
-        drop(probe);
-        None
-    };
+    }
     if args.enable_system_stats {
         info!(
             "System stats enabled (interval: {}s)",
@@ -1107,7 +1114,7 @@ async fn run() -> Result<()> {
     let restart_shell = args.macro_file.is_none() && !args.no_restart_shell;
 
     if let Some(socket) = args.mux_socket.clone() {
-        return run_mux_mode(socket, addr, config, theme, &args, pre_bound).await;
+        return run_mux_mode(socket, addr, config, theme, &args, listener).await;
     }
 
     let (factory, streaming_server) =
@@ -1154,7 +1161,7 @@ async fn run() -> Result<()> {
         macro_producer,
         factory.as_ref(),
         &args,
-        pre_bound,
+        listener,
     )
     .await;
     // Flush the final metrics window while the process's async runtime is
@@ -1412,12 +1419,10 @@ fn build_config(
     }
 }
 
-/// Fail startup when the listen address cannot be bound. The server task binds
-/// after the session and the ready banner exist, so without this check a busy
-/// port, a privileged port or an unresolvable host leaves a running process
-/// with a shell and no listener (ST-021). Returns the bound probe listener:
-/// the caller drops it for a fixed port, keeps it for an ephemeral one
-/// (ST-023) so the server serves the listener the banner printed.
+/// Fail startup when the listen address cannot be bound, before the session
+/// and the ready banner exist: a busy port, a privileged port or an
+/// unresolvable host must not leave a running process with a shell and no
+/// listener (ST-021). The server serves the returned listener.
 fn preflight_bind(addr: &str) -> Result<std::net::TcpListener> {
     std::net::TcpListener::bind(addr).with_context(|| format!("failed to bind {addr}"))
 }
@@ -1711,23 +1716,24 @@ async fn serve_until_ctrl_c(
     macro_producer: Option<Arc<OutputProducer>>,
     factory: Option<&Arc<BinarySessionFactory>>,
     args: &Args,
-    pre_bound: Option<std::net::TcpListener>,
+    listener: std::net::TcpListener,
 ) -> Result<()> {
-    let server_handle = spawn_server_task(Arc::clone(&streaming_server), pre_bound);
+    let mut server_handle = spawn_server_task(Arc::clone(&streaming_server), listener);
 
-    if let RunMode::Macro {
+    let served = if let RunMode::Macro {
         pty_session: macro_pty,
         ..
     } = run_mode
     {
         // Macro mode: run the event loop (resize handling, PTY monitoring)
-        run_macro_mode(
+        let producer = macro_producer.context("macro mode has no output producer")?;
+        let macro_mode = run_macro_mode(
             Arc::clone(macro_pty),
             Arc::clone(&streaming_server),
-            macro_producer.context("macro mode has no output producer")?,
+            producer,
             args.shell.clone(),
-        )
-        .await?;
+        );
+        while_serving(&mut server_handle, macro_mode).await
     } else {
         // Shell mode: factory handles per-session resize, PTY monitoring, and event polling.
         // Send initial command to default session if specified. It takes the
@@ -1749,9 +1755,8 @@ async fn serve_until_ctrl_c(
 
         // Wait for SIGINT or SIGTERM (service-manager stop), ignoring
         // SIGHUP/SIGUSR1/SIGUSR2 while serving (ST-025).
-        wait_for_shutdown_signal().await?;
-        info!("Received shutdown signal");
-    }
+        while_serving(&mut server_handle, wait_for_shutdown_signal()).await
+    };
 
     stop_server(&streaming_server, server_handle, || {
         // Teardown all factory sessions
@@ -1768,7 +1773,21 @@ async fn serve_until_ctrl_c(
 
     info!("Goodbye!");
 
-    Ok(())
+    served
+}
+
+#[cfg(test)]
+mod serving_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_server_task_ends_the_wait_with_its_error() {
+        let mut server = tokio::spawn(async { anyhow::bail!("no listener") });
+        let error = while_serving(&mut server, std::future::pending())
+            .await
+            .expect_err("the server failed");
+        assert_eq!(error.to_string(), "no listener");
+    }
 }
 
 #[cfg(test)]

@@ -280,7 +280,7 @@ impl StreamingServer {
         .map_err(|e| StreamingError::ServerError(format!("Failed to create TLS config: {}", e)))?;
 
         // Start HTTPS server: on the bootstrap-bound listener (ST-023) when
-        // handed one, otherwise bind `addr` as before.
+        // handed one, otherwise bind `addr`.
         let handle = axum_server::Handle::new();
         let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
         let signal = Arc::clone(&self);
@@ -291,39 +291,21 @@ impl StreamingServer {
             std::future::pending::<()>().await
         };
         let serve = async move {
-            let result = match pre_bound {
-                Some(std_listener) => {
-                    std_listener.set_nonblocking(true).map_err(|e| {
-                        StreamingError::ServerError(format!(
-                            "Failed to set the pre-bound listener handoff: {}",
-                            e
-                        ))
-                    })?;
-                    axum_server::from_tcp_rustls(std_listener, rustls_config)
-                        .map_err(|e| {
-                            StreamingError::ServerError(format!(
-                                "Failed to bind TLS listener: {}",
-                                e
-                            ))
-                        })?
-                        .handle(handle)
-                        .serve(service)
-                        .await
-                }
-                None => {
-                    let addr: std::net::SocketAddr = self.addr.parse().map_err(|e| {
-                        StreamingError::ServerError(format!(
-                            "Invalid address '{}': {}",
-                            self.addr, e
-                        ))
-                    })?;
-                    axum_server::bind_rustls(addr, rustls_config)
-                        .handle(handle)
-                        .serve(service)
-                        .await
-                }
-            };
-            result.map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))
+            // Bound like the other modes, which resolve a host name.
+            let listener = tokio_listener(pre_bound, &self.addr)
+                .await?
+                .into_std()
+                .map_err(|e| {
+                    StreamingError::ServerError(format!("Failed to hand over the listener: {}", e))
+                })?;
+            axum_server::from_tcp_rustls(listener, rustls_config)
+                .map_err(|e| {
+                    StreamingError::ServerError(format!("Failed to bind TLS listener: {}", e))
+                })?
+                .handle(handle)
+                .serve(service)
+                .await
+                .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))
         };
         tokio::select! {
             result = serve => result,
