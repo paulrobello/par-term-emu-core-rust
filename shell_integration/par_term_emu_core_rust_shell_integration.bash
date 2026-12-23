@@ -195,12 +195,49 @@ function par_term_emu_end_osc {
   printf "\007"
 }
 
+# A path or a command line can hold any byte, and a raw control character
+# would end the OSC early. Both helpers work on bytes and use builtins only.
+
+# Percent-encode $1 for a file:// URL into __par_term_emu_clean
+__par_term_emu_urlencode() {
+  local LC_ALL=C
+  local text="$1" char code i
+  __par_term_emu_clean=""
+  for (( i = 0; i < ${#text}; i++ )); do
+    char="${text:i:1}"
+    case "$char" in
+      [a-zA-Z0-9/._~-]) ;;
+      *)
+        printf -v code '%d' "'$char"
+        # bash 3.2 reads a high byte as negative
+        printf -v char '%%%02X' "$(( code & 255 ))"
+        ;;
+    esac
+    __par_term_emu_clean+="$char"
+  done
+}
+
+# Remove control characters (C0, DEL, UTF-8 encoded C1) from $1 into
+# __par_term_emu_clean
+__par_term_emu_strip_controls() {
+  local LC_ALL=C
+  local c1=$'\302['$'\200'-$'\237'']'
+  # Line breaks and tabs of a multi-line command stay word separators
+  __par_term_emu_clean="${1//[$'\n\t']/ }"
+  __par_term_emu_clean="${__par_term_emu_clean//[[:cntrl:]]/}"
+  while [[ "$__par_term_emu_clean" == *$c1* ]]; do
+    __par_term_emu_clean="${__par_term_emu_clean//$c1/}"
+  done
+}
+
 function par_term_emu_print_state_data() {
   local _hostname=$(hostname -f 2>/dev/null || hostname)
 
   # Send current directory (OSC 7)
+  local __par_term_emu_clean
+  __par_term_emu_urlencode "$PWD"
   par_term_emu_begin_osc
-  printf "7;file://%s%s" "$_hostname" "$PWD"
+  printf "7;file://%s%s" "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
   par_term_emu_end_osc
 
   # Send custom user vars if defined
@@ -221,8 +258,10 @@ fi
 # Set a user-defined variable
 # Usage: par_term_emu_set_user_var key value
 function par_term_emu_set_user_var() {
+  local __par_term_emu_clean
+  __par_term_emu_strip_controls "$1"
   par_term_emu_begin_osc
-  printf "1337;SetUserVar=%s=%s" "$1" $(printf "%s" "$2" | base64 | tr -d '\n')
+  printf "1337;SetUserVar=%s=%s" "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
   par_term_emu_end_osc
 }
 
@@ -253,8 +292,10 @@ __par_term_emu_preexec() {
 
     # OSC 133 ; C - Mark command execution start
     # $1 contains the command line (provided by bash-preexec)
+    local __par_term_emu_clean
+    __par_term_emu_strip_controls "$1"
     par_term_emu_begin_osc
-    printf "133;C;%s" "$1"
+    printf "133;C;%s" "$__par_term_emu_clean"
     par_term_emu_end_osc
 
     # Restore PS1 if we modified it

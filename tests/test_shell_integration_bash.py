@@ -10,6 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from urllib.parse import unquote_to_bytes
 
 import pytest
 
@@ -40,12 +41,22 @@ def _read_prompt(fd: int) -> bytes:
     return out
 
 
-def _session(bash: str, home: Path, before: str, lines: list[str]) -> list[bytes]:
-    """Run each line at its own prompt and return what each one produced."""
+def _session(
+    bash: str,
+    home: Path,
+    before: str,
+    lines: list[str],
+    after: str = "",
+    env: dict[str, str] | None = None,
+) -> list[bytes]:
+    """Run each line at its own prompt and return what each one produced.
+
+    ``before`` and ``after`` are rc lines around the ``source`` of the script.
+    """
     import pty
 
     rc = home / "rc"
-    rc.write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n')
+    rc.write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(
@@ -56,6 +67,7 @@ def _session(bash: str, home: Path, before: str, lines: list[str]) -> list[bytes
                 "TERM": "xterm-256color",
                 "PATH": "/usr/bin:/bin",
                 "HISTFILE": str(home / "history"),
+                **(env or {}),
             },
         )
     try:
@@ -95,3 +107,76 @@ def test_command_executed_precedes_output(
     # An empty line has no command to name.
     assert b"\x1b]133;C;\x07" in empty, empty
     assert empty.count(b"\x1b]133;C;") == 1
+
+
+# Names that end an OSC early, or that a file:// URL reads as something else.
+HOSTILE_DIRS = [
+    "a\x1b]52;c;SEk=\x07b",
+    "c#1",
+    "q?x",
+    "a%20b",
+    "with space",
+    "caf\u00e9 \u65e5\u672c",
+    "c1\u009d52;c;SEk=\u009c",
+]
+
+
+def _osc7_path(output: bytes) -> str:
+    """The directory the terminal would record from the last OSC 7."""
+    url = output.rsplit(b"\x1b]7;file://", 1)[1].split(b"\x07", 1)[0]
+    assert all(0x20 < byte < 0x7F for byte in url), url
+    assert b"#" not in url and b"?" not in url, url
+    path = url[url.index(b"/") :]
+    return unquote_to_bytes(path).decode()
+
+
+@pytest.mark.parametrize("bash", BASHES)
+@pytest.mark.parametrize("locale", ["C", "en_US.UTF-8"])
+@pytest.mark.parametrize("name", HOSTILE_DIRS)
+def test_working_directory_is_percent_encoded(
+    bash: str, locale: str, name: str, tmp_path: Path
+) -> None:
+    home = Path(os.path.realpath(tmp_path))
+    target = home / name
+    target.mkdir()
+    (target / "keep").touch()
+    (home / "link").symlink_to(target)
+    after = 'cd "$HOME/link" && cd -P .'
+    (seen,) = _session(bash, home, "", [""], after=after, env={"LC_ALL": locale})
+
+    assert b"\x1b]52;" not in seen, seen
+    assert b"\xc2\x9d" not in seen.split(b"\x1b]7;")[-1], seen
+    assert _osc7_path(seen) == str(target)
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_encoding_leaves_the_locale_alone(bash: str, tmp_path: Path) -> None:
+    (seen,) = _session(
+        bash,
+        tmp_path,
+        "",
+        ["x=$'\\xc3\\xa9'; echo \"LEN=${#x} LC=${LC_ALL}\""],
+        env={"LC_ALL": "en_US.UTF-8"},
+    )
+    assert b"LEN=1 LC=en_US.UTF-8\r\n" in seen, seen
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_command_text_cannot_end_its_marker(bash: str, tmp_path: Path) -> None:
+    # A literal control byte reaches the command line through quoted-insert.
+    ran, user_var = _session(
+        bash,
+        tmp_path,
+        "",
+        [
+            "echo 'w\x16\tx\x16\x07\x16\x1b]52;c;SEk=\x16\x07y\u009dz\u00e9\u65e5\u672c' >/dev/null",
+            "par_term_emu_set_user_var $'k\\a\\e]52;c;SEk=\\a' v",
+        ],
+        env={"LC_ALL": "en_US.UTF-8"},
+    )
+    marker = ran.split(b"\x1b]133;C;", 1)[1].split(b"\x07", 1)[0]
+    assert marker == "echo 'w x]52;c;SEk=yz\u00e9\u65e5\u672c' >/dev/null".encode(), ran
+    assert b"\x1b]52;" not in user_var.split(b"\x1b]133;D", 1)[0].split(
+        b"\x1b]133;C;", 1
+    )[1].split(b"\x07", 1)[1], user_var
+    assert b"\x1b]1337;SetUserVar=k]52;c;SEk==dg==\x07" in user_var, user_var

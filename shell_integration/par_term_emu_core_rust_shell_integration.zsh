@@ -25,17 +25,54 @@ if [[ -o interactive ]]; then
     PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
     PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
 
+    # A path or a command line can hold any byte, and a raw control character
+    # would end the OSC early. Both helpers work on bytes and use builtins only.
+
+    # Percent-encode $1 for a file:// URL into REPLY
+    par_term_emu_urlencode() {
+      emulate -L zsh
+      setopt no_multibyte
+      local text=$1 char i
+      REPLY=
+      for (( i = 1; i <= ${#text}; i++ )); do
+        char=$text[i]
+        if [[ $char != [a-zA-Z0-9/._~-] ]]; then
+          char=%${(l:2::0:)$(( [##16] #char ))}
+        fi
+        REPLY+=$char
+      done
+    }
+
+    # Remove control characters (C0, DEL, UTF-8 encoded C1) from $1 into REPLY
+    par_term_emu_strip_controls() {
+      emulate -L zsh
+      setopt no_multibyte
+      # Elsewhere [[:cntrl:]] also takes bytes out of UTF-8 characters
+      local LC_ALL=C
+      local c1=$'\302['$'\200'-$'\237'']'
+      # Line breaks and tabs of a multi-line command stay word separators
+      REPLY=${1//[$'\n\t']/ }
+      REPLY=${REPLY//[[:cntrl:]]/}
+      while [[ $REPLY == *${~c1}* ]]; do
+        REPLY=${REPLY//${~c1}/}
+      done
+    }
+
     # OSC 133 ; C - Mark command execution start
     # Optional $1: command text (passed by preexec hook)
     par_term_emu_before_cmd_executes() {
-      printf "\033]133;C;%s\007" "${1:-}"
+      local REPLY
+      par_term_emu_strip_controls "${1:-}"
+      printf "\033]133;C;%s\007" "$REPLY"
     }
 
     # Set a user-defined variable
     # Usage: par_term_emu_set_user_var key value
     # Example: par_term_emu_set_user_var git_branch "$(git branch --show-current 2>/dev/null)"
     par_term_emu_set_user_var() {
-      printf "\033]1337;SetUserVar=%s=%s\007" "$1" $(printf "%s" "$2" | base64 | tr -d '\n')
+      local REPLY
+      par_term_emu_strip_controls "$1"
+      printf "\033]1337;SetUserVar=%s=%s\007" "$REPLY" $(printf "%s" "$2" | base64 | tr -d '\n')
     }
 
     # Users can write their own version of this function
@@ -52,7 +89,9 @@ if [[ -o interactive ]]; then
       local _hostname=$(hostname -f 2>/dev/null || hostname)
 
       # OSC 7 - Set current directory
-      printf "\033]7;file://%s%s\007" "$_hostname" "$PWD"
+      local REPLY
+      par_term_emu_urlencode "$PWD"
+      printf "\033]7;file://%s%s\007" "${_hostname//[^a-zA-Z0-9._-]/}" "$REPLY"
 
       # Custom user variables
       par_term_emu_print_user_vars
