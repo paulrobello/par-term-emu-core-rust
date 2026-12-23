@@ -990,6 +990,21 @@ fn looks_like_hash(s: &str) -> bool {
         || s.starts_with("{SHA}")
 }
 
+/// True if `s` reads as a `crypt`-style hash (`$id$...`) or a `user:hash`
+/// line. Only decides whether to warn: such a value may be a real password.
+fn resembles_hash(s: &str) -> bool {
+    let crypt = |s: &str| {
+        s.strip_prefix('$')
+            .and_then(|rest| rest.split_once('$'))
+            .is_some_and(|(id, _)| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    crypt(s)
+        || s.split_once(':')
+            .is_some_and(|(_, hash)| crypt(hash) || looks_like_hash(hash))
+}
+
 /// True if `s` carries a bcrypt prefix (the set `verify_htpasswd_hash` accepts).
 fn is_bcrypt(s: &str) -> bool {
     s.starts_with("$2a$") || s.starts_with("$2b$") || s.starts_with("$2y$") || s.starts_with("$2x$")
@@ -1206,6 +1221,18 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
         }
     }
 
+    if let PasswordConfig::ClearText(p) = &auth.password {
+        if resembles_hash(p) {
+            warn!(
+                "HTTP Basic Auth password for user '{}' looks like a password hash in a format \
+                 that is not recognized, so it is used as clear text: the hash text itself logs \
+                 in. Regenerate it with `htpasswd -nB <user>` and supply only the part after \
+                 the colon",
+                auth.username
+            );
+        }
+    }
+
     // Last, so the legacy-format and --require-bcrypt refusals keep their
     // messages. Only the selected credential is checked, and never echoed.
     match &auth.password {
@@ -1265,6 +1292,16 @@ mod tests {
         assert_eq!(clamp_stats_interval(u64::MAX), 86_400);
         assert_eq!(clamp_stats_interval(0), 1);
         assert_eq!(clamp_stats_interval(5), 5);
+    }
+
+    #[test]
+    fn only_hash_shapes_are_warned_about() {
+        for shaped in ["$6$salt$digest", "$2x$05$x", "admin:$2y$05$x", "a:{SHA}x"] {
+            assert!(resembles_hash(shaped), "{shaped}");
+        }
+        for plain in ["secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c"] {
+            assert!(!resembles_hash(plain), "{plain}");
+        }
     }
 
     /// A BEL printed by the child reaches `deliver` as a bell message, and

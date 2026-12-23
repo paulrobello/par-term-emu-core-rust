@@ -343,7 +343,8 @@ pub struct Args {
     pub http_user: Option<String>,
 
     /// File containing password (reads first line)
-    /// If line starts with $ or {SHA}, treated as hash; otherwise as clear text
+    /// A line starting with $2a$, $2b$, $2y$, $apr1$, $1$ or {SHA} is treated
+    /// as a hash; any other line is a clear text password
     /// Overrides --http-password and --http-password-hash
     /// Preferred over the inline forms: the value stays out of `ps` output
     /// and shell history

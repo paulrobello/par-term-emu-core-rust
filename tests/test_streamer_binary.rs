@@ -681,3 +681,84 @@ async fn macro_viewers_stay_read_only() {
     read_until(&mut socket, &mut streamed, "D1NE\r").await;
     assert!(streamed.contains("24 80"), "resized: {streamed:?}");
 }
+
+/// One HTTP request with Basic credentials; the status line.
+async fn status_of(port: &str, user: &str, password: &str) -> String {
+    use base64::Engine as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    let request = format!(
+        "GET /sessions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Authorization: Basic {token}\r\nConnection: close\r\n\r\n"
+    );
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(stream) = tokio::net::TcpStream::connect(&address).await {
+                break stream;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("listening");
+    stream.write_all(request.as_bytes()).await.expect("request");
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.expect("reply");
+    reply.lines().next().unwrap_or_default().to_string()
+}
+
+/// A hash-shaped value in an unrecognised format still works as the password,
+/// and startup says so without printing it.
+#[tokio::test]
+async fn a_hash_shaped_clear_text_password_is_warned_about() {
+    // Not real credentials: the shapes `crypt` and `htpasswd -nB` produce.
+    for value in [
+        "$6$saltsalt$notarealdigest",
+        "$2x$05$notarealsaltnotarealdigest",
+        "admin:$2y$05$notarealsaltnotarealdigest",
+    ] {
+        let home = tempfile::tempdir().expect("home");
+        let file = home.path().join("password");
+        std::fs::write(&file, format!("{value}\n")).expect("write");
+        let port = free_port().to_string();
+        let child = start(
+            home.path(),
+            &[
+                "--port",
+                &port,
+                "--shell",
+                "/bin/sh",
+                "--enable-http",
+                "--http-user",
+                "admin",
+                "--http-password-file",
+                file.to_str().expect("path"),
+            ],
+        );
+        let mut server = Server(child, String::new());
+        let stdout = server.0.stdout.take().expect("stdout");
+        let (sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
+        let mut log = String::new();
+        while !log.contains("Press Ctrl+C") {
+            let line = lines
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the banner");
+            log.push_str(&line);
+            log.push('\n');
+        }
+        assert!(
+            log.lines()
+                .any(|l| l.contains("WARN") && l.contains("used as clear text")),
+            "no warning for a {value:.3} value:\n{log}"
+        );
+        assert!(!log.contains("notareal"), "the value was printed");
+        let status = status_of(&port, "admin", value).await;
+        assert!(status.contains("200"), "{status}");
+    }
+}
