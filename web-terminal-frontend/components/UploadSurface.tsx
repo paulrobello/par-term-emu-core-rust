@@ -8,6 +8,8 @@ interface UploadSurfaceProps {
   state: UploadUiState;
   /** False while the socket is not open; the picker is disabled then. */
   enabled: boolean;
+  /** The server refuses this viewer's writes: the picker shows but is off. */
+  readOnly: boolean;
   onPickFile: (file: UploadFile) => void;
   onAbort: () => void;
   /** Clear a done/failed/rejected state back to idle. */
@@ -20,7 +22,7 @@ interface UploadSurfaceProps {
  * Abort until the upload settles. Errors and completions render in place
  * until dismissed.
  */
-export function UploadSurface({ state, enabled, onPickFile, onAbort, onDismiss }: UploadSurfaceProps) {
+export function UploadSurface({ state, enabled, readOnly, onPickFile, onAbort, onDismiss }: UploadSurfaceProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const active =
     state.phase === 'starting' || state.phase === 'uploading' || state.phase === 'settling';
@@ -123,7 +125,9 @@ export function UploadSurface({ state, enabled, onPickFile, onAbort, onDismiss }
           type="button"
           data-testid="upload-button"
           onClick={handlePick}
-          className="rounded-md border border-neutral-700 bg-neutral-900/70 px-2 py-1 text-neutral-300 opacity-60 transition-opacity hover:opacity-100"
+          disabled={readOnly}
+          title={readOnly ? 'This session is read-only' : undefined}
+          className="rounded-md border border-neutral-700 bg-neutral-900/70 px-2 py-1 text-neutral-300 opacity-60 transition-opacity hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
         >
           Upload
         </button>

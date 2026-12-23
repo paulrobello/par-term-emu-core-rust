@@ -158,3 +158,90 @@ describe('server sizes', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('session access', () => {
+  const badge = () => document.querySelector('.terminal-readonly');
+  const uploadButton = () => document.querySelector<HTMLButtonElement>('[data-testid="upload-button"]');
+  const open = () => act(() => { cb().onStatus?.('connected'); });
+  /** Every way the page can write to the session. */
+  const writeEveryWay = (onScreen: (d: string) => void) =>
+    act(() => {
+      xterm.data?.('echo secret\r');
+      xterm.binary?.('\x1b[M !!');
+      onScreen('k');
+      const paste = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'pasted' } });
+      xterm.textarea?.dispatchEvent(paste);
+    });
+
+  function mountWithKeyboard() {
+    let onScreen: (d: string) => void = () => {};
+    const refit: { run?: (opts?: { resizePane?: boolean }) => void } = {};
+    const view = mount({
+      onSendInput: (fn) => { onScreen = fn; },
+      onRefit: (fn) => { refit.run = fn; },
+    });
+    return { view, onScreen: (d: string) => onScreen(d), refit };
+  }
+
+  it('shows a badge naming the session, sends nothing and disables Upload', () => {
+    const { view, onScreen, refit } = mountWithKeyboard();
+    open();
+    greet({ sessionId: 'pane-3', cols: 100, rows: 30, readonly: true });
+    xterm.writes.length = 0;
+    writeEveryWay(onScreen);
+    act(() => { refit.run?.({ resizePane: true }); vi.advanceTimersByTime(100); });
+    view.rerender(<Terminal wsUrl="ws://localhost:9999/ws" fontSize={20} />);
+
+    expect(badge()?.textContent).toBe('Read-only: pane-3');
+    expect(cases()).toEqual(['refresh']);
+    expect(xterm.writes).toEqual([]);
+    expect([xterm.cols, xterm.rows]).toEqual([100, 30]);
+    expect(uploadButton()?.disabled).toBe(true);
+  });
+
+  it('sends and shows no badge on a read-write session', () => {
+    const { onScreen } = mountWithKeyboard();
+    open();
+    greet({ readonly: false });
+    sent.length = 0;
+    writeEveryWay(onScreen);
+    expect(cases()).toEqual(['input', 'input', 'input', 'paste']);
+    expect(badge()).toBeNull();
+    expect(uploadButton()?.disabled).toBe(false);
+  });
+
+  it('neither sends nor draws what is typed before Connected, and says so', () => {
+    const { onScreen } = mountWithKeyboard();
+    open();
+    writeEveryWay(onScreen);
+    expect(cases()).toEqual([]);
+    expect(xterm.writes).toEqual([]);
+    expect(document.querySelector('.terminal-offline')?.textContent).toMatch(/input is ignored/);
+    expect(uploadButton()).toBeNull();
+    greet({ readonly: true });
+    expect(cases()).toEqual(['refresh']);
+  });
+
+  it('forgets the access of the previous socket', () => {
+    const { onScreen } = mountWithKeyboard();
+    open();
+    greet({ readonly: false });
+    act(() => { cb().onStatus?.('disconnected'); });
+    open();
+    sent.length = 0;
+    writeEveryWay(onScreen);
+    expect(cases()).toEqual([]);
+  });
+
+  it('turns read-only when the server refuses a write after a dropped Connected', () => {
+    const { onScreen } = mountWithKeyboard();
+    open();
+    act(() => { cb().onDecodeError?.('too large'); });
+    act(() => { cb().onServerError?.('connection is read-only', 'read_only'); });
+    sent.length = 0;
+    writeEveryWay(onScreen);
+    expect(cases()).toEqual([]);
+    expect(badge()?.textContent).toBe('Read-only');
+  });
+});

@@ -139,6 +139,21 @@
   pointer-events: none;
 }
 
+.terminal-readonly {
+  position: absolute;
+  z-index: 3;
+  top: 0.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.25rem;
+  background: #78350f;
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* Viewport area beyond the pane's grid: dim dots, as tmux fills it. */
 .terminal-dead-space {
   display: none;

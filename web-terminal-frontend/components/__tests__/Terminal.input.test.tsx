@@ -121,7 +121,20 @@ beforeEach(() => {
   vi.useFakeTimers();
   render(<Terminal wsUrl="ws://localhost:9999/term" />);
   act(() => { vi.advanceTimersByTime(500); });
+  greet();
 });
+
+/** The open socket's Connected frame: nothing is written before it. */
+function greet() {
+  const cbs = callbacks.at(-1) as TerminalConnectionCallbacks;
+  act(() => {
+    cbs.onStatus?.('connected');
+    cbs.onConnected?.({ sessionId: 's', cols: 80, rows: 24, graphics: [], readonly: false } as never);
+    vi.advanceTimersByTime(20);
+  });
+  sent.length = 0;
+  xterm.writes.length = 0;
+}
 
 afterEach(() => {
   cleanup();
@@ -272,11 +285,13 @@ describe('leaving phone width', () => {
 describe('connection state', () => {
   it('says input is ignored until the connection is up, and again when it drops', () => {
     const notice = () => document.querySelector('.terminal-offline');
-    expect(notice()?.textContent).toContain('input is ignored');
-    act(() => { callbacks[0].onStatus?.('connected'); });
     expect(notice()).toBeNull();
     act(() => { callbacks[0].onStatus?.('disconnected'); });
-    expect(notice()).not.toBeNull();
+    expect(notice()?.textContent).toContain('input is ignored');
+    act(() => { callbacks[0].onStatus?.('connected'); });
+    expect(notice()).not.toBeNull(); // until Connected says what is allowed
+    greet();
+    expect(notice()).toBeNull();
   });
 });
 
@@ -324,7 +339,7 @@ describe('recovery and tracking modes', () => {
   });
 
   it('still asks for the screen when the Connected frame is dropped', () => {
-    act(() => { callbacks[0].onStatus?.('connected'); });
+    act(() => { callbacks[0].onStatus?.('disconnected'); callbacks[0].onStatus?.('connected'); });
     sent.length = 0;
     act(() => {
       callbacks[0].onDecodeError?.('too large');
@@ -336,7 +351,11 @@ describe('recovery and tracking modes', () => {
 
 describe('dropped Connected frame', () => {
   it('keeps the warning on screen after the recovery refresh', () => {
-    act(() => { callbacks[0].onStatus?.('connected'); callbacks[0].onDecodeError?.('too large'); });
+    act(() => {
+      callbacks[0].onStatus?.('disconnected');
+      callbacks[0].onStatus?.('connected');
+      callbacks[0].onDecodeError?.('too large');
+    });
     xterm.writes.length = 0;
     act(() => {
       callbacks[0].onRefresh?.({ cols: 80, rows: 24, screenContent: new TextEncoder().encode('SCREEN') } as never);

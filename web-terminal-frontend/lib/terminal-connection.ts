@@ -48,7 +48,7 @@ export interface TerminalConnectionCallbacks {
   onCellBorders?(update: ServerCase<'cellBorders'>, snapshot: boolean): void;
   onRefresh?(refresh: ServerCase<'refresh'>): void;
   onTitle?(title: ServerCase<'title'>): void;
-  onServerError?(message: string): void;
+  onServerError?(message: string, code?: string): void;
   /**
    * Server is shutting down. `kind` mirrors the reason classification:
    * 'session-ended' also stops auto-reconnect (the shell is gone).
@@ -341,7 +341,7 @@ export class TerminalConnection {
         break;
 
       case 'error':
-        this.callbacks.onServerError?.(msg.message.value.message);
+        this.callbacks.onServerError?.(msg.message.value.message, msg.message.value.code);
         break;
 
       case 'shutdown': {

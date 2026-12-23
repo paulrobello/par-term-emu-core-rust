@@ -15,6 +15,7 @@ import {
   createInputBytesMessage,
   createPasteMessage,
   themeToXtermOptions,
+  type ClientMessage,
 } from '@/lib/protocol';
 import { TerminalConnection } from '@/lib/terminal-connection';
 import { PaneUploader } from '@/lib/pane-upload';
@@ -84,6 +85,10 @@ const sendsResizeOnFit = (): boolean => !isMobile();
 // A larger grid can run the browser out of memory.
 const MAX_SERVER_COLS = 1000;
 const MAX_SERVER_ROWS = 500;
+
+// What the server lets this socket do. 'unknown' until Connected says: nothing
+// is written to the session then.
+type Access = 'unknown' | 'readonly' | 'readwrite';
 
 // Resize xterm to a size the server reported, without echoing it back. Returns
 // false for a size over the limit, which leaves the grid as it is.
@@ -294,6 +299,26 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   const [uploadState, setUploadState] = useState<UploadUiState>({ phase: 'idle' });
   const [connected, setConnected] = useState(false);
 
+  const accessRef = useRef<Access>('unknown');
+  const [access, setAccessState] = useState<Access>('unknown');
+  const [sessionName, setSessionName] = useState('');
+  const setAccess = useCallback((next: Access) => {
+    accessRef.current = next;
+    setAccessState(next);
+  }, []);
+
+  // Everything that writes to the session goes through here.
+  const sendWrite = useCallback((msg: ClientMessage) => {
+    if (accessRef.current === 'readwrite') connectionRef.current?.send(msg);
+  }, []);
+
+  // A read-only viewer cannot resize the pane, so its grid stays at the
+  // server's size.
+  const fitsPane = useCallback(
+    (): boolean => sendsResizeOnFit() && accessRef.current !== 'readonly',
+    [],
+  );
+
   // Track hyperlinks: Map<row, {url, col, id}[]>
   const hyperlinksRef = useRef<Map<number, Array<{url: string; col: number; id?: string}>>>(new Map());
   // Track user vars: Map<name, value>
@@ -501,12 +526,12 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
 
           // Fonts can finish loading after connect; a phone's grid must stay
           // at the pane's size.
-          if (sendsResizeOnFit()) fitAddon.fit();
+          if (fitsPane()) fitAddon.fit();
         });
       } else {
         term.open(terminalRef.current);
 
-        if (sendsResizeOnFit()) fitAddon.fit();
+        if (fitsPane()) fitAddon.fit();
       }
     }
 
@@ -833,7 +858,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           }
 
           // A phone keeps the grid at the pane's size unless asked to resize it.
-          if (!opts?.resizePane && !sendsResizeOnFit()) {
+          if (accessRef.current === 'readonly' || (!opts?.resizePane && !sendsResizeOnFit())) {
             term.refresh(0, term.rows - 1);
             scheduleLayout(true);
             return;
@@ -858,7 +883,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
 
           if (connectionRef.current?.isOpen()) {
             debugLog(`Refit: sending resize ${newCols}x${newRows}`);
-            connectionRef.current.send(createResizeMessage(newCols, newRows));
+            sendWrite(createResizeMessage(newCols, newRows));
           }
           if (!sendsResizeOnFit()) {
             // The pane now fits this screen at this font: keep it, unpanned.
@@ -880,7 +905,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     // Expose sendInput function to parent for onscreen keyboard
     if (propsRef.current.onSendInput) {
       propsRef.current.onSendInput((data: string) => {
-        connectionRef.current?.send(createInputMessage(data));
+        sendWrite(createInputMessage(data));
       });
     }
 
@@ -893,7 +918,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         ? fontSizeRef.current ?? getResponsiveFontSize()
         : fontSizeRef.current === undefined ? getResponsiveFontSize() : undefined;
       if (fontSize !== undefined && term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
-      if (desktop) fitAddon.fit();
+      if (fitsPane()) fitAddon.fit();
     };
 
     // Debounced resize handler for better performance
@@ -926,7 +951,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     });
     const onDataDisposable = term.onData((data) => {
       if (restoringModesRef.current && (data === '\x1b[I' || data === '\x1b[O')) return;
-      connectionRef.current?.send(createInputMessage(applyArmedModifiers(data)));
+      sendWrite(createInputMessage(applyArmedModifiers(data)));
     });
 
     // Handle terminal resize - goes through connectionRef so it works across reconnects
@@ -935,13 +960,13 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
       if (applyingServerSizeRef.current || !sendsResizeOnFit()) return;
       if (connectionRef.current?.isOpen()) {
         debugLog(`Client resized to: ${cols}x${rows}`);
-        connectionRef.current.send(createResizeMessage(cols, rows));
+        sendWrite(createResizeMessage(cols, rows));
       }
     });
 
     // Mouse reports in the non-SGR encodings are bytes, not text.
     const onBinaryDisposable = term.onBinary((data) => {
-      connectionRef.current?.send(createInputBytesMessage(Uint8Array.from(data, (c) => c.charCodeAt(0))));
+      sendWrite(createInputBytesMessage(Uint8Array.from(data, (c) => c.charCodeAt(0))));
     });
 
     // A reset from the program (RIS) turns every mode off.
@@ -964,7 +989,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
       e.preventDefault();
       e.stopPropagation();
       // Enter is CR; xterm normalizes pasted line endings the same way.
-      connectionRef.current?.send(createPasteMessage(text.replace(/\r?\n/g, '\r')));
+      sendWrite(createPasteMessage(text.replace(/\r?\n/g, '\r')));
       term.scrollToBottom();
     };
     termElement?.addEventListener('paste', handlePaste, true);
@@ -1029,7 +1054,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
-  }, []);
+  }, [fitsPane, sendWrite]);
 
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
@@ -1051,6 +1076,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           propsRef.current.onStatusChange?.(newStatus);
           setConnected(newStatus === 'connected');
           if (newStatus !== 'connected') {
+            setAccess('unknown');
             greetedRef.current = false;
             droppedWarningRef.current = '';
           }
@@ -1076,7 +1102,10 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           if (greetedRef.current || !term || !connection?.isOpen()) return;
           greetedRef.current = true;
           droppedWarningRef.current = warning;
-          if (sendsResizeOnFit()) connection.send(createResizeMessage(term.cols, term.rows));
+          // The dropped frame may have been Connected; the server still
+          // refuses a read-only socket's writes itself.
+          setAccess('readwrite');
+          if (sendsResizeOnFit()) sendWrite(createResizeMessage(term.cols, term.rows));
           connection.send(createRefreshMessage());
         },
         onInvalidUrl: (url) => {
@@ -1084,7 +1113,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
-          if (sendsResizeOnFit()) fitAddonRef.current?.fit();
+          if (fitsPane()) fitAddonRef.current?.fit();
           // Note: resize and refresh are sent after receiving 'connected' message
         },
         onOutput: (data) => {
@@ -1118,6 +1147,8 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
             console.error(`Initial screen too large (${initialScreenLength} bytes), skipping`);
           }
 
+          setAccess(connected.readonly ? 'readonly' : 'readwrite');
+          setSessionName(connected.sessionId);
           propsRef.current.onSessionChange?.(connected.sessionId);
 
           // Apply theme if provided
@@ -1153,11 +1184,11 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
 
           // Send our size to server (desktop only), then request a fresh snapshot
           if (connectionRef.current?.isOpen()) {
-            if (sendsResizeOnFit()) {
+            if (fitsPane()) {
               const cols = term.cols;
               const rows = term.rows;
               debugLog(`Sending resize after connect: ${cols}x${rows}`);
-              connectionRef.current.send(createResizeMessage(cols, rows));
+              sendWrite(createResizeMessage(cols, rows));
             } else {
               applyServerSize(term, connected.cols, connected.rows, applyingServerSizeRef, warnedServerSizeRef);
             }
@@ -1240,9 +1271,10 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           document.title = title.title + ' - Terminal Streaming';
           debugLog(`Title changed: ${title.title}`);
         },
-        onServerError: (message) => {
+        onServerError: (message, code) => {
           const term = xtermRef.current;
           if (!term) return;
+          if (code === 'read_only') setAccess('readonly');
           console.error('Server error:', message);
           term.write(`\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
         },
@@ -1339,7 +1371,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
     }
 
     connectionRef.current.connect();
-  }, [wsUrl, onRetryingChange, bufferWrite, queueWrite]);
+  }, [wsUrl, onRetryingChange, bufferWrite, queueWrite, setAccess, sendWrite, fitsPane]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();
@@ -1351,12 +1383,12 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   const getUploader = useCallback((): PaneUploader => {
     if (!uploaderRef.current) {
       uploaderRef.current = new PaneUploader({
-        send: (msg) => connectionRef.current?.send(msg),
+        send: sendWrite,
         onState: setUploadState,
       });
     }
     return uploaderRef.current;
-  }, []);
+  }, [sendWrite]);
 
   // Expose control functions to parent
   useEffect(() => {
@@ -1381,12 +1413,12 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         return;
       }
       term.options.fontSize = fontSize;
-      if (sendsResizeOnFit()) {
+      if (fitsPane()) {
         fitAddon.fit();
-        connectionRef.current?.send(createResizeMessage(term.cols, term.rows));
+        sendWrite(createResizeMessage(term.cols, term.rows));
       }
     }
-  }, [fontSize]);
+  }, [fontSize, fitsPane, sendWrite]);
 
   useEffect(() => {
     // Connect on mount, and again when the URL (and so `connect`) changes.
@@ -1411,13 +1443,17 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   return (
     <div ref={containerRef} className="terminal-shell" onClick={handleTerminalClick}>
       <div ref={terminalRef} className="flex-1 terminal-scrollbar" />
-      {!connected && (
+      {(!connected || access === 'unknown') && (
         <div className="terminal-offline" role="status">Not connected: input is ignored</div>
+      )}
+      {connected && access === 'readonly' && (
+        <div className="terminal-readonly" role="status">Read-only{sessionName && `: ${sessionName}`}</div>
       )}
       <canvas ref={borderCanvasRef} className="terminal-border-overlay" aria-hidden="true" />
       <UploadSurface
         state={uploadState}
-        enabled={connected}
+        enabled={connected && access !== 'unknown'}
+        readOnly={access === 'readonly'}
         onPickFile={(file) => getUploader().start(file)}
         onAbort={() => getUploader().abort()}
         onDismiss={() => getUploader().dismiss()}

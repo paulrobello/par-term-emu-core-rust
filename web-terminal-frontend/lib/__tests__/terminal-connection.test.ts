@@ -423,7 +423,7 @@ describe('dispatch routing', () => {
     ws.simulateMessage(
       serverFrame({ case: 'error', value: create(ErrorSchema, { message: 'boom' }) }),
     );
-    expect(cbs.onServerError).toHaveBeenCalledWith('boom');
+    expect(cbs.onServerError).toHaveBeenCalledWith('boom', undefined);
 
     ws.simulateMessage(
       serverFrame({

@@ -257,6 +257,7 @@ describe('Terminal resize policy', () => {
     setWidth(390);
     let refit: ((opts?: { resizePane?: boolean }) => void) | undefined;
     renderAndConnect({ wsUrl: 'ws://localhost:9999/term', onRefit: (fn) => { refit = fn; } });
+    act(() => constructedCallbacks[0].onConnected?.(connectedMsg));
     act(() => {
       refit?.();
       vi.advanceTimersByTime(100);
