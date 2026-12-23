@@ -126,6 +126,27 @@ impl PyPtyTerminal {
 crate::python_bindings::common::impl_terminal_simple_getters!(PyPtyTerminal);
 crate::python_bindings::common::impl_terminal_query_getters!(PyPtyTerminal);
 
+/// [`pty_session::UpdateWaiter::wait_for_update`] without the GIL, in slices
+/// so that signal handlers (Ctrl-C) run while it waits.
+fn wait_for_update_or_signal(
+    py: pyo3::Python<'_>,
+    waiter: &pty_session::UpdateWaiter,
+    since: u64,
+    deadline: std::time::Instant,
+) -> PyResult<Option<u64>> {
+    let slice = std::time::Duration::from_millis(100);
+    loop {
+        // Sampled first: the last update of an exiting child is still seen.
+        let running = waiter.is_running();
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let next = py.detach(|| waiter.wait_for_update(since, remaining.min(slice)));
+        if next.is_some() || !running || remaining <= slice {
+            return Ok(next);
+        }
+        py.check_signals()?;
+    }
+}
+
 /// How long `wait()` waits, after the child exited, for the reader to apply
 /// the rest of its output.
 const OUTPUT_END_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -660,7 +681,7 @@ impl PyPtyTerminal {
         // wait runs on a cloned waiter instead of a &self borrow.
         let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
         let waiter = self.session().update_waiter();
-        Ok(py.detach(move || waiter.wait_for_update(since, timeout)))
+        wait_for_update_or_signal(py, &waiter, since, std::time::Instant::now() + timeout)
     }
 
     /// Block until a string appears in the terminal content
@@ -694,16 +715,30 @@ impl PyPtyTerminal {
         scrollback: bool,
     ) -> PyResult<bool> {
         let timeout = crate::python_bindings::conversions::timeout_duration(timeout)?;
-        let waiter = self.session().update_waiter();
-        Ok(py.detach(move || {
-            waiter.wait_until(timeout, move |t| {
-                use crate::terminal::ExportFormat;
-                t.content().contains(&needle)
-                    || (scrollback
-                        && t.export_scrollback(ExportFormat::Plain, None)
-                            .contains(&needle))
-            })
-        }))
+        let deadline = std::time::Instant::now() + timeout;
+        let (waiter, mut seen) = {
+            let session = self.session();
+            (session.update_waiter(), session.update_generation())
+        };
+        let found = || {
+            use crate::terminal::ExportFormat;
+            let t = self.terminal.read();
+            t.content().contains(&needle)
+                || (scrollback
+                    && t.export_scrollback(ExportFormat::Plain, None)
+                        .contains(&needle))
+        };
+        loop {
+            if py.detach(found) {
+                return Ok(true);
+            }
+            match wait_for_update_or_signal(py, &waiter, seen, deadline)? {
+                Some(next) => seen = next,
+                // Content that raced the last generation check gets one look.
+                None => return Ok(py.detach(found)),
+            }
+            py.check_signals()?;
+        }
     }
 
     /// Get the current bell event count
@@ -1683,6 +1718,58 @@ mod gil_tests {
             assert!(found("VISIBLE", false));
             assert!(found("HISTORY", true), "history not searched");
             assert!(found("VISIBLE", true), "screen not searched");
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// BINDINGS-11: SIGINT ends `wait_for_text()` and `wait_for_update()`
+    /// long before their timeout.
+    #[test]
+    fn a_signal_interrupts_the_waits() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", "sleep 30"]))
+                .expect("spawn");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            // Only Python's main thread handles signals; a forked child's one
+            // thread is that.
+            py.run(
+                c"
+import os, signal, threading, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+for wait in (lambda: term.wait_for_text('never', 8.0),
+             lambda: term.wait_for_update(term.update_generation() + 1000, 8.0)):
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGINT)).start()
+            started = time.monotonic()
+            try:
+                wait()
+            except KeyboardInterrupt:
+                code = 0 if time.monotonic() - started < 3 else 2
+        finally:
+            os._exit(code)
+    deadline = time.monotonic() + 20
+    done = 0
+    while not done and time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        time.sleep(0.01)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    assert done, 'the forked child hung'
+    code = os.waitstatus_to_exitcode(status)
+    assert code == 0, f'not interrupted in time: {code}'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
             term.call_method0(py, "kill").expect("kill");
         });
     }

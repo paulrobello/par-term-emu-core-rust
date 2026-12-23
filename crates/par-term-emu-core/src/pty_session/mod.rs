@@ -594,6 +594,13 @@ pub struct UpdateWaiter {
 }
 
 impl UpdateWaiter {
+    /// Whether output can still arrive: false tells a `None` from
+    /// [`Self::wait_for_update`] that means the child is gone from a timeout.
+    #[doc(hidden)]
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
     /// Block until the update generation advances past `since` or `timeout`
     /// elapses.
     ///
