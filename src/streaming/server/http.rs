@@ -1308,7 +1308,7 @@ pub(super) async fn stats_ws_handler(
         );
         return (StatusCode::SERVICE_UNAVAILABLE, "server full").into_response();
     }
-    let timing = super::ws_session::keepalive_timing(server.config.keepalive_interval);
+    let keepalive_secs = server.config.keepalive_interval;
     log::info!(
         "[STREAMING] stats WebSocket connection accepted: peer={}",
         peer_display(peer)
@@ -1333,7 +1333,7 @@ pub(super) async fn stats_ws_handler(
             let _slot = GlobalClientGuard { server: &server };
             tokio::select! {
                 _ = server.shutdown_requested() => {}
-                result = handle_stats_websocket(socket, interval_secs, timing) => {
+                result = handle_stats_websocket(socket, interval_secs, keepalive_secs) => {
                     if let Err(e) = result {
                         crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
                     }
@@ -1352,7 +1352,7 @@ const MAX_STATS_INTERVAL_SECS: u64 = 24 * 60 * 60;
 pub(super) async fn handle_stats_websocket(
     socket: axum::extract::ws::WebSocket,
     interval_secs: u64,
-    keepalive: Option<(std::time::Duration, std::time::Duration)>,
+    keepalive_secs: u64,
 ) -> Result<()> {
     use axum::extract::ws::Message as AxumMessage;
     use futures_util::{SinkExt, StreamExt};
@@ -1384,9 +1384,10 @@ pub(super) async fn handle_stats_websocket(
 
     // A send to a client that stopped reading blocks; without a bound it
     // would also stop the deadline below from being checked.
-    let send_limit = keepalive.map_or(std::time::Duration::from_secs(30), |(_, limit)| limit);
-    let mut ping = keepalive.map(|(every, _)| tokio::time::interval(every));
-    let mut last_inbound = tokio::time::Instant::now();
+    let mut keepalive = super::ws_session::Keepalive::new(keepalive_secs);
+    let send_limit = keepalive
+        .deadline()
+        .unwrap_or(std::time::Duration::from_secs(30));
 
     loop {
         tokio::select! {
@@ -1455,8 +1456,8 @@ pub(super) async fn handle_stats_websocket(
                     break; // Disconnected or not reading
                 }
             }
-            _ = async { ping.as_mut().expect("guarded").tick().await }, if ping.is_some() => {
-                if last_inbound.elapsed() > send_limit {
+            _ = keepalive.tick() => {
+                if !keepalive.ping_due() {
                     break;
                 }
                 let send = sender.send(AxumMessage::Ping(Default::default()));
@@ -1465,7 +1466,7 @@ pub(super) async fn handle_stats_websocket(
                 }
             }
             msg = receiver.next() => {
-                last_inbound = tokio::time::Instant::now();
+                keepalive.heard();
                 match msg {
                     Some(Ok(AxumMessage::Close(_))) | Some(Err(_)) | None => break,
                     // The WebSocket layer answers pings itself.

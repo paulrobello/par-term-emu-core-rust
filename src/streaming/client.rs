@@ -22,6 +22,8 @@ pub struct Client<S> {
     ws: WebSocketStream<S>,
     /// Whether this client is read-only (cannot send input)
     read_only: bool,
+    /// A frame of any kind arrived since [`Self::take_heard`] last asked
+    heard: bool,
 }
 
 impl<S> Client<S>
@@ -34,6 +36,7 @@ where
             id: Uuid::new_v4(),
             ws,
             read_only,
+            heard: false,
         }
     }
 
@@ -45,6 +48,11 @@ where
     /// Check if this client is read-only
     pub fn is_read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Whether any frame, pongs included, arrived since the last call.
+    pub(crate) fn take_heard(&mut self) -> bool {
+        std::mem::take(&mut self.heard)
     }
 
     /// Send a message to this client using binary protobuf encoding
@@ -65,7 +73,9 @@ where
     /// Returns `Ok(None)` if the client has disconnected gracefully
     pub async fn recv(&mut self) -> Result<Option<ClientMessage>> {
         loop {
-            match self.ws.next().await {
+            let frame = self.ws.next().await;
+            self.heard = true;
+            match frame {
                 Some(Ok(Message::Binary(data))) => {
                     match decode_client_message(&data) {
                         Ok(msg) => return Ok(Some(msg)),

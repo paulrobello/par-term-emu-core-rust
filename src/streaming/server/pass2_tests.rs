@@ -239,35 +239,86 @@ async fn stats_viewers_count_toward_max_clients() {
     settles_at(&running.server, 0, Duration::from_secs(10)).await;
 }
 
-/// sa-04: a client that never answers the keepalive ping is dropped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_silent_stats_viewer_is_dropped() {
-    let running = start(|c| {
-        c.enable_system_stats = true;
-        c.system_stats_interval_secs = 1;
-        c.keepalive_interval = 1;
-    });
-    let (head, silent) = open(&running, upgrade("/stats", running.port, "")).await;
-    assert_eq!(status(&head), "101", "{head}");
-    // One that reads, and so answers pings, stays.
-    let url = format!("ws://127.0.0.1:{}/stats", running.port);
-    let (mut live, _) = tokio_tungstenite::connect_async(url)
+/// A viewer that reads, and so answers pings. Ends when the server closes it.
+async fn answering(port: u16, path: &str) -> tokio::task::JoinHandle<()> {
+    let url = format!("ws://127.0.0.1:{port}{path}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .expect("connect");
-    settles_at(&running.server, 2, Duration::from_secs(5)).await;
-    let reading = tokio::spawn(async move {
-        while let Some(Ok(frame)) = live.next().await {
+    tokio::spawn(async move {
+        while let Some(Ok(frame)) = socket.next().await {
             if frame.is_close() {
                 return;
             }
         }
-    });
-    settles_at(&running.server, 1, Duration::from_secs(15)).await;
+    })
+}
+
+fn quick_keepalive(config: &mut StreamingConfig) {
+    config.enable_system_stats = true;
+    config.system_stats_interval_secs = 1;
+    config.keepalive_interval = 1;
+}
+
+/// sa-04: a client that never answers the keepalive ping is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_viewer_is_dropped() {
+    let running = start(quick_keepalive);
+    let mut silent = Vec::new();
+    let mut reading = Vec::new();
+    for path in ["/stats", "/ws"] {
+        let (head, socket) = open(&running, upgrade(path, running.port, "")).await;
+        assert_eq!(status(&head), "101", "{path}: {head}");
+        silent.push(socket);
+        reading.push(answering(running.port, path).await);
+    }
+    settles_at(&running.server, 4, Duration::from_secs(5)).await;
+    settles_at(&running.server, 2, Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(running.server.client_count(), 1, "the reader stays");
-    assert!(!reading.is_finished());
-    reading.abort();
-    drop(silent);
+    assert_eq!(running.server.client_count(), 2, "the readers stay");
+    assert!(reading.iter().all(|task| !task.is_finished()));
+}
+
+/// A viewer that only watches answers pings and sends nothing else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watching_viewer_stays_without_http() {
+    let running = start(|c| {
+        c.enable_http = false;
+        c.keepalive_interval = 1;
+    });
+    let reading = answering(running.port, "/").await;
+    settles_at(&running.server, 1, Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(13)).await;
+    assert!(!reading.is_finished(), "the viewer was dropped");
+    assert_eq!(running.server.client_count(), 1);
+}
+
+/// The server's own stall is not the viewer's silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_stall_does_not_drop_an_answering_viewer() {
+    // One thread, so blocking it stops every connection of the server.
+    let serving = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let running = {
+        let _on_it = serving.enter();
+        start(quick_keepalive)
+    };
+    let mut reading = Vec::new();
+    for path in ["/stats", "/ws"] {
+        reading.push((path, answering(running.port, path).await));
+    }
+    settles_at(&running.server, 2, Duration::from_secs(5)).await;
+    let stall = serving.spawn(async { std::thread::sleep(Duration::from_secs(11)) });
+    stall.await.expect("stall");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for (path, task) in &reading {
+        assert!(!task.is_finished(), "{path} was dropped");
+    }
+    assert_eq!(running.server.client_count(), 2);
+    serving.shutdown_background();
 }
 
 /// sa-07: the guard stays on for every spelling of a loopback bind.

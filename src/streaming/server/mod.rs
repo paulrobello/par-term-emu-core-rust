@@ -414,6 +414,9 @@ trait WsTransport: Send {
     fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<ClientMessage>>> + Send;
     /// Send one server message.
     fn send(&mut self, msg: ServerMessage) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// Whether any frame arrived since the last call. `recv` returns only
+    /// client messages, so this is where the answer to a ping shows.
+    fn take_heard(&mut self) -> bool;
     /// Send a keepalive ping.
     fn ping(&mut self) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Complete the closing handshake (best effort). `code` names the
@@ -444,6 +447,10 @@ where
         Client::send(self, msg)
     }
 
+    fn take_heard(&mut self) -> bool {
+        Client::take_heard(self)
+    }
+
     fn ping(&mut self) -> impl std::future::Future<Output = Result<()>> + Send {
         Client::ping(self)
     }
@@ -461,6 +468,8 @@ where
 struct AxumTransport {
     id: uuid::Uuid,
     socket: axum::extract::ws::WebSocket,
+    /// A frame of any kind arrived since `take_heard` last asked.
+    heard: bool,
 }
 
 impl WsTransport for AxumTransport {
@@ -471,7 +480,9 @@ impl WsTransport for AxumTransport {
     async fn recv(&mut self) -> Result<Option<ClientMessage>> {
         use axum::extract::ws::Message as AxumMessage;
         loop {
-            match self.socket.recv().await {
+            let frame = self.socket.recv().await;
+            self.heard = true;
+            match frame {
                 Some(Ok(AxumMessage::Binary(data))) => match decode_client_message(&data) {
                     Ok(msg) => return Ok(Some(msg)),
                     Err(e) => {
@@ -500,6 +511,10 @@ impl WsTransport for AxumTransport {
             .send(axum::extract::ws::Message::Binary(bytes.into()))
             .await
             .map_err(|e| StreamingError::WebSocketError(e.to_string()))
+    }
+
+    fn take_heard(&mut self) -> bool {
+        std::mem::take(&mut self.heard)
     }
 
     async fn ping(&mut self) -> Result<()> {

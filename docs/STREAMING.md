@@ -346,7 +346,7 @@ par-term-streamer --enable-http
 | `PAR_TERM_SHELL` | `--shell` | Shell to spawn (default: auto-detected) |
 | `PAR_TERM_COMMAND` | `--command` | Command to run instead of a shell |
 | `PAR_TERM_VERBOSE` | `--verbose` / `-v` | Enable verbose logging |
-| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds, at most 24 hours); a client sending nothing for max(2× this, 10 s) is closed |
+| `PAR_TERM_KEEPALIVE` | `--keepalive` | WebSocket keepalive interval (seconds, at most 24 hours); a client that leaves the pings of max(2× this, 10 s) unanswered is closed |
 | `PAR_TERM_MAX_CLIENTS` | `--max-clients` | Maximum total clients (0 rejects all connections; unlike `--max-clients-per-session`, there is no unlimited zero-case) |
 | `PAR_TERM_USE_TTY_SIZE` | `--use-tty-size` | Use the current TTY size for the terminal |
 | `PAR_TERM_NO_RESTART_SHELL` | `--no-restart-shell` | Don't restart the shell on exit |

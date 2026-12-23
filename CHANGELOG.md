@@ -67,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (IMP-012)
 
 ### Fixed
+- streaming: a `/ws` viewer that answers the keepalive but sends nothing else is
+  no longer closed after max(2x the interval, 10 s), 60 s by default. Pongs did
+  not count as answers. A stall of the server itself is no longer counted as
+  the viewer's silence either, on `/ws` or `/stats`.
 - Python: dropping the last reference to a `PtyTerminal` no longer freezes the other
   Python threads for up to 2 seconds while its reader thread ends.
 - Python: leaving a `with PtyTerminal()` block no longer freezes the other Python
