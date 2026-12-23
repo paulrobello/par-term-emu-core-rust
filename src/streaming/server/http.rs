@@ -84,6 +84,9 @@ pub(super) fn build_ws_header_callback(
     allow_legacy_password_hashes: bool,
     auth_throttle: Arc<Mutex<AuthFailureThrottle>>,
     peer: Option<std::net::SocketAddr>,
+    // The Basic credentials' verdict, when they were hashed off the runtime
+    // before the handshake.
+    basic_verdict: Option<bool>,
 ) -> (
     impl FnOnce(
         &WsHandshakeRequest,
@@ -132,13 +135,16 @@ pub(super) fn build_ws_header_callback(
 
         // Validate auth if configured
         if api_key.is_some() || basic_auth.is_some() {
-            if validate_ws_handshake_auth(
-                req,
-                api_key.as_deref(),
-                basic_auth.as_ref(),
-                allow_api_key_in_query,
-                allow_legacy_password_hashes,
-            ) {
+            let unhashed = basic_auth.as_ref().filter(|_| basic_verdict.is_none());
+            if basic_verdict == Some(true)
+                || validate_ws_handshake_auth(
+                    req,
+                    api_key.as_deref(),
+                    unhashed,
+                    allow_api_key_in_query,
+                    allow_legacy_password_hashes,
+                )
+            {
                 auth_throttle
                     .lock()
                     .record_success(peer.map(|addr| addr.ip()));
@@ -397,29 +403,24 @@ pub(super) async fn api_auth_middleware(
 
     // Check HTTP Basic Auth
     if let Some(ref basic_config) = auth_config.http_basic_auth {
-        if let Some(ref auth_value) = auth_header {
-            if let Some(credentials) = auth_value.strip_prefix("Basic ") {
-                if let Ok(decoded) = base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    credentials.trim(),
-                ) {
-                    if let Ok(credentials_str) = String::from_utf8(decoded) {
-                        if let Some((username, password)) = credentials_str.split_once(':') {
-                            if basic_config.verify_with_policy(
-                                username,
-                                password,
-                                auth_config.allow_legacy_password_hashes,
-                            ) {
-                                auth_throttle.lock().record_success(peer_ip);
-                                let mut response = next.run(req).await;
-                                response
-                                    .extensions_mut()
-                                    .insert(super::page_session::BasicAuthPassed);
-                                return response;
-                            }
-                        }
-                    }
-                }
+        let credentials = auth_header
+            .as_deref()
+            .and_then(super::verify::basic_credentials);
+        if let Some((username, password)) = credentials {
+            if super::verify::verify_basic(
+                basic_config,
+                username,
+                password,
+                auth_config.allow_legacy_password_hashes,
+            )
+            .await
+            {
+                auth_throttle.lock().record_success(peer_ip);
+                let mut response = next.run(req).await;
+                response
+                    .extensions_mut()
+                    .insert(super::page_session::BasicAuthPassed);
+                return response;
             }
         }
     }
@@ -1511,6 +1512,7 @@ mod handshake_validation_tests {
             false,
             false,
             Arc::new(Mutex::new(http::AuthFailureThrottle::default())),
+            None,
             None,
         );
         let mut builder = Request::builder().uri("/?session=pane-0");

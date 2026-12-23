@@ -649,3 +649,66 @@ async fn undecodable_frames_close_with_the_documented_code() {
         }
     }
 }
+
+/// STREAMCONN-09: password hashing does not hold the runtime's workers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn password_hashing_does_not_stall_the_runtime() {
+    // "dXNlcjpwYXNz" is user:pass; the stored password differs.
+    let hash = bcrypt::hash("something else", 9).expect("hash");
+    let started = std::time::Instant::now();
+    bcrypt::verify("pass", &hash).expect("verify");
+    let one_hash = started.elapsed();
+    let limit = (one_hash / 2).max(Duration::from_millis(100));
+
+    for enable_http in [false, true] {
+        let stored = hash.clone();
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.http_basic_auth = Some(HttpBasicAuthConfig::with_hash("user".into(), stored));
+        });
+        // The server is accepting once this answers.
+        open(&running, upgrade("/ws", running.port, "")).await;
+
+        let worst = Arc::new(Mutex::new(Duration::ZERO));
+        let seen = Arc::clone(&worst);
+        let ticker = tokio::spawn(async move {
+            let mut last = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let mut worst = seen.lock();
+                *worst = (*worst).max(last.elapsed());
+                last = std::time::Instant::now();
+            }
+        });
+        let port = running.port;
+        let logins: Vec<_> = (0..6)
+            .map(|_| {
+                tokio::spawn(async move {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .expect("connect");
+                    stream
+                        .write_all(upgrade("/ws", port, BASIC).as_bytes())
+                        .await
+                        .expect("send");
+                    let mut head = [0u8; 12];
+                    stream.read_exact(&mut head).await.expect("response");
+                    String::from_utf8_lossy(&head).into_owned()
+                })
+            })
+            .collect();
+        for login in logins {
+            let head = tokio::time::timeout(Duration::from_secs(60), login)
+                .await
+                .expect("answered")
+                .expect("login task");
+            assert_eq!(head, "HTTP/1.1 401", "http={enable_http}");
+        }
+        ticker.abort();
+        let worst = *worst.lock();
+        assert!(
+            worst < limit,
+            "http={enable_http}: a 5 ms timer waited {worst:?}, one hash takes {one_hash:?}"
+        );
+    }
+}

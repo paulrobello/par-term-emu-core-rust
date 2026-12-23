@@ -2063,6 +2063,7 @@ fn test_ws_handshake_callback_401_logs_peer_and_path() {
         false,
         Arc::new(Mutex::new(AuthFailureThrottle::default())),
         Some("198.51.100.9:5555".parse().expect("literal socket address")),
+        None,
     );
     // RFC-valid upgrade headers (ST-016): the request must pass the
     // handshake validation to reach the auth check.
