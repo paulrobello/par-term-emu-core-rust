@@ -233,36 +233,39 @@ impl KeyParser {
         }
     }
 
-    /// Resolve `ctrl+`/`alt+`/`shift+` modifiers (case-insensitive) and the
-    /// final key name. `None` means an unknown name, sent literally.
+    /// Resolve leading `ctrl+`/`alt+`/`shift+` modifiers (case-insensitive)
+    /// and the key name after them. `None` means the string is not that, so
+    /// it is sent literally.
     fn key_event(key: &str) -> Option<TermKeyEvent> {
-        let key_lower = key.to_lowercase();
-        let parts: Vec<&str> = key_lower.split('+').collect();
-
+        let mut rest = key;
         let mut mods = 0;
-        for (name, bit) in [
-            ("ctrl", modifiers::CTRL),
-            ("alt", modifiers::ALT),
-            ("shift", modifiers::SHIFT),
-        ] {
-            if parts.contains(&name) {
-                mods |= bit;
+        // A `+` with nothing after it is the key itself, as in `ctrl++`.
+        while let Some((name, tail)) = rest.split_once('+') {
+            let bit = match name.to_lowercase().as_str() {
+                "ctrl" => modifiers::CTRL,
+                "alt" => modifiers::ALT,
+                "shift" => modifiers::SHIFT,
+                _ => break,
+            };
+            if tail.is_empty() {
+                break;
             }
+            mods |= bit;
+            rest = tail;
         }
 
-        // The main key is the last part.
-        let main_key = parts.last().copied().unwrap_or("");
+        let lower = rest.to_lowercase();
+        let main_key = lower.as_str();
 
         // Single-byte (ASCII) key. A multi-byte character is not a key
         // name, so it is sent as the original bytes.
         if let [byte] = *main_key.as_bytes() {
             // Only modifier and key names are case-insensitive: a character
             // keeps its case unless Ctrl or Shift names the key itself.
-            // `original` is not single-byte when lowercasing shortened it
+            // `rest` is not single-byte when lowercasing shortened it
             // (U+212A KELVIN SIGN folds to `k`).
-            let original = key.rsplit('+').next().map(str::as_bytes);
-            let byte = match original {
-                Some(&[typed]) if mods & (modifiers::CTRL | modifiers::SHIFT) == 0 => typed,
+            let byte = match *rest.as_bytes() {
+                [typed] if mods & (modifiers::CTRL | modifiers::SHIFT) == 0 => typed,
                 _ => byte,
             };
             return Some(TermKeyEvent::char_(char::from(byte), mods));
@@ -572,5 +575,21 @@ mod tests {
 
         playback.resume();
         assert!(!playback.is_paused());
+    }
+
+    #[test]
+    fn text_holding_a_plus_is_sent_literally() {
+        for text in ["a+b", "echo 1+1", "ctrl+a+b", "x+ctrl", "++", "ctrl+"] {
+            assert_eq!(KeyParser::parse_key(text), text.as_bytes(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_plus_key_still_takes_modifiers() {
+        assert_eq!(KeyParser::parse_key("+"), b"+");
+        assert_eq!(KeyParser::parse_key("alt++"), b"\x1b+");
+        assert_eq!(KeyParser::parse_key("shift++"), b"+");
+        assert_ne!(KeyParser::parse_key("ctrl++"), b"ctrl++");
+        assert_eq!(KeyParser::parse_key("Ctrl+Alt+c"), b"\x1b\x03");
     }
 }
