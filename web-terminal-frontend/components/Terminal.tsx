@@ -1181,9 +1181,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           panRef.current = { x: 0, y: 0 };
           scheduleLayoutRef.current();
 
-          // Reset and clear terminal on fresh connection
-          term.reset();
-          term.clear();
+          // Reset on a fresh connection. In the output stream, because xterm
+          // may still hold unparsed output that term.reset() would not drop;
+          // CAN ends a sequence that output cut off.
+          writeQueueRef.current?.clear();
+          term.write(`\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
           normalBordersRef.current?.clear();
           altBordersRef.current?.clear();
 
@@ -1243,17 +1245,16 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
 
           // The snapshot is laid out for the server's grid; match it first.
           applyServerSize(term, refresh.cols, refresh.rows, applyingServerSizeRef, warnedServerSizeRef);
-          // Fully reset terminal state and clear all buffers
           liveImagesRef.current?.screenReset();
-          term.reset();
-          term.clear();
           // Write fresh content - the snapshot should include cursor positioning
           // The screen content goes through the ordered queue: the server
           // follows the refresh with the border snapshot, which must apply
           // once xterm laid the screen out.
           // The content may restore modes itself, so it sits inside the same
           // bracket as this page's own list (which older servers rely on).
-          queueWrite({ kind: 'write', data: RESTORE_BEGIN });
+          // The reset is part of the stream, so it lands after the output
+          // already queued; CAN ends a sequence that output cut off.
+          queueWrite({ kind: 'write', data: `\x18${RESTORE_BEGIN}\x1bc` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
             queueWrite({ kind: 'write', data: content });

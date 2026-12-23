@@ -25,6 +25,11 @@ export class WriteQueue {
     this.items.push(item);
   }
 
+  /** Forget what is queued. A write already handed to xterm still lands. */
+  clear(): void {
+    this.items.length = 0;
+  }
+
   /**
    * Drain in order: `write` receives one coalesced string and a callback to
    * invoke once xterm parsed it; `apply` receives the other items, between
