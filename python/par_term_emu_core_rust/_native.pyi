@@ -2995,7 +2995,11 @@ class PtyTerminal:
     def wait(self) -> Any:
         """Wait for the process to exit and return its exit code
 
-        This blocks until the process exits
+        This blocks until the process exits, then until what it wrote is on the
+        screen. The second wait is bounded at 2 seconds: a background process
+        that keeps the PTY open (or, on Windows, ConPTY itself) means the
+        output never ends, and output can still arrive after this returns.
+        try_wait() does not wait for output.
 
         Returns:
             Exit code of the process
@@ -3458,6 +3462,10 @@ class SnapshotDiff:
 
 class StreamingConfig:
     """Python wrapper for StreamingConfig"""
+    def __copy__(self) -> Any:
+        """An independent copy, credentials and TLS key included."""
+    def __deepcopy__(self, _memo: Any) -> Any:
+        """Same as `__copy__`: the config holds no Python objects."""
     def __init__(
         self,
         max_clients: Any = 1000,
