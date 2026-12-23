@@ -448,7 +448,7 @@ impl StreamingServer {
         let evicted = self.admit_handshake();
         let stream = ProgressIo::new(stream);
         let progress = stream.progress();
-        let mut stream = tokio::select! {
+        let stream = tokio::select! {
             _ = evicted => {
                 log::warn!(
                     "[STREAMING] too many pending {} handshakes, dropped the oldest from {}",
@@ -483,30 +483,43 @@ impl StreamingServer {
             },
         };
 
-        // Accept WebSocket with header callback to capture URI query and validate auth
-        let (header_callback, uri_query) = build_ws_header_callback(
-            self.config.api_key.clone(),
-            self.config.http_basic_auth.clone(),
-            self.config.allowed_origins.clone(),
-            self.config.allow_api_key_in_query,
-            self.config.allow_legacy_password_hashes,
-            Arc::clone(&self.auth_throttle),
-            Some(addr),
-        );
+        // A password hash is computed before the handshake, whose header
+        // callback runs synchronously on a runtime worker.
+        let mut stream = verify::Prefixed::new(stream);
         let evicted = self.admit_handshake();
         // The tungstenite `Callback` trait fixes `ErrorResponse` as
         // `HttpResponse<Option<String>>` — we cannot box or shrink it
         // without violating the external API contract.
         let handshake = tokio::select! {
             _ = evicted => return,
-            handshake = tokio::time::timeout(
-                WS_HANDSHAKE_TIMEOUT,
+            handshake = tokio::time::timeout(WS_HANDSHAKE_TIMEOUT, async {
+                let basic_verdict = stream
+                    .preverify(
+                        self.config.http_basic_auth.as_ref(),
+                        self.config.allow_legacy_password_hashes,
+                    )
+                    .await;
+                // Accept WebSocket with header callback to capture URI query
+                // and validate auth.
+                let (header_callback, uri_query) = build_ws_header_callback(
+                    self.config.api_key.clone(),
+                    self.config.http_basic_auth.clone(),
+                    self.config.allowed_origins.clone(),
+                    self.config.allow_api_key_in_query,
+                    self.config.allow_legacy_password_hashes,
+                    Arc::clone(&self.auth_throttle),
+                    Some(addr),
+                    basic_verdict,
+                );
                 // Borrowed, so a refusal can still be written afterwards.
-                accept_hdr_async_with_config(&mut stream, header_callback, ws_accept_config()),
-            ) => handshake.map(|result| result.map_err(Box::new)),
+                accept_hdr_async_with_config(&mut stream, header_callback, ws_accept_config())
+                    .await
+                    .map(|ws| (ws, uri_query))
+                    .map_err(Box::new)
+            }) => handshake,
         };
-        let ws_stream = match handshake {
-            Ok(Ok(ws_stream)) => ws_stream,
+        let (ws_stream, uri_query) = match handshake {
+            Ok(Ok(accepted)) => accepted,
             Ok(Err(e)) => {
                 // tungstenite refuses these before the header callback runs
                 // and sends nothing (ST-016).

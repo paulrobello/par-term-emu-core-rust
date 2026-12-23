@@ -76,6 +76,7 @@ mod page_session;
 mod send;
 mod sessions;
 mod stall;
+mod verify;
 mod ws_session;
 
 use stall::{Bounded, Progress, ProgressIo};
