@@ -128,10 +128,10 @@ impl Write for SendKeysWriter {
 }
 
 // Bound lookahead when the socket reader has not delivered the adjacent
-// damage line. Generous on purpose: recv_timeout returns early on arrival,
-// so the full window elapses only when the link is genuinely silent — the
-// reader thread merely being descheduled must not cost the pairing hint.
-const DAMAGE_PAIR_WINDOW: Duration = Duration::from_millis(200);
+// damage line. The daemon writes the pair at once, so it is short: a chunk
+// that changes no row has no damage line, and a cursor move must not wait for
+// one (STREAMSTATE-09). A missed pair costs the client a full scan.
+const DAMAGE_PAIR_WINDOW: Duration = Duration::from_millis(5);
 
 /// Read the daemon connection in order: apply the pane's `%output` to the
 /// mirror and forward it to viewers, re-fit on `%layout-change`, and mark the
@@ -1814,6 +1814,26 @@ pub(super) mod tests {
         h.run(&[]);
         let term = h.link.terminal.read();
         assert_eq!(term.content().lines().next().unwrap().trim_end().len(), 90);
+    }
+
+    /// STREAMSTATE-09: a chunk that changes no row has no damage line, and
+    /// must not wait long for one.
+    #[test]
+    fn drain_forwards_an_unpaired_chunk_without_delay() {
+        let mut h = DrainHarness::start();
+        let mut best = Duration::MAX;
+        // The best of several, so one descheduling does not decide it.
+        for sent in 1..=8 {
+            let start = Instant::now();
+            h.send(&["%output %1 \\010"]);
+            while buffered_text(&h.link).len() < sent {
+                assert!(start.elapsed() < Duration::from_secs(10), "never sent");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            best = best.min(start.elapsed());
+        }
+        assert!(best < Duration::from_millis(100), "{best:?}");
+        h.run(&[]);
     }
 
     #[test]
