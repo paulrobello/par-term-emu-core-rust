@@ -1655,15 +1655,17 @@ impl GraphicsStore {
                 let below_top = graphic_row - top;
                 let new_position = graphic_row - lines.min(below_top);
                 let additional_scroll = lines.saturating_sub(below_top);
-                g.scroll_offset_rows = g.scroll_offset_rows.saturating_add(additional_scroll);
+                let cut_before = g.scroll_offset_rows;
+                g.scroll_offset_rows = cut_before.saturating_add(additional_scroll);
                 g.position.1 = new_position;
 
                 // Check if completely scrolled off
                 if g.scroll_offset_rows >= graphic_height_in_rows {
-                    // Into the scrollback, beside the line its first
-                    // visible row was on.
+                    // Into the scrollback, beside the line its first row
+                    // was on, which left with the rows already cut.
                     let mut scrollback_graphic = g.clone();
-                    scrollback_graphic.scrollback_row = Some(grid_scrollback_len + graphic_row);
+                    scrollback_graphic.scrollback_row =
+                        Some((grid_scrollback_len + graphic_row).saturating_sub(cut_before));
 
                     // Text leaving below the screen's first row does not
                     // enter the scrollback, and neither does its image.
