@@ -599,11 +599,13 @@ mod tests {
     #[test]
     fn paused_time_does_not_count_towards_an_event() {
         let mut macro_seq = Macro::new("m");
-        macro_seq.add_delay(60_000);
+        macro_seq.add_delay(5_000);
         let mut playback = MacroPlayback::new(macro_seq);
-        let hour = Duration::from_secs(3600);
-        let ago = Instant::now().checked_sub(hour).expect("an hour of uptime");
-        // Paused for the whole hour since the start.
+        // Short, so a freshly booted machine has an instant that far back.
+        let ago = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .expect("ten seconds of uptime");
+        // Paused for the whole time since the start.
         playback.start_time = ago;
         playback.paused = true;
         playback.pause_start = Some(ago);
