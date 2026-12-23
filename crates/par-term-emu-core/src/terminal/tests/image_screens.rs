@@ -4,7 +4,7 @@ use crate::terminal::Terminal;
 
 /// A one-cell red Kitty image at the cursor.
 fn image(id: u32) -> Vec<u8> {
-    format!("\x1b_Ga=T,f=32,s=1,v=1,i={id},q=2;/wAA/w==\x1b\\").into_bytes()
+    format!("\x1b_Ga=T,f=32,s=1,v=1,i={id},q=2,C=1;/wAA/w==\x1b\\").into_bytes()
 }
 
 /// `(kitty id, row, scroll offset)` of each image a query returns.
@@ -88,4 +88,35 @@ fn a_snapshot_restore_on_the_alternate_screen_shows_no_primary_image() {
     assert_eq!(shown(&target), []);
     target.process(b"\x1b[?1049l");
     assert_eq!(shown(&target), [(1, 2, 0)]);
+}
+
+#[test]
+fn an_image_leaves_a_scroll_region_with_its_line() {
+    for margins in ["\x1b[2;4r", "\x1b[3;5r"] {
+        let mut term = Terminal::with_scrollback(20, 6, 50);
+        term.process(margins.as_bytes());
+        let bottom = if margins.ends_with("4r") { 4 } else { 5 };
+        term.process(format!("\x1b[{bottom};1HB").as_bytes());
+        term.process(&image(1));
+        term.process(b"\x1b[1C\n\n");
+        assert_eq!(shown(&term), [(1, bottom - 3, 0)], "{margins:?}");
+        term.process(b"\n");
+        assert_eq!(shown(&term), [], "{margins:?}");
+        assert_eq!(term.scrollback_graphics_count(), 0, "{margins:?}");
+    }
+}
+
+/// A tall image is cut row by row as it passes the margin.
+#[test]
+fn an_image_leaving_a_scroll_region_counts_rows_from_the_margin() {
+    let mut term = Terminal::with_scrollback(20, 8, 50);
+    term.process(b"\x1b[3;8r\x1b[4;1H");
+    // 4 cells high at the 10x20 default.
+    let pixels = "A".repeat(427) + "=";
+    term.process(format!("\x1b_Ga=T,f=32,s=1,v=80,i=1,q=2,C=1;{pixels}\x1b\\").as_bytes());
+    let rows = term.all_graphics()[0].height_in_rows(1, 2);
+    term.process(b"\x1b[8;1H\n\n");
+    assert_eq!(shown(&term), [(1, 2, 1)]);
+    term.process("\n".repeat(rows - 1).as_bytes());
+    assert_eq!(shown(&term), []);
 }

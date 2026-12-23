@@ -1645,9 +1645,11 @@ impl GraphicsStore {
 
             // Check if graphic is within the scroll region
             if graphic_bottom > top && graphic_row <= bottom && graphic_row >= top {
-                // Adjust position
-                let new_position = graphic_row.saturating_sub(lines);
-                let additional_scroll = lines.saturating_sub(graphic_row);
+                // Rows move up to the region's top margin, then the image
+                // is cut from its top, as its text leaves there.
+                let below_top = graphic_row - top;
+                let new_position = graphic_row - lines.min(below_top);
+                let additional_scroll = lines.saturating_sub(below_top);
                 g.scroll_offset_rows = g.scroll_offset_rows.saturating_add(additional_scroll);
                 g.position.1 = new_position;
 
@@ -1658,7 +1660,9 @@ impl GraphicsStore {
                     let mut scrollback_graphic = g.clone();
                     scrollback_graphic.scrollback_row = Some(grid_scrollback_len);
 
-                    if only != PlacementBuffer::Alternate {
+                    // Text leaving below the screen's first row does not
+                    // enter the scrollback, and neither does its image.
+                    if only != PlacementBuffer::Alternate && top == 0 {
                         to_scrollback.push(scrollback_graphic);
                     }
                     // Counted again as it enters the scrollback below.
