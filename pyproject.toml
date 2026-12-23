@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "maturin>=1.16.0,<2.0",
+    "maturin>=1.17.0,<2.0",
 ]
 build-backend = "maturin"
 
@@ -114,7 +114,7 @@ typeCheckingMode = "basic"
 
 [dependency-groups]
 dev = [
-    "maturin>=1.16.0",
+    "maturin>=1.17.0",
     "pillow>=13.0.0",
     "pre-commit>=4.7.0",
     "pyright>=1.1.414",
