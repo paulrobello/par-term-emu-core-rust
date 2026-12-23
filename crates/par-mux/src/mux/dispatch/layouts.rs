@@ -131,16 +131,7 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     }
     let old = {
         let mut guard = ctx.tree.lock();
-        // Per-connection and per-daemon state the layout file does not
-        // carry stays with the daemon.
-        fresh.client_cell_pixels = guard.client_cell_pixels;
-        fresh.client_fg = guard.client_fg;
-        fresh.client_bg = guard.client_bg;
-        fresh.client_views = std::mem::take(&mut guard.client_views);
-        fresh.streaming_mirrors = std::mem::take(&mut guard.streaming_mirrors);
-        fresh.attach_tuis = std::mem::take(&mut guard.attach_tuis);
-        fresh.client_focus = std::mem::take(&mut guard.client_focus);
-        fresh.scrape_engine = guard.scrape_engine.clone();
+        fresh.inherit_daemon_state(&mut guard);
         // Silence the outgoing panes so their last bytes cannot reach
         // clients under ids the new tree reuses.
         for pane_id in guard.panes.keys().copied().collect::<Vec<_>>() {
@@ -158,6 +149,8 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     // client's reply timeout, so the drop runs on a detached thread that
     // owns the tree; nothing on this thread references it afterwards.
     std::thread::spawn(move || drop(old));
+    // The inherited cell size re-fit the new panes under the lock.
+    crate::mux::tree::deliver_pending_observer_events(ctx.tree);
     Outcome::ok(ctx, &format!("layout loaded: {name}")).notifying(TmuxNotification::SessionsChanged)
 }
 
