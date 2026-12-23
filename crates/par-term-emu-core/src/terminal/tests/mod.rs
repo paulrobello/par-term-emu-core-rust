@@ -44,6 +44,8 @@ mod modes;
 #[cfg(test)]
 mod observer_tests;
 #[cfg(test)]
+mod parser_chunking;
+#[cfg(test)]
 mod queries;
 #[cfg(test)]
 mod rectangles;

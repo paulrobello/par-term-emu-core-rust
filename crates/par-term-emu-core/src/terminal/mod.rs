@@ -1359,14 +1359,14 @@ impl Terminal {
     fn osc_guard_step(&mut self, b: u8) -> bool {
         let s = &mut self.security_state;
         if s.osc_seen_esc {
-            if b == 0x1b {
-                // Consecutive ESC: vte restarts the escape; stay armed.
-                return true;
-            }
-            s.osc_seen_esc = false;
-            if b == b']' {
-                s.osc_in_osc = true;
-                s.osc_in_flight = 0;
+            // vte leaves the escape only on a printable byte, CAN or SUB: it
+            // runs other controls and ignores DEL and high bytes in place.
+            if matches!(b, 0x18 | 0x1a | 0x20..=0x7e) {
+                s.osc_seen_esc = false;
+                if b == b']' {
+                    s.osc_in_osc = true;
+                    s.osc_in_flight = 0;
+                }
             }
             return true;
         }
@@ -1377,6 +1377,8 @@ impl Terminal {
                     // (no dispatch): either way the tracked sequence ends.
                     s.osc_in_osc = false;
                     s.osc_in_flight = 0;
+                    // The ESC that ends this OSC may open the next one.
+                    s.osc_seen_esc = b == 0x1b;
                     if b == 0x18 || b == 0x1a {
                         s.osc_discard_dispatch = false;
                     }
@@ -1718,6 +1720,33 @@ impl Terminal {
 
         self.grid.raise_generation(max_gen);
         self.invalidate_visible_screen();
+    }
+
+    /// RIS met in the byte stream. The OSC guard and the APC pre-filter have
+    /// already read past it, and what they and the parser track is still in
+    /// flight; only a reset the host calls drops it.
+    pub(in crate::terminal) fn reset_from_stream(&mut self) {
+        let parser = std::mem::replace(&mut self.parser, vte::Parser::new());
+        let parse_buffers = std::mem::take(&mut self.parse_buffers);
+        let apc = std::mem::take(&mut self.apc);
+        let security = &self.security_state;
+        let osc = (
+            security.osc_seen_esc,
+            security.osc_in_osc,
+            security.osc_in_flight,
+            security.osc_discard_dispatch,
+        );
+        self.reset();
+        self.parser = parser;
+        self.parse_buffers = parse_buffers;
+        self.apc = apc;
+        let security = &mut self.security_state;
+        (
+            security.osc_seen_esc,
+            security.osc_in_osc,
+            security.osc_in_flight,
+            security.osc_discard_dispatch,
+        ) = osc;
     }
 
     /// Push a freshly swapped-in [`HostConfig`] into the state that
