@@ -40,6 +40,9 @@ fn test_parse_color_spec_invalid() {
     assert_eq!(Terminal::parse_color_spec("#FFF"), None); // Too short
     assert_eq!(Terminal::parse_color_spec("#FF00AA00"), None); // Too long
     assert_eq!(Terminal::parse_color_spec("invalid"), None);
+    // Seven bytes, but byte 3 is inside the joiner (fuzz crash-0c4f7b26).
+    assert_eq!(Terminal::parse_color_spec("#\u{200d}]10"), None);
+    assert_eq!(Terminal::parse_color_spec("rgb:\u{200d}/00/00"), None);
 }
 
 #[test]
