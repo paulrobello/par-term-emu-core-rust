@@ -32,7 +32,7 @@ pub(crate) fn dead_process_reset(alt_screen: bool) -> Vec<u8> {
 }
 
 /// A pane replay minus the history it opens with: history lines from the
-/// home position, then a push off the bottom row (the shape
+/// home position, then a push off the bottom row and an erase (the shape
 /// `export_screen_restore_sequence` writes). Any other shape is returned
 /// whole, so nothing is dropped on a guess.
 #[cfg(feature = "attach")]
@@ -46,7 +46,10 @@ pub(crate) fn without_history(replay: &str) -> &str {
     for (at, _) in replay.match_indices(";1H\n") {
         let before = replay[..at].trim_end_matches(|c: char| c.is_ascii_digit());
         if before.len() < at && before.ends_with("\x1b[") {
-            return replay[at + 3..].trim_start_matches('\n');
+            let screen = replay[at + 3..].trim_start_matches('\n');
+            // The push ends by erasing what it left, for a target of
+            // another size; without the push that erase goes too.
+            return screen.strip_prefix("\x1b[H\x1b[J").unwrap_or(screen);
         }
     }
     replay
