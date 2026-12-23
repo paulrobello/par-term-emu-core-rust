@@ -163,6 +163,31 @@ fn join_ids(ids: &[impl std::fmt::Display]) -> String {
 
 impl From<PtyError> for MuxError {
     fn from(err: PtyError) -> Self {
-        MuxError::Pty(err)
+        match &err {
+            // Admission only probes: a save or a new client can take the
+            // descriptors before the spawn does.
+            PtyError::ProcessSpawnError(why) if why.contains("Too many open files") => {
+                MuxError::FdReserveSpent
+            }
+            _ => MuxError::Pty(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spawn_that_finds_no_descriptor_names_the_limit() {
+        let spawn = |why: &str| MuxError::from(PtyError::ProcessSpawnError(why.into()));
+        assert!(matches!(
+            spawn("Too many open files (os error 24)"),
+            MuxError::FdReserveSpent
+        ));
+        assert!(matches!(
+            spawn("No such file or directory (os error 2)"),
+            MuxError::Pty(PtyError::ProcessSpawnError(_))
+        ));
     }
 }

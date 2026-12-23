@@ -168,6 +168,7 @@ pub fn accept_connection(listener: &LocalListener) -> io::Result<(LocalStream, C
     {
         use interprocess::local_socket::traits::Listener as _;
         loop {
+            crate::mux::fd_reserve::make_room_to_accept();
             let stream = listener.accept()?;
             if peer_is_current_user(&stream) {
                 return Ok((stream, ConnectionAbort::none()));

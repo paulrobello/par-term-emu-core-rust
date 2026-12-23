@@ -1991,6 +1991,15 @@ fn accept_emfile_keeps_the_daemon_serving() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
+    // A client takes four descriptors, so four caps in a row include one where
+    // a client meets a table with none free.
+    for cap in 64..68 {
+        low_fd_daemon_keeps_serving(cap);
+    }
+}
+
+#[cfg(unix)]
+fn low_fd_daemon_keeps_serving(cap: libc::rlim_t) {
     use par_mux::mux::MuxClient;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -2006,16 +2015,16 @@ fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
         .env_remove("PAR_MUX_ENV")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Cap the table at 48 descriptors HARD, so the daemon's own
-    // soft-limit raise cannot undo the scarcity.
+    // Cap the table HARD, so the daemon's own soft-limit raise cannot undo
+    // the scarcity.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let mut limit: libc::rlimit = std::mem::zeroed();
             if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            limit.rlim_max = 64;
-            limit.rlim_cur = 64;
+            limit.rlim_max = cap;
+            limit.rlim_cur = cap;
             if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -2030,7 +2039,7 @@ fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
         .expect("the daemon answers the first new-session");
     assert!(
         reply.ok,
-        "the first pane spawns under the 64-descriptor cap: {:?}",
+        "the first pane spawns under the {cap}-descriptor cap: {:?}",
         reply.body
     );
 
@@ -2054,7 +2063,7 @@ fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
             break;
         }
     }
-    assert!(refused, "a 64-descriptor daemon must reach the gate");
+    assert!(refused, "a {cap}-descriptor daemon must reach the gate");
 
     // The point of the reserve: the accept loop still works — a control
     // client gets served, and `--stop` reaps the daemon.
@@ -2072,7 +2081,7 @@ fn a_low_fd_daemon_refuses_new_panes_and_keeps_serving() {
             Some(idle)
         })
         .collect();
-    assert_eq!(idle.len(), 6, "every idle client is served");
+    assert_eq!(idle.len(), 6, "every idle client is served at cap {cap}");
 
     drop(client);
     let status = Command::new(env!("CARGO_BIN_EXE_par-mux"))

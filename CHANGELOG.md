@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (IMP-012)
 
 ### Fixed
+- par-mux on macOS: a daemon that runs out of file descriptors no longer drops the
+  client that is connecting at that moment.
+- par-mux: a pane that loses the last file descriptors to other work is refused with
+  `file descriptor limit reached`, not the raw system error.
 - Streaming: after a par-mux pane narrowed while it printed, a later resize at the
   same width no longer resets the viewers of its mirror.
 - Streaming: a par-mux mirror that leaves a pane and returns no longer shows the

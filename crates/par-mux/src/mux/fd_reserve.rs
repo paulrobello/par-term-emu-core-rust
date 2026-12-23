@@ -85,6 +85,18 @@ pub(crate) fn release() -> bool {
     held
 }
 
+/// Leave a free descriptor for the next `accept`, giving the reserve up when
+/// there is none. On macOS an `accept` that fails with EMFILE discards the
+/// waiting connection, so a release after the failure loses that client
+/// (Linux keeps it queued).
+pub(crate) fn make_room_to_accept() {
+    let full = std::fs::File::open("/dev/null")
+        .is_err_and(|err| matches!(err.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)));
+    if full && release() {
+        log::warn!("par-mux: descriptors exhausted; serving from the reserve");
+    }
+}
+
 /// Whether the reserve has been given up and not yet refilled: descriptors
 /// are scarce, so optional ones are skipped.
 pub(crate) fn is_tight() -> bool {
