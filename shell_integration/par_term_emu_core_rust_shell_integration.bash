@@ -114,10 +114,13 @@ __bp_arrange_prompt_command() {
         done
     fi
 
+    # Other code can share the installer's line: take only the installer out
+    text="${text//"${__bp_trap_installer:-}"/:}"
+
     local line entries=""
     while IFS= read -r line; do
         case "$line" in
-            ""|*__bp_install_trap|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
+            ""|:|":;"|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
                 continue ;;
         esac
         # A marker joined to other code on one line: keep the syntax valid
@@ -200,7 +203,7 @@ __bp_preexec_invoke_exec() {
 
     local entry this_command unrecorded=""
     entry=$(__bp_history_entry)
-    this_command=$(LC_ALL=C sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$entry")
+    this_command=$(export LC_ALL=C; sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$entry")
 
     # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
     # then still ends with an earlier one. Name it only if it is what runs.
@@ -261,7 +264,8 @@ __bp_install() {
 
     __bp_precmd_invoke_cmd
 
-    PROMPT_COMMAND='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'$'\n'"${PROMPT_COMMAND}"
+    __bp_trap_installer='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'
+    PROMPT_COMMAND="${__bp_trap_installer}"$'\n'"${PROMPT_COMMAND}"
 }
 
 __bp_install
@@ -320,7 +324,7 @@ function par_term_emu_print_state_data() {
 
   # Send current directory (OSC 7)
   local __par_term_emu_clean
-  __par_term_emu_urlencode "$PWD"
+  __par_term_emu_urlencode "$PWD" 2>/dev/null
   par_term_emu_begin_osc
   printf "7;file://%s%s" "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
   par_term_emu_end_osc
@@ -344,7 +348,7 @@ fi
 # Usage: par_term_emu_set_user_var key value
 function par_term_emu_set_user_var() {
   local __par_term_emu_clean
-  __par_term_emu_strip_controls "$1"
+  __par_term_emu_strip_controls "$1" 2>/dev/null
   par_term_emu_begin_osc
   printf "1337;SetUserVar=%s=%s" "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
   par_term_emu_end_osc
@@ -378,7 +382,7 @@ __par_term_emu_preexec() {
     # OSC 133 ; C - Mark command execution start
     # $1 contains the command line (provided by bash-preexec)
     local __par_term_emu_clean
-    __par_term_emu_strip_controls "$1"
+    __par_term_emu_strip_controls "$1" 2>/dev/null
     par_term_emu_begin_osc
     printf "133;C;%s" "$__par_term_emu_clean"
     par_term_emu_end_osc
@@ -436,6 +440,22 @@ function __par_term_emu_prompt_command () {
 
 # Install our functions
 preexec_functions+=(__par_term_emu_preexec)
+# A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
+# prompt function to it, ahead of __bp_interactive_mode.
+if [[ "$(type -t __bp_arrange_prompt_command)" != function ]]; then
+    __par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
+    if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
+        __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"
+        PROMPT_COMMAND="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"${__par_term_emu_tail}"
+    else
+        if [[ -n "${PROMPT_COMMAND:-}" ]]; then
+            PROMPT_COMMAND+=$'\n'
+        fi
+        PROMPT_COMMAND+='__par_term_emu_prompt_command'
+    fi
+    unset __par_term_emu_head __par_term_emu_tail
+fi
+
 # Send initial state
 par_term_emu_print_state_data
 

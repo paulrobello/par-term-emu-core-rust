@@ -44,14 +44,15 @@ if begin; status --is-interactive; and \
   # Remove control characters (C0, DEL, C1): a raw one would end the OSC early
   function par_term_emu_strip_controls
     # Line breaks and tabs of a multi-line command stay word separators
-    string join ' ' -- $argv[1] | string replace -ra '\t' ' ' | string replace -ra '[\x00-\x1f\x7f-\x9f]' ''
+    string split \n -- $argv[1] | string replace -ra '\t' ' ' | string replace -ra '[\x00-\x1f\x7f-\x9f]' '' | string join ' '
   end
 
   # OSC 133 ; C - Mark command execution start
   # This runs automatically before each command via fish_preexec event
   # $argv[1]: the command line being executed
   function par_term_emu_preexec --on-event fish_preexec
-    printf "\033]133;C;%s\007" (par_term_emu_strip_controls $argv[1])
+    set -l text (par_term_emu_strip_controls $argv[1])
+    printf "\033]133;C;%s\007" "$text"
   end
 
   # Set a user-defined variable
@@ -63,7 +64,8 @@ if begin; status --is-interactive; and \
   # - Custom prompt decorations
   # - Integration with other tools
   function par_term_emu_set_user_var
-    printf "\033]1337;SetUserVar=%s=%s\007" (par_term_emu_strip_controls $argv[1]) (printf "%s" $argv[2] | base64 | tr -d "\n")
+    set -l key (par_term_emu_strip_controls $argv[1])
+    printf "\033]1337;SetUserVar=%s=%s\007" "$key" (printf "%s" $argv[2] | base64 | tr -d "\n")
   end
 
   # Send current directory and custom user vars
