@@ -237,6 +237,8 @@ pub struct SessionSpawn {
     /// The workspace the session links to in phase 3, resolved at begin
     /// (explicit target, else active, else the lazily created default).
     workspace_id: WorkspaceId,
+    /// `-d`: link the session without making it its workspace's active one.
+    detached: bool,
 }
 
 /// A pane restart reserved under the tree lock but not yet run —
@@ -289,6 +291,12 @@ impl SessionSpawn {
     /// Name the first window `name` instead of after the session.
     pub fn with_window_name(mut self, name: &str) -> Self {
         self.window_name = Some(crate::mux::strip_controls(name).into_owned());
+        self
+    }
+
+    /// Leave the displayed session where it is (`new-session -d`).
+    pub fn with_detached(mut self, detached: bool) -> Self {
+        self.detached = detached;
         self
     }
 
@@ -357,6 +365,8 @@ pub struct SplitSpawn {
     /// `-b`: the new pane takes `first` (left/top) of the new split
     /// instead of `second` (right/bottom).
     before: bool,
+    /// `-d`: the window's active pane stays the active one.
+    detached: bool,
     /// Initial grid width in columns.
     pub cols: u16,
     /// Initial grid height in rows.
@@ -367,6 +377,12 @@ pub struct SplitSpawn {
 }
 
 impl SplitSpawn {
+    /// Keep the window's active pane (`split-window -d`).
+    pub fn with_detached(mut self, detached: bool) -> Self {
+        self.detached = detached;
+        self
+    }
+
     /// The factory-facing context — the same fields the one-shot path passes.
     pub fn context(&self) -> SpawnContext<'_> {
         SpawnContext {
@@ -1048,11 +1064,13 @@ impl MuxTree {
     /// Append `session_id` to `workspace_id`'s session list and index the
     /// membership. `false` when the workspace no longer exists (the
     /// caller — [`Self::complete_session`]'s phase-3 path — re-anchors to
-    /// the default).
+    /// the default). `detached` keeps the workspace's active session, when it
+    /// has one.
     pub(crate) fn link_session(
         &mut self,
         workspace_id: WorkspaceId,
         session_id: SessionId,
+        detached: bool,
     ) -> bool {
         if !self.workspaces.contains_key(&workspace_id) {
             return false;
@@ -1065,7 +1083,9 @@ impl MuxTree {
         // The newly created session becomes the workspace's active one —
         // the same newest-wins rule the flat world applied to bare
         // new-window targeting.
-        workspace.active = workspace.sessions.len() - 1;
+        if !detached || workspace.sessions.len() == 1 {
+            workspace.active = workspace.sessions.len() - 1;
+        }
         self.session_workspace.insert(session_id, workspace_id);
         true
     }

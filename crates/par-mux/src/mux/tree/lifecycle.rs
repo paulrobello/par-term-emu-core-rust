@@ -18,6 +18,14 @@ impl MuxTree {
     /// own level above sessions). The reply-side caller announces the new
     /// id; the session set is untouched.
     pub fn new_workspace(&mut self, name: &str) -> WorkspaceId {
+        let id = self.new_workspace_detached(name);
+        self.active_workspace = Some(id);
+        id
+    }
+
+    /// [`Self::new_workspace`] without selecting it (`new-workspace -d`). The
+    /// first workspace of an empty daemon is active either way.
+    pub fn new_workspace_detached(&mut self, name: &str) -> WorkspaceId {
         let id = self.ids.next_workspace();
         self.workspaces.insert(
             id,
@@ -32,7 +40,7 @@ impl MuxTree {
                 worktree: None,
             },
         );
-        self.active_workspace = Some(id);
+        self.active_workspace.get_or_insert(id);
         id
     }
 
@@ -283,6 +291,7 @@ impl MuxTree {
             env: env.clone(),
             cwd: None,
             workspace_id,
+            detached: false,
         })
     }
 
@@ -307,6 +316,7 @@ impl MuxTree {
             // use for it.
             cwd: _,
             workspace_id,
+            detached,
         } = plan;
         let window_name = window_name.unwrap_or_else(|| name.clone());
         self.configure_pane_borders(&pane, Some(session_id));
@@ -338,9 +348,15 @@ impl MuxTree {
         // The workspace may have been killed while the pane spawned off the
         // lock; a session always belongs to exactly one workspace, so the
         // fallback re-anchors to the lazily created default.
-        if !self.link_session(workspace_id, session_id) {
+        if !self.link_session(workspace_id, session_id, detached) {
             let fallback = self.ensure_default_workspace();
-            self.link_session(fallback, session_id);
+            self.link_session(fallback, session_id, detached);
+        }
+        // Detached means "keep what is displayed"; with nothing displayed
+        // (an empty daemon, or the shown session died during the spawn) the
+        // new session has to be it.
+        if detached && self.active_session().is_none() {
+            self.display_session(session_id)?;
         }
         Ok(session_id)
     }

@@ -284,10 +284,12 @@
     {
       "name": "new-session",
       "features": [
-        "workspace"
+        "workspace",
+        "detached"
       ],
       "flags": [
         "-c",
+        "-d",
         "-e",
         "-n",
         "--restore",
@@ -296,26 +298,32 @@
         "-x",
         "-y"
       ],
-      "synopsis": "[-s name] [-e NAME=VALUE]… [-t <workspace>] [-n window-name] [-c dir] [-x cols] [-y rows] [--restore start-command] [--] [command]"
+      "synopsis": "[-d] [-s name] [-e NAME=VALUE]… [-t <workspace>] [-n window-name] [-c dir] [-x cols] [-y rows] [--restore start-command] [--] [command]"
     },
     {
       "name": "new-window",
-      "features": [],
+      "features": [
+        "detached"
+      ],
       "flags": [
         "-c",
+        "-d",
         "-n",
         "-t"
       ],
-      "synopsis": "[-t <session|window|pane>] [-n name] [-c dir] [--] [command]"
+      "synopsis": "[-d] [-t <session|window|pane>] [-n name] [-c dir] [--] [command]"
     },
     {
       "name": "new-workspace",
-      "features": [],
+      "features": [
+        "detached"
+      ],
       "flags": [
+        "-d",
         "-n",
         "--session-name"
       ],
-      "synopsis": "[-n name] [--session-name name]"
+      "synopsis": "[-d] [-n name] [--session-name name]"
     },
     {
       "name": "observe-pane",
@@ -593,17 +601,19 @@
       "name": "split-window",
       "features": [
         "before",
-        "start-dir"
+        "start-dir",
+        "detached"
       ],
       "flags": [
         "-b",
         "-c",
+        "-d",
         "-h",
         "-p",
         "-t",
         "-v"
       ],
-      "synopsis": "-t <pane|window|session> [-h|-v] [-b] [-p 1-99] [-c dir] [--] [command]"
+      "synopsis": "-t <pane|window|session> [-d] [-h|-v] [-b] [-p 1-99] [-c dir] [--] [command]"
     },
     {
       "name": "swap-pane",
@@ -693,15 +703,18 @@
     },
     {
       "name": "worktree-create",
-      "features": [],
+      "features": [
+        "detached"
+      ],
       "flags": [
         "-b",
         "--base",
         "-c",
+        "-d",
         "-p",
         "-s"
       ],
-      "synopsis": "-c <dir> -b <branch> [--base base] [-p path] [-s name] (branch flag as in git worktree add -b, decision D7)"
+      "synopsis": "[-d] -c <dir> -b <branch> [--base base] [-p path] [-s name] (branch flag as in git worktree add -b, decision D7)"
     },
     {
       "name": "worktree-open",

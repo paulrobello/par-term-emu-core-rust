@@ -87,6 +87,7 @@ impl MuxTree {
             direction,
             new_share,
             before,
+            detached: false,
             cols,
             rows,
             session: session.map(|s| (s.id, s.name.clone())),
@@ -111,6 +112,7 @@ impl MuxTree {
             direction,
             new_share,
             before,
+            detached,
             cols: _,
             rows: _,
             session: _,
@@ -149,7 +151,9 @@ impl MuxTree {
                     .split_pane(target, pane_id, direction, 1.0 - new_share)
             };
             placed.expect("the target is a leaf of this window, checked above");
-            window.active = pane_id;
+            if !detached {
+                window.active = pane_id;
+            }
             Ok(())
         })?;
         Ok((pane_id, window_id))

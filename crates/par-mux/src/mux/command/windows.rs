@@ -18,10 +18,17 @@ pub(super) const NEW_WINDOW_REJECT_FLAGS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The valueless `new-window` flags. `-d` states what this command always
+/// does (it never selects the new window), `-P` asks for the reply it
+/// always gives, and `-a` (insert after) is what a window or pane target already
+/// means.
+const NEW_WINDOW_BARE_FLAGS: &[&str] = &["-d", "-P", "-a"];
+
 pub(super) fn parse_new_window(a: &Args<'_>) -> Result<MuxCommand, String> {
     // The trailing start command (R4): tmux's positional form, the raw
     // text after the flags.
     let (command, a) = a.start_command(NEW_WINDOW_VALUE_FLAGS, NEW_WINDOW_REJECT_FLAGS)?;
+    reject_leftovers(&a, NEW_WINDOW_BARE_FLAGS)?;
     let target = a.any_target_opt("-t", "session")?;
     let name = quoted_name_flag(&a, "-n")?;
     let start_dir = a.quoted_flag("-c")?;

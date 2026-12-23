@@ -204,7 +204,7 @@ pub(super) fn parse_split_geometry(a: &Args<'_>) -> Result<(SplitDirection, u32)
 const SPLIT_WINDOW_VALUE_FLAGS: &[&str] = &["-t", "-c", "-p"];
 
 /// The valueless `split-window` flags: the ones this parser reads, plus
-/// tmux's `-d`/`-P`/`-Z`, which a tmux-shaped sender passes and which are
+/// tmux's `-P`/`-Z`, which a tmux-shaped sender passes and which are
 /// harmless to ignore (the reply is always the new pane id). Any other flag
 /// word is refused, so a value-taking one (`-x 0`) never turns its value
 /// into the start command.
@@ -227,6 +227,7 @@ pub(super) fn parse_split_window(a: &Args<'_>) -> Result<MuxCommand, String> {
         direction,
         percent,
         before: a.has_flag("-b"),
+        detached: a.has_flag("-d"),
         start_dir: a.quoted_flag("-c")?,
         command,
     })

@@ -22,6 +22,7 @@ pub(super) fn route_pane_command(
             direction,
             percent,
             before,
+            detached,
             start_dir,
             command,
         } => cmd_split_window(
@@ -30,6 +31,7 @@ pub(super) fn route_pane_command(
             direction,
             percent,
             before,
+            detached,
             start_dir.as_deref(),
             command.as_deref(),
         ),
@@ -376,6 +378,7 @@ pub(super) fn cmd_split_window(
     direction: SplitDirection,
     percent: u32,
     before: bool,
+    detached: bool,
     start_dir: Option<&str>,
     command: Option<&str>,
 ) -> Outcome {
@@ -418,7 +421,7 @@ pub(super) fn cmd_split_window(
             cwd.as_deref(),
             before,
         ) {
-            Ok(plan) => Ok((plan, guard.factory())),
+            Ok(plan) => Ok((plan.with_detached(detached), guard.factory())),
             Err(err) => Err(Outcome::err(ctx, &err.to_string())),
         }
     }) {
@@ -427,13 +430,15 @@ pub(super) fn cmd_split_window(
     };
     match spawn_and_wire(ctx, &*factory, plan, command, note.as_deref()) {
         Ok((new_pane, window_id)) => {
+            let result = Outcome::ok(ctx, &new_pane.to_string()).with_layout(window_id);
+            if detached {
+                return result;
+            }
             // split-window focuses the new pane (tmux semantics).
-            Outcome::ok(ctx, &new_pane.to_string())
-                .with_layout(window_id)
-                .notifying(TmuxNotification::WindowPaneChanged {
-                    window_id: window_id.to_string(),
-                    pane_id: new_pane.to_string(),
-                })
+            result.notifying(TmuxNotification::WindowPaneChanged {
+                window_id: window_id.to_string(),
+                pane_id: new_pane.to_string(),
+            })
         }
         Err(err) => Outcome::err(ctx, &err.to_string()),
     }

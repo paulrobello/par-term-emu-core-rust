@@ -17,6 +17,7 @@ pub(super) fn route_session_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outco
             rows,
             command,
             restore_start_command,
+            detached,
         } => cmd_new_session(
             ctx,
             name,
@@ -28,6 +29,7 @@ pub(super) fn route_session_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outco
             rows,
             command,
             restore_start_command,
+            detached,
         ),
         MuxCommand::RenameSession { session, name } => cmd_rename_session(ctx, session, name),
         MuxCommand::KillSession { session } => cmd_kill_session(ctx, session),
@@ -35,9 +37,11 @@ pub(super) fn route_session_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outco
         MuxCommand::HasSession { session } => cmd_has_session(ctx, session),
         MuxCommand::ShowOptions => cmd_show_options(ctx),
         MuxCommand::SetOption { key, value } => cmd_set_option(ctx, &key, &value),
-        MuxCommand::NewWorkspace { name, session_name } => {
-            cmd_new_workspace(ctx, name, session_name)
-        }
+        MuxCommand::NewWorkspace {
+            name,
+            session_name,
+            detached,
+        } => cmd_new_workspace(ctx, name, session_name, detached),
         MuxCommand::ListWorkspaces => cmd_list_workspaces(ctx),
         MuxCommand::SelectWorkspace { workspace } => cmd_select_workspace(ctx, workspace),
         MuxCommand::SwitchClient { target } => cmd_switch_client(ctx, target),
@@ -71,6 +75,7 @@ pub(super) fn cmd_new_session(
     rows: Option<u16>,
     command: Option<String>,
     restore_start_command: bool,
+    detached: bool,
 ) -> Outcome {
     let env: std::collections::BTreeMap<String, String> = env.into_iter().collect();
     let (cwd, note) = resolve_start_dir(start_dir.as_deref());
@@ -101,7 +106,8 @@ pub(super) fn cmd_new_session(
         if let Some(window_name) = window_name.as_deref() {
             plan = plan.with_window_name(window_name);
         }
-        (name, plan.with_cwd(cwd), guard.factory())
+        let plan = plan.with_cwd(cwd).with_detached(detached);
+        (name, plan, guard.factory())
     };
     let window_id = plan.window_id;
     let first_pane_id = plan.pane_id;
@@ -124,6 +130,12 @@ pub(super) fn cmd_new_session(
             // both directions, so a client's "re-query list-sessions"
             // handling is written once.
             result = result.notifying(TmuxNotification::SessionsChanged);
+            // `%session-changed` tells the issuer its session is now this
+            // one, which a detached create did not do.
+            let displayed = crate::mux::tree::with_tree(ctx.tree, |tree| tree.active_session());
+            if detached && displayed != Some(session_id) {
+                return result;
+            }
             result.telling_issuer(TmuxNotification::SessionChanged {
                 session_id: session_id.to_string(),
                 name,
@@ -361,6 +373,7 @@ pub(super) fn cmd_new_workspace(
     ctx: &Ctx<'_>,
     name: Option<String>,
     session_name: Option<String>,
+    detached: bool,
 ) -> Outcome {
     let ws_name = name.unwrap_or_else(|| "main".to_string());
     // A workspace with no sessions cannot be landed on — the panel's
@@ -403,7 +416,11 @@ pub(super) fn cmd_new_workspace(
                 candidate
             }
         };
-        let id = guard.new_workspace(&ws_name);
+        let id = if detached {
+            guard.new_workspace_detached(&ws_name)
+        } else {
+            guard.new_workspace(&ws_name)
+        };
         (
             id,
             guard
@@ -415,7 +432,8 @@ pub(super) fn cmd_new_workspace(
                     &Default::default(),
                 )
                 .expect("first-session name verified free under the held lock")
-                .with_window_name("1"),
+                .with_window_name("1")
+                .with_detached(detached),
             guard.factory(),
         )
     };

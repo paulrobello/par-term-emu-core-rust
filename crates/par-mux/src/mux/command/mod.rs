@@ -143,6 +143,9 @@ pub enum MuxCommand {
         /// `PAR_MUX_RESUME_SESSION_ID` so a wrapper passes `--resume`
         /// itself. Requires the start command.
         restore_start_command: bool,
+        /// `-d`: leave the displayed session where it is. With nothing
+        /// displayed yet, the new session is shown anyway.
+        detached: bool,
     },
     /// List live panes: globally when `target` is `None`, or the panes of
     /// one window when a target rides `-t` — a window (`@N`/name)
@@ -355,6 +358,9 @@ pub enum MuxCommand {
         /// `-b`: place the new pane BEFORE the target — left of it under
         /// `-h`, above it in the default direction (tmux semantics).
         before: bool,
+        /// `-d`: keep the window's active pane instead of focusing the new
+        /// one.
+        detached: bool,
         /// `-c`: the new pane's start directory, with the same
         /// degrade-to-home rule as `new-window -c`.
         start_dir: Option<String>,
@@ -661,6 +667,8 @@ pub enum MuxCommand {
         /// workspace's name) auto-disambiguates against the session
         /// roster.
         session_name: Option<String>,
+        /// `-d`: do not make the new workspace the active one.
+        detached: bool,
     },
     /// List every workspace, one `+N: name` line per workspace, the
     /// daemon's active one suffixed ` active`.
@@ -750,6 +758,8 @@ pub enum MuxCommand {
         path: Option<String>,
         /// `-s`: the workspace name (default `<repo>/<branch>`).
         name: Option<String>,
+        /// `-d`: open the workspace without focusing it.
+        detached: bool,
     },
     /// `worktree-open -c <checkout> [-s name]`: focus the workspace
     /// already open on that checkout, or open one grouped under its
@@ -1766,8 +1776,8 @@ type CommandParser = fn(&Args<'_>) -> Result<MuxCommand, String>;
 /// never removes a token without a CHANGELOG "Removed" entry. Adding a tmux
 /// command is one `parse_<cmd>` function plus one row here.
 const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
-    ("new-session", parse_new_session, &["workspace"]),
-    ("new-workspace", parse_new_workspace, &[]),
+    ("new-session", parse_new_session, &["workspace", "detached"]),
+    ("new-workspace", parse_new_workspace, &["detached"]),
     ("list-workspaces", parse_list_workspaces, &[]),
     ("select-workspace", parse_select_workspace, &[]),
     ("switch-client", parse_switch_client, &[]),
@@ -1793,7 +1803,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
         &["cell-pixels", "chrome", "tui"],
     ),
     ("send-keys", parse_send_keys, &[]),
-    ("new-window", parse_new_window, &[]),
+    ("new-window", parse_new_window, &["detached"]),
     ("select-window", parse_select_window, &[]),
     ("kill-window", parse_kill_window, &[]),
     ("rename-window", parse_rename_window, &[]),
@@ -1813,7 +1823,11 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("kill-server", parse_kill_server, &[]),
     ("rename-session", parse_rename_session, &[]),
     ("kill-session", parse_kill_session, &[]),
-    ("split-window", parse_split_window, &["before", "start-dir"]),
+    (
+        "split-window",
+        parse_split_window,
+        &["before", "start-dir", "detached"],
+    ),
     ("select-pane", parse_select_pane, &[]),
     ("pane-title", parse_pane_title, &[]),
     ("pane-info", parse_pane_info, &["cmd", "viewer-status"]),
@@ -1852,7 +1866,7 @@ const COMMANDS: &[(&str, CommandParser, &[&str])] = &[
     ("doctor", parse_doctor, &[]),
     ("reload-config", parse_reload_config, &[]),
     ("show-notification", parse_show_notification, &[]),
-    ("worktree-create", parse_worktree_create, &[]),
+    ("worktree-create", parse_worktree_create, &["detached"]),
     ("worktree-open", parse_worktree_open, &[]),
     ("worktree-remove", parse_worktree_remove, &["force"]),
     ("list-worktrees", parse_list_worktrees, &[]),

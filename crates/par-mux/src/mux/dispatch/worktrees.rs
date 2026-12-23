@@ -42,7 +42,16 @@ pub(super) fn route_worktree_command(ctx: &Ctx<'_>, command: MuxCommand) -> Outc
             base,
             path,
             name,
-        } => cmd_worktree_create(ctx, &repo_dir, &branch, base.as_deref(), path, name),
+            detached,
+        } => cmd_worktree_create(
+            ctx,
+            &repo_dir,
+            &branch,
+            base.as_deref(),
+            path,
+            name,
+            detached,
+        ),
         MuxCommand::WorktreeOpen { checkout, name } => cmd_worktree_open(ctx, &checkout, name),
         MuxCommand::WorktreeRemove { workspace, force } => {
             cmd_worktree_remove(ctx, workspace, force)
@@ -93,9 +102,14 @@ struct Opened {
 }
 
 /// The workspace linked to `link.checkout`, opening one when none is: a
-/// `new-workspace` (it becomes the active workspace) whose first session
-/// and window start in the checkout, carrying `link`.
-fn open_link_workspace(ctx: &Ctx<'_>, name: &str, link: WorktreeLink) -> Result<Opened, String> {
+/// `new-workspace` (the active workspace unless `detached`) whose first
+/// session and window start in the checkout, carrying `link`.
+fn open_link_workspace(
+    ctx: &Ctx<'_>,
+    name: &str,
+    link: WorktreeLink,
+    detached: bool,
+) -> Result<Opened, String> {
     let checkout = link.checkout.clone();
     let (id, plan, factory) = {
         let mut guard = ctx.tree.lock();
@@ -106,7 +120,11 @@ fn open_link_workspace(ctx: &Ctx<'_>, name: &str, link: WorktreeLink) -> Result<
             });
         }
         let name = unique_name(&guard, name);
-        let id = guard.new_workspace(&name);
+        let id = if detached {
+            guard.new_workspace_detached(&name)
+        } else {
+            guard.new_workspace(&name)
+        };
         guard
             .set_worktree_link(id, Some(link))
             .map_err(|err| err.to_string())?;
@@ -114,7 +132,8 @@ fn open_link_workspace(ctx: &Ctx<'_>, name: &str, link: WorktreeLink) -> Result<
             .begin_session_at(id, &name, DEFAULT_COLS, DEFAULT_ROWS, &Default::default())
             .map_err(|err| err.to_string())?
             .with_window_name("1")
-            .with_cwd(Some(checkout));
+            .with_cwd(Some(checkout))
+            .with_detached(detached);
         (id, plan, guard.factory())
     };
     let window = plan.window_id;
@@ -140,6 +159,7 @@ fn open_grouped(
     main: &Path,
     checkout: &Path,
     name: Option<String>,
+    detached: bool,
 ) -> Result<Opened, String> {
     let repo_name = base_name(main);
     let repo_link = WorktreeLink {
@@ -152,7 +172,7 @@ fn open_grouped(
     } else {
         repo_name.clone()
     };
-    let parent = open_link_workspace(ctx, &repo_ws_name, repo_link)?;
+    let parent = open_link_workspace(ctx, &repo_ws_name, repo_link, detached)?;
     if checkout == main {
         return Ok(parent);
     }
@@ -164,7 +184,7 @@ fn open_grouped(
         branch,
     };
     let name = name.unwrap_or_else(|| format!("{repo_name}/{label}"));
-    let mut opened = open_link_workspace(ctx, &name, link)?;
+    let mut opened = open_link_workspace(ctx, &name, link, detached)?;
     let mut windows = parent.windows;
     windows.append(&mut opened.windows);
     opened.windows = windows;
@@ -173,8 +193,9 @@ fn open_grouped(
 
 /// The reply for an open: a newly opened workspace announces itself like
 /// `new-workspace`; an already open one is focused like
-/// `select-workspace`. The body is the workspace id either way.
-fn opened_outcome(ctx: &Ctx<'_>, opened: Opened) -> Outcome {
+/// `select-workspace`, unless `detached`. The body is the workspace id
+/// either way.
+fn opened_outcome(ctx: &Ctx<'_>, opened: Opened, detached: bool) -> Outcome {
     let body = opened.id.to_string();
     let mut result = Outcome::ok(ctx, &body);
     if !opened.windows.is_empty() {
@@ -184,6 +205,9 @@ fn opened_outcome(ctx: &Ctx<'_>, opened: Opened) -> Outcome {
         for window in &opened.windows {
             result = result.notifying(window_add_notification(ctx.tree, *window));
         }
+    }
+    if detached {
+        return result;
     }
     // Opening the repo workspace on the way makes IT active; the target
     // (or an already open one) is what the command focuses.
@@ -209,6 +233,7 @@ fn cmd_worktree_create(
     base: Option<&str>,
     path: Option<String>,
     name: Option<String>,
+    detached: bool,
 ) -> Outcome {
     let prepared = (|| {
         let dir = existing_dir(repo_dir)?;
@@ -241,8 +266,8 @@ fn cmd_worktree_create(
         Ok(paths) => paths,
         Err(err) => return Outcome::err(ctx, &format!("worktree-create: {err}")),
     };
-    match open_grouped(ctx, &main, &checkout, name) {
-        Ok(opened) => opened_outcome(ctx, opened),
+    match open_grouped(ctx, &main, &checkout, name, detached) {
+        Ok(opened) => opened_outcome(ctx, opened, detached),
         Err(err) => {
             let linked = crate::mux::tree::with_tree(ctx.tree, |tree| {
                 tree.workspace_for_checkout(&checkout).is_some()
@@ -288,8 +313,8 @@ fn cmd_worktree_open(ctx: &Ctx<'_>, checkout: &str, name: Option<String>) -> Out
         Ok(reservation) => reservation,
         Err(err) => return Outcome::err(ctx, &format!("worktree-open: {err}")),
     };
-    match open_grouped(ctx, &main, &top, name) {
-        Ok(opened) => opened_outcome(ctx, opened),
+    match open_grouped(ctx, &main, &top, name, false) {
+        Ok(opened) => opened_outcome(ctx, opened, false),
         Err(err) => Outcome::err(ctx, &format!("worktree-open: {err}")),
     }
 }

@@ -117,12 +117,12 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 
 | Goal | Command |
 | --- | --- |
-| New workspace | `new-workspace [-n name]` → replies `+N`, becomes active, lands with its first session |
+| New workspace | `new-workspace [-d] [-n name]` → replies `+N`, becomes active (not with `-d`), lands with its first session |
 | Switch workspace | `select-workspace -t +N` — resumes its active session |
-| New session | `new-session [-s name] [-e KEY=VALUE]… [-n window] [-c dir] [-x W -y H] [--] [command]` → replies `$N` (lands in the active workspace and becomes the displayed session, so attached viewers switch to it) |
+| New session | `new-session [-d] [-s name] [-e KEY=VALUE]… [-n window] [-c dir] [-x W -y H] [--] [command]` → replies `$N` (lands in the active workspace and becomes the displayed session, so attached viewers switch to it; `-d` leaves the display alone) |
 | New window | `new-window -t $N [-n name] [-c dir] [--] [command]` → replies `@N` (the displayed session stays where it is) |
 | Move the display | `switch-client -t <$N \| @N \| %N>` — makes the target's session the displayed one and attached viewers follow; bare `switch-client` replies with the displayed session's `$N` |
-| Split a pane | `split-window -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N` |
+| Split a pane | `split-window [-d] -t %N [-h\|-v] [-p 1-99] [-c dir] [--] [command]` → replies `%N`; the new pane takes the focus unless `-d` |
 | Run a program | every create takes a trailing start command, tmux form: `new-session -s logs -- tail -f x`; `respawn-pane -t %N [-k] [-c dir] -- <command>` replaces a live pane's |
 | Send keys | `send-keys -t %N <keys…>` — key names (`Enter`, `C-c`, `BSpace`, arrows), `-l` literal, `-H` hex bytes |
 | Type a command | `send-keys -t %N -l "make test" --enter` — the `--enter` flag appends Enter (one call); the two-step `… "make test" Enter` also works |
@@ -138,7 +138,7 @@ check use the exit-code probe: `has-session -t work` (0 = live, 1 = absent).
 | Pane geometry | `pane-info -t %N` → `%N @W COLSxROWS`; `resize-pane -t %N -x 80 -y 24` (or `-L\|-R\|-U\|-D [cells]`) |
 | Rename | `rename-workspace -t +N <name>` / `rename-session -t $N <name>` / `rename-window -t @N <name>` |
 | Kill | `kill-pane -t %N` (the last pane of a window closes the window too), `kill-window -t @N`, `kill-session -t $N`, `kill-workspace -t +N [-g]` (`-g` closes a repo workspace together with its linked worktree workspaces; see below) |
-| Git worktree workspace | `worktree-create -c <repo> -b <branch> [--base base] [-p path] [-s name]` → replies `+N` (checks out or creates the branch in a new worktree, opens it as a workspace grouped under the repo's); `worktree-open -c <checkout>` (focuses it if already open); `worktree-remove -t +N [-f]`; `list-worktrees` |
+| Git worktree workspace | `worktree-create [-d] -c <repo> -b <branch> [--base base] [-p path] [-s name]` → replies `+N` (checks out or creates the branch in a new worktree, opens it as a workspace grouped under the repo's); `worktree-open -c <checkout>` (focuses it if already open); `worktree-remove -t +N [-f]`; `list-worktrees` |
 | Paste buffer | `set-buffer <text>` / `show-buffer` / `paste-buffer -t %N` |
 | Notify the user | `show-notification [-b body] [--] <title>` — delivered by every attached TUI through its own notify-delivery channel (toast, OSC 9/99, or OS notifier) |
 | Session env | `set-environment -t $N KEY VALUE` (applies to panes spawned *after*) |
@@ -154,14 +154,18 @@ remain-on-exit` is on) — `respawn-pane` restarts it in place.
 
 A create that lands a new session in a workspace moves the shared display
 to it: `new-session`, `new-workspace` and `worktree-create` each make
-attached viewers switch to what was created (verified 2026-12-11 on a
-private daemon, with a render client attached and without one).
-`new-window` and `split-window` do not move it. When the create is only a
-background helper, read `displayed:` from `par-mux status` (or the reply of a
-bare `switch-client`) first and put it back afterwards with
-`switch-client -t $N`. Restoring by workspace is not enough: `select-workspace`
-resumes the workspace's active session, which is the helper when the helper
-was created there.
+attached viewers switch to what was created. **Pass `-d` for anything the
+user did not ask to see** (a background helper, a dev server, a waiter):
+
+```bash
+par-mux --cmd "new-session -d -s helper -- make watch"   # the display stays put
+```
+
+`split-window -d` likewise keeps the keyboard focus on the current pane.
+`new-window` never moves the display. With nothing displayed yet, the first
+session is displayed even with `-d`. A daemon older than this flag accepts
+`-d` and ignores it: `list-commands` shows `detached` on the `new-session`
+line when it works.
 
 ## Git worktree workspaces
 

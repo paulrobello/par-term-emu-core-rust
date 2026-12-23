@@ -4376,3 +4376,246 @@ fn one_request_spawns_one_pane_process_over_a_slow_spawn() {
 
     assert_ok(&h.run("kill-session -t $0"));
 }
+
+/// No line that makes an attached client move its view.
+fn assert_display_untouched(sent: &[String]) {
+    for cue in [
+        "%client-session-changed",
+        "%session-window-changed",
+        "%window-pane-changed",
+        "%session-changed",
+    ] {
+        assert!(!sent.iter().any(|l| l.starts_with(cue)), "{cue}: {sent:?}");
+    }
+}
+
+/// `new-session -d`: the session exists, the display and the workspace
+/// pointer stay; without `-d` the display moves to the new session.
+#[test]
+fn new_session_detached_leaves_the_display() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s shown"));
+    let shown = h.session_named("shown");
+    assert_ok(&h.run("new-workspace -d -n other"));
+    let workspace = h.tree.lock().active_workspace();
+    h.drain();
+
+    for line in [
+        "new-session -d -s helper -- sleep 300",
+        "new-session -d -s elsewhere -t other",
+    ] {
+        let id = assert_ok(&h.run(line))[0].clone();
+        assert_eq!(h.tree.lock().active_session(), Some(shown), "{line}");
+        assert_eq!(h.tree.lock().active_workspace(), workspace, "{line}");
+        let sent = h.drain();
+        assert_display_untouched(&sent);
+        assert!(
+            sent.contains(&"%sessions-changed\n".to_string()),
+            "{sent:?}"
+        );
+        assert!(assert_ok(&h.run(&format!("has-session -t {id}")))
+            .concat()
+            .is_empty());
+    }
+    // A detached create in another workspace does not become the session
+    // that workspace resumes, either.
+    assert_ok(&h.run("select-workspace -t other"));
+    let expected = h.session_named("other");
+    assert_eq!(h.tree.lock().active_session(), Some(expected));
+
+    assert_ok(&h.run("new-session -s plain"));
+    let expected = h.session_named("plain");
+    assert_eq!(h.tree.lock().active_session(), Some(expected));
+}
+
+/// The issuer is told `%session-changed` only when its session changed.
+#[test]
+fn new_session_detached_does_not_tell_the_issuer_it_switched() {
+    let h = Harness::new();
+    let epoch: crate::mux::server::OutputEpoch = std::sync::Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &epoch,
+        tree: &h.tree,
+        clients: &h.clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let (tx, rx) = crate::mux::server::client_channel();
+    let told = |line: &str| {
+        assert_ok(&dispatch_command(
+            parse_command(line).unwrap(),
+            &ctx,
+            None,
+            Some(&tx),
+        ));
+        rx.try_iter()
+            .collect::<Vec<String>>()
+            .iter()
+            .any(|l| l.starts_with("%session-changed "))
+    };
+    assert!(told("new-session -d -s first"), "an empty daemon shows it");
+    assert!(!told("new-session -d -s second"));
+    assert!(told("new-session -s third"));
+}
+
+/// With nothing displayed, a detached create is displayed: a daemon with
+/// sessions always has a valid displayed one.
+#[test]
+fn detached_creates_on_an_empty_daemon_leave_a_displayed_session() {
+    for line in ["new-session -d -s first", "new-workspace -d -n first"] {
+        let h = Harness::new();
+        assert_ok(&h.run(line));
+        let first = h.session_named("first");
+        assert_eq!(h.tree.lock().active_session(), Some(first), "{line}");
+        assert_eq!(
+            assert_ok(&h.run("switch-client")),
+            vec![first.to_string()],
+            "{line}"
+        );
+    }
+}
+
+/// `new-workspace -d`: created with its landable first session, not
+/// selected; without `-d` it becomes the active one.
+#[test]
+fn new_workspace_detached_leaves_the_display() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s shown"));
+    let shown = h.session_named("shown");
+    let workspace = h.tree.lock().active_workspace();
+    h.drain();
+
+    let id = assert_ok(&h.run("new-workspace -d -n helper"))[0].clone();
+    assert_eq!(h.tree.lock().active_session(), Some(shown));
+    assert_eq!(h.tree.lock().active_workspace(), workspace);
+    let sent = h.drain();
+    assert_display_untouched(&sent);
+    assert!(
+        sent.contains(&"%workspaces-changed\n".to_string()),
+        "{sent:?}"
+    );
+    assert_ok(&h.run(&format!("select-workspace -t {id}")));
+    let expected = h.session_named("helper");
+    assert_eq!(h.tree.lock().active_session(), Some(expected));
+
+    assert_ok(&h.run("new-workspace -n plain"));
+    let expected = h.session_named("plain");
+    assert_eq!(h.tree.lock().active_session(), Some(expected));
+}
+
+/// `split-window -d` keeps the window's active pane; without it the new pane
+/// takes the focus.
+#[test]
+fn split_window_detached_keeps_the_active_pane() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s main"));
+    let window = h.windows_of(h.session_named("main"))[0];
+    let active = |h: &Harness| h.tree.lock().window(window).unwrap().active.to_string();
+    let first = active(&h);
+    h.drain();
+
+    for line in ["split-window -d", "split-window -d -b -h"] {
+        assert_ok(&h.run(&format!("{line} -t {first}")));
+        assert_eq!(active(&h), first, "{line}");
+        let sent = h.drain();
+        assert_display_untouched(&sent);
+        assert!(
+            sent.iter().any(|l| l.starts_with("%layout-change ")),
+            "{sent:?}"
+        );
+    }
+    let focused = assert_ok(&h.run(&format!("split-window -t {first}")))[0].clone();
+    assert_eq!(active(&h), focused);
+    assert!(h
+        .drain()
+        .iter()
+        .any(|l| l.starts_with("%window-pane-changed ")));
+}
+
+/// `new-window` never selects the window it makes; `-d` says so and changes
+/// nothing.
+#[test]
+fn new_window_stays_in_the_background_with_and_without_d() {
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s main"));
+    let main = h.session_named("main");
+    h.drain();
+    for line in ["new-window -t main", "new-window -d -t main"] {
+        assert_ok(&h.run(line));
+        let guard = h.tree.lock();
+        assert_eq!(guard.session(main).unwrap().active, 0, "{line}");
+        assert_eq!(guard.active_session(), Some(main), "{line}");
+        drop(guard);
+        assert_display_untouched(&h.drain());
+    }
+}
+
+/// `worktree-create -d` opens the repo's workspace and the worktree's
+/// without focusing either; without `-d` the worktree's is focused.
+#[test]
+fn worktree_create_detached_leaves_the_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let h = Harness::new();
+    assert_ok(&h.run("new-session -s shown"));
+    let shown = h.session_named("shown");
+    let workspace = h.tree.lock().active_workspace();
+    h.drain();
+
+    let create = |flags: &str, branch: &str| {
+        assert_ok(&h.run(&format!(
+            "worktree-create {flags} -c '{}' -b {branch}",
+            repo.display()
+        )))[0]
+            .clone()
+    };
+    create("-d", "one");
+    assert_eq!(h.tree.lock().active_session(), Some(shown));
+    assert_eq!(h.tree.lock().active_workspace(), workspace);
+    assert_eq!(
+        h.tree.lock().workspaces().len(),
+        3,
+        "the repo's and the worktree's"
+    );
+    let sent = h.drain();
+    assert_display_untouched(&sent);
+    assert!(
+        sent.contains(&"%workspaces-changed\n".to_string()),
+        "{sent:?}"
+    );
+
+    let id = create("", "two");
+    assert_eq!(h.tree.lock().active_workspace().unwrap().to_string(), id);
+}

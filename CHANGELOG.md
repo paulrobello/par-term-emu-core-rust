@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- par-mux: `new-session`, `new-workspace`, `new-window`, `worktree-create` and
+  `worktree-open` refuse a flag they do not act on instead of ignoring it.
+
+### Added
+- par-mux: `-d` on `new-session`, `new-workspace` and `worktree-create` creates
+  without moving the displayed session, and `split-window -d` keeps the active
+  pane. It used to be accepted and ignored. `list-commands` advertises it as
+  `detached`.
+
 ## [0.101.0] - 2026-12-22
 
 ### Breaking

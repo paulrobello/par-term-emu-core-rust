@@ -13,6 +13,11 @@ pub(super) const NEW_SESSION_VALUE_FLAGS: &[&str] =
 /// drop once ran the user's session without what they asked for.
 pub(super) const NEW_SESSION_REJECT_FLAGS: &[(&str, &str)] = &[("-F", ""), ("-f", "")];
 
+/// The valueless `new-session` flags: `-d` (detached), and tmux's `-P`,
+/// which asks for the reply this command always gives. Any other one is
+/// refused, so a flag this parser does not act on is never a silent no-op.
+const NEW_SESSION_BARE_FLAGS: &[&str] = &["-d", "-P"];
+
 /// Reject the first positional word of a command that takes none (QA-219):
 /// `new-window sleep 5` used to succeed and silently drop `sleep 5`.
 /// Words are read with [`next_shell_word`], so a quoted value stays one
@@ -77,6 +82,7 @@ pub(super) fn quoted_name_flag(a: &Args<'_>, flag: &str) -> Result<Option<String
 
 pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
     let (command, a) = a.start_command(NEW_SESSION_VALUE_FLAGS, NEW_SESSION_REJECT_FLAGS)?;
+    reject_leftovers(&a, NEW_SESSION_BARE_FLAGS)?;
     let env = a
         .quoted_values("-e")
         .into_iter()
@@ -113,6 +119,7 @@ pub(super) fn parse_new_session(a: &Args<'_>) -> Result<MuxCommand, String> {
         rows,
         command,
         restore_start_command,
+        detached: a.has_flag("-d"),
     })
 }
 
@@ -277,14 +284,18 @@ pub(super) fn parse_list_sessions(a: &Args<'_>) -> Result<MuxCommand, String> {
     })
 }
 
-/// `new-workspace [-n name] [--session-name name]` — create and select a
-/// workspace.
+/// `new-workspace [-d] [-n name] [--session-name name]` — create a workspace
+/// and, without `-d`, select it.
 pub(super) fn parse_new_workspace(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = a.with_value_flags(&["-n", "--session-name"]);
     let name = quoted_name_flag(&a, "-n")?;
     let session_name = quoted_name_flag(&a, "--session-name")?;
-    reject_positionals(&a, &["-n", "--session-name"])?;
-    Ok(MuxCommand::NewWorkspace { name, session_name })
+    reject_leftovers(&a, &["-d"])?;
+    Ok(MuxCommand::NewWorkspace {
+        name,
+        session_name,
+        detached: a.has_flag("-d"),
+    })
 }
 
 pub(super) fn parse_list_workspaces(_a: &Args<'_>) -> Result<MuxCommand, String> {

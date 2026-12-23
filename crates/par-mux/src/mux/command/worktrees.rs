@@ -7,7 +7,7 @@ use super::*;
 /// `worktree-create`'s value-taking flags.
 const WORKTREE_CREATE_VALUE_FLAGS: &[&str] = &["-c", "-b", "--base", "-p", "-s"];
 
-/// `worktree-create -c <dir> -b <branch> [--base base] [-p path] [-s name]`.
+/// `worktree-create [-d] -c <dir> -b <branch> [--base base] [-p path] [-s name]`.
 pub(super) fn parse_worktree_create(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = &a.with_value_flags(WORKTREE_CREATE_VALUE_FLAGS);
     // D7 (docs/MUX_DECISIONS.md): the branch is `-b`, as in `git worktree
@@ -24,7 +24,7 @@ pub(super) fn parse_worktree_create(a: &Args<'_>) -> Result<MuxCommand, String> 
             "worktree-create: the start point is --base <base> (-B is not accepted)".into(),
         );
     }
-    reject_positionals(a, WORKTREE_CREATE_VALUE_FLAGS)?;
+    reject_leftovers(a, &["-d"])?;
     for flag in WORKTREE_CREATE_VALUE_FLAGS {
         if a.has_flag(flag) && a.flag(flag).is_none() {
             return Err(format!("{}: {flag} requires a value", a.name));
@@ -42,6 +42,7 @@ pub(super) fn parse_worktree_create(a: &Args<'_>) -> Result<MuxCommand, String> 
         base: a.quoted_flag("--base")?,
         path: a.quoted_flag("-p")?,
         name: a.quoted_flag("-s")?,
+        detached: a.has_flag("-d"),
     })
 }
 
@@ -72,7 +73,7 @@ fn has_shell_flag(a: &Args<'_>, flag: &str, value_flags: &[&str]) -> bool {
 /// `worktree-open -c <checkout> [-s name]`.
 pub(super) fn parse_worktree_open(a: &Args<'_>) -> Result<MuxCommand, String> {
     let a = &a.with_value_flags(&["-c", "-s"]);
-    reject_positionals(a, a.value_flags)?;
+    reject_leftovers(a, &[])?;
     let checkout = a
         .quoted_flag("-c")?
         .ok_or("worktree-open requires -c <checkout>")?;
