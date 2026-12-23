@@ -197,11 +197,9 @@ if [[ -o interactive ]]; then
     fi
 
     # Register our functions with zsh's hook arrays
-    [[ -z ${precmd_functions-} ]] && precmd_functions=()
-    precmd_functions=($precmd_functions par_term_emu_precmd)
-
-    [[ -z ${preexec_functions-} ]] && preexec_functions=()
-    preexec_functions=($preexec_functions par_term_emu_preexec)
+    # += keeps every hook under ksharrays, where $array is its first element
+    precmd_functions+=(par_term_emu_precmd)
+    preexec_functions+=(par_term_emu_preexec)
 
     # Send initial state
     par_term_emu_print_state_data

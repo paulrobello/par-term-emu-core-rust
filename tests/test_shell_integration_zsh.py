@@ -111,3 +111,20 @@ def test_command_text_cannot_end_its_marker(tmp_path: Path) -> None:
     marker = ran.split(b"\x1b]133;C;", 1)[1].split(b"\x07", 1)[0]
     assert marker == "echo 'w x]52;c;SEk=yz\u00e9\u65e5\u672c' >/dev/null".encode(), ran
     assert b"\x1b]1337;SetUserVar=k]52;c;SEk==dg==\x07" in user_var, user_var
+
+
+@pytest.mark.parametrize("options", ["", "setopt ksharrays"])
+def test_existing_hooks_are_kept(options: str, tmp_path: Path) -> None:
+    hooks = "\n".join(
+        [
+            options,
+            "a() { :; }; b() { print ran-b; }; c() { :; }; d() { print ran-d; }",
+            "precmd_functions=(a b)",
+            "preexec_functions=(c d)",
+        ]
+    )
+    first, ran = _session(tmp_path, hooks, ["true"])
+
+    assert b"ran-b\r\n" in first, first
+    assert b"ran-b\r\n" in ran and b"ran-d\r\n" in ran, ran
+    assert b"\x1b]133;C;true\x07" in ran, ran
