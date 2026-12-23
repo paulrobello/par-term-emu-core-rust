@@ -546,7 +546,14 @@ impl PtySession {
         }
 
         // A detached reader must not reach the next child's screen or flags.
-        *self.reader_retired.lock() = true;
+        // The wait for a reader at work is bounded: it may be inside an
+        // embedder callback that waits on this very caller.
+        self.reader_gate.retired.store(true, Ordering::SeqCst);
+        drop(
+            self.reader_gate
+                .busy
+                .try_lock_for(std::time::Duration::from_secs(2)),
+        );
 
         // Clean up child process handle (should already be exited). Every
         // reap here is recorded under the old child's reap record, which a

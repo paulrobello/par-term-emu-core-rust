@@ -14,8 +14,11 @@ suite's 5s per-test timeout is not exceeded.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import socket
 import sys
+import time
 
 import pytest
 import pytest_asyncio
@@ -955,3 +958,84 @@ async def test_two_servers_on_one_terminal_both_receive_output(streaming_port):
         for server in servers:
             server.shutdown("done")
         pty.kill()
+
+
+def _input_reaches_a_child_spawned_now(term, server) -> bool:
+    """Spawn a child that reports the line it reads and send it one."""
+    term.spawn(
+        "/bin/sh",
+        args=["-c", "stty -echo; printf ready; read x; echo got-$x; sleep 20"],
+    )
+    assert term.wait_for_text("ready", timeout=5.0)
+    server.send_input(b"hi\n")
+    return term.wait_for_text("got-hi", timeout=5.0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+@pytest.mark.parametrize("respawn", [False, True])
+def test_server_input_follows_the_terminals_child(respawn):
+    """Input reaches a child spawned or respawned after the server was made."""
+    with PtyTerminal(80, 24) as term:
+        if respawn:
+            term.spawn("/bin/sh", args=["-c", "sleep 20"])
+        server = StreamingServer(term, "127.0.0.1:0")
+        server.start()
+        try:
+            if respawn:
+                term.kill()
+            assert _input_reaches_a_child_spawned_now(term, server)
+        finally:
+            server.shutdown("done")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+@pytest.mark.asyncio
+async def test_invalid_utf8_does_not_hold_back_later_output():
+    """A byte that is never UTF-8 is replaced, and what follows still arrives."""
+    with PtyTerminal(80, 24) as term:
+        server = StreamingServer(term, "127.0.0.1:0")
+        server.start()
+        try:
+            async with websockets.connect(
+                f"ws://{server.addr}", close_timeout=1
+            ) as client:
+                await asyncio.wait_for(client.recv(), 3)  # greeting
+                term.spawn(
+                    "/bin/sh",
+                    args=["-c", "printf 'BEFORE\\377AFTER-PROMPT> '; sleep 20"],
+                )
+                seen = ""
+                async with asyncio.timeout(3):
+                    while "AFTER-PROMPT> " not in seen:
+                        message = decode_server_message(await client.recv())
+                        if message["type"] == "output":
+                            seen += message["data"]
+                assert "BEFORE\ufffdAFTER" in seen
+        finally:
+            server.shutdown("done")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="uses os.fork")
+@pytest.mark.parametrize("leave", ["shutdown", "drop"])
+def test_forked_child_can_exit_holding_a_server(leave):
+    """A forked child does not wait on the parent's server threads."""
+    server = StreamingServer(PtyTerminal(80, 24), "127.0.0.1:0")
+    server.start()
+    pid = os.fork()
+    if pid == 0:
+        if leave == "shutdown":
+            server.shutdown("child")
+        else:
+            del server
+        os._exit(0)
+    done, status = 0, 0
+    deadline = time.monotonic() + 3
+    while not done and time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        time.sleep(0.01)
+    if not done:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    server.shutdown("done")
+    assert done, "the forked child hung"
+    assert status == 0

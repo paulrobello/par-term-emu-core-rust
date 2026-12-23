@@ -1080,3 +1080,39 @@ def test_sigint_interrupts_a_wait(method):
             timer.cancel()
             signal.signal(signal.SIGINT, previous)
         assert time.monotonic() - started < 3.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses waitpid and /bin/sh")
+def test_leaving_the_with_block_reaps_a_child_that_exited():
+    """A child that exited by itself does not stay a zombie."""
+    with PtyTerminal(80, 24) as term:
+        term.spawn("/bin/sh", ["-c", "exit 0"])
+        pid = term.child_pid()
+        assert wait_for(lambda: not term.is_running(), timeout=5.0)
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses /bin/sh")
+def test_debug_info_and_resizes_from_two_threads_do_not_deadlock():
+    """debug_info() takes the session lock before the terminal lock."""
+    # A deadlock holds the GIL, which only a C-level watchdog survives.
+    faulthandler.dump_traceback_later(30, exit=True)
+    try:
+        with PtyTerminal(80, 24) as term:
+            term.spawn("/bin/sh", ["-c", "sleep 30"])
+            stop = time.monotonic() + 1.0
+
+            def resize():
+                while time.monotonic() < stop:
+                    term.resize_pixels(80, 24, 800, 480)
+                    term.resize(80, 24)
+
+            resizer = threading.Thread(target=resize, daemon=True)
+            resizer.start()
+            while time.monotonic() < stop:
+                term.debug_info()
+            resizer.join(5.0)
+            assert not resizer.is_alive()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
