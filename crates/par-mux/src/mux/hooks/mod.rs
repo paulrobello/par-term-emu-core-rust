@@ -196,6 +196,8 @@ struct ReportHeader {
 /// spare.
 /// cap: Bytes accepted for one hook or agent report value sent from a pane.
 const MAX_REPORT_VALUE_LEN: usize = 4096;
+/// cap: Report `source` tags one pane holds sequence stamps for; a new one past it is refused.
+const MAX_REPORT_SOURCES: usize = 32;
 
 fn check_value_len(field: &str, value: &str) -> Result<(), String> {
     if value.len() > MAX_REPORT_VALUE_LEN {
@@ -487,6 +489,23 @@ fn is_stale(pane: &MuxPane, source: Option<&str>, seq: u64) -> bool {
         // No accepted report from this source yet means nothing to be
         // stale against.
         None => false,
+    }
+}
+
+/// Refuse a source the pane has no room to stamp. Refusing, not evicting:
+/// a forgotten stamp would let that source's stale reports win. Each shipped
+/// integration sends one fixed tag, so the cap is far above what one pane's
+/// agents use; releasing the claim frees every slot. `self`, the control
+/// verb's own report, always has one.
+fn check_source_room(pane: &MuxPane, source: Option<&str>) -> Result<(), &'static str> {
+    let source = source.unwrap_or("");
+    if source == "self"
+        || pane.seq_by_source.contains_key(source)
+        || pane.seq_by_source.len() < MAX_REPORT_SOURCES
+    {
+        Ok(())
+    } else {
+        Err("too many report sources on this pane")
     }
 }
 

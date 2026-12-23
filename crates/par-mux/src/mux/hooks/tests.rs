@@ -2536,3 +2536,30 @@ fn identity_values_with_control_characters_are_refused_and_not_stored() {
     );
     assert!(!pane.metadata().contains_key("agent_session_id"));
 }
+
+#[test]
+fn distinct_sources_do_not_grow_a_panes_stamps_without_limit() {
+    let (tree, pane_id) = tree_with_pane();
+    let report = |method: &str, source: &str, seq: u64| {
+        let report = format!(
+            r#"{{"id":1,"method":"{method}","params":{{"pane_id":"{pane_id}","agent":"pi","state":"working","seq":{seq},"source":"{source}"}}}}"#
+        );
+        handle_report(&report, &tree).0
+    };
+    let stamps = || tree.lock().pane(pane_id).unwrap().seq_by_source.len();
+
+    report("pane.report_agent", "par-mux:pi", 1_000);
+    for n in 0..10_000 {
+        report("pane.report_agent", &format!("junk-{n}"), 1);
+    }
+    assert!(stamps() <= 33, "{} sources held", stamps());
+    // Nothing was forgotten to make room, so a stale report still loses.
+    assert!(report("pane.report_agent", "par-mux:pi", 999).contains("stale"));
+    assert!(report("pane.report_agent", "par-mux:pi", 1_001).contains("\"ok\""));
+    assert!(report("pane.report_agent", "another", 1).contains("too many"));
+    // The control verb's own report is never shut out.
+    assert!(report("pane.report_agent", "self", 1).contains("\"ok\""));
+    // A release clears the stamps, whoever sends it.
+    assert!(report("pane.release_agent", "another", 1).contains("\"ok\""));
+    assert!(report("pane.report_agent", "another", 1).contains("\"ok\""));
+}

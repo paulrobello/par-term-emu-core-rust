@@ -3,8 +3,8 @@
 //! variant for agents whose hooks run with a cleared environment.
 
 use super::{
-    check_identity_value, check_value_len, error_reply, is_stale, ok_reply, parse_header,
-    record_seq, stale_reply, AgentClaim, ReplyId,
+    check_identity_value, check_source_room, check_value_len, error_reply, is_stale, ok_reply,
+    parse_header, record_seq, stale_reply, AgentClaim, ReplyId,
 };
 use crate::mux::tree::MuxTree;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -113,6 +113,9 @@ pub(super) fn handle_state_report(
         // write, no broadcast.
         if is_stale(pane, header.source.as_deref(), header.seq) {
             return (stale_reply(id), None);
+        }
+        if let Err(message) = check_source_room(pane, header.source.as_deref()) {
+            return (error_reply(id, message), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c): the
@@ -291,6 +294,9 @@ pub(super) fn handle_session_report(
         };
         if is_stale(pane, header.source.as_deref(), header.seq) {
             return (stale_reply(id), None);
+        }
+        if let Err(message) = check_source_room(pane, header.source.as_deref()) {
+            return (error_reply(id, message), None);
         }
 
         // The whole claim renders through the typed claim (ARC-113c), read

@@ -1,7 +1,10 @@
 //! `pane.report_agent_telemetry`: versioned, bounded, display-only agent
 //! telemetry, and the freshness rule its roster token is served under.
 
-use super::{check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq, ReplyId};
+use super::{
+    check_source_room, check_value_len, error_reply, is_stale, ok_reply, parse_header, record_seq,
+    ReplyId,
+};
 use crate::mux::tree::MuxTree;
 use base64::Engine as _;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -84,6 +87,9 @@ pub(super) fn handle_telemetry_report(
     };
     if is_stale(pane, header.source.as_deref(), header.seq) {
         return (ok_reply(id), None);
+    }
+    if let Err(message) = check_source_room(pane, header.source.as_deref()) {
+        return (error_reply(id, message), None);
     }
     // A future stamp would saturate the freshness subtraction to 0 and
     // read as maximally fresh forever (QA-156) — it is malformed, not
