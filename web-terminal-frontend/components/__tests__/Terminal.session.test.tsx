@@ -244,4 +244,14 @@ describe('session access', () => {
     expect(cases()).toEqual([]);
     expect(badge()?.textContent).toBe('Read-only');
   });
+
+  it('renames the badge when the server moves the viewer to another pane', () => {
+    const onSessionChange = vi.fn();
+    mount({ onSessionChange });
+    open();
+    greet({ sessionId: 'pane-3', readonly: true });
+    act(() => { cb().onPaneProcessState?.({ paneId: '%7', state: 'running' } as never); });
+    expect(badge()?.textContent).toBe('Read-only: pane-7');
+    expect(onSessionChange).toHaveBeenLastCalledWith('pane-7');
+  });
 });

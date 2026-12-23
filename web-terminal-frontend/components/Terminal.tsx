@@ -302,6 +302,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   const accessRef = useRef<Access>('unknown');
   const [access, setAccessState] = useState<Access>('unknown');
   const [sessionName, setSessionName] = useState('');
+  const sessionNameRef = useRef('');
   const setAccess = useCallback((next: Access) => {
     accessRef.current = next;
     setAccessState(next);
@@ -1148,6 +1149,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           }
 
           setAccess(connected.readonly ? 'readonly' : 'readwrite');
+          sessionNameRef.current = connected.sessionId;
           setSessionName(connected.sessionId);
           propsRef.current.onSessionChange?.(connected.sessionId);
 
@@ -1270,6 +1272,16 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           if (!xtermRef.current) return;
           document.title = title.title + ' - Terminal Streaming';
           debugLog(`Title changed: ${title.title}`);
+        },
+        onPaneProcessState: ({ paneId }) => {
+          // A mirror that follows the active pane moves without a new
+          // Connected. Only a `pane-N` name names the pane itself.
+          if (!sessionNameRef.current.startsWith('pane-')) return;
+          const name = `pane-${paneId.replace('%', '')}`;
+          if (name === sessionNameRef.current) return;
+          sessionNameRef.current = name;
+          setSessionName(name);
+          propsRef.current.onSessionChange?.(name);
         },
         onServerError: (message, code) => {
           const term = xtermRef.current;

@@ -48,6 +48,8 @@ export interface TerminalConnectionCallbacks {
   onCellBorders?(update: ServerCase<'cellBorders'>, snapshot: boolean): void;
   onRefresh?(refresh: ServerCase<'refresh'>): void;
   onTitle?(title: ServerCase<'title'>): void;
+  /** The mirrored pane's lifecycle; names the pane the viewer is on. */
+  onPaneProcessState?(state: ServerCase<'paneProcessState'>): void;
   onServerError?(message: string, code?: string): void;
   /**
    * Server is shutting down. `kind` mirrors the reason classification:
@@ -334,6 +336,10 @@ export class TerminalConnection {
 
       case 'title':
         this.callbacks.onTitle?.(msg.message.value);
+        break;
+
+      case 'paneProcessState':
+        this.callbacks.onPaneProcessState?.(msg.message.value);
         break;
 
       case 'bell':
