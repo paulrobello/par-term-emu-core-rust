@@ -79,20 +79,36 @@ const isMobile = (): boolean => {
 // (the Fit button, or opening the keyboard: `onRefit` with `resizePane`).
 const sendsResizeOnFit = (): boolean => !isMobile();
 
-// Resize xterm to a size the server reported, without echoing it back.
+// The server's client limit: MAX_COLS and MAX_ROWS in
+// src/streaming/server/mod.rs (par-mux caps a client size at the same values).
+// A larger grid can run the browser out of memory.
+const MAX_SERVER_COLS = 1000;
+const MAX_SERVER_ROWS = 500;
+
+// Resize xterm to a size the server reported, without echoing it back. Returns
+// false for a size over the limit, which leaves the grid as it is.
 const applyServerSize = (
   term: XTerm,
   cols: number,
   rows: number,
   applying: { current: boolean },
-): void => {
-  if (cols <= 0 || rows <= 0 || (term.cols === cols && term.rows === rows)) return;
+  warned: { current: boolean },
+): boolean => {
+  if (cols > MAX_SERVER_COLS || rows > MAX_SERVER_ROWS) {
+    if (!warned.current) {
+      console.warn(`Refused server size ${cols}x${rows}: the limit is ${MAX_SERVER_COLS}x${MAX_SERVER_ROWS}`);
+      warned.current = true;
+    }
+    return false;
+  }
+  if (cols <= 0 || rows <= 0 || (term.cols === cols && term.rows === rows)) return true;
   applying.current = true;
   try {
     term.resize(cols, rows);
   } finally {
     applying.current = false;
   }
+  return true;
 };
 
 // xterm's scrollbar overlays the right edge of the viewport (FitAddon reserves
@@ -259,6 +275,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
   // Set while applying a server-sent size, so `term.onResize` does not echo
   // it back (an echo can undo a newer resize from another client).
   const applyingServerSizeRef = useRef<boolean>(false);
+  const warnedServerSizeRef = useRef(false);
 
   // Input modes the server says are on, in the order they were enabled.
   const inputModesRef = useRef<Set<string>>(new Set());
@@ -1142,7 +1159,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
               debugLog(`Sending resize after connect: ${cols}x${rows}`);
               connectionRef.current.send(createResizeMessage(cols, rows));
             } else {
-              applyServerSize(term, connected.cols, connected.rows, applyingServerSizeRef);
+              applyServerSize(term, connected.cols, connected.rows, applyingServerSizeRef, warnedServerSizeRef);
             }
             // xterm exposes no paint pass between cell backgrounds and glyphs.
             // Do not declare borders or register a handler for border frames.
@@ -1155,7 +1172,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
         onServerResize: (resize) => {
           const term = xtermRef.current;
           if (!term) return;
-          applyServerSize(term, resize.cols, resize.rows, applyingServerSizeRef);
+          if (!applyServerSize(term, resize.cols, resize.rows, applyingServerSizeRef, warnedServerSizeRef)) return;
           debugLog(`Terminal resized: ${resize.cols}x${resize.rows}`);
           if (connectionRef.current?.isOpen()) {
             debugLog('Requesting screen refresh after resize');
@@ -1182,7 +1199,7 @@ export default function Terminal({ wsUrl, fontSize, onStatusChange, onThemeChang
           }
 
           // The snapshot is laid out for the server's grid; match it first.
-          applyServerSize(term, refresh.cols, refresh.rows, applyingServerSizeRef);
+          applyServerSize(term, refresh.cols, refresh.rows, applyingServerSizeRef, warnedServerSizeRef);
           // Fully reset terminal state and clear all buffers
           liveImagesRef.current?.screenReset();
           term.reset();
