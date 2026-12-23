@@ -551,6 +551,26 @@ impl DaemonLaunch {
         Ok(())
     }
 
+    /// The command line the app wrapper re-runs this start with.
+    #[cfg(unix)]
+    fn app_handoff_args(
+        &self,
+        user_args: impl Iterator<Item = std::ffi::OsString>,
+    ) -> Vec<std::ffi::OsString> {
+        // The marker rides first so the handed-off start knows it is already
+        // in the wrapper and never hands off again.
+        let mut args = vec![std::ffi::OsString::from("--par-mux-in-app-wrapper")];
+        args.extend(user_args);
+        // A directory adopted from the daemon just stopped, or set by the
+        // config file, is on no command line yet; a flag already is, and
+        // clap refuses it twice.
+        if self.cli.restart && self.state_dir_pinned && self.cli.state_dir.is_none() {
+            args.push("--state-dir".into());
+            args.push(self.eff.state_dir.clone().into());
+        }
+        args
+    }
+
     /// `--stop` / the stop half of `--restart`. `Some` is the finished
     /// exit (`--stop`); `None` falls through to the restart's fresh start.
     fn stop_phase(&mut self) -> std::io::Result<Option<std::process::ExitCode>> {
@@ -743,15 +763,7 @@ impl DaemonLaunch {
                         launcher.display()
                     );
                     let mut cmd = std::process::Command::new(&launcher);
-                    // The marker rides first so the handed-off start knows it
-                    // is already in the wrapper and never hands off again.
-                    cmd.arg("--par-mux-in-app-wrapper");
-                    cmd.args(std::env::args_os().skip(1));
-                    // A directory adopted from the daemon just stopped is on
-                    // no command line yet.
-                    if self.cli.restart && self.state_dir_pinned {
-                        cmd.arg("--state-dir").arg(&self.eff.state_dir);
-                    }
+                    cmd.args(self.app_handoff_args(std::env::args_os().skip(1)));
                     let err = std::os::unix::process::CommandExt::exec(&mut cmd);
                     log::warn!("par-mux: app hand-off failed ({err}); starting the bare daemon");
                 }
@@ -1815,6 +1827,42 @@ mod detached_start_tests {
             )
             .unwrap_err();
         assert_eq!(err.to_string(), "nested");
+    }
+
+    /// A launch as `run_daemon` builds it for `args`, with `state_dir` as the
+    /// directory a flag, the config file or the running daemon settled.
+    #[cfg(unix)]
+    fn restart_launch(args: &[&str], state_dir: &str) -> DaemonLaunch {
+        let mut launch = launch();
+        launch.cli = Cli::parse_from(args);
+        launch.eff.state_dir = state_dir.to_string();
+        launch.state_dir_pinned = !state_dir.is_empty();
+        launch
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_app_hand_off_names_the_state_directory_once() {
+        for (args, note) in [
+            (&["par-mux", "--restart", "--state-dir", "/x"][..], "flag"),
+            (
+                &["par-mux", "--restart", "--state-dir=/x"][..],
+                "joined flag",
+            ),
+            (&["par-mux", "--restart"][..], "adopted or configured"),
+        ] {
+            let launch = restart_launch(args, "/x");
+            let user = args[1..].iter().map(std::ffi::OsString::from);
+            let mut argv = vec![std::ffi::OsString::from("par-mux")];
+            argv.extend(launch.app_handoff_args(user));
+            let parsed = Cli::try_parse_from(&argv)
+                .unwrap_or_else(|err| panic!("{note}: {argv:?} does not parse: {err}"));
+            assert_eq!(
+                parsed.state_dir.as_deref(),
+                Some(std::path::Path::new("/x")),
+                "{note}"
+            );
+        }
     }
 }
 
