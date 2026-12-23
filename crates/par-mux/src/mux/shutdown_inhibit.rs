@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use futures_lite::StreamExt;
 use parking_lot::Mutex;
 
-use crate::mux::persist::{PersistState, SaveOrigin};
+use crate::mux::persist::SaveOrigin;
 use crate::mux::tree::MuxTree;
 
 /// The tree plus the persist worker's inbox: what a save request needs.
