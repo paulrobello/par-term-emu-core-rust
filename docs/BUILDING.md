@@ -117,14 +117,14 @@ make dev
 ```
 
 The `setup-venv` target creates a `.venv` directory and syncs all development dependencies from `pyproject.toml`, including:
-- **maturin** (≥1.15.0) - Build tool for PyO3 projects
-- **pytest** (≥9.1.1), **pytest-asyncio**, and **pytest-cov** - Test runner, async support, and coverage
+- **maturin** (≥1.17.0) - Build tool for PyO3 projects
+- **pytest** (≥9.2.0), **pytest-asyncio**, and **pytest-cov** - Test runner, async support, and coverage
 - **pytest-timeout** (≥2.4.0) - Per-test timeout (5-second default)
-- **ruff** (≥0.17.0) - Fast Python linter and formatter
+- **ruff** (≥0.17.8) - Fast Python linter and formatter
 - **pyright** (≥1.1.414) - Static type checker
-- **pre-commit** (≥4.6.2) - Git hook framework
+- **pre-commit** (≥4.7.0) - Git hook framework
 - **rich** (≥15.0.0) - Rich text formatting for examples
-- **websockets** (≥17.2) - WebSocket client for streaming examples
+- **websockets** (≥17.4) - WebSocket client for streaming examples
 - **pillow** (≥13.0.0) - Image processing for screenshot tests and sixel examples (optional; installed via the `image` extra, included by `setup-venv`'s `--all-extras`)
 
 ### Development Build

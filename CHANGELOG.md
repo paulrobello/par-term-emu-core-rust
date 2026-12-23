@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web terminal: a server size above 1000x500 is refused, and
   `par-term-streamer` holds its startup size to the same limit. (IMP-016)
 - Web terminal: nothing is sent before the server's `Connected` message.
+- **Dependencies: sweep to latest stable across Rust, Python, and CI**
+  (`756728ca`): `cargo update` bumps 10 transitive crates (thiserror 2.0.24,
+  uuid 1.30.0, cipher 0.5.3, zune-jpeg 0.5.19) with no direct-dependency
+  changes; `uv lock --upgrade` bumps maturin 1.16.0 → 1.17.0 with both
+  `pyproject.toml` floors synced to `>=1.17.0`, pygments 2.21.1, and
+  python-discovery 1.9.16. The web frontend manifest is already at latest:
+  ncu's only proposal, typescript ~7.1.2, was rejected against the standing
+  ~5.9.3 hold (`@typescript-eslint` still peers `typescript <6.1.0`), so no
+  frontend files changed. Pre-commit: gitleaks v8.30.0 → v8.30.1
+  (`01b1dc6e`; autoupdate's picker left the older tag). Action pins:
+  `taiki-e/install-action` v2.91.7 (`ca504389`); dtolnay stable/nightly
+  branch heads and claude-code-action v1.0.298 were already current.
 
 ### Added
 - Web terminal: a read-only session shows a badge naming it, disables Upload and
