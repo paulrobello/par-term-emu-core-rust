@@ -32,7 +32,7 @@ use crate::keyboard::{self, modifiers, TermKey, TermKeyEvent};
 use crate::terminal::Terminal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "macro-yaml")]
 use std::{fs, io, path::Path};
 
@@ -312,16 +312,16 @@ pub struct MacroPlayback {
     macro_data: Macro,
     /// Current event index
     current_index: usize,
-    /// Playback start time (milliseconds)
-    start_time: u64,
+    /// Playback start time, on the monotonic clock
+    start_time: Instant,
     /// Speed multiplier (1.0 = normal, 2.0 = double speed, 0.5 = half speed)
     speed: f64,
     /// Whether playback is paused
     paused: bool,
-    /// Time spent paused (milliseconds)
-    paused_time: u64,
-    /// When pause started (milliseconds)
-    pause_start: Option<u64>,
+    /// Time spent paused
+    paused_time: Duration,
+    /// When pause started
+    pause_start: Option<Instant>,
 }
 
 impl MacroPlayback {
@@ -330,10 +330,10 @@ impl MacroPlayback {
         Self {
             macro_data,
             current_index: 0,
-            start_time: Self::current_time_ms(),
+            start_time: Instant::now(),
             speed: 1.0,
             paused: false,
-            paused_time: 0,
+            paused_time: Duration::ZERO,
             pause_start: None,
         }
     }
@@ -345,22 +345,17 @@ impl MacroPlayback {
         playback
     }
 
-    /// Get current time in milliseconds
-    fn current_time_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
-    }
-
     /// Get the next event that should be executed now, if any
     pub fn next_event(&mut self) -> Option<MacroEvent> {
         if self.paused || self.current_index >= self.macro_data.events.len() {
             return None;
         }
 
-        let current_time = Self::current_time_ms();
-        let elapsed = current_time - self.start_time - self.paused_time;
+        let elapsed = self
+            .start_time
+            .elapsed()
+            .saturating_sub(self.paused_time)
+            .as_millis() as u64;
         let event = &self.macro_data.events[self.current_index];
         let event_time = (event.timestamp() as f64 / self.speed) as u64;
 
@@ -377,7 +372,7 @@ impl MacroPlayback {
     pub fn pause(&mut self) {
         if !self.paused {
             self.paused = true;
-            self.pause_start = Some(Self::current_time_ms());
+            self.pause_start = Some(Instant::now());
         }
     }
 
@@ -385,8 +380,7 @@ impl MacroPlayback {
     pub fn resume(&mut self) {
         if self.paused {
             if let Some(pause_start) = self.pause_start {
-                let current_time = Self::current_time_ms();
-                self.paused_time += current_time - pause_start;
+                self.paused_time += pause_start.elapsed();
             }
             self.paused = false;
             self.pause_start = None;
@@ -591,5 +585,29 @@ mod tests {
         assert_eq!(KeyParser::parse_key("shift++"), b"+");
         assert_ne!(KeyParser::parse_key("ctrl++"), b"ctrl++");
         assert_eq!(KeyParser::parse_key("Ctrl+Alt+c"), b"\x1b\x03");
+    }
+    #[test]
+    fn a_wall_clock_step_does_not_make_later_events_due() {
+        let mut macro_seq = Macro::new("m");
+        macro_seq.add_delay(60_000);
+        let mut playback = MacroPlayback::new(macro_seq);
+        // A start ahead of the clock: what a backward step looks like.
+        playback.start_time = Instant::now() + Duration::from_secs(3600);
+        assert!(playback.next_event().is_none());
+    }
+
+    #[test]
+    fn paused_time_does_not_count_towards_an_event() {
+        let mut macro_seq = Macro::new("m");
+        macro_seq.add_delay(60_000);
+        let mut playback = MacroPlayback::new(macro_seq);
+        let hour = Duration::from_secs(3600);
+        let ago = Instant::now().checked_sub(hour).expect("an hour of uptime");
+        // Paused for the whole hour since the start.
+        playback.start_time = ago;
+        playback.paused = true;
+        playback.pause_start = Some(ago);
+        playback.resume();
+        assert!(playback.next_event().is_none());
     }
 }
