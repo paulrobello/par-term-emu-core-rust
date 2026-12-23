@@ -832,7 +832,7 @@ impl GraphicsStore {
     /// Reconcile the shared budget's graphics slice after a mutation.
     /// Admission checks run before growth, so the reservation always fits;
     /// the release direction saturates.
-    fn sync_shared_budget(&mut self) {
+    pub(super) fn sync_shared_budget(&mut self) {
         if let Some(budget) = self.shared_budget.clone() {
             self.settle_ledger();
             let after = self.ledger.total();
@@ -1497,6 +1497,8 @@ impl GraphicsStore {
             return;
         }
         if !self.make_kitty_room(image_id, frame.pixels.len()) {
+            // Making room may have evicted other ids before giving up.
+            self.sync_shared_budget();
             self.dropped_count += 1;
             debug_log!(
                 "GRAPHICS",
@@ -1519,6 +1521,7 @@ impl GraphicsStore {
             anim.frame_count()
         );
         self.resync_kitty_entry(image_id);
+        self.sync_shared_budget();
     }
 
     /// Apply animation control to an image
@@ -1568,6 +1571,7 @@ impl GraphicsStore {
     pub fn remove_animation(&mut self, image_id: u32) {
         self.animations.remove(&image_id);
         self.resync_kitty_entry(image_id);
+        self.sync_shared_budget();
     }
 
     /// Get all animations

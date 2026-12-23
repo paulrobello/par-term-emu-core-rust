@@ -21,3 +21,21 @@ fn deleting_an_image_frees_its_animation() {
     assert!(term.graphics_store().get_animation(1).is_none());
     assert_eq!(term.graphics_store().retained_bytes(), 0);
 }
+
+#[test]
+fn animation_frames_are_charged_to_the_shared_budget() {
+    let mut term = Terminal::new(20, 4);
+    let charged = |term: &Terminal| {
+        (
+            term.output_budget.budget.graphics_bytes(),
+            term.graphics_store().retained_bytes(),
+        )
+    };
+    term.process(&kitty("a=T,f=32,s=1,v=1,i=1", RED));
+    term.process(&kitty("a=f,f=32,s=1,v=1,i=1", GREEN));
+    let (budget, retained) = charged(&term);
+    assert_eq!(budget, retained);
+    term.graphics_store_mut().remove_animation(1);
+    let (budget, retained) = charged(&term);
+    assert_eq!(budget, retained);
+}

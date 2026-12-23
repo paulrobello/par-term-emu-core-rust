@@ -102,6 +102,7 @@ impl GraphicsStore {
                 frame.pixels = pixels.clone();
             }
             self.resync_kitty_entry(image_id);
+            self.sync_shared_budget();
         } else {
             if !self.animations.contains_key(&image_id) {
                 // The root frame joins the animation, sharing the image's buffer (already
