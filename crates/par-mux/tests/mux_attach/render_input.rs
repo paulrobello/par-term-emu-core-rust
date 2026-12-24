@@ -1016,3 +1016,36 @@ fn render_mode_copy_mode_e_opens_the_scrollback_in_the_editor() {
     }
     host.killer.kill().ok();
 }
+
+/// The render client's own emulator holds an unclosed synchronized update
+/// too: the daemon's release reaches it.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_unclosed_synchronized_update_reaches_the_screen() {
+    let (fixture, _daemon, mut client) = fixture_with_session("rendersync");
+    let go = fixture.dir().join("go");
+    let script = fixture.dir().join("hold.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "printf 'BEFORE\\n'\nwhile [ ! -e {} ]; do sleep 0.02; done\n\
+             printf '\\033[?2026h%sHELD' SYNC-\nsleep 60\n",
+            go.display()
+        ),
+    )
+    .expect("write the pane script");
+    common::send(
+        &mut client,
+        &format!("new-window -t $0 -- sh {}", script.display()),
+    )
+    .expect("new-window");
+    let (host, _stderr) = spawn_attach_render(&fixture, &["-t", "@1"]);
+    let mut all = Vec::new();
+    let shows = |text: &'static str| move |screen: &[String]| screen.join("\n").contains(text);
+    expect_screen(&host, &mut all, shows("BEFORE"), "the pane");
+    std::fs::write(&go, b"").expect("go");
+    let started = Instant::now();
+    expect_screen(&host, &mut all, shows("SYNC-HELD"), "the held text");
+    println!("render client showed the text after {:?}", started.elapsed());
+}

@@ -230,6 +230,99 @@ fn a_client_gone_before_the_reply_leaves_one_window_the_log_names_once() {
     );
 }
 
+/// A program opens a synchronized update, writes and goes silent: the text
+/// is shown, and a client's copy of the pane is told to show it too.
+#[cfg(unix)]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_unclosed_synchronized_update_is_shown() {
+    use par_term_emu_core::tmux_control::TmuxNotification;
+
+    let fixture = MuxFixture::new("synchold");
+    let path = fixture.socket();
+    let server = MuxServer::bind(path).expect("bind");
+    let _handle = std::thread::spawn(move || server.run());
+    wait_listening(path);
+
+    let mut client = MuxClient::connect(path).expect("connect");
+    client.send("new-session -s synchold").expect("new-session");
+    let go = fixture.dir().join("go");
+    let script = fixture.dir().join("hold.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "while [ ! -e {} ]; do sleep 0.02; done\n\
+             printf '\\033[?2026h%sHELD' SYNC-\nsleep 60\n",
+            go.display()
+        ),
+    )
+    .expect("write the pane script");
+    let pane = client
+        .send(&format!("new-window -t $0 -- sh {}", script.display()))
+        .expect("new-window")
+        .join("");
+    let windows = client.send("list-panes -a").expect("list-panes");
+    let pane = windows
+        .iter()
+        .filter_map(|l| l.split_whitespace().find(|w| w.starts_with('%')))
+        .map(|w| w.trim_end_matches(':').to_string())
+        .max_by_key(|w| w[1..].parse::<u32>().unwrap_or(0))
+        .unwrap_or_else(|| panic!("no pane in {windows:?} after {pane:?}"));
+
+    std::fs::write(&go, b"").expect("go");
+    let started = Instant::now();
+    let mut copy = par_term_emu_core::terminal::Terminal::new(80, 24);
+    let mut daemon_after = None;
+    let mut copy_after = None;
+    // A client that attaches while the update is open gets the held bytes as
+    // its seed's tail, and has to be told to show them too.
+    let mut late: Option<(MuxClient, par_term_emu_core::terminal::Terminal)> = None;
+    let mut late_saw = false;
+    while started.elapsed() < Duration::from_secs(8)
+        && (daemon_after.is_none() || copy_after.is_none() || !late_saw)
+    {
+        // The pane's copy has the bytes, so the update is open in the daemon.
+        if late.is_none() && !copy.synchronized_update_buffer().is_empty() {
+            let mut client = MuxClient::connect(path).expect("late client");
+            client
+                .send(&format!("observe-pane -t {pane}"))
+                .expect("observe-pane");
+            late = Some((client, par_term_emu_core::terminal::Terminal::new(80, 24)));
+        }
+        if let Some((client, copy)) = &mut late {
+            while let Ok(note) = client.notifications().try_recv() {
+                if let TmuxNotification::Output { data, .. } = note {
+                    copy.process(&data);
+                }
+            }
+            late_saw |= copy.content().contains("SYNC-HELD");
+        }
+        while let Ok(note) = client.notifications().try_recv() {
+            if let TmuxNotification::Output { pane_id, data, .. } = note {
+                if pane_id == pane {
+                    assert!(!data.is_empty(), "an empty %output line");
+                    copy.process(&data);
+                }
+            }
+        }
+        if copy_after.is_none() && copy.content().contains("SYNC-HELD") {
+            copy_after = Some(started.elapsed());
+        }
+        let screen = client
+            .send(&format!("capture-pane -p -t {pane}"))
+            .expect("capture-pane")
+            .join("\n");
+        if daemon_after.is_none() && screen.contains("SYNC-HELD") {
+            daemon_after = Some(started.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("capture-pane after {daemon_after:?}, client copy after {copy_after:?}");
+    assert!(daemon_after.is_some(), "capture-pane never showed the text");
+    assert!(copy_after.is_some(), "the client's copy never showed the text");
+    assert!(late_saw, "a client attached mid-update never showed the text");
+}
+
 /// Pane titles: `select-pane -T` sets a user title, every connected client
 /// is told via `%pane-title-changed`, a client that attaches AFTER the set
 /// reads it back through the `pane-title` query, and `-T ''` clears with
