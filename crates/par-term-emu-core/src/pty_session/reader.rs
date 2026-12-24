@@ -268,7 +268,8 @@ impl Applier {
                                 [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
                             ))
                 } else {
-                    whole && open.is_empty()
+                    // With an update open, neither says where its bytes end.
+                    held_until.is_none() && whole && open.is_empty()
                 };
                 if fits {
                     forward.to_mut().extend(term.update_release_bytes());

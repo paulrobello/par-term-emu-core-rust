@@ -261,3 +261,26 @@ fn a_drop_inside_a_release_does_not_wait_out_a_bound() {
         .expect("the drop");
     assert!(took < Duration::from_secs(1), "drop took {took:?}");
 }
+
+/// An owed marker must not go out while a new update is open: what the
+/// parser holds then says nothing about where the held bytes end.
+#[test]
+fn an_owed_marker_does_not_cut_into_a_new_update() {
+    let (session, feed, chunks) = fed_session();
+    let mut copy = crate::terminal::Terminal::new(80, 24);
+    feed.send(b"\x1b[?2026hHELD\xc3").unwrap();
+    copy.process(&next(&chunks));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.content().contains("HELD") {
+        assert!(Instant::now() < deadline, "not released");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    feed.send(b"\xa9\x1b[?2026hB\x1b[3").unwrap();
+    copy.process(&next(&chunks));
+    feed.send(b"1mX\x1b[?2026l").unwrap();
+    copy.process(&next(&chunks));
+    while let Ok(chunk) = chunks.recv_timeout(Duration::from_millis(300)) {
+        copy.process(&chunk);
+    }
+    assert_eq!(copy.content(), session.content());
+}
