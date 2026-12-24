@@ -1248,7 +1248,7 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
 
 #### Mux Test Job
 - **Purpose:** The multiplexer suites, run serialized with `cargo nextest --profile ci`
-- **Steps:** build the headless `sim` profile and assert it pulls no runtime, auth, or protobuf dependencies; run the full `par-mux` member suite with `attach`; run the root with the mux re-export on; run the `par-term-emu-core` member under the mux feature set; run the mux-backed streaming tests (`streaming::mux_factory`)
+- **Steps:** build the headless `sim` profile and assert it pulls no runtime, auth, or protobuf dependencies; run the full `par-mux` member suite with `attach`; run the root with the mux re-export on; run the `par-term-emu-core` member under the mux feature set; run the mux-backed streaming tests (the `src/streaming` modules in the Makefile's `MUX_STREAMING_TESTS`)
 
 #### Lint Job
 - **Platform:** Ubuntu only, Python 3.14

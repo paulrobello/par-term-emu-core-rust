@@ -314,6 +314,7 @@ jobs:
         cargo nextest run --profile ci --locked -p par-term-emu-core --features mux,serde
 
     - name: Run mux-backed streaming tests (MuxSessionFactory)
+      # The modules are the Makefile's MUX_STREAMING_TESTS; keep them equal.
       # The only run with streaming and mux together; without it these
       # tests would compile under lint's clippy and never execute. The ci
       # profile keeps the serial execution --test-threads=1 gave.
@@ -325,7 +326,7 @@ jobs:
       # self-hosted MiniMac (same expression as the job's runs-on), where
       # the suite is proven 49/0; the local checkall runs it there too.
       if: matrix.os == 'macos-latest'
-      run: cargo nextest run --profile ci --locked --retries 2 --lib --no-default-features --features rust-only,streaming,mux,serde streaming::mux_factory
+      run: cargo nextest run --profile ci --locked --retries 2 --lib --no-default-features --features rust-only,streaming,mux,serde streaming::mux_factory streaming::session streaming::roster_watcher streaming::tree_watcher streaming::watcher_common
 
   lint:
     name: Lint
