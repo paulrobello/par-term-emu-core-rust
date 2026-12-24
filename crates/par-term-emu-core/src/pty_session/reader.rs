@@ -258,14 +258,17 @@ impl Applier {
                 // the program is still writing. It then goes with the first
                 // chunk that ends between sequences.
                 let open = term.unfinished_sequence();
+                // Nor into a character: the copy would print U+FFFD.
+                let whole = term.unfinished_character().is_empty();
                 let fits = if release {
                     matches!(input, Input::End)
-                        || !matches!(
-                            open.as_slice(),
-                            [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
-                        )
+                        || (whole
+                            && !matches!(
+                                open.as_slice(),
+                                [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
+                            ))
                 } else {
-                    open.is_empty() && term.unfinished_character().is_empty()
+                    whole && open.is_empty()
                 };
                 if fits {
                     forward.to_mut().extend(term.update_release_bytes());
@@ -537,7 +540,9 @@ impl PtySession {
                             break;
                         }
                         // Not under the gate: it is embedder code.
-                        applier.apply(Input::End);
+                        if !applier.apply(Input::End) {
+                            break;
+                        }
                         applier.gate.sync_timer.close();
                         end_of_output(&applied_output, &terminal);
                         let current = gate.busy.lock();
@@ -614,7 +619,9 @@ impl PtySession {
                             if gate.retired.load(Ordering::SeqCst) {
                                 break;
                             }
-                            applier.apply(Input::End);
+                            if !applier.apply(Input::End) {
+                                break;
+                            }
                             applier.gate.sync_timer.close();
                             end_of_output(&applied_output, &terminal);
                             let current = gate.busy.lock();

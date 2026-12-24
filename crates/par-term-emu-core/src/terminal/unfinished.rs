@@ -276,8 +276,10 @@ impl Terminal {
     }
 
     /// What a copy of this terminal, fed the same bytes, needs to follow a
-    /// release it cannot see: the end marker, then the sequence or character
-    /// the marker interrupts.
+    /// release it cannot see: the end marker, then the sequence the marker
+    /// interrupts. A character cut in two is not repeated: the marker would
+    /// already have broken it, so the caller sends this only between
+    /// characters, or at the end of output, where the rest never comes.
     #[cfg(feature = "pty_session")]
     pub(crate) fn update_release_bytes(&self) -> Vec<u8> {
         let mut bytes = b"\x1b[?2026l".to_vec();
@@ -285,7 +287,6 @@ impl Terminal {
             bytes.extend_from_slice(b"\x1b[?2026h");
         }
         bytes.extend_from_slice(&self.unfinished_sequence());
-        bytes.extend_from_slice(self.unfinished_character());
         bytes
     }
 }

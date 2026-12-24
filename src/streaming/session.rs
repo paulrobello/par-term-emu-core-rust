@@ -2479,6 +2479,53 @@ mod tests {
         broadcaster.abort();
     }
 
+    /// A release in the middle of a character must not reach the producer,
+    /// whose pending bytes the marker would turn into U+FFFD.
+    #[cfg(all(unix, feature = "mux"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_release_mid_character_keeps_the_character_for_viewers() {
+        let mut pty = par_term_emu_core::pty_session::PtySession::new(80, 24, 100);
+        let session = Arc::new(StreamSessionState::new(
+            "cut".to_string(),
+            pty.terminal(),
+            None,
+            true,
+        ));
+        let producer = session.output_producer();
+        let pump = Arc::clone(&producer);
+        pty.set_output_callback(Arc::new(move |_| pump.pump()));
+        pty.set_applied_output_callback(Arc::new(move |data, size| {
+            if let Some(data) = data {
+                producer.applied(data, size);
+            }
+        }));
+        let worker = Arc::clone(&session);
+        let broadcaster = tokio::spawn(async move { worker.output_broadcaster_loop().await });
+        let (_, mut rx, _) = session.join_output("live", true, false);
+        pty.spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "printf '\\033[?2026h%sHELD\\303' SYNC-; sleep 2; printf '\\251X'; sleep 30",
+            ],
+        )
+        .expect("spawn");
+
+        let mut text = String::new();
+        while !text.contains("\x1b[?2026l") {
+            let next = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+            let Ok(Ok(message)) = next else {
+                panic!("the viewer was never told to close the update: {text:?}");
+            };
+            if let ServerMessage::Output { data, .. } = message {
+                text.push_str(&data);
+            }
+        }
+        assert!(text.contains("HELD\u{e9}X"), "{text:?}");
+        pty.kill().expect("kill");
+        broadcaster.abort();
+    }
+
     /// Highest and lowest `L<n>` counter in `text`, plus whether the
     /// counters it holds run consecutively.
     #[test]
