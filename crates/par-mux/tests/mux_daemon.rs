@@ -319,8 +319,14 @@ fn an_unclosed_synchronized_update_is_shown() {
     }
     println!("capture-pane after {daemon_after:?}, client copy after {copy_after:?}");
     assert!(daemon_after.is_some(), "capture-pane never showed the text");
-    assert!(copy_after.is_some(), "the client's copy never showed the text");
-    assert!(late_saw, "a client attached mid-update never showed the text");
+    assert!(
+        copy_after.is_some(),
+        "the client's copy never showed the text"
+    );
+    assert!(
+        late_saw,
+        "a client attached mid-update never showed the text"
+    );
 }
 
 /// Pane titles: `select-pane -T` sets a user title, every connected client

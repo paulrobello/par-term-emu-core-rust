@@ -2424,6 +2424,61 @@ mod tests {
         }
     }
 
+    /// A streamer-owned PTY whose program leaves a synchronized update open:
+    /// viewers are told to close it, and a later viewer's seed has the text.
+    #[cfg(all(unix, feature = "mux"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unclosed_synchronized_update_reaches_viewers() {
+        let mut pty = par_term_emu_core::pty_session::PtySession::new(80, 24, 100);
+        let session = Arc::new(StreamSessionState::new(
+            "sync".to_string(),
+            pty.terminal(),
+            None,
+            true,
+        ));
+        // As the streamer's `forward_output` wires it.
+        let producer = session.output_producer();
+        let pump = Arc::clone(&producer);
+        pty.set_output_callback(Arc::new(move |_| pump.pump()));
+        pty.set_applied_output_callback(Arc::new(move |data, size| {
+            if let Some(data) = data {
+                producer.applied(data, size);
+            }
+        }));
+        let worker = Arc::clone(&session);
+        let broadcaster = tokio::spawn(async move { worker.output_broadcaster_loop().await });
+        let (_, mut rx, _) = session.join_output("live", true, false);
+        let started = std::time::Instant::now();
+        pty.spawn(
+            "/bin/sh",
+            &["-c", "printf '\\033[?2026h%sHELD' SYNC-; sleep 30"],
+        )
+        .expect("spawn");
+
+        let mut text = String::new();
+        while !text.contains("\x1b[?2026l") {
+            let next = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+            let Ok(Ok(message)) = next else {
+                panic!("the viewer was never told to close the update: {text:?}");
+            };
+            if let ServerMessage::Output { data, .. } = message {
+                assert!(!data.is_empty(), "an empty output frame");
+                text.push_str(&data);
+            }
+        }
+        println!("viewer released after {:?}", started.elapsed());
+        assert!(text.contains("SYNC-HELD"), "{text:?}");
+
+        let (connect, _, prefix) = session.connect_message_at("late", true, false);
+        let ServerMessage::Connected { initial_screen, .. } = connect else {
+            panic!("not a Connected message");
+        };
+        assert!(initial_screen.expect("a screen").contains("SYNC-HELD"));
+        assert!(!prefix.contains("2026"), "{prefix:?}");
+        pty.kill().expect("kill");
+        broadcaster.abort();
+    }
+
     /// Highest and lowest `L<n>` counter in `text`, plus whether the
     /// counters it holds run consecutively.
     #[test]

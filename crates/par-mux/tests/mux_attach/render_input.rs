@@ -1047,5 +1047,8 @@ fn an_unclosed_synchronized_update_reaches_the_screen() {
     std::fs::write(&go, b"").expect("go");
     let started = Instant::now();
     expect_screen(&host, &mut all, shows("SYNC-HELD"), "the held text");
-    println!("render client showed the text after {:?}", started.elapsed());
+    println!(
+        "render client showed the text after {:?}",
+        started.elapsed()
+    );
 }

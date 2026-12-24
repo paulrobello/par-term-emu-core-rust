@@ -4002,3 +4002,22 @@ fn an_image_frame_never_overtakes_its_output() {
         }
     }
 }
+
+/// The mirror has its own terminal: the daemon's release has to reach it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unclosed_synchronized_update_reaches_the_mirror() {
+    let (_dir, socket, _guard, mut control, pane) = daemon();
+    let streaming_server = streaming(&socket);
+    let session = mirror(&streaming_server, &pane);
+    control
+        .send(&format!(
+            "send-keys -t {pane} \"printf '\\033[?2026h%sHELD' SYNC-; sleep 600\" Enter"
+        ))
+        .expect("send-keys");
+    wait("the mirror terminal shows the held text", || {
+        let content = session.terminal.read().content();
+        (!content.contains("SYNC-HELD")).then_some(content)
+    });
+    assert!(!session.terminal.read().synchronized_updates());
+}
