@@ -243,14 +243,21 @@ impl Applier {
             });
             let parser_panicked = processed.is_none();
             let batch = processed.unwrap_or_default();
-            // Copies of this self.terminal (viewers, client
+            // Copies of this terminal (viewers, client
             // panes) hold the same bytes and see no timer:
             // forward what ends their update too. Also when
             // this chunk found it over age.
             let held_until = term.held_update_since();
             forward = Cow::Borrowed(chunk);
             if held_since.is_some_and(|since| {
-                held_until != Some(since) && (release || since.elapsed() > MAX_SYNC_UPDATE_AGE)
+                held_until != Some(since)
+                    && (release
+                        // Between sequences only: the program is still
+                        // writing, and the marker would cut into what it
+                        // writes.
+                        || (since.elapsed() > MAX_SYNC_UPDATE_AGE
+                            && term.unfinished_sequence().is_empty()
+                            && term.unfinished_character().is_empty()))
             }) {
                 forward.to_mut().extend(term.update_release_bytes());
             }
