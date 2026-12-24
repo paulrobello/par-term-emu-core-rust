@@ -143,7 +143,7 @@ pub(crate) use state::{
     DcsState, HostConfig, HyperlinkState, InlineImageState, KeyboardState, MarginState,
     MouseHistoryState, NotificationState, OutputBudgetState, ParseBuffers, PixelSizeState,
     PointerShapeState, ProfilingState, ProgressBellState, RecordingState, RenderingState,
-    SavedCursorState, SearchState, SecurityFlagsState, ShellState, SyncEndScan, SyncState,
+    SavedCursorState, SearchState, SecurityFlagsState, ShellState, SyncMarker, SyncState,
     TerminalModes, TextAttributes, TitleState, TmuxState, UnicodeConfigState, MAX_SYNC_UPDATE_AGE,
     MAX_SYNC_UPDATE_BYTES,
 };
@@ -946,6 +946,20 @@ impl Terminal {
     /// Parse the buffered synchronized update, leaving its events queued for
     /// the caller to deliver. Returns `false` when there was nothing to do.
     pub(crate) fn replay_synchronized_buffer(&mut self) -> bool {
+        // Every `?2026l` calls this, mostly with nothing held: such a call
+        // must not open a new pass in the middle of the running one.
+        if self.sync_state.update_buffer.is_empty() {
+            return false;
+        }
+        self.borders.begin_pass();
+        let responses_before = self.response_buffer.len();
+        let replayed = self.parse_buffered_update();
+        self.cap_parsed_responses(responses_before);
+        replayed
+    }
+
+    /// [`Terminal::replay_synchronized_buffer`] as part of a parse pass.
+    fn parse_buffered_update(&mut self) -> bool {
         if self.sync_state.update_buffer.is_empty() {
             return false;
         }
@@ -956,7 +970,7 @@ impl Terminal {
         let saved_mode = self.sync_state.synchronized_updates;
         self.sync_state.sync_update_explicitly_disabled = false;
         self.sync_state.synchronized_updates = false;
-        self.parse_chunk(&buffer);
+        self.parse_now(&buffer);
 
         // Restore only if it was originally enabled and not explicitly disabled
         if saved_mode
@@ -1481,37 +1495,62 @@ impl Terminal {
         self.parse_chunk(data)
     }
 
-    /// `process_internal` without the recording: the synchronized-update
-    /// flush replays bytes that were recorded as they arrived.
+    /// `process_internal` without the recording. A synchronized update may
+    /// start or end anywhere in `data`: parse up to that point, then carry on
+    /// with the rest under the new mode. Returns `false` when all of `data`
+    /// was held back.
     fn parse_chunk(&mut self, data: &[u8]) -> bool {
         self.borders.begin_pass();
         let responses_before = self.response_buffer.len();
-
-        if self.sync_state.synchronized_updates {
-            // Buffer data instead of processing it immediately
-            let since = *self
-                .sync_state
-                .buffering_since
-                .get_or_insert_with(std::time::Instant::now);
-            self.sync_state.update_buffer.extend_from_slice(data);
-
-            let mut ended = false;
-            for &byte in data {
-                ended |= self.sync_state.end_scan.step(byte);
+        let mut rest = data;
+        let mut parsed = false;
+        loop {
+            // A local copy: a RIS met while parsing resets `sync_state`, and
+            // the scan has to stay in step with the input.
+            let mut scan = self.sync_state.scan;
+            if self.sync_state.synchronized_updates {
+                let since = *self
+                    .sync_state
+                    .buffering_since
+                    .get_or_insert_with(std::time::Instant::now);
+                let room =
+                    (MAX_SYNC_UPDATE_BYTES + 1).saturating_sub(self.sync_state.update_buffer.len());
+                let window = &rest[..rest.len().min(room.max(1))];
+                let end = scan.find(window, SyncMarker::End);
+                let (held, after) = rest.split_at(end.unwrap_or(window.len()));
+                self.sync_state.update_buffer.extend_from_slice(held);
+                rest = after;
+                // Past a cap the end marker is not coming: show what there is.
+                if end.is_some()
+                    || self.sync_state.update_buffer.len() > MAX_SYNC_UPDATE_BYTES
+                    || since.elapsed() > MAX_SYNC_UPDATE_AGE
+                {
+                    // Off before the flush: only the buffered bytes (an end
+                    // marker, RIS, a new begin) decide the mode afterwards.
+                    self.sync_state.synchronized_updates = false;
+                    parsed |= self.parse_buffered_update();
+                }
+            } else {
+                let begin = scan.find(rest, SyncMarker::Begin);
+                let (now, after) = rest.split_at(begin.unwrap_or(rest.len()));
+                self.parse_now(now);
+                if self.sync_state.synchronized_updates {
+                    self.sync_state.buffering_since = None;
+                }
+                rest = after;
+                parsed = true;
             }
-            // Past a cap the end marker is not coming: show what there is.
-            if ended
-                || self.sync_state.update_buffer.len() > MAX_SYNC_UPDATE_BYTES
-                || since.elapsed() > MAX_SYNC_UPDATE_AGE
-            {
-                // Off before the flush: only the buffered bytes (an end
-                // marker, RIS, a new begin) decide the mode afterwards.
-                self.sync_state.synchronized_updates = false;
-                return self.replay_synchronized_buffer();
+            self.sync_state.scan = scan;
+            if rest.is_empty() {
+                break;
             }
-            return false;
         }
+        self.cap_parsed_responses(responses_before);
+        parsed
+    }
 
+    /// Parse `data` onto the screen, whatever the synchronized-update mode.
+    fn parse_now(&mut self, data: &[u8]) {
         if self.tmux.tmux_parser.is_control_mode() || self.tmux.tmux_parser.is_auto_detect() {
             // Process as tmux control protocol (handles auto-detect internally)
             let notifications = self.tmux.tmux_parser.parse(data);
@@ -1532,20 +1571,6 @@ impl Terminal {
             // Process as standard terminal output (with Kitty APC pre-filtering)
             self.filter_apc_and_advance(data);
         }
-        self.cap_parsed_responses(responses_before);
-
-        if self.sync_state.synchronized_updates {
-            // The update began in this read, so the read may end partway into
-            // the marker that closes it.
-            let tail = data.iter().rposition(|&b| b == 0x1b).unwrap_or(data.len());
-            self.sync_state.end_scan = SyncEndScan::default();
-            for &byte in &data[tail..] {
-                self.sync_state.end_scan.step(byte);
-            }
-            self.sync_state.buffering_since = None;
-        }
-
-        true
     }
 
     /// Evict the oldest terminal events when the queue exceeds the cap
