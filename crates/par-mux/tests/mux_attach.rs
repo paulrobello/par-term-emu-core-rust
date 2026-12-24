@@ -1680,7 +1680,10 @@ fn passthrough_flood_round_trip(shape: HostShape) {
 
     let mut daemon_bytes = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while marked_region(&daemon_bytes, START, END).is_none() && Instant::now() < deadline {
+    // Only the new bytes are searched: a rescan of the whole capture per
+    // notification took 7 s here, and over 20 s on a loaded host.
+    let mut ended = false;
+    while !ended && Instant::now() < deadline {
         if let Ok(par_term_emu_core::tmux_control::TmuxNotification::Output {
             pane_id, data, ..
         }) = observer
@@ -1688,7 +1691,9 @@ fn passthrough_flood_round_trip(shape: HostShape) {
             .recv_timeout(Duration::from_millis(100))
         {
             if pane_id == pane {
+                let from = daemon_bytes.len().saturating_sub(END.len());
                 daemon_bytes.extend_from_slice(&data);
+                ended = daemon_bytes[from..].windows(END.len()).any(|w| w == END);
             }
         }
     }
