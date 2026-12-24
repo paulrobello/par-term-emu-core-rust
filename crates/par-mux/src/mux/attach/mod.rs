@@ -175,6 +175,10 @@ pub(crate) fn resolve_client_with(
 /// Print an attach failure the way every attach entry reports it and
 /// map it to the exit code.
 fn report_attach_error(err: AttachError) -> ExitCode {
+    // The terminal was given back for a stop: it gets nothing more.
+    if lifecycle::suspended() {
+        return ExitCode::FAILURE;
+    }
     match err {
         AttachError::NoDaemon(path) => {
             eprintln!(
@@ -1112,6 +1116,7 @@ impl Stdin {
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
+                let resumes = lifecycle::resumes();
                 match handle.read(&mut buf) {
                     Ok(0) => {
                         // EOF: the host terminal closed. Tell the pump and
@@ -1133,6 +1138,11 @@ impl Stdin {
                         // and retry — reporting it downward ended the
                         // reader and detached the client at the first idle
                         // poll (card 01a11d9687d4).
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    // A read from the background while stopped or just
+                    // continued: the stream has not ended.
+                    Err(_) if lifecycle::stopping() || resumes != lifecycle::resumes() => {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
                     Err(err) => {
@@ -1308,12 +1318,38 @@ impl TerminalGuard {
         // host's scrollback), and detach clears again so nothing we or the
         // pane apps painted outlives the session.
         if entered {
-            let mut stdout = std::io::stdout().lock();
-            let _ = write_all_blocking(&mut stdout, HOST_TERMINAL_RESET);
-            let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
-            let _ = stdout.flush();
+            Self::set_up_host();
         }
         Self { entered }
+    }
+
+    /// What the client writes to the host once raw mode is up.
+    fn set_up_host() {
+        let mut stdout = std::io::stdout().lock();
+        let _ = write_all_blocking(&mut stdout, HOST_TERMINAL_RESET);
+        let _ = write_all_blocking(&mut stdout, b"\x1b[2J\x1b[H");
+        let _ = stdout.flush();
+    }
+
+    /// Put the host back and leave raw mode.
+    fn give_back_host() {
+        let mut stdout = std::io::stdout().lock();
+        use std::sync::atomic::Ordering::Relaxed;
+        let reset = host_exit_bytes(
+            conn::terminal_grid().0,
+            HOST_SHARED.load(Relaxed),
+            HOST_TABS_CHANGED.load(Relaxed),
+            TITLE_SAVED.swap(false, Relaxed),
+        );
+        let _ = write_all_blocking(&mut stdout, &reset);
+        let _ = stdout.flush();
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+
+    /// Take the terminal again after a stop.
+    fn resume() {
+        let _ = crossterm::terminal::enable_raw_mode();
+        Self::set_up_host();
     }
 
     /// Whether raw mode actually came up (false without a tty).
@@ -1324,18 +1360,8 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        if self.entered {
-            let mut stdout = std::io::stdout().lock();
-            use std::sync::atomic::Ordering::Relaxed;
-            let reset = host_exit_bytes(
-                conn::terminal_grid().0,
-                HOST_SHARED.load(Relaxed),
-                HOST_TABS_CHANGED.load(Relaxed),
-                TITLE_SAVED.swap(false, Relaxed),
-            );
-            let _ = write_all_blocking(&mut stdout, &reset);
-            let _ = stdout.flush();
-            let _ = crossterm::terminal::disable_raw_mode();
+        if self.entered && !lifecycle::suspended() {
+            Self::give_back_host();
         }
     }
 }

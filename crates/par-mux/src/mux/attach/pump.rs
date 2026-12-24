@@ -387,11 +387,38 @@ impl Session {
     /// Reset the host terminal state the session (or the pane app's own
     /// passthrough bytes) left borrowed, on every exit path.
     pub(super) fn restore_region(&self) {
+        // Ended while stopped: the terminal is someone else's by now.
+        if super::lifecycle::suspended() {
+            return;
+        }
         let reset = passthrough_exit_reset(
             conn::terminal_grid().0,
             has_custom_tab_stops(self.emulator.terminal()),
         );
         write_host(&reset);
+    }
+
+    /// Set the host up again and draw the pane as on a return to it: the
+    /// screen from the daemon's, the reporting from the shadow's.
+    pub(super) fn resume_after_stop(&mut self) {
+        write_host(TITLE_SAVE);
+        TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (cols, rows) = self.emulator.terminal().size();
+        let fresh = render::PaneEmulator::shadow(cols as u16, rows as u16);
+        let shadow = std::mem::replace(&mut self.emulator, fresh);
+        let title = shadow.terminal().title().to_string();
+        let modes = std::mem::take(&mut self.reporting.shown);
+        // A finished process gets nothing back.
+        if self.exited.is_none() {
+            self.reporting.returning = Some(reporting::Hidden {
+                emulator: shadow,
+                modes,
+            });
+        }
+        self.redraw_at_grid(conn::terminal_grid(), false);
+        if !title.is_empty() {
+            write_host(format!("\x1b]2;{title}\x07").as_bytes());
+        }
     }
 
     fn report_border_features(
@@ -429,6 +456,19 @@ impl Session {
         loop {
             if super::lifecycle::pending_signal().is_some() {
                 return PumpOutcome::Detached;
+            }
+            if super::lifecycle::take_stop() {
+                use super::lifecycle::Stopped;
+                match super::lifecycle::stop(super::TerminalGuard::give_back_host) {
+                    Stopped::SetUp => {
+                        super::TerminalGuard::resume();
+                        self.resume_after_stop();
+                        self.report_border_features(*features);
+                        status_dirty.mark();
+                    }
+                    Stopped::CarryOn => {}
+                    Stopped::End => return PumpOutcome::Detached,
+                }
             }
             // 1. Drain daemon pushes.
             loop {

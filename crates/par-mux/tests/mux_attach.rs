@@ -18,6 +18,9 @@ compile_error!("this test drives `par-mux attach`: build with --features attach"
 #[path = "mux_attach/client.rs"]
 mod client;
 mod common;
+#[cfg(unix)]
+#[path = "mux_attach/stop.rs"]
+mod stop;
 // Every test in this suite is unix-only.
 #[cfg(unix)]
 #[path = "mux_attach/render_agents.rs"]
