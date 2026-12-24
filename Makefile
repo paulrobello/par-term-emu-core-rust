@@ -1,7 +1,7 @@
 .PHONY: help build build-release build-streaming dev-streaming app test test-rust test-rust-streaming test-python test-pty coverage coverage-html coverage-python clean install install-force python-install python-uninstall par-mux-install par-mux-uninstall streamer-uninstall uninstall dev fmt lint check \
         examples examples-basic examples-pty examples-streaming examples-all setup-venv watch test-integrations \
         typecheck clippy fmt-python lint-python lint-check checkall checkall-ci test-mux-ci test-python-streaming-ci cross-target-check check-features check-feature-combos bench pre-commit-install pre-commit-uninstall \
-        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check set-version version-train-check audit-deps \
+        caps-table caps-table-check gen-extensions extensions-check web-term-freshness-check ffi-header ffi-header-check ffi-surface-check core-version-check package-exclude-check doc-hidden-check reexports-check api-surface-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-schema mux-schema-check completions completions-check _completions-into env-docs-check pinned-tests-check stub-docs-check doc-links-check doc-paths-check release-check derive-version-check workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check set-version version-train-check audit-deps \
         mux-manual-seed mux-package-check rustdoc-check \
         pre-commit-run pre-commit-update deploy \
         proto-generate proto-rust proto-typescript proto-clean \
@@ -88,6 +88,7 @@ help:
 	@echo "  doc-hidden-check - Fail when par-term-emu-core's #[doc(hidden)] pub set differs from the DESIGN.md baseline or grows past its ceilings (ARC-005, ARC-002)"
 	@echo "  api-surface-check - Fail when Terminal/PtyTerminal method counts in _native.pyi leave the frozen baseline (ARC-001)"
 	@echo "  python-features-check - Fail when the python and python-test feature lists differ beyond the pyo3 activation entry (audit 2026-11-06 ARC-001)"
+	@echo "  mux-streaming-tests-check - Fail when MUX_STREAMING_TESTS and ci.yml's mux-backed streaming step name different modules"
 	@echo "  terminal-fields-check - Fail when the core Terminal struct's field count leaves its frozen baseline (ARC-001)"
 	@echo "  handler-surface-check - Ratchet the sequence handlers' &mut self/&mut Terminal surface (ARC-007)"
 	@echo "  terminal-event-check - Fail when TerminalEvent's variant count leaves its ARC-012 baseline"
@@ -339,7 +340,8 @@ test: test-rust test-rust-streaming test-python
 
 # The src/streaming modules holding tests that exist only with `mux`; no leg
 # without it compiles them. A new `#[cfg(feature = "mux")]` test in another
-# module needs that module here and in ci.yml's mux-backed streaming step.
+# module needs that module here and in ci.yml's mux-backed streaming step
+# (mux-streaming-tests-check compares the two).
 # Named rather than `streaming::`, which adds minutes of tests other legs run.
 MUX_STREAMING_TESTS := streaming::mux_factory streaming::session streaming::roster_watcher streaming::tree_watcher streaming::watcher_common
 
@@ -376,6 +378,7 @@ test-rust:
 	cargo test -p par-term-emu-core --lib --features python,pty_session,screenshot,macro-yaml
 	cargo test -p par-term-emu-core --lib --features serde
 	cargo test -p par-term-emu-core --features mux,serde -- --test-threads=1
+	cargo test --locked -p par-term-emu-core --lib --features self-update self_update::
 
 test-rust-streaming:
 	@echo "Running Rust streaming tests (lib unit tests + integration tests in tests/)..."
@@ -648,6 +651,7 @@ env-docs-check:
 # build OTel-free (criterion 1).
 otel-check:
 	cargo check --locked --no-default-features --features rust-only,streaming,otel
+	cargo test --locked --lib --no-default-features --features rust-only,streaming,otel streaming::metrics::
 	cargo test --locked -p par-term-emu-core --features otel --lib otel::
 	@count=$$(cargo tree --no-default-features --features rust-only -e normal | grep -ci "^opentelemetry"); \
 	if [ "$$count" != "0" ]; then echo "ERROR: default build pulls opentelemetry ($$count refs)"; exit 1; fi
@@ -770,6 +774,12 @@ reexports-check:
 python-features-check:
 	python3 scripts/check_python_features.py
 	python3 scripts/check_python_features.py --self-test
+
+# A module in only one of the two lists is never run by the other gate.
+# Pure python3.
+mux-streaming-tests-check:
+	python3 scripts/check_mux_streaming_tests.py
+	python3 scripts/check_mux_streaming_tests.py --self-test
 
 # ARC-001: field-count ratchet on the core Terminal struct. New state goes
 # into a terminal/state.rs sub-struct, never a new top-level field.
@@ -907,7 +917,7 @@ audit-deps:
 # version/header/API-surface gates first, then lint-check, then the feature
 # builds (otel) and the doc builds, then the test legs. Keep lint-check
 # ahead of every build leg; later edits to this list must preserve that.
-checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check publish-gates-selftest workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
+checkall: extensions-check web-term-freshness-check ffi-header-check ffi-surface-check derive-version-check core-version-check package-exclude-check publish-gates-selftest workflow-toolchain-check release-gate-wiring-check pypi-quota-check fleet-update-check version-train-check doc-hidden-check reexports-check api-surface-check python-features-check mux-streaming-tests-check terminal-fields-check handler-surface-check terminal-event-check mux-docs-check mux-lock-sites-check caps-table-check mux-schema-check completions-check env-docs-check lint-check otel-check mux-otel-check pinned-tests-check stub-docs-check mux-package-check rustdoc-check doc-links-check doc-paths-check test-integrations test-rust test-rust-streaming stub-check test-python test-web
 	@echo ""
 	@echo "======================================================================"
 	@echo "  All code quality checks passed!"
@@ -1012,11 +1022,12 @@ cross-target-check:
 	PYO3_CROSS_PYTHON_VERSION=3.12 RUSTFLAGS="-D warnings" cargo check --locked --target aarch64-pc-windows-msvc -p par-term-emu-core-rust --lib --tests --no-default-features --features python-test,mux,ffi
 	PYO3_CROSS_PYTHON_VERSION=3.12 RUSTFLAGS="-D warnings" cargo check --locked --target x86_64-pc-windows-msvc -p par-term-emu-core-rust --lib --tests --no-default-features --features python-test,mux,ffi
 
-# The pinned ARC-006 stats-dict test needs python-test + streaming together;
-# CI runs each feature alone and never the combo, so this leg is local-only
-# by decision (Paul, 2026-10-15: no ci.yml change).
+# The streaming Python bindings and their tests compile only with python-test
+# and streaming together; CI runs each feature alone and never the combo, so
+# this leg is local-only by decision (Paul, 2026-10-15: no ci.yml change).
+# Unfiltered: a name filter here hid 11 tests until 2026-12-23.
 test-python-streaming-ci:
-	cargo test --locked --lib --no-default-features --features python-test,streaming system_stats_dict
+	cargo test --locked --lib --no-default-features --features python-test,streaming
 
 # ENH-019: not part of checkall — the matrix takes minutes. Run after any
 # [features] or dependency edit in Cargo.toml.

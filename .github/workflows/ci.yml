@@ -314,7 +314,8 @@ jobs:
         cargo nextest run --profile ci --locked -p par-term-emu-core --features mux,serde
 
     - name: Run mux-backed streaming tests (MuxSessionFactory)
-      # The modules are the Makefile's MUX_STREAMING_TESTS; keep them equal.
+      # The modules are the Makefile's MUX_STREAMING_TESTS
+      # (make mux-streaming-tests-check fails when they differ).
       # The only run with streaming and mux together; without it these
       # tests would compile under lint's clippy and never execute. The ci
       # profile runs 8 tests at once (.config/nextest.toml).
