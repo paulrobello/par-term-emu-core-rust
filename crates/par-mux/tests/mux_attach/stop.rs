@@ -226,7 +226,11 @@ fn input_reaches(
         .concat()
         .contains(marker)
     {
-        assert!(Instant::now() < deadline, "input does not reach the pane");
+        assert!(
+            Instant::now() < deadline,
+            "input does not reach the pane: {:?}",
+            client.send(&format!("capture-pane -t {pane} -p"))
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -534,4 +538,41 @@ fn a_client_under_a_wrapper_script_stops_with_its_job() {
     drain(&job.host, &mut seen);
     assert!(cooked(&job.host));
     resume(&mut job, &mut seen, &mut client, &pane, "AFTERWRAP");
+}
+
+/// An ignored stop leaves the host's images where they are.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn an_orphaned_render_client_keeps_its_images_on_a_stop() {
+    let (fixture, _daemon, mut client) = fixture_with_session("orphimg");
+    let pane = session_first_pane(&mut client, "$0");
+    let script = kitty_image_script(fixture.client_config_path().parent().expect("dir"));
+    let (mut host, _stderr) = spawn_attach_host(
+        &fixture,
+        &["-t", &pane],
+        "render",
+        KITTY_CLIENT_CONFIG,
+        &[],
+        true,
+        None,
+    );
+    let mut seen = cat_into_pane(
+        &mut client,
+        &host,
+        &pane,
+        &script,
+        b"\x1b_Ga=p",
+        "the image",
+    );
+    // The image's reply sits on the shell's input line.
+    host.to_child.write_all(b"\r").expect("clear the line");
+    drain(&host, &mut seen);
+    let from = seen.len();
+    signal(host.child.process_id().expect("pid"), libc::SIGTSTP);
+    input_reaches(&mut host, &mut client, &pane, "IMGONE");
+    input_reaches(&mut host, &mut client, &pane, "IMGTWO");
+    drain(&host, &mut seen);
+    let after = String::from_utf8_lossy(&seen[from..]).into_owned();
+    assert!(!after.contains("\x1b_Ga=d"), "{after:?}");
+    host.killer.kill().ok();
 }

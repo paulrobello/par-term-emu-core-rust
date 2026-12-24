@@ -977,12 +977,13 @@ impl WindowSession {
     /// Give the terminal back, stop, and take it again. False when the
     /// client was told to end while stopped.
     fn stop_and_resume(&mut self, sink: &mut dyn FlushSink) -> bool {
-        let images = self.kitty.invalidate();
-        if !images.is_empty() {
-            sink.write_raw(&images);
-        }
         use crate::mux::attach::lifecycle::Stopped;
+        let kitty = &mut self.kitty;
         match crate::mux::attach::lifecycle::stop(|| {
+            let images = kitty.invalidate();
+            if !images.is_empty() {
+                sink.write_raw(&images);
+            }
             entry::RenderScreenGuard::write_exit();
             crate::mux::attach::TerminalGuard::give_back_host();
         }) {
