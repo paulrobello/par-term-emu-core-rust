@@ -345,6 +345,11 @@ test: test-rust test-rust-streaming test-python
 # Named rather than `streaming::`, which adds minutes of tests other legs run.
 MUX_STREAMING_TESTS := streaming::mux_factory streaming::session streaming::roster_watcher streaming::tree_watcher streaming::watcher_common
 
+# A test pane with no command runs `$SHELL`. On macOS that is the developer's
+# login shell, whose prompt can take longer to appear than a test waits.
+# Elsewhere the suites keep the environment's shell, as CI has it.
+PANE_SHELL_ENV := $(if $(filter Darwin,$(shell uname -s)),env SHELL=/bin/sh)
+
 test-rust:
 	@echo "Running Rust tests (lib unit tests + integration tests in tests/)..."
 	@n=`cargo test -p par-mux --features attach -- --list --ignored 2>/dev/null | grep -c ': test'`; echo "Deferred $$n load-sensitive tests (run via make test-rust-sensitive; checkall-ci still covers them)"
@@ -356,9 +361,9 @@ test-rust:
 	@echo "Running serde-feature tests (replay-snapshot round-trip; rust-only keeps the dep tree small)..."
 	cargo test --lib --no-default-features --features rust-only,serde
 	@echo "Running the root with the mux re-export on (mux_feature_isolation + the root lib under mux features)..."
-	cargo test --no-default-features --features rust-only,mux-bin,serde,attach -- --test-threads=1
+	$(PANE_SHELL_ENV) cargo test --no-default-features --features rust-only,mux-bin,serde,attach -- --test-threads=1
 	@echo "Running the full par-mux member suite (lib + bin unit tests + integration tests; serialized because PTY spawns contend in parallel)..."
-	PAR_MUX_NO_APP_WRAPPER=1 cargo test -p par-mux --features attach -- --test-threads=1
+	PAR_MUX_NO_APP_WRAPPER=1 $(PANE_SHELL_ENV) cargo test -p par-mux --features attach -- --test-threads=1
 	@echo "Running the mux-backed streaming tests (MuxSessionFactory needs both features; no other run enables them together)..."
 	@set -e; \
 	retry_once() { \
@@ -372,7 +377,7 @@ test-rust:
 			echo "$$name: passed"; \
 		fi; \
 	}; \
-	retry_once "mux-backed streaming suite" cargo test --lib --no-default-features --features rust-only,streaming,mux,serde -- --test-threads=1 --nocapture $(MUX_STREAMING_TESTS)
+	retry_once "mux-backed streaming suite" $(PANE_SHELL_ENV) cargo test --lib --no-default-features --features rust-only,streaming,mux,serde -- --test-threads=1 --nocapture $(MUX_STREAMING_TESTS)
 	@echo "Running the par-term-emu-core member suites (ARC-007 O2: each mirrors the root run above that compiled the same core features before the split)..."
 	cargo test -p par-term-emu-core --features ffi
 	cargo test -p par-term-emu-core --lib --features python,pty_session,screenshot,macro-yaml
@@ -394,7 +399,7 @@ test-rust-streaming:
 test-rust-sensitive:
 	@echo "Running the load-sensitive Rust tests (labeled ignore = load-sensitive)..."
 	@n=`cargo test -p par-mux --features attach -- --list --ignored 2>/dev/null | grep -c ': test'`; echo "  $$n labeled tests"
-	PAR_MUX_NO_APP_WRAPPER=1 cargo test -p par-mux --features attach -- --test-threads=1 --ignored
+	PAR_MUX_NO_APP_WRAPPER=1 $(PANE_SHELL_ENV) cargo test -p par-mux --features attach -- --test-threads=1 --ignored
 
 test-python: dev
 	@echo "Running Python tests..."
@@ -992,9 +997,9 @@ test-mux-ci:
 			echo "$$name: passed"; \
 		fi; \
 	}; \
-	retry_once "mux integration suites" env PAR_MUX_NO_APP_WRAPPER=1 cargo nextest run --profile ci --locked -p par-mux --features attach --run-ignored all; \
-	retry_once "root mux re-export suites" cargo nextest run --profile ci --locked --no-default-features --features rust-only,mux-bin,serde,attach --run-ignored all; \
-	retry_once "mux-backed streaming suite" cargo nextest run --profile ci --locked --lib --no-default-features --features rust-only,streaming,mux,serde --success-output=immediate $(MUX_STREAMING_TESTS); \
+	retry_once "mux integration suites" env PAR_MUX_NO_APP_WRAPPER=1 $(PANE_SHELL_ENV) cargo nextest run --profile ci --locked -p par-mux --features attach --run-ignored all; \
+	retry_once "root mux re-export suites" $(PANE_SHELL_ENV) cargo nextest run --profile ci --locked --no-default-features --features rust-only,mux-bin,serde,attach --run-ignored all; \
+	retry_once "mux-backed streaming suite" $(PANE_SHELL_ENV) cargo nextest run --profile ci --locked --lib --no-default-features --features rust-only,streaming,mux,serde --success-output=immediate $(MUX_STREAMING_TESTS); \
 	cargo nextest run --profile ci --locked -p par-term-emu-core --features mux,serde --run-ignored all
 
 # Windows MSVC cross-target checks: a misplaced #[cfg(unix)] broke the Windows
