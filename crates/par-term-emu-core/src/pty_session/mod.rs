@@ -578,6 +578,26 @@ impl Drop for PtySession {
         }
         self.held_slave = None;
 
+        // No release starts from here on, and one in progress is waited for.
+        // Dropped from a callback, the thread that would have to finish is
+        // this one or is waiting for this one: retire it instead.
+        let timer = &self.reader_gate.sync_timer;
+        let in_release = timer.on_timer_thread();
+        let in_reader = self
+            .reader_thread
+            .as_ref()
+            .is_some_and(|handle| handle.thread().id() == std::thread::current().id());
+        if in_release || in_reader {
+            self.reader_gate.retired.store(true, Ordering::SeqCst);
+        }
+        timer.close();
+        if in_release {
+            // The reader may be waiting for this release to end.
+            self.reader_thread = None;
+        } else if !in_reader {
+            timer.wait_released(std::time::Duration::from_secs(2));
+        }
+
         // Wait for the reader thread to finish with timeout
         if let Some(handle) = self.reader_thread.take() {
             use std::time::Duration;
@@ -607,7 +627,6 @@ impl Drop for PtySession {
 
         // A child that exited by itself has not been reaped. Last, because an
         // exiting session leader stalls on macOS while its tty is open.
-        self.reader_gate.sync_timer.close();
         self.reap_exited();
 
         debug_log!("PTY_SHUTDOWN", "PtySession dropped");

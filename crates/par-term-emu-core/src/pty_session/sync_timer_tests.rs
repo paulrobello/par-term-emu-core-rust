@@ -183,3 +183,81 @@ fn a_marker_held_back_mid_sequence_follows_later() {
     feed.send(b"1mX").unwrap();
     assert_eq!(next(&chunks), b"1mX\x1b[?2026l");
 }
+
+/// The marker would cut a half-sent character in a copy of the terminal.
+#[test]
+fn a_release_does_not_cut_a_character_in_a_copy() {
+    let (session, feed, chunks) = fed_session();
+    let mut copy = crate::terminal::Terminal::new(80, 24);
+    feed.send(b"\x1b[?2026hHELD\xc3").unwrap();
+    copy.process(&next(&chunks));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.content().contains("HELD") {
+        assert!(Instant::now() < deadline, "not released");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    while let Ok(chunk) = chunks.recv_timeout(Duration::from_millis(300)) {
+        copy.process(&chunk);
+    }
+    feed.send(b"\xa9X").unwrap();
+    copy.process(&next(&chunks));
+    let text = copy.content();
+    assert!(text.contains("HELD\u{e9}X"), "{:?}", text.trim_end());
+}
+
+#[test]
+fn drop_waits_for_a_release_in_progress() {
+    let (mut session, feed, _chunks) = fed_session();
+    let (entered, inside) = mpsc::channel();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+    session.set_output_callback(Arc::new(move |bytes| {
+        if bytes == b"\x1b[?2026l" {
+            let _ = entered.send(());
+            std::thread::sleep(Duration::from_millis(500));
+            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }));
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    inside
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the release");
+    // A reader that ends at once, so that its join cannot cover the release.
+    drop(session.reader_thread.take());
+    drop(session);
+    assert!(
+        done.load(std::sync::atomic::Ordering::SeqCst),
+        "a callback was still running after drop returned"
+    );
+}
+
+/// The reader, at the end of output, waits for the release that is dropping
+/// the session; the drop must not wait for that reader.
+#[test]
+fn a_drop_inside_a_release_does_not_wait_out_a_bound() {
+    let (mut session, feed, _chunks) = fed_session();
+    let slot = Arc::new(parking_lot::Mutex::new(None::<(PtySession, _)>));
+    let taken = Arc::clone(&slot);
+    let (report, took) = mpsc::channel();
+    session.set_output_callback(Arc::new(move |bytes| {
+        if bytes != b"\x1b[?2026l" {
+            return;
+        }
+        let Some((session, feed)) = taken.lock().take() else {
+            return;
+        };
+        drop(feed);
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        drop(session);
+        let _ = report.send(started.elapsed());
+    }));
+    let again = feed.clone();
+    *slot.lock() = Some((session, feed));
+    again.send(b"\x1b[?2026hHELD").unwrap();
+    drop(again);
+    let took = took
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the drop");
+    assert!(took < Duration::from_secs(1), "drop took {took:?}");
+}
