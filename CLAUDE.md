@@ -140,6 +140,12 @@ prlctl exec "Windows 11" cmd /c "cd C:\ptecr-test && cargo check --locked -p par
 #     0xC000013A (STATUS_CONTROL_C_EXIT) and later writes fail with
 #     NotStartedError. Tests that send ^C must wait for the prompt text
 #     (`>`), not for "any update".
+#     The prompt is not enough on a loaded guest: cmd.exe draws it before it
+#     starts to read, and a ^C in that gap redraws nothing (measured
+#     2026-12-24, 5 of 6 lost with 8 spinners on 4 cores, 0 of 6 after a
+#     1.5 s settle). Resend the ^C until the screen updates.
+#     The guest has a C:\tmp, which windows-latest does not: a Windows test
+#     that uses /tmp passes here and fails in CI.
 prlctl exec "Windows 11" cmd /c "cd C:\ptecr-test && cargo test --locked -p par-mux --lib --features mux-bin mux:: -- --test-threads=1"
 
 # 5. Cleanup: pkill -f "http.server 8931"; prlctl stop "Windows 11"

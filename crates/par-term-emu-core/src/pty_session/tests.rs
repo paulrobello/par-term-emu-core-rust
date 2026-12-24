@@ -1122,12 +1122,23 @@ fn test_generation_counter_after_ctrl_c() {
 
     // Send Ctrl+C, and let its ^C echo and prompt redraw land before the
     // command, so the shell has handled the interrupt first.
+    // cmd.exe draws its prompt before it starts to read: a Ctrl+C in that gap
+    // draws nothing, so send it again until the shell answers.
     let gen_before_ctrl_c = session.update_generation();
-    session.write(b"\x03").unwrap();
-    session
-        .update_waiter()
-        .wait_for_update(gen_before_ctrl_c, std::time::Duration::from_secs(30))
-        .expect("the shell redrew after Ctrl+C");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        session.write(b"\x03").unwrap();
+        if session
+            .wait_for_update(gen_before_ctrl_c, std::time::Duration::from_secs(1))
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell never redrew after Ctrl+C"
+        );
+    }
 
     // Now send a normal command
     let gen_before_echo = session.update_generation();
