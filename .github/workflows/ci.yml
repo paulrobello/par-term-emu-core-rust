@@ -317,7 +317,7 @@ jobs:
       # The modules are the Makefile's MUX_STREAMING_TESTS; keep them equal.
       # The only run with streaming and mux together; without it these
       # tests would compile under lint's clippy and never execute. The ci
-      # profile keeps the serial execution --test-threads=1 gave.
+      # profile runs 8 tests at once (.config/nextest.toml).
       # macOS-only: this suite (real panes + daemon + mirrors + echo
       # waits) needs a quiet host — on hosted 2-vCPU runners it lost
       # different tests per run on ubuntu (44286211798, 44310823397,
