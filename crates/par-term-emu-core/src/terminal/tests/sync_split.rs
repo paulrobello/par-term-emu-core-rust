@@ -161,16 +161,36 @@ fn every_split_observes_the_same_with_tmux_auto_detect() {
     }
 }
 
-/// Seconds to parse `size` bytes of back-to-back updates in one call.
+/// CPU time this thread has used: on a loaded host the wall clock also counts
+/// the time it waited for a core, which only the longer sample does.
+#[cfg(unix)]
+fn thread_time() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid timespec for the call to fill.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(read, 0);
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
+#[cfg(not(unix))]
+fn thread_time() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// Time to parse `size` bytes of back-to-back updates in one call.
 fn time_of_pairs(size: usize) -> Duration {
     let unit = b"\x1b[?2026hx\x1b[?2026l";
     let data = unit.repeat(size / unit.len());
     (0..3)
         .map(|_| {
             let mut term = Terminal::new(20, 5);
-            let start = Instant::now();
+            let start = thread_time();
             term.process(&data);
-            let elapsed = start.elapsed();
+            let elapsed = thread_time() - start;
             assert!(!term.synchronized_updates());
             elapsed
         })
