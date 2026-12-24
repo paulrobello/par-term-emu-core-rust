@@ -366,7 +366,20 @@ impl SyncMarkerScan {
         let mut at = 0;
         while at < data.len() {
             if matches!(self, Self::Ground) {
-                at += memchr::memchr(0x1b, &data[at..])?;
+                at += match wanted {
+                    SyncMarker::End => memchr::memchr(0x1b, &data[at..])?,
+                    // This runs over all ordinary output, so it may not stop
+                    // at every ESC. A begin marker holds a `?`: only the ESC
+                    // before one matters, and the last of the slice, whose
+                    // sequence may continue in the next. Text without ESC
+                    // takes the one search.
+                    SyncMarker::Begin => {
+                        let first = memchr::memchr(0x1b, &data[at..])?;
+                        let tail = &data[at + first..];
+                        let end = memchr::memchr(b'?', tail).unwrap_or(tail.len());
+                        first + memchr::memrchr(0x1b, &tail[..end])?
+                    }
+                };
             }
             let marker = self.step(data[at]);
             at += 1;
@@ -1590,5 +1603,74 @@ impl OutputBudgetState {
         bytes: usize,
     ) {
         events.push(TerminalEvent::OutputBudgetExceeded { store, bytes });
+    }
+}
+
+#[cfg(test)]
+mod sync_marker_scan_tests {
+    use super::{SyncMarker, SyncMarkerScan};
+
+    /// `find` without its shortcuts.
+    fn stepped(scan: &mut SyncMarkerScan, data: &[u8], wanted: SyncMarker) -> Option<usize> {
+        data.iter()
+            .position(|&byte| scan.step(byte) == Some(wanted))
+            .map(|at| at + 1)
+    }
+
+    #[test]
+    fn find_matches_stepping_every_byte() {
+        const PIECES: &[&[u8]] = &[
+            b"\x1b",
+            b"[",
+            b"?",
+            b"2026",
+            b";",
+            b":",
+            b"h",
+            b"l",
+            b"c",
+            b"]",
+            b"m",
+            b" ",
+            b"\n",
+            b"\x18",
+            b"\x7f",
+            b"\x80",
+            b"\x1b[",
+            b"\x1b[?2026h",
+            b"\x1b[?2026l",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..200_000 {
+            let data: Vec<u8> = (0..next(12))
+                .flat_map(|_| PIECES[next(PIECES.len())].iter().copied())
+                .collect();
+            let wanted = [SyncMarker::Begin, SyncMarker::End][next(2)];
+            let (first, second) = data.split_at(next(data.len() + 1));
+            let (mut fast, mut slow) = (SyncMarkerScan::default(), SyncMarkerScan::default());
+            for chunk in [first, second] {
+                let found = fast.find(chunk, wanted);
+                assert_eq!(found, stepped(&mut slow, chunk, wanted), "{data:?}");
+                // Both stop at the same byte, so they stay comparable.
+                if found.is_some() {
+                    break;
+                }
+            }
+            // The state left behind shows in what completes it.
+            for tail in [&b"?2026h"[..], b"[?2026h", b"2026h", b"h", b"c"] {
+                let (mut a, mut b) = (fast, slow);
+                assert_eq!(
+                    a.find(tail, wanted),
+                    stepped(&mut b, tail, wanted),
+                    "{data:?}"
+                );
+            }
+        }
     }
 }
