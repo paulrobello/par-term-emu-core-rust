@@ -407,6 +407,7 @@ Prefix `d` detaches and exits 0; the daemon's `%exit` (graceful shutdown, `--sto
 When the shown pane's process exits, passthrough turns off on the host the keyboard reporting it asked for (kitty flags, `modifyOtherKeys`) and pixel-mouse, in-band resize, color-scheme and synchronized-output modes, leaving its screen up. A respawn draws the new process's screen from a fresh replay, history included. `respawn-pane -k` of a running pane sends no exit first, so the same reset happens at `%pane-respawned`. A replay does not carry keyboard reporting, so a request the new process makes before the client's replay is drawn can be lost.
 
 The terminal is restored (raw mode off, scroll region reset) on every path, including errors: attach never leaves a terminal wedged.
+On Unix, SIGTSTP (for example `kill -TSTP`) also restores it before the client stops, in passthrough, render mode and the session picker; `fg` sets it up again and repaints, and after `bg` the client waits for `fg`. A client with no job-control shell above it ignores SIGTSTP. A TERM or HUP delivered while it is stopped ends it without writing to the terminal. A stop that arrives during startup or while a daemon reply is pending takes effect once that finishes.
 Passthrough also puts back the host's default and cursor colors, palette, pointer shape and title, and closes an open hyperlink; render mode resets the cursor shape. In passthrough, a temp-file Kitty image is read for its cursor movement and the file is left for the host terminal.
 
 ### Library API (feature `attach`)
