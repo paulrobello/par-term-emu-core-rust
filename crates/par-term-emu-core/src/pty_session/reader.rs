@@ -186,13 +186,13 @@ impl Applier {
             return false;
         }
         let mut forward: Cow<'_, [u8]>;
-        // Process the bytes through the self.terminal.
+        // Process the bytes through the terminal.
         //
         // ARC-001: use `process_deferred` instead of `process` so
         // observer callbacks (which may re-enter Python under the
         // GIL, or otherwise block) are NOT invoked while the write
         // guard below is held — that would stall every concurrent
-        // reader of this self.terminal (streaming clients, Python
+        // reader of this terminal (streaming clients, Python
         // queries), nullifying the Mutex->RwLock migration
         // (ARC-009). The returned batch is delivered after the
         // write guard is dropped.
@@ -310,9 +310,9 @@ impl Applier {
                     "Entered alternate screen - sending SIGWINCH resize pulse",
                 );
                 // Best-effort pulse: skipped when the reap
-                // record is contended or says self.reaped, so a
+                // record is contended or says reaped, so a
                 // released PID is never signalled (SEC-125).
-                // try_lock keeps the self.terminal-then-record
+                // try_lock keeps the terminal-then-record
                 // lock order deadlock-free.
                 #[cfg(unix)]
                 if let (Some(pid), Some(record)) = (self.child_pid, self.reaped.try_lock()) {
@@ -335,7 +335,7 @@ impl Applier {
             // Second generation bump, now that the grid reflects
             // this read's bytes (still inside the write guard, so any
             // reader observing this new value either cannot yet take
-            // the self.terminal lock — and falls back to its cell cache —
+            // the terminal lock — and falls back to its cell cache —
             // or takes it after the guard drops and sees the applied
             // content). This guarantees the counter always moves PAST
             // any value a renderer could have stamped with stale
@@ -350,7 +350,7 @@ impl Applier {
             stamp_gen = applied_gen + 1;
             debug::log_generation_change(applied_gen, stamp_gen, "content applied");
             // Still inside the write guard: refresh the
-            // wait-free self.geometry mirror so `size()` and
+            // wait-free geometry mirror so `size()` and
             // `cursor_position()` track processed output
             // without ever taking this lock (ENH-023).
             self.geometry.publish(&term);
@@ -401,7 +401,7 @@ impl Applier {
 
         // Applied content is now visible to read locks.
         // Wake wait_for_update callers here — after the
-        // guard drop — so a woken reader takes the self.terminal
+        // guard drop — so a woken reader takes the terminal
         // lock without contending with this thread.
         wake_waiters(&self.update_signal);
 
@@ -419,7 +419,7 @@ impl Applier {
 
         // Call output callback if set (for streaming, logging,
         // etc.). Fires after the bytes are applied to the
-        // self.terminal above, so a callback that reads self.terminal
+        // terminal above, so a callback that reads terminal
         // state (e.g. the mux daemon composing a reattach
         // seed for a client it forwards these bytes to)
         // observes state that already includes them — the
@@ -452,7 +452,7 @@ impl Applier {
 
         // ARC-001: deliver observer callbacks now that the write
         // guard is released, so slow/re-entrant observers don't
-        // block concurrent readers of this self.terminal.
+        // block concurrent readers of this terminal.
         dispatch_batch.deliver();
         true
     }
