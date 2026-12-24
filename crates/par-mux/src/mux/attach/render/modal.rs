@@ -446,7 +446,7 @@ impl WindowSession {
                     self.copy_motion(CopyModeState::move_to_line_start);
                 }
             }
-            '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => {
+            '1'..='9' => {
                 if let Some(d) = ch.to_digit(10) {
                     self.modals.with_copy_state(|s| s.push_count_digit(d as u8));
                 }

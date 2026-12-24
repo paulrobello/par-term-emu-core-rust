@@ -264,7 +264,7 @@ impl Terminal {
                 let ctx = crate::terminal::damage::row_operation_ctx(self);
                 edit::handle_csi_edit(ctx.scroll.rows, ctx.cursor, ctx.margins, action, params);
             }
-            'P' | 'Q' | 'R' => {
+            'P'..='R' => {
                 // With #: XTPUSHCOLORS / XTPOPCOLORS / XTREPORTCOLORS. Bare Q
                 // is unused and bare R is the CPR reply an application would
                 // echo, not something we act on.
