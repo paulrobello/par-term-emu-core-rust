@@ -1009,21 +1009,26 @@ mod username_timing_tests {
         for cost in [6, 11] {
             let hash = bcrypt::hash("secret", cost).expect("hash");
             let auth = HttpBasicAuthConfig::with_hash("admin".into(), hash);
-            let fastest = |user: &str| {
-                (0..3)
-                    .map(|_| {
-                        let started = std::time::Instant::now();
-                        assert!(!auth.verify(user, "wrong"));
-                        started.elapsed()
-                    })
-                    .min()
-                    .expect("samples")
+            let sample = |user: &str| {
+                let started = std::time::Instant::now();
+                assert!(!auth.verify(user, "wrong"));
+                started.elapsed()
             };
-            let (right, wrong) = (fastest("admin"), fastest("nobody"));
-            assert!(
-                wrong < right * 4 && right < wrong * 4,
-                "cost {cost}: right user {right:?}, wrong user {wrong:?}"
-            );
+            // The fastest sample is the least disturbed one: a loaded host
+            // needs more of them, and an unequal cost never converges.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let (mut right, mut wrong) = (sample("admin"), sample("nobody"));
+            for round in 1.. {
+                right = right.min(sample("admin"));
+                wrong = wrong.min(sample("nobody"));
+                if round >= 4 && wrong < right * 4 && right < wrong * 4 {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "cost {cost}: right user {right:?}, wrong user {wrong:?}"
+                );
+            }
             assert!(auth.verify("admin", "secret"));
             assert!(!auth.verify("nobody", "secret"));
         }

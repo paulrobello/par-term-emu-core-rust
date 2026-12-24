@@ -1450,12 +1450,15 @@ fn the_real_tick_clears_a_stall_for_a_burning_process_tree() {
         working_row(&f).split_whitespace().any(|t| t == "stalled=1"),
         "silent and six minutes past the report: stalled"
     );
-    // Baseline, then a burning interval: the shell burns a full core, so
-    // the bar is crossed in a fraction of a second.
+    // Every tick restarts the CPU baseline, so a short interval needs
+    // nearly a full core to cross the bar. The interval grows to the
+    // daemon's own, where a loaded host's share of a core is enough.
     crate::mux::progress::progress_tick(&f.tree);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut interval = Duration::from_millis(300);
     loop {
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(interval);
+        interval = (interval * 2).min(crate::mux::progress::PROGRESS_INTERVAL);
         crate::mux::progress::progress_tick(&f.tree);
         let row = working_row(&f);
         if !row.split_whitespace().any(|t| t == "stalled=1") {

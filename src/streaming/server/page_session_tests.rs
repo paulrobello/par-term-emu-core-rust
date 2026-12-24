@@ -491,7 +491,8 @@ async fn a_slow_tls_viewer_outlasting_the_bound_survives() {
     while total < 6 * 1024 * 1024 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         // One TLS read returns at most one record.
-        let n = tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut chunk))
+        // A drop ends the read at once; the timeout only stops a hang.
+        let n = tokio::time::timeout(Duration::from_secs(60), stream.read_exact(&mut chunk))
             .await
             .expect("output")
             .unwrap_or_else(|e| panic!("dropped after {total} bytes: {e}"));

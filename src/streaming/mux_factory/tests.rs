@@ -3979,28 +3979,29 @@ fn an_image_frame_never_overtakes_its_output() {
         &pane,
         r"i=10; while [ $i -lt 40 ]; do printf 'M%s\n' $i; printf '\033[2J\033[H@%s\033_Ga=T,f=24,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\033\\' $i; i=$((i+1)); sleep 0.02; done",
     );
-    let frames = |s: &[ServerMessage]| {
-        s.iter()
-            .filter(|m| matches!(m, ServerMessage::InlineImage { .. }))
-            .count()
-    };
-    let seen = collect_until(&mut updates, "thirty frames", |s| frames(s) >= 30);
-    let mut text = String::new();
-    let mut next = 10;
-    for msg in &seen {
-        match msg {
-            ServerMessage::Output { data, .. } => text.push_str(data),
-            ServerMessage::InlineImage { .. } => {
-                // The typed line echoes `@%s`; only the run prints a number.
-                assert!(
-                    text.contains(&format!("@{next}")),
-                    "frame {next} overtook its output"
-                );
-                next += 1;
+    // The output before each frame, back to the frame before it. Two runs
+    // read as one chunk give one frame: the second clears the first's image.
+    let before_frames = |s: &[ServerMessage]| {
+        let mut texts = Vec::new();
+        let mut text = String::new();
+        for msg in s {
+            match msg {
+                ServerMessage::Output { data, .. } => text.push_str(data),
+                ServerMessage::InlineImage { .. } => texts.push(std::mem::take(&mut text)),
+                _ => {}
             }
-            _ => {}
         }
-    }
+        texts
+    };
+    // The typed line echoes `@%s`; only the run prints a number.
+    let numbered = |text: &String| (10..40).any(|n| text.contains(&format!("@{n}")));
+    collect_until(&mut updates, "the last frame", |s| {
+        let texts = before_frames(s);
+        for (index, text) in texts.iter().enumerate() {
+            assert!(numbered(text), "frame {index} overtook its output: {s:?}");
+        }
+        texts.last().is_some_and(|text| text.contains("@39"))
+    });
 }
 
 /// The mirror has its own terminal: the daemon's release has to reach it.
