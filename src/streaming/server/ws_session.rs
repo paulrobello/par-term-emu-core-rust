@@ -933,9 +933,15 @@ mod tests {
         use tokio_tungstenite::tungstenite::protocol::Role;
         use tokio_tungstenite::tungstenite::Message;
 
-        let server = Arc::new(StreamingServer::new(
+        // No keepalive: a client that reads the first ping after the server
+        // has closed fails to answer it, before it reads the shutdown.
+        let server = Arc::new(StreamingServer::with_config(
             Arc::new(RwLock::new(Terminal::new(80, 24))),
             "127.0.0.1:0".to_string(),
+            crate::streaming::StreamingConfig {
+                keepalive_interval: 0,
+                ..Default::default()
+            },
         ));
         let session = server.sessions.get("default").expect("default session");
 
