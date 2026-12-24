@@ -6,12 +6,15 @@
 use super::send_sigwinch;
 use super::PtySession;
 use crate::debug;
+use crate::terminal::MAX_SYNC_UPDATE_AGE;
 use parking_lot::{Condvar, Mutex};
+use std::borrow::Cow;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(test)]
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Whether a PTY read error means the pty is dead and the reader must
 /// stop. On Unix, reading the master after the child's slave side is gone
@@ -131,6 +134,305 @@ fn reader_dead(
     }
 }
 
+/// What one application of output to the terminal starts from.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    /// Bytes read from the PTY.
+    Chunk(&'a [u8]),
+    /// The release timer fired.
+    Overdue,
+    /// The output ended.
+    End,
+}
+
+/// Everything that applying output touches, shared by the reader and its
+/// release thread.
+struct Applier {
+    terminal: Arc<parking_lot::RwLock<crate::terminal::Terminal>>,
+    update_generation: Arc<AtomicU64>,
+    update_signal: Arc<(Mutex<()>, Condvar)>,
+    reply_xtwinops: Arc<AtomicBool>,
+    geometry: Arc<super::GeometryMirror>,
+    output_callback: Arc<Mutex<Option<super::OutputCallback>>>,
+    output_damage_callback: Arc<Mutex<Option<super::OutputDamageCallback>>>,
+    output_listeners: Arc<Mutex<super::OutputListeners>>,
+    applied_output: Arc<Mutex<Option<super::AppliedOutputCallback>>>,
+    input_queue: Option<Arc<super::io::InputWriterQueue>>,
+    gate: Arc<super::ReaderGate>,
+    #[cfg(unix)]
+    child_pid: Option<u32>,
+    #[cfg(unix)]
+    reaped: Arc<Mutex<Option<i32>>>,
+    #[cfg(all(test, unix))]
+    signals_sent: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    panic_on_output: Option<&'static str>,
+}
+
+impl Applier {
+    fn arm(self: &Arc<Self>, deadline: Instant) {
+        let applier = Arc::clone(self);
+        self.gate.sync_timer.arm(deadline, move || {
+            applier.apply(Input::Overdue);
+        });
+    }
+
+    /// Apply `input`, then do everything that follows a change of the
+    /// screen. `false` once this reader is retired.
+    fn apply(self: &Arc<Self>, input: Input<'_>) -> bool {
+        let mut last_damage_gen = self.gate.delivery.lock();
+        let current = self.gate.busy.lock();
+        if self.gate.retired.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut forward: Cow<'_, [u8]>;
+        // Process the bytes through the self.terminal.
+        //
+        // ARC-001: use `process_deferred` instead of `process` so
+        // observer callbacks (which may re-enter Python under the
+        // GIL, or otherwise block) are NOT invoked while the write
+        // guard below is held — that would stall every concurrent
+        // reader of this self.terminal (streaming clients, Python
+        // queries), nullifying the Mutex->RwLock migration
+        // (ARC-009). The returned batch is delivered after the
+        // write guard is dropped.
+        // Pending device-query replies, staged inside the
+        // write guard below and queued after it is dropped.
+        let mut response_bytes: Vec<u8> = Vec::new();
+        // Assigned inside the write guard below; the output
+        // callback dispatch after it reads the pair.
+        let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
+        let dispatch_batch = {
+            let mut term = self.terminal.write();
+            // The cleanup stops waiting for a reader that
+            // is stuck here behind someone's read guard.
+            if self.gate.retired.load(Ordering::SeqCst) {
+                return false;
+            }
+            let held_since = term.held_update_since();
+            let release = match input {
+                Input::Chunk(_) => false,
+                Input::Overdue => match held_since {
+                    Some(since) if since.elapsed() > MAX_SYNC_UPDATE_AGE => true,
+                    _ => return true,
+                },
+                Input::End if held_since.is_some() => true,
+                Input::End => return true,
+            };
+            let chunk = match input {
+                Input::Chunk(chunk) => chunk,
+                Input::Overdue | Input::End => &[],
+            };
+            let was_alt_screen = term.is_alt_screen_active();
+            // A panic must not end this thread: the pane
+            // would stay "running" and lose all later output.
+            // The guard stays outside, so the bookkeeping
+            // below still runs.
+            let processed = super::isolate("terminal parser", || {
+                #[cfg(test)]
+                if let Some(marker) = self.panic_on_output {
+                    if String::from_utf8_lossy(chunk).contains(marker) {
+                        panic!("injected parser panic");
+                    }
+                }
+                if release {
+                    term.release_update_deferred()
+                } else {
+                    term.process_deferred(chunk)
+                }
+            });
+            let parser_panicked = processed.is_none();
+            let batch = processed.unwrap_or_default();
+            // Copies of this self.terminal (viewers, client
+            // panes) hold the same bytes and see no timer:
+            // forward what ends their update too. Also when
+            // this chunk found it over age.
+            let held_until = term.held_update_since();
+            forward = Cow::Borrowed(chunk);
+            if held_since.is_some_and(|since| {
+                held_until != Some(since) && (release || since.elapsed() > MAX_SYNC_UPDATE_AGE)
+            }) {
+                forward.to_mut().extend(term.update_release_bytes());
+            }
+            if let Some(since) = held_until {
+                self.arm(since + MAX_SYNC_UPDATE_AGE + Duration::from_millis(1));
+            }
+            // Process trigger scans on dirty rows
+            super::isolate("trigger scan", || {
+                crate::terminal::TriggerEngine::process_trigger_scans(&mut term)
+            });
+            let is_alt_screen = term.is_alt_screen_active();
+
+            // Check for device query responses and stage them for
+            // writing back to the PTY after the write guard drops.
+            // This enables nested TUI applications (vim, htop, etc.) to work correctly
+            if term.has_pending_responses() {
+                let mut responses = term.drain_responses();
+
+                // Optional: filter out XTWINOPS (CSI t) replies to avoid shells
+                // echoing them visibly when ECHOCTL is enabled. Controlled by env
+                // PAR_TERM_REPLY_XTWINOPS (default: 1). Set to 0 to suppress.
+                // (Cached from env var at PtySession initialization)
+                if !self.reply_xtwinops.load(Ordering::Relaxed) {
+                    responses = filter_xtwinops_replies(&responses);
+                }
+
+                if !responses.is_empty() {
+                    response_bytes = responses;
+                }
+            }
+
+            // Send resize pulse (SIGWINCH) when entering alternate screen
+            // This helps applications like tmux recalculate their layout correctly
+            // (iTerm2 does this, which is why tmux works correctly there)
+            if !was_alt_screen && is_alt_screen {
+                debug::log(
+                    debug::DebugLevel::Trace,
+                    "ALT_SCREEN",
+                    "Entered alternate screen - sending SIGWINCH resize pulse",
+                );
+                // Best-effort pulse: skipped when the reap
+                // record is contended or says self.reaped, so a
+                // released PID is never signalled (SEC-125).
+                // try_lock keeps the self.terminal-then-record
+                // lock order deadlock-free.
+                #[cfg(unix)]
+                if let (Some(pid), Some(record)) = (self.child_pid, self.reaped.try_lock()) {
+                    if record.is_none() {
+                        #[cfg(test)]
+                        self.signals_sent.fetch_add(1, Ordering::SeqCst);
+                        // Current dimensions, not stale captured values
+                        let (current_cols, current_rows) = term.size();
+                        if let Err(err) = send_sigwinch(
+                            pid,
+                            "ALT_SCREEN",
+                            &format!("alt-screen entry {current_cols}x{current_rows}"),
+                        ) {
+                            log::warn!("par-term-emu: alt-screen SIGWINCH pulse failed: {err}");
+                        }
+                    }
+                }
+            }
+
+            // Second generation bump, now that the grid reflects
+            // this read's bytes (still inside the write guard, so any
+            // reader observing this new value either cannot yet take
+            // the self.terminal lock — and falls back to its cell cache —
+            // or takes it after the guard drops and sees the applied
+            // content). This guarantees the counter always moves PAST
+            // any value a renderer could have stamped with stale
+            // content during the pre-processing window above, so the
+            // next frame regenerates and catches up instead of
+            // freezing. Skipped only if processing panics — in which
+            // case the pre-processing bump above already preserved the
+            // issue #60 liveness guarantee.
+            let applied_gen = self.update_generation.fetch_add(1, Ordering::SeqCst);
+            // Fence with the post-apply bump: a seed exported
+            // during the early bump must still accept this chunk.
+            stamp_gen = applied_gen + 1;
+            debug::log_generation_change(applied_gen, stamp_gen, "content applied");
+            // Still inside the write guard: refresh the
+            // wait-free self.geometry mirror so `size()` and
+            // `cursor_position()` track processed output
+            // without ever taking this lock (ENH-023).
+            self.geometry.publish(&term);
+            let applied = self.applied_output.lock().clone();
+            if let Some(callback) = applied {
+                let size = term.size();
+                super::isolate("applied output callback", || callback(Some(&forward), size));
+            }
+
+            // Damage for this chunk (card 01a19ca4),
+            // computed while the write guard still covers
+            // the state it describes, so the ranges can
+            // never race a concurrent mutator. Computed
+            // unconditionally: O(rows) per read, and a
+            // callback installed between here and the
+            // dispatch below still receives a consistent
+            // (generation, ranges) pair for its first
+            // chunk.
+            damage_gen = term.damage_generation();
+            damage_ranges = if parser_panicked {
+                // Rows may have changed without being marked.
+                vec![(0, term.size().1.saturating_sub(1) as u32)]
+            } else if damage_gen != *last_damage_gen {
+                let mut ranges = Vec::new();
+                // The grid-level iterator (the Terminal
+                // forwarder is ffi-gated): maximal inclusive
+                // runs of rows damaged since the previous
+                // chunk's generation, ascending.
+                term.active_grid()
+                    .for_each_damage_range_since(*last_damage_gen, |start, end| {
+                        ranges.push((start, end));
+                    });
+                ranges
+            } else {
+                Vec::new()
+            };
+            *last_damage_gen = damage_gen;
+
+            batch
+        }; // write guard (`term`) dropped here
+           // The callbacks below are embedder code and may call
+           // back into the session.
+        drop(current);
+
+        // Applied content is now visible to read locks.
+        // Wake wait_for_update callers here — after the
+        // guard drop — so a woken reader takes the self.terminal
+        // lock without contending with this thread.
+        wake_waiters(&self.update_signal);
+
+        // Device-query replies go to the input writer thread:
+        // this thread is the only reader of the output, so it
+        // must never wait for the child to read. Queued before
+        // dispatch_batch.deliver() below so replies (which
+        // nested TUI apps like vim/htop block on) stay prompt.
+        if !response_bytes.is_empty() {
+            debug::log_device_query("pending", &response_bytes);
+            if let Some(queue) = &self.input_queue {
+                queue.push_reply(response_bytes);
+            }
+        }
+
+        // Call output callback if set (for streaming, logging,
+        // etc.). Fires after the bytes are applied to the
+        // self.terminal above, so a callback that reads self.terminal
+        // state (e.g. the mux daemon composing a reattach
+        // seed for a client it forwards these bytes to)
+        // observes state that already includes them — the
+        // forwarded output can never race ahead of the
+        // seed. Still raw, unmodified bytes. The damage-aware
+        // callback, when set, takes the chunk's slot instead
+        // of the plain one, with the (generation, ranges)
+        // pair computed under the write guard above.
+        if self.gate.retired.load(Ordering::SeqCst) {
+            return false;
+        }
+        {
+            let damage_callback_guard = self.output_damage_callback.lock().clone();
+            if let Some(ref callback) = damage_callback_guard {
+                super::isolate("output callback", || {
+                    callback(&forward, damage_gen, stamp_gen, &damage_ranges)
+                });
+            } else {
+                let callback_guard = self.output_callback.lock();
+                if let Some(ref callback) = *callback_guard {
+                    super::isolate("output callback", || callback(&forward));
+                }
+            }
+        }
+
+        super::notify_listeners(&self.output_listeners, &forward);
+
+        // ARC-001: deliver observer callbacks now that the write
+        // guard is released, so slow/re-entrant observers don't
+        // block concurrent readers of this self.terminal.
+        dispatch_batch.deliver();
+        true
+    }
+}
+
 impl PtySession {
     /// Start the reader thread that processes PTY output
     pub(super) fn start_reader_thread(
@@ -166,6 +468,28 @@ impl PtySession {
         #[cfg(test)]
         let panic_on_output = self.panic_on_output;
 
+        let applier = Arc::new(Applier {
+            terminal: Arc::clone(&terminal),
+            update_generation: Arc::clone(&update_generation),
+            update_signal: Arc::clone(&update_signal),
+            reply_xtwinops,
+            geometry,
+            output_callback,
+            output_damage_callback,
+            output_listeners,
+            applied_output: Arc::clone(&applied_output),
+            input_queue: input_queue.clone(),
+            gate: Arc::clone(&gate),
+            #[cfg(unix)]
+            child_pid,
+            #[cfg(unix)]
+            reaped,
+            #[cfg(all(test, unix))]
+            signals_sent,
+            #[cfg(test)]
+            panic_on_output,
+        });
+
         let handle = super::spawn_worker("pty-reader", move || {
             let mut buffer = [0u8; 16384];
             // The damage chain anchor (card 01a19ca4): every chunk's ranges
@@ -174,7 +498,7 @@ impl PtySession {
             // start is the only discontinuity — the first chunk's ranges
             // may over-cover (harmless: over-coverage redraws extra rows,
             // under-coverage would leave stale ones).
-            let mut last_damage_gen = terminal.read().damage_generation();
+            *applier.gate.delivery.lock() = terminal.read().damage_generation();
             #[cfg(test)]
             if let Some(delay) = first_read_delay {
                 thread::sleep(delay);
@@ -188,6 +512,8 @@ impl PtySession {
                             break;
                         }
                         // Not under the gate: it is embedder code.
+                        applier.apply(Input::End);
+                        applier.gate.sync_timer.close();
                         end_of_output(&applied_output, &terminal);
                         let current = gate.busy.lock();
                         if gate.retired.load(Ordering::SeqCst) {
@@ -246,226 +572,11 @@ impl PtySession {
                             let mut mgr = coprocess_manager.lock();
                             super::isolate("coprocess feed", || mgr.feed_output(&buffer[..n]));
                         }
-
-                        // Process the bytes through the terminal.
-                        //
-                        // ARC-001: use `process_deferred` instead of `process` so
-                        // observer callbacks (which may re-enter Python under the
-                        // GIL, or otherwise block) are NOT invoked while the write
-                        // guard below is held — that would stall every concurrent
-                        // reader of this terminal (streaming clients, Python
-                        // queries), nullifying the Mutex->RwLock migration
-                        // (ARC-009). The returned batch is delivered after the
-                        // write guard is dropped.
-                        // Pending device-query replies, staged inside the
-                        // write guard below and queued after it is dropped.
-                        let mut response_bytes: Vec<u8> = Vec::new();
-                        // Assigned inside the write guard below; the output
-                        // callback dispatch after it reads the pair.
-                        let (stamp_gen, damage_gen, damage_ranges): (u64, u64, Vec<(u32, u32)>);
-                        let dispatch_batch = {
-                            let mut term = terminal.write();
-                            // The cleanup stops waiting for a reader that
-                            // is stuck here behind someone's read guard.
-                            if gate.retired.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            let was_alt_screen = term.is_alt_screen_active();
-                            // A panic must not end this thread: the pane
-                            // would stay "running" and lose all later output.
-                            // The guard stays outside, so the bookkeeping
-                            // below still runs.
-                            let processed = super::isolate("terminal parser", || {
-                                #[cfg(test)]
-                                if let Some(marker) = panic_on_output {
-                                    if String::from_utf8_lossy(&buffer[..n]).contains(marker) {
-                                        panic!("injected parser panic");
-                                    }
-                                }
-                                term.process_deferred(&buffer[..n])
-                            });
-                            let parser_panicked = processed.is_none();
-                            let batch = processed.unwrap_or_default();
-                            // Process trigger scans on dirty rows
-                            super::isolate("trigger scan", || {
-                                crate::terminal::TriggerEngine::process_trigger_scans(&mut term)
-                            });
-                            let is_alt_screen = term.is_alt_screen_active();
-
-                            // Check for device query responses and stage them for
-                            // writing back to the PTY after the write guard drops.
-                            // This enables nested TUI applications (vim, htop, etc.) to work correctly
-                            if term.has_pending_responses() {
-                                let mut responses = term.drain_responses();
-
-                                // Optional: filter out XTWINOPS (CSI t) replies to avoid shells
-                                // echoing them visibly when ECHOCTL is enabled. Controlled by env
-                                // PAR_TERM_REPLY_XTWINOPS (default: 1). Set to 0 to suppress.
-                                // (Cached from env var at PtySession initialization)
-                                if !reply_xtwinops.load(Ordering::Relaxed) {
-                                    responses = filter_xtwinops_replies(&responses);
-                                }
-
-                                if !responses.is_empty() {
-                                    response_bytes = responses;
-                                }
-                            }
-
-                            // Send resize pulse (SIGWINCH) when entering alternate screen
-                            // This helps applications like tmux recalculate their layout correctly
-                            // (iTerm2 does this, which is why tmux works correctly there)
-                            if !was_alt_screen && is_alt_screen {
-                                debug::log(
-                                    debug::DebugLevel::Trace,
-                                    "ALT_SCREEN",
-                                    "Entered alternate screen - sending SIGWINCH resize pulse",
-                                );
-                                // Best-effort pulse: skipped when the reap
-                                // record is contended or says reaped, so a
-                                // released PID is never signalled (SEC-125).
-                                // try_lock keeps the terminal-then-record
-                                // lock order deadlock-free.
-                                #[cfg(unix)]
-                                if let (Some(pid), Some(record)) = (child_pid, reaped.try_lock()) {
-                                    if record.is_none() {
-                                        #[cfg(test)]
-                                        signals_sent.fetch_add(1, Ordering::SeqCst);
-                                        // Current dimensions, not stale captured values
-                                        let (current_cols, current_rows) = term.size();
-                                        if let Err(err) = send_sigwinch(
-                                            pid,
-                                            "ALT_SCREEN",
-                                            &format!(
-                                                "alt-screen entry {current_cols}x{current_rows}"
-                                            ),
-                                        ) {
-                                            log::warn!(
-                                                "par-term-emu: alt-screen SIGWINCH pulse failed: {err}"
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Second generation bump, now that the grid reflects
-                            // this read's bytes (still inside the write guard, so any
-                            // reader observing this new value either cannot yet take
-                            // the terminal lock — and falls back to its cell cache —
-                            // or takes it after the guard drops and sees the applied
-                            // content). This guarantees the counter always moves PAST
-                            // any value a renderer could have stamped with stale
-                            // content during the pre-processing window above, so the
-                            // next frame regenerates and catches up instead of
-                            // freezing. Skipped only if processing panics — in which
-                            // case the pre-processing bump above already preserved the
-                            // issue #60 liveness guarantee.
-                            let applied_gen = update_generation.fetch_add(1, Ordering::SeqCst);
-                            // Fence with the post-apply bump: a seed exported
-                            // during the early bump must still accept this chunk.
-                            stamp_gen = applied_gen + 1;
-                            debug::log_generation_change(applied_gen, stamp_gen, "content applied");
-                            // Still inside the write guard: refresh the
-                            // wait-free geometry mirror so `size()` and
-                            // `cursor_position()` track processed output
-                            // without ever taking this lock (ENH-023).
-                            geometry.publish(&term);
-                            let applied = applied_output.lock().clone();
-                            if let Some(callback) = applied {
-                                let size = term.size();
-                                super::isolate("applied output callback", || {
-                                    callback(Some(&buffer[..n]), size)
-                                });
-                            }
-
-                            // Damage for this chunk (card 01a19ca4),
-                            // computed while the write guard still covers
-                            // the state it describes, so the ranges can
-                            // never race a concurrent mutator. Computed
-                            // unconditionally: O(rows) per read, and a
-                            // callback installed between here and the
-                            // dispatch below still receives a consistent
-                            // (generation, ranges) pair for its first
-                            // chunk.
-                            damage_gen = term.damage_generation();
-                            damage_ranges = if parser_panicked {
-                                // Rows may have changed without being marked.
-                                vec![(0, term.size().1.saturating_sub(1) as u32)]
-                            } else if damage_gen != last_damage_gen {
-                                let mut ranges = Vec::new();
-                                // The grid-level iterator (the Terminal
-                                // forwarder is ffi-gated): maximal inclusive
-                                // runs of rows damaged since the previous
-                                // chunk's generation, ascending.
-                                term.active_grid().for_each_damage_range_since(
-                                    last_damage_gen,
-                                    |start, end| {
-                                        ranges.push((start, end));
-                                    },
-                                );
-                                ranges
-                            } else {
-                                Vec::new()
-                            };
-                            last_damage_gen = damage_gen;
-
-                            batch
-                        }; // write guard (`term`) dropped here
-                           // The callbacks below are embedder code and may call
-                           // back into the session.
                         drop(current);
 
-                        // Applied content is now visible to read locks.
-                        // Wake wait_for_update callers here — after the
-                        // guard drop — so a woken reader takes the terminal
-                        // lock without contending with this thread.
-                        wake_waiters(&update_signal);
-
-                        // Device-query replies go to the input writer thread:
-                        // this thread is the only reader of the output, so it
-                        // must never wait for the child to read. Queued before
-                        // dispatch_batch.deliver() below so replies (which
-                        // nested TUI apps like vim/htop block on) stay prompt.
-                        if !response_bytes.is_empty() {
-                            debug::log_device_query("pending", &response_bytes);
-                            if let Some(queue) = &input_queue {
-                                queue.push_reply(response_bytes);
-                            }
-                        }
-
-                        // Call output callback if set (for streaming, logging,
-                        // etc.). Fires after the bytes are applied to the
-                        // terminal above, so a callback that reads terminal
-                        // state (e.g. the mux daemon composing a reattach
-                        // seed for a client it forwards these bytes to)
-                        // observes state that already includes them — the
-                        // forwarded output can never race ahead of the
-                        // seed. Still raw, unmodified bytes. The damage-aware
-                        // callback, when set, takes the chunk's slot instead
-                        // of the plain one, with the (generation, ranges)
-                        // pair computed under the write guard above.
-                        if gate.retired.load(Ordering::SeqCst) {
+                        if !applier.apply(Input::Chunk(&buffer[..n])) {
                             break;
                         }
-                        {
-                            let damage_callback_guard = output_damage_callback.lock().clone();
-                            if let Some(ref callback) = damage_callback_guard {
-                                super::isolate("output callback", || {
-                                    callback(&buffer[..n], damage_gen, stamp_gen, &damage_ranges)
-                                });
-                            } else {
-                                let callback_guard = output_callback.lock();
-                                if let Some(ref callback) = *callback_guard {
-                                    super::isolate("output callback", || callback(&buffer[..n]));
-                                }
-                            }
-                        }
-
-                        super::notify_listeners(&output_listeners, &buffer[..n]);
-
-                        // ARC-001: deliver observer callbacks now that the write
-                        // guard is released, so slow/re-entrant observers don't
-                        // block concurrent readers of this terminal.
-                        dispatch_batch.deliver();
                     }
                     Err(e) => {
                         // Log error but continue (could be temporary)
@@ -478,6 +589,8 @@ impl PtySession {
                             if gate.retired.load(Ordering::SeqCst) {
                                 break;
                             }
+                            applier.apply(Input::End);
+                            applier.gate.sync_timer.close();
                             end_of_output(&applied_output, &terminal);
                             let current = gate.busy.lock();
                             if gate.retired.load(Ordering::SeqCst) {

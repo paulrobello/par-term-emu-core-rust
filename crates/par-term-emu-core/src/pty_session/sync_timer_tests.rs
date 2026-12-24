@@ -1,0 +1,137 @@
+//! A synchronized update that nothing closes is shown by a timer.
+
+use super::PtySession;
+use std::io::Read;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Yields what the test sends, and ends when the test drops the sender.
+struct Feed(mpsc::Receiver<&'static [u8]>);
+
+impl Read for Feed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Ok(chunk) = self.0.recv() else {
+            return Ok(0);
+        };
+        buf[..chunk.len()].copy_from_slice(chunk);
+        Ok(chunk.len())
+    }
+}
+
+fn fed_session() -> (
+    PtySession,
+    mpsc::Sender<&'static [u8]>,
+    mpsc::Receiver<Vec<u8>>,
+) {
+    let mut session = PtySession::new(80, 24, 100);
+    let (report, chunks) = mpsc::channel();
+    session.set_output_callback(Arc::new(move |bytes| {
+        let _ = report.send(bytes.to_vec());
+    }));
+    let (feed, source) = mpsc::channel();
+    session
+        .start_reader_thread(Box::new(Feed(source)), None)
+        .expect("the reader starts");
+    (session, feed, chunks)
+}
+
+fn next(chunks: &mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+    chunks
+        .recv_timeout(Duration::from_secs(5))
+        .expect("an output chunk")
+}
+
+#[test]
+fn an_update_left_open_by_a_silent_program_is_shown() {
+    let (session, feed, chunks) = fed_session();
+    let started = Instant::now();
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    assert!(!session.content().contains("HELD"), "not held");
+
+    // Consumers hold the same bytes: they are told to close the update.
+    assert_eq!(next(&chunks), b"\x1b[?2026l");
+    let took = started.elapsed();
+    println!("released after {took:?}");
+    assert!(took >= Duration::from_millis(950), "early: {took:?}");
+    assert!(session.content().contains("HELD"));
+    assert!(!session.terminal().read().synchronized_updates());
+}
+
+#[test]
+fn an_update_left_open_by_a_program_that_ended_is_shown() {
+    let (session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    let started = Instant::now();
+    drop(feed);
+    assert_eq!(next(&chunks), b"\x1b[?2026l");
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert!(session.content().contains("HELD"));
+}
+
+/// The end marker aborts a consumer's half-received sequence, so it follows.
+#[test]
+fn a_release_repeats_the_sequence_the_marker_interrupts() {
+    let (_session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hHELD\x1b[3").unwrap();
+    next(&chunks);
+    assert_eq!(next(&chunks), b"\x1b[?2026l\x1b[3");
+}
+
+/// A consumer that started holding later than this terminal must not keep a
+/// chunk that found the update over age.
+#[test]
+fn output_after_the_deadline_is_followed_by_the_marker() {
+    let (session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    // Keep the timer out of it, so that the output finds the update overdue.
+    session.reader_gate.sync_timer.close();
+    std::thread::sleep(Duration::from_millis(1100));
+    feed.send(b"MORE").unwrap();
+    assert_eq!(next(&chunks), b"MORE\x1b[?2026l");
+    assert!(session.content().contains("HELDMORE"));
+}
+
+#[test]
+fn the_timer_wakes_only_while_an_update_is_open() {
+    let (session, feed, chunks) = fed_session();
+    let timer = &session.reader_gate.sync_timer;
+    feed.send(b"plain").unwrap();
+    next(&chunks);
+    assert_eq!(timer.activity(), (false, 0));
+    for _ in 0..50 {
+        feed.send(b"\x1b[?2026hframe\x1b[?2026l").unwrap();
+        next(&chunks);
+    }
+    assert_eq!(
+        timer.activity(),
+        (false, 0),
+        "a closed update needs no timer"
+    );
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    next(&chunks);
+    std::thread::sleep(Duration::from_millis(200));
+    let settled = timer.activity();
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(timer.activity(), settled, "a periodic wake-up");
+}
+
+#[test]
+fn a_later_update_is_not_released_at_an_earlier_deadline() {
+    let (session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hONE").unwrap();
+    next(&chunks);
+    feed.send(b"\x1b[?2026l").unwrap();
+    next(&chunks);
+    std::thread::sleep(Duration::from_millis(600));
+    let opened = Instant::now();
+    feed.send(b"\x1b[?2026hTWO").unwrap();
+    next(&chunks);
+    assert_eq!(next(&chunks), b"\x1b[?2026l");
+    assert!(opened.elapsed() >= Duration::from_millis(950));
+    assert!(session.content().contains("ONETWO"));
+}

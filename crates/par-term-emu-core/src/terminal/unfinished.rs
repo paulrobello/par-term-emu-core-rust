@@ -255,6 +255,39 @@ impl Terminal {
     pub fn synchronized_update_buffer(&self) -> &[u8] {
         &self.sync_state.update_buffer
     }
+
+    /// When the synchronized update now holding output back started to,
+    /// `None` when nothing is held.
+    #[cfg(feature = "pty_session")]
+    pub(crate) fn held_update_since(&self) -> Option<std::time::Instant> {
+        let state = &self.sync_state;
+        if !state.synchronized_updates || state.update_buffer.is_empty() {
+            return None;
+        }
+        state.buffering_since
+    }
+
+    /// Show the held output and end the update, as the age cap does on the
+    /// next output. The caller delivers the batch.
+    #[cfg(feature = "pty_session")]
+    pub(crate) fn release_update_deferred(&mut self) -> super::ObserverDispatchBatch {
+        self.sync_state.synchronized_updates = false;
+        self.flush_synchronized_updates_deferred()
+    }
+
+    /// What a copy of this terminal, fed the same bytes, needs to follow a
+    /// release it cannot see: the end marker, then the sequence or character
+    /// the marker interrupts.
+    #[cfg(feature = "pty_session")]
+    pub(crate) fn update_release_bytes(&self) -> Vec<u8> {
+        let mut bytes = b"\x1b[?2026l".to_vec();
+        if self.sync_state.synchronized_updates {
+            bytes.extend_from_slice(b"\x1b[?2026h");
+        }
+        bytes.extend_from_slice(&self.unfinished_sequence());
+        bytes.extend_from_slice(self.unfinished_character());
+        bytes
+    }
 }
 
 #[cfg(test)]

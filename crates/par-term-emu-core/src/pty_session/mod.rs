@@ -48,6 +48,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 mod reader;
+mod sync_timer;
 
 /// Keeps a reader thread that was given up on away from what the next child
 /// shares with it.
@@ -58,6 +59,12 @@ struct ReaderGate {
     /// Held by the reader from its check of `retired` until it is done with
     /// the shared screen and flags.
     busy: parking_lot::Mutex<()>,
+    /// Held over one application of output and its callbacks, so the reader
+    /// and the release thread deliver in the order they applied. Holds the
+    /// damage generation last delivered.
+    delivery: parking_lot::Mutex<u64>,
+    /// Shows a synchronized update that nothing closes.
+    sync_timer: Arc<sync_timer::SyncTimer>,
 }
 
 /// Spawn a named PTY worker thread (input writer, reader). A spawn failure
@@ -585,6 +592,7 @@ impl Drop for PtySession {
 
         // A child that exited by itself has not been reaped. Last, because an
         // exiting session leader stalls on macOS while its tty is open.
+        self.reader_gate.sync_timer.close();
         self.reap_exited();
 
         debug_log!("PTY_SHUTDOWN", "PtySession dropped");
@@ -683,6 +691,8 @@ impl UpdateWaiter {
     }
 }
 
+#[cfg(test)]
+mod sync_timer_tests;
 #[cfg(test)]
 mod tests;
 

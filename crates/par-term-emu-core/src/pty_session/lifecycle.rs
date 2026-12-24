@@ -549,6 +549,7 @@ impl PtySession {
         // The wait for a reader at work is bounded: it may be inside an
         // embedder callback that waits on this very caller.
         self.reader_gate.retired.store(true, Ordering::SeqCst);
+        self.reader_gate.sync_timer.close();
         drop(
             self.reader_gate
                 .busy
