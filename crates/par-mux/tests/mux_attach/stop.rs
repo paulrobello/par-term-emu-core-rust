@@ -385,8 +385,17 @@ fn a_stop_while_a_reply_is_pending_still_stops() {
     let mut seen = Vec::new();
     turn_modes_on(&job.host, &mut seen, &mut client, &pane);
     signal(daemon.id(), libc::SIGSTOP);
-    // The status row redraws twice a second after asking the daemon, so
-    // silence means the client is waiting for a reply.
+    // The twice a second redraw asks the daemon nothing; a resize does. The
+    // redraw stops while the client waits, so silence means it is waiting.
+    job.host
+        .master
+        .resize(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("resize");
     let deadline = Instant::now() + common::CEILING;
     while job
         .host
