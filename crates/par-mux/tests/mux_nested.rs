@@ -388,6 +388,61 @@ fn auto_spawn_inside_a_pane_is_refused_fast() {
     );
 }
 
+/// Windows has no detach, so `--restart` stops the old daemon and then serves
+/// in the invoking process. The old daemon must be gone, and the new one must
+/// bind the same pipe name and restore the session.
+#[cfg(windows)]
+#[test]
+fn restart_replaces_the_daemon_on_the_same_pipe() {
+    let fixture = MuxFixture::new("winrestart");
+    let socket = fixture.socket().to_string_lossy().into_owned();
+    let mut old = daemon_with_env(&fixture, &[]);
+    wait_listening(fixture.socket());
+    let created = par_mux_env(&["--socket", &socket, "--cmd", "new-session -s kept"], &[]);
+    assert_eq!(created.code, Some(0), "new-session: {:?}", created.stderr);
+
+    let mut restart = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    restart
+        .args(["--socket", &socket, "--state-dir"])
+        .arg(fixture.state_dir())
+        .arg("--restart")
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut new = OwnedDaemon {
+        child: restart.spawn().expect("--restart spawns"),
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while old.child.try_wait().expect("poll the old daemon").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "--restart left the old daemon up"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    loop {
+        let sessions = par_mux_env(&["--socket", &socket, "--cmd", "list-sessions"], &[]);
+        if sessions.stdout.contains("kept") {
+            break;
+        }
+        let exited = new.child.try_wait().expect("poll the new daemon");
+        assert!(exited.is_none(), "the restarted daemon exited: {exited:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the restarted daemon never served the session: {:?} {:?}",
+            sessions.stdout,
+            sessions.stderr
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let stop = par_mux_env(&["--socket", &socket, "--stop"], &[]);
+    assert_eq!(stop.code, Some(0), "--stop: {:?}", stop.stderr);
+    wait_not_listening(fixture.socket());
+}
+
 /// The suicide guard (card 01a18000): `--stop` typed inside a pane whose
 /// exported socket names the target refuses until confirmed — the stop
 /// would kill the caller's own shell and every sibling pane. The daemon

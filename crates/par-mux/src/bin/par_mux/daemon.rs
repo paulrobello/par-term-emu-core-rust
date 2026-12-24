@@ -64,6 +64,116 @@ fn stop_daemon_within(
     stop_on_connection(stream, path, deadline, deadline_in, at_capacity)
 }
 
+/// How long one read of a stop's connection waits before it reports silence.
+const STOP_READ_TICK: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// What one bounded read of a stop's connection saw.
+enum StopRead {
+    Line(String),
+    /// Nothing arrived within [`STOP_READ_TICK`].
+    Silent,
+    Closed,
+}
+
+/// The daemon's side of a stop's connection, read with a time bound.
+#[cfg(unix)]
+struct StopReader {
+    reader: std::io::BufReader<interprocess::local_socket::Stream>,
+    line: String,
+}
+
+#[cfg(unix)]
+impl StopReader {
+    /// The read bound (PM-003) goes on before any I/O. macOS refuses
+    /// SO_RCVTIMEO with EINVAL once the peer has closed, which an at-capacity
+    /// refusal does right after its line: the read then cannot block, so that
+    /// error is not fatal and the buffered refusal is still read.
+    fn new(stream: interprocess::local_socket::Stream) -> std::io::Result<Self> {
+        use interprocess::local_socket::traits::Stream as _;
+        match stream.set_recv_timeout(Some(STOP_READ_TICK)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {}
+            Err(err) => return Err(err),
+        }
+        Ok(Self {
+            reader: std::io::BufReader::new(stream),
+            line: String::new(),
+        })
+    }
+
+    fn next(&mut self) -> std::io::Result<StopRead> {
+        use std::io::BufRead as _;
+        match self.reader.read_line(&mut self.line) {
+            Ok(0) => Ok(StopRead::Closed),
+            Ok(_) => Ok(StopRead::Line(std::mem::take(&mut self.line))),
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                Ok(StopRead::Silent)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn close(self, _deadline: std::time::Instant) {}
+}
+
+/// Named pipes refuse I/O timeouts, so a thread does the blocking reads and
+/// the time bound is on the channel.
+#[cfg(not(unix))]
+struct StopReader {
+    lines: std::sync::mpsc::Receiver<std::io::Result<String>>,
+}
+
+#[cfg(not(unix))]
+impl StopReader {
+    fn new(stream: interprocess::local_socket::Stream) -> std::io::Result<Self> {
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("mux-stop-reader".to_string())
+            .spawn(move || {
+                use std::io::BufRead as _;
+                let mut reader = std::io::BufReader::new(stream);
+                loop {
+                    let mut line = String::new();
+                    let read = match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => Ok(line),
+                        Err(err) => Err(err),
+                    };
+                    let failed = read.is_err();
+                    if tx.send(read).is_err() || failed {
+                        break;
+                    }
+                }
+                // `close` takes the channel's end to mean the pipe is closed.
+                drop(reader);
+                drop(tx);
+            })?;
+        Ok(Self { lines })
+    }
+
+    fn next(&mut self) -> std::io::Result<StopRead> {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self.lines.recv_timeout(STOP_READ_TICK) {
+            Ok(line) => line.map(StopRead::Line),
+            Err(RecvTimeoutError::Timeout) => Ok(StopRead::Silent),
+            Err(RecvTimeoutError::Disconnected) => Ok(StopRead::Closed),
+        }
+    }
+
+    /// Wait for the reader thread to let go of the pipe: `--restart` binds the
+    /// same name next, and a pipe name is taken while any handle to it is open.
+    fn close(self, deadline: std::time::Instant) {
+        while self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .is_ok()
+        {}
+    }
+}
+
 /// The rest of [`stop_daemon_within`] once its connection is open.
 fn stop_on_connection(
     stream: interprocess::local_socket::Stream,
@@ -72,40 +182,22 @@ fn stop_on_connection(
     deadline_in: std::time::Duration,
     at_capacity: &dyn Fn() -> Option<u32>,
 ) -> std::io::Result<bool> {
-    use interprocess::local_socket::traits::Stream as _;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write as _;
     let mut writer = interprocess::TryClone::try_clone(&stream)?;
     // PM-029: a daemon at the reader limit writes its refusal AT ACCEPT,
     // before any command — so read FIRST, before kill-server goes out. A
     // healthy daemon sends nothing until asked, which shows up here as a
     // read timeout after 250 ms; writing first raced the refusal's close
     // (the RST that follows a write to a closed peer can discard the
-    // buffered line entirely). The read bound (PM-003) goes on before any
-    // I/O. macOS refuses SO_RCVTIMEO with EINVAL once the peer has closed,
-    // which an at-capacity refusal does right after its line: the read then
-    // cannot block, so that error is not fatal and the buffered refusal is
-    // still read.
-    match stream.set_recv_timeout(Some(std::time::Duration::from_millis(250))) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {}
-        Err(err) => return Err(err),
-    }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(_) if line.contains("max-active-readers") => {
+    // buffered line entirely).
+    let mut reader = StopReader::new(stream)?;
+    match reader.next()? {
+        StopRead::Line(line) if line.contains("max-active-readers") => {
             return stop_by_signal(path, deadline, deadline_in, at_capacity);
         }
-        Ok(_) => {}
-        Err(err)
-            if err.kind() == std::io::ErrorKind::WouldBlock
-                || err.kind() == std::io::ErrorKind::TimedOut =>
-        {
-            // Silence: a live daemon waiting for its command.
-        }
-        Err(err) => return Err(err),
+        // Silence: a live daemon waiting for its command.
+        StopRead::Line(_) | StopRead::Silent | StopRead::Closed => {}
     }
-    line.clear();
     // Read through the reply block so a refusal surfaces as an error
     // instead of a silent wait for a daemon that will never exit. The
     // read stays bounded by the shared deadline (PM-003).
@@ -113,17 +205,13 @@ fn stop_on_connection(
         return mid_stop_connection_error(path, err);
     }
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) if line.contains("max-active-readers") => {
+        let line = match reader.next() {
+            Ok(StopRead::Closed) => break,
+            Ok(StopRead::Line(line)) if line.contains("max-active-readers") => {
                 return stop_by_signal(path, deadline, deadline_in, at_capacity);
             }
-            Ok(_) => {}
-            Err(err)
-                if err.kind() == std::io::ErrorKind::WouldBlock
-                    || err.kind() == std::io::ErrorKind::TimedOut =>
-            {
+            Ok(StopRead::Line(line)) => line,
+            Ok(StopRead::Silent) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
@@ -142,7 +230,7 @@ fn stop_on_connection(
             // this caller's point of view, and a live daemon that closed
             // on us still gets a named error instead of a raw OS string.
             Err(err) => return mid_stop_connection_error(path, err),
-        }
+        };
         if line.starts_with("%error") {
             return Err(std::io::Error::other("the daemon refused kill-server"));
         }
@@ -150,8 +238,8 @@ fn stop_on_connection(
             break;
         }
     }
-    drop(reader);
     drop(writer);
+    reader.close(deadline);
     // The exit poll shares the deadline (PM-003): expiry here names the
     // connect, expiry above names the reply read.
     while par_mux::mux::connect_local_stream(path).is_ok() {
@@ -2073,7 +2161,7 @@ mod log_dir_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod stop_daemon_tests {
     use super::{final_save_failure, stop_daemon_within};
 
@@ -2083,6 +2171,7 @@ mod stop_daemon_tests {
     /// canonical message instead of blocking forever.
     #[test]
     fn a_daemon_that_never_answers_does_not_wedge_the_stop() {
+        #[cfg(unix)]
         use interprocess::local_socket::traits::Listener as _;
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join("wedged.sock");
@@ -2127,6 +2216,7 @@ mod stop_daemon_tests {
     /// PM-029: a stop whose kill-server is answered with the reader-limit
     /// refusal falls back to SIGTERM of the supplied pid, then reports the
     /// daemon stopped once the socket releases.
+    #[cfg(unix)]
     #[test]
     fn a_stop_refused_at_capacity_falls_back_to_the_signal() {
         use interprocess::local_socket::traits::Listener as _;
@@ -2171,6 +2261,7 @@ mod stop_daemon_tests {
     /// before the stop sets its read bound: macOS then refuses SO_RCVTIMEO
     /// with EINVAL, and the stop must still read the buffered refusal and
     /// reach the signal fallback (the race the test above loses under load).
+    #[cfg(unix)]
     #[test]
     fn a_stop_refused_at_capacity_after_the_daemon_closed_still_signals() {
         use super::stop_on_connection;

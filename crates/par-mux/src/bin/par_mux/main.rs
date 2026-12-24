@@ -1325,7 +1325,11 @@ mod daemon_name_tests {
                 "{verb}"
             );
         }
-        for good in ["work", "a.b_c-1", "/tmp/explicit.sock"] {
+        #[cfg(unix)]
+        let explicit = "/tmp/explicit.sock";
+        #[cfg(windows)]
+        let explicit = r"C:\tmp\explicit.sock";
+        for good in ["work", "a.b_c-1", explicit] {
             assert!(Cli::try_parse_from(["par-mux", good]).is_ok(), "{good}");
         }
     }

@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- par-mux: `--stop` and `--restart` work on Windows again. Since 0.100.0 they
+  failed with `named pipes do not support I/O timeouts`.
 - An unclosed synchronized update is shown after about 1 s, for par-mux panes,
   attach clients, streamer sessions and mirrors.
 - par-mux: fixed a daemon deadlock when an attach replay raced a client

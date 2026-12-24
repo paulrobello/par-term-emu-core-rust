@@ -356,15 +356,21 @@ fn test_set_multiple_env_vars() {
 #[test]
 fn test_set_cwd() {
     let mut session = new_test_session(80, 24, 1000);
-    let path = std::path::Path::new("/tmp");
-    session.set_cwd(path);
+    #[cfg(unix)]
+    let dir = "/tmp";
+    #[cfg(windows)]
+    let dir = "C:\\Windows";
+    session.set_cwd(std::path::Path::new(dir));
     // The stored cwd must reach the spawned process: /bin/pwd prints it.
     #[cfg(unix)]
     let result = session.spawn("/bin/pwd", &[]);
     #[cfg(windows)]
     let result = session.spawn("cmd.exe", &["/C", "cd"]);
     assert!(result.is_ok());
+    #[cfg(unix)]
     let content = wait_for_text(&session, "tmp");
+    #[cfg(windows)]
+    let content = wait_for_text(&session, dir);
     // On macOS /tmp is a symlink to /private/tmp, so accept either
     #[cfg(unix)]
     assert!(
@@ -372,10 +378,7 @@ fn test_set_cwd() {
         "child ran in the set cwd: {content}"
     );
     #[cfg(windows)]
-    assert!(
-        !content.trim().is_empty(),
-        "child printed its cwd: {content}"
-    );
+    assert!(content.contains(dir), "child ran in the set cwd: {content}");
 }
 
 #[test]
@@ -680,7 +683,11 @@ fn test_spawn_shell_with_env_cwd() {
     let mut session = new_test_session(80, 24, 1000);
 
     // Spawn shell with cwd
-    let result = session.spawn_shell_with_env(None, Some("/tmp"));
+    #[cfg(unix)]
+    let dir = "/tmp";
+    #[cfg(windows)]
+    let dir = "C:\\";
+    let result = session.spawn_shell_with_env(None, Some(dir));
     assert!(result.is_ok());
 
     // Shell should be running
