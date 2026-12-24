@@ -180,7 +180,7 @@ impl Applier {
     /// Apply `input`, then do everything that follows a change of the
     /// screen. `false` once this reader is retired.
     fn apply(self: &Arc<Self>, input: Input<'_>) -> bool {
-        let mut last_damage_gen = self.gate.delivery.lock();
+        let mut delivery = self.gate.delivery.lock();
         let current = self.gate.busy.lock();
         if self.gate.retired.load(Ordering::SeqCst) {
             return false;
@@ -216,7 +216,7 @@ impl Applier {
                     Some(since) if since.elapsed() > MAX_SYNC_UPDATE_AGE => true,
                     _ => return true,
                 },
-                Input::End if held_since.is_some() => true,
+                Input::End if held_since.is_some() || delivery.marker_owed => true,
                 Input::End => return true,
             };
             let chunk = match input {
@@ -258,14 +258,28 @@ impl Applier {
                 open.as_slice(),
                 [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
             );
-            if held_since.is_some_and(|since| {
-                held_until != Some(since)
-                    && ((release && (matches!(input, Input::End) || !mid_string))
-                        || (since.elapsed() > MAX_SYNC_UPDATE_AGE
-                            && open.is_empty()
-                            && term.unfinished_character().is_empty()))
-            }) {
-                forward.to_mut().extend(term.update_release_bytes());
+            delivery.marker_owed |= held_since.is_some_and(|since| {
+                held_until != Some(since) && (release || since.elapsed() > MAX_SYNC_UPDATE_AGE)
+            });
+            if delivery.marker_owed {
+                // Never into an image or title half sent: the marker
+                // would become part of it. Never into any sequence while
+                // the program is still writing. It then goes with the first
+                // chunk that ends between sequences.
+                let open = term.unfinished_sequence();
+                let fits = if release {
+                    matches!(input, Input::End)
+                        || !matches!(
+                            open.as_slice(),
+                            [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
+                        )
+                } else {
+                    open.is_empty() && term.unfinished_character().is_empty()
+                };
+                if fits {
+                    forward.to_mut().extend(term.update_release_bytes());
+                    delivery.marker_owed = false;
+                }
             }
             if let Some(since) = held_until {
                 self.arm(since + MAX_SYNC_UPDATE_AGE + Duration::from_millis(1));
@@ -368,22 +382,24 @@ impl Applier {
             damage_ranges = if parser_panicked {
                 // Rows may have changed without being marked.
                 vec![(0, term.size().1.saturating_sub(1) as u32)]
-            } else if damage_gen != *last_damage_gen {
+            } else if damage_gen != delivery.damage_gen {
                 let mut ranges = Vec::new();
                 // The grid-level iterator (the Terminal
                 // forwarder is ffi-gated): maximal inclusive
                 // runs of rows damaged since the previous
                 // chunk's generation, ascending.
-                term.active_grid()
-                    .for_each_damage_range_since(*last_damage_gen, |start, end| {
+                term.active_grid().for_each_damage_range_since(
+                    delivery.damage_gen,
+                    |start, end| {
                         ranges.push((start, end));
-                    });
+                    },
+                );
                 ranges
             } else {
                 Vec::new()
             };
             if !forward.is_empty() {
-                *last_damage_gen = damage_gen;
+                delivery.damage_gen = damage_gen;
             }
 
             batch
@@ -417,7 +433,8 @@ impl Applier {
         // seed for a client it forwards these bytes to)
         // observes state that already includes them — the
         // forwarded output can never race ahead of the
-        // seed. Still raw, unmodified bytes. The damage-aware
+        // seed. The PTY's bytes, plus what closes a
+        // synchronized update released here. The damage-aware
         // callback, when set, takes the chunk's slot instead
         // of the plain one, with the (generation, ranges)
         // pair computed under the write guard above.
@@ -515,7 +532,7 @@ impl PtySession {
             // start is the only discontinuity — the first chunk's ranges
             // may over-cover (harmless: over-coverage redraws extra rows,
             // under-coverage would leave stale ones).
-            *applier.gate.delivery.lock() = terminal.read().damage_generation();
+            applier.gate.delivery.lock().damage_gen = terminal.read().damage_generation();
             #[cfg(test)]
             if let Some(delay) = first_read_delay {
                 thread::sleep(delay);

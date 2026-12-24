@@ -61,10 +61,19 @@ struct ReaderGate {
     busy: parking_lot::Mutex<()>,
     /// Held over one application of output and its callbacks, so the reader
     /// and the release thread deliver in the order they applied. Holds the
-    /// damage generation last delivered.
-    delivery: parking_lot::Mutex<u64>,
+    /// delivery state.
+    delivery: parking_lot::Mutex<Delivery>,
     /// Shows a synchronized update that nothing closes.
     sync_timer: Arc<sync_timer::SyncTimer>,
+}
+
+#[derive(Default)]
+struct Delivery {
+    /// Damage generation of the last output announced.
+    damage_gen: u64,
+    /// An update was released here and copies of the terminal, fed the
+    /// forwarded bytes, have not been told yet.
+    marker_owed: bool,
 }
 
 /// Spawn a named PTY worker thread (input writer, reader). A spawn failure
@@ -140,14 +149,20 @@ pub use io::PtyInputHandle;
 /// Callback function for PTY output
 ///
 /// Called whenever raw data is read from the PTY master, after the bytes have
-/// been applied to the terminal. The bytes are passed unmodified, for
-/// capturing the raw ANSI stream for logging, recording, or streaming to
-/// clients; because the terminal state already includes them, a callback that
-/// reads terminal state (e.g. to compose a snapshot for a client) is always
-/// consistent with the bytes it observes.
+/// been applied to the terminal. The bytes are the PTY's, for capturing the
+/// raw ANSI stream for logging, recording, or streaming to clients; because
+/// the terminal state already includes them, a callback that reads terminal
+/// state (e.g. to compose a snapshot for a client) is always consistent with
+/// the bytes it observes.
+///
+/// One addition: when a synchronized update (DEC 2026) is shown because it
+/// is over age or the output ended, the callback also gets `CSI ? 2026 l`,
+/// followed by any sequence that marker interrupts, so that a terminal fed
+/// these bytes shows the update too. That chunk can arrive on its own, from
+/// another thread than the reader.
 ///
 /// # Arguments
-/// * `data` - The raw bytes read from the PTY
+/// * `data` - The bytes read from the PTY, plus the addition above
 pub type OutputCallback = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// The damage-aware [`OutputCallback`]: called with the raw PTY bytes, the

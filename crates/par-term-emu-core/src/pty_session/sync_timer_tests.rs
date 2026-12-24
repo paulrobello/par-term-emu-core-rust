@@ -64,10 +64,10 @@ fn an_update_left_open_by_a_program_that_ended_is_shown() {
     let (session, feed, chunks) = fed_session();
     feed.send(b"\x1b[?2026hHELD").unwrap();
     next(&chunks);
-    let started = Instant::now();
+    // Only the end of output can release it now.
+    session.reader_gate.sync_timer.close();
     drop(feed);
     assert_eq!(next(&chunks), b"\x1b[?2026l");
-    assert!(started.elapsed() < Duration::from_millis(900));
     assert!(session.content().contains("HELD"));
 }
 
@@ -149,6 +149,8 @@ fn a_release_does_not_cut_into_a_half_sent_string_sequence() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(chunks.recv_timeout(Duration::from_millis(300)).is_err());
+    feed.send(b"\x1b\\").unwrap();
+    assert_eq!(next(&chunks), b"\x1b\\\x1b[?2026l");
 }
 
 #[test]
@@ -165,4 +167,19 @@ fn closing_the_timer_ends_its_thread() {
         assert!(Instant::now() < deadline, "the thread did not end");
         std::thread::yield_now();
     }
+}
+
+/// A release that could not forward the marker sends it with the first chunk
+/// that ends between sequences: a copy may have started holding later.
+#[test]
+fn a_marker_held_back_mid_sequence_follows_later() {
+    let (session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    session.reader_gate.sync_timer.close();
+    std::thread::sleep(Duration::from_millis(1100));
+    feed.send(b"MORE\x1b[3").unwrap();
+    assert_eq!(next(&chunks), b"MORE\x1b[3");
+    feed.send(b"1mX").unwrap();
+    assert_eq!(next(&chunks), b"1mX\x1b[?2026l");
 }

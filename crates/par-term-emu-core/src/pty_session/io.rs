@@ -428,8 +428,9 @@ pub(super) fn send_sigwinch(pid: u32, tag: &str, context: &str) -> std::io::Resu
 impl PtySession {
     /// Set a callback to be called whenever raw output is received from the PTY
     ///
-    /// The callback will be called with the raw bytes before they are processed
-    /// by the terminal. This is useful for streaming, logging, or recording.
+    /// The callback is called with each chunk of output after the terminal has
+    /// applied it (see [`OutputCallback`]). This is useful for streaming,
+    /// logging, or recording.
     ///
     /// # Example
     /// ```no_run
@@ -471,7 +472,7 @@ impl PtySession {
     /// Set the damage-aware output callback
     /// ([`OutputDamageCallback`]). When set, the reader thread invokes it
     /// INSTEAD of any plain callback set with `set_output_callback`, with
-    /// the same raw bytes plus the damage generation and the inclusive
+    /// the same bytes plus the damage generation and the inclusive
     /// viewport row ranges the chunk changed since this consumer's previous
     /// chunk (ascending, 0-based, viewport-relative). Wholesale changes
     /// (scrolls, alt-screen switches, RIS, resize, snapshot restore) report
