@@ -580,6 +580,7 @@ async def test_cell_border_declaration_round_trips(pty_terminal, streaming_port)
     server.shutdown("test shutdown")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="types a POSIX printf command")
 @pytest.mark.asyncio
 async def test_declaring_viewer_receives_border_rows_with_its_refresh(
     pty_terminal, streaming_port
