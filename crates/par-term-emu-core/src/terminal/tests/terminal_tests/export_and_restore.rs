@@ -293,6 +293,27 @@ fn screen_restore_sequence_replays_main_screen_scrollback() {
     }
 }
 
+/// Each input mode the restore names is on after a replay when the source has
+/// it on, and is not named once the source has turned it off.
+#[test]
+fn screen_restore_sequence_carries_each_input_mode_only_while_it_is_on() {
+    for mode in [
+        1u16, 9, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 2004, 2032,
+    ] {
+        let set = format!("\x1b[?{mode}h");
+        let mut src = Terminal::new(80, 24);
+        src.process(set.as_bytes());
+        let mut dst = Terminal::new(80, 24);
+        assert_ne!(src.dec_mode_label(mode), dst.dec_mode_label(mode), "{mode}");
+        dst.process(src.export_screen_restore_sequence().as_bytes());
+        assert_eq!(src.dec_mode_label(mode), dst.dec_mode_label(mode), "{mode}");
+
+        src.process(format!("\x1b[?{mode}l").as_bytes());
+        let restore = src.export_screen_restore_sequence();
+        assert!(!restore.contains(&set), "{mode} is off");
+    }
+}
+
 #[test]
 fn screen_restore_sequence_omits_keypad_when_off() {
     // Keypad-off (the default, or an explicit ESC >) is the replay target's

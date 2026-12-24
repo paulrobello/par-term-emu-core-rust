@@ -395,15 +395,28 @@ impl Terminal {
     /// region and left/right margins, tab stops, cursor
     /// position/visibility/style, pending wrap, auto-wrap, insert, newline,
     /// origin and protection modes, character sets, the current pen and the
-    /// input modes (DECCKM, application keypad, bracketed paste, focus
-    /// tracking, mouse tracking and encoding). Only what differs from a
-    /// fresh terminal is emitted.
+    /// input modes (DECCKM, application keypad, bracketed paste, drop-target
+    /// reporting, focus tracking, mouse tracking and encoding). Only what
+    /// differs from a fresh terminal is emitted.
     ///
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
     /// differently), protected cells, an open hyperlink, a half-received
     /// escape sequence, and a saved pending wrap whose cell is on the other
     /// screen (the hidden alternate one) or at a right margin inside the screen.
+    ///
+    /// Modes left out, and why:
+    /// - Kitty keyboard flags and modifyOtherKeys: a consumer that draws over
+    ///   a terminal the program already set up keeps them itself, and setting
+    ///   the flags here would not rebuild the stack the program pops.
+    ///   [`keyboard_flags`](Self::keyboard_flags) and
+    ///   [`modify_other_keys_mode`](Self::modify_other_keys_mode) read them.
+    /// - Synchronized update (2026): it would hold back the replay's own
+    ///   screen until the program ends the update.
+    /// - Sixel display mode (80) and the DECSACE extent: they change how later
+    ///   graphics and rectangle commands apply, not what input is reported.
+    /// - Pixel mouse (1016), in-band resize (2048), color scheme reports
+    ///   (2031): this terminal does not track them.
     ///
     /// Content uses absolute cursor addressing, so the modes that confine or
     /// home the cursor come after it.
@@ -583,6 +596,9 @@ impl Terminal {
         }
         if self.modes.bracketed_paste {
             out.push_str("\x1b[?2004h");
+        }
+        if self.modes.drop_target_reporting {
+            out.push_str("\x1b[?2032h");
         }
         if self.modes.focus_tracking {
             out.push_str("\x1b[?1004h");

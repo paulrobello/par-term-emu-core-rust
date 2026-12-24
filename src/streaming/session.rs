@@ -3535,6 +3535,31 @@ mod tests {
             "history is not on the visible screen"
         );
     }
+
+    /// A viewer that connects after the program asked for file drops learns it
+    /// from the initial screen, and from a resync.
+    #[tokio::test]
+    async fn a_late_viewer_reads_the_drop_target_mode() {
+        let mut terminal = Terminal::new(80, 24);
+        terminal.process(b"\x1b[?2032h");
+        let terminal = Arc::new(RwLock::new(terminal));
+        let session = StreamSessionState::new("drop".to_string(), terminal, None, true);
+
+        let ServerMessage::Connected { initial_screen, .. } =
+            session.build_connect_message("client-1", false, false)
+        else {
+            panic!("expected Connected");
+        };
+        let ServerMessage::Output { data, .. } = session.screen_resync_frame() else {
+            panic!("expected Output");
+        };
+        for screen in [initial_screen.expect("initial screen"), data] {
+            let mut viewer = Terminal::new(80, 24);
+            viewer.process(screen.as_bytes());
+            assert!(viewer.drop_target_reporting());
+        }
+    }
+
     #[tokio::test]
     async fn test_session_state_client_count() {
         let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));

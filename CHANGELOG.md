@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- The screen replay carries drop-target reporting (DECSET 2032). A viewer or
+  client that connected after the program turned it on ignored dropped files.
 - par-mux: `--stop` and `--restart` work on Windows again. Since 0.100.0 they
   failed with `named pipes do not support I/O timeouts`.
 - An unclosed synchronized update is shown after about 1 s, for par-mux panes,

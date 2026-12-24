@@ -85,7 +85,7 @@ pub(crate) fn passthrough_host_reset(cols: u16, reset_tabs: bool) -> Vec<u8> {
     let mut out = b"\x1b[?1049l".to_vec();
     out.extend_from_slice(HOST_TERMINAL_RESET);
     out.extend_from_slice(
-        b"\x1b[?1l\x1b>\x1b[?2004l\x1b[?1004l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
+        b"\x1b[?1l\x1b>\x1b[?2004l\x1b[?2032l\x1b[?1004l\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\
           \x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[0 q",
     );
     if reset_tabs {
