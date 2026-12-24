@@ -284,7 +284,7 @@ Modern terminal features and VT520 extensions.
 **Modern protocols:**
 - `CSI ? 1004 h/l` - Focus tracking (send CSI I/O on focus in/out)
 - `CSI ? 2004 h/l` - Bracketed paste mode (wrap pasted text)
-- `CSI ? 2026 h/l` - Synchronized updates (flicker-free rendering). Output after `h` is held until `l` or RIS, including output in the same read. A held update is shown early once it passes 2 MiB, or once it is over 1 s old, which is checked when the next output arrives
+- `CSI ? 2026 h/l` - Synchronized updates (flicker-free rendering). Output after `h` is held until `l` or RIS, including output in the same read. A held update is shown early once it passes 2 MiB, or once it is over 1 s old. A PTY session releases it by timer and when output ends. A terminal fed bytes directly checks the age when the next output arrives. The exception: attached clients and stream viewers see text held behind a half-sent character, image or title only when more output arrives or the program ends.
 - `CSI ? 2032 h/l` - Drop-target reporting: while set, a tracking host reports each file dropped onto the program's pane as `CSI ? 2032 ; col ; row n` (1-based pane-grid cell) ahead of its normal drop handling
 - `CSI ? 80 h/l` - Sixel display mode, DECSDM (set: paint at home position, no scrolling; reset: paint at the cursor)
 - `DCS 1 + b cell-border;...  ST` - Cell borders, draft protocol (off by default; see [DCS Sequences](#dcs-sequences))

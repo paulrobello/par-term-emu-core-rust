@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves the file in place.
 
 ### Changed
+- Output callbacks and output listeners can receive a `CSI ? 2026 l` the
+  program did not write, followed by any sequence it interrupts, possibly from
+  another thread than the reader, when a synchronized update is shown without
+  its end marker.
 - `StreamingServer::set_theme` (Rust) also updates existing sessions, so
   `--theme` reaches viewers in macro mode.
 - Streaming: a password file or `--http-password` value that looks like a hash
@@ -77,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- An unclosed synchronized update is shown after about 1 s, for par-mux panes,
+  attach clients, streamer sessions and mirrors.
 - par-mux: fixed a daemon deadlock when an attach replay raced a client
   registration.
 - par-mux: a relative `resize-pane` could store an unreadable split ratio and

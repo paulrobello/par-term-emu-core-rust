@@ -331,7 +331,7 @@ pub(crate) struct SyncState {
 /// cap: Bytes of one synchronized update buffered before it is shown anyway.
 pub(crate) const MAX_SYNC_UPDATE_BYTES: usize = 2 * 1024 * 1024;
 
-/// cap: Age of a buffered synchronized update before the next read shows it.
+/// cap: Age at which a buffered synchronized update is shown anyway: by a PTY session's timer, otherwise on the next output.
 pub(crate) const MAX_SYNC_UPDATE_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Where a synchronized update may start or end in a byte stream.
