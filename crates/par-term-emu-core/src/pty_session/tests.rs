@@ -366,7 +366,7 @@ fn test_set_cwd() {
     let result = session.spawn("/bin/pwd", &[]);
     #[cfg(windows)]
     let result = session.spawn("cmd.exe", &["/C", "cd"]);
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "spawn in {dir}: {result:?}");
     #[cfg(unix)]
     let content = wait_for_text(&session, "tmp");
     #[cfg(windows)]
@@ -688,7 +688,7 @@ fn test_spawn_shell_with_env_cwd() {
     #[cfg(windows)]
     let dir = "C:\\";
     let result = session.spawn_shell_with_env(None, Some(dir));
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "spawn in {dir}: {result:?}");
 
     // Shell should be running
     assert!(session.is_running());
