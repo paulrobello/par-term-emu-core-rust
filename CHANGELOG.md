@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- Streaming on Windows: a viewer that reads a large frame slowly is no longer
+  dropped while it is still reading.
 - The screen replay carries drop-target reporting (DECSET 2032). A viewer or
   client that connected after the program turned it on ignored dropped files.
 - par-mux: `--stop` and `--restart` work on Windows again. Since 0.100.0 they

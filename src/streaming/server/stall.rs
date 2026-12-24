@@ -19,6 +19,11 @@ const SEND_STALL_WITHOUT_KEEPALIVE: Duration = Duration::from_secs(30);
 /// How long a shut down server still waits for queued frames to leave.
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 
+/// cap: Bytes handed to a viewer's socket in one write.
+/// Windows accepts a write of any size at once, however slowly the peer reads,
+/// so one large frame would show no progress until the peer had drained it.
+const MAX_SOCKET_WRITE: usize = 64 * 1024;
+
 /// Bytes a connection's socket has accepted so far.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Progress(Arc<AtomicU64>);
@@ -71,6 +76,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ProgressIo<S> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
+        let buf = &buf[..buf.len().min(MAX_SOCKET_WRITE)];
         let written = Pin::new(&mut self.inner).poll_write(cx, buf);
         self.progress.add(&written);
         written
@@ -81,7 +87,21 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ProgressIo<S> {
         cx: &mut Context<'_>,
         bufs: &[std::io::IoSlice<'_>],
     ) -> Poll<std::io::Result<usize>> {
-        let written = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        // Whole buffers up to the cap; one that is over it goes alone, in part.
+        let start = bufs.iter().take_while(|buf| buf.is_empty()).count();
+        let bufs = &bufs[start..];
+        let mut total = 0;
+        let whole = bufs
+            .iter()
+            .take_while(|buf| {
+                total += buf.len();
+                total <= MAX_SOCKET_WRITE
+            })
+            .count();
+        if let (0, Some(first)) = (whole, bufs.first()) {
+            return self.poll_write(cx, first);
+        }
+        let written = Pin::new(&mut self.inner).poll_write_vectored(cx, &bufs[..whole]);
         self.progress.add(&written);
         written
     }
@@ -328,6 +348,25 @@ mod tests {
             while_progressing(server.write_all(&[7u8; 1024]), &progress, limit, &shutdown).await;
         assert!(sent.is_none());
         assert!(started.elapsed() < limit + Duration::from_secs(1));
+    }
+
+    /// A socket that accepts everything at once, as on Windows, still gets a
+    /// large send in steps.
+    #[tokio::test]
+    async fn one_write_hands_the_socket_a_bounded_piece() {
+        let data = vec![7u8; 3 * MAX_SOCKET_WRITE];
+        let (_peer, server) = tokio::io::duplex(4 * data.len());
+        let mut server = ProgressIo::new(server);
+        assert_eq!(server.write(&data).await.expect("write"), MAX_SOCKET_WRITE);
+        let one = [std::io::IoSlice::new(&data)];
+        let sent = server.write_vectored(&one).await.expect("write");
+        assert_eq!(sent, MAX_SOCKET_WRITE);
+        let after_empty = [std::io::IoSlice::new(&[]), std::io::IoSlice::new(&data)];
+        let sent = server.write_vectored(&after_empty).await.expect("write");
+        assert!((1..=MAX_SOCKET_WRITE).contains(&sent), "{sent}");
+        let half = std::io::IoSlice::new(&data[..MAX_SOCKET_WRITE / 2]);
+        let sent = server.write_vectored(&[half; 3]).await.expect("write");
+        assert!((1..=MAX_SOCKET_WRITE).contains(&sent), "{sent}");
     }
 
     /// STREAMCONN-15: both HTTP accept paths turn Nagle off.

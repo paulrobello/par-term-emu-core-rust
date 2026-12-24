@@ -1712,6 +1712,7 @@ sections; the numbers live here.
 | `MAX_COLS` | 1,000 | `src/streaming/server/mod.rs:103` | Columns a streaming client may request for its terminal. |
 | `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:106` | Rows a streaming client may request for its terminal. |
 | `MAX_SEND_STALL_SECS` | 60 | `src/streaming/server/stall.rs:13` | Seconds a send to a viewer may go without the socket accepting a byte. |
+| `MAX_SOCKET_WRITE` | 65,536 | `src/streaming/server/stall.rs:22` | Bytes handed to a viewer's socket in one write. |
 | `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:53` | Bytes of a request head read ahead of the WebSocket handshake. |
 | `MAX_HEAD_READS` | 512 | `src/streaming/server/verify.rs:56` | Reads that request head may arrive in. |
 | `MAX_CELL_BORDER_FEATURES_BYTES` | `crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES` | `src/streaming/session.rs:29` | Bytes of a cell_border_support feature list the server parses. |
