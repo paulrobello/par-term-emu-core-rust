@@ -249,15 +249,6 @@ impl Applier {
             // this chunk found it over age.
             let held_until = term.held_update_since();
             forward = Cow::Borrowed(chunk);
-            // Never into an image or title half sent: the marker would
-            // become part of it. Never into any sequence while the program
-            // is still writing. A copy left holding follows its own age cap
-            // on the next output.
-            let open = term.unfinished_sequence();
-            let mid_string = matches!(
-                open.as_slice(),
-                [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
-            );
             delivery.marker_owed |= held_since.is_some_and(|since| {
                 held_until != Some(since) && (release || since.elapsed() > MAX_SYNC_UPDATE_AGE)
             });
