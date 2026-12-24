@@ -387,6 +387,10 @@ impl Session {
     /// Reset the host terminal state the session (or the pane app's own
     /// passthrough bytes) left borrowed, on every exit path.
     pub(super) fn restore_region(&self) {
+        // Ended while stopped: the terminal is someone else's by now.
+        if super::lifecycle::suspended() {
+            return;
+        }
         let reset = passthrough_exit_reset(
             conn::terminal_grid().0,
             has_custom_tab_stops(self.emulator.terminal()),

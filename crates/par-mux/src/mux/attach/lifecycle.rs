@@ -3,7 +3,7 @@
 //! host is never left in raw mode or with a report mode on.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 /// The termination signal that arrived, 0 while none has.
@@ -15,6 +15,58 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// The terminal has been given back for a stop: nothing may write to it.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
+/// Counts the terminal being taken again, so that a read can tell it
+/// failed because the client was stopped.
+static RESUMES: AtomicU32 = AtomicU32::new(0);
+
+/// From a SIGTSTP until the terminal is ours again, neither using it nor
+/// setting its modes may stop the process: a wrapper in the same group stops
+/// at once and gives the shell the terminal while the client is still
+/// handing it back. A read then fails instead, and a pending TERM or HUP
+/// still gets acted on.
+static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// The dispositions SIGTTIN and SIGTTOU had before being held.
+#[cfg(unix)]
+static HELD: [std::sync::atomic::AtomicUsize; 2] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+/// Whether a stop is being handled.
+pub(crate) fn stopping() -> bool {
+    HOLDING.load(Ordering::SeqCst)
+}
+
+/// Async-signal-safe: atomics and `signal` only.
+#[cfg(unix)]
+fn hold_background_stops() {
+    if HOLDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    for (held, signal) in HELD.iter().zip([libc::SIGTTIN, libc::SIGTTOU]) {
+        // SAFETY: installs no handler code.
+        let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
+        held.store(previous, Ordering::SeqCst);
+    }
+}
+
+fn release_background_stops() {
+    if !HOLDING.load(Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(unix)]
+    for (held, signal) in HELD.iter().zip([libc::SIGTTIN, libc::SIGTTOU]) {
+        // SAFETY: restores the disposition read when it was held.
+        unsafe { libc::signal(signal, held.load(Ordering::SeqCst)) };
+    }
+    HOLDING.store(false, Ordering::SeqCst);
+}
+
+pub(crate) fn resumes() -> u32 {
+    RESUMES.load(Ordering::SeqCst)
+}
+
 /// Whether to stop now; asking takes the request.
 pub(crate) fn take_stop() -> bool {
     STOP.swap(false, Ordering::Relaxed)
@@ -22,30 +74,34 @@ pub(crate) fn take_stop() -> bool {
 
 /// Whether the guards have already given the terminal back.
 pub(crate) fn suspended() -> bool {
-    SUSPENDED.load(Ordering::Relaxed)
+    SUSPENDED.load(Ordering::SeqCst)
 }
 
 /// What a stop leaves the client to do.
 pub(crate) enum Stopped {
     /// Set the terminal up again and repaint.
     SetUp,
-    /// Carry on: there is no terminal to set up.
+    /// Carry on: the request has no effect.
     CarryOn,
-    /// A termination signal arrived while stopped. Leave, writing nothing:
-    /// the terminal is no longer ours.
+    /// Leave, writing nothing: the terminal is no longer ours.
     End,
 }
 
 /// Give the terminal back with `leave`, stop, and return once the client is
-/// continued in the foreground or told to end.
+/// continued in the foreground or told to end. A client with no job-control
+/// shell above it keeps running, as the kernel would have it.
 pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
     use std::io::IsTerminal as _;
+    if orphaned_group() {
+        release_background_stops();
+        return Stopped::CarryOn;
+    }
     // Without a terminal on stdin nothing was set up, and entering raw mode
     // would reach for the controlling terminal instead.
     let terminal = std::io::stdin().is_terminal();
     if terminal {
         leave();
-        SUSPENDED.store(true, Ordering::Relaxed);
+        SUSPENDED.store(true, Ordering::SeqCst);
     }
     loop {
         // One that landed while the terminal was given back ends the client
@@ -53,24 +109,71 @@ pub(crate) fn stop(leave: impl FnOnce()) -> Stopped {
         if pending_signal().is_some() {
             return Stopped::End;
         }
-        // SIGSTOP, not SIGTSTP: the kernel discards the latter's default
-        // action in an orphaned process group, which a client a terminal
-        // runs directly is in.
+        // SIGSTOP, not SIGTSTP: the request was caught, and the group was
+        // just found able to be continued.
         #[cfg(unix)]
         let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGSTOP);
         if pending_signal().is_some() {
             return Stopped::End;
         }
         if !terminal {
-            return Stopped::CarryOn;
+            break;
         }
         // `bg` continues a job without the terminal: wait for `fg`.
         if in_foreground() {
             break;
         }
+        // No shell is left to bring it to the foreground.
+        if orphaned_group() {
+            return Stopped::End;
+        }
     }
-    SUSPENDED.store(false, Ordering::Relaxed);
+    if !terminal {
+        release_background_stops();
+        return Stopped::CarryOn;
+    }
+    RESUMES.fetch_add(1, Ordering::SeqCst);
+    SUSPENDED.store(false, Ordering::SeqCst);
+    release_background_stops();
     Stopped::SetUp
+}
+
+/// Whether no shell could continue this process group once stopped: none of
+/// its members' parents is in another group of the session. The walk goes up
+/// this process's own ancestors, past a wrapper in the same group.
+#[cfg(unix)]
+fn orphaned_group() -> bool {
+    // SAFETY: these only read process ids.
+    let (group, session, mut pid) = unsafe { (libc::getpgrp(), libc::getsid(0), libc::getppid()) };
+    // With no process table to walk, keep running.
+    let Ok(mut system) = sysinfo::System::new() else {
+        return true;
+    };
+    loop {
+        // SAFETY: as above; a process that is gone answers -1.
+        if pid <= 0 || unsafe { libc::getsid(pid) } != session {
+            return true;
+        }
+        // SAFETY: as above.
+        if unsafe { libc::getpgid(pid) } != group {
+            return false;
+        }
+        let id = sysinfo::Pid::from_u32(pid as u32);
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[id]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        pid = system
+            .process(id)
+            .and_then(|process| process.parent())
+            .map_or(0, |parent| parent.as_u32() as libc::pid_t);
+    }
+}
+
+#[cfg(not(unix))]
+fn orphaned_group() -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -107,6 +210,7 @@ fn install_signal_handlers() {
     }
 
     extern "C" fn record_stop(_: std::ffi::c_int) {
+        hold_background_stops();
         STOP.store(true, Ordering::Relaxed);
     }
 

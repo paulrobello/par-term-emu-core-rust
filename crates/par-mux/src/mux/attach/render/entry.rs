@@ -13,7 +13,12 @@ pub(crate) fn run_render_session(
     options: &crate::mux::attach::AttachOptions,
     client: &crate::mux::attach::ResolvedClient,
 ) -> std::process::ExitCode {
-    match render_session_inner(options, client) {
+    let outcome = render_session_inner(options, client);
+    // The terminal was given back for a stop: it gets nothing more.
+    if crate::mux::attach::lifecycle::suspended() {
+        return std::process::ExitCode::FAILURE;
+    }
+    match outcome {
         Ok(None) => std::process::ExitCode::SUCCESS,
         Ok(Some(EndReason::DaemonExited)) => {
             eprintln!("par-mux: daemon exited");
@@ -163,7 +168,7 @@ fn render_session_inner(
     // Host-side images outlive the alternate screen on some terminals:
     // delete them while the screen guard still holds the screen.
     let teardown = session.kitty.clear();
-    if !teardown.is_empty() {
+    if !teardown.is_empty() && !crate::mux::attach::lifecycle::suspended() {
         StdoutSink.write_raw(&teardown);
     }
     result

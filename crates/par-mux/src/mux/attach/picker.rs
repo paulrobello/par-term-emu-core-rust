@@ -247,6 +247,10 @@ pub(crate) fn run_picker(
             PickerStep::Abort => break None,
         }
     };
+    // Ended while stopped: the terminal is someone else's by now.
+    if super::lifecycle::suspended() {
+        return outcome;
+    }
     let _ = write!(out, "\r\x1b[{drawn}A\x1b[J");
     let _ = out.flush();
     outcome
@@ -335,6 +339,8 @@ pub(crate) fn terminal_chooser(rows: &[PickerRow]) -> Option<usize> {
             Ok(true) => {}
             // A stop request interrupts the wait; the flag says what to do.
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            // Or the read failed because the shell has the terminal already.
+            Err(_) if super::lifecycle::stopping() => continue,
             Err(_) => break PickerKey::Abort,
         }
         break match crossterm::event::read() {
