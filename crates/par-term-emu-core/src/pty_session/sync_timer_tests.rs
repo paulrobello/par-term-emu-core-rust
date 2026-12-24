@@ -135,3 +135,34 @@ fn a_later_update_is_not_released_at_an_earlier_deadline() {
     assert!(opened.elapsed() >= Duration::from_millis(950));
     assert!(session.content().contains("ONETWO"));
 }
+
+/// A marker inside a half-sent image or title would become part of it in a
+/// copy of the terminal. The screen is released; nothing is forwarded.
+#[test]
+fn a_release_does_not_cut_into_a_half_sent_string_sequence() {
+    let (session, feed, chunks) = fed_session();
+    feed.send(b"\x1b[?2026hHELD\x1b_Ga=T,f=32;AAAA").unwrap();
+    next(&chunks);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.content().contains("HELD") {
+        assert!(Instant::now() < deadline, "not released");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(chunks.recv_timeout(Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn closing_the_timer_ends_its_thread() {
+    let timer = Arc::new(super::sync_timer::SyncTimer::default());
+    let held = Arc::new(());
+    let in_thread = Arc::clone(&held);
+    timer.arm(Instant::now() + Duration::from_secs(600), move || {
+        let _ = &in_thread;
+    });
+    timer.close();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&held) > 1 {
+        assert!(Instant::now() < deadline, "the thread did not end");
+        std::thread::yield_now();
+    }
+}

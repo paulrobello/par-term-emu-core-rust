@@ -249,14 +249,20 @@ impl Applier {
             // this chunk found it over age.
             let held_until = term.held_update_since();
             forward = Cow::Borrowed(chunk);
+            // Never into an image or title half sent: the marker would
+            // become part of it. Never into any sequence while the program
+            // is still writing. A copy left holding follows its own age cap
+            // on the next output.
+            let open = term.unfinished_sequence();
+            let mid_string = matches!(
+                open.as_slice(),
+                [0x1b, b']' | b'P' | b'_' | b'^' | b'X', ..]
+            );
             if held_since.is_some_and(|since| {
                 held_until != Some(since)
-                    && (release
-                        // Between sequences only: the program is still
-                        // writing, and the marker would cut into what it
-                        // writes.
+                    && ((release && (matches!(input, Input::End) || !mid_string))
                         || (since.elapsed() > MAX_SYNC_UPDATE_AGE
-                            && term.unfinished_sequence().is_empty()
+                            && open.is_empty()
                             && term.unfinished_character().is_empty()))
             }) {
                 forward.to_mut().extend(term.update_release_bytes());
@@ -376,7 +382,9 @@ impl Applier {
             } else {
                 Vec::new()
             };
-            *last_damage_gen = damage_gen;
+            if !forward.is_empty() {
+                *last_damage_gen = damage_gen;
+            }
 
             batch
         }; // write guard (`term`) dropped here
@@ -416,7 +424,7 @@ impl Applier {
         if self.gate.retired.load(Ordering::SeqCst) {
             return false;
         }
-        {
+        if !forward.is_empty() || matches!(input, Input::Chunk(_)) {
             let damage_callback_guard = self.output_damage_callback.lock().clone();
             if let Some(ref callback) = damage_callback_guard {
                 super::isolate("output callback", || {
@@ -430,7 +438,9 @@ impl Applier {
             }
         }
 
-        super::notify_listeners(&self.output_listeners, &forward);
+        if !forward.is_empty() {
+            super::notify_listeners(&self.output_listeners, &forward);
+        }
 
         // ARC-001: deliver observer callbacks now that the write
         // guard is released, so slow/re-entrant observers don't
