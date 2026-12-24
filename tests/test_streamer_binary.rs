@@ -412,12 +412,12 @@ fn start(home: &std::path::Path, args: &[&str]) -> Child {
         .expect("start the server")
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("address")
-        .port()
+/// The port a server started with `--port 0` got, from its banner line. A port
+/// picked here and released could be taken before the server binds it.
+fn banner_port(line: &str) -> Option<String> {
+    let url = line.split_once("WebSocket URL: ")?.1;
+    let port = url.trim_end_matches("/ws").rsplit_once(':')?.1;
+    Some(port.to_string())
 }
 
 /// A named host must be listened on over HTTPS, not only over the others.
@@ -440,14 +440,13 @@ async fn https_listens_on_a_named_host() {
         .status()
         .expect("openssl");
     assert!(made.success(), "openssl made no certificate");
-    let port = free_port().to_string();
     let child = start(
         home.path(),
         &[
             "--host",
             "localhost",
             "--port",
-            &port,
+            "0",
             "--shell",
             "/bin/sh",
             "--enable-http",
@@ -462,12 +461,12 @@ async fn https_listens_on_a_named_host() {
     let (seen, banner) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if line.contains("Press Ctrl+C") {
-                let _ = seen.send(());
+            if let Some(port) = banner_port(&line) {
+                let _ = seen.send(port);
             }
         }
     });
-    banner
+    let port = banner
         .recv_timeout(Duration::from_secs(30))
         .expect("the banner");
     let address = format!("localhost:{port}");
@@ -726,12 +725,11 @@ async fn a_hash_shaped_clear_text_password_is_warned_about() {
         let home = tempfile::tempdir().expect("home");
         let file = home.path().join("password");
         std::fs::write(&file, format!("{value}\n")).expect("write");
-        let port = free_port().to_string();
         let child = start(
             home.path(),
             &[
                 "--port",
-                &port,
+                "0",
                 "--shell",
                 "/bin/sh",
                 "--enable-http",
@@ -763,6 +761,7 @@ async fn a_hash_shaped_clear_text_password_is_warned_about() {
             "no warning for a {value:.3} value:\n{log}"
         );
         assert!(!log.contains("notareal"), "the value was printed");
+        let port = log.lines().find_map(banner_port).expect("the port");
         let status = status_of(&port, "admin", value).await;
         assert!(status.contains("200"), "{status}");
     }
