@@ -96,6 +96,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cursor and palette), pointer shape, open hyperlink and title, and
   leaving render mode restores the cursor shape. `observe` and `control` on a
   terminal clear it before the seed and after a respawn.
+- par-mux attach: SIGTSTP (`kill -TSTP`) restores the terminal before the client
+  stops, and `fg` sets it up again and repaints, in passthrough, render mode and
+  the session picker.
+- A synchronized update that starts in the middle of a read holds the rest of
+  that read until the update ends. A DECRQM for mode 2026 sent behind the opener
+  in the same read answers reset, as it did across reads.
 - Snapshots keep hyperlinks, character sets and unfinished escape sequences. A
   pane restarted after a daemon restart starts with default modes, pen
   attributes and tab stops. The restore sequence no longer leaves history on
@@ -143,6 +149,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell integration: bash keeps an existing DEBUG trap and `PROMPT_COMMAND`
   hooks, nested shells keep their own prompt, and a command hidden from history
   is not named after an earlier one. zsh keeps all hooks under `ksharrays`.
+- The FFI guide no longer lists ABI 9 as unreleased.
 
 ## [0.102.0] - 2026-12-23
 
