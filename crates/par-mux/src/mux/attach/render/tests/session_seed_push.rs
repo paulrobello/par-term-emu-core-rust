@@ -92,6 +92,9 @@ fn seed_then_drain(tag: &str, script: FakeScript) -> WindowSession {
     session
         .seed(&mut conn, Some("%9"), &mut sink)
         .expect("the seed lands");
+    // The seed returns with its snapshot still owed, and the push can ride
+    // that reply: nothing before the reply says the push has arrived.
+    settle(&mut session, &mut conn);
     assert!(session.drain_pushes(&mut conn).is_continue());
     session
 }
