@@ -2539,7 +2539,16 @@ fn persist_worker_releases_each_state_after_its_write() {
         };
         tx.send((stamp, SaveOrigin::Command, state))
             .expect("worker owns the receiver");
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        // The worker merges states that queue behind each other, so the next
+        // one goes out only after this one was written.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while writes.load(Ordering::Relaxed) < stamp as usize {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "state {stamp} is written"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
     drop(tx);
     drop(exit_tx);

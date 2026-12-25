@@ -600,7 +600,25 @@ fn worktree_remove_force_closes_a_workspace_whose_checkout_is_gone() {
     // user's `rm -rf` of the checkout would.
     h.ok(&format!("kill-workspace -t {linked}"));
     let relinked = Harness::workspace_id(&h.ok(&format!("worktree-open -c {}", quoted(&checkout))));
-    std::fs::remove_dir_all(&checkout).unwrap();
+    // Windows refuses the delete while the new pane's process has the
+    // directory as its cwd, so end that process. Nothing reaps here, and
+    // the workspace stays.
+    {
+        let mut tree = h.tree.lock();
+        let session = tree.workspace(relinked).unwrap().sessions[0];
+        let window = tree.session(session).unwrap().windows[0];
+        for pane in tree.window(window).unwrap().panes() {
+            tree.pane_mut(pane).unwrap().kill().unwrap();
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Err(err) = std::fs::remove_dir_all(&checkout) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "delete the checkout: {err}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 
     let (ok, err) = h.run(&format!("worktree-remove -t {relinked}"));
     assert!(!ok && err.contains("checkout is missing"), "{err}");
