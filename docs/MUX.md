@@ -310,6 +310,7 @@ par-mux --cmd 'set-option exit-empty off'
 | Command failed (`%error`) | — | The daemon's error text | 1 |
 | Empty command (nothing to send) | — | `par-mux: empty command` | 2 |
 | No daemon owns the socket | — | `no daemon running on <path>` | 1 |
+| No reply before the command was sent (the budget ran out on the connection's first exchange) | — | `command prelude failed: no reply block within <N>ms; command not sent`, then `; the daemon is alive but slow` when it answered a liveness probe during the wait, or `; the daemon answered nothing, so it may be hung or stopped` | 2 |
 | Transport failure after connecting (no reply block within the budget, or the connection closed) | — | `<command> failed: <I/O error>`; a timeout adds `; the daemon may have run it, so check before retrying` | 2 |
 | Target is a pane endpoint (`--pane-endpoints` daemon) | — | `this pane has hook-only access; start the daemon with --expose-control-socket` | 1 |
 

@@ -81,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- par-mux: commands and new connections no longer wait for the sidebar's
+  `git status` reads. With many workspaces on a busy host they missed the 10 s
+  reply limit.
+- par-mux: a command that was not sent in time says whether the daemon is alive
+  but slow or answers nothing.
 - PTY on Linux: closing a session whose program is not reading its input no
   longer takes 2 s.
 - par-mux on Windows: a restored pane keeps its saved screen. The new shell's

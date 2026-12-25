@@ -70,23 +70,44 @@ pub(crate) fn reset_cache() {
 }
 
 /// One refresher pass over the live badge dirs of `tree`: [`refresh_due`]
-/// without its wait, for the tests that drive the pass directly.
+/// without its wait, for the tests that drive the pass directly. They hold
+/// the tree for its whole length, which the daemon must not.
 #[cfg(test)]
 pub(crate) fn refresh_known_badges(tree: &crate::mux::tree::MuxTree, ttl: Duration) {
-    let _ = refresh_due(tree, ttl);
+    let _ = refresh_dirs(&badge_dirs(tree), ttl);
 }
 
 /// The refresher's pass: [`refresh_dirs`] over the live badge dirs of
-/// `tree` (a brief lock) — the workspace's displayed chain, one badge for
-/// what is on screen.
-pub(crate) fn refresh_due(tree: &crate::mux::tree::MuxTree, ttl: Duration) -> Option<Duration> {
-    let dirs: Vec<PathBuf> = badge_sources(tree)
+/// `tree` — the workspace's displayed chain, one badge for what is on
+/// screen. The tree is locked only to list the dirs: every command and new
+/// connection waits for that lock, and a git read takes up to
+/// [`GIT_TIMEOUT`] per workspace.
+pub(crate) fn refresh_due(
+    tree: &parking_lot::Mutex<crate::mux::tree::MuxTree>,
+    ttl: Duration,
+) -> Option<Duration> {
+    refresh_due_with(tree, ttl, resolve)
+}
+
+/// [`refresh_due`] over the git read `read`, a test's own in place of
+/// [`resolve`].
+fn refresh_due_with(
+    tree: &parking_lot::Mutex<crate::mux::tree::MuxTree>,
+    ttl: Duration,
+    read: impl Fn(&Path) -> Option<GitBadge>,
+) -> Option<Duration> {
+    let dirs = crate::mux::tree::with_tree(tree, badge_dirs);
+    refresh_dirs_with(&dirs, ttl, read)
+}
+
+/// The directory each workspace's badge is read in.
+fn badge_dirs(tree: &crate::mux::tree::MuxTree) -> Vec<PathBuf> {
+    badge_sources(tree)
         .into_iter()
         .filter_map(|(_, cwd, launch)| {
             badge_dir(cwd.as_deref(), launch.as_deref()).map(|dir| dir.to_path_buf())
         })
-        .collect();
-    refresh_dirs(&dirs, ttl)
+        .collect()
 }
 
 /// Run the bounded git reads for every dir whose entry is older than `ttl`
@@ -99,7 +120,16 @@ pub(crate) fn refresh_due(tree: &crate::mux::tree::MuxTree, ttl: Duration) -> Op
 /// are not in a repository never wakes for badges, and one that shows
 /// badges wakes once per `ttl`, not on a tick. Runs on the refresher
 /// thread and in the tests; never on a reply path.
+#[cfg(test)]
 pub(crate) fn refresh_dirs(dirs: &[PathBuf], ttl: Duration) -> Option<Duration> {
+    refresh_dirs_with(dirs, ttl, resolve)
+}
+
+fn refresh_dirs_with(
+    dirs: &[PathBuf],
+    ttl: Duration,
+    read: impl Fn(&Path) -> Option<GitBadge>,
+) -> Option<Duration> {
     let mut next: Option<Duration> = None;
     for dir in dirs {
         let fresh_at = cache()
@@ -110,8 +140,7 @@ pub(crate) fn refresh_dirs(dirs: &[PathBuf], ttl: Duration) -> Option<Duration> 
         let left = match fresh_at {
             Some(at) => ttl.saturating_sub(at.elapsed()),
             None => {
-                // The git read runs with no lock held.
-                let badge = resolve(dir);
+                let badge = read(dir);
                 cache().lock().insert(
                     dir.clone(),
                     CacheEntry {
@@ -167,7 +196,7 @@ pub(crate) fn spawn_badge_refresher(
             });
             let wait = match settings {
                 Some((true, ttl)) => {
-                    refresh_due(&tree.lock(), ttl).unwrap_or(crate::mux::background::PARKED)
+                    refresh_due(&tree, ttl).unwrap_or(crate::mux::background::PARKED)
                 }
                 _ => crate::mux::background::PARKED,
             };
@@ -568,9 +597,30 @@ mod tests {
     fn the_refresher_has_no_deadline_without_a_live_badge_dir() {
         let empty: Vec<PathBuf> = Vec::new();
         assert_eq!(refresh_dirs(&empty, DUE_TTL), None);
-        let tree =
-            crate::mux::tree::MuxTree::new(Box::new(crate::mux::pane::ShellPaneFactory::default()));
+        let tree = parking_lot::Mutex::new(crate::mux::tree::MuxTree::new(Box::new(
+            crate::mux::pane::ShellPaneFactory::default(),
+        )));
         assert_eq!(refresh_due(&tree, DUE_TTL), None);
+    }
+
+    /// The daemon answers while a badge's git read runs: the read holds no
+    /// tree lock, which every new connection takes before its first reply.
+    #[cfg(unix)]
+    #[test]
+    fn a_badge_read_leaves_the_tree_unlocked() {
+        let _turn = CACHE_TURN.lock();
+        reset_cache();
+        let mut tree =
+            crate::mux::tree::MuxTree::new(Box::new(crate::mux::pane::ShellPaneFactory::default()));
+        tree.new_session("badges", 80, 24).unwrap();
+        let tree = parking_lot::Mutex::new(tree);
+        let reads = std::cell::Cell::new(0);
+        let next = refresh_due_with(&tree, DUE_TTL, |_| {
+            assert!(tree.try_lock().is_some(), "the read holds the tree lock");
+            reads.set(reads.get() + 1);
+            None
+        });
+        assert_eq!((reads.get(), next), (1, Some(DUE_TTL)));
     }
 
     /// A live badge dir with no entry, or an expired one, is read now and

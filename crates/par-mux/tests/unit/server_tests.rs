@@ -701,6 +701,44 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
     assert!(saw_exit, "the attached client receives %exit");
 }
 
+/// The command client's liveness probe (`LIVENESS_LINE` in the binary's
+/// `runners.rs`) is answered while another thread holds the tree, which is
+/// what tells a slow daemon from a hung one.
+#[cfg(unix)]
+#[test]
+fn the_liveness_line_is_answered_while_the_tree_is_locked() {
+    use crate::mux::ipc::connect_local_stream;
+
+    let dir = temp_dir();
+    let path = dir.path().join("liveness.sock");
+    let server = MuxServer::bind(&path).expect("bind");
+    let tree = Arc::clone(&server.tree);
+    std::thread::spawn(move || server.run());
+
+    let ask = || {
+        let (tx, rx) = channel();
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let mut stream = BufReader::new(connect_local_stream(&path).expect("connects"));
+            writeln!(stream.get_mut(), "{{\"id\":\"liveness\"}}").expect("write");
+            let mut line = String::new();
+            let _ = stream.read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+    };
+    // The daemon takes the tree lock once as it starts to serve.
+    ask().expect("the daemon serves");
+
+    let held = tree.lock();
+    let reply = ask();
+    drop(held);
+    assert!(
+        reply.as_ref().is_ok_and(|r| r.contains("error")),
+        "{reply:?}"
+    );
+}
+
 /// Card 01a1764da374: a client that stops draining its socket must not
 /// freeze the background cadence. The slow client registers, then never
 /// reads again while a pane floods `%output` at it — its writer wedges in

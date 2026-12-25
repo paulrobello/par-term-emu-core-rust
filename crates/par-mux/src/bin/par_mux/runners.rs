@@ -73,50 +73,64 @@ fn run_command_budgeted(
     command: &str,
     default_budget: Option<std::time::Duration>,
 ) -> std::process::ExitCode {
-    use std::process::ExitCode;
+    match command_output(path, command, default_budget) {
+        Ok(text) => emit_stdout(&text),
+        Err((code, message)) => {
+            eprintln!("par-mux: {message}");
+            std::process::ExitCode::from(code)
+        }
+    }
+}
+
+/// What [`run_command`] prints: the reply as stdout text, or the exit code
+/// and the message that says why there is none.
+fn command_output(
+    path: &std::path::Path,
+    command: &str,
+    default_budget: Option<std::time::Duration>,
+) -> Result<String, (u8, String)> {
     if command.trim().is_empty() {
-        eprintln!("par-mux: empty command");
-        return ExitCode::from(2);
+        return Err((2, "empty command".into()));
     }
     // The wire is line-based: a newline would end this command and start
     // another, so text forwarded through a payload could run `kill-server`.
     if command.contains(['\n', '\r']) {
-        eprintln!(
-            "par-mux: command contains a newline; one invocation carries one command (type \
+        return Err((
+            2,
+            "command contains a newline; one invocation carries one command (type \
              multi-line text one line per send-keys, or as bytes with -H)"
-        );
-        return ExitCode::from(2);
+                .into(),
+        ));
     }
     if command.trim() == "help" {
         let names = par_mux::mux::command::command_names();
-        return emit_stdout(&format!("{}\n", names.join("\n")));
+        return Ok(format!("{}\n", names.join("\n")));
     }
-    let mut client = match par_mux::mux::MuxClient::connect(path) {
-        Ok(client) => client,
-        Err(err) => {
-            eprintln!(
-                "par-mux: no daemon running on {} ({err}) — start one with `par-mux` (or \
+    let mut client = par_mux::mux::MuxClient::connect(path).map_err(|err| {
+        (
+            1,
+            format!(
+                "no daemon running on {} ({err}) — start one with `par-mux` (or \
                  `par-mux --socket {}` for this socket)",
                 path.display(),
                 path.display()
-            );
-            return ExitCode::from(1);
-        }
-    };
+            ),
+        )
+    })?;
     client.discard_notifications();
     let budget = par_mux::mux::command::reply_timeout(command)
         .or(default_budget)
         .unwrap_or(par_mux::mux::client::REPLY_TIMEOUT);
     let deadline = std::time::Instant::now() + budget;
     let remaining = || deadline.saturating_duration_since(std::time::Instant::now());
+    let liveness = LivenessProbe::start(path, budget);
     match client.send_checked_timeout(par_mux::mux::client::COMMAND_ONLY_PRELUDE, remaining()) {
         Ok(reply) if reply.ok => {}
         Ok(reply) => {
-            eprintln!(
-                "par-mux: command prelude rejected: {}",
-                reply.body.join("\n")
-            );
-            return ExitCode::from(1);
+            return Err((
+                1,
+                format!("command prelude rejected: {}", reply.body.join("\n")),
+            ));
         }
         Err(err) => {
             // A close without a framed reply names itself: the probe
@@ -132,34 +146,43 @@ fn run_command_budgeted(
             ) {
                 match prelude_refusal(path, remaining()) {
                     Some(PreludeRefusal::HookOnly) => {
-                        eprintln!(
-                            "par-mux: this pane has hook-only access; start the daemon with \
+                        return Err((
+                            1,
+                            "this pane has hook-only access; start the daemon with \
                              --expose-control-socket"
-                        );
-                        return ExitCode::from(1);
+                                .into(),
+                        ));
                     }
                     Some(PreludeRefusal::Capacity(line)) => {
                         let text = line.trim();
                         let text = text.strip_prefix("{\"error\":\"").unwrap_or(text);
                         let text = text.strip_suffix("\"}").unwrap_or(text);
-                        eprintln!("par-mux: {text}");
-                        return ExitCode::from(1);
+                        return Err((1, text.to_string()));
                     }
                     None => {}
                 }
             }
-            eprintln!("par-mux: command prelude failed: {err}; command not sent");
-            return ExitCode::from(2);
+            let found = if err.kind() == std::io::ErrorKind::TimedOut {
+                liveness.verdict()
+            } else {
+                ""
+            };
+            return Err((
+                2,
+                format!("command prelude failed: {err}; command not sent{found}"),
+            ));
         }
     }
     let remaining = remaining();
     if remaining.is_zero() {
-        eprintln!("par-mux: reply budget expired during the command prelude; command not sent");
-        return ExitCode::from(2);
+        return Err((
+            2,
+            format!("reply budget expired during the command prelude; command not sent{ALIVE}"),
+        ));
     }
-    let reply = match client.send_checked_timeout(command, remaining) {
-        Ok(reply) => reply,
-        Err(err) => {
+    let reply = client
+        .send_checked_timeout(command, remaining)
+        .map_err(|err| {
             // Only the command name: arguments may carry set-environment
             // values, which can be secrets.
             let name = command.split_whitespace().next().unwrap_or_default();
@@ -170,15 +193,76 @@ fn run_command_budgeted(
             } else {
                 ""
             };
-            eprintln!("par-mux: {name} failed: {err}{late}");
-            return ExitCode::from(2);
-        }
-    };
+            (2, format!("{name} failed: {err}{late}"))
+        })?;
     if !reply.ok {
-        eprintln!("par-mux: {}", reply.body.join("\n"));
-        return ExitCode::from(1);
+        return Err((1, reply.body.join("\n")));
     }
-    emit_stdout(&body_text(&reply.body))
+    Ok(body_text(&reply.body))
+}
+
+/// The two endings of a "command not sent" message.
+const ALIVE: &str = "; the daemon is alive but slow";
+const SILENT: &str = "; the daemon answered nothing, so it may be hung or stopped";
+
+/// The liveness probe's line: a hook frame with no method. Every daemon
+/// refuses it with one JSON line, before it takes any lock a slow command
+/// can hold.
+const LIVENESS_LINE: &str = "{\"id\":\"liveness\"}";
+
+/// Tells a slow daemon from a silent one while a command waits. It asks on
+/// a connection of its own once half the budget has passed, so its answer
+/// is in by the time the command gives up and it needs no time of its own.
+/// Dropped earlier, it never connects.
+struct LivenessProbe {
+    answered: std::sync::mpsc::Receiver<()>,
+    _waiting: std::sync::mpsc::Sender<()>,
+}
+
+impl LivenessProbe {
+    fn start(path: &std::path::Path, budget: std::time::Duration) -> Self {
+        use std::io::{BufRead as _, Write as _};
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        let (answer, answered) = channel();
+        let (waiting, given_up) = channel::<()>();
+        let path = path.to_path_buf();
+        // A thread that cannot start leaves the daemon unproven: silent.
+        let _ = std::thread::Builder::new()
+            .name("par-mux-liveness".into())
+            .spawn(move || {
+                if given_up.recv_timeout(budget / 2) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+                let Ok(mut stream) = par_mux::mux::connect_local_stream(&path) else {
+                    return;
+                };
+                if writeln!(stream, "{LIVENESS_LINE}")
+                    .and_then(|()| stream.flush())
+                    .is_err()
+                {
+                    return;
+                }
+                let mut line = String::new();
+                if std::io::BufReader::new(stream)
+                    .read_line(&mut line)
+                    .is_ok_and(|n| n > 0)
+                {
+                    let _ = answer.send(());
+                }
+            });
+        Self {
+            answered,
+            _waiting: waiting,
+        }
+    }
+
+    fn verdict(&self) -> &'static str {
+        match self.answered.try_recv() {
+            Ok(()) => ALIVE,
+            Err(_) => SILENT,
+        }
+    }
 }
 
 /// The reply body as stdout text: one newline-terminated line per body
@@ -853,11 +937,44 @@ mod run_command_tests {
             "a reply past the budget fails the command"
         );
         std::thread::sleep(NO_RESEND_GRACE);
+        let mut lines = daemon.lines();
+        lines.retain(|line| line != LIVENESS_LINE);
         assert_eq!(
-            daemon.lines(),
+            lines,
             [PRELUDE, command],
             "the command reaches the daemon exactly once"
         );
+    }
+
+    /// A command that was not sent says whether the daemon is slow or
+    /// silent: one stand-in answers the liveness line and never the prelude,
+    /// the other answers nothing.
+    #[test]
+    fn an_unsent_command_names_a_slow_daemon_and_a_silent_one() {
+        let hold = || std::thread::sleep(Duration::from_secs(30));
+        let slow = FakeDaemon::start("slow", false, move |_, line, mut reader| {
+            if line == LIVENESS_LINE {
+                let _ = writeln!(reader.get_mut(), "{{\"error\":\"missing params\"}}");
+            }
+            hold();
+        });
+        let silent = FakeDaemon::start("mute", false, move |_, _, _reader| hold());
+
+        for (daemon, ending) in [(&slow, ALIVE), (&silent, SILENT)] {
+            let started = std::time::Instant::now();
+            let (code, message) =
+                command_output(&daemon.path, "list-panes", Some(TEST_BUDGET)).unwrap_err();
+            assert_eq!(code, 2);
+            assert!(
+                message.ends_with(&format!("command not sent{ending}")),
+                "{message}"
+            );
+            assert!(
+                started.elapsed() < TEST_BUDGET * 3,
+                "the probe adds no wait"
+            );
+            assert_eq!(daemon.lines(), [PRELUDE, LIVENESS_LINE]);
+        }
     }
 
     /// PM-047: `status` against a daemon that never answers waited the full
