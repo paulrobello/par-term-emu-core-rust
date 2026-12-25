@@ -2,7 +2,7 @@
 
 Comprehensive internal architecture documentation for par-term-emu-core-rust, a high-performance terminal emulator library written in Rust with Python bindings.
 
-> **Last verified against v0.101.0 (2026-12-22).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
+> **Last verified against v0.103.0 (2026-12-25).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
 
 ## Table of Contents
 
@@ -331,7 +331,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - `test_wait.rs` - load-independent test waits shared by the lib's unit tests and the `tests/` integration suites (test-only, never part of the published API)
 
   The directory is authoritative: `ls crates/par-mux/src/mux/` for the current set.
-- `attach/` - the `par-mux attach` client (feature `attach`). Shared by both phases: `mod.rs`, `conn.rs` (`AttachConn`, the connection layer), `panels.rs` (overlay and sidebar composition, help rows, prompts, pickers), `prefs.rs` (the persisted side-panel state, `client-state.json`), `picker.rs` (the target-less session picker, `[client] session-picker`; runs before either attach mode), `settings_write.rs` (the settings dialog's in-place `config.toml` writes), `sound.rs` (agent state-change sounds, `[ui.sound]`), `text_input.rs` (IME/CJK input and display-width helpers for the client's own consumers), `targets.rs` (prefix/chord parsing and `-t` target resolution). Phase A (passthrough) keeps the host terminal as the emulator: `pump.rs`, `actions.rs`, `navigate.rs`, `status_row.rs`. Phase B (render mode) runs a core `Terminal` per pane and paints a ratatui buffer: `input.rs` (stdin parse and re-encode), `layout.rs` (client-side layout parser), `status.rs`, `tabs.rs`, and `render/`:
+- `attach/` - the `par-mux attach` client (feature `attach`). Shared by both phases: `mod.rs`, `conn.rs` (`AttachConn`, the connection layer), `panels.rs` (overlay and sidebar composition, help rows, prompts, pickers), `prefs.rs` (the persisted side-panel state, `client-state.json`), `picker.rs` (the target-less session picker, `[client] session-picker`; runs before either attach mode), `settings_write.rs` (the settings dialog's in-place `config.toml` writes), `sound.rs` (agent state-change sounds, `[ui.sound]`), `text_input.rs` (IME/CJK input and display-width helpers for the client's own consumers), `targets.rs` (prefix/chord parsing and `-t` target resolution). Phase A (passthrough) keeps the host terminal as the emulator: `pump.rs`, `keys.rs` (finds prefix chords in the stdin stream), `reporting.rs` (what each pane asked the host to report, across a pane switch), `actions.rs`, `navigate.rs`, `status_row.rs`. Phase B (render mode) runs a core `Terminal` per pane and paints a ratatui buffer: `input.rs` (stdin parse and re-encode), `layout.rs` (client-side layout parser), `status.rs`, `tabs.rs`, and `render/`:
   - `render/mod.rs` - the pane renderer type and its frame-cadence damage diffing
   - `render/geometry.rs` - the frame chrome layout: the one owner of how the host grid divides into tab strip, status bar, side panel, and pane content area (host/frame/content coordinate spaces)
   - `render/renderer.rs` - painting: per-pane grids, dividers, pane boxes, the modal overlay, the stdout flush sink
@@ -360,7 +360,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - **WebSocket-based terminal streaming with Protocol Buffers**
 - **Submodules**:
   - `mod.rs` - Core streaming types
-  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`), `page_session.rs` (the page-login session cookie for the WebSocket under HTTP Basic Auth), `busy_ids.rs` (session ids whose teardown is still pending)
+  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`), `page_session.rs` (the page-login session cookie for the WebSocket under HTTP Basic Auth), `busy_ids.rs` (session ids whose teardown is still pending), `stall.rs` (ends a connection whose socket makes no progress), `verify.rs` (password verification off the runtime workers, a bounded number at a time)
   - `config.rs` - `StreamingConfig` and TLS/auth configuration (ARC-004)
   - `session.rs` - Multi-session lifecycle management and idle-session reaping (ARC-004); `build_connect_message()` assembles `Connected`
   - `rate_limit.rs` - Per-session input rate limiting (ARC-004)
@@ -432,7 +432,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - Pane output management
 
 **PTY Support**
-- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `coprocess.rs` (forwarding to `CoprocessManager`), `tests.rs` (PTY unit tests)
+- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `sync_timer.rs` (wakes the release of an overdue synchronized update), `coprocess.rs` (forwarding to `CoprocessManager`), `tests.rs` (PTY unit tests)
 - `pty_error.rs` - PTY-specific error types
 - `badge.rs` - iTerm2 OSC 1337 SetBadgeFormat parsing and badge format evaluation
 
@@ -1083,7 +1083,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 
 **Core dependencies:**
 - `pyo3` - Python bindings (optional, feature-gated; uses `multiple-pymethods` to allow the split `*_api.rs` impl blocks)
-- `par-term-emu-derive` (path `derive/`) - Local proc-macro crate: `#[pyo3_get_all]` for the Python data classes (ARC-014) and `ProtoConvert` for the streaming conversions (ARC-006)
+- `par-term-emu-derive` (path `derive/`) - Local proc-macro crate: `#[pyo3_get_all]` for the Python data classes (ARC-014) and `ProtoConvert` for the streaming conversions (ARC-006); built on `syn`, `quote` and `proc-macro2`
 - `vte` - ANSI parser
 - `unicode-width` - Character width calculation
 - `portable-pty` - PTY support
@@ -1091,6 +1091,8 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `bitflags` - Bit flag management
 - `regex` - Regular expression support
 - `serde` + `serde_json` + `serde_yaml_ng` - Serialization support
+- `parking_lot` - Locks without poisoning (the PTY session's `RwLock<Terminal>`, the mux tree)
+- `log` - Logging facade
 - `lru`, `memchr`, `percent-encoding`, `smallvec`, `unicode-normalization`, `unicode-segmentation`, `url` - General-purpose helpers: LRU caches, fast substring search, URL parsing and percent-encoding, small-vector spill, and the Unicode segmentation/normalization behind the grapheme, width, and normalization config modules
 
 **Screenshot/rendering support:**
@@ -1101,7 +1103,8 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `tokio` - Async runtime with full features
 - `tokio-tungstenite` - WebSocket support
 - `axum` - Web framework with WebSocket support
-- `tower-http` - HTTP middleware (fs, trace, cors)
+- `tower` + `tower-http` - HTTP middleware (fs, trace, cors)
+- `tikv-jemallocator` - Allocator for the server (feature `jemalloc`, not on MSVC)
 - `futures-util` - Future utilities
 - `uuid` - UUID generation with v4 and serde support
 - `clap` - CLI parsing with derive feature (binary-only, via `streaming-bin`)
@@ -1136,6 +1139,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 
 **Development dependencies:**
 - `pyo3` (features: auto-initialize) - Python test support
+- `criterion` - Benchmarks (`make bench`)
 - `proptest` - Property-based testing framework
 - `tempfile` - Temporary file management for tests
 
@@ -1233,7 +1237,7 @@ graph TD
 
 ### CI/CD Pipeline
 
-The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; this is a summary. It triggers on `pull_request` and `workflow_dispatch`. Pull requests run a reduced matrix (Ubuntu, Python 3.14), and a manual dispatch runs the full matrix (Ubuntu, macOS, Windows, Python 3.12 to 3.14). Every job depends on Version Check, which runs first.
+The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; this is a summary. It triggers on `pull_request` and `workflow_dispatch`. Pull requests run a reduced matrix (Ubuntu, Python 3.14), and a manual dispatch runs the full matrix (Ubuntu, macOS, Windows, Python 3.12 to 3.14) unless its `os-scope` input names one platform. Every job depends on Version Check, which runs first.
 
 #### Version Check Job
 - **Platform:** Ubuntu only
@@ -1247,7 +1251,7 @@ The project uses GitHub Actions. `.github/workflows/ci.yml` is authoritative; th
   4. Python tests: `pytest tests/ -v --timeout=5 --timeout-method=thread`, with the PTY family excluded (`test_pty.py`, `test_ioctl_size.py`, `test_pty_resize_sigwinch.py`, `test_nested_shell_resize.py`, `test_pty_screenshot.py`) because hosted runners hang on PTY I/O
 
 #### Mux Test Job
-- **Purpose:** The multiplexer suites, run serialized with `cargo nextest --profile ci`
+- **Purpose:** The multiplexer suites, run with `cargo nextest --profile ci` at a bounded concurrency (8 tests at once from `.config/nextest.toml`; the `par-mux` suite uses 4)
 - **Steps:** build the headless `sim` profile and assert it pulls no runtime, auth, or protobuf dependencies; run the full `par-mux` member suite with `attach`; run the root with the mux re-export on; run the `par-term-emu-core` member under the mux feature set; run the mux-backed streaming tests (the `src/streaming` modules in the Makefile's `MUX_STREAMING_TESTS`)
 
 #### Lint Job

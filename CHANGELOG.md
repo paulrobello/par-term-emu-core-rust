@@ -7,74 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-25
+
 ### Breaking
 - Python: `set_event_subscription` raises `ValueError` on an unknown event kind,
   which used to be ignored. `None` now clears the filter, as documented; it used
-  to block every event.
+  to block every event. (`f92a7d4`)
 - `all_graphics()` (Rust), `graphics()` (Python) and `graphics_count()` (both)
-  cover only the images of the active screen.
+  cover only the images of the active screen. (`9eaad09`)
 - `par-term-streamer`: macro viewers are always read-only, and `--read-write` is
-  ignored with `--macro-file`.
+  ignored with `--macro-file`. (`ec479b4`)
 - Macro text with a `+` that is not a known chord, such as `cmd+c` or `a+b`, is
   typed literally instead of becoming its last character. `ctrl++` and `alt++`
   press `+`. Keys that share a timestamp are typed back to back, without the
-  10 ms gap.
+  10 ms gap. (`5bdbd68`)
 - par-mux: `--restart --state-dir DIR` is refused, before anything stops, when
   the macOS launchd job is running a daemon that uses another directory or does
   not say which it uses. The job restarts with its own command line, so the flag
-  used to be dropped.
+  used to be dropped. (`85ea622`, `3a81cf2`)
 
 ### Security
 - An in-stream RIS, a control byte inside `ESC ]` or back-to-back OSCs could
   disable the OSC size cap and let program output grow memory without limit. An
-  over-cap OSC no longer drops or truncates a neighbouring one.
+  over-cap OSC no longer drops or truncates a neighbouring one. (`2d9869e`,
+  `e5eb7ed`)
 - REP (`CSI n b`) repeats at most one screenful (columns x rows) per sequence,
   and the CHT and CBT loops stop at the width. One 16 KiB read could hold the
-  terminal lock for seconds.
+  terminal lock for seconds. (`268ccdc`)
 - Device-query replies no longer block the PTY reader thread when the child is
   not reading its input. Replies past 1 MiB of backlog are dropped and logged.
+  (`c24d638`, `986e272`, `2d3c187`)
 - Shell integration: directory names and command lines can no longer inject
   escape sequences (OSC 7 paths are percent-encoded), and the fish prompt is no
-  longer passed through `printf %b`.
+  longer passed through `printf %b`. (`623adf2`, `9031f3a`, `0d27ea1`)
 - Snapshots carry the OSC 8 link table, so restored link text cannot open a URL
-  that a later program registered.
-- The PTY spawn log redacts secrets passed as `--option=NAME=value`.
+  that a later program registered. (`f00c418`)
+- The PTY spawn log redacts secrets passed as `--option=NAME=value`. (`d7cbc58`)
 - Streaming: a viewer whose socket accepts no bytes for the keepalive deadline
   is dropped (at most 60 s; 30 s with keepalive off; 2 s once the server is
-  shutting down). A slow viewer that keeps reading stays.
+  shutting down). A slow viewer that keeps reading stays. (`05776b5`)
 - Streaming: password hashes are verified off the async runtime, on at most half
   the cores at once, and a wrong user name costs the same as a wrong password.
+  (`2e87b2a`, `f4196cd`, `4fda56b`, `12510b6`)
 - Streaming: without authentication, `/sessions` on a loopback bind refuses a
   foreign `Host`, closing a DNS-rebinding read of the session list. A same-host
   reverse proxy that forwards its public `Host` gets 403 there, as it already
-  did for static files.
+  did for static files. (`f648d59`)
 - Streaming: the session id `metadata` is reserved for `?metadata=1`
-  connections.
+  connections. (`fef71bf`)
 - Streaming: `viewer_identity` changes are bounded per connection, the image
   bytes a session holds for lagging viewers are bounded, and `u16` wire fields
-  above 65535 saturate instead of wrapping to small values.
+  above 65535 saturate instead of wrapping to small values. (`987039b`,
+  `e185064`, `667ce19`, `cc4e503`)
 - par-mux: every reply line counts against the client's reply limit, a FIFO in
   the state directory can no longer hang startup or saving, and a pane accepts
-  reports from at most 32 sources until its claim is released.
+  reports from at most 32 sources until its claim is released. (`003361c`,
+  `675d057`, `c3358ec`, `648265b`)
 - par-mux attach: passthrough no longer deletes a temp-file image before the
   host terminal reads it. It reads the image too, so its cursor follows, and
-  leaves the file in place.
+  leaves the file in place. (`2d939a7`, `67fd140`, `d67cb4e`)
 
 ### Changed
 - Output callbacks and output listeners can receive a `CSI ? 2026 l` the
   program did not write, followed by any sequence it interrupts, possibly from
   another thread than the reader, when a synchronized update is shown without
-  its end marker.
+  its end marker. (`5c2aa0a`, `e77be85`, `8bb5cd0`, `2d371c2`, `66af3c7`)
 - `StreamingServer::set_theme` (Rust) also updates existing sessions, so
-  `--theme` reaches viewers in macro mode.
+  `--theme` reaches viewers in macro mode. (`5d08349`)
 - Streaming: a password file or `--http-password` value that looks like a hash
   in an unsupported format is still used as clear text, and now logs a warning.
+  (`71ca8c0`)
 - Streaming: `--system-stats-interval` is held between 1 second and 24 hours.
+  (`6b88602`)
 - Streaming: CSP connect origins refuse `;` and non-ASCII characters (give the
   punycode form). Such an origin set by an embedder is dropped with a warning
-  instead of panicking every response.
+  instead of panicking every response. (`567c65b`)
 - Streaming: a `?preset=` connection with an invalid `session` id gets its own
-  session instead of joining `default`.
+  session instead of joining `default`. (`63f5ab9`)
 
 ### Added
 - Rust: `PtySession::input_writer()`, a writer that follows respawns, and
@@ -83,93 +92,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - par-mux: commands and new connections no longer wait for the sidebar's
   `git status` reads. With many workspaces on a busy host they missed the 10 s
-  reply limit.
+  reply limit. (`3008d6d`)
 - par-mux: a command that was not sent in time says whether the daemon is alive
-  but slow or answers nothing.
+  but slow or answers nothing. (`3008d6d`)
 - PTY on Linux: closing a session whose program is not reading its input no
-  longer takes 2 s.
+  longer takes 2 s. (`10df8f8`)
 - par-mux on Windows: a restored pane keeps its saved screen. The new shell's
-  first paint erased it; it now returns in the pane's scrollback.
+  first paint erased it; it now returns in the pane's scrollback. (`3beee4d`)
 - Streaming on Windows: a viewer that reads a large frame slowly is no longer
-  dropped while it is still reading.
+  dropped while it is still reading. (`8157097`)
 - The screen replay carries drop-target reporting (DECSET 2032). A viewer or
   client that connected after the program turned it on ignored dropped files.
+  (`155c6f9`)
 - par-mux: `--stop` and `--restart` work on Windows again. Since 0.100.0 they
-  failed with `named pipes do not support I/O timeouts`.
+  failed with `named pipes do not support I/O timeouts`. (`5848161`)
 - An unclosed synchronized update is shown after about 1 s, for par-mux panes,
-  attach clients, streamer sessions and mirrors.
+  attach clients, streamer sessions and mirrors. (`25805e5`, `3181fce`,
+  `dfbc6b3`)
 - par-mux: fixed a daemon deadlock when an attach replay raced a client
-  registration.
+  registration. (`42770d6`)
 - par-mux: a relative `resize-pane` could store an unreadable split ratio and
   lose the session tree on the next start. Damaged ratios are repaired on load.
+  (`9d59fdb`)
 - par-mux: `--restart --state-dir` through Par-mux.app no longer stops the
-  daemon without starting a new one.
+  daemon without starting a new one. (`3ed7156`, `dcbff51`)
 - par-mux: large trees no longer restore with dead panes under a low descriptor
   limit. A pane replaced by `respawn-pane` or `load-layout -f` keeps its hook
   endpoint, `load-layout` keeps the event ring and id counters, saves cannot
   apply out of order, a failed create leaves no empty workspace, and
-  `select-layout` accepts a quoted target.
+  `select-layout` accepts a quoted target. (`ae28ed9`, `d18b4fd`, `8b2754e`,
+  `5686be8`, `69a7150`, `e1c87c1`, `5a1a390`)
 - par-mux attach: prefix chords work when the host sends them as key reports. A
   pane's keyboard reporting survives resizes and follows passthrough pane
   switches, the passthrough status row leaves the pane's scroll region and saved
-  cursor alone, and a switch to an exited pane shows the exit cue.
+  cursor alone, and a switch to an exited pane shows the exit cue. (`a7d4786`,
+  `3aa68e4`, `5ad363d`, `5db20a9`, `7dafcd2`, `140f8b3`)
 - par-mux attach: leaving passthrough restores the host's colors (default,
   cursor and palette), pointer shape, open hyperlink and title, and
   leaving render mode restores the cursor shape. `observe` and `control` on a
-  terminal clear it before the seed and after a respawn.
+  terminal clear it before the seed and after a respawn. (`f860e85`, `74c6412`,
+  `58ef5fd`)
 - par-mux attach: SIGTSTP (`kill -TSTP`) restores the terminal before the client
   stops, and `fg` sets it up again and repaints, in passthrough, render mode and
-  the session picker.
+  the session picker. (`0b8fc77`, `98372ea`, `33cfb65`, `bf7e4eb`)
 - A synchronized update that starts in the middle of a read holds the rest of
   that read until the update ends. A DECRQM for mode 2026 sent behind the opener
-  in the same read answers reset, as it did across reads.
+  in the same read answers reset, as it did across reads. (`45d7b31`)
 - Snapshots keep hyperlinks, character sets and unfinished escape sequences. A
   pane restarted after a daemon restart starts with default modes, pen
   attributes and tab stops. The restore sequence no longer leaves history on
   the screen after a narrowing resize, and it and the styled exports keep
-  underline colors.
+  underline colors. (`f85ef15`, `37c253f`, `717ab16`, `48df8e1`, `d4825e1`)
 - Images stay with their screen, their scroll region and their line in the
   scrollback. Deleting an animated Kitty image frees its animation, and
-  animation frames count against the output memory budget.
+  animation frames count against the output memory budget. (`9eaad09`,
+  `5048ba9`, `64410f9`, `b6a17d8`, `1a60dc8`, `793c3ef`)
 - A pending wrap ends on cursor homing, DECSTBM, DECOM, screen switches, autowrap
   off, ED 0/2 and resizes that free the last column. A reflow keeps a saved
-  cursor's pending wrap.
+  cursor's pending wrap. (`c2a4f9b`, `f194033`, `e8f4228`)
 - ED 0, ED 1 and DECSED no longer leave soft-wrap flags on erased rows, VPA
   follows origin mode, a clipped DECCRA keeps its rows aligned, selective erase
   keeps protected wide characters whole, characters no longer combine across
-  rows, and RIS no longer loses a split sequence that follows it.
+  rows, and RIS no longer loses a split sequence that follows it. (`7d8ecd4`,
+  `6bee527`, `5d4442b`, `9daa1d8`, `c60c688`)
 - PTY: a child that exited by itself is reaped on drop and at the end of a
   `with` block, a respawn is no longer disturbed by the previous child's reader,
-  and update waiters no longer miss the last wake-up.
+  and update waiters no longer miss the last wake-up. (`53dfa23`, `999a8a6`,
+  `f7bd8e9`)
 - Python: `debug_info()` and resizes no longer deadlock, a forked child that
   inherits a `StreamingServer` no longer hangs, `wait_for_text(scrollback=True)`
   also searches the screen, and Ctrl-C interrupts `wait_for_text()` and
-  `wait_for_update()`.
+  `wait_for_update()`. (`15a900e`, `c36ae66`, `210cc7f`, `fc510de`)
 - Python `StreamingServer`: viewer input follows respawns and is recorded, and
-  an invalid UTF-8 byte no longer withholds later output.
+  an invalid UTF-8 byte no longer withholds later output. (`42bfccc`, `5de615a`)
 - Coprocess output dropped past the 1 MiB backlog is logged, and splitting an
-  over-long line keeps multi-byte characters whole.
+  over-long line keeps multi-byte characters whole. (`b9758b2`, `792fcd2`)
 - Streaming mux mirrors: the mirror is sized from the pane's grid, live mode,
   title, pointer-shape and badge changes reach viewers, images arrive in order
   and after a workspace switch, cursor-only output is no longer 200 ms late,
   large screen frames fit the decoder limit, and a paste into a program that is
-  not reading no longer freezes every viewer.
+  not reading no longer freezes every viewer. (`f1881a5`, `f520663`, `3f7df6c`,
+  `7a819c1`, `98d0bdc`, `ae537fa`, `8ea2b93`)
 - Streaming: the last output is delivered before `Shutdown`, a timed-out upload
   no longer blocks later uploads, and evicted images and a previous pane's
-  directory no longer linger in mirror state.
+  directory no longer linger in mirror state. (`d975ab7`, `594c4e0`, `81aea78`,
+  `1721e64`)
 - `par-term-streamer`: HTTPS starts when `--host` is a name such as `localhost`,
   a macro blocked on input no longer prevents shutdown, macro mode handles
   SIGTERM and SIGHUP, macro delays are no longer waited twice or affected by
   wall-clock steps, system statistics use one collector and reach macro and mux
   viewers, `pane_create` no longer stalls other connections, undecodable frames
   close with 1007 or 1009 under `--enable-http` too, and HTTP and HTTPS sockets
-  set `TCP_NODELAY`.
+  set `TCP_NODELAY`. (`0cd4e36`, `9a8f38c`, `8c912cd`, `4a15e28`, `e8d3254`,
+  `441bde1`, `770f87e`, `5bb247c`, `9240daf`, `1116092`)
 - Web terminal: a refresh or reconnect no longer leaves stale text or the wrong
   screen buffer, hidden tabs no longer queue output without limit, and the
-  on-screen arrow, Home and End keys follow application cursor mode.
+  on-screen arrow, Home and End keys follow application cursor mode. (`d62427f`,
+  `b7946f2`, `2f23d4b`, `63e17a4`)
 - Shell integration: bash keeps an existing DEBUG trap and `PROMPT_COMMAND`
   hooks, nested shells keep their own prompt, and a command hidden from history
   is not named after an earlier one. zsh keeps all hooks under `ksharrays`.
+  (`46ce1b9`, `f680e99`, `f5461f0`, `6b85e40`, `ccf9e00`)
 - The FFI guide no longer lists ABI 9 as unreleased.
 
 ## [0.102.0] - 2026-12-23
@@ -4738,7 +4761,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.102.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.103.0...HEAD
+[0.103.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.102.0...v0.103.0
 [0.102.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...v0.102.0
 [0.101.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...v0.101.0
 [0.100.5]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.4...v0.100.5
