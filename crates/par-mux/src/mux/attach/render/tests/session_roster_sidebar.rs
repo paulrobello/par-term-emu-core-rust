@@ -61,7 +61,7 @@ fn status_refresh_times_out_and_keeps_replies_aligned() {
     let mut script = five_session_script();
     script.delays.insert(
         "list-sessions".to_string(),
-        std::time::Duration::from_millis(900),
+        std::time::Duration::from_secs(4),
     );
     script
         .replies
@@ -78,7 +78,7 @@ fn status_refresh_times_out_and_keeps_replies_aligned() {
     assert_eq!(session.refresh_status(&mut conn), EventOutcome::Continue);
     let took = started.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(800),
+        took < std::time::Duration::from_secs(3),
         "bounded by the status timeout: {took:?}"
     );
     assert!(

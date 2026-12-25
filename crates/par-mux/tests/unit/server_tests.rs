@@ -648,15 +648,12 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
         let _ = done_tx.send(());
     });
 
-    let stream = connect_local_stream(&path).expect("connect");
-    let mut writer = stream.try_clone().expect("clone");
-    let round_trip = |writer: &mut LocalStream, command: &str| -> String {
-        let mut reader = {
-            let clone = writer.try_clone().expect("clone for reading");
-            BufReader::new(clone)
-        };
-        writeln!(writer, "{command}").expect("write");
-        writer.flush().expect("flush");
+    let mut reader = BufReader::new(connect_local_stream(&path).expect("connect"));
+    // One reader per client for the whole test: a reader dropped after each
+    // reply takes any %exit it had already buffered with it.
+    let round_trip = |reader: &mut BufReader<LocalStream>, command: &str| -> String {
+        writeln!(reader.get_mut(), "{command}").expect("write");
+        reader.get_mut().flush().expect("flush");
         let mut block = String::new();
         // One full reply block: %begin … %end, in bounded time.
         for _ in 0..16 {
@@ -674,7 +671,7 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
 
     // Registration proof: a completed round trip means the client's
     // sender is in the registry, so the shutdown reaches it.
-    let reply = round_trip(&mut writer, "list-sessions");
+    let reply = round_trip(&mut reader, "list-sessions");
     assert!(reply.contains("%end"), "first reply arrives: {reply}");
 
     // The daemon exits under the client: one idle tick plus the grace
@@ -688,7 +685,6 @@ fn a_connected_client_receives_exit_when_the_tree_empties() {
     // And the client learns through the broadcast %exit (ordering per
     // the graceful-shutdown contract: the notification precedes the
     // socket close).
-    let mut reader = BufReader::new(stream);
     let mut saw_exit = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
@@ -733,13 +729,11 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
         let _ = done_tx.send(());
     });
 
-    let round_trip = |writer: &mut LocalStream, command: &str| -> String {
-        let mut reader = {
-            let clone = writer.try_clone().expect("clone for reading");
-            BufReader::new(clone)
-        };
-        writeln!(writer, "{command}").expect("write");
-        writer.flush().expect("flush");
+    // One reader per client for the whole test: a reader dropped after each
+    // reply takes any %exit it had already buffered with it.
+    let round_trip = |reader: &mut BufReader<LocalStream>, command: &str| -> String {
+        writeln!(reader.get_mut(), "{command}").expect("write");
+        reader.get_mut().flush().expect("flush");
         // Broadcast lines (%window-add, the flood's %output) interleave
         // with the reply block, so drain until %end rather than counting
         // lines; the deadline bounds a wedged daemon.
@@ -760,19 +754,17 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
 
     // The slow client: registers once (broadcast membership), then reads
     // and writes nothing more.
-    let slow = connect_local_stream(&path).expect("slow client connects");
-    let mut slow_writer = slow.try_clone().expect("clone");
+    let mut slow = BufReader::new(connect_local_stream(&path).expect("slow client connects"));
     assert!(
-        round_trip(&mut slow_writer, "list-sessions").contains("%end"),
+        round_trip(&mut slow, "list-sessions").contains("%end"),
         "slow client registered"
     );
 
     // The healthy client: registered, and the one whose round trips prove
     // control traffic stays instant through the stall.
-    let healthy = connect_local_stream(&path).expect("healthy client connects");
-    let mut writer = healthy.try_clone().expect("clone");
+    let mut healthy = BufReader::new(connect_local_stream(&path).expect("healthy client connects"));
     assert!(
-        round_trip(&mut writer, "list-sessions").contains("%end"),
+        round_trip(&mut healthy, "list-sessions").contains("%end"),
         "healthy client registered"
     );
 
@@ -780,7 +772,7 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
     // draining.
     let flood_path = flood.display().to_string();
     let reply = round_trip(
-        &mut writer,
+        &mut healthy,
         &format!("new-session -s flood sh {flood_path}"),
     );
     assert!(reply.contains("%end"), "flood pane spawned: {reply}");
@@ -790,7 +782,7 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
     // pipe, `yes` dies on SIGPIPE).
     std::thread::sleep(std::time::Duration::from_millis(700));
 
-    let reply = round_trip(&mut writer, "list-sessions");
+    let reply = round_trip(&mut healthy, "list-sessions");
     assert!(
         reply.contains("%end"),
         "control round trip stays instant through the stall: {reply}"
@@ -798,7 +790,7 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
 
     // Empty the tree; the cadence's exit-when-empty duty then ends the
     // daemon within the test grace while the slow client stays held.
-    let reply = round_trip(&mut writer, "kill-session -t flood");
+    let reply = round_trip(&mut healthy, "kill-session -t flood");
     assert!(reply.contains("%end"), "session killed: {reply}");
 
     // 30 s starvation bound, not a timing assertion (44d4212 class): the
@@ -809,12 +801,11 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
         .expect("the cadence still exits the emptied daemon");
 
     // And the healthy client learns through the broadcast %exit.
-    let mut reader = BufReader::new(healthy);
     let mut saw_exit = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
         let mut line = String::new();
-        match reader.read_line(&mut line) {
+        match healthy.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) if line.starts_with("%exit") => {
                 saw_exit = true;
