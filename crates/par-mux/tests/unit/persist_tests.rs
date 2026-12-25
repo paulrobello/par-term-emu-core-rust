@@ -2,7 +2,7 @@ use super::format::{
     clamp_restored_grid_dims, MAX_RESTORED_COLS, MAX_RESTORED_ROWS, MIN_RESTORED_COLS,
     MIN_RESTORED_ROWS,
 };
-use super::restore::agent_of_invocation;
+use super::restore::{agent_of_invocation, move_screen_to_history};
 use super::save::{
     kept_snapshots, lastgood_path, maintain_snapshot_history_in, state_has_panes, SNAPSHOT_LIMIT,
 };
@@ -812,6 +812,82 @@ fn restore_composes_the_typed_launch_argv_with_the_session_resume() {
     );
 }
 
+/// Everything `pane` still holds, oldest line first: a restored live pane's
+/// saved screen is in its scrollback on Windows and on its screen elsewhere.
+fn history_and_screen(tree: &MuxTree, pane: PaneId) -> String {
+    let terminal = tree.pane(pane).unwrap().terminal();
+    let terminal = terminal.read();
+    let grid = terminal.grid();
+    let mut text = String::new();
+    for index in 0..grid.scrollback_len() {
+        let line = grid.scrollback_line(index).expect("line in range");
+        text.extend(line.iter().map(|cell| cell.c()));
+        text.push('\n');
+    }
+    text + &terminal.content()
+}
+
+/// The Windows restore step: the text goes to the scrollback in order, once,
+/// and the screen is blank with the cursor home, as ConPTY's copy is.
+#[test]
+fn moving_the_screen_to_history_keeps_every_line_and_blanks_the_screen() {
+    let mut term = par_term_emu_core::terminal::Terminal::with_scrollback(20, 4, 100);
+    term.process(b"one\r\ntwo\r\n\r\nfour\r\nfive");
+    move_screen_to_history(&mut term).deliver();
+    assert_eq!(term.content().trim(), "");
+    assert_eq!((term.cursor().col, term.cursor().row), (0, 0));
+    let history: Vec<String> = (0..term.grid().scrollback_len())
+        .map(|i| term.grid().scrollback_line(i).unwrap())
+        .map(|line| line.iter().map(|cell| cell.c()).collect::<String>())
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    assert_eq!(history, ["one", "two", "", "four", "five"]);
+    move_screen_to_history(&mut term).deliver();
+    assert_eq!(
+        term.grid().scrollback_len(),
+        5,
+        "a blank screen adds nothing"
+    );
+}
+
+/// ConPTY repaints the whole screen as a restored pane's shell starts. The
+/// saved text must still be there afterwards, and the new prompt on screen.
+#[cfg(windows)]
+#[test]
+fn a_restored_screen_survives_the_new_shells_first_paint() {
+    let settle = |tree: &MuxTree, pane: PaneId| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !tree
+            .pane(pane)
+            .unwrap()
+            .terminal()
+            .read()
+            .content()
+            .contains('>')
+        {
+            assert!(std::time::Instant::now() < deadline, "no prompt appeared");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The repaint can follow the first prompt.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    };
+    let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
+    let session = tree.new_session("kept", 80, 24).unwrap();
+    let window = tree.session(session).unwrap().windows[0];
+    let pane = tree.window(window).unwrap().panes()[0];
+    settle(&tree, pane);
+    tree.pane(pane)
+        .unwrap()
+        .with_terminal_mut(|term| term.process(b"\r\nSAVED-LINE\r\n"));
+    let state = tree.collect_persist_capture().capture_with_table(None);
+    drop(tree);
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).unwrap();
+    settle(&restored, pane);
+    let text = history_and_screen(&restored, pane);
+    assert_eq!(text.matches("SAVED-LINE").count(), 1, "{text}");
+}
+
 /// Two panes of one state file claim the same live conversation (card
 /// 01a256cf: a resumed session in a worktree pane while the original pane
 /// kept its older claim). Restoring both would run two agents against one
@@ -878,17 +954,12 @@ fn two_panes_claiming_one_conversation_resume_it_only_once() {
         "the winner keeps its claim"
     );
     assert_eq!(claim_of(loser), None, "the loser carries no claim");
-    let screen = restored.pane(loser).unwrap().terminal().read().content();
+    let screen = history_and_screen(&restored, loser);
     assert!(
         screen.contains("already resumed in %") && screen.contains(&format!("%{}", resumed[0].0)),
         "the loser says where its session went: {screen:?}"
     );
-    let winner_screen = restored
-        .pane(resumed[0])
-        .unwrap()
-        .terminal()
-        .read()
-        .content();
+    let winner_screen = history_and_screen(&restored, resumed[0]);
     assert!(
         !winner_screen.contains("already resumed"),
         "the winner prints no note: {winner_screen:?}"

@@ -862,13 +862,13 @@ fn restore_agent_claim(
 }
 
 /// Restore one pane's screen from its snapshot, then print its
-/// cwd-fallback note when it has one; returns the note's deferred
-/// observer batch.
+/// cwd-fallback note when it has one; returns the deferred observer
+/// batches.
 fn restore_pane_screen(
     restored_pane: &crate::mux::pane::MuxPane,
     pane: &PersistPane,
     cwd_fallbacks: &HashMap<u32, String>,
-) -> Option<par_term_emu_core::terminal::ObserverDispatchBatch> {
+) -> Vec<par_term_emu_core::terminal::ObserverDispatchBatch> {
     // Through the geometry-publishing path (QA-195): the restored cursor
     // and note are what `cursor_position()` serves before the new process
     // prints anything.
@@ -877,7 +877,9 @@ fn restore_pane_screen(
         // snapshot: nothing to re-hang — the pane keeps its freshly
         // spawned empty terminal rather than failing the boot.
         restored.set_cell_borders(true);
-        let mut snapshot = pane.terminal.clone()?;
+        let Some(mut snapshot) = pane.terminal.clone() else {
+            return Vec::new();
+        };
         // ARC-113c2: the snapshot's grid dims are state-file input exactly
         // like the window size, so clamp them before
         // `restore_for_new_process` adopts them.
@@ -902,10 +904,35 @@ fn restore_pane_screen(
         // After the snapshot re-hangs, so the note is the last thing on
         // screen rather than scrolled away. Its observer events wait for
         // the terminal lock to drop and go out with the re-fits'.
-        cwd_fallbacks
+        let mut batches: Vec<_> = cwd_fallbacks
             .get(&pane.id)
             .map(|note| restored.process_deferred(note.as_bytes()))
+            .into_iter()
+            .collect();
+        let live = !pane.dead && restored_pane.unrestored.is_none();
+        if cfg!(windows) && live {
+            batches.push(move_screen_to_history(restored));
+        }
+        batches
     })
+}
+
+/// Scroll the screen's text into the scrollback and home the cursor.
+///
+/// ConPTY keeps its own copy of the screen, blank for a new process, and
+/// repaints every row from it as the process starts. A saved screen left in
+/// place is erased by that repaint; the scrollback is out of its reach.
+pub(super) fn move_screen_to_history(
+    terminal: &mut par_term_emu_core::terminal::Terminal,
+) -> par_term_emu_core::terminal::ObserverDispatchBatch {
+    let grid = terminal.grid();
+    let rows = grid.rows();
+    let used = (0..rows)
+        .rev()
+        .find(|&row| !grid.row_text(row).trim().is_empty())
+        .map_or(0, |row| row + 1);
+    let scroll = format!("\x1b[{rows};1H{}\x1b[H", "\n".repeat(used));
+    terminal.process_deferred(scroll.as_bytes())
 }
 
 /// A persisted window as a tree window at the clamped `cols` x `rows`.
