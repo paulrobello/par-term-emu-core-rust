@@ -5764,6 +5764,10 @@ fn a_nul_in_a_saved_variable_does_not_stop_the_pane_spawning() {
 #[test]
 fn an_unusable_state_that_cannot_be_moved_is_reported_unmovable() {
     use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Root writes to a read-only directory.
+    }
     let (dir, target) = temp_target("unmovable");
     fs::write(&target, b"{ not json").expect("corrupt");
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).expect("read-only");

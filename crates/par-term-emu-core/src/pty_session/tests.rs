@@ -3012,9 +3012,10 @@ fn pty_recording_holds_each_output_chunk_once() {
     assert!(
         session
             .update_waiter()
-            .wait_until(std::time::Duration::from_secs(5), |t| t
-                .content()
-                .contains("ONE")),
+            .wait_until(std::time::Duration::from_secs(5), |t| {
+                // The line and its end can arrive in two reads.
+                t.content().contains("ONE") && t.cursor().row == 1
+            }),
         "no output"
     );
     session.wait().unwrap();

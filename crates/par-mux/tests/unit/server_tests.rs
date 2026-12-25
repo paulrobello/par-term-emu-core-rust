@@ -723,6 +723,13 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
     let flood = dir.path().join("flood.sh");
     std::fs::write(&flood, "#!/bin/sh\nyes flood-line | head -c 262144\n").expect("write flood");
     let server = MuxServer::bind(&path).expect("bind");
+    // Holds the daemon until the flood pane exists: an empty one exits after
+    // 300 ms, which a loaded host can spend between the two connects.
+    server
+        .tree
+        .lock()
+        .new_session("keepalive", 80, 24)
+        .expect("keepalive session");
     let (done_tx, done_rx) = channel();
     std::thread::spawn(move || {
         server.run_persisting(state_path);
@@ -790,6 +797,8 @@ fn cadence_advances_while_a_slow_client_holds_its_connection() {
 
     // Empty the tree; the cadence's exit-when-empty duty then ends the
     // daemon within the test grace while the slow client stays held.
+    let reply = round_trip(&mut healthy, "kill-session -t keepalive");
+    assert!(reply.contains("%end"), "keepalive killed: {reply}");
     let reply = round_trip(&mut healthy, "kill-session -t flood");
     assert!(reply.contains("%end"), "session killed: {reply}");
 

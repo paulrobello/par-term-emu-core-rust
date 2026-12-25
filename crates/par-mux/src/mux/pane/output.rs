@@ -183,13 +183,7 @@ mod tests {
     fn output_callback_receives_pty_bytes() {
         let factory = ShellPaneFactory::default();
         let mut pane = factory
-            .create_pane(
-                PaneId(2),
-                80,
-                24,
-                Some("echo par-mux-marker"),
-                &SpawnContext::default(),
-            )
+            .create_pane(PaneId(2), 80, 24, None, &SpawnContext::default())
             .expect("pane should spawn");
 
         let seen = Arc::new(AtomicUsize::new(0));
@@ -199,6 +193,10 @@ mod tests {
                 counter.fetch_add(bytes.len(), Ordering::Relaxed);
             }
         });
+
+        // Typed only now: output printed before the callback is installed
+        // never reaches it.
+        pane.write(b"echo par-mux-marker\r").expect("types");
 
         // The shell needs a moment to run and flush. Poll rather than sleep a
         // fixed duration so a fast machine does not wait and a slow one does.
