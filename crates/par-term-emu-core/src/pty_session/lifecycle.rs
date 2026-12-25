@@ -485,7 +485,7 @@ impl PtySession {
         // join matches the reader thread's 2 s policy.
         self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
-            queue.shutdown();
+            queue.shutdown(self.pty_master.as_deref());
         }
 
         // Close writer first to unblock any blocked reads in the old reader thread

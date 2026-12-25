@@ -2502,7 +2502,7 @@ fn input_queue_keeps_parts_together_and_records_in_queue_order() {
             }
         });
     });
-    queue.shutdown();
+    queue.shutdown(None);
 
     let written = sink.0.lock().clone();
     assert_eq!(written.len(), 8000);
@@ -2572,7 +2572,7 @@ fn closing_the_input_queue_releases_a_sender_while_the_tty_is_stuck() {
         if abort {
             queue.abort();
         } else {
-            queue.shutdown();
+            queue.shutdown(None);
         }
         assert!(started.elapsed() < Duration::from_secs(5), "abort={abort}");
         let blocked = results.recv_timeout(Duration::from_secs(5));
@@ -2619,7 +2619,7 @@ fn input_queue_latches_tty_errors_sticky() {
         "unexpected error: {err}"
     );
 
-    queue.shutdown();
+    queue.shutdown(None);
     assert!(
         queue.write(b"third").is_err(),
         "writes after shutdown must fail"
@@ -3386,6 +3386,34 @@ fn a_flood_of_queries_a_child_never_reads_does_not_stop_output() {
     assert!(
         dropped_in < std::time::Duration::from_millis(1500),
         "drop took {dropped_in:?}"
+    );
+}
+
+/// Host input its child never read does not hold up the drop either, and the
+/// writer thread ends with the session.
+#[cfg(unix)]
+#[test]
+fn unread_host_input_does_not_delay_the_drop() {
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn(
+            "/bin/sh",
+            &["-c", "stty raw -echo; printf ready; exec sleep 20"],
+        )
+        .expect("spawn");
+    assert!(wait_for_text(&session, "ready").contains("ready"));
+    session.write(&vec![b'y'; 400_000]).expect("write");
+    let queue = Arc::downgrade(session.input_queue.as_ref().expect("queue"));
+    let dropping = std::time::Instant::now();
+    drop(session);
+    let dropped_in = dropping.elapsed();
+    assert!(
+        dropped_in < std::time::Duration::from_millis(1500),
+        "drop took {dropped_in:?}"
+    );
+    assert!(
+        queue.upgrade().is_none(),
+        "the input queue outlived the drop"
     );
 }
 

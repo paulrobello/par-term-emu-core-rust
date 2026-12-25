@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UpdateWaiter::is_running()`.
 
 ### Fixed
+- PTY on Linux: closing a session whose program is not reading its input no
+  longer takes 2 s.
 - par-mux on Windows: a restored pane keeps its saved screen. The new shell's
   first paint erased it; it now returns in the pane's scrollback.
 - Streaming on Windows: a viewer that reads a large frame slowly is no longer

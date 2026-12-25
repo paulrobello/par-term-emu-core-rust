@@ -194,8 +194,8 @@ impl InputWriterQueue {
     /// the drop/restart counterpart of the reader thread's 2 s join. The
     /// thread writes the pending chunks and exits; one still blocked in
     /// `write_all` on a live tty is detached (the master close that follows
-    /// fails it fast).
-    pub(super) fn shutdown(&self) {
+    /// fails it fast). `master` is the PTY's master end.
+    pub(super) fn shutdown(&self, master: Option<&(dyn portable_pty::MasterPty + Send)>) {
         self.shared.update(|state| {
             state.closed = true;
             state.replies.clear();
@@ -204,6 +204,7 @@ impl InputWriterQueue {
         if let Some(handle) = handle {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while !handle.is_finished() && std::time::Instant::now() < deadline {
+                discard_unreadable_input(master);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if handle.is_finished() {
@@ -272,6 +273,36 @@ fn input_writer_gone_error(latched: Option<String>) -> PtyError {
         latched.unwrap_or_else(|| "PTY input is closed".into()),
     ))
 }
+
+/// End a write blocked on a full tty that no process has open any more.
+///
+/// On Linux such a write never fails: the slave can be opened again, so the
+/// kernel keeps the unread input and the writer waits for room. Nobody is
+/// left to read it, so it is discarded, and resuming the master's output
+/// wakes the writer. A slave that is still open is left alone.
+#[cfg(target_os = "linux")]
+fn discard_unreadable_input(master: Option<&(dyn portable_pty::MasterPty + Send)>) {
+    let Some(fd) = master.and_then(|master| master.as_raw_fd()) else {
+        return;
+    };
+    let mut poll = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: the borrowed master keeps `fd` open across the calls, and
+    // `poll` is one valid entry.
+    unsafe {
+        if libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLHUP != 0 {
+            libc::tcflush(fd, libc::TCOFLUSH);
+            libc::tcflow(fd, libc::TCOOFF);
+            libc::tcflow(fd, libc::TCOON);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discard_unreadable_input(_master: Option<&(dyn portable_pty::MasterPty + Send)>) {}
 
 /// The drain loop: FIFO order, tty-only work, sticky error latch with
 /// discard-on-error so senders never block on a broken tty.

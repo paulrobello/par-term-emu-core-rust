@@ -561,7 +561,7 @@ impl Drop for PtySession {
         // master close below fails it (same policy as the reader thread).
         self.current_input.lock().take();
         if let Some(queue) = self.input_queue.take() {
-            queue.shutdown();
+            queue.shutdown(self.pty_master.as_deref());
         }
 
         // Force-close the writer AND the PTY master fd BEFORE waiting for the
