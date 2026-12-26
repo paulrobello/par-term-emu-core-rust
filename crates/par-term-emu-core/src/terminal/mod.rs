@@ -1859,17 +1859,15 @@ impl Terminal {
     /// Soft terminal reset (DECSTR, `CSI ! p`) per VT510.
     ///
     /// Resets the state a program can set through escapes — cursor
-    /// visibility (DECTCEM on) and position (home), IRM/DECOM/DECAWM/
+    /// visibility (DECTCEM on), IRM/DECOM/DECAWM/
     /// DECCKM/DECKPAM, selective erase (DECSCA), scroll margins (DECSTBM
     /// full screen), charsets (G0-G3 ASCII, GL=G0), SGR defaults, DECSDM,
     /// DECSACE, pushed colors, and the DECSC saved state (home, default
-    /// attributes) — while leaving screen content, scrollback, and all
-    /// embedder configuration untouched.
+    /// attributes) — while leaving screen content, scrollback, the cursor
+    /// position, and all embedder configuration untouched.
     pub fn soft_reset(&mut self) {
         let (cols, rows) = self.size();
 
-        self.cursor.col = 0;
-        self.cursor.row = 0;
         self.cursor.visible = true;
         self.modes.insert_mode = false;
         self.modes.origin_mode = false;

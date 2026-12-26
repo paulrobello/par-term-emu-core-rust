@@ -149,5 +149,6 @@ mod arc006_events {
 mod decsc_state;
 mod height_shrink;
 mod state_damage_resize;
+mod state_decstr;
 mod state_ris_tabs;
 mod state_tab_resize;
