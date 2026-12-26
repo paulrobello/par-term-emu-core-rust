@@ -3705,6 +3705,42 @@ fn spawn_reports_an_exec_that_cannot_succeed() {
     }
 }
 
+/// R3-036: Linux follows a `#!` chain and returns a missing interpreter deeper
+/// down to the caller. macOS does not follow it: `ENOEXEC`, then `/bin/sh`.
+#[cfg(unix)]
+#[test]
+fn spawn_follows_the_interpreter_chain_as_exec_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = |name: &str, text: String| -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path.to_str().expect("utf-8").to_string()
+    };
+    let inner = file("inner", "#!/nonexistent/interpreter\n".to_string());
+    let outer = file("outer", format!("#!{inner}\nexit 0\n"));
+    let mut session = PtySession::new(80, 24, 100);
+    let spawned = session.spawn(&outer, &[]);
+    if cfg!(target_os = "linux") {
+        let error = spawned.expect_err("refused").to_string();
+        assert!(error.contains("/nonexistent/interpreter"), "{error}");
+        assert!(!session.is_running());
+    } else {
+        spawned.expect("run by /bin/sh");
+        assert_eq!(session.wait().expect("wait"), 0);
+    }
+
+    // A chain past the kernel's depth is left to exec.
+    let mut last = "/bin/sh".to_string();
+    for level in 0..8 {
+        last = file(&format!("level{level}"), format!("#!{last}\n"));
+    }
+    let mut session = PtySession::new(80, 24, 100);
+    assert!(super::preflight::exec_error(&portable_pty::CommandBuilder::new(&last)).is_none());
+    drop(session.spawn(&last, &[]));
+}
+
 /// R3-110: a forked copy of the host cannot wait for the parent's child. That
 /// is not an exit.
 #[cfg(unix)]

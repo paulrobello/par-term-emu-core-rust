@@ -3,8 +3,8 @@
 //! terminal and `spawn()` would report success.
 //!
 //! When in doubt the spawn goes ahead. Left open: a failure inside the
-//! interpreter's own `#!` line or ELF loader, a binary for another machine,
-//! and limits the kernel applies beyond the ones below.
+//! ELF loader, a binary for another machine, and limits the kernel applies
+//! beyond the ones below.
 
 use portable_pty::CommandBuilder;
 use std::ffi::CString;
@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 /// Bytes of a script the kernel reads for its `#!` line on Linux.
 const SCRIPT_HEAD: usize = 256;
 
+/// Interpreters of interpreters followed: Linux gives `ELOOP` a little further
+/// on. XNU does not follow a chain at all: it answers `ENOEXEC`, on which
+/// `execvp` runs `/bin/sh`.
+const INTERPRETER_DEPTH: usize = if cfg!(target_os = "linux") { 4 } else { 1 };
+
 /// The error `exec` of `cmd` is certain to give.
 pub(super) fn exec_error(cmd: &CommandBuilder) -> Option<String> {
     if let Some(err) = too_long(cmd) {
@@ -23,18 +28,25 @@ pub(super) fn exec_error(cmd: &CommandBuilder) -> Option<String> {
     }
     // portable-pty reports a program that cannot be executed at all.
     let program = resolve(cmd).filter(|program| executable(program))?;
-    let interpreter = interpreter_of(&program)?;
-    let code = match std::fs::metadata(&interpreter) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => libc::ENOENT,
-        Err(_) => return None,
-        Ok(found) if found.is_dir() || found.permissions().mode() & 0o111 == 0 => libc::EACCES,
-        Ok(_) => return None,
-    };
-    Some(format!(
-        "{}: interpreter {interpreter:?}: {}",
-        program.display(),
-        std::io::Error::from_raw_os_error(code)
-    ))
+    let mut script = program.clone();
+    for _ in 0..INTERPRETER_DEPTH {
+        let interpreter = interpreter_of(&script)?;
+        let code = match std::fs::metadata(&interpreter) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => libc::ENOENT,
+            Err(_) => return None,
+            Ok(found) if found.is_dir() || found.permissions().mode() & 0o111 == 0 => libc::EACCES,
+            Ok(_) => {
+                script = interpreter;
+                continue;
+            }
+        };
+        return Some(format!(
+            "{}: interpreter {interpreter:?}: {}",
+            program.display(),
+            std::io::Error::from_raw_os_error(code)
+        ));
+    }
+    None
 }
 
 /// Arguments and environment over the kernel's limit. Counted without the
