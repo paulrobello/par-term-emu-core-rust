@@ -1448,3 +1448,47 @@ fn rep_does_nothing_without_a_character_right_before_it() {
     term.process(b"a\x1b[?3b");
     assert_eq!(rep_row(&term, 0), "a");
 }
+
+/// R3-028: an empty or zero Pb/Pr means the last line/column.
+#[test]
+fn rect_ops_treat_empty_and_zero_bottom_right_as_the_area() {
+    let screen = |op: &str| {
+        let mut term = crate::terminal::Terminal::new(6, 4);
+        term.process(b"abcdef\r\nghijkl\r\nmnopqr");
+        term.process(op.as_bytes());
+        (0..4)
+            .flat_map(|row| (0..6).map(move |col| (col, row)))
+            .map(|(col, row)| {
+                let cell = term.active_grid().get(col, row).unwrap();
+                (cell.c, cell.flags.reverse())
+            })
+            .collect::<Vec<_>>()
+    };
+    // (explicit corner, forms that default it)
+    for (full, short) in [
+        ("\x1b[2;2;4;6$z", ["\x1b[2;2;0;0$z", "\x1b[2;2;;$z"]),
+        (
+            "\x1b[42;2;2;4;6$x",
+            ["\x1b[42;2;2;0;0$x", "\x1b[42;2;2;;$x"],
+        ),
+        ("\x1b[2;2;4;6;7$r", ["\x1b[2;2;0;0;7$r", "\x1b[2;2;;;7$r"]),
+        ("\x1b[2;2;4;6;7$t", ["\x1b[2;2;0;0;7$t", "\x1b[2;2;;;7$t"]),
+        (
+            "\x1b[1;1;4;6;1;2;2$v",
+            ["\x1b[1;1;0;0;1;2;2$v", "\x1b[;;;;;2;2$v"],
+        ),
+        // Origin mode: the area is the margins.
+        (
+            "\x1b[2;3r\x1b[?6h\x1b[1;1;2;6$z",
+            [
+                "\x1b[2;3r\x1b[?6h\x1b[1;1;0;0$z",
+                "\x1b[2;3r\x1b[?6h\x1b[;;;$z",
+            ],
+        ),
+    ] {
+        for op in short {
+            assert_eq!(screen(op), screen(full), "{op:?}");
+        }
+        assert_ne!(screen(full), screen(""), "{full:?}");
+    }
+}

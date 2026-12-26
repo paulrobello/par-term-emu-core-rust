@@ -175,41 +175,23 @@ fn handle_rect_ops(
     params: &Params,
 ) {
     let (cols, _) = size;
-    // Parameters are relative to the area and defaults span it.
-    let rows = area.bottom - area.top + 1;
-    let width = area.right - area.left + 1;
-    let row_from = |p| area.row_from(p);
-    let col_from = |p| area.col_from(p);
-    let row_to = |p| area.row_to(p);
-    let col_to = |p| area.col_to(p);
+    // Parameters are relative to the area; a missing or empty one is 0.
+    let values: Vec<u16> = params
+        .iter()
+        .map(|p| p.first().copied().unwrap_or(0))
+        .collect();
+    let value = |i: usize| values.get(i).copied().unwrap_or(0);
     match action {
         'x' => {
             // DECFRA - Fill Rectangular Area: CSI Pc ; Pt ; Pl ; Pb ; Pr $ x
-            let mut iter = params.iter();
             // Only graphic characters: a control character in a cell would
             // reach every export and renderer as a live escape.
-            let pc = match iter.next().and_then(|p| p.first()).copied().unwrap_or(0) {
+            let pc = match value(0) {
                 0 => ' ',
                 pc @ (32..=126 | 160..=255) => pc as u8 as char,
                 _ => return,
             };
-            let pt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pb = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(rows as u16) as usize;
-            let pr = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(width as u16) as usize;
-
-            let top = row_from(pt);
-            let left = col_from(pl);
-            let bottom = row_to(pb);
-            let right = col_to(pr);
+            let [top, left, bottom, right] = area.bounds(&values, 1);
 
             let mut fill_cell = crate::cell::Cell::with_colors(pc, attrs.fg, attrs.bg);
             fill_cell.flags = attrs.flags;
@@ -219,29 +201,10 @@ fn handle_rect_ops(
         }
         'v' => {
             // DECCRA - Copy Rectangular Area: CSI Pt ; Pl ; Pb ; Pr ; Pp ; Dt ; Dl ; Dp $ v
-            let mut iter = params.iter();
-            let pt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pb = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(rows as u16) as usize;
-            let pr = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(width as u16) as usize;
-            let _pp = iter.next(); // Source page
-            let dt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let dl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-
-            let src_top = row_from(pt);
-            let src_left = col_from(pl);
-            let src_bottom = row_to(pb);
-            let src_right = col_to(pr);
-            let dst_top = row_from(dt);
-            let dst_left = col_from(dl);
+            let [src_top, src_left, src_bottom, src_right] = area.bounds(&values, 0);
+            // values[4] is the source page.
+            let dst_top = area.row_from(value(5).into());
+            let dst_left = area.col_from(value(6).into());
 
             grid.copy_rectangle_with_pen(
                 src_top,
@@ -257,55 +220,19 @@ fn handle_rect_ops(
         }
         'z' => {
             // DECERA - Erase Rectangular Area: CSI Pt ; Pl ; Pb ; Pr $ z
-            let mut iter = params.iter();
-            let pt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pb = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(rows as u16) as usize;
-            let pr = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(width as u16) as usize;
-
-            let top = row_from(pt);
-            let left = col_from(pl);
-            let bottom = row_to(pb);
-            let right = col_to(pr);
+            let [top, left, bottom, right] = area.bounds(&values, 0);
 
             grid.erase_rectangle_unconditional_with_pen(top, left, bottom, right, attrs.border_id);
         }
         'r' | 't' => {
             // DECCARA - Change Attributes in Rectangular Area: CSI Pt ; Pl ; Pb ; Pr ; Ps1 ; Ps2 ... $ r
             // DECRARA - Reverse Attributes in Rectangular Area: CSI Pt ; Pl ; Pb ; Pr ; Ps1 ; Ps2 ... $ t
-            let mut iter = params.iter();
-            let pt = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pl = iter.next().and_then(|p| p.first()).copied().unwrap_or(1) as usize;
-            let pb = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(rows as u16) as usize;
-            let pr = iter
-                .next()
-                .and_then(|p| p.first())
-                .copied()
-                .unwrap_or(width as u16) as usize;
-
-            let top = row_from(pt);
-            let left = col_from(pl);
-            let bottom = row_to(pb);
-            let right = col_to(pr);
-
-            let mut attributes = Vec::new();
-            for param_slice in iter {
-                if let Some(&p) = param_slice.first() {
-                    attributes.push(p);
-                }
-            }
+            let [top, left, bottom, right] = area.bounds(&values, 0);
+            let attributes: Vec<u16> = params
+                .iter()
+                .skip(4)
+                .filter_map(|p| p.first().copied())
+                .collect();
 
             // DECSACE: stream extent covers everything in reading
             // order from (top,left) to (bottom,right); rectangle
