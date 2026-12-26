@@ -49,7 +49,7 @@ pub struct SemanticSnapshot {
     pub alt_screen_active: bool,
     /// Visible screen text content
     pub visible_text: String,
-    /// Scrollback buffer text (if included by scope)
+    /// Scrollback, oldest line first, wrapped lines joined (depends on scope)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrollback_text: Option<String>,
     /// Shell integration zones included in the snapshot
@@ -827,7 +827,7 @@ impl Terminal {
         };
 
         if scope == SnapshotScope::Full {
-            snapshot.scrollback_text = Some(self.export_scrollback(ExportFormat::Plain, None));
+            snapshot.scrollback_text = Some(super::export_snapshot::scrollback_text(&self.grid));
         }
 
         let max_commands = match scope {
