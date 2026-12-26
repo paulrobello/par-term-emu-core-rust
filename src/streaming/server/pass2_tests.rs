@@ -854,3 +854,35 @@ async fn an_oversized_message_closes_with_1009() {
         .expect("close frame");
     }
 }
+
+/// R3-033: a `pane-` or `workspace-` id outside the id charset is refused,
+/// not replaced by the shared session. Other invalid ids still fall back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_pane_id_is_refused() {
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    for query in [
+        "session=pane-+77",
+        "session=pane-%2B77",
+        "session=pane-%2077",
+        "session=workspace-a/b",
+    ] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        let refused = server
+            .resolve_session_off_runtime(&params)
+            .await
+            .map(|s| s.id.clone())
+            .expect_err(query);
+        assert_eq!(
+            super::ws_session::refusal_reason(&refused),
+            "invalid session id",
+            "{query}"
+        );
+    }
+    for query in ["session=a/b", "session=..", "readonly=1"] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        assert_eq!(params.session_id, "default", "{query}");
+    }
+}

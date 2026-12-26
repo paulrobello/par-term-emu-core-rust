@@ -250,6 +250,13 @@ fn is_valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Refusal text for a pane or workspace id outside the id charset.
+const INVALID_SESSION_ID: &str = "invalid session id";
+
+fn names_mux_target(id: &str) -> bool {
+    id.starts_with("pane-") || id.starts_with("workspace-")
+}
+
 impl ConnectionParams {
     /// Parse connection parameters from a query string map
     pub fn from_query(params: &HashMap<String, String>) -> Self {
@@ -270,8 +277,9 @@ impl ConnectionParams {
         // restrict them to a bounded `[A-Za-z0-9_-]` charset so malformed
         // ids (path-ish strings, oversized values) never reach the session
         // registry or the spawn factory. Invalid ids fall back to the
-        // default session.
-        let session_id = if is_valid_session_id(&session_id) {
+        // default session, except one that names a pane or workspace: it is
+        // kept so that admission refuses it instead of showing another pane.
+        let session_id = if is_valid_session_id(&session_id) || names_mux_target(&session_id) {
             session_id
         } else {
             crate::debug_error!(
@@ -1057,7 +1065,7 @@ mod send_rule_tests {
         assert!(params.readonly);
         let params = ConnectionParams::from_uri_query(Some("session=pane-0"));
         assert_eq!(params.session_id, "pane-0", "plain spelling unchanged");
-        let params = ConnectionParams::from_uri_query(Some("session=pane-%2E%2E"));
+        let params = ConnectionParams::from_uri_query(Some("session=a%2E%2E"));
         assert_eq!(
             params.session_id, "default",
             "an id that decodes to an invalid charset falls back to default"

@@ -787,6 +787,7 @@ fn ws_close_code_for(err: &str) -> Option<(u16, &'static str)> {
 pub(super) fn refusal_reason(error: &StreamingError) -> String {
     match error {
         StreamingError::InvalidPreset(name) => format!("unknown preset '{name}'"),
+        StreamingError::InvalidInput(message) if message == INVALID_SESSION_ID => message.clone(),
         StreamingError::MaxClientsReached => "session is full".to_string(),
         StreamingError::MaxSessionsReached => "session limit reached".to_string(),
         // The OS error inside must not read as a missing daemon socket.
