@@ -395,13 +395,16 @@ __par_term_emu_ps0() {
     local entry="" text=""
     if [[ -o history ]]; then
         entry=$(__bp_history_entry)
+        text=$(__bp_history_text "$entry")
         # Not recorded, or recorded before: the DEBUG trap can compare the
         # command itself
         if [[ -n "$entry" && "$entry" == "${__bp_last_history:-}" ]] &&
             __bp_history_can_skip; then
-            return 1
+            # It never fires ahead of a ( ) command: after one, mark it here,
+            # without a name
+            [[ "$text" == "("* ]] || return 1
+            text=""
         fi
-        text=$(__bp_history_text "$entry")
     fi
     __par_term_emu_mark_executed "$text"
 }
