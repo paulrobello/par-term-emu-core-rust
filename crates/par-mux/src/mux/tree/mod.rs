@@ -1010,9 +1010,24 @@ impl MuxTree {
                     .map(|session| (session, Some(window)))
                     .ok_or(MuxError::NoSuchPane(pane))
             }
-            AnyTarget::Name(name) => self
-                .resolve_session_target(Target::Name(name))
-                .map(|session| (session, None)),
+            AnyTarget::Name(name) => {
+                // Session names first, so a name that is both keeps
+                // appending to the session; only a miss moves on.
+                let miss = match self.resolve_session_target(Target::Name(name.clone())) {
+                    Err(err @ MuxError::NoSuchSessionNamed(_)) => err,
+                    resolved => return resolved.map(|session| (session, None)),
+                };
+                match self.resolve_window_target(Target::Name(name.clone())) {
+                    Err(MuxError::NoSuchWindowNamed(_)) => {}
+                    resolved => {
+                        return self.resolve_new_window_target(AnyTarget::Window(resolved?))
+                    }
+                }
+                match self.resolve_pane_target(Target::Name(name)) {
+                    Err(MuxError::NoSuchPaneNamed(_)) => Err(miss),
+                    resolved => self.resolve_new_window_target(AnyTarget::Pane(resolved?)),
+                }
+            }
         }
     }
 
