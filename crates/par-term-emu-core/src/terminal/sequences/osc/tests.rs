@@ -2437,3 +2437,51 @@ fn osc133_finished_command_does_not_name_the_next_one() {
     term.process(b"\x1b]133;D;0\x07\x1b]133;C;ls \xff\x07");
     assert_eq!(term.shell_integration().command(), Some("ls \u{fffd}"));
 }
+
+/// R3-042: past its 16th parameter the OSC parser drops the text, so the
+/// guard keeps the later `;` of a `133;C` mark inside the last one.
+#[test]
+fn osc133_c_keeps_a_command_with_many_semicolons() {
+    let command = (0..30).map(|i| format!("c{i};")).collect::<String>() + "end";
+    assert_eq!(
+        command_after(&format!(";{command}")).as_deref(),
+        Some(command.as_str())
+    );
+    // Split at every byte, and nothing carries into the next sequence.
+    let mut term = Terminal::new(80, 24);
+    let data = format!(
+        "\x1b]133;C;{command}\x07\x1b]8;id=x;u{}\x07x",
+        ";a".repeat(20)
+    );
+    for byte in data.as_bytes() {
+        term.process(&[*byte]);
+    }
+    assert_eq!(term.shell_integration().command(), Some(command.as_str()));
+    let id = term.active_grid().get(0, 0).unwrap().flags.hyperlink_id;
+    assert_eq!(
+        term.get_hyperlink_url(id.unwrap().get()),
+        Some(format!("u{}", ";a".repeat(13)))
+    );
+}
+
+/// A RIS met while the guard reads ahead keeps all of its place in the OSC
+/// that follows: the folding of `;` and the payload cap.
+#[test]
+fn a_ris_ahead_of_an_osc_keeps_the_guard_in_step() {
+    let command = ";a".repeat(30);
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1bc\x1b]133;C;x{command}\x07").as_bytes());
+    assert_eq!(
+        term.shell_integration().command(),
+        Some(format!("x{command}").as_str())
+    );
+    for head in ["\x1bc\x1b]0;aaa", "\x1bc\x1b]133;C;a;;;;;;;;;;;;;;;;;;"] {
+        let mut term = Terminal::new(80, 24);
+        term.set_max_osc_data_length(64);
+        term.process(head.as_bytes());
+        term.process(&[b'b'; 200]);
+        term.process(b"\x07");
+        assert_eq!(term.title(), "", "{head:?}");
+        assert_eq!(term.shell_integration().command(), None, "{head:?}");
+    }
+}

@@ -219,6 +219,13 @@ pub fn get_timestamp_us() -> u64 {
         .as_micros() as u64
 }
 
+/// The start of an OSC 133 command-executed mark that carries its command.
+const OSC133_C: &[u8] = b"133;C;";
+
+/// Stands for a `;` inside the last OSC parameter vte keeps: a byte UTF-8
+/// text never holds.
+pub(crate) const FOLDED_SEMICOLON: u8 = 0xFF;
+
 /// A terminal emulator covering VT100/VT220/VT320/VT420/VT520 sequences with
 /// iTerm2 feature parity: scrollback, true color, Sixel/iTerm2/Kitty graphics,
 /// mouse reporting, and shell integration.
@@ -1380,6 +1387,12 @@ impl Terminal {
                 }
             }
             if self.osc_guard_step(bytes[i]) {
+                if bytes[i] == b';' && self.osc_folds_semicolon() {
+                    self.feed_guarded(&mut parser, &bytes[fed..i]);
+                    parser.advance(self, &[FOLDED_SEMICOLON]);
+                    self.parse_buffers.unfinished.follow_escaped(b";");
+                    fed = i + 1;
+                }
                 i += 1;
                 continue;
             }
@@ -1426,6 +1439,8 @@ impl Terminal {
                 if b == b']' {
                     s.osc_in_osc = true;
                     s.osc_in_flight = 0;
+                    s.osc_mark_prefix = 0;
+                    s.osc_semicolons = 0;
                 }
             }
             return true;
@@ -1444,6 +1459,12 @@ impl Terminal {
                 _ => {
                     if s.osc_in_flight >= s.max_osc_data_length {
                         return false;
+                    }
+                    if OSC133_C.get(s.osc_in_flight) == Some(&b) {
+                        s.osc_mark_prefix += 1;
+                    }
+                    if b == b';' {
+                        s.osc_semicolons += 1;
                     }
                     s.osc_in_flight += 1;
                     return true;
@@ -1517,6 +1538,15 @@ impl Terminal {
         let batch = self.take_observer_dispatch_batch();
         self.cap_terminal_events();
         batch
+    }
+
+    /// Whether the `;` the guard just passed has to reach vte as
+    /// [`FOLDED_SEMICOLON`]. vte keeps 16 OSC parameters and drops the text
+    /// after the last one; the command of a `133;C` mark may hold any number
+    /// of `;`, so from the 16th on they stay inside that parameter.
+    fn osc_folds_semicolon(&self) -> bool {
+        let s = &self.security_state;
+        s.osc_in_osc && usize::from(s.osc_mark_prefix) == OSC133_C.len() && s.osc_semicolons >= 16
     }
 
     /// Shared parsing/state-mutation body for [`Terminal::process`] and
@@ -1793,6 +1823,8 @@ impl Terminal {
             security.osc_seen_esc,
             security.osc_in_osc,
             security.osc_in_flight,
+            security.osc_mark_prefix,
+            security.osc_semicolons,
             security.osc_discard_dispatch,
         );
         self.reset();
@@ -1804,6 +1836,8 @@ impl Terminal {
             security.osc_seen_esc,
             security.osc_in_osc,
             security.osc_in_flight,
+            security.osc_mark_prefix,
+            security.osc_semicolons,
             security.osc_discard_dispatch,
         ) = osc;
     }
