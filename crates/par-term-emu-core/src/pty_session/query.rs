@@ -182,6 +182,7 @@ impl PtySession {
         TerminalWriter {
             terminal: Arc::clone(&self.terminal),
             geometry: Arc::clone(&self.geometry),
+            applied: Arc::clone(&self.applied_output_callback),
         }
     }
 

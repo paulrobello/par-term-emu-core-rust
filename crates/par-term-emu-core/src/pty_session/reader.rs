@@ -72,14 +72,11 @@ fn filter_xtwinops_replies(responses: &[u8]) -> Vec<u8> {
 }
 
 fn end_of_output(
-    applied_output: &Mutex<Option<super::AppliedOutputCallback>>,
+    applied_output: &Mutex<super::AppliedHooks>,
     terminal: &parking_lot::RwLock<crate::terminal::Terminal>,
 ) {
-    let callback = applied_output.lock().clone();
-    if let Some(callback) = callback {
-        let size = terminal.read().size();
-        super::isolate("applied output callback", || callback(None, size));
-    }
+    let size = terminal.read().size();
+    super::notify_applied(applied_output, None, size);
 }
 
 /// Wake every [`UpdateWaiter`](super::UpdateWaiter). Under its mutex, or the
@@ -156,7 +153,7 @@ struct Applier {
     output_callback: Arc<Mutex<Option<super::OutputCallback>>>,
     output_damage_callback: Arc<Mutex<Option<super::OutputDamageCallback>>>,
     output_listeners: Arc<Mutex<super::OutputListeners>>,
-    applied_output: Arc<Mutex<Option<super::AppliedOutputCallback>>>,
+    applied_output: Arc<Mutex<super::AppliedHooks>>,
     input_queue: Option<Arc<super::io::InputWriterQueue>>,
     gate: Arc<super::ReaderGate>,
     #[cfg(unix)]
@@ -385,11 +382,7 @@ impl Applier {
             // `cursor_position()` track processed output
             // without ever taking this lock (ENH-023).
             self.geometry.publish(&term);
-            let applied = self.applied_output.lock().clone();
-            if let Some(callback) = applied {
-                let size = term.size();
-                super::isolate("applied output callback", || callback(Some(&forward), size));
-            }
+            super::notify_applied(&self.applied_output, Some(&forward), term.size());
 
             // Damage for this chunk (card 01a19ca4),
             // computed while the write guard still covers

@@ -918,6 +918,16 @@ pub struct PyStreamingServer {
     started: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The ids of one server's two listeners on its terminal.
+#[cfg(feature = "streaming")]
+#[derive(Clone, Copy)]
+struct Listeners {
+    /// Counts the output, under the terminal lock.
+    applied: u64,
+    /// Sends what was counted, after it.
+    pump: u64,
+}
+
 /// What `start()` and `shutdown()` change.
 #[cfg(feature = "streaming")]
 struct ServerState {
@@ -928,9 +938,9 @@ struct ServerState {
     /// TLS setup to validate at `start()` time.
     tls: Option<crate::streaming::TlsConfig>,
     addr: String,
-    /// The terminal and this server's output listener on it, until stopped.
-    /// No cycle: a `PtyTerminal` holds no Python object.
-    listener: Option<(Py<crate::python_bindings::pty::PyPtyTerminal>, u64)>,
+    /// The terminal and this server's listeners on it, until stopped. No
+    /// cycle: a `PtyTerminal` holds no Python object.
+    listener: Option<(Py<crate::python_bindings::pty::PyPtyTerminal>, Listeners)>,
 }
 
 #[cfg(feature = "streaming")]
@@ -993,22 +1003,30 @@ impl PyStreamingServer {
         // Nothing drains the queue until `start`, and queueing would then
         // park the PTY reader.
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let callback = {
+        let count = {
             let producer = Arc::clone(&producer);
             let started = Arc::clone(&started);
-            Arc::new(move |data: &[u8]| {
+            Arc::new(move |data: Option<&[u8]>, _: (usize, usize)| {
+                let Some(data) = data else { return };
                 if started.load(std::sync::atomic::Ordering::Acquire) {
                     producer.applied(data, size);
-                    producer.pump();
                 } else {
                     producer.discard(data);
                 }
             })
         };
+        let send = {
+            let producer = Arc::clone(&producer);
+            Arc::new(move |_: &[u8]| producer.pump())
+        };
 
-        // A listener, not the output callback: that one is the user's, and
-        // another server may be on the same terminal.
-        let listener = pty.add_output_listener(callback);
+        // Listeners, not the callbacks: those are the user's, and another
+        // server may be on the same terminal. Counting under the terminal
+        // lock keeps a joiner's snapshot and the count in step.
+        let listeners = Listeners {
+            applied: pty.add_applied_listener(count),
+            pump: pty.add_output_listener(send),
+        };
 
         Ok(Self {
             state: parking_lot::Mutex::new(ServerState {
@@ -1017,7 +1035,7 @@ impl PyStreamingServer {
                 serve_task: None,
                 tls,
                 addr,
-                listener: Some((pty_terminal.clone().unbind(), listener)),
+                listener: Some((pty_terminal.clone().unbind(), listeners)),
             }),
             stopping: parking_lot::Mutex::new(()),
             owner_pid: std::process::id(),
@@ -1827,8 +1845,9 @@ impl PyStreamingServer {
                 state.listener.take(),
             )
         };
-        if let Some((terminal, id)) = listener {
-            terminal.get().remove_output_listener(id);
+        if let Some((terminal, ids)) = listener {
+            terminal.get().remove_applied_listener(ids.applied);
+            terminal.get().remove_output_listener(ids.pump);
         }
         server.shutdown(reason);
         Some(move || {
@@ -2505,6 +2524,109 @@ assert term.wait_for_text('ready', timeout=5.0)
         });
     }
 
+    /// R3-017: the user's output callback runs between the count and the
+    /// send; a viewer that joins while it blocks gets the output once.
+    #[test]
+    fn a_viewer_joining_during_a_slow_user_callback_gets_the_output_once() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((40, 4))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            let (entered, inside) = std::sync::mpsc::channel();
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let blocked = Mutex::new((Vec::<u8>::new(), blocked));
+            term.get().session_for_test(|session| {
+                session.set_output_callback(Arc::new(move |data: &[u8]| {
+                    let mut blocked = blocked.lock();
+                    blocked.0.extend_from_slice(data);
+                    if contains(data, "HELD") {
+                        let _ = entered.send(());
+                        let _ = blocked.1.recv_timeout(Duration::from_secs(20));
+                    }
+                }))
+            });
+            term.call_method1(
+                "spawn",
+                ("/bin/sh", ["-c", "stty raw -echo; printf ready; exec cat"]),
+            )
+            .expect("spawn");
+            assert!(term
+                .call_method1("wait_for_text", ("ready", 5.0))
+                .and_then(|r| r.extract::<bool>())
+                .expect("wait"));
+            let write = |text: &str| {
+                term.call_method1("write_str", (text,)).expect("write");
+            };
+            write("HELD");
+            py.detach(move || inside.recv_timeout(Duration::from_secs(5)))
+                .expect("the user callback runs");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let mut screen = crate::terminal::Terminal::new(40, 4);
+            let mut client = py.detach(|| {
+                runtime.block_on(async {
+                    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+                        .await
+                        .expect("connect");
+                    let greeting = tokio::time::timeout(Duration::from_secs(5), client.next())
+                        .await
+                        .expect("greeting")
+                        .expect("open")
+                        .expect("frame");
+                    apply(&mut screen, &greeting.into_data());
+                    client
+                })
+            });
+            drop(release);
+            write("|end|");
+            py.detach(|| {
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                        while !screen.content().contains("|end|") {
+                            let Some(Ok(message)) = client.next().await else {
+                                break;
+                            };
+                            if message.is_binary() {
+                                apply(&mut screen, &message.into_data());
+                            }
+                        }
+                    })
+                    .await;
+                })
+            });
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert_eq!(screen.content().trim_end(), "readyHELD|end|");
+        });
+    }
+
+    /// Two servers on one terminal each count and send on their own, and
+    /// removing one leaves the other working.
+    #[test]
+    fn removing_one_of_two_servers_leaves_the_other_fed() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let first = server(py, &term);
+            let second = server(py, &term);
+            assert_eq!(answers(py, &term, &[&first, &second], "a"), [true, true]);
+            first.call_method1("shutdown", ("done",)).expect("shutdown");
+            assert_eq!(answers(py, &term, &[&second], "b"), [true]);
+            drop(first);
+            assert_eq!(answers(py, &term, &[&second], "c"), [true]);
+            second
+                .call_method1("shutdown", ("done",))
+                .expect("shutdown");
+            term.call_method0("kill").ok();
+        });
+    }
+
     /// A full queue fails `send_output` and counts the dropped chunk.
     #[test]
     fn send_output_to_a_full_queue_is_counted_as_dropped() {
@@ -2719,7 +2841,7 @@ assert status == 0, status
             let references = refcnt(&term);
             for stop_with_shutdown in [true, false] {
                 let server = server(py, &term);
-                let id = server
+                let ids = server
                     .get()
                     .state
                     .lock()
@@ -2735,7 +2857,14 @@ assert status == 0, status
                 } else {
                     drop(server);
                 }
-                assert!(!term.get().remove_output_listener(id), "still listening");
+                assert!(
+                    !term.get().remove_output_listener(ids.pump),
+                    "still listening"
+                );
+                assert!(
+                    !term.get().remove_applied_listener(ids.applied),
+                    "still counting"
+                );
                 assert_eq!(refcnt(&term), references);
             }
             term.call_method1("write_str", ("four\n",)).expect("write");

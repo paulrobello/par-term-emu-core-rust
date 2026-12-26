@@ -623,6 +623,20 @@ impl PtySession {
     /// embedders that feed daemon-sourced bytes into a mirror session call
     /// it (par-term's mux mirror, `process_mux_output`), so it is not dead.
     pub fn fire_output_callback(&self, data: &[u8]) {
+        // The added applied listeners see these bytes on the same terms as
+        // the reader's; the single applied callback never did.
+        let listeners: Vec<_> = {
+            let hooks = self.applied_output_callback.lock();
+            hooks.listeners.iter().map(|(_, l)| Arc::clone(l)).collect()
+        };
+        if !listeners.is_empty() {
+            let term = self.terminal.write();
+            for listener in listeners {
+                super::isolate("applied output callback", || {
+                    listener(Some(data), term.size())
+                });
+            }
+        }
         {
             let guard = self.output_callback.lock();
             if let Some(ref callback) = *guard {
@@ -769,16 +783,13 @@ impl PtySession {
         let mut term = self.terminal.write();
         let batch = term.resize_deferred(cols as usize, rows as usize);
         self.geometry.publish(&term);
-        let applied = self.applied_output_callback.lock().clone();
-        if let Some(callback) = applied {
-            callback(Some(&[]), term.size());
-        }
+        super::notify_applied(&self.applied_output_callback, Some(&[]), term.size());
         batch
     }
 
     /// Set the [`AppliedOutputCallback`](super::AppliedOutputCallback).
     pub fn set_applied_output_callback(&mut self, callback: super::AppliedOutputCallback) {
-        *self.applied_output_callback.lock() = Some(callback);
+        self.applied_output_callback.lock().callback = Some(callback);
     }
 
     /// The PTY half of [`Self::resize_deferred`]: the pixel-aware PTY
@@ -855,10 +866,7 @@ impl PtySession {
         let batch = term.resize_deferred(cols as usize, rows as usize);
         term.set_pixel_size(pixel_width as usize, pixel_height as usize);
         self.geometry.publish(&term);
-        let applied = self.applied_output_callback.lock().clone();
-        if let Some(callback) = applied {
-            callback(Some(&[]), term.size());
-        }
+        super::notify_applied(&self.applied_output_callback, Some(&[]), term.size());
         batch
     }
 
