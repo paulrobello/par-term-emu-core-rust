@@ -13,7 +13,62 @@ pub(super) fn pane_grid(cols: u16, rows: u16) -> (u16, u16) {
     (cols, rows.saturating_sub(1).max(1))
 }
 
+/// How long the pane may be silent inside a sequence before the status row
+/// gives up on the rest of it.
+const UNFINISHED_QUIET: std::time::Duration = std::time::Duration::from_secs(5);
+/// The same for a sequence that keeps receiving bytes and never ends.
+const UNFINISHED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Holds the status row back while the host is inside a pane's sequence.
+#[derive(Debug, Default)]
+pub(super) struct RowGate {
+    /// When the draw now waiting was first put off.
+    owed_since: Option<std::time::Instant>,
+    last_output: Option<std::time::Instant>,
+}
+
+impl RowGate {
+    pub(super) fn saw_output(&mut self) {
+        self.last_output = Some(std::time::Instant::now());
+    }
+}
+
 impl Session {
+    /// Whether the pane's bytes stopped inside an escape sequence, a control
+    /// string, a character or a synchronized update: anything written to the
+    /// host now would land inside it. In an update the shadow only buffers,
+    /// so its cursor and pen are behind the host's.
+    fn host_mid_sequence(&self) -> bool {
+        let pane = self.emulator.terminal();
+        pane.synchronized_updates()
+            || !pane.unfinished_character().is_empty()
+            || !pane.unfinished_sequence().is_empty()
+    }
+
+    /// Draw the status row a pane sequence held back, once it has ended.
+    pub(super) fn draw_owed_status(&mut self) {
+        if self.reporting.row.owed_since.is_some() && !self.host_mid_sequence() {
+            self.draw_status();
+        }
+    }
+
+    /// End a sequence the pane left open, on the host and in the shadow.
+    fn abort_unfinished(&mut self) {
+        // The update goes first: CAN inside it would only be buffered.
+        const UPDATE_END: &[u8] = b"\x1b[?2026l";
+        // CAN ends the parser's sequence, ST the Kitty pre-filter's.
+        const ABORT: &[u8] = b"\x18\x1b\\";
+        let synchronized = self.emulator.terminal().synchronized_updates();
+        if synchronized {
+            self.emulator.feed(UPDATE_END);
+        }
+        self.emulator.feed(ABORT);
+        write_host(ABORT);
+        if synchronized {
+            write_host(UPDATE_END);
+        }
+    }
+
     /// Whether the host grid changed since the last status draw. The
     /// first call sees `drawn_size == None` and reports true; the draw
     /// then records the size.
@@ -107,10 +162,26 @@ impl Session {
     /// character set are written out again from the shadow, and the cursor
     /// is an absolute CUP at the shadow's tracked cell.
     pub(super) fn draw_status(&mut self) {
+        self.draw_status_at(std::time::Instant::now());
+    }
+
+    /// Put off while the pane is inside a sequence, up to a limit.
+    pub(super) fn draw_status_at(&mut self, now: std::time::Instant) {
         let (cols, rows) = conn::terminal_grid();
         if rows < 2 || cols < 2 {
             return; // nowhere to put a status row
         }
+        if self.host_mid_sequence() {
+            let since = *self.reporting.row.owed_since.get_or_insert(now);
+            let last = self.reporting.row.last_output.unwrap_or(since);
+            if now.saturating_duration_since(last) < UNFINISHED_QUIET
+                && now.saturating_duration_since(since) < UNFINISHED_LIMIT
+            {
+                return;
+            }
+            self.abort_unfinished();
+        }
+        self.reporting.row.owed_since = None;
         let bytes = self.status_draw_bytes(rows, cols);
         write_host(&bytes);
     }
@@ -166,7 +237,17 @@ impl Session {
             draw.push_str("\x1b[?6h");
             row = row.saturating_sub(top);
         }
-        draw.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+        if pane.pending_wrap {
+            let terminal = self.emulator.terminal();
+            draw.push_str(&wrapped_cell(
+                terminal,
+                &pane,
+                (usize::from(tracked_col), usize::from(tracked_row)),
+                (col, row),
+            ));
+        } else {
+            draw.push_str(&format!("\x1b[{};{}H", row + 1, col + 1));
+        }
         draw.into_bytes()
     }
 
@@ -193,6 +274,67 @@ impl Session {
     }
 }
 
+/// Put the cursor back with its wrap pending, which a CUP cancels: print the
+/// pane's last cell again. `at` is the cell in the grid, `cup` the same cell as
+/// CUP addresses it.
+fn wrapped_cell(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    pane: &par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot,
+    at: (usize, usize),
+    cup: (usize, usize),
+) -> String {
+    use par_term_emu_core::cell_borders::{encode_pen_transition, BorderSet};
+
+    let Some(cells) = terminal.active_grid().row(at.1) else {
+        return format!("\x1b[{};{}H", cup.1 + 1, cup.0 + 1);
+    };
+    let wide = at.0 > 0 && cells[at.0].flags().wide_char_spacer();
+    let (cell, col) = if wide {
+        (&cells[at.0 - 1], cup.0.saturating_sub(1))
+    } else {
+        (&cells[at.0], cup.0)
+    };
+    let link = |id: u32| {
+        terminal
+            .get_hyperlink_url(id)
+            .filter(|uri| !uri.chars().any(char::is_control))
+            .map(|uri| format!("\x1b]8;;{uri}\x1b\\"))
+            .unwrap_or_else(|| "\x1b]8;;\x1b\\".to_string())
+    };
+    let cell_link = cell.flags().hyperlink_id.map_or(0, |id| id.get());
+    let open_link = pane.open_hyperlink_id;
+
+    let mut out = format!("\x1b[{};{}H", cup.1 + 1, col + 1);
+    if pane.insert_mode {
+        out.push_str("\x1b[4l");
+    }
+    out.push_str("\x1b(B\x0f");
+    out.push_str(&sgr(
+        cell.fg(),
+        cell.bg(),
+        cell.underline_color(),
+        cell.flags(),
+    ));
+    if let Some(&border) = (cell.border_id() as usize)
+        .checked_sub(1)
+        .and_then(|index| pane.border_sets.get(index))
+    {
+        out.push_str(&encode_pen_transition(BorderSet::EMPTY, border));
+    }
+    if cell_link != open_link {
+        out.push_str(&link(cell_link));
+    }
+    out.push_str(&cell.get_grapheme());
+    if cell_link != open_link {
+        out.push_str(&link(open_link));
+    }
+    if pane.insert_mode {
+        out.push_str("\x1b[4h");
+    }
+    out.push_str(&pen_and_charset(pane));
+    out
+}
+
 /// The pane's pen, border pen included, and its character set, written over
 /// a reset pen and ASCII in G0.
 fn pen_and_charset(
@@ -217,13 +359,22 @@ fn pen_and_charset(
     out
 }
 
-/// The SGR run for the pane's current pen. The core's default colors are
-/// omitted, as its own replay omits them.
+/// The SGR run for the pane's current pen.
 fn pen(pane: &par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot) -> String {
+    sgr(pane.fg, pane.bg, pane.underline_color, &pane.flags)
+}
+
+/// The SGR run for one set of attributes, from any pen. The core's default
+/// colors are omitted, as its own replay omits them.
+fn sgr(
+    fg: par_term_emu_core::color::Color,
+    bg: par_term_emu_core::color::Color,
+    underline_color: Option<par_term_emu_core::color::Color>,
+    flags: &par_term_emu_core::cell::CellFlags,
+) -> String {
     use par_term_emu_core::cell::UnderlineStyle;
     use par_term_emu_core::color::{Color, NamedColor};
 
-    let flags = &pane.flags;
     let mut params = vec!["0".to_string()];
     for (on, code) in [
         (flags.bold(), "1"),
@@ -265,13 +416,13 @@ fn pen(pane: &par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot) ->
         Color::Indexed(index) => format!("{layer};5;{index}"),
         Color::Rgb(r, g, b) => format!("{layer};2;{r};{g};{b}"),
     };
-    if pane.fg != Color::Named(NamedColor::White) {
-        params.push(color(pane.fg, 38));
+    if fg != Color::Named(NamedColor::White) {
+        params.push(color(fg, 38));
     }
-    if pane.bg != Color::Named(NamedColor::Black) {
-        params.push(color(pane.bg, 48));
+    if bg != Color::Named(NamedColor::Black) {
+        params.push(color(bg, 48));
     }
-    if let Some(underline) = pane.underline_color {
+    if let Some(underline) = underline_color {
         params.push(color(underline, 58));
     }
     format!("\x1b[{}m", params.join(";"))

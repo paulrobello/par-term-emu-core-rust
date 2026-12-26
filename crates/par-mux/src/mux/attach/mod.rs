@@ -637,6 +637,8 @@ impl Session {
                     data
                 };
                 write_host(data);
+                self.reporting.row.saw_output();
+                self.draw_owed_status();
                 // The startup repaint flood (the daemon's re-fit repaint
                 // after the handshake's size report lands, amplified by
                 // ConPTY) can wipe the one-shot startup status draw. Output

@@ -759,3 +759,101 @@ fn a_replay_leaves_no_earlier_panes_saved_cursor_on_the_host() {
         );
     }
 }
+
+fn pane_output(session: &mut Session, data: &[u8]) {
+    let event = TmuxNotification::Output {
+        pane_id: "%0".to_string(),
+        data: data.to_vec(),
+        generation: None,
+    };
+    assert!(session.handle_event(&event, &mut StatusDirty::dirty()));
+}
+
+fn host_bytes() -> Vec<u8> {
+    HOST_BYTES.with_borrow(|host| host.clone())
+}
+
+fn status_rows_in(bytes: &[u8]) -> usize {
+    bytes.windows(4).filter(|w| *w == b"\x1b[7m").count()
+}
+
+/// The status row waits for the pane's sequence to end: drawn inside one,
+/// it aborts it on the host and the rest prints as text.
+#[test]
+fn the_status_row_is_not_drawn_inside_an_unfinished_sequence() {
+    for (tag, head, rest) in [
+        ("csi", &b"\x1b[3"[..], &b"1mRED"[..]),
+        ("osc", b"\x1b]0;half", b" title\x07"),
+        ("sixel", b"\x1bPq#0;2;100;0;0#0~~", b"~~\x1b\\"),
+        ("kitty", b"\x1b_Ga=q,i=1,s=1,v=1,f=24;AA", b"AA\x1b\\"),
+        ("utf8", b"\xc3", b"\xa9"),
+        ("sync", b"\x1b[?2026h\x1b[31", b"mRED\x1b[?2026l"),
+    ] {
+        let (_rx, mut session) = scripted_passthrough(&format!("pt-mid-{tag}"), &[]);
+        session.emulator = render::PaneEmulator::new(80, 23);
+        HOST_BYTES.with_borrow_mut(Vec::clear);
+        pane_output(&mut session, head);
+        session.draw_status();
+        assert_eq!(status_rows_in(&host_bytes()), 0, "{tag}: drawn inside");
+        pane_output(&mut session, rest);
+        let written = host_bytes();
+        assert_eq!(status_rows_in(&written), 1, "{tag}: owed row not drawn");
+        assert!(
+            written.starts_with(&[head, rest].concat()),
+            "{tag}: {:?}",
+            String::from_utf8_lossy(&written)
+        );
+    }
+}
+
+/// A sequence that never ends does not take the status row for good.
+#[test]
+fn an_unterminated_sequence_is_aborted_after_a_quiet_time() {
+    let (_rx, mut session) = scripted_passthrough("pt-stuck", &[]);
+    session.emulator = render::PaneEmulator::new(80, 23);
+    HOST_BYTES.with_borrow_mut(Vec::clear);
+    pane_output(&mut session, b"\x1b]0;never ends");
+    let start = std::time::Instant::now();
+    session.draw_status_at(start);
+    session.draw_status_at(start + std::time::Duration::from_secs(2));
+    assert_eq!(status_rows_in(&host_bytes()), 0);
+    session.draw_status_at(start + std::time::Duration::from_secs(6));
+    assert_eq!(status_rows_in(&host_bytes()), 1);
+    assert!(session.emulator.terminal().unfinished_sequence().is_empty());
+}
+
+/// Text after a full line starts on the next row, with the draw between.
+#[test]
+fn the_status_draw_keeps_a_pending_wrap() {
+    use par_term_emu_core::terminal::Terminal;
+    let full = "x".repeat(40);
+    for (tag, setup) in [
+        ("plain", full.clone()),
+        ("styled", format!("{}\x1b[1;31mZ\x1b[0;32m", "x".repeat(39))),
+        ("wide", format!("{}日", "x".repeat(38))),
+        ("drawing", format!("{}\x1b(0q", "x".repeat(39))),
+        ("insert", format!("\x1b[4h{full}")),
+        (
+            "link",
+            format!("{}\x1b]8;;http://a/\x1b\\Z\x1b]8;;\x1b\\", "x".repeat(39)),
+        ),
+    ] {
+        let (_rx, mut session) = scripted_passthrough(&format!("pt-wrap-{tag}"), &[]);
+        session.emulator = render::PaneEmulator::new(40, 23);
+        let mut pane = Terminal::new(40, 23);
+        let mut host = Terminal::new(40, 24);
+        session.emulator.feed(setup.as_bytes());
+        pane.process(setup.as_bytes());
+        host.process(b"\x1b[1;23r\x1b[H");
+        host.process(setup.as_bytes());
+
+        host.process(&session.status_draw_bytes(24, 40));
+        for terminal in [&mut pane, &mut host] {
+            terminal.process(b"qYZ");
+        }
+        for row in 0..23 {
+            let cells = |terminal: &Terminal| terminal.active_grid().row(row).map(<[_]>::to_vec);
+            assert_eq!(cells(&host), cells(&pane), "{tag} row {row}");
+        }
+    }
+}

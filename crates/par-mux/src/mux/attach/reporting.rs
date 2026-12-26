@@ -80,6 +80,8 @@ pub(super) struct Hidden {
 #[derive(Default)]
 pub(super) struct Reporting {
     pub(super) shown: HostModes,
+    /// The status row's wait for a complete pane sequence.
+    pub(super) row: super::status_row::RowGate,
     hidden: HashMap<String, Hidden>,
     /// What the redraw after a switch sets again.
     pub(super) returning: Option<Hidden>,
