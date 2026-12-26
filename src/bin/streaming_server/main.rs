@@ -160,12 +160,12 @@ async fn run_mux_mode(
     let path = if args.enable_http { "/ws" } else { "" };
     println!(
         "\n  Mode: PAR-MUX MIRROR (daemon socket {})",
-        socket.display()
+        bootstrap::escape_ctl(&socket.display().to_string())
     );
     println!(
         "  Sessions mirror panes: ?session=pane-N selects pane %N; any other id the first pane"
     );
-    println!("  WebSocket: ws://{addr}{path}");
+    println!("  WebSocket: ws://{}{path}", bootstrap::escape_ctl(&addr));
     println!("\nPress Ctrl+C to stop the server\n");
 
     let mut handle = spawn_server_task(Arc::clone(&server), listener, stats_interval(args));
@@ -235,12 +235,12 @@ fn validate_mux_socket(socket: &std::path::Path) -> anyhow::Result<()> {
                 "mux socket {} is a socket file with NO daemon listening on it: \
                  every viewer will be refused until the par-mux daemon returns; \
                  the streamer keeps running and reconnects lazily",
-                socket.display()
+                bootstrap::escape_ctl(&socket.display().to_string())
             );
             Ok(())
         }
         MuxSocketCheck::Unusable(why) => {
-            eprintln!("par-term-streamer: {why}");
+            eprintln!("par-term-streamer: {}", bootstrap::escape_ctl(&why));
             std::process::exit(2);
         }
     }
@@ -835,10 +835,23 @@ fn install_panic_hook() {
     }));
 }
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
     install_panic_hook();
     tune_glibc_allocator();
-    bootstrap_runtime()?.block_on(run())
+    match bootstrap_runtime().and_then(|runtime| runtime.block_on(run())) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Error: {}", escape_lines(&format!("{err:?}")));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// [`bootstrap::escape_ctl`] on each line: an error chain names option values
+/// and paths, and keeps its line breaks.
+fn escape_lines(text: &str) -> String {
+    let lines: Vec<String> = text.split('\n').map(bootstrap::escape_ctl).collect();
+    lines.join("\n")
 }
 
 /// Cap glibc arenas and fix the mmap/trim thresholds before any thread
@@ -1074,7 +1087,11 @@ async fn run() -> Result<()> {
     if !presets.is_empty() {
         info!("Registered presets:");
         for (name, cmd) in &presets {
-            info!("  {} → {}", name, cmd);
+            info!(
+                "  {} → {}",
+                bootstrap::escape_ctl(name),
+                bootstrap::escape_ctl(cmd)
+            );
         }
     }
 
@@ -1103,7 +1120,10 @@ async fn run() -> Result<()> {
             addr = std::net::SocketAddr::new(ip, port).to_string();
         }
     }
-    info!("Creating streaming server on {}", addr);
+    info!(
+        "Creating streaming server on {}",
+        bootstrap::escape_ctl(&addr)
+    );
 
     enforce_bind_security(&args, &addr, http_basic_auth.is_some(), use_tls)?;
     // ST-023: bind once during bootstrap and serve that listener. For an
@@ -1220,7 +1240,7 @@ async fn download_frontend_and_report(args: &Args) -> Result<()> {
     println!("\nTo run the server with the downloaded frontend:");
     println!(
         "  par-term-streamer --enable-http --web-root {}",
-        args.web_root
+        bootstrap::escape_ctl(&args.web_root)
     );
     Ok(())
 }
@@ -1401,10 +1421,17 @@ fn requested_size(args: &Args) -> (u16, u16) {
 /// instead of stranding a live process with no TLS listener.
 fn load_tls(args: &Args) -> Result<Option<TlsConfig>> {
     let tls = if let Some(pem_path) = &args.tls_pem {
-        info!("Loading TLS from PEM file: {}", pem_path);
+        info!(
+            "Loading TLS from PEM file: {}",
+            bootstrap::escape_ctl(pem_path)
+        );
         Some(TlsConfig::from_pem(pem_path).context("Failed to load TLS PEM file")?)
     } else if let (Some(cert_path), Some(key_path)) = (&args.tls_cert, &args.tls_key) {
-        info!("Loading TLS from cert: {}, key: {}", cert_path, key_path);
+        info!(
+            "Loading TLS from cert: {}, key: {}",
+            bootstrap::escape_ctl(cert_path),
+            bootstrap::escape_ctl(key_path)
+        );
         Some(
             TlsConfig::from_files(cert_path, key_path)
                 .context("Failed to load TLS certificate/key")?,
@@ -1488,6 +1515,7 @@ fn enforce_bind_security(
     if bootstrap::is_loopback_host(&args.host) {
         return Ok(());
     }
+    let addr = &bootstrap::escape_ctl(addr);
     let authenticated = args.api_key.is_some() || http_basic_auth;
     if !authenticated {
         eprintln!();
@@ -1565,9 +1593,9 @@ fn start_macro_playback(
         bootstrap::escape_ctl(macro_file)
     ))?;
 
-    info!("Macro loaded: {}", macro_data.name);
+    info!("Macro loaded: {}", bootstrap::escape_ctl(&macro_data.name));
     if let Some(desc) = &macro_data.description {
-        info!("Description: {}", desc);
+        info!("Description: {}", bootstrap::escape_ctl(desc));
     }
     info!("Events: {}", macro_data.events.len());
     info!("Speed: {}x", args.macro_speed);
@@ -1598,7 +1626,10 @@ fn start_macro_playback(
     let playback = tokio::spawn(async move {
         loop {
             let mut playback = MacroPlayback::with_speed(macro_data.clone(), macro_speed);
-            info!("Starting macro playback: {}", playback.name());
+            info!(
+                "Starting macro playback: {}",
+                bootstrap::escape_ctl(playback.name())
+            );
 
             // A delay runs from here: the previous event, or the start.
             let mut previous = time::Instant::now();
@@ -1628,7 +1659,7 @@ fn start_macro_playback(
                         }
                         MacroEvent::Screenshot { label, .. } => {
                             if let Some(label) = label {
-                                info!("Screenshot trigger: {}", label);
+                                info!("Screenshot trigger: {}", bootstrap::escape_ctl(&label));
                             } else {
                                 info!("Screenshot trigger");
                             }
@@ -1665,6 +1696,8 @@ fn print_startup_banner(
 ) {
     let http_scheme = if use_tls { "https" } else { "http" };
     let ws_scheme = if use_tls { "wss" } else { "ws" };
+    let esc = bootstrap::escape_ctl;
+    let addr = &esc(addr);
 
     println!("\n{}", "=".repeat(60));
     println!("  Terminal Streaming Server");
@@ -1676,7 +1709,7 @@ fn print_startup_banner(
     if args.enable_http {
         println!("\n  HTTP Server: {}://{}", http_scheme, addr);
         println!("  WebSocket URL: {}://{}/ws", ws_scheme, addr);
-        println!("  Web Root: {}", args.web_root);
+        println!("  Web Root: {}", esc(&args.web_root));
     } else {
         println!("\n  WebSocket URL: {}://{}", ws_scheme, addr);
     }
@@ -1724,13 +1757,13 @@ fn print_startup_banner(
     if !args.preset.is_empty() {
         println!("\n  Presets:");
         for (name, cmd) in &args.preset {
-            println!("    {} → {}", name, cmd);
+            println!("    {} → {}", esc(name), esc(cmd));
         }
     }
 
     if let Some(macro_file) = &args.macro_file {
         println!("\n  Mode: MACRO PLAYBACK");
-        println!("  Macro file: {}", macro_file);
+        println!("  Macro file: {}", esc(macro_file));
         println!("  Speed: {}x", args.macro_speed);
         println!(
             "  Loop: {}",
@@ -1743,7 +1776,7 @@ fn print_startup_banner(
     } else {
         println!("\n  Mode: INTERACTIVE SHELL (multi-session)");
         if let Some(command) = &args.command {
-            println!("  Initial command: {}", command);
+            println!("  Initial command: {}", esc(command));
         }
         println!(
             "  Shell restart: {}",
@@ -1809,7 +1842,10 @@ async fn serve_until_ctrl_c(
             tokio::spawn(async move {
                 // Wait 1 second for shell prompt to settle
                 time::sleep(Duration::from_secs(1)).await;
-                info!("Sending initial command: {}", command);
+                info!(
+                    "Sending initial command: {}",
+                    bootstrap::escape_ctl(&command)
+                );
                 match server.get_session("default") {
                     Some(session) => session.send_input(format!("{command}\n").into_bytes()),
                     None => error!("Failed to send initial command: no default session"),

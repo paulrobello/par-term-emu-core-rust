@@ -407,7 +407,7 @@ impl ServerState {
                     let mut session = self.pty_session.lock();
 
                     if let Some(ref shell) = self.shell_command {
-                        info!("Spawning custom shell: {}", shell);
+                        info!("Spawning custom shell: {}", escape_ctl(shell));
                         session.spawn(shell, &[])
                     } else {
                         info!("Spawning default shell");
@@ -1147,7 +1147,7 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
                     warn!(
                         "Password file {} has insecure permissions {:o}. \
                          Consider restricting to owner-only (chmod 600).",
-                        file_path,
+                        escape_ctl(file_path),
                         mode & 0o777
                     );
                 }
@@ -1171,10 +1171,13 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
 
         // Determine if it's a hash or clear text
         if looks_like_hash(password_value) {
-            info!("Using password hash from file: {}", file_path);
+            info!("Using password hash from file: {}", escape_ctl(file_path));
             HttpBasicAuthConfig::with_hash(username, password_value.to_string())
         } else {
-            info!("Using clear text password from file: {}", file_path);
+            info!(
+                "Using clear text password from file: {}",
+                escape_ctl(file_path)
+            );
             HttpBasicAuthConfig::with_password(username, password_value.to_string())
         }
     } else if let Some(ref hash) = args.http_password_hash {
