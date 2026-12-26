@@ -774,7 +774,7 @@ impl PyPtyTerminal {
     /// is True) and its stdout is buffered for reading via read_from_coprocess().
     /// At most 1 MiB of output waits for a coprocess that reads slower than
     /// the terminal prints; past that, chunks are dropped (lines are cut at
-    /// the gap) and the drop is logged.
+    /// the gap) and :meth:`read_coprocess_errors` reports the byte count.
     ///
     /// Args:
     ///     config: CoprocessConfig with command and options
@@ -905,6 +905,9 @@ impl PyPtyTerminal {
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
+    ///
+    /// Terminal output dropped because the coprocess was not reading its
+    /// stdin is reported here too, as one line with the byte count.
     ///
     /// Args:
     ///     coprocess_id: ID of the coprocess

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,8 @@ pub struct CoprocessConfig {
     pub env: HashMap<String, String>,
     /// Whether to copy terminal output to this coprocess's stdin. At most
     /// 1 MiB waits for a coprocess that reads slower than the terminal
-    /// prints; output past that is dropped and logged.
+    /// prints; output past that is dropped, and
+    /// [`CoprocessManager::read_errors`] reports how much.
     pub copy_terminal_output: bool,
     /// Restart policy when the coprocess exits
     pub restart_policy: RestartPolicy,
@@ -78,6 +79,7 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const SHORT_RUN: Duration = Duration::from_secs(1);
 const MIN_RESTART_DELAY: Duration = Duration::from_millis(200);
 const SUPERVISE_INTERVAL: Duration = Duration::from_millis(100);
+const STDIN_FULL: &str = "Write error: coprocess is not reading its stdin";
 
 /// Serialises coprocess spawns: macOS has no atomic close-on-exec pipe, so
 /// concurrent spawns can leak one child's pipe ends into another.
@@ -198,7 +200,7 @@ impl StdinQueue {
                      ({MAX_STDIN_BYTES} bytes queued)"
                 );
             }
-            return Err("Write error: coprocess is not reading its stdin".to_string());
+            return Err(STDIN_FULL.to_string());
         }
         state.bytes += data.len();
         state.chunks.push_back(data.to_vec());
@@ -316,6 +318,8 @@ struct Shared {
     wake: Condvar,
     output: Arc<Mutex<LineBuffer>>,
     errors: Arc<Mutex<LineBuffer>>,
+    /// Terminal output dropped since `read_errors` last reported it.
+    dropped_bytes: AtomicU64,
 }
 
 /// A running coprocess
@@ -543,6 +547,7 @@ impl CoprocessManager {
             wake: Condvar::new(),
             output,
             errors,
+            dropped_bytes: AtomicU64::new(0),
         });
         if config.restart_policy != RestartPolicy::Never {
             let supervised = Arc::clone(&shared);
@@ -623,8 +628,20 @@ impl CoprocessManager {
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
+    ///
+    /// Terminal output dropped for a coprocess that does not read it is
+    /// reported here too, as one line with the byte count.
     pub fn read_errors(&self, id: CoprocessId) -> Result<Vec<String>, String> {
-        Ok(self.get(id)?.shared.errors.lock().drain())
+        let shared = &self.get(id)?.shared;
+        let mut lines = shared.errors.lock().drain();
+        let dropped = shared.dropped_bytes.swap(0, Ordering::SeqCst);
+        if dropped > 0 {
+            lines.push(format!(
+                "par-term-emu: dropped {dropped} bytes of terminal output: \
+                 the coprocess is not reading its stdin"
+            ));
+        }
+        Ok(lines)
     }
 
     /// Feed terminal output to all coprocesses that have copy_terminal_output
@@ -636,14 +653,18 @@ impl CoprocessManager {
         self.coprocesses.retain(|_, coproc| {
             let mut state = coproc.shared.state.lock();
             if !state.run.finished() {
-                if coproc.config.copy_terminal_output {
-                    let _ = state.run.stdin.push(data);
+                if coproc.config.copy_terminal_output
+                    && state.run.stdin.push(data).is_err_and(|e| e == STDIN_FULL)
+                {
+                    let dropped = &coproc.shared.dropped_bytes;
+                    dropped.fetch_add(data.len() as u64, Ordering::SeqCst);
                 }
                 return true;
             }
             state.wants_restart(coproc.config.restart_policy)
                 || !coproc.shared.output.lock().lines.is_empty()
                 || !coproc.shared.errors.lock().lines.is_empty()
+                || coproc.shared.dropped_bytes.load(Ordering::SeqCst) > 0
         });
     }
 }
@@ -755,6 +776,37 @@ mod tests {
             // SAFETY: signal 0 only asks whether the process exists.
             assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "{thread}: child left");
         }
+    }
+
+    /// R3-056: output dropped for a coprocess that does not read is reported
+    /// by `read_errors`, after the coprocess has exited too.
+    #[test]
+    fn dropped_output_is_reported_by_read_errors() {
+        let mut mgr = CoprocessManager::new();
+        let id = mgr
+            .start(script_child("sleep 30", "ping -n 30 127.0.0.1 >NUL"))
+            .unwrap();
+        let chunk = vec![b'x'; 256 * 1024];
+        // The pipe and the queue take a little over 1 MiB.
+        for _ in 0..16 {
+            mgr.feed_output(&chunk);
+        }
+        {
+            let mut state = mgr.get(id).unwrap().shared.state.lock();
+            discard_child(&mut state.run.child);
+        }
+        assert!(poll_until(5000, || mgr.status(id) == Some(false)));
+        mgr.feed_output(b"after the exit");
+
+        let errors = mgr.read_errors(id).expect("kept while unread");
+        let report = errors.join("\n");
+        assert!(report.contains("dropped"), "{report}");
+        let bytes: u64 = report
+            .split_whitespace()
+            .find_map(|word| word.parse().ok())
+            .expect("a byte count");
+        assert!(bytes > 0 && bytes % chunk.len() as u64 == 0, "{report}");
+        assert!(mgr.read_errors(id).unwrap().is_empty(), "reported once");
     }
 
     #[test]
