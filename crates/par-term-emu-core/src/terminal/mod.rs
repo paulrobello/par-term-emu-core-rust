@@ -783,7 +783,7 @@ impl Terminal {
         let keeps = self.grid.max_scrollback() > 0;
         let store = &mut self.graphics.graphics_store;
         for line in 0..lines {
-            let entered = if keeps { history + line } else { 0 };
+            let entered = keeps.then_some(history + line);
             store.scroll_buffer_up(buffer, old_rows - 1, entered);
         }
         let evicted = self.grid.take_scrollback_evictions();

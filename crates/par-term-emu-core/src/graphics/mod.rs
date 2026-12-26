@@ -1636,21 +1636,33 @@ impl GraphicsStore {
         bottom: usize,
         grid_scrollback_len: usize,
     ) {
+        self.scroll_up(lines, top, bottom, Some(grid_scrollback_len));
+    }
+
+    /// The active screen's placements follow their lines up. `history` is the
+    /// scrollback length before the scroll, `None` when the departing lines
+    /// are not kept, which drops their images.
+    pub(crate) fn scroll_up(
+        &mut self,
+        lines: usize,
+        top: usize,
+        bottom: usize,
+        history: Option<usize>,
+    ) {
         let screen = self.active_buffer;
-        self.scroll_up_placements(lines, top, bottom, grid_scrollback_len, screen);
+        self.scroll_up_placements(lines, top, bottom, history, screen);
     }
 
     /// One screen's placements follow a line leaving the top of that screen,
-    /// as a resize takes it. `grid_scrollback_len` is the primary scrollback's
-    /// length before the line entered it; an alternate image that leaves is
-    /// dropped.
+    /// as a resize takes it. `history` is as for [`Self::scroll_up`]; an
+    /// alternate image that leaves is dropped.
     pub(crate) fn scroll_buffer_up(
         &mut self,
         buffer: PlacementBuffer,
         bottom: usize,
-        grid_scrollback_len: usize,
+        history: Option<usize>,
     ) {
-        self.scroll_up_placements(1, 0, bottom, grid_scrollback_len, buffer);
+        self.scroll_up_placements(1, 0, bottom, history, buffer);
     }
 
     fn scroll_up_placements(
@@ -1658,10 +1670,11 @@ impl GraphicsStore {
         lines: usize,
         top: usize,
         bottom: usize,
-        grid_scrollback_len: usize,
+        history: Option<usize>,
         only: PlacementBuffer,
     ) {
         let mut to_scrollback = Vec::new();
+        let mut removed = false;
 
         self.settle_ledger();
         let ledger = &mut self.ledger;
@@ -1686,17 +1699,19 @@ impl GraphicsStore {
 
                 // Check if completely scrolled off
                 if g.scroll_offset_rows >= graphic_height_in_rows {
-                    // Into the scrollback, beside the line its first row
-                    // was on, which left with the rows already cut.
-                    let mut scrollback_graphic = g.clone();
-                    scrollback_graphic.scrollback_row =
-                        Some((grid_scrollback_len + graphic_row).saturating_sub(cut_before));
-
                     // Text leaving below the screen's first row does not
                     // enter the scrollback, and neither does its image.
-                    if only != PlacementBuffer::Alternate && top == 0 {
-                        to_scrollback.push(scrollback_graphic);
+                    if let Some(len) = history {
+                        if only != PlacementBuffer::Alternate && top == 0 {
+                            // Beside the line its first row was on, which
+                            // left with the rows already cut.
+                            let mut entry = g.clone();
+                            entry.scrollback_row =
+                                Some((len + graphic_row).saturating_sub(cut_before));
+                            to_scrollback.push(entry);
+                        }
                     }
+                    removed = true;
                     // Counted again as it enters the scrollback below.
                     ledger.unplace(&g.pixels);
                     return false;
@@ -1713,6 +1728,9 @@ impl GraphicsStore {
             self.settle_ledger();
             self.ledger.place(&g.pixels);
             self.scrollback.recorded().push(g);
+        }
+        if removed {
+            self.sync_shared_budget();
         }
     }
 

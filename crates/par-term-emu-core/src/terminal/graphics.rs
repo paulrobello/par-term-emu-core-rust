@@ -22,7 +22,8 @@ pub(super) fn adjust_graphics_for_scroll_up(
     let scrollback_len = grid.scrollback_len();
     let pushed = n.min(bottom.saturating_sub(top) + 1);
     let old_scrollback_len = (scrollback_len + evictions).saturating_sub(pushed);
-    graphics.adjust_for_scroll_up_with_scrollback(n, top, bottom, old_scrollback_len);
+    let history = (grid.max_scrollback() > 0).then_some(old_scrollback_len);
+    graphics.scroll_up(n, top, bottom, history);
 
     // Then every scrollback graphic moves up with its line, and the evicted
     // lines' graphics leave the store.

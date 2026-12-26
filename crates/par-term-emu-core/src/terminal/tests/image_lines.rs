@@ -60,3 +60,19 @@ fn a_height_shrink_drops_the_images_of_the_rows_it_cuts() {
         assert_eq!(term.scrollback_graphics_count(), 0);
     }
 }
+
+#[test]
+fn an_image_leaving_a_screen_with_no_history_is_dropped() {
+    for resize in [false, true] {
+        let mut term = Terminal::with_scrollback(20, 4, 0);
+        term.process(&image(1));
+        term.process(b"\x1b[4;1H");
+        if resize {
+            term.resize(20, 2);
+        } else {
+            term.process(b"\n\n");
+        }
+        assert_eq!(term.scrollback_graphics_count(), 0, "resize {resize}");
+        assert!(term.all_graphics().is_empty(), "resize {resize}");
+    }
+}
