@@ -127,13 +127,33 @@ fn play_macro(size: &str, flags: &[&str]) -> (String, String) {
     (read(&seen), read(&log))
 }
 
+/// R3-087: a macro plays at its recorded size with its recorded variables.
+#[test]
+fn a_macro_gets_its_size_and_variables() {
+    let (seen, log) = play_macro("[100, 30]", &[]);
+    assert!(seen.starts_with("30 100\nZ=42 P="), "{seen:?} {log}");
+    assert!(!seen.contains("/made/up"), "{seen:?}");
+    assert!(log.contains("BASH_ENV") && log.contains("PATH"), "{log}");
+    assert!(log.contains("Terminal: 100x30"), "{log}");
+}
+
+/// R3-087: a size flag wins over the macro's size.
+#[test]
+fn a_size_flag_wins_over_the_macro() {
+    for flags in [&["--cols", "80"][..], &["--size", "80x24"]] {
+        let (seen, log) = play_macro("[100, 30]", flags);
+        assert!(seen.starts_with("24 80\n"), "{flags:?}: {seen:?} {log}");
+    }
+}
+
 /// R3-063: no source of the size can start a terminal outside 2-1000 x 1-500.
 #[test]
 fn a_startup_size_is_held_to_the_limits() {
     for (size, flags, expected) in [
         ("[100, 30]", &["--cols", "0"][..], "1 2x24"),
         ("[100, 30]", &["--rows", "0"][..], "1 80x1"),
-        ("[100, 30]", &["--cols", "5000"][..], "24 1000x24"),
+        ("[0, 0]", &[][..], "1 2x1"),
+        ("[5000, 5000]", &[][..], "500 1000x500"),
     ] {
         let (seen, log) = play_macro(size, flags);
         let (rows, banner) = expected.split_once(' ').expect("pair");

@@ -5,6 +5,7 @@
 //! this module owns the wiring.
 
 use anyhow::{Context, Result};
+use par_term_emu_core_rust::macros::Macro;
 use par_term_emu_core_rust::pty_session::PtySession;
 use par_term_emu_core_rust::streaming::auth_hash::legacy_hash_format;
 use par_term_emu_core_rust::streaming::{
@@ -35,8 +36,8 @@ use crate::theme::Theme;
 pub enum RunMode {
     /// Play back a macro file against a dedicated single PTY session.
     Macro {
-        /// Path of the YAML macro file to play.
-        macro_file: String,
+        /// The loaded macro.
+        macro_data: Macro,
         /// The PTY session the macro plays into.
         pty_session: Arc<Mutex<PtySession>>,
     },
@@ -149,23 +150,72 @@ fn spawn_event_forwarder(
 }
 
 /// Resolve the run mode from CLI arguments, creating the macro-mode PTY
-/// session (with the theme applied) when `--macro-file` is given.
-pub fn resolve_run_mode(args: &Args, cols: u16, rows: u16, theme: &Theme) -> RunMode {
-    match &args.macro_file {
-        Some(macro_file) => {
+/// session (with the theme and the macro's variables applied) when
+/// `--macro-file` is given.
+pub fn resolve_run_mode(
+    args: &Args,
+    cols: u16,
+    rows: u16,
+    theme: &Theme,
+    macro_data: Option<Macro>,
+) -> RunMode {
+    match macro_data {
+        Some(macro_data) => {
             info!("Creating PTY session for macro mode ({}x{})", cols, rows);
-            let ps = PtySession::new(cols as usize, rows as usize, args.scrollback);
+            let mut ps = PtySession::new(cols as usize, rows as usize, args.scrollback);
+            apply_macro_env(&mut ps, &macro_data.env);
             let terminal = ps.terminal();
             {
                 let mut term = terminal.write();
                 theme.apply(&mut term);
             }
             RunMode::Macro {
-                macro_file: macro_file.clone(),
+                macro_data,
                 pty_session: Arc::new(Mutex::new(ps)),
             }
         }
         None => RunMode::Shell,
+    }
+}
+
+/// Whether a macro may set `name` for the shell it plays into. A macro file
+/// types into that shell; it does not choose what the loader or the shell
+/// runs before it.
+fn macro_may_set(name: &str) -> bool {
+    const REFUSED: [&str; 10] = [
+        "BASH_ENV",
+        "BASHOPTS",
+        "ENV",
+        "IFS",
+        "PATH",
+        "PROMPT_COMMAND",
+        "PS4",
+        "SHELLOPTS",
+        "ZDOTDIR",
+        "HOME",
+    ];
+    !name.is_empty()
+        && !name.contains(['=', '\0'])
+        && !["LD_", "DYLD_", "BASH_FUNC_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        && !REFUSED.contains(&name)
+}
+
+/// Give the macro's shell the variables it was recorded with. Names are
+/// logged, values never.
+fn apply_macro_env(pty: &mut PtySession, env: &HashMap<String, String>) {
+    let mut skipped = Vec::new();
+    for (name, value) in env {
+        if macro_may_set(name) && !value.contains('\0') {
+            pty.set_env(name, value);
+        } else {
+            skipped.push(escape_ctl(name));
+        }
+    }
+    if !skipped.is_empty() {
+        skipped.sort();
+        warn!("Macro variables not applied: {}", skipped.join(", "));
     }
 }
 

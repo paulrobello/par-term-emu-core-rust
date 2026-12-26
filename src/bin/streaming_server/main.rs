@@ -1065,7 +1065,19 @@ async fn run() -> Result<()> {
     info!("Starting terminal streaming server");
     info!("Version: {}", env!("CARGO_PKG_VERSION"));
 
-    let (cols, rows) = resolve_size(&args);
+    // Loaded before the size and the PTY: it may name both.
+    let macro_data = args
+        .macro_file
+        .as_deref()
+        .map(|file| {
+            info!("Loading macro file: {}", bootstrap::escape_ctl(file));
+            Macro::load_yaml(file).with_context(|| {
+                format!("Failed to load macro file: {}", bootstrap::escape_ctl(file))
+            })
+        })
+        .transpose()?;
+
+    let (cols, rows) = resolve_size(&args, macro_data.as_ref().and_then(|m| m.terminal_size));
 
     // Resolve theme
     let theme = Theme::by_name(&args.theme)
@@ -1074,7 +1086,7 @@ async fn run() -> Result<()> {
 
     // Resolve run mode; macro mode creates its dedicated PTY session here,
     // before any server wiring starts (replaces downstream `expect` panics)
-    let run_mode = bootstrap::resolve_run_mode(&args, cols, rows, &theme);
+    let run_mode = bootstrap::resolve_run_mode(&args, cols, rows, &theme, macro_data);
 
     let tls_config = load_tls(&args)?;
     let use_tls = tls_config.is_some();
@@ -1159,13 +1171,13 @@ async fn run() -> Result<()> {
     // Check if we should play back a macro or run a shell
     let mut playback = None;
     if let RunMode::Macro {
-        macro_file,
+        macro_data,
         pty_session: macro_pty,
     } = &run_mode
     {
         playback = Some(start_macro_playback(
             &args,
-            macro_file,
+            macro_data,
             macro_pty,
             &streaming_server,
         )?);
@@ -1388,9 +1400,9 @@ fn assemble_server(
 
 /// Terminal size, held to the client limits: a terminal with no columns or
 /// rows cannot run, and viewers refuse an oversized one.
-fn resolve_size(args: &Args) -> (u16, u16) {
+fn resolve_size(args: &Args, recorded: Option<(usize, usize)>) -> (u16, u16) {
     use par_term_emu_core_rust::streaming::server::{MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS};
-    let (cols, rows) = requested_size(args);
+    let (cols, rows) = requested_size(args, recorded);
     let held = (
         cols.clamp(MIN_COLS, MAX_COLS),
         rows.clamp(MIN_ROWS, MAX_ROWS),
@@ -1406,10 +1418,20 @@ fn resolve_size(args: &Args) -> (u16, u16) {
     held
 }
 
-/// Priority: `--use-tty-size` > `--size` > `--cols`/`--rows`.
-fn requested_size(args: &Args) -> (u16, u16) {
+/// Priority: `--use-tty-size` > `--size` > `--cols`/`--rows` > the size a
+/// macro was recorded at.
+fn requested_size(args: &Args, recorded: Option<(usize, usize)>) -> (u16, u16) {
     if !args.use_tty_size {
-        return args.size.unwrap_or((args.cols, args.rows));
+        if let Some(size) = args.size {
+            return size;
+        }
+        if args.cols.is_none() && args.rows.is_none() {
+            if let Some((cols, rows)) = recorded {
+                let held = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+                return (held(cols), held(rows));
+            }
+        }
+        return (args.cols.unwrap_or(80), args.rows.unwrap_or(24));
     }
     match cli::get_tty_size() {
         Some(size) => {
@@ -1586,7 +1608,7 @@ fn enforce_bind_security(
 /// the returned task at shutdown.
 fn start_macro_playback(
     args: &Args,
-    macro_file: &str,
+    macro_data: &Macro,
     macro_pty: &Arc<Mutex<PtySession>>,
     streaming_server: &StreamingServer,
 ) -> Result<(Arc<OutputProducer>, tokio::task::JoinHandle<()>)> {
@@ -1595,12 +1617,7 @@ fn start_macro_playback(
         .context("the streaming server has no default session")?;
     let producer = session.output_producer();
 
-    info!("Loading macro file: {}", bootstrap::escape_ctl(macro_file));
-    let macro_data = Macro::load_yaml(macro_file).context(format!(
-        "Failed to load macro file: {}",
-        bootstrap::escape_ctl(macro_file)
-    ))?;
-
+    let macro_data = macro_data.clone();
     info!("Macro loaded: {}", bootstrap::escape_ctl(&macro_data.name));
     if let Some(desc) = &macro_data.description {
         info!("Description: {}", bootstrap::escape_ctl(desc));
@@ -1911,7 +1928,7 @@ mod size_tests {
     /// start a terminal that large.
     #[test]
     fn a_startup_size_is_held_to_the_client_limit() {
-        let size = |args: &[&str]| resolve_size(&Args::parse_from(args));
+        let size = |args: &[&str]| resolve_size(&Args::parse_from(args), None);
         assert_eq!(size(&["s", "--size", "65535x65535"]), (1000, 500));
         assert_eq!(size(&["s", "--cols", "1001", "--rows", "501"]), (1000, 500));
         assert_eq!(size(&["s", "--size", "1000x500"]), (1000, 500));

@@ -141,12 +141,20 @@ pub struct Args {
     pub size: Option<(u16, u16)>,
 
     /// Terminal columns (width)
-    #[arg(long, default_value = "80", env = "PAR_TERM_COLS")]
-    pub cols: u16,
+    #[arg(
+        long,
+        env = "PAR_TERM_COLS",
+        help = "Terminal columns (width) [default: 80]"
+    )]
+    pub cols: Option<u16>,
 
     /// Terminal rows (height)
-    #[arg(long, default_value = "24", env = "PAR_TERM_ROWS")]
-    pub rows: u16,
+    #[arg(
+        long,
+        env = "PAR_TERM_ROWS",
+        help = "Terminal rows (height) [default: 24]"
+    )]
+    pub rows: Option<u16>,
 
     /// Use current terminal size (from TTY)
     /// Overrides --size, --cols, and --rows if specified
