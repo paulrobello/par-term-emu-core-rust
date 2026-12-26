@@ -6,6 +6,7 @@ use crate::cell_borders::{
     BorderSet, BorderStore,
 };
 use crate::color::{Color, NamedColor};
+use crate::grapheme;
 use crate::grid::Grid;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -227,6 +228,63 @@ impl SgrState {
     }
 }
 
+/// Whether printing the cell at `col` after its left neighbour would give it
+/// another width than it has here: a one-column cluster that widens wherever a
+/// spacer fits (an emoji with U+FE0F printed in the last column, then given
+/// room by a resize), or a regional indicator after a lone one, which printing
+/// would join into a flag.
+fn changes_width_in_place(row_cells: &[Cell], col: usize, cols: usize) -> bool {
+    let cell = &row_cells[col];
+    if col + cell.width() >= cols {
+        return false;
+    }
+    let lone = |cell: &Cell| {
+        !cell.flags.wide_char()
+            && grapheme::is_regional_indicator(cell.c)
+            && cell.combining().is_empty()
+    };
+    if col > 0 && grapheme::is_regional_indicator(cell.c) && lone(&row_cells[col - 1]) {
+        return true;
+    }
+    !cell.flags.wide_char()
+        && !cell.combining().is_empty()
+        && grapheme::is_wide_grapheme(&cell.get_grapheme())
+}
+
+/// Print `cell` of screen row `row` so that it keeps its width: at the end of
+/// the row, where it cannot widen or join, then pulled back to column `col`.
+/// The row must be blank from `col` on. The pen must be the cell's; the cursor
+/// ends after the cell.
+fn push_at_row_end(
+    result: &mut String,
+    state: &mut SgrState,
+    cell: &Cell,
+    row: usize,
+    col: usize,
+    cols: usize,
+) {
+    use std::fmt::Write as _;
+    let line = row + 1;
+    let at = cols - cell.width();
+    let _ = write!(result, "\x1b[{line};{}H", at + 1);
+    push_cluster(result, cell);
+    // Some receivers (xterm.js) give the blanks a deletion brings in the
+    // current background, so it runs under the default pen.
+    let (fg, bg, flags, underline_color) = (state.fg, state.bg, state.flags, state.underline_color);
+    result.push_str("\x1b[0m");
+    state.pen = BorderSet::EMPTY;
+    let _ = write!(result, "\x1b[{line};{}H\x1b[{}P", col + 1, at - col);
+    state.push_style(result, &fg, &bg, &flags, underline_color);
+    let _ = write!(result, "\x1b[{line};{}H", col + cell.width() + 1);
+}
+
+fn push_cluster(result: &mut String, cell: &Cell) {
+    result.push(cell.c);
+    for &combining in cell.combining() {
+        result.push(combining);
+    }
+}
+
 /// Append `row_cells` up to column `last_sig` (exclusive), skipping wide-char
 /// spacers and emitting an SGR run whenever a cell's style differs from
 /// `state` — the cell loop every styled export shares (QA-214). Row framing
@@ -238,6 +296,11 @@ impl SgrState {
 /// character, so a replaying terminal prints it with its borders; without
 /// one, borders are ignored. A row without borders exports byte-identically
 /// either way.
+///
+/// `screen_row` is the row a cursor-addressed replay writes to; with it a
+/// cluster keeps the width it has here ([`changes_width_in_place`]).
+// The row framing, the pen state and the two optional tables are all needed.
+#[allow(clippy::too_many_arguments)]
 fn push_styled_cells_inner(
     result: &mut String,
     row_cells: &[Cell],
@@ -246,6 +309,7 @@ fn push_styled_cells_inner(
     borders: Option<&BorderStore>,
     links: Option<&HashMap<u32, String>>,
     cols: usize,
+    screen_row: Option<usize>,
 ) -> bool {
     let mut emitted_sgr = false;
     for (col, cell) in row_cells.iter().enumerate() {
@@ -284,6 +348,7 @@ fn push_styled_cells_inner(
         if let Some(links) = links {
             push_link_transition(result, state, cell.flags.hyperlink_id, links);
         }
+        let kept = screen_row.filter(|_| changes_width_in_place(row_cells, col, cols));
         if let Some(borders) = borders {
             let spacer = if cell.flags.wide_char() {
                 spacer_set(borders, row_cells, col)
@@ -309,18 +374,18 @@ fn push_styled_cells_inner(
                     Some((base, spacer))
                 }
             };
-            result.push(cell.c);
-            for &combining in cell.combining() {
-                result.push(combining);
+            match kept {
+                Some(row) => push_at_row_end(result, state, cell, row, col, cols),
+                None => push_cluster(result, cell),
             }
             if let Some((base, spacer)) = repaint {
                 push_wide_repaint(result, base, spacer, col + 2 == cols);
                 emitted_sgr = true;
             }
         } else {
-            result.push(cell.c);
-            for &combining in cell.combining() {
-                result.push(combining);
+            match kept {
+                Some(row) => push_at_row_end(result, state, cell, row, col, cols),
+                None => push_cluster(result, cell),
             }
         }
     }
@@ -554,6 +619,7 @@ impl Grid {
             None,
             None,
             self.cols,
+            None,
         ) {
             result.push_str("\x1b[0m");
         }
@@ -592,6 +658,7 @@ impl Grid {
                     borders,
                     None,
                     self.cols,
+                    None,
                 );
                 if !self.is_scrollback_wrapped(i) {
                     let pen_carried = end_border_pen(&mut result, &mut state);
@@ -620,6 +687,7 @@ impl Grid {
                     borders,
                     None,
                     self.cols,
+                    None,
                 );
                 if row < self.rows - 1 {
                     if !self.is_line_wrapped(row) {
@@ -691,7 +759,7 @@ impl Grid {
     ) -> String {
         let mut result = String::new();
         if self
-            .push_standalone_row(&mut result, row_cells, borders, links)
+            .push_standalone_row(&mut result, row_cells, borders, links, None)
             .is_some()
         {
             result.push_str("\x1b[0m");
@@ -710,6 +778,7 @@ impl Grid {
         row_cells: &[Cell],
         borders: Option<&BorderStore>,
         links: Option<&HashMap<u32, String>>,
+        screen_row: Option<usize>,
     ) -> Option<bool> {
         let last_sig = self.find_last_significant(row_cells);
         if last_sig == 0 {
@@ -717,7 +786,7 @@ impl Grid {
         }
         let mut state = SgrState::reset();
         let emitted = push_styled_cells_inner(
-            result, row_cells, last_sig, &mut state, borders, links, self.cols,
+            result, row_cells, last_sig, &mut state, borders, links, self.cols, screen_row,
         );
         end_link(result, &mut state);
         Some(end_border_pen(result, &mut state) || emitted)
@@ -762,7 +831,7 @@ impl Grid {
                 let row_start = result.len();
                 let _ = write!(result, "\x1b[{};1H", row + 1);
                 if self
-                    .push_standalone_row(&mut result, row_cells, borders, links)
+                    .push_standalone_row(&mut result, row_cells, borders, links, Some(row))
                     .is_some()
                 {
                     result.push_str("\x1b[0m");
@@ -803,7 +872,7 @@ impl Grid {
             let emitted_sgr = self
                 .row(row)
                 .and_then(|row_cells| {
-                    self.push_standalone_row(&mut result, row_cells, borders, None)
+                    self.push_standalone_row(&mut result, row_cells, borders, None, None)
                 })
                 .unwrap_or(false);
             if emitted_sgr {
@@ -874,6 +943,7 @@ impl Grid {
                         borders,
                         None,
                         self.cols,
+                        None,
                     );
                 }
             }

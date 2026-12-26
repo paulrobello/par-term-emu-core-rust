@@ -301,3 +301,78 @@ fn decaln_ends_the_wrap_of_the_newest_history_row() {
     let text = term.export_text();
     assert!(text.starts_with("0123456789\nE"), "{text:?}");
 }
+
+#[test]
+fn the_screen_replay_keeps_a_narrow_emoji_narrow() {
+    for (cols, before, resize, after) in [
+        (10, "status ok\u{26a0}\u{fe0f}", Some(20), "0123456789"),
+        (
+            12,
+            "abcdefghijkl\x1b[?69h\x1b[1;5s\x1b[1;1H1234\u{26a0}\u{fe0f}",
+            None,
+            "",
+        ),
+        (10, "status ok\u{1f1fa}\u{1f1f8}", Some(20), "0123456789"),
+        (
+            10,
+            "status ok\x1b[4m\u{26a0}\u{fe0f}",
+            Some(20),
+            "01\x1b[0m23",
+        ),
+    ] {
+        let mut live = Terminal::new(cols, 3);
+        live.process(before.as_bytes());
+        if let Some(cols) = resize {
+            live.resize(cols, 3);
+        }
+        live.process(after.as_bytes());
+        let mut joiner = Terminal::new(live.size().0, 3);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{before:?}");
+    }
+}
+
+fn screen_cells(term: &Terminal) -> Vec<Vec<crate::cell::Cell>> {
+    let grid = term.active_grid();
+    (0..grid.rows())
+        .map(|row| grid.row(row).unwrap().to_vec())
+        .collect()
+}
+
+/// Narrow clusters a reflow moved to the first column or next to each other.
+#[test]
+fn the_screen_replay_keeps_moved_narrow_clusters() {
+    for (cols, text, width) in [
+        (10, "status ok\u{26a0}\u{fe0f}xy", 9),
+        (4, "abc\u{1f1fa}\u{1f1f8}\u{1f1fa}z", 12),
+    ] {
+        let mut live = Terminal::new(cols, 4);
+        live.process(text.as_bytes());
+        live.resize(width, 4);
+        let mut joiner = Terminal::new(width, 4);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{text:?}");
+    }
+}
+
+/// The replay of a kept-narrow cluster leaks no pen into what follows, and
+/// works on a row outside the scroll region.
+#[test]
+fn the_screen_replay_of_a_narrow_emoji_keeps_pen_and_region() {
+    for after in ["\x1b[2;1H0123", "\x1b[2;3r\x1b[1;1H"] {
+        let mut live = Terminal::new(10, 3);
+        live.process(b"status ok\x1b[44m\xe2\x9a\xa0\xef\xb8\x8f");
+        live.resize(20, 3);
+        live.process(after.as_bytes());
+        let mut joiner = Terminal::new(20, 3);
+        let restore = live.export_screen_restore_sequence();
+        // The blanks a deletion brings in are default on every receiver.
+        assert!(restore.contains("\x1b[0m\x1b[1;10H\x1b["), "{restore:?}");
+        joiner.process(restore.as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
+        for term in [&mut live, &mut joiner] {
+            term.process(b"\x1b[3;1Hafter\r\nscrolled");
+        }
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
+    }
+}
