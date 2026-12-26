@@ -155,6 +155,7 @@ mod arc006_events {
 mod decsc_state;
 mod height_shrink;
 mod state_damage_resize;
+mod state_decsera_wrap;
 mod state_decstr;
 mod state_export_html;
 mod state_replay_screens;
