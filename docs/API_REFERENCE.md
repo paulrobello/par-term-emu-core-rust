@@ -477,7 +477,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 
 **Size limits:** an image of more than 100,000,000 pixels is refused (for SVG, when history is included), and JPEG also refuses a side over 65,535 pixels.
 
-**SVG:** draws cell backgrounds, reverse video and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments.
+**SVG:** draws cell backgrounds and reverse video, and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments.
 
 **Example:**
 ```python

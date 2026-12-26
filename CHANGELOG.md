@@ -21,12 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux on Unix: killing a pane, and stopping the daemon, ends the pane's whole
   process group, a `nohup` child in it included. A job an interactive shell put in its
   own group survives.
-- par-mux: `send-keys` without `-l`, `-H` or `--` refuses a leading `-N`, `-X`,
-  `-R`, `-K`, `-F`, `-M` or `-c` instead of typing it.
+- par-mux: `send-keys` consumes a leading unquoted `--` as the end of the flags,
+  and without `-l`, `-H` or `--` refuses a leading `-N`, `-X`, `-R`, `-K`, `-F`,
+  `-M` or `-c`. Both used to be typed into the pane.
+- Shell integration stays off under any `TERM` starting with `screen` or `tmux`,
+  such as `screen-256color`, unless
+  `ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX` is set.
 - par-mux: a saved state with colliding ids or a session in no workspace is
   quarantined instead of loaded.
-- par-mux: a config path that is not a regular file or a character device is
-  refused.
+- par-mux: a config path that is not a regular file or a character device, such
+  as a pipe, is no longer read. A start uses the defaults with a warning, and
+  `reload-config` reports an error.
 
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
@@ -104,7 +109,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and with `promptvars` or history off, marks `( )` commands before their output
   (bash 4.4 and newer), and reports each exit status once. zsh marks survive
   shell options and later prompt hooks. fish 4 reports each command once.
-  `install.sh` follows `XDG_CONFIG_HOME` for fish and adds its block once.
+  `install.sh` follows `XDG_CONFIG_HOME` for fish and adds its block once. No
+  shell reports an error without `hostname` or a finished command before its
+  first prompt, bash leaves `PROMPT_COMMAND` text as it was, and its
+  `precmd`/`preexec` hooks see the real exit status.
 - par-mux: `new-window -t` accepts window names and pane titles, a relative
   state directory survives `--restart`, endpoint remnants are swept before a
   restore, an unanswered pane count shows `?`, and a pane judged dead while its
