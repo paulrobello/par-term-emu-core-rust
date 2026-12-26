@@ -7,11 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- `par-term-streamer`: a burst of more than 256 input messages no longer loses
-  input. The input queue is limited by size only (4 MiB per session), and a
-  client whose input is dropped past that gets an `error` message with code
-  `input_dropped`, at most one per second. Before, it was told nothing.
+### Breaking
+- Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
+  `SpawnFailed`, which breaks exhaustive matches.
+- The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
+  lines joined. It was newest first.
+- RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
+  where it is, and modes 47 and 1047 share one cursor between the two screens.
+- `par-term-streamer`: `--allowed-origins '*'` with `--enable-http` is refused
+  with an error. It used to panic at startup.
+- Streaming: CSP connect origins that name no host are refused at startup: a
+  bare `*`, underscores, empty labels and malformed IPv6 literals.
+- par-mux: killing a pane, and stopping the daemon, ends the pane's whole process
+  group, a `nohup` child in it included. A job an interactive shell put in its
+  own group survives.
+- par-mux: `send-keys` without `-l`, `-H` or `--` refuses a leading `-N`, `-X`,
+  `-R`, `-K`, `-F`, `-M` or `-c` instead of typing it.
+- par-mux: a saved state with colliding ids or a session in no workspace is
+  quarantined instead of loaded.
+- par-mux: a config path that is not a regular file or a character device is
+  refused.
+
+### Security
+- Streaming: the HTTP and HTTPS listeners close a connection that has not
+  finished its request head in 10 s, idle keep-alive connections included, and a
+  WSS dial over the client cap is refused inside TLS.
+- Streaming: the loopback `Host` guard also applies to HTTP/2 requests, invalid
+  `pane-` and `workspace-` session ids are refused instead of resolving to a
+  default, and `--allowed-origins` entries are normalised. The page is now
+  served to the hosts of listed origins.
+- Streaming: the `Authorization` scheme is matched without case, non-ASCII API
+  keys work, a `{SCHEME}` password value used as clear text logs a warning,
+  control bytes in option values are escaped in output, and the startup terminal
+  size is held to the client limits.
+- A 16 KiB read of REP sequences or declared-size Sixels holds the terminal lock
+  for far less time. REP's cap now counts cells.
+- `export_html` keeps colors and attributes and links only `http`, `https` and
+  `mailto`. SVG screenshots no longer contain concealed text.
+- `133;C` options are no longer reported as the command.
+- Web terminal: huge repeat, scroll, line and tab counts no longer freeze the
+  page, refused sessions back off to 5 s, and the page no longer answers color
+  queries sent with a color set.
 
 ### Changed
 - Building from source needs Rust 1.101 (was 1.100.1).
@@ -20,6 +56,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `taiki-e/install-action` v2.91.9. `par-term-emu-core` no longer depends on
   `unicode-segmentation`, which it never used. TypeScript stays at 5.9 because
   `typescript-eslint` does not accept 6.1 or later yet.
+- Streaming: a refused viewer is told `session is full`, `session limit reached`
+  or `the session's command could not be started` where that is the reason, and
+  a server shutdown closes viewers with status 1001.
+- Streaming: a `--preset` command takes arguments, and `--macro-file` playback
+  uses the recorded terminal size and environment variables, except those that
+  change what the loader or shell runs.
+- par-mux: `load-layout` changes nothing when a stored pane cannot start beside
+  live ones, `--restart` refuses an unusable state directory without stopping
+  the daemon, and `--list-servers`, `--help` and `--version` exit 2 when their
+  output cannot be written.
+- Screen replays carry the hidden alternate screen, so they are larger after a
+  full-screen program.
+
+### Added
+- HPR (`CSI n a`) and VPR (`CSI n e`).
+- Kitty relative placements: a child is placed from, moves with and is deleted
+  with its parent, with `ENOPARENT`, `ECYCLE` and `ETOODEEP` replies.
+- Rust: `Terminal::render_snapshot_for`.
+- par-mux: `status` and `show-options` report a failed state save.
+
+### Fixed
+- `par-term-streamer`: a burst of more than 256 input messages no longer loses
+  input. The input queue is limited by size only (4 MiB per session), and a
+  client whose input is dropped past that gets an `error` message with code
+  `input_dropped`, at most one per second. Before, it was told nothing.
+- Text: zero-width characters such as vowel signs, ZWNJ and tag characters are
+  kept, an emoji after a ZWJ sequence takes its own cell, and a flag at the line
+  end wraps whole.
+- A width change keeps colored blanks and marks at the end of a line, adds no
+  spaces inside wrapped wide-character text, and leaves a cursor or saved cursor
+  after a full line waiting to wrap. Erases, line edits, region scrolls and
+  rectangle operations no longer leave lines joined to replaced rows.
+- A resize keeps existing tab stops, and edits after a shrink are reported as
+  damage again.
+- Rectangle operations read an empty or zero bottom or right bound as the last
+  line or column. `133;C` keeps semicolons, decodes `cmdline_url=` and
+  `cmdline=`, and empty text clears the command. tmux control mode is detected
+  however reads are split.
+- Images: Sixel and iTerm2 images advance the cursor as Kitty placements do.
+  Images are dropped with lines lost to scroll-down, a resize or an absent
+  scrollback, move with IL, DL and history reflow, and no longer slow down
+  scrolling.
+- `include_scrollback` screenshots include the history; the flag was ignored.
+  SVG draws cell backgrounds and reverse video.
+- Shell integration: bash no longer exits under `set -eu`, works in POSIX mode
+  and with `promptvars` or history off, marks `( )` commands before their output
+  (bash 4.4 and newer), and reports each exit status once. zsh marks survive
+  shell options and later prompt hooks. fish 4 reports each command once.
+  `install.sh` follows `XDG_CONFIG_HOME` for fish and adds its block once.
+- par-mux: `new-window -t` accepts window names and pane titles, a relative
+  state directory survives `--restart`, endpoint remnants are swept before a
+  restore, an unanswered pane count shows `?`, and a pane judged dead while its
+  program runs is logged.
+- Web terminal: screens over 1 MiB are shown, session-end and error notices
+  follow the output before them, and the page loads when site storage is blocked
+  or full.
+- C: `terminal_core.h` compiles as strict C++.
 
 ## [0.103.0] - 2026-12-25
 
