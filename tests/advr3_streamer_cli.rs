@@ -167,3 +167,23 @@ fn a_startup_size_is_held_to_the_limits() {
         }
     }
 }
+
+/// R3-062: `*` is refused where it ended the HTTP server, and only warned
+/// about where the server has always started.
+#[test]
+fn a_wildcard_origin_is_refused_only_with_the_http_server() {
+    let flags = ["--shell", "/bin/sh", "--allowed-origins", "*"];
+    let (status, text) = run(&[&flags[..], &["--enable-http"]].concat(), &[]);
+    assert_eq!(status, Some(2), "{text}");
+    assert!(text.contains("'*' for --allowed-origins"), "{text}");
+    assert!(
+        !text.contains("Press Ctrl+C") && !text.contains("panicked"),
+        "{text}"
+    );
+    let (status, text) = run(&flags, &[]);
+    assert_eq!(status, None, "{text}");
+    assert!(
+        text.contains("matches no origin") && text.contains("Press Ctrl+C"),
+        "{text}"
+    );
+}
