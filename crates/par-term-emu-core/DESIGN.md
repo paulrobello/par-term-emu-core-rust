@@ -302,7 +302,9 @@ the documented API; they are the root's private reach into the core.
 | `Terminal::set_retain_kitty_temp_files` (`mux`) | mux pane |
 | `Terminal::for_each_dirty_range{,_since}` (`ffi`) | ffi |
 | `terminal::event_fields` module + `EventField` + `event_fields()` (`python`/`ffi`) | ffi, python_bindings observer |
-| `pty_session::PtyInputHandle` + `::{write, write_parts}` + `PtySession::input_handle` (`mux`) | mux pane, mux dispatch, python_bindings pty (`write_parts`) |
+| `pty_session::PtyInputHandle` + `::write` + `PtySession::input_handle` (`mux`) | mux pane, mux dispatch |
+| `pty_session::PtyInputHandle::write_parts_within` | python_bindings pty (`write`, `paste`) |
+| `pty_session::HistorySearch` | python_bindings pty (`wait_for_text`) |
 | `pty_session::TerminalWriter` + `PtySession::terminal_writer` | python_bindings pty |
 | `pty_session::pixel_extent` | mux pane |
 | `pty_session::dropped_by_name` | mux plugin hook environment (PM-024: the one list a pane child and a plugin hook both strip) |
@@ -337,10 +339,12 @@ field may be promoted again.
 - `graphics::cell_size_for (fn)`
 - `graphics::pixel_at_in (fn)`
 - `graphics::sample_half_block_in (fn)`
+- `pty_session::HistorySearch (re-export)`
+- `pty_session::HistorySearch (struct)`
 - `pty_session::PtyInputHandle (re-export)`
 - `pty_session::PtyInputHandle (struct)`
 - `pty_session::PtyInputHandle::write (fn)`
-- `pty_session::PtyInputHandle::write_parts (fn)`
+- `pty_session::PtyInputHandle::write_parts_within (fn)`
 - `pty_session::PtySession::input_handle (fn)`
 - `pty_session::PtySession::resize_deferred (fn)`
 - `pty_session::PtySession::resize_with_pixels_deferred (fn)`
