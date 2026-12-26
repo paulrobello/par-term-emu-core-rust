@@ -1112,6 +1112,85 @@ impl GraphicsStore {
         }
     }
 
+    /// Move images between the screen and the history after a resize moved
+    /// lines across that boundary. `history` is the primary scrollback
+    /// length now, `keeps` whether departing lines are kept at all. An image
+    /// with a row on screen is a placement, one wholly above it is history.
+    pub(crate) fn exchange_with_history(&mut self, history: usize, keeps: bool) {
+        self.settle_ledger();
+        let mut returning = Vec::new();
+        self.scrollback.recorded().retain_mut(|g| {
+            let Some(anchor) = g.scrollback_row else {
+                return true;
+            };
+            let top = anchor as isize - history as isize;
+            if top + g.height_in_rows(1, 2) as isize <= 0 {
+                return true;
+            }
+            let mut entry = g.clone();
+            entry.position.1 = top.max(0) as usize;
+            entry.scroll_offset_rows = (-top).max(0) as usize;
+            entry.scrollback_row = None;
+            returning.push(entry);
+            false
+        });
+        let mut leaving = Vec::new();
+        self.placements.recorded().retain_mut(|g| {
+            let hidden = g.scroll_offset_rows;
+            if g.placement.buffer != PlacementBuffer::Primary || hidden < g.height_in_rows(1, 2) {
+                return true;
+            }
+            // A line trimmed off the history takes its image along.
+            let anchor = (history + g.position.1).checked_sub(hidden);
+            let mut entry = g.clone();
+            entry.scrollback_row = anchor;
+            leaving.push(entry);
+            false
+        });
+        // A placement made again under the same ids replaces the old one.
+        let ledger = &mut self.ledger;
+        let placements = &self.placements;
+        returning.retain(|g| {
+            let pair = (g.kitty_image_id, g.kitty_placement_id);
+            let replaced = matches!(pair, (Some(i), Some(p)) if i != 0 && p != 0)
+                && placements.iter().any(|newer| {
+                    newer.placement.buffer == PlacementBuffer::Primary
+                        && (newer.kitty_image_id, newer.kitty_placement_id) == pair
+                });
+            if replaced {
+                ledger.unplace(&g.pixels);
+            }
+            !replaced
+        });
+        if returning.is_empty() && leaving.is_empty() {
+            self.sync_shared_budget();
+            return;
+        }
+        // Older than what stayed on screen: ahead of the primary group.
+        let at = if self.active_buffer == PlacementBuffer::Primary {
+            self.active_start()
+        } else {
+            0
+        };
+        self.placements.recorded().splice(at..at, returning);
+        for entry in leaving {
+            if !keeps || entry.scrollback_row.is_none() {
+                self.ledger.unplace(&entry.pixels);
+                continue;
+            }
+            self.scrollback.recorded().push(entry);
+        }
+        while self.scrollback.len() > self.limits.max_scrollback_graphics {
+            self.remove_oldest_scrollback();
+        }
+        while self.placements.len() > self.limits.max_graphics_count {
+            self.remove_oldest_placement();
+            self.dropped_count += 1;
+        }
+        self.sync_shared_budget();
+        self.settle_relatives();
+    }
+
     /// Move the on-screen placements with their lines after an xterm-style
     /// resize moved each buffer's lines (`Grid::resize_xterm`). Each placement
     /// follows its own buffer ([`ImagePlacement::buffer`]): `primary_row` maps

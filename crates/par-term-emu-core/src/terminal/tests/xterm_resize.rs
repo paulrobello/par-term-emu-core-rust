@@ -162,14 +162,13 @@ fn a_resize_while_the_alternate_screen_is_shown_moves_each_image_with_its_own_bu
     // The alternate screen dropped its top four lines (its text proves it);
     // its image followed them from row 6 to row 2.
     assert_eq!(screen(term.alt_grid())[2], "alt");
-    assert_eq!(both_screens(&term)[1].position.1, 2);
-    assert_eq!(both_screens(&term)[1].scroll_offset_rows, 0);
+    assert_eq!(both_screens(&term)[0].position.1, 2);
+    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 0);
     // The primary screen pushed its top four lines into scrollback; its
     // image's top edge went with them even though the alternate screen is
     // shown (rows 0-1 held the wrapped pair).
     assert_eq!(term.grid().scrollback_len(), 4);
-    assert_eq!(both_screens(&term)[0].position.1, 0);
-    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 2);
+    assert_eq!(term.all_scrollback_graphics()[0].scrollback_row, Some(2));
 }
 
 #[test]
@@ -179,12 +178,11 @@ fn a_resize_while_the_primary_screen_is_shown_moves_each_image_with_its_own_buff
     term.resize(10, 4);
     // The alternate screen dropped its top four lines; its image followed.
     assert_eq!(screen(term.alt_grid())[2], "alt");
-    assert_eq!(both_screens(&term)[1].position.1, 2);
+    assert_eq!(both_screens(&term)[0].position.1, 2);
     // The primary screen pushed its top four lines into scrollback; its
     // image's top edge went with them.
     assert_eq!(term.grid().scrollback_len(), 4);
-    assert_eq!(both_screens(&term)[0].position.1, 0);
-    assert_eq!(both_screens(&term)[0].scroll_offset_rows, 2);
+    assert_eq!(term.all_scrollback_graphics()[0].scrollback_row, Some(2));
 }
 
 #[test]
