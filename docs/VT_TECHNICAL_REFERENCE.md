@@ -711,7 +711,9 @@ Mode 1049 saves into the primary screen's slot on entry and restores from it on 
 - Moves cursor up one line
 - If at top of scroll region, scrolls region down
 - Respects scroll region boundaries
-- New line filled with blanks using current background color
+- New line filled with blanks using the default background, not the current one
+
+**Background color erase (bce):** ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA) fill with the current background color. LF, IND and NEL at the bottom margin, RI, SU, SD, IL, DL, ICH and DCH fill with the default background. A PTY session sets `TERM=xterm-256color`, whose terminfo entry declares `bce`; that capability does not hold for these sequences.
 
 ### Index (IND) Behavior
 
