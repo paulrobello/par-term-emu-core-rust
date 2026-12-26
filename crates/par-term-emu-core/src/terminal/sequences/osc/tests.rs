@@ -2422,3 +2422,17 @@ fn osc133_c_reads_options_instead_of_reporting_them() {
         assert_eq!(command_after(tail).as_deref(), want, "{tail:?}");
     }
 }
+
+/// R3-041: after `D`, neither a text field that is not UTF-8 nor the next
+/// `B` may name the finished command again.
+#[test]
+fn osc133_finished_command_does_not_name_the_next_one() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b]133;C;earlier\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+    assert_eq!(term.get_zones().last().unwrap().command, None);
+    assert_eq!(term.shell_integration().command(), Some("earlier"));
+    term.process(b"\r\n\x1b]133;C\x07");
+    assert_eq!(term.get_zones().last().unwrap().command, None);
+    term.process(b"\x1b]133;D;0\x07\x1b]133;C;ls \xff\x07");
+    assert_eq!(term.shell_integration().command(), Some("ls \u{fffd}"));
+}

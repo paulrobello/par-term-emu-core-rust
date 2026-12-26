@@ -313,7 +313,7 @@ fn handle_osc133(
                     event_type: "command_start".to_string(),
                     command: shell_state
                         .shell_integration
-                        .command()
+                        .running_command()
                         .map(|s| s.to_string()),
                     exit_code: None,
                     timestamp: Some(ts),
@@ -331,7 +331,7 @@ fn handle_osc133(
                     );
                     zone.command = shell_state
                         .shell_integration
-                        .command()
+                        .running_command()
                         .map(|s| s.to_string());
                     grid.push_zone(zone);
                     events.push(crate::terminal::TerminalEvent::ZoneOpened {
@@ -349,11 +349,10 @@ fn handle_osc133(
                 // The OSC parser split the text at every `;` (and drops what
                 // follows its 16th parameter).
                 if params.len() > 2 {
-                    if let Ok(cmd) = std::str::from_utf8(&params[2..].join(&b';')) {
-                        match osc133_command(cmd.trim()) {
-                            Some(cmd) => shell_state.shell_integration.set_command(cmd),
-                            None => shell_state.shell_integration.clear_command(),
-                        }
+                    let text = params[2..].join(&b';');
+                    match osc133_command(String::from_utf8_lossy(&text).trim()) {
+                        Some(cmd) => shell_state.shell_integration.set_command(cmd),
+                        None => shell_state.shell_integration.clear_command(),
                     }
                 }
                 shell_state
@@ -363,7 +362,7 @@ fn handle_osc133(
                     event_type: "command_executed".to_string(),
                     command: shell_state
                         .shell_integration
-                        .command()
+                        .running_command()
                         .map(|s| s.to_string()),
                     exit_code: None,
                     timestamp: Some(ts),
@@ -387,7 +386,7 @@ fn handle_osc133(
                     );
                     zone.command = shell_state
                         .shell_integration
-                        .command()
+                        .running_command()
                         .map(|s| s.to_string());
                     grid.push_zone(zone);
                     events.push(crate::terminal::TerminalEvent::ZoneOpened {
@@ -402,6 +401,7 @@ fn handle_osc133(
                 shell_state
                     .shell_integration
                     .set_marker(ShellIntegrationMarker::CommandFinished);
+                shell_state.shell_integration.finish_command();
                 let exit_param = params.get(2).or_else(|| params.get(1));
                 let mut parsed_code: Option<i32> = None;
                 if let Some(code_bytes) = exit_param {
