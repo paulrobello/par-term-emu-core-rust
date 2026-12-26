@@ -2756,3 +2756,32 @@ async fn the_reserved_metadata_id_cannot_be_claimed() {
         .await
         .is_err());
 }
+
+/// R3-IMP-09: a CSP source that is every host is refused.
+#[test]
+fn a_csp_origin_host_is_made_of_host_characters() {
+    for bad in [
+        "https://*",
+        "https://*:443",
+        "https://*.",
+        "https://-",
+        "https://a..b",
+        "https://a\"b",
+        "https://a*b",
+        "https://[zz]",
+        "https://my_host.internal",
+        "https://[::1]junk",
+        "https://[::1]*",
+    ] {
+        assert!(http::validate_csp_connect_origin(bad).is_err(), "{bad}");
+    }
+    for good in [
+        "https://*.example.com",
+        "https://a-b.example.com:8443",
+        "https://example.com.",
+        "https://127.0.0.1",
+        "https://[::1]:8443",
+    ] {
+        assert!(http::validate_csp_connect_origin(good).is_ok(), "{good}");
+    }
+}

@@ -822,7 +822,11 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
             return Err(invalid("unterminated IPv6 literal"));
         };
         let (host, after) = rest.split_at(end + 1);
-        (host, after.strip_prefix(':'))
+        let port = after.strip_prefix(':');
+        if port.is_none() && !after.is_empty() {
+            return Err(invalid("only ':port' may follow an IPv6 literal"));
+        }
+        (host, port)
     } else {
         match rest.rsplit_once(':') {
             Some((h, p)) => (h, Some(p)),
@@ -837,14 +841,28 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
             return Err(invalid("port must be a number between 1 and 65535"));
         }
     }
-    if host.starts_with('[') {
-        let inner = &host[1..host.len() - 1];
-        let ok = host.ends_with(']')
-            && !inner.is_empty()
-            && inner.chars().all(|c| c == ':' || c.is_ascii_hexdigit());
+    if let Some(inner) = host.strip_prefix('[') {
+        let ok = inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
         if !ok {
             return Err(invalid("malformed IPv6 literal"));
         }
+        return Ok(());
+    }
+    // A leading `*.` is a CSP wildcard for subdomains; a bare `*` is every
+    // host, which is what the list exists to prevent.
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let label = |l: &str| {
+        l.bytes().any(|b| b.is_ascii_alphanumeric())
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !name.split('.').all(label) {
+        return Err(invalid(
+            "the host must be letters, digits, '.' and '-' (optionally after '*.'), \
+             or a bracketed IPv6 address",
+        ));
     }
     Ok(())
 }
