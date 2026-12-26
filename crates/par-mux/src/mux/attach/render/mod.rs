@@ -935,7 +935,7 @@ impl WindowSession {
             //    n/p/(/) switch windows/sessions), then keys/mouse to the
             //    focused pane.
             self.flush_stdin_backlog(conn);
-            if self.pump_stdin(conn, stdin) {
+            if self.pump_stdin(conn, stdin) || self.flush_overdue_replies(conn) {
                 return Ok(());
             }
 
@@ -1727,6 +1727,21 @@ impl WindowSession {
                 Some(Err(_)) => return true,
             }
         }
+    }
+
+    /// The client asked the host something, DA1 last.
+    pub(super) fn expect_host_replies(&mut self) {
+        self.chords
+            .input_route
+            .parser
+            .expect_replies(std::time::Instant::now() + super::REPLY_WAIT);
+    }
+
+    /// Read what was held for replies that did not come. True ends the
+    /// session.
+    fn flush_overdue_replies(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) -> bool {
+        let parser = &mut self.chords.input_route.parser;
+        parser.replies_overdue(std::time::Instant::now()) && self.route_stdin_bytes(conn, &[])
     }
 
     /// Tokenize one stdin burst through the session's persistent parser

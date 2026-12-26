@@ -399,6 +399,9 @@ impl Session {
         self.report_border_features(features);
         let mut filter = super::input::BorderProbeInput {
             awaiting_da1: probe.awaiting_border_da1,
+            until: probe
+                .awaiting_border_da1
+                .then(|| std::time::Instant::now() + super::REPLY_WAIT),
             ..Default::default()
         };
         let mut stdin = Stdin::new_with_primer(probe.primer);
@@ -527,6 +530,10 @@ impl Session {
             let prefix_before = self.prefix_pending;
             let previous_pane = self.pane.clone();
             if self.pump_stdin(stdin, filter, features) {
+                return PumpOutcome::Detached;
+            }
+            let held = filter.expire(std::time::Instant::now());
+            if !held.is_empty() && self.route_bytes(&held) {
                 return PumpOutcome::Detached;
             }
             self.flush_expired_keys(std::time::Instant::now());

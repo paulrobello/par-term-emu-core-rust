@@ -447,7 +447,11 @@ impl WindowSession {
             }
             HostReport::Appearance(appearance) => {
                 self.observe_host_appearance(appearance);
-                self.notify.outbox.extend_from_slice(b"\x1b]11;?\x1b\\");
+                // DA1 after it says when the reply is in.
+                self.notify
+                    .outbox
+                    .extend_from_slice(b"\x1b]11;?\x1b\\\x1b[c");
+                self.expect_host_replies();
             }
             HostReport::KittyGraphics(ok) => self.set_kitty_supported(ok),
             HostReport::CellBorders(features) => self.observe_host_borders(conn, features),

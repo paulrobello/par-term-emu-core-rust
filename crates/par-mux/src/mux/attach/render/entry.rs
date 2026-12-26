@@ -159,6 +159,9 @@ fn render_session_inner(
     // Keystrokes the probe consumed get back into the stream instead of
     // being eaten.
     session.stdin_primer = probe.primer;
+    if probe.awaiting_border_da1 {
+        session.expect_host_replies();
+    }
 
     let result = session
         .run(&mut conn, target.as_deref(), &mut StdoutSink)

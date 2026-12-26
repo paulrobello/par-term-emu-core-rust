@@ -462,7 +462,7 @@ pub(crate) fn render_probe_queries(
 #[cfg(unix)]
 pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
     use nix::poll;
-    use std::io::{Read as _, Write as _};
+    use std::io::Write as _;
     use std::os::fd::AsFd as _;
     {
         let mut out = std::io::stdout().lock();
@@ -478,7 +478,7 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
     let mut acc: Vec<u8> = Vec::new();
     let mut buf = [0u8; 32];
     let stdin = std::io::stdin();
-    let mut handle = stdin.lock();
+    let handle = stdin.lock();
     loop {
         if std::time::Instant::now() >= deadline {
             break;
@@ -494,7 +494,9 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
         if ready == 0 {
             break; // deadline hit with nothing to read
         }
-        let Ok(n) = handle.read(&mut buf) else {
+        // The descriptor itself: std's stdin buffers what a read this size
+        // leaves behind, where `poll` cannot see it.
+        let Ok(n) = nix::unistd::read(handle.as_fd(), &mut buf) else {
             break;
         };
         if n == 0 {

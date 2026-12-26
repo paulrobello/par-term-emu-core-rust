@@ -379,6 +379,10 @@ fn outcome_result(outcome: PumpOutcome, path: &std::path::Path) -> Result<(), At
     }
 }
 
+/// How long a query's replies are waited for before a split one is read as
+/// typing.
+pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(2);
+
 /// How the pump ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PumpOutcome {
