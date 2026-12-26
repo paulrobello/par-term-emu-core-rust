@@ -939,6 +939,10 @@ impl Terminal {
                     )
                 },
             );
+            // Lines cross between history and screen, their images with them.
+            self.graphics
+                .graphics_store
+                .exchange_with_history(new_base as usize, self.grid.max_scrollback() > 0);
         }
 
         let place = |cursor: &mut Cursor, positions: &BufferPositions| {

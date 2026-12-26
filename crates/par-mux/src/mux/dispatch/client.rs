@@ -271,11 +271,9 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     let mut lines: Vec<String> = Vec::new();
     let mut aggregate = 0usize;
     for graphic in store.iter().rev() {
-        // Rows above the screen are not on it, and the line has no field
-        // for them: send the pixels from the first visible row on.
-        let cut = graphic.hidden_pixel_rows(terminal.cell_dimensions());
-        let skip = cut.saturating_mul(graphic.width).saturating_mul(4);
-        let Some(pixels) = graphic.pixels.get(skip..).filter(|p| !p.is_empty()) else {
+        // The line has no field for a source crop or for rows above the
+        // screen: send only the pixels the pane shows.
+        let Some((width, height, pixels)) = graphic.visible_rgba(terminal.cell_dimensions()) else {
             continue;
         };
         if lines.len() >= SEED_GRAPHICS_MAX_FRAMES
@@ -289,8 +287,8 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
             graphic.id,
             graphic.position.0,
             graphic.position.1,
-            graphic.width,
-            graphic.height.saturating_sub(cut),
+            width,
+            height,
             base64::engine::general_purpose::STANDARD.encode(pixels),
         ));
     }
@@ -775,6 +773,26 @@ mod graphics_seed_tests {
             .decode(line[6])
             .expect("base64");
         assert_eq!(sent, &pixels[20 * 40..]);
+    }
+
+    /// R3-038: a placement's source crop is what the pane shows.
+    #[test]
+    fn a_seed_holds_the_placements_source_crop() {
+        use base64::Engine as _;
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        terminal.set_cell_dimensions(10, 20);
+        // 4x2 RGBA, every byte distinct.
+        let pixels: Vec<u8> = (0..32).collect();
+        let data = base64::engine::general_purpose::STANDARD.encode(&pixels);
+        terminal.process(format!("\x1b_Ga=T,f=32,s=4,v=2,x=1,y=1,w=2,h=1;{data}\x1b\\").as_bytes());
+
+        let section = graphics_seed_section(&terminal).expect("an image");
+        let line: Vec<&str> = section.lines().nth(1).expect("%gfx").split(' ').collect();
+        assert_eq!(&line[4..6], ["2", "1"], "width, height");
+        let sent = base64::engine::general_purpose::STANDARD
+            .decode(line[6])
+            .expect("base64");
+        assert_eq!(sent, &pixels[20..28]);
     }
 }
 

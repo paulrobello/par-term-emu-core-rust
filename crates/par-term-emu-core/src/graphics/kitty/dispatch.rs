@@ -255,6 +255,7 @@ impl KittyParser {
             let cols = self.columns.unwrap_or(1) as usize;
             let rows = self.rows.unwrap_or(1) as usize;
             let placement_id = self.placement_id.unwrap_or(0);
+            self.reject_relative_virtual()?;
 
             // Create virtual placement without image data
             let mut graphic = TerminalGraphic::new(
@@ -310,6 +311,17 @@ impl KittyParser {
         Err(GraphicsError::KittyNotFound("Image not found".to_string()))
     }
 
+    /// The protocol refuses a virtual placement that is also relative.
+    fn reject_relative_virtual(&self) -> Result<(), GraphicsError> {
+        match self.parent_image_id {
+            Some(_) => Err(GraphicsError::KittyParent(
+                "EINVAL",
+                "a virtual placement cannot be relative".into(),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Handle `a=t`/`a=T` (transmit / transmit+display): decode the
     /// payload per the transmission medium/format, cache it if an image id
     /// was given, and build a graphic when the action is `TransmitDisplay`.
@@ -341,6 +353,7 @@ impl KittyParser {
                 let rows = self.rows.unwrap_or(1) as usize;
                 let image_id = self.image_id.unwrap_or(0);
                 let placement_id = self.placement_id.unwrap_or(0);
+                self.reject_relative_virtual()?;
 
                 // Create virtual placement
                 let mut graphic = TerminalGraphic::new(

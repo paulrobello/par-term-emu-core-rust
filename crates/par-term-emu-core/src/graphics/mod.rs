@@ -579,10 +579,10 @@ impl TerminalGraphic {
         self.cell_dimensions = Some((cell_width, cell_height));
     }
 
-    /// The source pixel rows above the first visible cell row, for a
-    /// consumer that draws only what is on screen. It follows how
-    /// [`Self::cell_span`] scales the image: `r=` rows hold the whole
-    /// height, `c=` alone scales by the width.
+    /// The source pixel rows above the first visible cell row, counted from
+    /// the top of the source crop, for a consumer that draws only what is on
+    /// screen. It follows how [`Self::cell_span`] scales the image: `r=` rows
+    /// hold the whole crop, `c=` alone scales by its width.
     pub fn hidden_pixel_rows(&self, fallback_cell: (u32, u32)) -> usize {
         let hidden = self.scroll_offset_rows;
         if hidden == 0 {
@@ -590,17 +590,56 @@ impl TerminalGraphic {
         }
         let (cell_w, cell_h) = self.cell_dimensions.unwrap_or(fallback_cell);
         let (cell_w, cell_h) = (cell_w.max(1) as usize, cell_h.max(1) as usize);
+        let (width, height) = self.effective_source_dims();
+        let (width, height) = (width as usize, height as usize);
         let rows = self.placement.rows.filter(|&r| r > 0);
         let cols = self.placement.columns.filter(|&c| c > 0);
         let cut = match (rows, cols) {
-            (Some(rows), _) => self.height.saturating_mul(hidden) / rows as usize,
+            (Some(rows), _) => height.saturating_mul(hidden) / rows as usize,
             (None, Some(cols)) => {
-                hidden.saturating_mul(cell_h).saturating_mul(self.width)
+                hidden.saturating_mul(cell_h).saturating_mul(width)
                     / (cols as usize).saturating_mul(cell_w)
             }
             (None, None) => hidden.saturating_mul(cell_h),
         };
-        cut.min(self.height)
+        cut.min(height)
+    }
+
+    /// The RGBA pixels the screen shows, with their width and height: the
+    /// source crop (`x=`, `y=`, `w=`, `h=`) without the rows that scrolled
+    /// off the top. Borrowed unless the crop narrows the image. `None` when
+    /// nothing is left.
+    pub fn visible_rgba(
+        &self,
+        fallback_cell: (u32, u32),
+    ) -> Option<(usize, usize, std::borrow::Cow<'_, [u8]>)> {
+        let x = self.placement.source_x as usize;
+        let y = self.placement.source_y as usize;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let (width, height) = self.effective_source_dims();
+        let (width, height) = (width as usize, height as usize);
+        let cut = self.hidden_pixel_rows(fallback_cell);
+        let rows = height.checked_sub(cut).filter(|&rows| rows > 0)?;
+        let stride = self.width.checked_mul(4)?;
+        let start = (y + cut).checked_mul(stride)?;
+        let data = if width == self.width {
+            let end = if y + height == self.height {
+                self.pixels.len()
+            } else {
+                (y + height).checked_mul(stride)?
+            };
+            std::borrow::Cow::Borrowed(self.pixels.get(start..end)?)
+        } else {
+            let mut data = Vec::new();
+            for row in 0..rows {
+                let at = start + row * stride + x * 4;
+                data.extend_from_slice(self.pixels.get(at..at + width * 4)?);
+            }
+            std::borrow::Cow::Owned(data)
+        };
+        (!data.is_empty()).then_some((width, rows, data))
     }
 
     /// Calculate how many terminal cells this graphic spans
@@ -1110,6 +1149,85 @@ impl GraphicsStore {
         for graphic in self.scrollback.recorded() {
             graphic.scrollback_row = graphic.scrollback_row.and_then(&follow);
         }
+    }
+
+    /// Move images between the screen and the history after a resize moved
+    /// lines across that boundary. `history` is the primary scrollback
+    /// length now, `keeps` whether departing lines are kept at all. An image
+    /// with a row on screen is a placement, one wholly above it is history.
+    pub(crate) fn exchange_with_history(&mut self, history: usize, keeps: bool) {
+        self.settle_ledger();
+        let mut returning = Vec::new();
+        self.scrollback.recorded().retain_mut(|g| {
+            let Some(anchor) = g.scrollback_row else {
+                return true;
+            };
+            let top = anchor as isize - history as isize;
+            if top + g.height_in_rows(1, 2) as isize <= 0 {
+                return true;
+            }
+            let mut entry = g.clone();
+            entry.position.1 = top.max(0) as usize;
+            entry.scroll_offset_rows = (-top).max(0) as usize;
+            entry.scrollback_row = None;
+            returning.push(entry);
+            false
+        });
+        let mut leaving = Vec::new();
+        self.placements.recorded().retain_mut(|g| {
+            let hidden = g.scroll_offset_rows;
+            if g.placement.buffer != PlacementBuffer::Primary || hidden < g.height_in_rows(1, 2) {
+                return true;
+            }
+            // A line trimmed off the history takes its image along.
+            let anchor = (history + g.position.1).checked_sub(hidden);
+            let mut entry = g.clone();
+            entry.scrollback_row = anchor;
+            leaving.push(entry);
+            false
+        });
+        // A placement made again under the same ids replaces the old one.
+        let ledger = &mut self.ledger;
+        let placements = &self.placements;
+        returning.retain(|g| {
+            let pair = (g.kitty_image_id, g.kitty_placement_id);
+            let replaced = matches!(pair, (Some(i), Some(p)) if i != 0 && p != 0)
+                && placements.iter().any(|newer| {
+                    newer.placement.buffer == PlacementBuffer::Primary
+                        && (newer.kitty_image_id, newer.kitty_placement_id) == pair
+                });
+            if replaced {
+                ledger.unplace(&g.pixels);
+            }
+            !replaced
+        });
+        if returning.is_empty() && leaving.is_empty() {
+            self.sync_shared_budget();
+            return;
+        }
+        // Older than what stayed on screen: ahead of the primary group.
+        let at = if self.active_buffer == PlacementBuffer::Primary {
+            self.active_start()
+        } else {
+            0
+        };
+        self.placements.recorded().splice(at..at, returning);
+        for entry in leaving {
+            if !keeps || entry.scrollback_row.is_none() {
+                self.ledger.unplace(&entry.pixels);
+                continue;
+            }
+            self.scrollback.recorded().push(entry);
+        }
+        while self.scrollback.len() > self.limits.max_scrollback_graphics {
+            self.remove_oldest_scrollback();
+        }
+        while self.placements.len() > self.limits.max_graphics_count {
+            self.remove_oldest_placement();
+            self.dropped_count += 1;
+        }
+        self.sync_shared_budget();
+        self.settle_relatives();
     }
 
     /// Move the on-screen placements with their lines after an xterm-style

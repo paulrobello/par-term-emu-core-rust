@@ -178,3 +178,132 @@ fn an_xterm_reflow_drops_the_images_of_trimmed_history() {
     term.resize(5, 4);
     assert_eq!(term.scrollback_graphics_count(), 0);
 }
+
+/// An image follows its line out of the history a taller screen pulls back,
+/// on either screen.
+#[test]
+fn a_taller_xterm_resize_brings_history_images_back_with_their_lines() {
+    for alternate in [false, true] {
+        let mut term = Terminal::with_scrollback(8, 4, 50);
+        term.set_xterm_resize(true);
+        term.process(b"Q");
+        term.process(&image(1));
+        term.process(b"\x1b[4;1H\n\n");
+        assert_eq!(term.scrollback_graphics_count(), 1);
+        if alternate {
+            term.process(b"\x1b[?1049h");
+        }
+        term.resize(8, 6);
+        if alternate {
+            term.process(b"\x1b[?1049l");
+        }
+        assert_eq!(term.scrollback_graphics_count(), 0, "{alternate}");
+        assert_eq!(rows(&term), text_rows(&term, 'Q'), "{alternate}");
+    }
+}
+
+/// Every image stays beside its line, on screen or in history, whichever way
+/// an xterm resize takes the line.
+#[test]
+fn an_xterm_resize_keeps_each_image_beside_its_line() {
+    const MARKS: &[u8] = b"ABCDEFGH";
+    let sizes = [
+        (10, 2),
+        (10, 3),
+        (16, 2),
+        (6, 3),
+        (10, 8),
+        (8, 8),
+        (20, 4),
+        (5, 4),
+    ];
+    for (cursor, (cols, rows)) in (0..4).flat_map(|c| sizes.map(|size| (c, size))) {
+        let mut term = Terminal::with_scrollback(8, 4, 50);
+        term.set_xterm_resize(true);
+        for (i, &mark) in MARKS.iter().enumerate() {
+            let newline = if i == 0 { "" } else { "\r\n" };
+            term.process(format!("{newline}{}xxxxx", mark as char).as_bytes());
+            term.process(&image(i as u32 + 1));
+            term.process(b"\r");
+        }
+        term.process(format!("\x1b[{};1H", cursor + 1).as_bytes());
+        // And back again.
+        for (cols, rows) in [(cols, rows), (8, 4)] {
+            term.resize(cols, rows);
+            let grid = term.grid();
+            let history = grid.scrollback_len();
+            let lines: Vec<String> = (0..history)
+                .map(|i| grid.scrollback_line(i).unwrap())
+                .chain((0..grid.rows()).map(|y| grid.row(y).unwrap()))
+                .map(|line| line.iter().map(|cell| cell.c).collect())
+                .collect();
+            let shown = term.all_graphics().iter().map(|g| {
+                assert_eq!(g.scroll_offset_rows, 0);
+                (g, history + g.position.1)
+            });
+            let stored = term.all_scrollback_graphics().iter().map(|g| {
+                let row = g.scrollback_row.unwrap();
+                assert!(row < history, "row {row} is on screen");
+                (g, row)
+            });
+            let images: Vec<_> = shown.chain(stored).collect();
+            for (i, &mark) in MARKS.iter().enumerate() {
+                let alive = lines.iter().any(|line| line.starts_with(mark as char));
+                let count = images
+                    .iter()
+                    .filter(|(g, _)| g.kitty_image_id == Some(i as u32 + 1))
+                    .count();
+                assert_eq!(
+                    count,
+                    usize::from(alive),
+                    "{cols}x{rows} cursor {cursor}: images of {}",
+                    mark as char
+                );
+            }
+            for (g, row) in images {
+                let mark = MARKS[g.kitty_image_id.unwrap() as usize - 1] as char;
+                assert!(
+                    lines[row].starts_with(mark),
+                    "{cols}x{rows} cursor {cursor}: {mark} beside {:?}",
+                    lines[row]
+                );
+            }
+        }
+    }
+}
+
+/// A three-row image whose lines partly come back shows its lower rows, and
+/// its relative child stays with it.
+#[test]
+fn a_tall_image_and_its_child_return_from_history() {
+    let mut term = Terminal::with_scrollback(8, 4, 50);
+    term.set_xterm_resize(true);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,r=3,c=1,q=2,C=1;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=p,i=1,p=2,P=1,Q=1,H=2,r=3,c=1,q=2\x1b\\");
+    term.process(b"\x1b[4;1H\n\n\n\n");
+    assert_eq!(term.scrollback_graphics_count(), 2);
+    term.resize(8, 6);
+    assert_eq!(term.scrollback_graphics_count(), 0);
+    let shown: Vec<_> = term
+        .all_graphics()
+        .iter()
+        .map(|g| (g.position, g.scroll_offset_rows))
+        .collect();
+    assert_eq!(shown, [((0, 0), 2), ((2, 0), 2)]);
+}
+
+/// A placement made again under the same ids while the old one sat in history
+/// wins when the old one's line comes back.
+#[test]
+fn a_returning_image_does_not_shadow_a_newer_placement_of_its_ids() {
+    let mut term = Terminal::with_scrollback(8, 4, 50);
+    term.set_xterm_resize(true);
+    let place = b"\x1b_Ga=T,f=32,s=1,v=1,i=1,p=1,q=2,C=1;/wAA/w==\x1b\\";
+    term.process(place);
+    term.process(b"\x1b[4;1H\n\n");
+    term.process(b"\x1b_Ga=p,i=1,p=1,q=2,C=1\x1b\\");
+    term.resize(8, 6);
+    assert_eq!(term.scrollback_graphics_count(), 0);
+    let shown: Vec<_> = term.all_graphics().iter().map(|g| g.position).collect();
+    assert_eq!(shown, [(0, 5)]);
+}

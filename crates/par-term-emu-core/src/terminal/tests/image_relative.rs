@@ -139,3 +139,20 @@ fn scrolling_that_moves_nothing_does_no_parent_work() {
     assert_eq!(term.graphics_store().relative_passes(), settled);
     assert_eq!(placed(&term), [(1, 1, 0, 0), (2, 1, 2, 1)]);
 }
+
+/// The protocol: a virtual placement cannot also be a relative one.
+#[test]
+fn a_virtual_placement_cannot_be_relative() {
+    let mut term = crate::terminal::Terminal::new(20, 6);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2;/wAA/w==\x1b\\");
+    for command in [
+        "a=p,i=1,p=2,U=1,P=1",
+        "a=T,f=32,s=1,v=1,i=2,U=1,P=1;/wAA/w==",
+    ] {
+        term.drain_responses();
+        term.process(format!("\x1b_G{command}\x1b\\").as_bytes());
+        let reply = String::from_utf8(term.drain_responses()).unwrap();
+        assert!(reply.contains("EINVAL"), "{command}: {reply:?}");
+        assert_eq!(term.graphics_store().all_virtual_placements().len(), 0);
+    }
+}

@@ -15,9 +15,9 @@ use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
 
-/// A graphic and the image row of its top edge, negative when its top is
-/// above the image.
-pub(super) type PlacedGraphic<'a> = (i64, &'a TerminalGraphic);
+/// A graphic, the image row of its top edge (negative when its top is above
+/// the image) and how many of its cell rows, from that edge, are not drawn.
+pub(super) type PlacedGraphic<'a> = (i64, &'a TerminalGraphic, usize);
 
 /// Where and how one glyph is drawn: the cell's top-left pixel, the
 /// foreground color, whether the faux-bold pass runs, and the exclusive
@@ -153,7 +153,7 @@ impl Renderer {
     ) -> ScreenshotResult<RgbaImage> {
         let placed: Vec<PlacedGraphic> = graphics
             .iter()
-            .map(|graphic| (graphic.position.1 as i64, graphic))
+            .map(|graphic| (graphic.position.1 as i64, graphic, 0))
             .collect();
         self.render_placed(grid, cursor, &placed, borders, default_fg)
     }
@@ -185,7 +185,8 @@ impl Renderer {
     /// so a bordered screen's other cells render as the per-cell order draws
     /// them.
     ///
-    /// Each graphic is drawn with its top edge on the row given beside it.
+    /// Each graphic is drawn with its top edge on the row given beside it,
+    /// without the rows it is to skip.
     pub(super) fn render_placed(
         &mut self,
         grid: &Grid,
@@ -270,13 +271,13 @@ impl Renderer {
         match self.config.sixel_render_mode {
             SixelRenderMode::Disabled => {}
             SixelRenderMode::Pixels => {
-                for &(row, graphic) in graphics {
-                    self.render_sixel_pixels(&mut image, graphic, row);
+                for &(row, graphic, skip) in graphics {
+                    self.render_sixel_pixels(&mut image, graphic, row, skip);
                 }
             }
             SixelRenderMode::HalfBlocks => {
-                for &(row, graphic) in graphics {
-                    self.render_sixel_halfblocks(&mut image, graphic, row)?;
+                for &(row, graphic, skip) in graphics {
+                    self.render_sixel_halfblocks(&mut image, graphic, row, skip)?;
                 }
             }
         }
@@ -1272,13 +1273,29 @@ impl Renderer {
     }
 
     /// Render Sixel graphic onto the image using actual pixels
-    fn render_sixel_pixels(&self, image: &mut RgbaImage, graphic: &TerminalGraphic, row: i64) {
+    fn render_sixel_pixels(
+        &self,
+        image: &mut RgbaImage,
+        graphic: &TerminalGraphic,
+        row: i64,
+        skip: usize,
+    ) {
         // Calculate pixel position from terminal position
         let x_offset = self.config.padding_px + graphic.position.0 as u32 * self.cell_width;
         let pad = i64::from(self.config.padding_px);
-        let y_offset = pad.saturating_add(row.saturating_mul(i64::from(self.cell_height)));
+        let cell_height = i64::from(self.cell_height);
+        let mut y_offset = pad.saturating_add(row.saturating_mul(cell_height));
+        // Skipped cell rows cover as many source rows as the image's own
+        // scaling gives them; the first one left starts below them.
+        let mut skipped = 0;
+        if skip > 0 {
+            skipped = graphic.hidden_pixel_rows((self.cell_width, self.cell_height));
+            y_offset = y_offset
+                .saturating_add((skip as i64).saturating_mul(cell_height))
+                .saturating_sub(skipped as i64);
+        }
         // The rows above the image are cut; nothing is drawn in the padding.
-        let cut = (pad - y_offset).max(0) as usize;
+        let cut = ((pad - y_offset).max(0) as usize).max(skipped);
 
         // Blit the Sixel graphic pixels onto the image
         for py in cut..graphic.height {
@@ -1315,6 +1332,7 @@ impl Renderer {
         image: &mut RgbaImage,
         graphic: &TerminalGraphic,
         base_row: i64,
+        skip: usize,
     ) -> ScreenshotResult<()> {
         // Calculate cell position from terminal position
         let base_col = graphic.position.0;
@@ -1338,7 +1356,7 @@ impl Renderer {
             .div_ceil(self.cell_height);
         let below = i64::from(rows).saturating_sub(base_row).max(0) as usize;
         let shown_high = cells_high.min(below);
-        let above = base_row.saturating_neg().max(0) as usize;
+        let above = (base_row.saturating_neg().max(0) as usize).max(skip);
 
         for cell_row in above..shown_high {
             for cell_col in 0..shown_wide {
