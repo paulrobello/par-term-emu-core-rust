@@ -367,7 +367,7 @@ fn the_screen_replay_of_a_narrow_emoji_keeps_pen_and_region() {
         let mut joiner = Terminal::new(20, 3);
         let restore = live.export_screen_restore_sequence();
         // The blanks a deletion brings in are default on every receiver.
-        assert!(restore.contains("\x1b[0m\x1b[1;10H\x1b["), "{restore:?}");
+        assert!(restore.contains("\x1b[0m\x1b[10G\x1b["), "{restore:?}");
         joiner.process(restore.as_bytes());
         assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
         for term in [&mut live, &mut joiner] {
@@ -445,5 +445,33 @@ fn scrolling_a_region_ends_the_wrap_out_of_its_last_row() {
                 );
             }
         }
+    }
+}
+
+/// History lines are replayed with the same narrow clusters as screen rows.
+#[test]
+fn the_screen_replay_keeps_narrow_clusters_in_history() {
+    for (cols, text, width) in [
+        (10, "status ok\u{26a0}\u{fe0f}", 20),
+        (10, "status ok\u{26a0}\u{fe0f}xy", 9),
+        (4, "abc\u{1f1fa}\u{1f1f8}\u{1f1fa}z", 12),
+    ] {
+        let mut live = Terminal::with_scrollback(cols, 3, 20);
+        live.process(text.as_bytes());
+        live.resize(width, 3);
+        live.process(b"\r\n\r\n\r\n\r\n\r\n");
+        let mut joiner = Terminal::with_scrollback(width, 3, 20);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        let history = |term: &Terminal| -> Vec<Vec<crate::cell::Cell>> {
+            let grid = term.grid();
+            (0..grid.scrollback_len())
+                .map(|i| {
+                    let mut line = grid.scrollback_line(i).unwrap().to_vec();
+                    line.resize(width.max(line.len()), Default::default());
+                    line
+                })
+                .collect()
+        };
+        assert_eq!(history(&joiner), history(&live), "{text:?}");
     }
 }

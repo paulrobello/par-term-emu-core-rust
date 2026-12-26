@@ -450,7 +450,7 @@ impl Terminal {
                 filled =
                     filled.saturating_add(line.map_or(1, |line| self.grid.replayed_rows(line)));
                 if let Some(line) = line {
-                    out.push_str(&self.grid.export_row_styled_with_borders_and_links(
+                    out.push_str(&self.grid.export_history_line_styled(
                         line,
                         self.border_store(),
                         &self.hyperlink_state.hyperlinks,
