@@ -1748,6 +1748,14 @@ pub(super) struct BorderProbeInput {
     pub(super) awaiting_da1: bool,
     /// When to stop waiting for it.
     pub(super) until: Option<std::time::Instant>,
+    /// Past that, an opener that could be typing is no longer held; a reply
+    /// is still dropped whenever it comes.
+    pub(super) late: bool,
+}
+
+/// A reply's opener that is also a key: Esc, Alt+P, Alt+[ or a lone C1 byte.
+fn could_be_typed(held: &[u8]) -> bool {
+    matches!(held, [0x1b] | [0x1b, b'P' | b'['] | [0x90 | 0x9b])
 }
 
 impl BorderProbeInput {
@@ -1757,8 +1765,12 @@ impl BorderProbeInput {
             return Vec::new();
         }
         self.until = None;
-        self.awaiting_da1 = false;
-        std::mem::take(&mut self.pending)
+        self.late = true;
+        if could_be_typed(&self.pending) {
+            std::mem::take(&mut self.pending)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -1837,6 +1849,7 @@ impl BorderProbeInput {
             } else if [BORDER, DA1, BORDER_C1, DA1_C1]
                 .iter()
                 .any(|p| p.starts_with(rest))
+                && !(self.late && could_be_typed(rest))
             {
                 self.pending.extend_from_slice(rest);
                 break;
@@ -1946,6 +1959,28 @@ mod split_reply_tests {
             let mut tokens = parser.feed(&text[..cut]);
             tokens.extend(parser.feed(&text[cut..]));
             assert_eq!(typed(&tokens), text, "cut {cut}");
+        }
+    }
+
+    /// A host slower than the deadline still has its replies dropped.
+    #[test]
+    fn passthrough_drops_replies_that_come_after_the_deadline() {
+        let now = std::time::Instant::now();
+        let seven: &[u8] = b"\x1bP1+bcell-border;ok;1;pen\x1b\\\x1b[?62;4c";
+        let eight: &[u8] = b"\x901+bcell-border;ok;1;pen\x9c\x9b?62;4c";
+        for reply in [seven, eight] {
+            let mut filter = BorderProbeInput {
+                awaiting_da1: true,
+                until: Some(now),
+                ..Default::default()
+            };
+            assert!(filter.expire(now).is_empty());
+            for typed in [&b"\x1b"[..], b"\x1bP", b"\x1b["] {
+                assert_eq!(filter.feed(typed), typed, "{typed:x?}");
+            }
+            let mut out = filter.feed(reply);
+            out.extend(filter.feed(b"hello"));
+            assert_eq!(out, b"hello", "{reply:x?}");
         }
     }
 
