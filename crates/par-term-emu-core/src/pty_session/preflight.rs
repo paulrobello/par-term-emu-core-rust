@@ -124,6 +124,10 @@ fn interpreter_of(program: &Path) -> Option<PathBuf> {
     let name = line
         .split(|&b| matches!(b, b' ' | b'\t' | 0))
         .find(|word| !word.is_empty())?;
+    // XNU also ends the line at `#`.
+    if name.contains(&b'#') {
+        return None;
+    }
     let path = Path::new(std::ffi::OsStr::from_bytes(name));
     path.is_absolute().then(|| path.to_path_buf())
 }
