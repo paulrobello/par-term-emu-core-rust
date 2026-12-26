@@ -85,7 +85,7 @@ pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Resp
     let in_flight = InFlight::new(activity.clone());
     if !activity.0.watched.swap(true, Ordering::Relaxed) {
         let count = activity.0.in_flight.subscribe();
-        tokio::spawn(close_when_idle(count, progress, shutdown.clone()));
+        tokio::spawn(close_when_idle(count, stall, progress, shutdown.clone()));
     }
     let response = next.run(request).await;
     response.map(|body| {
@@ -129,8 +129,12 @@ async fn close_when_stalled(
 }
 
 /// Ends with the connection, which holds the only sender of `count`.
+///
+/// HTTP/2 can still hold the end of a response whose body is gone, so a socket
+/// that refuses writes is not idle until it has accepted nothing for `stall`.
 async fn close_when_idle(
     mut count: watch::Receiver<usize>,
+    stall: Duration,
     progress: Progress,
     shutdown: ConnectionShutdown,
 ) {
@@ -141,7 +145,22 @@ async fn close_when_idle(
         match tokio::time::timeout(WS_HANDSHAKE_TIMEOUT, count.changed()).await {
             Ok(Ok(())) => continue,
             Ok(Err(_)) => return,
-            Err(_) => break,
+            Err(_) if !progress.blocked() => break,
+            Err(_) => {}
+        }
+        let (mut written, mut moved) = (progress.get(), Instant::now());
+        while progress.blocked() && *count.borrow() == 0 {
+            if moved.elapsed() >= stall {
+                return shutdown.shutdown();
+            }
+            // The connection, and with it the sender, may end meanwhile.
+            if count.has_changed().is_err() {
+                return;
+            }
+            tokio::time::sleep(GOAWAY_GRACE).await;
+            if progress.get() != written {
+                (written, moved) = (progress.get(), Instant::now());
+            }
         }
     }
     shutdown.graceful_shutdown();
@@ -156,7 +175,7 @@ async fn close_when_idle(
             return;
         }
         // A request that crossed the GOAWAY is left to finish.
-        if progress.get() == written && *count.borrow() == 0 {
+        if progress.get() == written && !progress.blocked() && *count.borrow() == 0 {
             break;
         }
         written = progress.get();

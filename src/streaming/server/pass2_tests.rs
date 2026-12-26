@@ -1455,3 +1455,54 @@ async fn a_slow_http2_client_gets_the_tail_of_a_response() {
     let done = tokio::time::timeout(Duration::from_secs(5), h2_body(&mut client, &mut got)).await;
     assert_eq!(done.ok().flatten(), Some(SIZE), "received {got}");
 }
+
+/// An HTTP/2 client with a window for everything and a small socket buffer,
+/// so that what it does not read waits in the server.
+async fn h2_wide_window(port: u16, path: &str) -> TcpStream {
+    let mut request = h2_request(port, path, 1 << 30);
+    request.extend_from_slice(&h2_frame(8, 0, 0, &(1u32 << 30).to_be_bytes()));
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_recv_buffer_size(32 * 1024).expect("buffer");
+    let mut stream = socket
+        .connect(([127, 0, 0, 1], port).into())
+        .await
+        .expect("connect");
+    stream.write_all(&request).await.expect("send");
+    stream
+}
+
+/// HTTP/2 holds the end of a response after its body is dropped. A client
+/// that pauses longer than the idle limit still gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_http2_reader_gets_the_end_of_a_response() {
+    let mut set = tokio::task::JoinSet::new();
+    // Sizes about what HTTP/2 and the socket hold between them.
+    for size in [450 * 1024, 600 * 1024, 750 * 1024] {
+        set.spawn(async move {
+            let running = start(|_| {});
+            std::fs::write(running._root.path().join("big.js"), vec![b'1'; size]).expect("file");
+            let mut client = h2_wide_window(running.port, "/big.js").await;
+            tokio::time::sleep(Duration::from_secs(18)).await;
+            let mut got = 0;
+            let done =
+                tokio::time::timeout(Duration::from_secs(30), h2_body(&mut client, &mut got)).await;
+            assert_eq!(done.ok().flatten(), Some(size), "received {got} of {size}");
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        joined.expect("download");
+    }
+}
+
+/// The same held end does not keep a connection whose client never reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_http2_reader_that_never_returns_is_closed() {
+    const SIZE: usize = 600 * 1024;
+    let running = start(|c| c.keepalive_interval = 8);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
+    let mut client = h2_wide_window(running.port, "/big.js").await;
+    tokio::time::sleep(Duration::from_secs(36)).await;
+    let mut got = 0;
+    let done = tokio::time::timeout(Duration::from_secs(10), h2_body(&mut client, &mut got)).await;
+    assert!(matches!(done, Ok(None)), "{done:?} after {got}");
+}
