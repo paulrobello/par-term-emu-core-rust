@@ -132,7 +132,8 @@ fn handle_palette_reset(theme: &mut ColorThemeState, params: &[&[u8]]) {
 }
 
 /// OSC 4/104 (palette), OSC 10/11/12 (dynamic colors, query or set),
-/// OSC 110/111/112 (reset dynamic colors to the host's, else the built-in).
+/// OSC 110/111/112 (reset dynamic colors to the host's, else a new
+/// terminal's).
 ///
 /// Capability boundary (ARC-002): takes the color theme, the reply buffer,
 /// and the insecure-sequence policy flag rather than `&mut Terminal`.
@@ -152,15 +153,19 @@ pub(crate) fn handle_osc_color(
             handle_dynamic_color(theme, response, disable_insecure_sequences, command, params);
         }
         "110" if !disable_insecure_sequences => {
-            theme.default_fg = theme.configured_fg.unwrap_or(Color::Rgb(0xE5, 0xE5, 0xE5));
+            theme.default_fg = theme
+                .configured_fg
+                .unwrap_or_else(|| ColorThemeState::default().default_fg);
         }
         "111" if !disable_insecure_sequences => {
-            theme.default_bg = theme.configured_bg.unwrap_or(Color::Rgb(0x14, 0x19, 0x1E));
+            theme.default_bg = theme
+                .configured_bg
+                .unwrap_or_else(|| ColorThemeState::default().default_bg);
         }
         "112" if !disable_insecure_sequences => {
             theme.cursor_color = theme
                 .configured_cursor
-                .unwrap_or(Color::Rgb(0xE5, 0xE5, 0xE5));
+                .unwrap_or_else(|| ColorThemeState::default().cursor_color);
         }
         _ => {}
     }

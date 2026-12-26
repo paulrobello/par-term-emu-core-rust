@@ -423,6 +423,41 @@ impl OutputProducer {
         }
     }
 
+    /// Decode output that no viewer is to get, keeping the character it
+    /// cuts in two for what follows.
+    #[cfg(any(feature = "python", feature = "python-test"))]
+    pub(crate) fn discard(&self, data: &[u8]) {
+        let mut state = self.state.lock();
+        state.pending_utf8.extend_from_slice(data);
+        take_complete_utf8(&mut state.pending_utf8);
+    }
+
+    /// Queue text the terminal never sees, without waiting. It counts like
+    /// the terminal's output: a joiner's cut is a byte offset into the whole
+    /// stream. A full queue drops the text.
+    #[cfg(any(feature = "python", feature = "python-test"))]
+    pub(crate) fn try_inject(
+        &self,
+        text: String,
+    ) -> std::result::Result<(), mpsc::error::TrySendError<()>> {
+        let mut state = self.state.lock();
+        // Behind what is already counted and not yet sent.
+        if !state.queue.is_empty() {
+            if self.sender.is_closed() {
+                return Err(mpsc::error::TrySendError::Closed(()));
+            }
+            if self.sender.capacity() == 0 {
+                return Err(mpsc::error::TrySendError::Full(()));
+            }
+            self.push_text(&mut state, text);
+            return Ok(());
+        }
+        let permit = self.sender.try_reserve()?;
+        self.applied.fetch_add(text.len() as u64, Ordering::Release);
+        permit.send(OutputChunk::plain(text));
+        Ok(())
+    }
+
     /// Queue an announcement of `size` even though it did not change.
     pub fn resize(&self, size: (usize, usize)) {
         let mut state = self.state.lock();
@@ -480,8 +515,23 @@ pub(crate) fn take_complete_utf8(pending: &mut Vec<u8>) -> String {
             end += invalid.len();
         }
     }
-    let text = String::from_utf8_lossy(&pending[..end]).into_owned();
+    let text = decode_as_parsed(&pending[..end]);
     pending.drain(..end);
+    text
+}
+
+/// Decode terminal bytes as the parser reads them, which is not lossy UTF-8
+/// decoding: a stray byte in 0x80-0x9F is a C1 control it ignores, and every
+/// other invalid sequence is one U+FFFD. A viewer fed anything else puts the
+/// rest of the line in other columns.
+pub(crate) fn decode_as_parsed(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !matches!(chunk.invalid(), [] | [0x80..=0x9F]) {
+            text.push('\u{FFFD}');
+        }
+    }
     text
 }
 
@@ -499,7 +549,7 @@ fn pending_input(terminal: &Terminal) -> String {
             bytes.truncate(error.valid_up_to());
         }
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    decode_as_parsed(&bytes)
 }
 
 /// One resize in the `output_applied` / `output_sent` counts, which hold the
@@ -2533,6 +2583,46 @@ mod tests {
 
     /// Highest and lowest `L<n>` counter in `text`, plus whether the
     /// counters it holds run consecutively.
+    /// R3-093: a viewer fed the decoded text shows what the terminal that
+    /// parsed the bytes shows, wherever the reads cut them.
+    #[test]
+    fn decoded_output_draws_what_the_parser_draws() {
+        let cases: [&[u8]; 14] = [
+            b"\x80",              // lone continuation, C1 range
+            b"\x9f",              // lone continuation, C1 range
+            b"\xa0",              // lone continuation above C1
+            b"\x80\x80\x80",      // several of them
+            b"\xc0\xaf",          // overlong two bytes
+            b"\xe0\x80\x80",      // overlong three bytes
+            b"\xed\xa0\x80",      // surrogate
+            b"\xf4\x90\x80\x80",  // past U+10FFFF
+            b"\xf5\x80\x80\x80",  // lead byte that never is one
+            b"\xff\xfe",          // never UTF-8
+            b"\xe9 ",             // Latin-1 before a space
+            b"\xf0\x9f\x98z",     // cut short by ASCII
+            b"\xe2\x94\x1b[31mr", // cut short by an escape
+            b"\xc3\xc3\xa9",      // cut short by another lead
+        ];
+        for bad in cases {
+            let input = [b"A".as_slice(), bad, b"|END"].concat();
+            let screen = |term: &Terminal| {
+                let cursor = term.cursor();
+                (term.content(), cursor.col, cursor.row)
+            };
+            for cut in 0..=input.len() {
+                let mut server = Terminal::new(40, 3);
+                let mut viewer = Terminal::new(40, 3);
+                let mut pending = Vec::new();
+                for part in [&input[..cut], &input[cut..]] {
+                    server.process(part);
+                    pending.extend_from_slice(part);
+                    viewer.process(take_complete_utf8(&mut pending).as_bytes());
+                }
+                assert_eq!(screen(&viewer), screen(&server), "{bad:?} cut at {cut}");
+            }
+        }
+    }
+
     #[test]
     fn a_split_character_waits_and_a_bad_byte_does_not() {
         let cases: [(&[u8], &str, &[u8]); 6] = [

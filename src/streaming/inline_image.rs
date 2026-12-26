@@ -10,6 +10,7 @@
 //! [`MAX_INLINE_IMAGE_BYTES`] is logged and skipped — the wire encoder
 //! would reject it anyway, and blocking the event pump is never right.
 
+use crate::graphics::TerminalGraphic;
 use crate::streaming::protocol::{
     terminal_event_to_server_message, InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES,
 };
@@ -42,20 +43,25 @@ pub fn inline_image_frame_struct(
 ) -> Option<InlineImageFrame> {
     // Either screen: it may have switched since the image was placed.
     let graphic = term.graphics_store().placement_by_id(image_id)?;
-    if graphic.pixels.len() > MAX_INLINE_IMAGE_BYTES {
+    // Rows that scrolled off the top are not on screen, and the frame has no
+    // field for them: send the pixels from the first visible row on.
+    let cut = hidden_pixel_rows(graphic, term.cell_dimensions());
+    let skip = cut.saturating_mul(graphic.width).saturating_mul(4);
+    let data = graphic.pixels.get(skip..).filter(|data| !data.is_empty())?;
+    if data.len() > MAX_INLINE_IMAGE_BYTES {
         crate::debug_error!(
             "STREAMING",
             "inline image {} ({}x{}) not streamed: {} payload bytes exceed the {} wire cap",
             image_id,
             graphic.width,
             graphic.height,
-            graphic.pixels.len(),
+            data.len(),
             MAX_INLINE_IMAGE_BYTES
         );
         return None;
     }
     let width = u32::try_from(graphic.width).ok()?;
-    let height = u32::try_from(graphic.height).ok()?;
+    let height = u32::try_from(graphic.height.checked_sub(cut)?).ok()?;
     let (col, row) = graphic.position;
     let col = u32::try_from(col).unwrap_or(0);
     let row = u32::try_from(row).unwrap_or(0);
@@ -67,11 +73,34 @@ pub fn inline_image_frame_struct(
         height,
         // One copy per event, never per subscriber: the broadcaster hands
         // the finished frame to each matched client by reference.
-        data: graphic.pixels.as_ref().clone(),
+        data: data.to_vec(),
         col,
         row,
         pane: None,
     })
+}
+
+/// The source pixel rows above the first visible cell row of `graphic`,
+/// following how [`TerminalGraphic::cell_span`] scales it: `r=` rows hold
+/// the whole height, `c=` alone scales by the width.
+fn hidden_pixel_rows(graphic: &TerminalGraphic, fallback_cell: (u32, u32)) -> usize {
+    let hidden = graphic.scroll_offset_rows;
+    if hidden == 0 {
+        return 0;
+    }
+    let (cell_w, cell_h) = graphic.cell_dimensions.unwrap_or(fallback_cell);
+    let (cell_w, cell_h) = (cell_w.max(1) as usize, cell_h.max(1) as usize);
+    let rows = graphic.placement.rows.filter(|&r| r > 0);
+    let cols = graphic.placement.columns.filter(|&c| c > 0);
+    let cut = match (rows, cols) {
+        (Some(rows), _) => graphic.height.saturating_mul(hidden) / rows as usize,
+        (None, Some(cols)) => {
+            hidden.saturating_mul(cell_h).saturating_mul(graphic.width)
+                / (cols as usize).saturating_mul(cell_w)
+        }
+        (None, None) => hidden.saturating_mul(cell_h),
+    };
+    cut.min(graphic.height)
 }
 
 /// Convert one terminal event into the server messages it streams, with
@@ -148,7 +177,7 @@ pub fn apply_inline_image(term: &mut Terminal, message: &ServerMessage) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{next_graphic_id, GraphicProtocol, TerminalGraphic};
+    use crate::graphics::{next_graphic_id, GraphicProtocol};
 
     fn make_graphic(id: u64, width: usize, height: usize) -> TerminalGraphic {
         TerminalGraphic::new(
@@ -198,6 +227,32 @@ mod tests {
 
         // An unknown id fetches nothing rather than fabricating a frame.
         assert!(inline_image_frame(&term, id + 999, None).is_none());
+    }
+
+    /// R3-038: the rows of an image that scrolled off the top are not sent;
+    /// the frame's first pixel row is the one the terminal shows at `row`.
+    #[test]
+    fn rows_scrolled_off_the_top_are_cut_from_the_frame() {
+        use base64::Engine as _;
+        // Ten 20-pixel bands, each a different shade.
+        let pixels: Vec<u8> = (0..200u32)
+            .flat_map(|y| [(y / 20) as u8 * 20, 0, 0, 255].repeat(8))
+            .collect();
+        let data = base64::engine::general_purpose::STANDARD.encode(pixels);
+        // Native size, scaled by r=, scaled by c= alone: (keys, first band).
+        for (keys, rows_high) in [("", 10usize), (",r=20", 20), (",c=2", 25)] {
+            let mut term = Terminal::new(20, 6);
+            term.set_cell_dimensions(10, 20);
+            term.process(format!("\x1b_Ga=T,f=32,s=8,v=200{keys};{data}\x1b\\").as_bytes());
+            let graphic = term.all_graphics()[0].clone();
+            let hidden = graphic.scroll_offset_rows;
+            assert!(hidden > 0, "{keys}: the image did not scroll");
+            let frame = inline_image_frame_struct(&term, graphic.id, None).expect(keys);
+            let cut = 200 * hidden / rows_high;
+            assert_eq!((frame.row, frame.height as usize), (0, 200 - cut), "{keys}");
+            assert_eq!(frame.data.len(), 8 * (200 - cut) * 4, "{keys}");
+            assert_eq!(frame.data[0], (cut / 20) as u8 * 20, "{keys}");
+        }
     }
 
     /// criterion (a): an oversize payload is dropped with a diagnostic, not

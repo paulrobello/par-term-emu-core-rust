@@ -538,6 +538,8 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     // `reflow=1` rides when the pane terminal runs xterm-style resize
     // reflow (ENH-045) — the lockstep signal a streaming mirror gates its
     // own reflow mode on.
+    // `cell=WxH` is the pane terminal's cell pixel size, which decides how
+    // many rows an image takes there.
     let (
         pane,
         window,
@@ -553,6 +555,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         last_input,
         reflow,
         parts,
+        cell,
     ) = match crate::mux::tree::with_tree_mut(ctx.tree, |guard| {
         let pane = match guard.resolve_pane_target(pane) {
             Ok(id) => id,
@@ -566,7 +569,11 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
         let (Some(target), Some(window)) = (guard.pane(pane), guard.window_of_pane(pane)) else {
             return Err(Outcome::err(ctx, &MuxError::NoSuchPane(pane).to_string()));
         };
-        let (cols, rows) = target.terminal().read().size();
+        let ((cols, rows), cell) = {
+            let term = target.terminal();
+            let term = term.read();
+            (term.size(), term.cell_dimensions())
+        };
         let viewer_count = guard.viewer_counts().get(&pane).copied().unwrap_or(0);
         let tui_viewers = guard.tui_viewer_count(pane);
         // Reported fresh while someone watches; the stored stamp serves
@@ -591,6 +598,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
             target.last_client_input_at(),
             target.terminal().read().xterm_resize(),
             target.snapshot_capture_parts(),
+            cell,
         ))
     }) {
         Ok(v) => v,
@@ -647,6 +655,7 @@ pub(super) fn cmd_pane_info(ctx: &Ctx<'_>, pane: Target<PaneId>, mirror: bool) -
     if reflow {
         presence.push("reflow=1".to_string());
     }
+    presence.push(format!("cell={}x{}", cell.0, cell.1));
     Outcome::ok(ctx, &format!("{row} {status} {}", presence.join(" ")))
 }
 

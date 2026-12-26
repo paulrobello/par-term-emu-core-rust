@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 #[cfg(feature = "streaming")]
-use crate::streaming::session::OutputChunk;
+use crate::streaming::session::OutputProducer;
 #[cfg(feature = "streaming")]
 use crate::streaming::{StreamingConfig, StreamingServer, TlsConfig};
 #[cfg(feature = "streaming")]
@@ -912,6 +912,10 @@ pub struct PyStreamingServer {
     /// threads, so nothing there may wait on it.
     owner_pid: u32,
     resize_rx: Option<ResizeReceiver>,
+    /// The only path of output to the viewers.
+    producer: Arc<OutputProducer>,
+    /// Set by `start`.
+    started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What `start()` and `shutdown()` change.
@@ -974,27 +978,30 @@ impl PyStreamingServer {
         server.set_pty_writer(pty.input_writer());
 
         // Get channels before wrapping server in Arc
-        let output_sender = server.get_output_sender();
+        let session = server
+            .get_session("default")
+            .ok_or_else(|| PyRuntimeError::new_err("No default session"))?;
+        // Counts the output, so a joining viewer's stream resumes where its
+        // snapshot ends.
+        let producer = session.output_producer();
+        // Resizes are the caller's to announce, with `send_resize`.
+        let size = session.terminal.read().size();
         let resize_rx = server.get_resize_receiver();
 
         let server = Arc::new(server);
 
-        // Create UTF-8 decoder state for handling partial sequences
-        // Multi-byte UTF-8 characters may be split across PTY reads
-        let utf8_buffer = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
-
-        // Create a callback that forwards PTY output to the streaming server
+        // Nothing drains the queue until `start`, and queueing would then
+        // park the PTY reader.
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let callback = {
-            let utf8_buffer = Arc::clone(&utf8_buffer);
+            let producer = Arc::clone(&producer);
+            let started = Arc::clone(&started);
             Arc::new(move |data: &[u8]| {
-                // Append new data to buffer
-                let mut buffer = utf8_buffer.lock();
-                buffer.extend_from_slice(data);
-
-                let output = crate::streaming::session::take_complete_utf8(&mut buffer);
-                if !output.is_empty() && output_sender.try_send(OutputChunk::plain(output)).is_err()
-                {
-                    crate::debug_info!("STREAMING", "Output channel full, message dropped");
+                if started.load(std::sync::atomic::Ordering::Acquire) {
+                    producer.applied(data, size);
+                    producer.pump();
+                } else {
+                    producer.discard(data);
                 }
             })
         };
@@ -1015,6 +1022,8 @@ impl PyStreamingServer {
             stopping: parking_lot::Mutex::new(()),
             owner_pid: std::process::id(),
             resize_rx: Some(resize_rx),
+            producer,
+            started,
         })
     }
 
@@ -1059,6 +1068,8 @@ impl PyStreamingServer {
                 state.addr = local.to_string();
             }
         }
+        self.started
+            .store(true, std::sync::atomic::Ordering::Release);
         let task = runtime.spawn(async move {
             if let Err(e) = server.start_with_listener(listener).await {
                 crate::debug_error!("STREAMING", "Streaming server error: {}", e);
@@ -1184,13 +1195,32 @@ impl PyStreamingServer {
     ///     server.send_output("\x1b[1mhello\x1b[0m\r\n")
     ///     ```
     fn send_output(&self, data: String) -> PyResult<()> {
-        if let Some(server) = self.server() {
-            server
-                .send_output(data)
-                .map_err(|e| PyRuntimeError::new_err(format!("Failed to send output: {}", e)))
-        } else {
-            Err(PyRuntimeError::new_err("Server has been stopped"))
+        if self.server().is_none() {
+            return Err(PyRuntimeError::new_err("Server has been stopped"));
         }
+        let limit = crate::streaming::proto::MAX_DECOMPRESSED_SIZE - 64 * 1024;
+        if data.len() > limit {
+            return Err(PyRuntimeError::new_err(format!(
+                "Failed to send output: {} bytes exceed the {limit} byte limit; send it in pieces",
+                data.len()
+            )));
+        }
+        use tokio::sync::mpsc::error::TrySendError;
+        self.producer.try_inject(data).map_err(|error| {
+            PyRuntimeError::new_err(match error {
+                TrySendError::Full(()) => {
+                    if let Some(session) = self.server().and_then(|s| s.get_session("default")) {
+                        session
+                            .metrics
+                            .dropped_messages
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    "Failed to send output: output queue full: terminal output chunk \
+                     dropped before any client received it"
+                }
+                TrySendError::Closed(()) => "Failed to send output: Output channel closed",
+            })
+        })
     }
 
     /// Queue bytes for the PTY on the same input path client input takes
@@ -1896,6 +1926,9 @@ impl PyStreamingConfig {
 /// Raises:
 ///     RuntimeError: If the type is unknown, encoding fails, or the
 ///         streaming feature is not enabled
+///     ValueError: If an integer is out of range for its field, a keyword is
+///         not one of the type's fields, or the message is too large to
+///         decode
 ///
 /// Example:
 ///     ```python
@@ -2092,6 +2125,9 @@ pub fn decode_server_message<'py>(
 /// Raises:
 ///     RuntimeError: If the type is unknown, encoding fails, or the
 ///         streaming feature is not enabled
+///     ValueError: If an integer is out of range for its field, a keyword is
+///         not one of the type's fields, or the message is too large to
+///         decode
 ///
 /// Example:
 ///     ```python
@@ -2326,6 +2362,200 @@ assert term.wait_for_text('ready', timeout=5.0)
             py.detach(|| std::thread::sleep(Duration::from_millis(10)));
         }
         panic!("the user callback never saw {marker}");
+    }
+
+    fn apply(screen: &mut crate::terminal::Terminal, frame: &[u8]) {
+        use crate::streaming::protocol::ServerMessage;
+        match crate::streaming::decode_server_message(frame).expect("frame") {
+            ServerMessage::Connected {
+                initial_screen: Some(text),
+                ..
+            }
+            | ServerMessage::Output { data: text, .. } => screen.process(text.as_bytes()),
+            _ => {}
+        }
+    }
+
+    /// R3-017: a viewer that joins while output is on its way, or inside an
+    /// escape sequence, shows what the server's terminal shows.
+    #[test]
+    fn a_joining_viewer_resumes_where_its_snapshot_ends() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((40, 4))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            // Registered after the server's listener, so what it has seen the
+            // server has been given.
+            let seen: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let sink = Arc::clone(&seen);
+            term.get().session_for_test(|session| {
+                session.add_output_listener(Arc::new(move |data: &[u8]| {
+                    sink.lock().extend_from_slice(data)
+                }))
+            });
+            // Short steps: the batch window being tested is 16 ms.
+            let wait = |text: &str| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !contains(&seen.lock(), text) {
+                    assert!(std::time::Instant::now() < deadline, "never saw {text:?}");
+                    py.detach(|| std::thread::sleep(Duration::from_micros(200)));
+                }
+            };
+            let write = |text: &str| {
+                term.call_method1("write_str", (text,)).expect("write");
+            };
+            term.call_method1(
+                "spawn",
+                ("/bin/sh", ["-c", "stty raw -echo; printf ready; exec cat"]),
+            )
+            .expect("spawn");
+            wait("ready");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let read_until =
+                |client: &mut Client, screen: &mut crate::terminal::Terminal, marker: &str| {
+                    py.detach(|| {
+                        runtime.block_on(async {
+                            let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                                while !screen.content().contains(marker) {
+                                    let Some(Ok(message)) = client.next().await else {
+                                        break;
+                                    };
+                                    if message.is_binary() {
+                                        apply(screen, &message.into_data());
+                                    }
+                                }
+                            })
+                            .await;
+                        })
+                    })
+                };
+            // A viewer whose snapshot has been taken.
+            let join = || {
+                let mut screen = crate::terminal::Terminal::new(40, 4);
+                let client = py.detach(|| {
+                    runtime.block_on(async {
+                        let (mut client, _) =
+                            tokio_tungstenite::connect_async(format!("ws://{addr}"))
+                                .await
+                                .expect("connect");
+                        let greeting = tokio::time::timeout(Duration::from_secs(5), client.next())
+                            .await
+                            .expect("greeting")
+                            .expect("open")
+                            .expect("frame");
+                        apply(&mut screen, &greeting.into_data());
+                        client
+                    })
+                });
+                (client, screen)
+            };
+            // Bytes the terminal never sees must not unbalance the counts.
+            server
+                .call_method1("send_output", ("\x1b[0m",))
+                .expect("send_output");
+            let mut wrong = Vec::new();
+            // The first half of a sequence, already broadcast to a viewer
+            // when the next one joins, then 20 joins right behind output.
+            for i in 0..21 {
+                let (before, after) = if i == 0 {
+                    ("ab\x1b[3", "1mRED!")
+                } else {
+                    ("line:", "end")
+                };
+                let mut watcher = (i == 0).then(join);
+                // Two writes in a row, so the second is still in the
+                // broadcaster's batch when the viewer joins.
+                write(&format!("\r\n#{i} "));
+                wait(&format!("#{i} "));
+                write(before);
+                wait(&format!("#{i} {before}"));
+                if let Some((client, screen)) = &mut watcher {
+                    read_until(client, screen, "#0 ab");
+                }
+                let (mut client, mut viewer) = join();
+                let marker = format!("|{i}|");
+                write(&format!("{after}{marker}"));
+                wait(&marker);
+                read_until(&mut client, &mut viewer, &marker);
+                let expected: String = term
+                    .call_method0("content")
+                    .and_then(|c| c.extract())
+                    .expect("content");
+                let got = viewer.content().trim_end().to_string();
+                if got != expected.trim_end() {
+                    wrong.push((i, got, expected.trim_end().to_string()));
+                }
+            }
+            server.call_method0("shutdown").ok();
+            term.call_method0("kill").ok();
+            assert!(
+                wrong.is_empty(),
+                "{} viewers differ: {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(2)]
+            );
+        });
+    }
+
+    /// A full queue fails `send_output` and counts the dropped chunk.
+    #[test]
+    fn send_output_to_a_full_queue_is_counted_as_dropped() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            // Never started, so nothing drains the queue.
+            let server = py
+                .get_type::<PyStreamingServer>()
+                .call1((&term, "127.0.0.1:0"))
+                .expect("server");
+            let error = (0..2000)
+                .find_map(|_| server.call_method1("send_output", ("x",)).err())
+                .expect("the queue fills");
+            assert!(error.to_string().contains("output queue full"), "{error}");
+            let inner = server.cast::<PyStreamingServer>().expect("type").borrow();
+            let session = inner
+                .server()
+                .and_then(|s| s.get_session("default"))
+                .expect("session");
+            let dropped = &session.metrics.dropped_messages;
+            assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
+            term.call_method0("kill").ok();
+        });
+    }
+
+    /// A server that was never started has nothing draining its queue; the
+    /// PTY reader must not park on it.
+    #[test]
+    fn a_server_never_started_does_not_block_the_output() {
+        Python::attach(|py| {
+            let term = echo_terminal(py);
+            let server = py
+                .get_type::<PyStreamingServer>()
+                .call1((&term, "127.0.0.1:0"))
+                .expect("server");
+            let (done, finished) = std::sync::mpsc::channel();
+            let terminal = term.clone().unbind();
+            let reader = std::thread::spawn(move || {
+                for _ in 0..3000 {
+                    terminal
+                        .get()
+                        .session_for_test(|session| session.fire_output_callback(b"x"));
+                }
+                done.send(()).ok();
+            });
+            let finished = py.detach(move || finished.recv_timeout(Duration::from_secs(10)));
+            assert!(finished.is_ok(), "the output blocked");
+            py.detach(|| reader.join()).expect("reader");
+            drop(server);
+            term.call_method0("kill").ok();
+        });
     }
 
     /// BINDINGS-05: a byte that can never be UTF-8 is replaced at once, not

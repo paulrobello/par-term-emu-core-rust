@@ -5,13 +5,15 @@
 use super::control::{InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
+    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink,
+    PaneMetrics, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{terminal_event_to_server_message, ServerMessage};
 use crate::streaming::server::StreamingServer;
+use crate::streaming::session::take_complete_utf8;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
 use crate::terminal::TerminalEvent;
@@ -518,7 +520,7 @@ impl Drain {
             line,
         ) else {
             let size = self.reply_scan.size.take();
-            let resized = size.is_some_and(|(cols, rows)| self.resize_mirror(cols, rows));
+            let resized = size.is_some_and(|metrics| self.resize_mirror(metrics));
             // A new size is the one awaited. A reply that keeps the size is,
             // once no other query is out.
             let answered = resized
@@ -706,12 +708,20 @@ impl Drain {
         }
     }
 
-    /// Re-fit the mirror to the grid the daemon reports for its pane.
-    fn resize_mirror(&mut self, cols: usize, rows: usize) -> bool {
+    /// Re-fit the mirror to the grid and cell size the daemon reports for its
+    /// pane; `true` when the grid changed.
+    fn resize_mirror(&mut self, ((cols, rows), cell): PaneMetrics) -> bool {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
         let dispatch_batch = {
             let mut term = self.link.terminal.write();
+            if term.cell_dimensions() != cell {
+                term.set_cell_dimensions(cell.0, cell.1);
+                // Images since the change took the old number of rows.
+                if self.link.output_fence.lock().is_some() {
+                    self.reseed.resized(Instant::now());
+                }
+            }
             (term.size() != (cols, rows)).then(|| {
                 // Counted under the lock, for a joiner's cut.
                 self.link
@@ -777,10 +787,10 @@ struct ReplyScan {
     seed: Option<(Vec<String>, u64)>,
     /// An `%error` reply just ended.
     failed: bool,
-    /// The pane grid of the last row read in the open reply.
-    row_size: Option<(usize, usize)>,
-    /// The pane grid a finished `pane-info` reply reported.
-    size: Option<(usize, usize)>,
+    /// The pane metrics of the last row read in the open reply.
+    row_size: Option<PaneMetrics>,
+    /// The pane metrics a finished `pane-info` reply reported.
+    size: Option<PaneMetrics>,
 }
 
 impl ReplyScan {
@@ -929,45 +939,6 @@ fn forward_graphics_added(link: &MirrorLink, image_id: u64, row: usize) {
     send_chunk(link, OutputChunk::event(ServerMessage::from(frame)));
 }
 
-/// Incrementally decode pane bytes into text, holding back a trailing
-/// incomplete UTF-8 sequence so a glyph severed at a relay chunk seam is
-/// completed by the next chunk instead of becoming U+FFFD on both sides of
-/// the seam (card 01a1b3c3). Genuinely invalid bytes keep
-/// `from_utf8_lossy` semantics: one replacement char per bad sequence.
-fn take_streaming_utf8(pending: &mut Vec<u8>, data: &[u8]) -> String {
-    pending.extend_from_slice(data);
-    let mut out = String::new();
-    while !pending.is_empty() {
-        match std::str::from_utf8(pending) {
-            Ok(_) => {
-                out.push_str(&String::from_utf8_lossy(pending));
-                pending.clear();
-            }
-            Err(e) => {
-                let up_to = e.valid_up_to();
-                if up_to > 0 {
-                    out.push_str(&String::from_utf8_lossy(&pending[..up_to]));
-                }
-                match e.error_len() {
-                    // Invalid bytes, not an incomplete tail: emit the
-                    // replacement char and rescan the remainder.
-                    Some(n) => {
-                        out.push('\u{FFFD}');
-                        pending.drain(..up_to + n);
-                    }
-                    // A lead byte announcing more continuation bytes than
-                    // the buffer holds: keep them for the next chunk.
-                    None => {
-                        pending.drain(..up_to);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Hand pane output to the session broadcaster, or buffer it until
 /// `setup_session` connects one. `damage` is the chunk the daemon reported
 /// for these bytes (`None` = not supplied - the chunk goes out without
@@ -989,7 +960,8 @@ pub(super) fn chunk_for(
         if pending.is_empty() && std::str::from_utf8(data).is_ok() {
             String::from_utf8_lossy(data).into_owned()
         } else {
-            take_streaming_utf8(&mut pending, data)
+            pending.extend_from_slice(data);
+            take_complete_utf8(&mut pending)
         }
     };
     link.output_applied

@@ -3,8 +3,8 @@
 //! create/setup/teardown of a mirror session.
 
 use super::control::{
-    command, negotiate_version, pane_title, parse_cwd_token, parse_cwdhost_token, parse_pane_info,
-    parse_reflow_token, MuxLines,
+    command, negotiate_version, pane_title, parse_cell_token, parse_cwd_token, parse_cwdhost_token,
+    parse_pane_info, parse_reflow_token, MuxLines,
 };
 use super::mirror::{
     ingest_graphics_seed, parse_pane_exited_token, parse_viewer_status, seed_reply,
@@ -313,6 +313,9 @@ impl SessionFactory for MuxSessionFactory {
 
         let mut terminal = Terminal::with_scrollback(cols, rows, self.scrollback);
         terminal.set_cell_borders(true);
+        // Images in the output and the seed take the pane's rows.
+        let (cell_w, cell_h) = parse_cell_token(info.first().map_or("", String::as_str));
+        terminal.set_cell_dimensions(cell_w, cell_h);
         // ENH-045 lockstep: when the daemon's pane terminal reflows
         // resizes (pane-info's reflow=1), the mirror must run the same
         // mode — pane truth and the mirrored grid would otherwise diverge

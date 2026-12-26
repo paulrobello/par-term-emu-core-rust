@@ -3,8 +3,8 @@
 //! placements), and the `workspace-active` follow that re-seeds in place.
 
 use super::control::{
-    command, command_with_generation, pane_title, parse_cwd_token, parse_cwdhost_token,
-    parse_pane_info, MuxLines,
+    command, command_with_generation, pane_title, parse_cell_token, parse_cwd_token,
+    parse_cwdhost_token, parse_pane_info, MuxLines,
 };
 use super::lifecycle::{debug_log_active_workspace, query_active_workspace_pane};
 use super::stream::{chunk_for, forward, send_chunk};
@@ -388,15 +388,18 @@ pub(super) fn cwd_changed_message(update: &CwdUpdate) -> ServerMessage {
     )
 }
 
+/// A pane's grid `(cols, rows)` and cell pixel size `(width, height)`.
+pub(super) type PaneMetrics = ((usize, usize), (u32, u32));
+
 /// What one `pane-info` row from the status poll asks of the mirror.
 #[derive(Default)]
 pub(super) struct PolledRow {
     /// The directory change to broadcast.
     pub(super) cwd: Option<CwdUpdate>,
-    /// The pane's grid, when the row is current and of the pane served now.
-    /// The caller checks that the row was the whole reply: a screen replay
-    /// can show a line that reads like one.
-    pub(super) size: Option<(usize, usize)>,
+    /// The pane's grid and cell pixel size, when the row is current and of
+    /// the pane served now. The caller checks that the row was the whole
+    /// reply: a screen replay can show a line that reads like one.
+    pub(super) size: Option<PaneMetrics>,
 }
 
 /// Apply one `pane-info` row from the mirror connection's status poll.
@@ -418,7 +421,9 @@ pub(super) fn apply_polled_row(link: &MirrorLink, line: &str, pane_prefix: &str)
         // Every `cd` reaches a mirror's viewers through this row, within one
         // poll (card 01a1ce6a criterion 2).
         cwd: apply_pane_cwd(link, line),
-        size: info.filter(|_| live).map(|(_, cols, rows)| (cols, rows)),
+        size: info
+            .filter(|_| live)
+            .map(|(_, cols, rows)| ((cols, rows), parse_cell_token(line))),
     }
 }
 
@@ -746,6 +751,9 @@ fn apply_workspace_target(
         let mut term = link.terminal.write();
         let old_title = term.title().to_string();
         term.reset();
+        // Before the seed, whose images take the new pane's rows.
+        let (cell_w, cell_h) = parse_cell_token(&target.status_line);
+        term.set_cell_dimensions(cell_w, cell_h);
         // The reset keeps the badge and the colors, and the seed names
         // neither.
         had_badge = term.badge_format().is_some();
@@ -963,6 +971,8 @@ pub(super) fn redrawn(term: &Terminal, replay: &str) -> String {
     let (cols, rows) = term.size();
     let mut drawn = Terminal::with_scrollback(cols, rows, term.grid().max_scrollback());
     drawn.set_cell_border_features(term.cell_border_features());
+    let (cell_w, cell_h) = term.cell_dimensions();
+    drawn.set_cell_dimensions(cell_w, cell_h);
     drawn.process(replay.as_bytes());
     drawn.export_screen_restore_sequence()
 }
@@ -1582,7 +1592,7 @@ mod retarget_tests {
                 window: "@1".to_string(),
                 cols: 80,
                 rows: 24,
-                status_line: String::new(),
+                status_line: "%2 @1 80x24 cell=8x16".to_string(),
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 generation: None,
@@ -1607,14 +1617,18 @@ mod retarget_tests {
         }
         assert!(told, "a message viewer is told the badge is gone");
 
-        let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
-        let plain = (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in);
         let colors = |term: &Terminal| (term.default_fg(), term.default_bg(), term.cursor_color());
+        // A new terminal's, so reset cells and the pen stay default (R3-034).
+        let plain = colors(&Terminal::new(80, 24));
         let mirror = link.terminal.read();
         assert_eq!(mirror.badge_format(), None, "mirror badge");
+        assert_eq!(mirror.cell_dimensions(), (8, 16), "the new pane's cell");
         assert_eq!(colors(&mirror), plain, "mirror");
         assert_eq!(colors(&viewer.screen), plain, "viewer");
         assert_eq!(viewer.screen.badge_format(), None, "viewer badge");
+        let restore = mirror.export_screen_restore_sequence();
+        assert!(!restore.contains("38;2;"), "{restore:?}");
+        assert!(!restore.contains("48;2;"), "{restore:?}");
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
