@@ -127,3 +127,30 @@ describe('output still queued when the screen is replaced', () => {
     expect(lines()).toBe('');
   });
 });
+
+// A recording handler runs before xterm's own, which must never see a huge count.
+describe('counts that xterm.js would loop over', () => {
+  const HUGE = 2147483647;
+  const countsFor = (final: string) => {
+    const seen: number[] = [];
+    term().parser.registerCsiHandler({ final }, (params) => {
+      seen.push(params[0] as number);
+      return true;
+    });
+    return seen;
+  };
+
+  it('limits CSI b in live output, split over frames, and in a snapshot', () => {
+    const seen = countsFor('b');
+    output(`a\x1b[${HUGE}b`);
+    run();
+    output('a\x1b[21474');
+    run();
+    output('83647b');
+    run();
+    refresh(`a\x9b${HUGE}b`);
+    run();
+
+    expect(seen).toEqual([80 * 24, 80 * 24, 80 * 24]);
+  });
+});

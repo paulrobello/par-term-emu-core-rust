@@ -30,6 +30,7 @@ import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
 import { drawCellBorders, type BorderTheme } from '@/lib/cell-border-overlay';
 import { WriteQueue, type QueueItem } from '@/lib/terminal-write-queue';
+import { CsiCountClamp } from '@/lib/clamp-csi-counts';
 import {
   clamp,
   clampPan,
@@ -91,6 +92,19 @@ const MAX_SERVER_ROWS = 500;
 // What the server lets this socket do. 'unknown' until Connected says: nothing
 // is written to the session then.
 type Access = 'unknown' | 'readonly' | 'readwrite';
+
+// Each xterm's clamp follows its parser state, so it lives and dies with it.
+const clamps = new WeakMap<XTerm, CsiCountClamp>();
+
+// The only way into xterm.js.
+const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
+  let clamp = clamps.get(term);
+  if (!clamp) {
+    clamp = new CsiCountClamp();
+    clamps.set(term, clamp);
+  }
+  term.write(clamp.filter(data, term.cols, term.rows), done);
+};
 
 // Resize xterm to a size the server reported, without echoing it back. Returns
 // false for a size over the limit, which leaves the grid as it is.
@@ -397,7 +411,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     const queue = writeQueueRef.current;
     if (!term || !queue) return;
     queue.drain(
-      (data, done) => term.write(data, done),
+      (data, done) => writeTerm(term, data, done),
       (item) => applyBorderItemRef.current(item),
     );
   }, []);
@@ -1082,7 +1096,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       // the writes before them.
       writeQueueRef.current?.drain(
         (data, done) => {
-          term.write(data);
+          writeTerm(term, data);
           done();
         },
         (item) => applyBorderItemRef.current(item),
@@ -1149,15 +1163,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onRetryingChange,
         onConnectionClosed: () => {
           if (superseded()) return;
-          xtermRef.current?.write('\r\n\x1b[1;33mDisconnected from server\x1b[0m\r\n');
+          if (xtermRef.current) writeTerm(xtermRef.current, '\r\n\x1b[1;33mDisconnected from server\x1b[0m\r\n');
         },
         onConnectionError: () => {
           if (superseded()) return;
-          xtermRef.current?.write('\r\n\x1b[1;31mConnection error\x1b[0m\r\n');
+          if (xtermRef.current) writeTerm(xtermRef.current, '\r\n\x1b[1;31mConnection error\x1b[0m\r\n');
         },
         onDecodeError: (reason) => {
           const warning = `\r\n\x1b[1;33mWarning: a server message was dropped (${reason})\x1b[0m\r\n`;
-          xtermRef.current?.write(warning);
+          if (xtermRef.current) writeTerm(xtermRef.current, warning);
           // The dropped message may have been the awaited refresh. One not yet
           // asked for is still due.
           if (!refreshDueRef.current) forgetDropped();
@@ -1174,7 +1188,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           connection.send(createRefreshMessage());
         },
         onInvalidUrl: (url) => {
-          xtermRef.current?.write(`\r\n\x1b[1;31mInvalid WebSocket URL: ${url}\x1b[0m\r\n`);
+          if (xtermRef.current) writeTerm(xtermRef.current, `\r\n\x1b[1;31mInvalid WebSocket URL: ${url}\x1b[0m\r\n`);
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
@@ -1243,7 +1257,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // CAN ends a sequence that output cut off.
           writeQueueRef.current?.clear();
           forgetDropped();
-          term.write(`\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
+          writeTerm(term, `\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
           normalBordersRef.current?.clear();
           altBordersRef.current?.clear();
 
@@ -1298,7 +1312,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // Guard against oversized snapshots that could freeze the UI
           if (snapshotLength > MAX_SNAPSHOT_SIZE) {
             console.error(`Snapshot too large (${snapshotLength} bytes), rejecting to prevent UI freeze`);
-            term.write('\r\n\x1b[1;33mWarning: Screen snapshot too large, display may be incomplete\x1b[0m\r\n');
+            writeTerm(term, '\r\n\x1b[1;33mWarning: Screen snapshot too large, display may be incomplete\x1b[0m\r\n');
             return;
           }
 
@@ -1365,17 +1379,17 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           if (!term) return;
           if (code === 'read_only') setAccess('readonly');
           console.error('Server error:', message);
-          term.write(`\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
+          writeTerm(term, `\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
         },
         onShutdown: (reason, kind) => {
           const term = xtermRef.current;
           if (!term) return;
           if (kind === 'session-ended') {
-            term.write(`\r\n\x1b[1;31mSession ended: ${reason}\x1b[0m\r\n`);
+            writeTerm(term, `\r\n\x1b[1;31mSession ended: ${reason}\x1b[0m\r\n`);
           } else if (kind === 'idle-timeout') {
-            term.write('\r\n\x1b[1;33mSession timed out due to inactivity\x1b[0m\r\n');
+            writeTerm(term, '\r\n\x1b[1;33mSession timed out due to inactivity\x1b[0m\r\n');
           } else {
-            term.write(`\r\n\x1b[1;33mServer: ${reason}\x1b[0m\r\n`);
+            writeTerm(term, `\r\n\x1b[1;33mServer: ${reason}\x1b[0m\r\n`);
           }
         },
         onModeChanged: (mode, enabled) => {
