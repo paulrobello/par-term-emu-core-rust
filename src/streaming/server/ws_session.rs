@@ -789,6 +789,8 @@ pub(super) fn refusal_reason(error: &StreamingError) -> String {
         StreamingError::InvalidPreset(name) => format!("unknown preset '{name}'"),
         StreamingError::MaxClientsReached => "session is full".to_string(),
         StreamingError::MaxSessionsReached => "session limit reached".to_string(),
+        // The OS error inside must not read as a missing daemon socket.
+        StreamingError::SpawnFailed(_) => "the session's command could not be started".to_string(),
         other => dial_failure_reason(&other.to_string()),
     }
 }
@@ -864,6 +866,18 @@ mod close_and_refusal_tests {
         assert_eq!(
             refusal_reason(&StreamingError::MaxSessionsReached),
             "session limit reached"
+        );
+    }
+
+    /// R3-111: a program that does not exist is not a daemon fault.
+    #[test]
+    fn a_failed_spawn_is_not_blamed_on_a_daemon() {
+        let error = StreamingError::SpawnFailed(
+            "Failed to spawn shell '/no/such/program': No such file or directory".to_string(),
+        );
+        assert_eq!(
+            refusal_reason(&error),
+            "the session's command could not be started"
         );
     }
 

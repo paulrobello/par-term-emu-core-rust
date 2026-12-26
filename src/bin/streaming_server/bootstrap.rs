@@ -674,14 +674,14 @@ impl SessionFactory for BinarySessionFactory {
             let shell_cmd = shell_command.or(self.default_shell.as_deref());
             if let Some(cmd) = shell_cmd {
                 session.spawn(cmd, &[]).map_err(|e| {
-                    StreamingError::ServerError(format!(
+                    StreamingError::SpawnFailed(format!(
                         "Failed to spawn shell '{}' for session '{}': {}",
                         cmd, session_id, e
                     ))
                 })?;
             } else {
                 session.spawn_shell().map_err(|e| {
-                    StreamingError::ServerError(format!(
+                    StreamingError::SpawnFailed(format!(
                         "Failed to spawn default shell for session '{}': {}",
                         session_id, e
                     ))
@@ -1449,7 +1449,10 @@ mod tests {
         let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false);
         assert!(factory
             .create_session("a", 80, 24, Some("/nonexistent/shell"))
-            .is_err());
+            .is_err_and(|e| matches!(
+                e,
+                par_term_emu_core_rust::streaming::error::StreamingError::SpawnFailed(_)
+            )));
         assert!(!factory.pty_sessions.read().contains_key("a"));
         factory.pty_sessions.write().insert("b".into(), None);
         factory.teardown_session("b");
