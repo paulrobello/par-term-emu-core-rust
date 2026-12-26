@@ -269,6 +269,8 @@ pub(super) fn handle_decsera(
                 cells[right + 1].border_id = border_id;
             }
         }
+        // As selective ED does, protected cells or not.
+        grid.end_replaced_wraps(row, left, right);
     }
 
     crate::debug_log!(

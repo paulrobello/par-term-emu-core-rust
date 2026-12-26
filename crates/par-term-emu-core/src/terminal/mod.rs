@@ -641,7 +641,7 @@ impl Terminal {
             if primary_active {
                 self.cursor.col = col;
                 self.cursor.row = row;
-                self.pending_wrap = pending_wrap;
+                self.pending_wrap = pending_wrap && self.modes.auto_wrap;
             } else {
                 self.alt_cursor.col = col;
                 self.alt_cursor.row = row;
@@ -694,6 +694,9 @@ impl Terminal {
         if cols > 0 && rows > 0 {
             self.graphics.graphics_store.drop_placements_from_row(rows);
         }
+        // The regrid can advance one grid's clock past the other's; later
+        // edits must stamp above both.
+        self.sync_damage_generations();
         // Both grids' damage bitsets were resized and fully marked by their
         // resize calls: a resize reflows/redraws the whole screen, and a
         // damage-driven renderer (FFI readback) must repaint all of it.
@@ -724,11 +727,13 @@ impl Terminal {
             self.pixels.height
         );
 
-        // Update tab stops (guard against zero-width terminal)
+        // Kept columns keep their tab stops; only new ones get the default.
+        // (guard against zero-width terminal)
         if cols > 0 {
+            let kept = self.tab_stops.len();
             self.tab_stops.resize(cols, false);
-            for i in (0..cols).step_by(8) {
-                self.tab_stops[i] = true;
+            for (col, stop) in self.tab_stops.iter_mut().enumerate().skip(kept) {
+                *stop = col % 8 == 0;
             }
         }
 
@@ -1661,9 +1666,6 @@ impl Terminal {
         // Carried into the new grids below (ENH-025).
         let max_gen = self.grid.generation().max(self.alt_grid.generation());
 
-        // xterm keeps user-configured tab stops across RIS.
-        let tab_stops = self.tab_stops.clone();
-
         // The screens are blanked in place: building new ones for every RIS
         // costs time in proportion to the screen size.
         let grid = std::mem::replace(&mut self.grid, Grid::new(0, 0, 0));
@@ -1768,7 +1770,6 @@ impl Terminal {
         // The new grids' counters start at zero; raising them to the old
         // maximum keeps the reset screen dirty for every consumer (ENH-025).
         *self = fresh;
-        self.tab_stops = tab_stops;
         self.wire_output_budget();
 
         self.grid.raise_generation(max_gen);
@@ -1887,17 +1888,15 @@ impl Terminal {
     /// Soft terminal reset (DECSTR, `CSI ! p`) per VT510.
     ///
     /// Resets the state a program can set through escapes — cursor
-    /// visibility (DECTCEM on) and position (home), IRM/DECOM/DECAWM/
+    /// visibility (DECTCEM on), IRM/DECOM/DECAWM/
     /// DECCKM/DECKPAM, selective erase (DECSCA), scroll margins (DECSTBM
     /// full screen), charsets (G0-G3 ASCII, GL=G0), SGR defaults, DECSDM,
     /// DECSACE, pushed colors, and the DECSC saved state (home, default
-    /// attributes) — while leaving screen content, scrollback, and all
-    /// embedder configuration untouched.
+    /// attributes) — while leaving screen content, scrollback, the cursor
+    /// position, and all embedder configuration untouched.
     pub fn soft_reset(&mut self) {
         let (cols, rows) = self.size();
 
-        self.cursor.col = 0;
-        self.cursor.row = 0;
         self.cursor.visible = true;
         self.modes.insert_mode = false;
         self.modes.origin_mode = false;

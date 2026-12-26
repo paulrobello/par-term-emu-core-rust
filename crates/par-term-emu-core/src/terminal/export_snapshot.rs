@@ -65,21 +65,50 @@ pub(super) fn scrollback_lines(grid: &Grid) -> Vec<String> {
         .collect()
 }
 
+/// The finished logical lines of the scrollback, oldest first, and the rows
+/// of a last line that continues onto the screen.
+fn scrollback_logical_lines(grid: &Grid) -> (Vec<Vec<&[Cell]>>, Vec<&[Cell]>) {
+    let mut lines = Vec::new();
+    let mut line: Vec<&[Cell]> = Vec::new();
+    for i in 0..grid.scrollback_len() {
+        let Some(cells) = grid.scrollback_line_without_pad(i) else {
+            continue;
+        };
+        line.push(cells);
+        if !grid.is_scrollback_wrapped(i) {
+            lines.push(std::mem::take(&mut line));
+        }
+    }
+    (lines, line)
+}
+
+/// One logical line as plain text, trailing whitespace trimmed.
+fn plain_line(rows: Vec<&[Cell]>) -> String {
+    let text: String = rows
+        .into_iter()
+        .map(crate::text_utils::cells_to_plain_text)
+        .collect();
+    text.trim_end().to_string()
+}
+
+/// The scrollback of `grid` alone as plain text in [`export_text`]'s form,
+/// each line ending in a newline.
+pub(super) fn scrollback_text(grid: &Grid) -> String {
+    let (mut lines, rest) = scrollback_logical_lines(grid);
+    if !rest.is_empty() {
+        lines.push(rest);
+    }
+    lines
+        .into_iter()
+        .map(|rows| plain_line(rows) + "\n")
+        .collect()
+}
+
 /// The logical lines of an export, each as the cells of the rows it wraps
 /// over: scrollback of `primary` oldest first, then the visible lines of
 /// `active`. The newest scrollback row may continue on the primary screen.
 fn export_lines<'a>(primary: &'a Grid, active: &'a Grid) -> Vec<Vec<&'a [Cell]>> {
-    let mut lines = Vec::new();
-    let mut line: Vec<&[Cell]> = Vec::new();
-    for i in 0..primary.scrollback_len() {
-        let Some(cells) = primary.scrollback_line_without_pad(i) else {
-            continue;
-        };
-        line.push(cells);
-        if !primary.is_scrollback_wrapped(i) {
-            lines.push(std::mem::take(&mut line));
-        }
-    }
+    let (mut lines, mut line) = scrollback_logical_lines(primary);
     if !line.is_empty() && !std::ptr::eq(primary, active) {
         lines.push(std::mem::take(&mut line));
     }
@@ -99,13 +128,7 @@ fn export_lines<'a>(primary: &'a Grid, active: &'a Grid) -> Vec<Vec<&'a [Cell]>>
 pub(super) fn export_text(primary: &Grid, active: &Grid) -> String {
     let lines: Vec<String> = export_lines(primary, active)
         .into_iter()
-        .map(|rows| {
-            let text: String = rows
-                .into_iter()
-                .map(crate::text_utils::cells_to_plain_text)
-                .collect();
-            text.trim_end().to_string()
-        })
+        .map(plain_line)
         .collect();
     lines.join("\n")
 }

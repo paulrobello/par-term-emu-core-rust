@@ -566,11 +566,11 @@ fn size_reflects_active_screen_after_resize() {
 }
 
 // =============================================================================
-// reset() (RIS, mod.rs ~2697) — preserves tab stops, clears runtime state.
+// reset() (RIS) — restores default tab stops, clears runtime state.
 // =============================================================================
 
 #[test]
-fn reset_preserves_tab_stops_but_clears_content() {
+fn reset_restores_default_tab_stops_and_clears_content() {
     let mut term = Terminal::new(80, 24);
     term.process(b"\x1b[5G\x1bH"); // HTS at column 5 (0-indexed 4)
     term.process(b"Some content here");
@@ -581,11 +581,8 @@ fn reset_preserves_tab_stops_but_clears_content() {
 
     term.process(b"\x1bc"); // RIS
 
-    // Tab stop survives reset...
-    assert!(
-        term.get_tab_stops().contains(&4),
-        "RIS must preserve tab stops"
-    );
+    // The stop the program set is gone...
+    assert_eq!(term.get_tab_stops(), Terminal::new(80, 24).get_tab_stops());
     // ...but content is cleared.
     assert_eq!(term.count_non_whitespace_lines(), 0);
     // Cursor returns to home.

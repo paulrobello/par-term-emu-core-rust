@@ -40,7 +40,7 @@ impl Grid {
     /// End the soft wraps that columns `[left, right]` of `row` were part
     /// of: into the row when they take its start, out of it when they take
     /// its end.
-    fn end_replaced_wraps(&mut self, row: usize, left: usize, right: usize) {
+    pub(crate) fn end_replaced_wraps(&mut self, row: usize, left: usize, right: usize) {
         if left == 0 {
             self.end_wrap_into(row);
         }

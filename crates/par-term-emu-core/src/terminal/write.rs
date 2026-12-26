@@ -818,13 +818,10 @@ impl Terminal {
         if let Some((target_col, target_row)) = self.last_written_cell(cols) {
             // Only a ZWJ that ends the cell joins: an earlier one already
             // has its continuation.
-            let continues_zwj =
-                self.active_grid()
-                    .get(target_col, target_row)
-                    .is_some_and(|cell| {
-                        cell.combining_has('\u{200D}')
-                            && cell.combining().last() == Some(&'\u{200D}')
-                    });
+            let continues_zwj = self
+                .active_grid()
+                .get(target_col, target_row)
+                .is_some_and(|cell| cell.combining().last() == Some(&'\u{200D}'));
             if !continues_zwj {
                 return false;
             }

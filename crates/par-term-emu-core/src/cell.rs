@@ -619,7 +619,7 @@ impl Cell {
     }
 
     /// Whether the combining sequence contains `ch`.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn combining_has(&self, ch: char) -> bool {
         self.combining.as_ref().is_some_and(|m| m.contains(&ch))
     }

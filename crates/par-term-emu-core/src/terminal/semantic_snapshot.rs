@@ -49,7 +49,7 @@ pub struct SemanticSnapshot {
     pub alt_screen_active: bool,
     /// Visible screen text content
     pub visible_text: String,
-    /// Scrollback buffer text (if included by scope)
+    /// Scrollback, oldest line first, wrapped lines joined (depends on scope)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrollback_text: Option<String>,
     /// Shell integration zones included in the snapshot
@@ -318,7 +318,7 @@ pub fn diff_snapshots(old: &SemanticSnapshot, new: &SemanticSnapshot) -> Snapsho
     diff_screen_lines(&old_lines, &new_lines)
 }
 
-use crate::cell::Cell;
+use crate::cell::{Cell, UnderlineStyle};
 use crate::cursor::CursorStyle;
 use crate::mouse::{MouseEncoding, MouseMode};
 use crate::terminal::Terminal;
@@ -391,7 +391,7 @@ impl Terminal {
     /// into a fresh `Terminal` of the same size, reproduces the visible
     /// screen cell-for-cell and leaves it behaving the same on later output:
     /// the screen in use and the main screen's cursor under a full-screen
-    /// app, the position the alternate screen kept, both saved cursors, scroll
+    /// app, the rows and position a hidden alternate screen kept, both saved cursors, scroll
     /// region and left/right margins, tab stops, cursor
     /// position/visibility/style, pending wrap, auto-wrap, insert, newline,
     /// origin and protection modes, character sets, the current pen and the
@@ -402,8 +402,8 @@ impl Terminal {
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
     /// differently), protected cells, an open hyperlink, a half-received
-    /// escape sequence, and a saved pending wrap whose cell is on the other
-    /// screen (the hidden alternate one) or at a right margin inside the screen.
+    /// escape sequence, and a saved pending wrap at a right margin inside the
+    /// screen.
     ///
     /// Modes left out, and why:
     /// - Kitty keyboard flags and modifyOtherKeys: a consumer that draws over
@@ -497,17 +497,28 @@ impl Terminal {
                 push_cup(&mut out, main.row, main.col);
                 out.push_str("\x1b[?47h\x1b[2J");
             }
-        } else if alternate.saved_cursor.is_some()
-            || (self.alt_cursor.col, self.alt_cursor.row) != (0, 0)
-        {
-            // The alternate screen keeps its save and cursor for the next
-            // visit.
-            out.push_str("\x1b[?47h");
-            if let Some(at) = alternate.saved_cursor {
-                self.push_saved_cursor(&mut out, alternate, at, None, "\x1b7");
+        } else {
+            // The alternate screen keeps its rows, save and cursor for the
+            // next visit.
+            let rows = self
+                .alt_grid
+                .export_visible_screen_styled_with_borders_and_links(
+                    self.border_store(),
+                    &self.hyperlink_state.hyperlinks,
+                );
+            // A blank screen exports the home sequence alone.
+            if rows != "\x1b[H"
+                || alternate.saved_cursor.is_some()
+                || (self.alt_cursor.col, self.alt_cursor.row) != (0, 0)
+            {
+                out.push_str("\x1b[?47h\x1b[2J");
+                out.push_str(&rows);
+                if let Some(at) = alternate.saved_cursor {
+                    self.push_saved_cursor(&mut out, alternate, at, Some(&self.alt_grid), "\x1b7");
+                }
+                push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
+                out.push_str("\x1b[?47l");
             }
-            push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
-            out.push_str("\x1b[?47l");
         }
 
         // The save of the screen being written; the other one went above.
@@ -736,7 +747,8 @@ impl Terminal {
     /// Leave a wrap pending at `at` by printing its cell again. `origin` is
     /// the offset the target's cursor addressing is relative to.
     fn push_pending_wrap(&self, out: &mut String, grid: &Grid, at: Cursor, origin: (usize, usize)) {
-        let Some(cells) = grid.row(at.row) else {
+        // A zero-column screen has rows with no cell to print again.
+        let Some(cells) = grid.row(at.row).filter(|cells| !cells.is_empty()) else {
             return;
         };
         let mut col = at.col.min(cells.len().saturating_sub(1));
@@ -815,7 +827,7 @@ impl Terminal {
         };
 
         if scope == SnapshotScope::Full {
-            snapshot.scrollback_text = Some(self.export_scrollback(ExportFormat::Plain, None));
+            snapshot.scrollback_text = Some(super::export_snapshot::scrollback_text(&self.grid));
         }
 
         let max_commands = match scope {
@@ -972,22 +984,158 @@ impl Terminal {
         super::export_snapshot::export_styled(&self.grid, self.active_grid())
     }
 
-    /// Export the current screen as HTML
-    pub fn export_html(&self, _include_styles: bool) -> String {
-        let (_cols, rows) = self.size();
-        let mut output = String::from("<pre style=\"font-family: monospace\">\n");
-
+    /// Export the current screen as HTML: a `<pre>` of the text with its
+    /// colours and attributes as inline-styled spans, and OSC 8 `http`,
+    /// `https` and `mailto` links as anchors. `include_styles` wraps it in a
+    /// complete document whose CSS carries the default colours.
+    pub fn export_html(&self, include_styles: bool) -> String {
+        let rows = self.size().1;
+        let mut body = String::from("<pre style=\"font-family: monospace\">\n");
         for row in 0..rows {
-            if let Some(line) = self.active_grid().row(row) {
-                let text = crate::text_utils::cells_to_text(line);
-                let escaped = crate::text_utils::html_escape(&text);
-                output.push_str(&escaped);
-                output.push('\n');
+            if let Some(cells) = self.active_grid().row(row) {
+                self.push_html_row(&mut body, cells);
+                body.push('\n');
             }
         }
+        body.push_str("</pre>");
+        if !include_styles {
+            return body;
+        }
+        let fg = css_color(self.resolve_color(&self.theme.default_fg));
+        let bg = css_color(self.resolve_color(&self.theme.default_bg));
+        format!(
+            "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<style>\n\
+             body {{ margin: 0; color: {fg}; background-color: {bg}; }}\n\
+             pre {{ margin: 0; padding: 8px; line-height: 1.2; }}\n\
+             a {{ color: inherit; }}\n\
+             </style>\n</head>\n<body>\n{body}\n</body>\n</html>\n"
+        )
+    }
 
-        output.push_str("</pre>");
-        output
+    /// Append one row, a run per stretch of cells with one style and link.
+    fn push_html_row(&self, out: &mut String, cells: &[Cell]) {
+        let mut style = String::new();
+        let mut link: Option<&str> = None;
+        let mut text = String::new();
+        for cell in cells.iter().filter(|c| !c.flags.wide_char_spacer()) {
+            let cell_style = self.css_style(cell);
+            let cell_link = cell
+                .flags
+                .hyperlink_id
+                .and_then(|id| self.hyperlink_state.hyperlinks.get(&id.get()))
+                .map(String::as_str)
+                .filter(|url| is_web_link(url));
+            if cell_style != style || cell_link != link {
+                push_html_run(out, &style, link, &text);
+                text.clear();
+                style = cell_style;
+                link = cell_link;
+            }
+            cell.push_grapheme(&mut text);
+        }
+        push_html_run(out, &style, link, &text);
+    }
+
+    /// The CSS declarations of a cell; empty for the default look.
+    fn css_style(&self, cell: &Cell) -> String {
+        let flags = &cell.flags;
+        let colors = self.resolve_cell_colors(cell);
+        let (mut fg, mut bg) = (colors.fg, colors.bg);
+        // Bold brightens default text too.
+        let brightened = colors.fg != self.resolve_color(&self.theme.default_fg);
+        let (mut own_fg, mut own_bg) = (!colors.default_fg || brightened, !colors.default_bg);
+        if flags.reverse() {
+            std::mem::swap(&mut fg, &mut bg);
+            (own_fg, own_bg) = (true, true);
+        }
+        if flags.dim() {
+            let alpha = self.theme.faint_text_alpha.clamp(0.0, 1.0);
+            let back = if flags.reverse() {
+                colors.fg
+            } else {
+                colors.bg
+            };
+            let mix = |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)) as u8;
+            fg = (mix(fg.0, back.0), mix(fg.1, back.1), mix(fg.2, back.2));
+            own_fg = true;
+        }
+
+        let mut css = Vec::new();
+        if flags.hidden() {
+            css.push("color: transparent".to_string());
+        } else if own_fg {
+            css.push(format!("color: {}", css_color(fg)));
+        }
+        if own_bg {
+            css.push(format!("background-color: {}", css_color(bg)));
+        }
+        if flags.bold() {
+            css.push("font-weight: bold".to_string());
+        }
+        if flags.italic() {
+            css.push("font-style: italic".to_string());
+        }
+        // One declaration: a second `text-decoration` would replace the first.
+        let underline = flags.underline() || flags.underline_style != UnderlineStyle::None;
+        let lines: Vec<&str> = [
+            (underline, "underline"),
+            (flags.strikethrough(), "line-through"),
+            (flags.overline(), "overline"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        if !lines.is_empty() {
+            css.push(format!("text-decoration: {}", lines.join(" ")));
+        }
+        match flags.underline_style {
+            UnderlineStyle::Double => css.push("text-decoration-style: double".to_string()),
+            UnderlineStyle::Curly => css.push("text-decoration-style: wavy".to_string()),
+            UnderlineStyle::Dotted => css.push("text-decoration-style: dotted".to_string()),
+            UnderlineStyle::Dashed => css.push("text-decoration-style: dashed".to_string()),
+            _ => {}
+        }
+        if let Some(color) = cell.underline_color().filter(|_| underline) {
+            css.push(format!(
+                "text-decoration-color: {}",
+                css_color(self.resolve_color(&color))
+            ));
+        }
+        css.join("; ")
+    }
+}
+
+fn css_color((r, g, b): (u8, u8, u8)) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Schemes an exported anchor may carry; a program chooses the URL.
+fn is_web_link(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+    })
+}
+
+fn push_html_run(out: &mut String, style: &str, link: Option<&str>, text: &str) {
+    use crate::text_utils::html_escape;
+    if text.is_empty() {
+        return;
+    }
+    if let Some(url) = link {
+        out.push_str(&format!("<a href=\"{}\">", html_escape(url)));
+    }
+    if style.is_empty() {
+        out.push_str(&html_escape(text));
+    } else {
+        out.push_str(&format!(
+            "<span style=\"{style}\">{}</span>",
+            html_escape(text)
+        ));
+    }
+    if link.is_some() {
+        out.push_str("</a>");
     }
 }
 

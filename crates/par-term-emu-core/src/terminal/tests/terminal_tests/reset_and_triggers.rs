@@ -234,7 +234,7 @@ fn decstr_keeps_screen_and_scrollback() {
     assert_eq!(term.margins.scroll_region_top, 0);
     assert_eq!(term.margins.scroll_region_bottom, 4);
     assert!(term.cursor.visible);
-    assert_eq!((term.cursor.col, term.cursor.row), (0, 0));
+    assert_eq!((term.cursor.col, term.cursor.row), (1, 2));
 
     // The saved cursor is home with default attributes.
     let saved = term.saved_state[0].saved_cursor.unwrap();

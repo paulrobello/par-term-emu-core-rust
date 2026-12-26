@@ -154,3 +154,12 @@ mod arc006_events {
 }
 mod decsc_state;
 mod height_shrink;
+mod state_damage_resize;
+mod state_decsera_wrap;
+mod state_decstr;
+mod state_export_html;
+mod state_replay_screens;
+mod state_ris_tabs;
+mod state_semantic_scrollback;
+mod state_shared_cursor;
+mod state_tab_resize;
