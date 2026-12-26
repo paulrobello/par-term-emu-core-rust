@@ -400,13 +400,13 @@ impl PyPtyTerminal {
 
     /// Write data to the PTY (send to the child process)
     ///
-    /// The bytes are enqueued for a background writer thread and reach the
-    /// tty in FIFO order; this call blocks only on the queue's backpressure
-    /// window (16 chunks), never on the tty round trip. The GIL is
-    /// released while the enqueue blocks, so other Python threads keep
-    /// running, and signal handlers run: a ``KeyboardInterrupt`` raised out
-    /// of a blocked write means none of that call's data was queued. A tty write failure is latched sticky and reported by a
-    /// later `write` call.
+    /// The bytes are enqueued for a background writer thread and reach the tty
+    /// in FIFO order; this call blocks only on the queue's backpressure window
+    /// (16 chunks), never on the tty round trip. The GIL is released while the
+    /// enqueue blocks, so other Python threads keep running, and signal
+    /// handlers run: a ``KeyboardInterrupt`` raised out of a blocked write
+    /// means none of that call's data was queued. A tty write failure is
+    /// latched sticky and reported by a later `write` call.
     ///
     /// Args:
     ///     data: Bytes to write

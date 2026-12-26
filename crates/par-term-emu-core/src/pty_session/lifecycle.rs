@@ -156,9 +156,10 @@ fn skip_option_names(mut word: &str) -> &str {
     word
 }
 
-/// The value of every `NAME=value` with a secret name that starts a
-/// whitespace token or follows a comma in one, less closing punctuation. [`redact_secret_assignments`] always covers these:
-/// its quote and shell-break rules may only widen what a token redacts.
+/// The value of every `NAME=value` with a secret name that starts a whitespace
+/// token or follows a comma in one, less closing punctuation.
+/// [`redact_secret_assignments`] always covers these: its quote and
+/// shell-break rules may only widen what a token redacts.
 fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
     input
         .split(|c: char| c.is_ascii_whitespace())
@@ -186,9 +187,9 @@ fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
 
 /// Redact the values of secret-shaped assignments (`NAME=value`,
 /// `NAME+=value`, `--name=value`) and of `--name value` options, wherever a
-/// shell word starts and after a comma. The whole value goes, quoted spaces included; the
-/// name and any surrounding quotes stay. A string with nothing to redact is
-/// returned borrowed, so an unredacted line stays byte-identical.
+/// shell word starts and after a comma. The whole value goes, quoted spaces
+/// included; the name and any surrounding quotes stay. A string with nothing
+/// to redact is returned borrowed, so an unredacted line stays byte-identical.
 pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     let bytes = input.as_bytes();
