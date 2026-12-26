@@ -208,3 +208,27 @@ fn a_restart_elsewhere_keeps_a_relative_state_dir() {
     let sessions = ok(&mut client, "list-sessions").join("\n");
     assert!(sessions.contains("keepme"), "{sessions:?}: {restart:?}");
 }
+
+/// R3-021: an unusable `--state-dir` refuses the restart while the running
+/// daemon is still up.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_into_an_unusable_state_dir_leaves_the_daemon_running() {
+    let fixture = MuxFixture::new("bad");
+    let _daemon = spawn(foreground(&fixture, &[]));
+    wait_listening(fixture.socket());
+    let file = fixture.dir().join("afile");
+    std::fs::write(&file, "x").unwrap();
+    let _stop = StopOnDrop(&fixture);
+    let restart = output(par_mux(&fixture).arg("--state-dir").arg(&file).args([
+        "--restart",
+        "--no-attach",
+        "--keep-alive",
+    ]));
+    assert!(!restart.status.success(), "{restart:?}");
+    let stderr = String::from_utf8_lossy(&restart.stderr);
+    assert!(stderr.contains("state directory"), "{stderr}");
+    assert!(!stderr.contains("stopped the daemon"), "{stderr}");
+    let mut client = MuxClient::connect(fixture.socket()).expect("the daemon survives");
+    ok(&mut client, "version");
+}

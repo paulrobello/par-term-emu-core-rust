@@ -46,6 +46,18 @@ fn state_prepare_error(state_path: &std::path::Path, err: std::io::Error) -> std
     ))
 }
 
+/// Whether a daemon could create files in `state_path`'s directory. Not the
+/// state lock: the running daemon holds that.
+fn probe_state_dir(state_path: &std::path::Path) -> std::io::Result<()> {
+    let Some(dir) = state_path.parent() else {
+        return Ok(());
+    };
+    par_mux::mux::persist::create_private_dir_all(dir)?;
+    let probe = dir.join(format!(".restart-probe-{}", std::process::id()));
+    std::fs::File::create(&probe)?;
+    std::fs::remove_file(&probe)
+}
+
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running. The
 /// reply-read bound and the exit poll share one budget in tests; the
@@ -708,6 +720,10 @@ impl DaemonLaunch {
         // holds the tree the fresh daemon must restore.
         if self.cli.restart {
             self.adopt_running_state_dir()?;
+            // A directory the fresh daemon cannot use must be refused while
+            // the running one is still up.
+            probe_state_dir(&self.state_path)
+                .map_err(|err| state_prepare_error(&self.state_path, err))?;
         }
         // PM-029: the fallback pid source for a stop refused at the reader
         // limit — the registry entry this daemon keeps beside its state.
