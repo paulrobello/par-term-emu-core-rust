@@ -165,6 +165,12 @@ if [[ -o interactive ]]; then
       typeset -g PAR_TERM_EMU_DECORATED_PS1="$PS1"
     }
 
+    # emulate: no nested-variable warning and no ksharrays in here
+    par_term_emu_run_last() {
+      emulate -L zsh
+      precmd_functions=(${precmd_functions[@]:#par_term_emu_precmd} par_term_emu_precmd)
+    }
+
     # Called before each prompt display
     par_term_emu_precmd() {
       local STATUS="$?"
@@ -192,7 +198,7 @@ if [[ -o interactive ]]; then
 
       # A hook added later that sets PS1 would drop the marks: run after it from
       # the next prompt on
-      typeset -ga precmd_functions=(${precmd_functions[@]:#par_term_emu_precmd} par_term_emu_precmd)
+      par_term_emu_run_last
     }
 
     # Called before each command execution (not run if you press ^C)
