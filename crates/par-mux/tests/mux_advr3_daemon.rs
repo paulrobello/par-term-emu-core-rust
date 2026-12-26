@@ -330,3 +330,30 @@ fn kill_pane_kills_a_program_below_the_pane_shell() {
     }
     assert!(!survived, "alive after kill-pane: {pid}");
 }
+/// R3-066: a failing state save is visible in `status`, and clears once a
+/// save succeeds again.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn status_names_a_failing_state_save() {
+    let fixture = MuxFixture::new("sv");
+    let mut tmp = fixture.state_path().into_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::create_dir_all(tmp.join("x")).unwrap();
+    let _daemon = spawn(foreground(&fixture, &[]));
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s sv");
+    let status = || {
+        let out = output(par_mux(&fixture).arg("status"));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until_true("status names the failed save", || {
+        status().contains("last state save failed: ")
+    });
+    std::fs::remove_dir_all(&tmp).unwrap();
+    ok(&mut client, "rename-session -t sv sv2");
+    wait_until_true("a good save clears it", || {
+        !status().contains("save failed")
+    });
+}

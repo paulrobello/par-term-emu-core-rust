@@ -526,6 +526,12 @@ fn run_status_budgeted(
         .filter(|l| l.starts_with('%'))
         .count();
     out.push_str(&format!("panes: {panes}\n"));
+    // Present only while saves fail; an older daemon never says it.
+    for line in section(&mut client, "show-options") {
+        if let Some(reason) = line.strip_prefix("last-save-error=") {
+            out.push_str(&format!("last state save failed: {reason}\n"));
+        }
+    }
     emit_stdout(&out)
 }
 

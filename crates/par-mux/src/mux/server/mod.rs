@@ -661,7 +661,8 @@ impl MuxServer {
                 if self.fail_worker_spawn {
                     return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
                 }
-                spawn_persist_worker(path)
+                let save_error = Arc::clone(&self.tree.lock().save_error);
+                spawn_persist_worker(path, save_error)
             })
             .transpose()
             .map_err(|err| {
@@ -1452,13 +1453,19 @@ fn kill_panes(tree: &Mutex<MuxTree>) {
 /// inbox sender, so the inbox closing is no exit signal.
 fn spawn_persist_worker(
     path: PathBuf,
+    save_error: Arc<Mutex<Option<String>>>,
 ) -> std::io::Result<(PersistTx, crossbeam_channel::Sender<()>, JoinHandle<()>)> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let join = std::thread::Builder::new()
         .name("par-mux-persist".into())
         .spawn(move || {
-            persist_worker_loop(rx, exit_rx, &path, save_owned_state, || {
+            let save = |origin, state, path: &Path| {
+                let saved = save_owned_state(origin, state, path);
+                *save_error.lock() = saved.as_ref().err().map(ToString::to_string);
+                saved
+            };
+            persist_worker_loop(rx, exit_rx, &path, save, || {
                 crate::mux::allocator::trim_memory();
             });
         })?;

@@ -541,6 +541,8 @@ pub struct MuxTree {
     /// Panes the restore that built this tree held dead for want of a host
     /// resource.
     pub(crate) restore_shortages: usize,
+    /// Why the persist worker's last save failed; `None` once one succeeds.
+    pub(crate) save_error: Arc<parking_lot::Mutex<Option<String>>>,
     /// When this tree was rebuilt from persisted state at boot (a daemon
     /// restart's restore): the attach client's `restored` snapshot row
     /// and its "server was restarted" toast read it. `None` on a fresh
@@ -617,6 +619,7 @@ impl MuxTree {
             window_session: HashMap::new(),
             session_workspace: HashMap::new(),
             restore_shortages: 0,
+            save_error: Arc::default(),
             restored_at_boot: None,
             persist_nonce: std::format!(
                 "{:x}-{}",
@@ -650,6 +653,8 @@ impl MuxTree {
             live.3.max(stored.3),
         ));
         self.events = std::mem::take(&mut old.events);
+        // The persist worker holds this one.
+        self.save_error = Arc::clone(&old.save_error);
         self.restored_at_boot = old.restored_at_boot;
         self.client_views = std::mem::take(&mut old.client_views);
         self.streaming_mirrors = std::mem::take(&mut old.streaming_mirrors);

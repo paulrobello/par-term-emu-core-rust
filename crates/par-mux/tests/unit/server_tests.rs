@@ -2452,7 +2452,8 @@ fn mutating_dispatch_saves_state_and_read_only_dispatch_does_not() {
     let dir = temp_dir();
     let target = dir.path().join("state.json");
 
-    let (tx, exit, worker) = spawn_persist_worker(target.clone()).expect("worker");
+    let (tx, exit, worker) =
+        spawn_persist_worker(target.clone(), Default::default()).expect("worker");
 
     dispatch("list-sessions", 1, &tree, &clients, Some(&tx));
     assert!(
