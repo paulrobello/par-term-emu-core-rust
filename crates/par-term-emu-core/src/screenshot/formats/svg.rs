@@ -21,14 +21,8 @@ pub fn encode(
     let cols = grid.cols();
 
     // Calculate dimensions
-    // SVG uses font size directly for spacing
-    let char_width = font_size * 0.6; // Monospace approximation
-    let line_height = font_size * 1.2;
-
-    let content_width = cols as f32 * char_width;
-    let content_height = rows as f32 * line_height;
-    let canvas_width = content_width + (padding as f32 * 2.0);
-    let canvas_height = content_height + (padding as f32 * 2.0);
+    let (char_width, line_height) = cell_size(font_size);
+    let (canvas_width, canvas_height) = canvas_size(rows, cols, font_size, padding);
 
     let mut svg = String::new();
 
@@ -213,6 +207,21 @@ pub fn encode(
     svg.push_str("</svg>\n");
 
     Ok(svg.into_bytes())
+}
+
+/// The size of one cell. SVG uses the font size directly for spacing, with a
+/// monospace approximation of the width.
+fn cell_size(font_size: f32) -> (f32, f32) {
+    (font_size * 0.6, font_size * 1.2)
+}
+
+/// The width and height of the image of a `cols` by `rows` grid.
+pub(crate) fn canvas_size(rows: usize, cols: usize, font_size: f32, padding: u32) -> (f32, f32) {
+    let (char_width, line_height) = cell_size(font_size);
+    (
+        cols as f32 * char_width + (padding as f32 * 2.0),
+        rows as f32 * line_height + (padding as f32 * 2.0),
+    )
 }
 
 /// A cell's foreground and background, swapped for reverse video.

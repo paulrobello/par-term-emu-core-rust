@@ -9,11 +9,15 @@ use crate::cursor::{Cursor, CursorStyle};
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
 
-use super::config::{ScreenshotConfig, SixelRenderMode};
+use super::config::{ImageFormat, ScreenshotConfig, SixelRenderMode};
 use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
+
+/// A graphic and the image row of its top edge, negative when its top is
+/// above the image.
+pub(super) type PlacedGraphic<'a> = (i64, &'a TerminalGraphic);
 
 /// Where and how one glyph is drawn: the cell's top-left pixel, the
 /// foreground color, whether the faux-bold pass runs, and the exclusive
@@ -30,6 +34,20 @@ struct GlyphDraw {
 
 /// Largest canvas rendered: 400 MB of RGBA.
 const MAX_CANVAS_PIXELS: u64 = 100_000_000;
+
+/// Longest side a JPEG can have.
+const MAX_JPEG_SIDE: u64 = 65_535;
+
+/// Refuse a canvas larger than [`MAX_CANVAS_PIXELS`].
+pub(super) fn check_canvas_size(width: u64, height: u64) -> ScreenshotResult<()> {
+    if width.saturating_mul(height) <= MAX_CANVAS_PIXELS {
+        return Ok(());
+    }
+    Err(ScreenshotError::InvalidConfig(format!(
+        "a {width}x{height} image exceeds {MAX_CANVAS_PIXELS} pixels; \
+         reduce font_size, padding_px, the terminal size or the scrollback included"
+    )))
+}
 
 /// Screenshot renderer
 pub struct Renderer {
@@ -57,10 +75,11 @@ impl Renderer {
             cells as u64 * u64::from(cell) + u64::from(config.padding_px) * 2
         };
         let (width, height) = (extent(cols, cell_width), extent(rows, cell_height));
-        if width.saturating_mul(height) > MAX_CANVAS_PIXELS {
+        check_canvas_size(width, height)?;
+        if config.format == ImageFormat::Jpeg && width.max(height) > MAX_JPEG_SIDE {
             return Err(ScreenshotError::InvalidConfig(format!(
-                "a {width}x{height} image exceeds {MAX_CANVAS_PIXELS} pixels; \
-                 reduce font_size, padding_px or the terminal size"
+                "a {width}x{height} image exceeds the {MAX_JPEG_SIDE} pixel side limit of JPEG; \
+                 use png, or reduce font_size or the scrollback included"
             )));
         }
         let (canvas_width, canvas_height) = (width as u32, height as u32);
@@ -110,7 +129,9 @@ impl Renderer {
         Ok(shaper)
     }
 
-    /// Render a grid to an image, without cell borders.
+    /// [`Renderer::render_placed`] with each graphic at its own row, without
+    /// borders.
+    #[cfg(test)]
     pub fn render_grid(
         &mut self,
         grid: &Grid,
@@ -118,6 +139,23 @@ impl Renderer {
         graphics: &[TerminalGraphic],
     ) -> ScreenshotResult<RgbaImage> {
         self.render_grid_with_borders(grid, cursor, graphics, &BorderStore::new(), (0, 0, 0))
+    }
+
+    /// [`Renderer::render_placed`] with each graphic at its own row.
+    #[cfg(test)]
+    pub fn render_grid_with_borders(
+        &mut self,
+        grid: &Grid,
+        cursor: Option<&Cursor>,
+        graphics: &[TerminalGraphic],
+        borders: &BorderStore,
+        default_fg: (u8, u8, u8),
+    ) -> ScreenshotResult<RgbaImage> {
+        let placed: Vec<PlacedGraphic> = graphics
+            .iter()
+            .map(|graphic| (graphic.position.1 as i64, graphic))
+            .collect();
+        self.render_placed(grid, cursor, &placed, borders, default_fg)
     }
 
     /// Render a grid to an image, drawing the cell borders its cells carry.
@@ -146,11 +184,13 @@ impl Renderer {
     /// every glyph where that background would cover it (`glyph_right_edge`),
     /// so a bordered screen's other cells render as the per-cell order draws
     /// them.
-    pub fn render_grid_with_borders(
+    ///
+    /// Each graphic is drawn with its top edge on the row given beside it.
+    pub(super) fn render_placed(
         &mut self,
         grid: &Grid,
         cursor: Option<&Cursor>,
-        graphics: &[TerminalGraphic],
+        graphics: &[PlacedGraphic],
         borders: &BorderStore,
         default_fg: (u8, u8, u8),
     ) -> ScreenshotResult<RgbaImage> {
@@ -230,13 +270,13 @@ impl Renderer {
         match self.config.sixel_render_mode {
             SixelRenderMode::Disabled => {}
             SixelRenderMode::Pixels => {
-                for graphic in graphics {
-                    self.render_sixel_pixels(&mut image, graphic);
+                for &(row, graphic) in graphics {
+                    self.render_sixel_pixels(&mut image, graphic, row);
                 }
             }
             SixelRenderMode::HalfBlocks => {
-                for graphic in graphics {
-                    self.render_sixel_halfblocks(&mut image, graphic)?;
+                for &(row, graphic) in graphics {
+                    self.render_sixel_halfblocks(&mut image, graphic, row)?;
                 }
             }
         }
@@ -1232,13 +1272,20 @@ impl Renderer {
     }
 
     /// Render Sixel graphic onto the image using actual pixels
-    fn render_sixel_pixels(&self, image: &mut RgbaImage, graphic: &TerminalGraphic) {
+    fn render_sixel_pixels(&self, image: &mut RgbaImage, graphic: &TerminalGraphic, row: i64) {
         // Calculate pixel position from terminal position
         let x_offset = self.config.padding_px + graphic.position.0 as u32 * self.cell_width;
-        let y_offset = self.config.padding_px + graphic.position.1 as u32 * self.cell_height;
+        let pad = i64::from(self.config.padding_px);
+        let y_offset = pad.saturating_add(row.saturating_mul(i64::from(self.cell_height)));
+        // The rows above the image are cut; nothing is drawn in the padding.
+        let cut = (pad - y_offset).max(0) as usize;
 
         // Blit the Sixel graphic pixels onto the image
-        for py in 0..graphic.height {
+        for py in cut..graphic.height {
+            let dest_y = y_offset + py as i64;
+            if dest_y >= i64::from(self.canvas_height) {
+                break;
+            }
             for px in 0..graphic.width {
                 if let Some((r, g, b, a)) = graphic.get_pixel(px, py) {
                     // Skip fully transparent pixels
@@ -1247,13 +1294,11 @@ impl Renderer {
                     }
 
                     let dest_x = x_offset + px as u32;
-                    let dest_y = y_offset + py as u32;
-
                     // Alpha blend the Sixel pixel
                     blend_rgba_pixel(
                         image,
                         dest_x,
-                        dest_y,
+                        dest_y as u32,
                         (r, g, b),
                         a,
                         self.canvas_width,
@@ -1269,10 +1314,10 @@ impl Renderer {
         &mut self,
         image: &mut RgbaImage,
         graphic: &TerminalGraphic,
+        base_row: i64,
     ) -> ScreenshotResult<()> {
         // Calculate cell position from terminal position
         let base_col = graphic.position.0;
-        let base_row = graphic.position.1;
 
         // Get how many terminal cells this graphic spans
         // This uses the original terminal's cell dimensions if available,
@@ -1287,12 +1332,18 @@ impl Renderer {
             (canvas.saturating_sub(pad).div_ceil(cell) as usize).saturating_sub(base)
         };
         let shown_wide = cells_wide.min(visible(self.canvas_width, self.cell_width, base_col));
-        let shown_high = cells_high.min(visible(self.canvas_height, self.cell_height, base_row));
+        let rows = self
+            .canvas_height
+            .saturating_sub(pad)
+            .div_ceil(self.cell_height);
+        let below = i64::from(rows).saturating_sub(base_row).max(0) as usize;
+        let shown_high = cells_high.min(below);
+        let above = base_row.saturating_neg().max(0) as usize;
 
-        for cell_row in 0..shown_high {
+        for cell_row in above..shown_high {
             for cell_col in 0..shown_wide {
                 let col = base_col + cell_col;
-                let row = base_row + cell_row;
+                let row = base_row + cell_row as i64;
 
                 // Map this cell position to Sixel pixels
                 // The Sixel spans cells_wide x cells_high cells
