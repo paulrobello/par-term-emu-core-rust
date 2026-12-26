@@ -277,7 +277,9 @@ impl crate::python_bindings::common::PixelResize for PyPtyTerminal {
 }
 
 /// Write `parts` to the child's input with the GIL released and no session
-/// lock held, so `kill()` can end a write the child is not reading.
+/// lock held, so `kill()` can end a write the child is not reading. The wait
+/// for queue space is sliced so that signal handlers (Ctrl-C) run; a raised
+/// one leaves nothing of the call queued.
 fn write_pty(
     py: pyo3::Python<'_>,
     input: Option<pty_session::PtyInputHandle>,
@@ -285,10 +287,14 @@ fn write_pty(
 ) -> PyResult<()> {
     let input = input.ok_or(crate::pty_error::PtyError::NotStartedError)?;
     let parts: Vec<Vec<u8>> = parts.iter().map(|part| part.to_vec()).collect();
-    py.detach(move || {
-        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        input.write_parts(&parts).map_err(pyo3::PyErr::from)
-    })
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let slice = std::time::Duration::from_millis(100);
+    loop {
+        if let Some(sent) = py.detach(|| input.write_parts_within(&parts, slice)) {
+            return sent.map_err(pyo3::PyErr::from);
+        }
+        py.check_signals()?;
+    }
 }
 
 #[pymethods]
@@ -394,7 +400,8 @@ impl PyPtyTerminal {
     /// tty in FIFO order; this call blocks only on the queue's backpressure
     /// window (16 chunks), never on the tty round trip. The GIL is
     /// released while the enqueue blocks, so other Python threads keep
-    /// running. A tty write failure is latched sticky and reported by a
+    /// running, and signal handlers run: a ``KeyboardInterrupt`` raised out
+    /// of a blocked write means none of that call's data was queued. A tty write failure is latched sticky and reported by a
     /// later `write` call.
     ///
     /// Args:
@@ -1903,6 +1910,60 @@ for wait in (lambda: term.wait_for_text('never', 8.0),
     assert done, 'the forked child hung'
     code = os.waitstatus_to_exitcode(status)
     assert code == 0, f'not interrupted in time: {code}'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// R3-113: SIGINT ends a `write()` that waits for a child which is not
+    /// reading.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_a_signal_interrupts_a_blocked_write() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let script = "stty raw -echo; printf ready; exec sleep 30";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            term.call_method1(py, "wait_for_text", ("ready", 30.0))
+                .expect("ready");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                c"
+import os, signal, threading, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+pid = os.fork()
+if pid == 0:
+    # The writer thread is the parent's: the queue fills and stays full.
+    code = 1
+    try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+        started = time.monotonic()
+        try:
+            for _ in range(200):
+                term.write(b'x' * 65536)
+        except KeyboardInterrupt:
+            code = 0 if time.monotonic() - started < 4 else 2
+    finally:
+        os._exit(code)
+deadline = time.monotonic() + 15
+done = 0
+while not done and time.monotonic() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    time.sleep(0.01)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+assert done, 'the write was not interrupted'
+code = os.waitstatus_to_exitcode(status)
+assert code == 0, f'not interrupted in time: {code}'
 ",
                 Some(&globals),
                 None,

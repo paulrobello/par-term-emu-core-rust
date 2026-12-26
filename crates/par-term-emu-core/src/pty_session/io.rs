@@ -5,6 +5,7 @@ use super::*;
 use crate::terminal::ObserverDispatchBatch;
 use parking_lot::Condvar;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Capacity of the per-session input queue: the number of `write` chunks a
 /// caller may run ahead of the tty before backpressure blocks it. 16 chunks
@@ -70,12 +71,29 @@ impl QueueShared {
         self.changed.notify_all();
     }
 
+    /// Block while the queue is full or held, at most until `deadline`.
+    /// `false` when the deadline passed first.
+    fn wait_for_room(
+        &self,
+        state: &mut parking_lot::MutexGuard<'_, QueueState>,
+        deadline: Option<Instant>,
+    ) -> bool {
+        while !state.closed && (state.held || state.chunks.len() >= INPUT_QUEUE_CHUNKS) {
+            match deadline {
+                None => self.changed.wait(state),
+                Some(deadline) if Instant::now() < deadline => {
+                    self.changed.wait_until(state, deadline);
+                }
+                Some(_) => return false,
+            }
+        }
+        true
+    }
+
     /// Block while the queue is full or held. `false` once it is closed.
     fn push(&self, chunk: Vec<u8>) -> bool {
         let mut state = self.state.lock();
-        while !state.closed && (state.held || state.chunks.len() >= INPUT_QUEUE_CHUNKS) {
-            self.changed.wait(&mut state);
-        }
+        self.wait_for_room(&mut state, None);
         if state.closed {
             return false;
         }
@@ -236,7 +254,31 @@ impl InputWriterQueue {
     /// [`Self::write`] for several parts that nothing may split: they are
     /// one chunk, so neither another writer nor a reply lands between them.
     pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
-        let _turn = self.turn.lock();
+        let turn = self.turn.lock();
+        self.write_in_turn(turn, parts)
+    }
+
+    /// [`Self::write_parts`] that gives up after `wait`, returning `None`
+    /// with nothing queued or recorded.
+    fn write_parts_within(
+        &self,
+        parts: &[&[u8]],
+        wait: Duration,
+    ) -> Option<Result<(), PtyError>> {
+        let deadline = Instant::now() + wait;
+        let turn = self.turn.try_lock_until(deadline)?;
+        // Room made now stays: only a holder of the turn adds chunks.
+        let room = self
+            .shared
+            .wait_for_room(&mut self.shared.state.lock(), Some(deadline));
+        room.then(|| self.write_in_turn(turn, parts))
+    }
+
+    fn write_in_turn(
+        &self,
+        _turn: parking_lot::MutexGuard<'_, ()>,
+        parts: &[&[u8]],
+    ) -> Result<(), PtyError> {
         if let Some(err) = self.error.lock().clone() {
             return Err(PtyError::IoError(std::io::Error::other(err)));
         }
@@ -375,6 +417,20 @@ impl PtyInputHandle {
             return Err(PtyError::NotStartedError);
         }
         self.queue.write_parts(parts)
+    }
+
+    /// [`Self::write_parts`] for a caller that must stay responsive: `None`
+    /// when the queue had no room within `wait`, with nothing queued.
+    #[doc(hidden)]
+    pub fn write_parts_within(
+        &self,
+        parts: &[&[u8]],
+        wait: Duration,
+    ) -> Option<Result<(), PtyError>> {
+        if !self.running.load(Ordering::SeqCst) {
+            return Some(Err(PtyError::NotStartedError));
+        }
+        self.queue.write_parts_within(parts, wait)
     }
 }
 
