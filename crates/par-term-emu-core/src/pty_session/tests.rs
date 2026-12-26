@@ -3543,6 +3543,10 @@ fn redaction_covers_assignments_after_a_comma() {
             "-o user=\"u\",password=<redacted> h",
         ),
         ("o=\"a,password=FA KE\" h", "o=\"a,password=<redacted>\" h"),
+        (
+            "-o user=\"u,\",password=\"FA KE\" h",
+            "-o user=\"u,\",password=<redacted> h",
+        ),
         ("--password ,FAKE", "--password <redacted>"),
     ] {
         assert_eq!(redact_secret_assignments(input), expected, "{input}");
@@ -3563,6 +3567,10 @@ fn redaction_covers_assignments_after_a_comma() {
     assert_eq!(
         redact_args(&["-o", "username=u,password=two words", "a=1,b=2"]),
         ["-o", "username=u,password=<redacted>", "a=1,b=2"]
+    );
+    assert_eq!(
+        redact_args(&["domain=my corp,password=two words"]),
+        ["domain=my corp,password=<redacted>"]
     );
 }
 

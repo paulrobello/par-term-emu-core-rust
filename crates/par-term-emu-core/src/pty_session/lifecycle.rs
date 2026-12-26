@@ -207,11 +207,14 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             continue;
         }
         // Quotes opening the word; the innermost one encloses the value.
+        let mut carried = listed.is_some();
         let (mut enclosing, script) = listed
             .take()
             .unwrap_or_else(|| (None, input[..i].trim_end().ends_with("-c")));
         while i < bytes.len() && is_quote(char::from(bytes[i])) {
-            enclosing = Some(bytes[i]);
+            // The first quote after a comma can close the one still open.
+            let closes = std::mem::take(&mut carried) && enclosing == Some(bytes[i]);
+            enclosing = (!closes).then_some(bytes[i]);
             i += 1;
         }
         let start = i;
@@ -299,17 +302,12 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
 /// The value of the secret assignment that is `word`, or one item of the
 /// comma list it starts with: the rest of the word, which no shell splits.
 fn listed_secret_value(word: &str) -> Option<&str> {
-    let mut part = word;
-    loop {
-        if let Some((name, value)) = part.split_once('=') {
-            let name = name.strip_suffix('+').unwrap_or(name);
-            if is_env_name_shape(name) && is_secret_env_name(name) {
-                return Some(value);
-            }
-        }
-        let at = part.find(|c: char| c == ',' || c.is_whitespace())?;
-        part = part[at..].strip_prefix(',')?;
-    }
+    let after_commas = word.match_indices(',').map(|(at, _)| at + 1);
+    std::iter::once(0).chain(after_commas).find_map(|at| {
+        let (name, value) = word[at..].split_once('=')?;
+        let name = name.strip_suffix('+').unwrap_or(name);
+        (is_env_name_shape(name) && is_secret_env_name(name)).then_some(value)
+    })
 }
 
 /// [`redact_secret_assignments`] over an argument vector. An argument that is
