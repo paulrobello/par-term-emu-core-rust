@@ -13,6 +13,7 @@ use crate::cell::{Cell, CellFlags, PackedColor, PackedOptionColor};
 use crate::debug;
 use crate::grapheme;
 use crate::terminal::{Charset, Terminal};
+use unicode_width::UnicodeWidthChar;
 
 #[cfg(test)]
 thread_local! {
@@ -36,8 +37,8 @@ fn per_char_print_for_tests() -> bool {
 /// How a non-ASCII-control character relates to the cell written before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttachRole {
-    /// Variation selector, ZWJ, skin tone modifier or combining mark: always
-    /// joins the previous cell.
+    /// Variation selector, ZWJ, skin tone modifier, combining mark or other
+    /// zero-width character: always joins the previous cell.
     Mark,
     /// Joins the previous cell only when that cell ends in a ZWJ (an emoji
     /// continuing a ZWJ sequence).
@@ -61,6 +62,9 @@ fn attach_role(c: char, codepoint_widths: bool) -> AttachRole {
         || grapheme::is_skin_tone_modifier(c)
         || grapheme::is_combining_mark(c)
         || grapheme::is_conjoining_jamo(c)
+        // A cell of width 0 is overwritten by the next character, so every
+        // zero-width non-control (`None` here) has to attach.
+        || UnicodeWidthChar::width(c) == Some(0)
     {
         return AttachRole::Mark;
     }
@@ -989,6 +993,56 @@ mod tests {
         assert_eq!(attach_role('\u{1F4BB}', true), AttachRole::Standalone);
         assert_eq!(attach_role('\u{FE0F}', true), AttachRole::Mark);
         assert_eq!(attach_role('\u{200D}', true), AttachRole::Mark);
+    }
+
+    /// R3-001: a zero-width character with combining class 0 (Thai and
+    /// Devanagari vowel signs, ZWNJ, emoji tags) joins the previous cell.
+    #[test]
+    fn zero_width_characters_with_ccc_zero_are_kept() {
+        let samples = [
+            "\u{0e01}\u{0e34}\u{0e19} \u{0e17}\u{0e35}\u{0e48}\u{0e19}\u{0e35}\u{0e48}",
+            "\u{0926}\u{0941}\u{0928}\u{093f}\u{092f}\u{093e} \u{0915}\u{0948}\u{0938}\u{0947}",
+            "\u{0e81}\u{0eb4}\u{0e99}",
+            "\u{0a97}\u{0ac1}\u{0a9c}\u{0ab0}\u{0abe}\u{0aa4}\u{0ac0}",
+            "\u{0645}\u{06cc}\u{200c}\u{062e}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}.",
+        ];
+        for sample in samples {
+            let mut term = Terminal::new(30, 2);
+            term.process(sample.as_bytes());
+            let line: String = (0..30)
+                .filter_map(|col| term.active_grid().get(col, 0))
+                .filter(|cell| !cell.flags.wide_char_spacer())
+                .map(|cell| cell.get_grapheme())
+                .collect();
+            assert_eq!(line.trim_end(), sample);
+        }
+    }
+
+    #[test]
+    fn zero_width_mark_takes_no_cell() {
+        let mut term = Terminal::new(12, 1);
+        term.process("abcdef\r\u{0e01}\u{0e34}".as_bytes());
+        assert_eq!(
+            term.active_grid().get(0, 0).unwrap().get_grapheme(),
+            "\u{0e01}\u{0e34}"
+        );
+        assert_eq!(term.active_grid().get(1, 0).unwrap().c, 'b');
+        assert_eq!(term.cursor.col, 1);
+
+        // Nothing before it on the row, and a C1 control: no cell is written.
+        let mut term = Terminal::new(4, 2);
+        term.process("\u{0e34}\u{0085}".as_bytes());
+        assert_eq!(term.active_grid().get(0, 0).unwrap().get_grapheme(), " ");
+
+        // With a wrap pending the mark joins the last column's character.
+        let mut term = Terminal::new(2, 2);
+        term.process("a\u{0e01}\u{0e34}b".as_bytes());
+        assert_eq!(
+            term.active_grid().get(1, 0).unwrap().get_grapheme(),
+            "\u{0e01}\u{0e34}"
+        );
+        assert_eq!(term.active_grid().get(0, 1).unwrap().c, 'b');
     }
 
     #[test]
