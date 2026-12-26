@@ -108,7 +108,8 @@ impl Terminal {
         }
 
         match action {
-            'A' | 'B' | 'C' | 'D' | 'H' | 'f' | 'E' | 'F' | 'G' | '`' | 'd' | 'I' | 'Z' | 'g' => {
+            'A' | 'B' | 'C' | 'D' | 'a' | 'e' | 'H' | 'f' | 'E' | 'F' | 'G' | '`' | 'd' | 'I'
+            | 'Z' | 'g' => {
                 self.handle_csi_cursor(action, params, intermediates);
             }
             'J' | 'K' | 'X' => {

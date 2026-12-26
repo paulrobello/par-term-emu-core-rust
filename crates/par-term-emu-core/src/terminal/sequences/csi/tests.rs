@@ -1492,3 +1492,26 @@ fn rect_ops_treat_empty_and_zero_bottom_right_as_the_area() {
         assert_ne!(screen(full), screen(""), "{full:?}");
     }
 }
+
+/// R3-IMP-11: HPR (`CSI n a`) and VPR (`CSI n e`) move like CUF and CUD.
+#[test]
+fn hpr_and_vpr_move_like_cuf_and_cud() {
+    let cursor = |input: &str| {
+        let mut term = crate::terminal::Terminal::new(10, 5);
+        term.process(input.as_bytes());
+        (term.cursor.col, term.cursor.row)
+    };
+    for (relative, cursor_form) in [("a", "C"), ("e", "B")] {
+        for prefix in ["", "abcdefghij", "\x1b[2;3r"] {
+            for n in ["", "0", "3", "99"] {
+                assert_eq!(
+                    cursor(&format!("{prefix}\x1b[{n}{relative}")),
+                    cursor(&format!("{prefix}\x1b[{n}{cursor_form}")),
+                    "{prefix:?} {n}{relative}"
+                );
+            }
+        }
+    }
+    assert_eq!(cursor("\x1b[3a\x1b[2e"), (3, 2));
+    assert_eq!(cursor("\x1b[?3a\x1b[>3e"), (0, 0));
+}
