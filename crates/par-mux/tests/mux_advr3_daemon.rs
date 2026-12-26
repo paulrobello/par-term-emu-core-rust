@@ -371,3 +371,29 @@ fn status_of_a_stopped_daemon_shows_an_unknown_pane_count() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("panes: ?"), "{text}");
 }
+
+/// R3-IMP-03: the daemon says so when it gives up on a pane whose program
+/// still runs. Linux only: a macOS PTY reports no end of output while the
+/// program lives.
+#[cfg(target_os = "linux")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_removed_with_its_program_running_is_logged() {
+    let fixture = MuxFixture::new("nohup");
+    let log = fixture.dir().join("daemon.log");
+    let mut command = foreground(&fixture, &[]);
+    command.stderr(std::fs::File::create(&log).unwrap());
+    let _daemon = spawn(command);
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s q -- sleep 300");
+    ok(
+        &mut client,
+        "split-window -t %0 -- exec sleep 4141 </dev/null >/dev/null 2>&1",
+    );
+    wait_until_true("the log names the running program", || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("%1 closed its terminal while its program")
+    });
+}

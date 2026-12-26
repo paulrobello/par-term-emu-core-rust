@@ -165,6 +165,16 @@ impl MuxPane {
         self.session.exit_status_pending()
     }
 
+    /// The pid of a program that still runs although the pane counts as
+    /// dead: it closed its terminal (the liveness pass's backstop).
+    pub(crate) fn running_after_death(&mut self) -> Option<u32> {
+        if matches!(self.session.try_wait(), Ok(None)) {
+            self.session.child_pid()
+        } else {
+            None
+        }
+    }
+
     /// Whether a liveness pass has observed this pane's process dead.
     /// A dead pane is held (remain-on-exit): its frozen screen stays in
     /// the tree until `respawn-pane` restarts it or `kill-pane` removes

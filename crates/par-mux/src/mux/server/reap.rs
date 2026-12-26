@@ -102,6 +102,13 @@ pub(super) fn reap_dead_panes(
             }
             if !pane.poll_running() {
                 pane.mark_dead();
+                if let Some(pid) = pane.running_after_death() {
+                    log::warn!(
+                        "par-mux: pane {pane_id} closed its terminal while its program \
+                         (pid {pid}) still runs; the pane counts as exited, and removing \
+                         or respawning it kills the program"
+                    );
+                }
                 just_died.push((pane_id, pane.exit_code()));
             } else if pane.exit_status_pending() {
                 // The output ended but the child's exit status is not
