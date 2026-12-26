@@ -391,7 +391,7 @@ impl Terminal {
     /// into a fresh `Terminal` of the same size, reproduces the visible
     /// screen cell-for-cell and leaves it behaving the same on later output:
     /// the screen in use and the main screen's cursor under a full-screen
-    /// app, the position the alternate screen kept, both saved cursors, scroll
+    /// app, the rows and position a hidden alternate screen kept, both saved cursors, scroll
     /// region and left/right margins, tab stops, cursor
     /// position/visibility/style, pending wrap, auto-wrap, insert, newline,
     /// origin and protection modes, character sets, the current pen and the
@@ -402,8 +402,8 @@ impl Terminal {
     /// Not carried: colours set by OSC 4/10/11/12, the title, the kitty
     /// keyboard flags, soft-wrap marks (so a later resize may reflow
     /// differently), protected cells, an open hyperlink, a half-received
-    /// escape sequence, and a saved pending wrap whose cell is on the other
-    /// screen (the hidden alternate one) or at a right margin inside the screen.
+    /// escape sequence, and a saved pending wrap at a right margin inside the
+    /// screen.
     ///
     /// Modes left out, and why:
     /// - Kitty keyboard flags and modifyOtherKeys: a consumer that draws over
@@ -497,17 +497,28 @@ impl Terminal {
                 push_cup(&mut out, main.row, main.col);
                 out.push_str("\x1b[?47h\x1b[2J");
             }
-        } else if alternate.saved_cursor.is_some()
-            || (self.alt_cursor.col, self.alt_cursor.row) != (0, 0)
-        {
-            // The alternate screen keeps its save and cursor for the next
-            // visit.
-            out.push_str("\x1b[?47h");
-            if let Some(at) = alternate.saved_cursor {
-                self.push_saved_cursor(&mut out, alternate, at, None, "\x1b7");
+        } else {
+            // The alternate screen keeps its rows, save and cursor for the
+            // next visit.
+            let rows = self
+                .alt_grid
+                .export_visible_screen_styled_with_borders_and_links(
+                    self.border_store(),
+                    &self.hyperlink_state.hyperlinks,
+                );
+            // A blank screen exports the home sequence alone.
+            if rows != "\x1b[H"
+                || alternate.saved_cursor.is_some()
+                || (self.alt_cursor.col, self.alt_cursor.row) != (0, 0)
+            {
+                out.push_str("\x1b[?47h\x1b[2J");
+                out.push_str(&rows);
+                if let Some(at) = alternate.saved_cursor {
+                    self.push_saved_cursor(&mut out, alternate, at, Some(&self.alt_grid), "\x1b7");
+                }
+                push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
+                out.push_str("\x1b[?47l");
             }
-            push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
-            out.push_str("\x1b[?47l");
         }
 
         // The save of the screen being written; the other one went above.
@@ -736,7 +747,8 @@ impl Terminal {
     /// Leave a wrap pending at `at` by printing its cell again. `origin` is
     /// the offset the target's cursor addressing is relative to.
     fn push_pending_wrap(&self, out: &mut String, grid: &Grid, at: Cursor, origin: (usize, usize)) {
-        let Some(cells) = grid.row(at.row) else {
+        // A zero-column screen has rows with no cell to print again.
+        let Some(cells) = grid.row(at.row).filter(|cells| !cells.is_empty()) else {
             return;
         };
         let mut col = at.col.min(cells.len().saturating_sub(1));

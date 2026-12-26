@@ -150,6 +150,7 @@ mod decsc_state;
 mod height_shrink;
 mod state_damage_resize;
 mod state_decstr;
+mod state_replay_screens;
 mod state_ris_tabs;
 mod state_shared_cursor;
 mod state_tab_resize;

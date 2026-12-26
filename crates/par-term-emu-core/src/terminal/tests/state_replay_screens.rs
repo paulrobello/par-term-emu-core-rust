@@ -67,3 +67,22 @@ fn the_hidden_main_screen_is_replayed() {
     round_trip("\x1b[2;4H\x1b7\x1b[5;2H\x1b[?47h\x1b[HX");
     round_trip("abcdefghijklmnopqrst\x1b7\x1b[?47h\x1b[2;1Habcdefghijklmnopqrst");
 }
+
+#[test]
+fn a_saved_wrap_on_a_screen_without_columns_exports_without_panicking() {
+    let mut term = Terminal::new(0, 2);
+    term.saved_state[0].saved_cursor = Some(crate::cursor::Cursor::new());
+    term.saved_state[0].saved_dec.pending_wrap = true;
+    term.export_screen_restore_sequence();
+}
+
+#[test]
+fn hidden_rows_replace_what_a_used_target_held() {
+    let mut live = Terminal::new(20, 6);
+    live.process(b"\x1b[?47h\x1b[3;1HNEW\x1b[?47l");
+    let mut used = Terminal::new(20, 6);
+    used.process(b"\x1b[?47h\x1b[5;1HSTALE\x1b[?47l");
+    used.process(live.export_screen_restore_sequence().as_bytes());
+    assert_eq!(used.alt_grid.row_text(4).trim_end(), "");
+    assert_eq!(used.alt_grid.row_text(2).trim_end(), "NEW");
+}
