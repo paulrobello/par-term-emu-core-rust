@@ -691,6 +691,9 @@ impl Terminal {
             }
             self.grid.scrollback_len()
         };
+        if cols > 0 && rows > 0 {
+            self.graphics.graphics_store.drop_placements_from_row(rows);
+        }
         // Both grids' damage bitsets were resized and fully marked by their
         // resize calls: a resize reflows/redraws the whole screen, and a
         // damage-driven renderer (FFI readback) must repaint all of it.
@@ -780,7 +783,7 @@ impl Terminal {
         let keeps = self.grid.max_scrollback() > 0;
         let store = &mut self.graphics.graphics_store;
         for line in 0..lines {
-            let entered = if keeps { history + line } else { 0 };
+            let entered = keeps.then_some(history + line);
             store.scroll_buffer_up(buffer, old_rows - 1, entered);
         }
         let evicted = self.grid.take_scrollback_evictions();
@@ -876,6 +879,15 @@ impl Terminal {
                 };
                 let old = old_scrollback + top;
                 let last = reflow.lines.len() as isize - 1;
+                // Nothing at or below the line survived and no lines could
+                // join (the width did not grow): it was cut off the bottom,
+                // and its image goes past the screen to be dropped.
+                if cols <= old_cols
+                    && (reflow.trimmed as isize..=last).contains(&old)
+                    && reflow.lines[old as usize..].iter().all(Option::is_none)
+                {
+                    return rows as isize;
+                }
                 let line = if (0..=last).contains(&old) {
                     reflow.follow(old as usize).map(|line| line as isize)
                 } else {
@@ -1166,6 +1178,9 @@ impl Terminal {
                             graphic.set_cell_dimensions(cell_width, cell_height);
                             let span_rows = graphic.cell_span(cell_width, cell_height).1;
                             let image_id = graphic.id;
+                            let row = graphic.position.1;
+                            // A relative placement never moves the cursor.
+                            let relative = graphic.parent_image_id.is_some();
                             self.add_placement(graphic);
                             // Graphic landed on screen: notify like the Sixel
                             // (DCS) and iTerm2 inline paths do, so observers
@@ -1175,9 +1190,9 @@ impl Terminal {
                             self.events
                                 .push(crate::terminal::TerminalEvent::GraphicsAdded {
                                     image_id,
-                                    row: position.1,
+                                    row,
                                 });
-                            if !self.kitty_parser.suppress_cursor_move {
+                            if !relative && !self.kitty_parser.suppress_cursor_move {
                                 // Kitty TGP: a placement at the cursor moves it
                                 // to the first line below the image unless C=1
                                 // suppresses the move. Written through the
@@ -1185,12 +1200,7 @@ impl Terminal {
                                 // scrollback promotion apply exactly as they
                                 // do for a multi-row text write. Virtual
                                 // placements (U=1) never move the cursor.
-                                let line_feeds =
-                                    span_rows.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS);
-                                for _ in 0..line_feeds {
-                                    self.write_char('\n');
-                                }
-                                self.write_char('\r');
+                                self.advance_past_image(span_rows);
                             }
                         }
                         Ok(

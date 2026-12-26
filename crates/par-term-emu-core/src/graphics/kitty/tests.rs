@@ -1498,6 +1498,10 @@ fn test_build_graphic_put_with_relative_positioning() {
     let pixels: Vec<u8> = vec![1, 2, 3, 4];
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &pixels);
     let mut store = GraphicsStore::new();
+    let mut parent = TerminalGraphic::new(900, GraphicProtocol::Kitty, (0, 0), 1, 1, vec![0; 4]);
+    parent.kitty_image_id = Some(99);
+    parent.kitty_placement_id = Some(88);
+    store.add_graphic(parent);
 
     let mut tx = KittyParser::new();
     tx.parse_chunk(&format!("a=t,f=32,s=1,v=1,i=8;{}", b64))
@@ -1604,6 +1608,10 @@ fn test_build_graphic_transmit_display_with_relative_positioning() {
         .parse_chunk(&format!("a=T,f=32,s=1,v=1,i=55,P=1,Q=2,H=3;{}", b64))
         .unwrap();
     let mut store = GraphicsStore::new();
+    let mut parent = TerminalGraphic::new(900, GraphicProtocol::Kitty, (0, 0), 1, 1, vec![0; 4]);
+    parent.kitty_image_id = Some(1);
+    parent.kitty_placement_id = Some(2);
+    store.add_graphic(parent);
     let result = parser.build_graphic((0, 0), &mut store).unwrap();
     match result {
         KittyGraphicResult::Graphic(g) => {

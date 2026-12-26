@@ -10,6 +10,7 @@ use crate::grid::Grid;
 pub(super) struct TrackedRows<'a> {
     pub(super) grid: &'a mut Grid,
     scan: TriggerScanCtx<'a>,
+    graphics: &'a mut GraphicsStore,
     border_id: u32,
     /// Set when left/right margins confine row operations to some columns
     columns: Option<(usize, usize)>,
@@ -17,7 +18,6 @@ pub(super) struct TrackedRows<'a> {
 
 pub(super) struct ScrollCtx<'a> {
     pub(super) rows: TrackedRows<'a>,
-    graphics: &'a mut GraphicsStore,
 }
 
 pub(super) struct RowOperationCtx<'a> {
@@ -60,10 +60,10 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
                 bookmarks: bookmarks_state,
                 badge: badge_state,
             },
+            graphics: &mut graphics.graphics_store,
             border_id: attrs.border_id,
             columns,
         },
-        graphics: &mut graphics.graphics_store,
     };
     RowOperationCtx {
         scroll: ctx,
@@ -84,7 +84,7 @@ impl ScrollCtx<'_> {
         self.rows
             .grid
             .scroll_region_up_with_pen(n, top, bottom, self.rows.border_id);
-        adjust_graphics_for_scroll_up(self.rows.grid, self.graphics, n, top, bottom);
+        adjust_graphics_for_scroll_up(self.rows.grid, self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(false, n, top, bottom);
     }
 
@@ -97,7 +97,7 @@ impl ScrollCtx<'_> {
         self.rows
             .grid
             .scroll_region_down_with_pen(n, top, bottom, self.rows.border_id);
-        adjust_graphics_for_scroll_down(self.graphics, n, top, bottom);
+        adjust_graphics_for_scroll_down(self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(true, n, top, bottom);
     }
 }
@@ -141,6 +141,7 @@ impl TrackedRows<'_> {
         self.scan_departing_trigger_rows(true, n, row, bottom);
         self.grid
             .insert_lines_with_pen(n, row, bottom, self.border_id);
+        adjust_graphics_for_scroll_down(self.graphics, n, row, bottom);
         self.scan.triggers.shift_pending(true, n, row, bottom);
     }
 
@@ -151,6 +152,8 @@ impl TrackedRows<'_> {
         self.scan_departing_trigger_rows(false, n, row, bottom);
         self.grid
             .delete_lines_with_pen(n, row, bottom, self.border_id);
+        // Deleted lines go nowhere, so their images enter no history.
+        self.graphics.scroll_up(n, row, bottom, None);
         self.scan.triggers.shift_pending(false, n, row, bottom);
     }
 
@@ -173,12 +176,6 @@ impl Terminal {
         if self.triggers.has_pending() {
             crate::terminal::TriggerEngine::process_trigger_scans(self);
         }
-    }
-
-    /// Mark an inclusive range of rows dirty — scrolling changes every row
-    /// in the scrolled region, not just the ones that received cells.
-    pub(crate) fn mark_rows_dirty(&mut self, top: usize, bottom: usize) {
-        self.active_grid_mut().mark_rows_damage(top, bottom);
     }
 
     /// Carry the maximum damage generation across both grids. Generations
