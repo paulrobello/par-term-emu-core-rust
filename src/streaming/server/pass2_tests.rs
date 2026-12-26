@@ -917,3 +917,80 @@ async fn shutdown_closes_with_going_away() {
         assert_eq!(code, Some(1001), "http={enable_http} path={path:?}");
     }
 }
+
+/// A throwaway certificate for 127.0.0.1 and a client that trusts it.
+#[cfg(unix)]
+fn tls_pair() -> (crate::streaming::TlsConfig, tokio_rustls::TlsConnector) {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_rustls::rustls;
+
+    let dir = tempfile::tempdir().expect("cert dir");
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=localhost"])
+        .args(["-addext", "subjectAltName=IP:127.0.0.1"])
+        .args(["-addext", "basicConstraints=critical,CA:FALSE", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "openssl failed");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let config = crate::streaming::TlsConfig::from_files(&cert, &key).expect("tls");
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in &config.certs {
+        roots.add(cert.clone()).expect("root");
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (config, tokio_rustls::TlsConnector::from(Arc::new(client)))
+}
+
+#[cfg(unix)]
+async fn tls_dial(
+    connector: &tokio_rustls::TlsConnector,
+    port: u16,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let tcp = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let name =
+        tokio_rustls::rustls::pki_types::ServerName::try_from("127.0.0.1").expect("server name");
+    tokio::time::timeout(Duration::from_secs(5), connector.connect(name, tcp))
+        .await
+        .expect("handshake in time")
+        .expect("handshake")
+}
+
+/// R3-019: a full WSS listener says so inside TLS.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_wss_listener_answers_503_inside_tls() {
+    let (config, connector) = tls_pair();
+    let running = start(|c| {
+        c.enable_http = false;
+        c.max_clients = 1;
+        c.tls = Some(config);
+    });
+    assert!(running.server.try_add_client());
+    let mut stream = tls_dial(&connector, running.port).await;
+    stream
+        .write_all(upgrade("/", running.port, "").as_bytes())
+        .await
+        .expect("send");
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut reply))
+        .await
+        .expect("closed in time")
+        .expect("a clean TLS close");
+    assert!(reply.starts_with("HTTP/1.1 503 "), "{reply:?}");
+    running.server.remove_client();
+}

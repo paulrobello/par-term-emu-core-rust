@@ -67,6 +67,29 @@ where
     .await;
 }
 
+/// Answer 503, then close. The request is drained first for a moment: a
+/// close with unread input resets the connection and can lose the reply.
+#[cfg(feature = "streaming")]
+async fn refuse_full<S>(stream: &mut S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    write_http_refusal(stream, 503, "Service Unavailable", "server full").await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let _ = stream.shutdown().await;
+        let mut sink = [0u8; 1024];
+        let mut left = 64 * 1024;
+        while left > 0 {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left -= n.min(left),
+            }
+        }
+    })
+    .await;
+}
+
 impl StreamingServer {
     /// Build the full HTTP application (API routes + static frontend)
     /// shared by the plain and TLS listeners.
@@ -397,17 +420,6 @@ impl StreamingServer {
         let upgrade = Arc::new(upgrade);
         loop {
             let (stream, addr) = next_accepted(|| listener.accept()).await;
-            if !self.can_accept_client() {
-                log::warn!(
-                    "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
-                    self.config.max_clients,
-                    label,
-                    addr
-                );
-                let mut stream = stream;
-                write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
-                continue;
-            }
             stall::set_nodelay(&stream);
             crate::debug_info!("STREAMING", "New {} connection from {}", label, addr);
             let server = Arc::clone(&self);
@@ -547,6 +559,24 @@ impl StreamingServer {
                 }
             },
         };
+
+        // Over the cap: refused after the transport handshake, so a TLS
+        // client can read it, and before any password is hashed.
+        if !self.can_accept_client() {
+            log::warn!(
+                "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
+                self.config.max_clients,
+                label,
+                addr
+            );
+            let mut stream = stream;
+            let evicted = self.admit_handshake();
+            tokio::select! {
+                _ = evicted => {}
+                _ = refuse_full(&mut stream) => {}
+            }
+            return;
+        }
 
         // A password hash is computed before the handshake, whose header
         // callback runs synchronously on a runtime worker.
