@@ -558,7 +558,12 @@ pub(super) fn build_cors_layer(
     use tower_http::cors::{AllowOrigin, Any, CorsLayer};
     match allowed_origins {
         Some(list) if !list.is_empty() => {
-            let origins: Vec<HeaderValue> = list.iter().filter_map(|o| o.parse().ok()).collect();
+            // `AllowOrigin::list` panics on `*`, which names no origin here.
+            let origins: Vec<HeaderValue> = list
+                .iter()
+                .filter(|o| o.as_str() != "*")
+                .filter_map(|o| o.parse().ok())
+                .collect();
             CorsLayer::new()
                 .allow_origin(AllowOrigin::list(origins))
                 .allow_methods(Any)

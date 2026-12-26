@@ -1125,3 +1125,21 @@ async fn a_non_ascii_key_works_in_both_headers() {
         assert_eq!(got, "401", "http={enable_http}");
     }
 }
+
+/// R3-062: `*` names no origin and must not end the HTTP server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wildcard_origin_does_not_panic_the_http_server() {
+    let server = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+        StreamingConfig {
+            allowed_origins: Some(vec!["*".to_string()]),
+            ..StreamingConfig::default()
+        },
+    ));
+    let _app = server.build_http_app();
+    assert!(!http::check_ws_origin(
+        Some("https://app.example.com"),
+        server.config.allowed_origins.as_deref()
+    ));
+}

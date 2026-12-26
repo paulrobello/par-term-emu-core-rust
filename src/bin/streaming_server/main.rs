@@ -1046,6 +1046,7 @@ async fn run() -> Result<()> {
     args.system_stats_interval = bootstrap::clamp_stats_interval(args.system_stats_interval);
 
     validate_csp_connect_origins(&args);
+    validate_allowed_origins(&args);
     let _otel_guard = init_otel(&args);
 
     info!("Starting terminal streaming server");
@@ -1252,6 +1253,23 @@ fn validate_csp_connect_origins(args: &Args) {
             }
         }
     }
+}
+
+/// Refuse `*` where it would end the HTTP server; elsewhere it only matches
+/// nothing, and the server has always started.
+fn validate_allowed_origins(args: &Args) {
+    let wildcard = args.allowed_origins.iter().flatten().any(|o| o == "*");
+    if !wildcard {
+        return;
+    }
+    if args.enable_http {
+        eprintln!(
+            "par-term-streamer: invalid value '*' for --allowed-origins \
+             (PAR_TERM_ALLOWED_ORIGINS): name each origin, e.g. https://app.example.com"
+        );
+        std::process::exit(2);
+    }
+    log::warn!("--allowed-origins '*' matches no origin; name each one");
 }
 
 /// OpenTelemetry metrics (kanban 01a18331): installs the global meter
