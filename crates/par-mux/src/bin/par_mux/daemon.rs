@@ -722,6 +722,15 @@ impl DaemonLaunch {
                 return Err(std::io::Error::other(reason));
             }
         }
+        // --foreground would serve from the pane the stop ends.
+        #[cfg(unix)]
+        if self.cli.restart && self.cli.foreground && self.in_own_pane() {
+            return Err(std::io::Error::other(
+                "not restarting: --foreground would end with this pane, which the daemon being \
+                 restarted owns. Nothing was stopped. Leave out --foreground, or run it from a \
+                 terminal outside par-mux",
+            ));
+        }
         // Before the stop: afterwards nobody can be asked which directory
         // holds the tree the fresh daemon must restore.
         if self.cli.restart {
@@ -838,12 +847,21 @@ impl DaemonLaunch {
     /// stops, naming that pane when the environment does.
     #[cfg(unix)]
     fn restart_pane(&self) -> Option<Option<u32>> {
-        if !self.cli.restart
-            || self.cli.foreground
-            || self.handed_over
-            || std::env::var_os("PAR_MUX_ENV").is_none()
-        {
+        if !self.cli.restart || self.cli.foreground || self.handed_over || !self.in_own_pane() {
             return None;
+        }
+        Some(
+            std::env::var("PAR_MUX_PANE_ID")
+                .ok()
+                .and_then(|id| id.strip_prefix('%')?.parse().ok()),
+        )
+    }
+
+    /// Whether this process runs in a pane of the daemon on `self.path`.
+    #[cfg(unix)]
+    fn in_own_pane(&self) -> bool {
+        if std::env::var_os("PAR_MUX_ENV").is_none() {
+            return false;
         }
         let sockets = [
             std::env::var("PAR_MUX_SOCKET").ok(),
@@ -863,15 +881,8 @@ impl DaemonLaunch {
                 None => resolved(socket) == resolved(&self.path),
             }
         };
-        // A pane with no socket export names no daemon: hand over anyway.
-        if sockets.iter().any(Option::is_some) && !sockets.iter().flatten().any(|s| own(s)) {
-            return None;
-        }
-        Some(
-            std::env::var("PAR_MUX_PANE_ID")
-                .ok()
-                .and_then(|id| id.strip_prefix('%')?.parse().ok()),
-        )
+        // A pane with no socket export names no daemon: take it as this one.
+        sockets.iter().all(Option::is_none) || sockets.iter().flatten().any(|s| own(s))
     }
 
     /// The unix detach: nested refusal, the macOS app hand-off, then the

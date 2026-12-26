@@ -2785,3 +2785,33 @@ fn a_csp_origin_host_is_made_of_host_characters() {
         assert!(http::validate_csp_connect_origin(good).is_ok(), "{good}");
     }
 }
+
+/// A serve that cannot take its listener must not leave the output queue
+/// without a reader: the PTY reader would park on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_serve_that_cannot_listen_still_drains_the_output() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = taken.local_addr().expect("addr").to_string();
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(parking_lot::RwLock::new(Terminal::new(80, 24))),
+        addr,
+    ));
+    let producer = server
+        .get_session("default")
+        .expect("default session")
+        .output_producer();
+    Arc::clone(&server).start().await.expect_err("port taken");
+
+    let (done, finished) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        for _ in 0..3000 {
+            producer.applied(b"x", (80, 24));
+            producer.pump();
+        }
+        done.send(()).ok();
+    });
+    tokio::time::timeout(Duration::from_secs(10), finished)
+        .await
+        .expect("the output blocked")
+        .expect("pumping thread");
+}

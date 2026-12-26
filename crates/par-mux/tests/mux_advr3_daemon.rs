@@ -526,3 +526,57 @@ fn a_restart_from_inside_a_pane_brings_the_daemon_back() {
         assert_eq!(saved.contains("exec sh -i"), !split.is_empty(), "{saved}");
     }
 }
+
+/// R3-114: `--restart --foreground` would serve from the pane its own stop
+/// ends, so it is refused there and the daemon stays up. A pane of another
+/// daemon is not refused.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_foreground_restart_from_inside_a_pane_is_refused() {
+    let fixture = MuxFixture::new("rf");
+    let mut command = foreground(&fixture, &["--keep-alive"]);
+    command.env("HOME", fixture.dir());
+    let mut first = spawn(command);
+    wait_listening(fixture.socket());
+    let _stop = StopOnDrop(&fixture);
+    let out = fixture.dir().join("out");
+    let restart = format!(
+        "PAR_MUX_CONFIG=/dev/null PAR_MUX_NO_APP_WRAPPER=1 PAR_MUX_NO_LAUNCHD=1 \
+         {} --socket {} --restart --foreground --keep-alive > {} 2>&1",
+        env!("CARGO_BIN_EXE_par-mux"),
+        fixture.socket().display(),
+        out.display()
+    );
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s work");
+    ok(
+        &mut client,
+        &format!("send-keys -t %0 -l '{restart}' --enter"),
+    );
+    let printed = || std::fs::read_to_string(&out).unwrap_or_default();
+    wait_until_true("the restart is refused or the daemon stops", || {
+        printed().contains("not restarting") || first.try_wait().expect("try_wait").is_some()
+    });
+    assert!(
+        first.try_wait().expect("try_wait").is_none(),
+        "{}",
+        printed()
+    );
+    assert!(printed().contains("--foreground"), "{}", printed());
+    assert_eq!(ok(&mut client, "list-panes").len(), 1);
+    drop(client);
+
+    let mut command = foreground(&fixture, &["--restart", "--keep-alive"]);
+    command
+        .env("HOME", fixture.dir())
+        .env("PAR_MUX_ENV", "1")
+        .env("PAR_MUX_SOCKET", fixture.dir().join("other.sock"));
+    let mut second = spawn(command);
+    wait_until_true("the old daemon stops", || {
+        first.try_wait().expect("try_wait").is_some()
+    });
+    wait_listening(fixture.socket());
+    assert!(second.try_wait().expect("try_wait").is_none());
+    let stop = output(par_mux(&fixture).arg("--stop"));
+    assert!(stop.status.success(), "{stop:?}");
+}

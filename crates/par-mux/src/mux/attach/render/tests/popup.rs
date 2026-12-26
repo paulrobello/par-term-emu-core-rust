@@ -415,3 +415,39 @@ fn popup_tables_apply_on_reload() {
     assert_eq!(session.modals.popups[0].key, b't');
     assert!(session.modals.popup_for_key(b't').is_some());
 }
+
+/// The popup encodes keys against its mirror, so the seed reply's keyboard
+/// state must reach it: the seed bytes do not carry it.
+#[cfg(unix)]
+#[test]
+fn the_popup_mirror_takes_the_keyboard_state_the_seed_names() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+    let daemon = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().expect("clone"))
+            .read_line(&mut line)
+            .expect("command");
+        stream
+            .write_all(b"%begin 1 1 1\npane %9 80x24 gen=1 kbd=1 mok=2\nSEED\n%end 1 1 1\n")
+            .expect("reply");
+    });
+    let link = super::super::popup::open_stream(Some(&socket), "%9").expect("stream");
+    let event = link
+        .events
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("seed");
+    daemon.join().expect("daemon");
+    let StreamEvent::Seed { seed, .. } = event else {
+        panic!("not a seed: {event:?}");
+    };
+    let mut mirror = par_term_emu_core::terminal::Terminal::new(80, 24);
+    mirror.process(&seed);
+    assert_eq!(
+        (mirror.keyboard_flags(), mirror.modify_other_keys_mode()),
+        (1, 2)
+    );
+}
