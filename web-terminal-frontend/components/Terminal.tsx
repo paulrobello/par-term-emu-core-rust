@@ -24,7 +24,7 @@ import { UploadSurface } from '@/components/UploadSurface';
 import { cursorForPointerShape } from '@/lib/pointer-shape';
 import { inlineImageSequence, LiveImages } from '@/lib/inline-image';
 import { applyArmedModifiers } from '@/lib/armed-modifiers';
-import { suppressTerminalReplies } from '@/lib/terminal-replies';
+import { isColorReply, suppressTerminalReplies } from '@/lib/terminal-replies';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -1056,6 +1056,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     });
     const onDataDisposable = term.onData((data) => {
       if (restoringModesRef.current && (data === '\x1b[I' || data === '\x1b[O')) return;
+      if (isColorReply(data)) return;
       sendWrite(createInputMessage(applyArmedModifiers(data)));
     });
 

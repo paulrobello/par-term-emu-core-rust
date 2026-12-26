@@ -397,3 +397,13 @@ describe('output a hidden tab cannot draw', () => {
     expect(cases()).toEqual([]);
   });
 });
+
+describe('a color reply of xterm.js', () => {
+  it('is not sent to the session', () => {
+    mount();
+    greet({ readonly: false });
+    sent.length = 0;
+    act(() => { xterm.data?.('\x1b]4;2;rgb:0000/c2c2/0000\x1b\\'); });
+    expect(cases()).toEqual([]);
+  });
+});

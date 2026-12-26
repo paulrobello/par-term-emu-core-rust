@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { Terminal } from '@xterm/xterm';
-import { suppressTerminalReplies } from '@/lib/terminal-replies';
+import { isColorReply, suppressTerminalReplies } from '@/lib/terminal-replies';
 
 const write = (term: Terminal, data: string) => new Promise<void>((done) => term.write(data, done));
 
@@ -52,5 +52,25 @@ describe('CAN before a marker', () => {
       expect(seen, JSON.stringify(cut)).toEqual(['1', '0']);
       term.dispose();
     }
+  });
+});
+
+// One OSC may set a color and query another. The set must reach xterm.js, so
+// its reply is dropped on the way out. Only an opened terminal answers.
+describe('color replies of a mixed sequence', () => {
+  it('are all recognized, and typed input is not', async () => {
+    const term = new Terminal({ allowProposedApi: true });
+    const host = document.body.appendChild(document.createElement('div'));
+    term.open(host);
+    const data: string[] = [];
+    term.onData((d) => data.push(d));
+    suppressTerminalReplies(term.parser);
+    await write(term, '\x1b]4;1;#ff0000;2;?\x07\x1b]10;#00ff00;?\x07\x1b]11;#000000;?\x07\x1b]12;#ffffff;?\x07');
+
+    expect(data.length).toBe(3);
+    expect(data.filter((d) => !isColorReply(d))).toEqual([]);
+    for (const typed of ['a', '\x1b]', '\x1b[A', '\x1bOP', 'ls\r']) expect(isColorReply(typed)).toBe(false);
+    term.dispose();
+    host.remove();
   });
 });

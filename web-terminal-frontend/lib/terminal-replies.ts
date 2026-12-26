@@ -23,9 +23,18 @@ export function suppressTerminalReplies(parser: IParser): void {
   parser.registerCsiHandler({ prefix: '?', final: 'S' }, swallow);
   // DECRQSS
   parser.registerDcsHandler({ intermediates: '$', final: 'q' }, swallow);
-  // Color queries only; a set must still reach xterm.js.
+  // Color queries only; a set must still reach xterm.js. A sequence that does
+  // both is let through whole, and its reply dropped by isColorReply.
   parser.registerOscHandler(4, (data) => data.split(';').every((field, i) => i % 2 === 0 || field === '?'));
   for (const id of [10, 11, 12]) {
     parser.registerOscHandler(id, (data) => data.split(';').every((field) => field === '?'));
   }
+}
+
+// xterm.js's reply to an OSC 4, 10, 11 or 12 query.
+const COLOR_REPLY = /^\x1b\](?:4;\d{1,3}|1[012]);rgb:[0-9a-f]{2,4}(?:\/[0-9a-f]{2,4}){2}\x1b\\$/;
+
+/** Whether `data`, on its way to the program, is such a reply. */
+export function isColorReply(data: string): boolean {
+  return COLOR_REPLY.test(data);
 }
