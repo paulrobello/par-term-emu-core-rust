@@ -421,6 +421,10 @@ struct DaemonLaunch {
     eff: EffectiveConfig,
     state_dir_pinned: bool,
     state_path: std::path::PathBuf,
+    /// This process already took an in-pane restart over: a failed launchd
+    /// kickstart runs the stop phase again.
+    #[cfg(unix)]
+    handed_over: bool,
 }
 
 /// A bound server and what its shutdown teardown needs.
@@ -631,6 +635,8 @@ impl DaemonLaunch {
             eff,
             state_dir_pinned,
             state_path,
+            #[cfg(unix)]
+            handed_over: false,
         }
     }
 
@@ -733,7 +739,46 @@ impl DaemonLaunch {
         };
         let socket = self.path.clone();
         let at_capacity = || par_mux::mux::discovery::registered_pid(&registry_base, &socket);
-        let stopped = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity)?;
+        // A restart typed in one of this daemon's own panes dies with that
+        // pane, so a process outside it takes over before the stop is sent.
+        // Every check that can refuse has run by now, on the terminal.
+        #[cfg(unix)]
+        let handover = match self.restart_pane() {
+            Some(pane) => {
+                // Read before the fork: afterwards the group and terminal
+                // are the successor's.
+                let pane = pane.filter(|_| runs_as_pane_command());
+                let log = daemon_log_path(&self.state_path, self.state_dir_pinned);
+                match hand_over(&log)? {
+                    Handover::Caller(code) => return Ok(Some(code)),
+                    Handover::Successor(report) => {
+                        self.handed_over = true;
+                        Some((report, pane))
+                    }
+                }
+            }
+            None => None,
+        };
+        let stopped = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity);
+        #[cfg(unix)]
+        let stopped = match handover {
+            Some((report, pane)) => {
+                if let (Ok(true), Some(pane)) = (&stopped, pane) {
+                    // The restore would run the restart again, forever.
+                    if let Err(err) = restore_as_shell(&self.state_path, pane) {
+                        report.send(&format!("cannot edit the saved state: {err}"));
+                        return Err(err);
+                    }
+                }
+                match &stopped {
+                    Ok(_) => report.send(HANDOVER_STOPPED),
+                    Err(err) => report.send(&err.to_string()),
+                }
+                stopped
+            }
+            None => stopped,
+        };
+        let stopped = stopped?;
         if self.cli.stop {
             // PT-007: stopping an absent daemon is a failed command — the
             // same contract `--cmd` already honors — not a success with a
@@ -787,6 +832,40 @@ impl DaemonLaunch {
         // stop just completed is what the fresh daemon restores, and the
         // daemon must outlive the terminal --restart was typed into.
         Ok(None)
+    }
+
+    /// `Some` when this is a `--restart` run inside a pane of the daemon it
+    /// stops, naming that pane when the environment does.
+    #[cfg(unix)]
+    fn restart_pane(&self) -> Option<Option<u32>> {
+        let env = |name| std::env::var(name).ok();
+        if !self.cli.restart
+            || self.cli.foreground
+            || self.handed_over
+            || std::env::var_os("PAR_MUX_ENV").is_none()
+        {
+            return None;
+        }
+        let sockets = [env("PAR_MUX_SOCKET"), env("PAR_MUX_CONTROL_SOCKET")];
+        // With --pane-endpoints a pane is handed `<stem>.pane-%N.sock`.
+        let resolved = |path: &std::path::Path| path.canonicalize().unwrap_or(path.to_path_buf());
+        let own = |socket: &str| {
+            let socket = std::path::Path::new(socket);
+            let name = socket.file_name().and_then(|n| n.to_str());
+            match name.and_then(|n| n.split_once(".pane-%")) {
+                Some((stem, _)) => {
+                    let target = self.path.file_name().and_then(|n| n.to_str());
+                    target.map(|t| t.strip_suffix(".sock").unwrap_or(t)) == Some(stem)
+                        && socket.parent().map(resolved) == self.path.parent().map(resolved)
+                }
+                None => resolved(socket) == resolved(&self.path),
+            }
+        };
+        // A pane with no socket export names no daemon: hand over anyway.
+        if sockets.iter().any(Option::is_some) && !sockets.iter().flatten().any(|s| own(s)) {
+            return None;
+        }
+        Some(env("PAR_MUX_PANE_ID").and_then(|id| id.strip_prefix('%')?.parse().ok()))
     }
 
     /// The unix detach: nested refusal, the macOS app hand-off, then the
@@ -1327,6 +1406,125 @@ impl Serving {
         served?;
         Ok(std::process::ExitCode::SUCCESS)
     }
+}
+
+/// What the successor of an in-pane restart reports once the stop worked.
+#[cfg(unix)]
+const HANDOVER_STOPPED: &str = "stopped";
+
+/// The successor's end of the line back to the pane it left.
+#[cfg(unix)]
+struct HandoverReport(std::fs::File);
+
+#[cfg(unix)]
+impl HandoverReport {
+    fn send(mut self, outcome: &str) {
+        use std::io::Write as _;
+        // The pane is normally gone by now, and then nobody is listening.
+        let _ = self.0.write_all(outcome.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+enum Handover {
+    /// The process in the pane, with its exit code.
+    Caller(std::process::ExitCode),
+    /// The process that carries the restart on, outside the pane.
+    Successor(HandoverReport),
+}
+
+/// Fork the process that finishes an in-pane restart into its own session,
+/// logging to `log`. The caller stays until the stop is over: as a pane's own
+/// command, leaving earlier would close the pane before the final save.
+/// Must run while the process is single-threaded, as [`fork_daemon`] must.
+#[cfg(unix)]
+fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
+    use nix::unistd::{fork, setsid, ForkResult};
+    use std::io::Read as _;
+
+    // Close-on-exec, so a successor that execs the app launcher lets go.
+    let (read, write) = std::io::pipe()?;
+    eprintln!(
+        "par-mux: restarting from inside a pane; the restart continues in the background, \
+         logging to {}",
+        log.display()
+    );
+    // SAFETY: no serving thread exists yet (see the doc comment).
+    match unsafe { fork() }.map_err(std::io::Error::from)? {
+        ForkResult::Child => {
+            drop(read);
+            setsid().map_err(std::io::Error::from)?;
+            // Before anything prints: the pane's terminal is about to go.
+            service_stdio(Some(log))?;
+            let write = std::os::fd::OwnedFd::from(write);
+            Ok(Handover::Successor(HandoverReport(write.into())))
+        }
+        ForkResult::Parent { .. } => {
+            drop(write);
+            let mut outcome = String::new();
+            std::io::BufReader::new(read).read_to_string(&mut outcome)?;
+            if outcome == HANDOVER_STOPPED {
+                return Ok(Handover::Caller(std::process::ExitCode::SUCCESS));
+            }
+            eprintln!("par-mux: restart failed: {outcome}; see {}", log.display());
+            Ok(Handover::Caller(std::process::ExitCode::FAILURE))
+        }
+    }
+}
+
+/// Whether this process is the pane's own command rather than a job typed at
+/// its shell: a job-control shell gives each job its own process group.
+#[cfg(unix)]
+fn runs_as_pane_command() -> bool {
+    use std::os::fd::AsRawFd as _;
+    let Ok(tty) = std::fs::File::open("/dev/tty") else {
+        return false;
+    };
+    // SAFETY: `tty` is open, and getpgrp cannot fail.
+    unsafe { libc::tcgetsid(tty.as_raw_fd()) == libc::getpgrp() }
+}
+
+/// Make the saved `pane` come back as a plain shell. A pane an agent runs in
+/// keeps its launch command.
+#[cfg(unix)]
+fn restore_as_shell(state_path: &std::path::Path, pane: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    fn edit(value: &mut serde_json::Value, pane: u32) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if map.contains_key("spawn_command")
+                    && map.get("id").and_then(serde_json::Value::as_u64) == Some(pane.into())
+                    && map.get("agent_session").is_none_or(|agent| agent.is_null())
+                {
+                    map.insert("spawn_command".into(), serde_json::Value::Null);
+                    map.remove("restore_start_command");
+                }
+                map.values_mut().for_each(|child| edit(child, pane));
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|i| edit(i, pane)),
+            _ => {}
+        }
+    }
+
+    // Held across the edit: it is free once the old daemon has exited.
+    let _lock = par_mux::mux::persist::acquire_state_lock(state_path)?;
+    let bytes = match std::fs::read(state_path) {
+        // A new state directory has no pane to edit.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read?,
+    };
+    // A deeply split layout nests past serde_json's default limit.
+    let mut json = serde_json::Deserializer::from_slice(&bytes);
+    json.disable_recursion_limit();
+    let mut state: serde_json::Value = serde::Deserialize::deserialize(&mut json)?;
+    edit(&mut state, pane);
+    let dir = state_path.parent().unwrap_or(std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&serde_json::to_vec(&state)?)?;
+    file.as_file().sync_all()?;
+    file.persist(state_path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// The outcome of [`fork_daemon`] for the caller.
@@ -1998,6 +2196,8 @@ mod detached_start_tests {
             eff: config::resolve(&Default::default(), &Default::default()),
             state_dir_pinned: false,
             state_path: "/unused/pm-026.state.json".into(),
+            #[cfg(unix)]
+            handed_over: false,
         }
     }
 
