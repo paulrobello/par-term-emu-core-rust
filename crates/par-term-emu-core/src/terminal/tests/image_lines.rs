@@ -381,3 +381,137 @@ fn a_default_resize_moves_each_screens_images_with_its_own_lines() {
     term.process(b"\x1b[?1049l");
     assert_eq!(rows(&term), text_rows(&term, 'Q'));
 }
+
+/// Without images, a default-mode reflow gives the cursor, saved cursor,
+/// history length and text it gave before images counted as content.
+#[test]
+fn a_default_reflow_without_images_is_unchanged() {
+    const TEXTS: &[&str] = &[
+        "",
+        "0123456789",
+        "0123456789\r\n0123456789\r\n\r\n",
+        "0123456789abcdefghijKLMNOPQRSTuvwxyz",
+        "ab\r\n\r\n\r\n\r\ncd\r\n\r\n",
+        "漢字漢字漢字漢字\r\nxy漢",
+        "\x1b[41mabc\x1b[K\x1b[0m\r\n\x1b[44m\x1b[K\x1b[0m\r\n",
+        "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng",
+    ];
+    // FNV-1a over every outcome.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for (text, cap) in TEXTS.iter().flat_map(|t| [50, 3, 0].map(|cap| (t, cap))) {
+        for (row, saved) in [(1, 1), (1, 4), (3, 2), (4, 4)] {
+            for (cols, rows) in [(5, 4), (8, 4), (20, 4), (5, 2), (20, 1), (3, 8), (13, 3)] {
+                let mut term = Terminal::with_scrollback(10, 4, cap);
+                term.process(text.as_bytes());
+                term.process(format!("\x1b[{saved};7H\x1b7\x1b[{row};3H").as_bytes());
+                term.resize(cols, rows);
+                let grid = term.grid();
+                let lines: Vec<String> = (0..grid.scrollback_len())
+                    .map(|i| grid.scrollback_line(i).unwrap())
+                    .chain((0..grid.rows()).map(|y| grid.row(y).unwrap()))
+                    .map(|line| line.iter().map(|cell| cell.c).collect())
+                    .collect();
+                let cursor = (term.cursor().col, term.cursor().row);
+                term.process(b"\x1b8");
+                let restored = (term.cursor().col, term.cursor().row);
+                let outcome = format!(
+                    "{cursor:?}{restored:?}{}{lines:?}",
+                    term.grid().scrollback_len()
+                );
+                for byte in outcome.bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+    }
+    assert_eq!(hash, 0x39b1_59ef_e73d_e1c3, "{hash:#x}");
+}
+
+const FULL: &str = "0123456789";
+
+/// A 3-column image of `height` rows at the cursor; `keys` adds to it.
+fn tall(height: usize, keys: &str) -> String {
+    format!("\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2,c=3,r={height}{keys};/wAA/w==\x1b\\")
+}
+
+/// 10x4 with `before` printed, then resized to `cols`x`rows`.
+fn resized(before: &str, cap: usize, cols: usize, rows: usize) -> Terminal {
+    let mut term = Terminal::with_scrollback(10, 4, cap);
+    term.process(before.as_bytes());
+    term.resize(cols, rows);
+    term
+}
+
+/// The blank rows an image covers count as content in a default-mode reflow:
+/// the lines above scroll into history and the image stays on screen.
+#[test]
+fn a_default_reflow_keeps_a_covered_blank_row_on_screen() {
+    let held = "\x1b[4;1H".to_string();
+    let cursor_on_it = format!("{FULL}{held}{}", tall(1, ",C=1"));
+    let two_lines = format!("{FULL}\r\n{FULL}\r\n\r\n{}", tall(1, ",C=1"));
+    let normal = format!("{FULL}\r\n{FULL}\r\n{}", tall(1, ""));
+    let three = format!("{FULL}\x1b[2;1H{}", tall(3, ",C=1"));
+    // (input, cols, rows, image (row, hidden rows), history, row once widened:
+    // a line whose two rows are both on screen joins again)
+    for (input, cols, rows, spot, history, widened) in [
+        (&cursor_on_it, 5, 4, (3, 0), 1, 3),
+        (&two_lines, 5, 4, (3, 0), 2, 2),
+        (&normal, 5, 4, (3, 0), 1, 2),
+        (&three, 5, 4, (1, 0), 1, 1),
+        (&three, 5, 2, (0, 1), 3, 0),
+    ] {
+        for cap in [50, 0] {
+            let mut term = resized(input, cap, cols, rows);
+            let case = format!("{input:?} {cols}x{rows} cap {cap}");
+            assert_eq!(spots(&term), [spot], "{case}");
+            let kept = history.min(cap);
+            assert_eq!(term.grid().scrollback_len(), kept, "{case}");
+            // Widening pulls nothing back.
+            term.resize(10, rows);
+            assert_eq!(spots(&term), [(widened, spot.1)], "{case} widened");
+        }
+        let mut term = Terminal::with_scrollback(10, 4, 50);
+        term.process(input.as_bytes());
+        term.process(b"\x1b[?1049h");
+        term.resize(cols, rows);
+        term.process(b"\x1b[?1049l");
+        assert_eq!(spots(&term), [spot], "{input:?} {cols}x{rows} alternate");
+    }
+    let term = resized(&two_lines, 50, 5, 4);
+    assert_eq!(term.cursor().row, 3);
+}
+
+/// Rows split above an image and joined under it, down to one row.
+#[test]
+fn a_default_reflow_pads_under_an_image_past_the_text() {
+    let input = format!("{FULL}{FULL}\x1b[1;1H{}", tall(4, ",C=1"));
+    let term = resized(&input, 50, 20, 1);
+    assert_eq!(spots(&term), [(0, 3)]);
+    assert_eq!(term.grid().scrollback_len(), 3);
+}
+
+/// Text below an image, or an image on the alternate screen only, leaves the
+/// reflowed text as it is without the image.
+#[test]
+fn an_image_over_no_extra_rows_leaves_the_reflowed_text_alone() {
+    let image = tall(2, ",C=1");
+    let below = [format!("{FULL}\r\n"), format!("\r\n\r\n{FULL}\x1b[2;3H")];
+    let alternate = [
+        format!("{FULL}\x1b[?1049h\x1b[3;1H"),
+        "\x1b[?1049l".to_string(),
+    ];
+    for [before, after] in [below, alternate] {
+        for (cols, rows) in [(5, 4), (5, 2), (8, 3)] {
+            let with = resized(&format!("{before}{image}{after}"), 50, cols, rows);
+            let without = resized(&format!("{before}{after}"), 50, cols, rows);
+            let case = format!("{before:?} {cols}x{rows}");
+            let text = |t: &Terminal| (t.content(), t.cursor().col, t.cursor().row);
+            assert_eq!(text(&with), text(&without), "{case}");
+            assert_eq!(
+                with.grid().scrollback_len(),
+                without.grid().scrollback_len(),
+                "{case}"
+            );
+        }
+    }
+}

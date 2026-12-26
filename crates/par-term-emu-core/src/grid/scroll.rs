@@ -300,7 +300,7 @@ impl Grid {
     /// keeps the cursor's line. Every visible row is marked damaged. A no-op when the size is unchanged or either
     /// dimension is zero.
     pub fn resize(&mut self, cols: usize, rows: usize) {
-        self.resize_inner(cols, rows, None, &mut false);
+        self.resize_inner(cols, rows, None, &mut false, &[]);
     }
 
     /// [`Grid::resize`] for a screen with a cursor, which follows its text
@@ -322,7 +322,7 @@ impl Grid {
         rows: usize,
         positions: &mut ScreenPositions,
     ) {
-        self.resize_inner(cols, rows, Some(positions), &mut false);
+        self.resize_inner(cols, rows, Some(positions), &mut false, &[]);
     }
 
     /// [`Grid::resize_with_cursor`] for a saved cursor that may hold a
@@ -330,14 +330,18 @@ impl Grid {
     /// comes back saying whether it still does; otherwise it is left as it
     /// was. After a reflow, returns the row each old screen row's first cell
     /// moved to, negative for one that left the screen at the top.
+    ///
+    /// `covered` holds `(row, rows)` spans something besides text occupies;
+    /// a reflow counts them as content, so they stay on the screen.
     pub(crate) fn resize_with_saved_wrap(
         &mut self,
         cols: usize,
         rows: usize,
         positions: &mut ScreenPositions,
         saved_wrap: &mut bool,
+        covered: &[(usize, usize)],
     ) -> Option<Vec<isize>> {
-        self.resize_inner(cols, rows, Some(positions), saved_wrap)
+        self.resize_inner(cols, rows, Some(positions), saved_wrap, covered)
     }
 
     fn resize_inner(
@@ -346,6 +350,7 @@ impl Grid {
         rows: usize,
         positions: Option<&mut ScreenPositions>,
         saved_wrap: &mut bool,
+        covered: &[(usize, usize)],
     ) -> Option<Vec<isize>> {
         if self.cols == cols && self.rows == rows {
             return None;
@@ -391,16 +396,8 @@ impl Grid {
         // their original widths — resizing cost is bounded by the viewport
         // rows, never the scrollback. (`Grid::resize_xterm` is the other
         // way: the scrollback and the screen reflow as one buffer.)
-        let old_cols = self.cols;
-        let old_rows = self.rows;
-        let (moved, moved_rows) = self.reflow_main_grid(
-            old_cols,
-            old_rows,
-            cols,
-            rows,
-            positions.as_deref(),
-            saved_wrap,
-        );
+        let (moved, moved_rows) =
+            self.reflow_main_grid(cols, rows, positions.as_deref(), saved_wrap, covered);
         self.reset_damage_for_resize();
         if let (Some(positions), Some(moved)) = (positions, moved) {
             *positions = moved;
@@ -437,13 +434,13 @@ impl Grid {
     /// ([`Grid::resize_with_cursor`]).
     fn reflow_main_grid(
         &mut self,
-        old_cols: usize,
-        old_rows: usize,
         new_cols: usize,
         new_rows: usize,
         positions: Option<&ScreenPositions>,
         saved_wrap: &mut bool,
+        covered: &[(usize, usize)],
     ) -> (Option<ScreenPositions>, Vec<isize>) {
+        let (old_cols, old_rows) = (self.cols, self.rows);
         let positions = positions.copied();
         let tracked = positions.map(|positions| {
             [
@@ -524,10 +521,19 @@ impl Grid {
             }
         }
 
-        let effective_lines = last_content_line.max(1);
-        let excess_lines = effective_lines.saturating_sub(new_rows);
         // A blank last row that says it wraps belongs to no line.
         moved_rows.resize(old_rows, all_wrapped.len() as isize);
+        let effective_lines = covered
+            .iter()
+            .filter_map(|&(row, rows)| Some(*moved_rows.get(row)? as usize + rows))
+            .fold(last_content_line.max(1), usize::max);
+        // A span can reach past the last reflowed line.
+        if effective_lines > all_wrapped.len() {
+            all_cells.resize(effective_lines * new_cols, Cell::default());
+            all_wrapped.resize(effective_lines, false);
+            all_used.resize(effective_lines, 0);
+        }
+        let excess_lines = effective_lines.saturating_sub(new_rows);
         for row in &mut moved_rows {
             *row -= excess_lines as isize;
         }

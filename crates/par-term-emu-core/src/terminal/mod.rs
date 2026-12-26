@@ -643,9 +643,14 @@ impl Terminal {
             let history = self.grid.scrollback_len();
             let same_width = cols == self.grid.cols();
             let mut saved_wrap = self.saved_state[0].saved_dec.pending_wrap;
-            let moved_rows =
-                self.grid
-                    .resize_with_saved_wrap(cols, rows, &mut positions, &mut saved_wrap);
+            let covered = self.graphics.graphics_store.primary_rows(old_rows);
+            let moved_rows = self.grid.resize_with_saved_wrap(
+                cols,
+                rows,
+                &mut positions,
+                &mut saved_wrap,
+                &covered,
+            );
             self.scroll_images_off(PlacementBuffer::Primary, pushed, old_rows, history);
             if let Some(moved_rows) = moved_rows {
                 self.reflow_images(&moved_rows);
