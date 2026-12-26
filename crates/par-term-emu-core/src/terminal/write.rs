@@ -471,7 +471,7 @@ impl Terminal {
                     debug::log_scroll("newline-at-scroll-bottom", top, bottom, 1);
                     super::damage::row_operation_ctx(self)
                         .scroll
-                        .scroll_region_up_tracked(1, top, bottom);
+                        .feed_region_up_tracked(1, top, bottom);
                     // Cursor stays at scroll_region_bottom per VT spec
                 } else {
                     // Not at scroll region bottom, or outside region - just move cursor down

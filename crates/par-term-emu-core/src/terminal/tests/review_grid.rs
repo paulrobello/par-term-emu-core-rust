@@ -414,3 +414,36 @@ fn a_reflow_leaves_no_pending_wrap_without_autowrap() {
     term.process(b"X");
     assert_eq!(term.export_text().trim_end(), "012345678X");
 }
+
+/// R3-085: a line feed or SU that scrolls a region whose last row wraps into
+/// the row below it ends that wrap.
+#[test]
+fn scrolling_a_region_ends_the_wrap_out_of_its_last_row() {
+    // (region top, region bottom), 1-based: the text starts on the bottom row
+    for (top, bottom) in [(1, 2), (2, 3)] {
+        let at = format!("\x1b[{bottom};1H");
+        for (name, seq) in [
+            ("LF", format!("{at}\n")),
+            ("IND", format!("{at}\x1bD")),
+            ("NEL", format!("{at}\x1bE")),
+            ("SU", "\x1b[S".to_string()),
+            ("SU 9", "\x1b[9S".to_string()),
+        ] {
+            let mut term = Terminal::with_scrollback(10, 5, 50);
+            term.process(format!("{at}0123456789ABC\x1b[{top};{bottom}r{seq}").as_bytes());
+            let grid = term.grid();
+            for row in 0..bottom {
+                assert!(
+                    !grid.is_line_wrapped(row),
+                    "{name} {top};{bottom} row {row}"
+                );
+            }
+            for line in 0..grid.scrollback_len() {
+                assert!(
+                    !grid.is_scrollback_wrapped(line),
+                    "{name} {top};{bottom} history {line}"
+                );
+            }
+        }
+    }
+}

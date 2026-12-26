@@ -149,7 +149,7 @@ fn handle_index(
                 let scroll_top = margins.scroll_region_top;
                 let scroll_bottom = margins.scroll_region_bottom;
                 debug::log_scroll("ind-at-scroll-bottom", scroll_top, scroll_bottom, 1);
-                ctx.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+                ctx.feed_region_up_tracked(1, scroll_top, scroll_bottom);
             }
         }
         b'E' => {
@@ -168,7 +168,7 @@ fn handle_index(
                 let scroll_top = margins.scroll_region_top;
                 let scroll_bottom = margins.scroll_region_bottom;
                 debug::log_scroll("nel-at-scroll-bottom", scroll_top, scroll_bottom, 1);
-                ctx.scroll_region_up_tracked(1, scroll_top, scroll_bottom);
+                ctx.feed_region_up_tracked(1, scroll_top, scroll_bottom);
             }
             // After the index, which looks at the column it started from
             cursor.col = margins.return_col(cursor.col, origin_mode);

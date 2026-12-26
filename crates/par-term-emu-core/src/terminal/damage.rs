@@ -88,6 +88,18 @@ impl ScrollCtx<'_> {
         self.rows.scan.triggers.shift_pending(false, n, top, bottom);
     }
 
+    /// [`ScrollCtx::scroll_region_up_tracked`] for a line feed or SU. The
+    /// region's last row moves away from a continuation below the region, so
+    /// its wrap ends. An autowrap scrolls without this: it has just marked
+    /// that row, and the continuation follows it. A scroll of margin columns
+    /// moves no whole row.
+    pub(super) fn feed_region_up_tracked(&mut self, n: usize, top: usize, bottom: usize) {
+        if self.rows.columns.is_none() && n > 0 && self.rows.grid.is_line_wrapped(bottom) {
+            self.rows.grid.set_line_wrapped(bottom, false);
+        }
+        self.scroll_region_up_tracked(n, top, bottom);
+    }
+
     /// Scroll the active region down, preserving graphics and pending trigger rows.
     pub(super) fn scroll_region_down_tracked(&mut self, n: usize, top: usize, bottom: usize) {
         if self.rows.scroll_columns(n, top, bottom, false) {
