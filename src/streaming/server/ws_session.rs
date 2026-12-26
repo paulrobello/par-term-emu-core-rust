@@ -787,6 +787,8 @@ fn ws_close_code_for(err: &str) -> Option<(u16, &'static str)> {
 pub(super) fn refusal_reason(error: &StreamingError) -> String {
     match error {
         StreamingError::InvalidPreset(name) => format!("unknown preset '{name}'"),
+        StreamingError::MaxClientsReached => "session is full".to_string(),
+        StreamingError::MaxSessionsReached => "session limit reached".to_string(),
         other => dial_failure_reason(&other.to_string()),
     }
 }
@@ -802,8 +804,6 @@ fn dial_failure_reason(raw: &str) -> String {
         "mux pane does not exist".to_string()
     } else if raw.contains("is out of range") {
         "session id is out of range".to_string()
-    } else if raw.contains("Max clients") {
-        "session is full".to_string()
     } else if raw.contains("Connection refused")
         || raw.contains("No such file or directory")
         || raw.contains("cannot connect")
@@ -854,6 +854,19 @@ mod close_and_refusal_tests {
         );
     }
 
+    /// R3-060: each cap is named.
+    #[test]
+    fn each_cap_has_its_own_refusal_reason() {
+        assert_eq!(
+            refusal_reason(&StreamingError::MaxClientsReached),
+            "session is full"
+        );
+        assert_eq!(
+            refusal_reason(&StreamingError::MaxSessionsReached),
+            "session limit reached"
+        );
+    }
+
     /// IMP-002: a refused dial carries a short client-facing reason.
     #[test]
     fn dial_refusals_map_to_short_reasons() {
@@ -872,10 +885,6 @@ mod close_and_refusal_tests {
         assert_eq!(
             dial_failure_reason("Server error: mux session 'pane-0': version on /tmp/x.sock: no reply to \"version\" within 4.99s"),
             "mux daemon unresponsive"
-        );
-        assert_eq!(
-            dial_failure_reason("Max clients reached"),
-            "session is full"
         );
     }
 }
