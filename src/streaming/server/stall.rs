@@ -6,7 +6,7 @@ use super::*;
 use http2_idle::Http2Activity;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
@@ -25,16 +25,23 @@ const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
 /// so one large frame would show no progress until the peer had drained it.
 const MAX_SOCKET_WRITE: usize = 64 * 1024;
 
-/// Bytes a connection's socket has accepted so far.
+/// Bytes a connection's socket has accepted so far, and whether it refused
+/// the last write.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Progress(Arc<AtomicU64>);
+pub(super) struct Progress(Arc<AtomicU64>, Arc<AtomicBool>);
 
 impl Progress {
     pub(super) fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// Output is waiting for the peer to read what was sent before it.
+    pub(super) fn blocked(&self) -> bool {
+        self.1.load(Ordering::Relaxed)
+    }
+
     fn add(&self, written: &Poll<std::io::Result<usize>>) {
+        self.1.store(written.is_pending(), Ordering::Relaxed);
         if let Poll::Ready(Ok(n)) = written {
             self.0.fetch_add(*n as u64, Ordering::Relaxed);
         }

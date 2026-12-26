@@ -231,6 +231,9 @@ impl StreamingServer {
             }
             None => static_routes,
         };
+        let stall_limit = super::stall::send_stall_limit(
+            super::ws_session::Keepalive::new(self.config.keepalive_interval).deadline(),
+        );
         api_routes
             .merge(static_routes)
             .with_state(self.clone())
@@ -240,7 +243,9 @@ impl StreamingServer {
                 async move { add_security_headers(req, next, &csp).await }
             }))
             // Outermost, so that a refused request counts too.
-            .layer(axum::middleware::from_fn(super::http2_idle::track))
+            .layer(axum::middleware::from_fn(move |req, next| {
+                super::http2_idle::track(stall_limit, req, next)
+            }))
     }
 
     /// Start server with HTTP static file serving using Axum
