@@ -2797,7 +2797,13 @@ macro_rules! impl_terminal_screenshot_methods {
                     (
                         t.bold_brightening(),
                         t.default_bg().to_rgb(),
-                        t.render_snapshot(scrollback_offset),
+                        t.render_snapshot_for(
+                            &ScreenshotConfig {
+                                include_scrollback,
+                                ..Default::default()
+                            },
+                            scrollback_offset,
+                        ),
                     )
                 };
 
@@ -2976,7 +2982,7 @@ macro_rules! impl_terminal_screenshot_methods {
                 let cfg = config.to_screenshot_config()?;
                 let snap = {
                     let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
-                    t.render_snapshot(scrollback_offset)
+                    t.render_snapshot_for(&cfg, scrollback_offset)
                 };
                 $crate::python_bindings::common::render_snapshot_detached(py, &snap, cfg)
             }

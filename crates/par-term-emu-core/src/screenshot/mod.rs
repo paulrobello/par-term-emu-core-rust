@@ -12,6 +12,8 @@ mod formats;
 mod renderer;
 mod shaper;
 mod snapshot;
+#[cfg(test)]
+pub(crate) use snapshot::CAPTURED_HISTORY;
 mod utils;
 
 pub use config::{ImageFormat, ScreenshotConfig, SixelRenderMode};

@@ -3728,3 +3728,42 @@ fn a_forked_process_does_not_report_a_live_child_as_exited() {
     assert_eq!(libc::WEXITSTATUS(status), 0, "the fork reported an exit");
     assert_eq!(session.try_wait().expect("try_wait"), None);
 }
+
+/// A default screenshot copies no history while it holds the terminal lock.
+#[cfg(feature = "screenshot")]
+#[test]
+fn a_screenshot_copies_history_only_when_it_draws_it() {
+    use crate::screenshot::{ScreenshotConfig, CAPTURED_HISTORY};
+
+    let session = PtySession::new(20, 4, 100);
+    session
+        .terminal()
+        .write()
+        .process("line\r\n".repeat(50).as_bytes());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("shot.png");
+    let render = |include_scrollback: bool| {
+        let config = ScreenshotConfig {
+            include_scrollback,
+            ..ScreenshotConfig::default()
+        };
+        CAPTURED_HISTORY.set(usize::MAX);
+        let bytes = session.screenshot(config.clone(), 0).expect("screenshot");
+        let copied = CAPTURED_HISTORY.replace(usize::MAX);
+        session
+            .screenshot_to_file(&path, config, 0)
+            .expect("screenshot_to_file");
+        assert_eq!(CAPTURED_HISTORY.get(), copied);
+        // The height of a PNG is bytes 20..24.
+        (
+            copied,
+            u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
+        )
+    };
+
+    let (copied, screen_height) = render(false);
+    assert_eq!(copied, 0);
+    let (copied, full_height) = render(true);
+    assert_eq!(copied, session.terminal().read().grid().scrollback_len());
+    assert!(full_height > screen_height * 5);
+}

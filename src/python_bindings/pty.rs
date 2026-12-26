@@ -1871,6 +1871,37 @@ mod gil_tests {
         });
     }
 
+    /// A screenshot copies only the history it draws. The snapshot is not
+    /// visible from here, so this pins the call the bindings make;
+    /// `include_scrollback` still draws the history.
+    #[test]
+    fn a_screenshot_asks_only_for_the_history_it_draws() {
+        let source = include_str!("common.rs");
+        assert!(!source.contains(".render_snapshot(scrollback_offset)"));
+        assert_eq!(source.matches(".render_snapshot_for(").count(), 2);
+
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 4, 100).expect("terminal")).expect("object");
+            term.get()
+                .term_mut()
+                .process("line\r\n".repeat(50).as_bytes());
+            // The height of a PNG is bytes 20..24.
+            let height = |include_scrollback: bool| -> u32 {
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs
+                    .set_item("include_scrollback", include_scrollback)
+                    .expect("kwargs");
+                let bytes: Vec<u8> = term
+                    .call_method(py, "screenshot", (), Some(&kwargs))
+                    .and_then(|bytes| bytes.extract(py))
+                    .expect("screenshot");
+                u32::from_be_bytes(bytes[20..24].try_into().unwrap())
+            };
+            assert!(height(true) > height(false) * 5);
+        });
+    }
+
     /// BINDINGS-11: SIGINT ends `wait_for_text()` and `wait_for_update()`
     /// long before their timeout.
     #[test]
