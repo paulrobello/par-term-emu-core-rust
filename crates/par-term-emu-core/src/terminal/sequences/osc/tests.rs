@@ -2396,3 +2396,29 @@ fn osc133_c_keeps_semicolons_in_the_command() {
         );
     }
 }
+
+/// R3-043: semantic-prompt options are not the command; `cmdline_url=` and
+/// `cmdline=` carry it.
+#[test]
+fn osc133_c_reads_options_instead_of_reporting_them() {
+    for (tail, want) in [
+        (";cmdline_url=echo%20hi", Some("echo hi")),
+        (
+            ";cmdline_url=echo%20a%3B%20b%C3%A9;aid=1",
+            Some("echo a; b\u{e9}"),
+        ),
+        (";aid=7;cmdline=ls -l", Some("ls -l")),
+        // Control characters do not come back through the encoding.
+        (";cmdline_url=a%1B%5Bm%0Ab", Some("a[m b")),
+        (";cmdline_url=100%", Some("100%")),
+        (";cmdline_url=", None),
+        (";aid=123", None),
+        (";special_key=1;click_events=1", None),
+        // Anything else is the command as sent.
+        (";FOO=1 make", Some("FOO=1 make")),
+        (";x=1; echo $x", Some("x=1; echo $x")),
+        (";k=1 ./run", Some("k=1 ./run")),
+    ] {
+        assert_eq!(command_after(tail).as_deref(), want, "{tail:?}");
+    }
+}

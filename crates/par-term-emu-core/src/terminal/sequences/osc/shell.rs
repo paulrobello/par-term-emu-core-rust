@@ -205,6 +205,48 @@ fn close_open_zone(
     });
 }
 
+/// The command named by the text of `133;C`. The text is the command itself,
+/// unless it is a list of semantic-prompt options, where only `cmdline_url=`
+/// (percent-encoded; fish 4 sends it) and `cmdline=` name one.
+fn osc133_command(text: &str) -> Option<String> {
+    // An option value is one token, so `k=1 ./run` stays a command.
+    let is_option = |field: &str| {
+        field.is_empty()
+            || field.split_once('=').is_some_and(|(key, value)| {
+                matches!(
+                    key,
+                    "aid" | "cl" | "k" | "err" | "redraw" | "special_key" | "click_events"
+                ) && !value.contains(char::is_whitespace)
+            })
+    };
+    let mut at = 0;
+    for field in text.split(';') {
+        if let Some(value) = field.strip_prefix("cmdline_url=") {
+            return printable_command(&percent_decode_str(value).decode_utf8_lossy());
+        }
+        // Unencoded, so its own `;` belong to it.
+        if let Some(value) = text[at..].strip_prefix("cmdline=") {
+            return printable_command(value);
+        }
+        if !is_option(field) {
+            return (!text.is_empty()).then(|| text.to_string());
+        }
+        at += field.len() + 1;
+    }
+    None
+}
+
+/// Drop the control characters an encoding can smuggle into a command.
+fn printable_command(command: &str) -> Option<String> {
+    let clean: String = command
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
 /// OSC 133 shell-integration markers (A prompt start, B command start,
 /// C command executed, D command finished): updates shell-integration state,
 /// opens/closes semantic zones on the primary grid, and publishes the
@@ -308,9 +350,9 @@ fn handle_osc133(
                 // follows its 16th parameter).
                 if params.len() > 2 {
                     if let Ok(cmd) = std::str::from_utf8(&params[2..].join(&b';')) {
-                        match cmd.trim() {
-                            "" => shell_state.shell_integration.clear_command(),
-                            cmd => shell_state.shell_integration.set_command(cmd.to_string()),
+                        match osc133_command(cmd.trim()) {
+                            Some(cmd) => shell_state.shell_integration.set_command(cmd),
+                            None => shell_state.shell_integration.clear_command(),
                         }
                     }
                 }
