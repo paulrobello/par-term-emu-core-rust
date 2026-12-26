@@ -1,7 +1,6 @@
 //! Listeners: the HTTP/HTTPS app and the WebSocket-only accept loops.
 
 use super::*;
-use std::future::IntoFuture;
 
 /// An accepted WebSocket with the request's query string, or why not.
 type WsAccept<'s, S> = std::result::Result<
@@ -63,6 +62,29 @@ where
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         let _ = stream.write_all(response.as_bytes()).await;
         let _ = stream.flush().await;
+    })
+    .await;
+}
+
+/// Answer 503, then close. The request is drained first for a moment: a
+/// close with unread input resets the connection and can lose the reply.
+#[cfg(feature = "streaming")]
+async fn refuse_full<S>(stream: &mut S)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    write_http_refusal(stream, 503, "Service Unavailable", "server full").await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let _ = stream.shutdown().await;
+        let mut sink = [0u8; 1024];
+        let mut left = 64 * 1024;
+        while left > 0 {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => left -= n.min(left),
+            }
+        }
     })
     .await;
 }
@@ -155,7 +177,8 @@ impl StreamingServer {
                 },
             ))
             .layer(axum::middleware::from_fn_with_state(
-                StaticHostGuard::from_bind_addr(&self.addr),
+                StaticHostGuard::from_bind_addr(&self.addr)
+                    .admitting(self.config.allowed_origins.as_deref()),
                 static_host_guard_middleware,
             ));
         let cookie_server = Arc::clone(self);
@@ -229,31 +252,13 @@ impl StreamingServer {
         self.spawn_default_broadcaster();
         self.spawn_idle_reaper();
 
-        let app = self.build_http_app();
-
-        let listener = tokio_listener(pre_bound, &self.addr).await?;
-
-        // Graceful shutdown closes the listener at once and ends keep-alive
-        // on open connections; the grace bounds a connection that never
-        // finishes its request.
-        let signal = Arc::clone(&self);
-        let app = app.layer(axum::middleware::from_fn(stall::peer_info_middleware));
-        let serve = axum::serve(
-            stall::ProgressListener(listener),
-            app.into_make_service_with_connect_info::<stall::PeerInfo>(),
-        )
-        .with_graceful_shutdown(async move { signal.shutdown_requested().await })
-        .into_future();
-        tokio::select! {
-            result = serve => result
-                .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))?,
-            _ = async {
-                self.shutdown_requested().await;
-                tokio::time::sleep(HTTP_SHUTDOWN_GRACE).await;
-            } => {}
-        }
-
-        Ok(())
+        let handle = axum_server::Handle::new();
+        let service = self
+            .build_http_app()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let server = self.http_server(pre_bound, handle.clone()).await?;
+        let serve = server.acceptor(stall::ProgressAcceptor).serve(service);
+        self.serve_until_shutdown(handle, serve).await
     }
 
     /// Start server with HTTPS/TLS static file serving using Axum
@@ -279,8 +284,6 @@ impl StreamingServer {
         self.spawn_default_broadcaster();
         self.spawn_idle_reaper();
 
-        let app = self.build_http_app();
-
         // Build TLS config for axum-server
         let rustls_config = RustlsConfig::from_der(
             tls_config.certs.iter().map(|c| c.to_vec()).collect(),
@@ -289,39 +292,66 @@ impl StreamingServer {
         .await
         .map_err(|e| StreamingError::ServerError(format!("Failed to create TLS config: {}", e)))?;
 
-        // Start HTTPS server: on the bootstrap-bound listener (ST-023) when
-        // handed one, otherwise bind `addr`.
         let handle = axum_server::Handle::new();
-        let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-        let signal = Arc::clone(&self);
-        let stop = handle.clone();
-        let stopper = async move {
-            signal.shutdown_requested().await;
-            stop.graceful_shutdown(Some(HTTP_SHUTDOWN_GRACE));
+        let service = self
+            .build_http_app()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        let server = self.http_server(pre_bound, handle.clone()).await?;
+        let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(rustls_config)
+            .acceptor(stall::ProgressAcceptor);
+        let serve = server.acceptor(acceptor).serve(service);
+        self.serve_until_shutdown(handle, serve).await
+    }
+
+    /// The HTTP(S) server on the bootstrap-bound listener (ST-023) when
+    /// handed one, otherwise bound to `addr`, which resolves a host name.
+    ///
+    /// A client gets `WS_HANDSHAKE_TIMEOUT` to finish a request head: the
+    /// first one with the protocol detection before it, then each later one
+    /// on a kept-alive connection. Neither limit touches a request body or
+    /// an upgraded WebSocket.
+    #[cfg(feature = "streaming")]
+    async fn http_server(
+        &self,
+        pre_bound: Option<std::net::TcpListener>,
+        handle: axum_server::Handle<std::net::SocketAddr>,
+    ) -> Result<axum_server::Server<std::net::SocketAddr>> {
+        let listener = tokio_listener(pre_bound, &self.addr)
+            .await?
+            .into_std()
+            .map_err(|e| {
+                StreamingError::ServerError(format!("Failed to hand over the listener: {}", e))
+            })?;
+        let mut server = axum_server::from_tcp(listener)
+            .map_err(|e| StreamingError::ServerError(format!("Failed to bind: {}", e)))?
+            .first_request_timeout(WS_HANDSHAKE_TIMEOUT)
+            .accept_error_handler(|_peer, e| {
+                log::debug!("[STREAMING] HTTP accept failed: {}", e);
+            })
+            .handle(handle);
+        server
+            .http_builder()
+            .http1()
+            .header_read_timeout(WS_HANDSHAKE_TIMEOUT);
+        Ok(server)
+    }
+
+    /// Serve until shutdown. The listener closes at once; the grace bounds a
+    /// connection that never finishes its request.
+    #[cfg(feature = "streaming")]
+    async fn serve_until_shutdown(
+        &self,
+        handle: axum_server::Handle<std::net::SocketAddr>,
+        serve: impl std::future::Future<Output = std::io::Result<()>>,
+    ) -> Result<()> {
+        let stopper = async {
+            self.shutdown_requested().await;
+            handle.graceful_shutdown(Some(HTTP_SHUTDOWN_GRACE));
             std::future::pending::<()>().await
         };
-        let serve = async move {
-            // Bound like the other modes, which resolve a host name.
-            let listener = tokio_listener(pre_bound, &self.addr)
-                .await?
-                .into_std()
-                .map_err(|e| {
-                    StreamingError::ServerError(format!("Failed to hand over the listener: {}", e))
-                })?;
-            let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(rustls_config)
-                .acceptor(stall::ProgressAcceptor);
-            axum_server::from_tcp(listener)
-                .map_err(|e| {
-                    StreamingError::ServerError(format!("Failed to bind TLS listener: {}", e))
-                })?
-                .acceptor(acceptor)
-                .handle(handle)
-                .serve(service)
-                .await
-                .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e)))
-        };
         tokio::select! {
-            result = serve => result,
+            result = serve => result
+                .map_err(|e| StreamingError::ServerError(format!("Server error: {}", e))),
             _ = stopper => Ok(()),
         }
     }
@@ -397,17 +427,6 @@ impl StreamingServer {
         let upgrade = Arc::new(upgrade);
         loop {
             let (stream, addr) = next_accepted(|| listener.accept()).await;
-            if !self.can_accept_client() {
-                log::warn!(
-                    "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
-                    self.config.max_clients,
-                    label,
-                    addr
-                );
-                let mut stream = stream;
-                write_http_refusal(&mut stream, 503, "Service Unavailable", "server full").await;
-                continue;
-            }
             stall::set_nodelay(&stream);
             crate::debug_info!("STREAMING", "New {} connection from {}", label, addr);
             let server = Arc::clone(&self);
@@ -547,6 +566,24 @@ impl StreamingServer {
                 }
             },
         };
+
+        // Over the cap: refused after the transport handshake, so a TLS
+        // client can read it, and before any password is hashed.
+        if !self.can_accept_client() {
+            log::warn!(
+                "[STREAMING] Max clients reached ({}), rejecting {} connection from {}",
+                self.config.max_clients,
+                label,
+                addr
+            );
+            let mut stream = stream;
+            let evicted = self.admit_handshake();
+            tokio::select! {
+                _ = evicted => {}
+                _ = refuse_full(&mut stream) => {}
+            }
+            return;
+        }
 
         // A password hash is computed before the handshake, whose header
         // callback runs synchronously on a runtime worker.

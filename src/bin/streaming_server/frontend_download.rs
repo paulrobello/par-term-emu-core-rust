@@ -4,6 +4,7 @@
 //! archive attached to a release of this repository and extracts it into the
 //! configured web root.
 
+use crate::bootstrap::escape_ctl;
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use std::fs;
@@ -378,7 +379,7 @@ pub async fn download_frontend(version: &str, web_root: &str, force: bool) -> Re
     // previously extracted frontend unless --force-web-download was passed.
     check_web_root_replaceable(web_root_path, force)?;
     if web_root_path.exists() {
-        println!("Clearing existing web root: {}", web_root);
+        println!("Clearing existing web root: {}", escape_ctl(web_root));
         fs::remove_dir_all(web_root_path)
             .context(format!("Failed to remove existing directory: {}", web_root))?;
     }
@@ -386,7 +387,7 @@ pub async fn download_frontend(version: &str, web_root: &str, force: bool) -> Re
         .context(format!("Failed to create web root directory: {}", web_root))?;
 
     // Extract the tar.gz archive
-    println!("Extracting to: {}", web_root);
+    println!("Extracting to: {}", escape_ctl(web_root));
     let tar_gz = GzDecoder::new(archive_bytes.as_slice());
     let mut archive = Archive::new(tar_gz);
 
@@ -399,7 +400,8 @@ pub async fn download_frontend(version: &str, web_root: &str, force: bool) -> Re
     let file_count = count_files(web_root_path)?;
     println!(
         "Successfully extracted {} files to {}",
-        file_count, web_root
+        file_count,
+        escape_ctl(web_root)
     );
 
     // Verify index.html exists
@@ -407,7 +409,7 @@ pub async fn download_frontend(version: &str, web_root: &str, force: bool) -> Re
     if !index_path.exists() {
         println!("Warning: index.html not found in extracted content");
     } else {
-        println!("Frontend ready at: {}/index.html", web_root);
+        println!("Frontend ready at: {}/index.html", escape_ctl(web_root));
     }
 
     Ok(())

@@ -26,6 +26,9 @@ pub enum StreamingError {
     /// Server error
     ServerError(String),
 
+    /// A session's command could not be started
+    SpawnFailed(String),
+
     /// Terminal error
     TerminalError(String),
 
@@ -70,7 +73,9 @@ impl fmt::Display for StreamingError {
             StreamingError::ClientDisconnected(id) => {
                 write!(f, "Client disconnected: {}", id)
             }
-            StreamingError::ServerError(msg) => write!(f, "Server error: {}", msg),
+            StreamingError::ServerError(msg) | StreamingError::SpawnFailed(msg) => {
+                write!(f, "Server error: {}", msg)
+            }
             StreamingError::TerminalError(msg) => write!(f, "Terminal error: {}", msg),
             StreamingError::InvalidInput(msg) => write!(f, "Invalid input: {}", msg),
             StreamingError::RateLimitExceeded => write!(f, "Rate limit exceeded"),

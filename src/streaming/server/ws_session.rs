@@ -575,6 +575,10 @@ impl StreamingServer {
         // Best-effort: the connection may already be dead on error break paths;
         // when it is (reset / broken pipe), the failure to write the reply is
         // routine too (ST-020) and logs at DEBUG.
+        // RFC 6455 §7.4.1: a client can tell a shutdown from a lost network.
+        if self.shutdown_reason().is_some() {
+            close_code = Some((1001, "server shutting down"));
+        }
         if let Err(e) = client.close(close_code).await {
             let text = e.to_string();
             if text.contains("Connection reset by peer") || text.contains("Broken pipe") {
@@ -787,6 +791,11 @@ fn ws_close_code_for(err: &str) -> Option<(u16, &'static str)> {
 pub(super) fn refusal_reason(error: &StreamingError) -> String {
     match error {
         StreamingError::InvalidPreset(name) => format!("unknown preset '{name}'"),
+        StreamingError::InvalidInput(message) if message == INVALID_SESSION_ID => message.clone(),
+        StreamingError::MaxClientsReached => "session is full".to_string(),
+        StreamingError::MaxSessionsReached => "session limit reached".to_string(),
+        // The OS error inside must not read as a missing daemon socket.
+        StreamingError::SpawnFailed(_) => "the session's command could not be started".to_string(),
         other => dial_failure_reason(&other.to_string()),
     }
 }
@@ -802,8 +811,6 @@ fn dial_failure_reason(raw: &str) -> String {
         "mux pane does not exist".to_string()
     } else if raw.contains("is out of range") {
         "session id is out of range".to_string()
-    } else if raw.contains("Max clients") {
-        "session is full".to_string()
     } else if raw.contains("Connection refused")
         || raw.contains("No such file or directory")
         || raw.contains("cannot connect")
@@ -854,6 +861,31 @@ mod close_and_refusal_tests {
         );
     }
 
+    /// R3-060: each cap is named.
+    #[test]
+    fn each_cap_has_its_own_refusal_reason() {
+        assert_eq!(
+            refusal_reason(&StreamingError::MaxClientsReached),
+            "session is full"
+        );
+        assert_eq!(
+            refusal_reason(&StreamingError::MaxSessionsReached),
+            "session limit reached"
+        );
+    }
+
+    /// R3-111: a program that does not exist is not a daemon fault.
+    #[test]
+    fn a_failed_spawn_is_not_blamed_on_a_daemon() {
+        let error = StreamingError::SpawnFailed(
+            "Failed to spawn shell '/no/such/program': No such file or directory".to_string(),
+        );
+        assert_eq!(
+            refusal_reason(&error),
+            "the session's command could not be started"
+        );
+    }
+
     /// IMP-002: a refused dial carries a short client-facing reason.
     #[test]
     fn dial_refusals_map_to_short_reasons() {
@@ -872,10 +904,6 @@ mod close_and_refusal_tests {
         assert_eq!(
             dial_failure_reason("Server error: mux session 'pane-0': version on /tmp/x.sock: no reply to \"version\" within 4.99s"),
             "mux daemon unresponsive"
-        );
-        assert_eq!(
-            dial_failure_reason("Max clients reached"),
-            "session is full"
         );
     }
 }

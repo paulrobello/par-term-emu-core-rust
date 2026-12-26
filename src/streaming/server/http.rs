@@ -347,14 +347,12 @@ pub(super) async fn api_auth_middleware(
     let auth_header = req
         .headers()
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(|v| v.as_bytes().to_vec());
 
     let x_api_key_header = req
         .headers()
         .get("X-API-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(|v| v.as_bytes().to_vec());
 
     // The backoff is per source (ST-004): the peer IP the listener injected
     // via `into_make_service_with_connect_info` keys the throttle entry.
@@ -366,13 +364,8 @@ pub(super) async fn api_auth_middleware(
     // Check Bearer token against API key
     if let Some(ref expected_key) = auth_config.api_key {
         if let Some(ref auth_value) = auth_header {
-            if let Some(bearer_token) = auth_value.strip_prefix("Bearer ") {
-                if bool::from(
-                    bearer_token
-                        .trim()
-                        .as_bytes()
-                        .ct_eq(expected_key.as_bytes()),
-                ) {
+            if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
+                if bool::from(bearer_token.ct_eq(expected_key.as_bytes())) {
                     auth_throttle.lock().record_success(peer_ip);
                     return next.run(req).await;
                 }
@@ -381,7 +374,7 @@ pub(super) async fn api_auth_middleware(
 
         // Check X-API-Key header
         if let Some(ref key) = x_api_key_header {
-            if bool::from(key.as_bytes().ct_eq(expected_key.as_bytes())) {
+            if bool::from(key.ct_eq(expected_key.as_bytes())) {
                 auth_throttle.lock().record_success(peer_ip);
                 return next.run(req).await;
             }
@@ -472,9 +465,47 @@ pub(super) fn check_ws_origin(origin: Option<&str>, allowed_origins: Option<&[St
         return true;
     };
     match allowed_origins {
-        Some(list) => list.iter().any(|o| o == origin),
+        Some(list) => list
+            .iter()
+            .any(|o| o == origin || normalize_origin(o).as_deref() == Some(origin)),
         None => is_local_origin(origin),
     }
+}
+
+/// An allowlist entry written as a browser sends an origin: trimmed, scheme
+/// and host in lower case, no default port, no trailing slash. `None` for an
+/// entry that is not `scheme://host[:port]`.
+pub fn normalize_origin(entry: &str) -> Option<String> {
+    let (scheme, rest) = entry.trim().split_once("://")?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let scheme = scheme.to_ascii_lowercase();
+    let plain = |c: char| !(c.is_whitespace() || c.is_control() || "/?#@*".contains(c));
+    if scheme.is_empty() || !authority.chars().all(plain) {
+        return None;
+    }
+    let host = host_of_authority(authority);
+    if host.is_empty() {
+        return None;
+    }
+    let host_end = match authority.find(']') {
+        Some(bracket) => bracket + 1,
+        None => host.len(),
+    };
+    let (host, port) = authority.split_at(host_end);
+    let host = host.to_ascii_lowercase();
+    let port = match port.strip_prefix(':') {
+        None | Some("") => None,
+        Some(port) => Some(port.parse::<u16>().ok()?),
+    };
+    let default = match scheme.as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    };
+    Some(match port.filter(|p| Some(*p) != default) {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
 }
 
 /// True if `origin` (e.g. `http://localhost:8099`) points at a loopback host.
@@ -565,7 +596,14 @@ pub(super) fn build_cors_layer(
     use tower_http::cors::{AllowOrigin, Any, CorsLayer};
     match allowed_origins {
         Some(list) if !list.is_empty() => {
-            let origins: Vec<HeaderValue> = list.iter().filter_map(|o| o.parse().ok()).collect();
+            // `AllowOrigin::list` panics on `*`, which names no origin here.
+            let origins: Vec<HeaderValue> = list
+                .iter()
+                .filter(|o| o.as_str() != "*")
+                .flat_map(|o| [Some(o.clone()), normalize_origin(o)])
+                .flatten()
+                .filter_map(|o| o.parse().ok())
+                .collect();
             CorsLayer::new()
                 .allow_origin(AllowOrigin::list(origins))
                 .allow_methods(Any)
@@ -635,6 +673,21 @@ impl StaticHostGuard {
         }
     }
 
+    /// Also admit the hosts of the origins the operator listed, for a proxy
+    /// that forwards its public `Host`.
+    pub(super) fn admitting(mut self, allowed_origins: Option<&[String]>) -> Self {
+        let hosts = allowed_origins
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| normalize_origin(entry))
+            .filter_map(|origin| {
+                let (_, authority) = origin.split_once("://")?;
+                Some(host_of_authority(authority).to_string())
+            });
+        self.allowed_hosts.extend(hosts);
+        self
+    }
+
     /// Whether the guard is active for this bind.
     #[cfg(test)]
     pub(super) fn is_enabled(&self) -> bool {
@@ -657,6 +710,17 @@ impl StaticHostGuard {
     }
 }
 
+/// The host the request names: `Host`, or the URI authority HTTP/2 puts in
+/// its place. A `Host` that is not text is named, and allowed by no list.
+#[cfg(feature = "streaming")]
+fn guarded_host<'a>(
+    headers: &'a axum::http::HeaderMap,
+    uri: &'a axum::http::Uri,
+) -> Option<&'a str> {
+    super::page_session::request_authority(headers, uri)
+        .or_else(|| headers.contains_key(axum::http::header::HOST).then_some(""))
+}
+
 /// Reject static-route requests whose Host header is not in the loopback
 /// allowlist (SEC-003). Layered around the static fallback only; the API
 /// routes keep their own auth and origin checks.
@@ -668,11 +732,7 @@ pub(super) async fn static_host_guard_middleware(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let host = req
-        .headers()
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if !guard.allows(host) {
+    if !guard.allows(guarded_host(req.headers(), req.uri())) {
         return (axum::http::StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }
     next.run(req).await
@@ -762,7 +822,11 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
             return Err(invalid("unterminated IPv6 literal"));
         };
         let (host, after) = rest.split_at(end + 1);
-        (host, after.strip_prefix(':'))
+        let port = after.strip_prefix(':');
+        if port.is_none() && !after.is_empty() {
+            return Err(invalid("only ':port' may follow an IPv6 literal"));
+        }
+        (host, port)
     } else {
         match rest.rsplit_once(':') {
             Some((h, p)) => (h, Some(p)),
@@ -777,14 +841,28 @@ pub fn validate_csp_connect_origin(origin: &str) -> std::result::Result<(), Stri
             return Err(invalid("port must be a number between 1 and 65535"));
         }
     }
-    if host.starts_with('[') {
-        let inner = &host[1..host.len() - 1];
-        let ok = host.ends_with(']')
-            && !inner.is_empty()
-            && inner.chars().all(|c| c == ':' || c.is_ascii_hexdigit());
+    if let Some(inner) = host.strip_prefix('[') {
+        let ok = inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
         if !ok {
             return Err(invalid("malformed IPv6 literal"));
         }
+        return Ok(());
+    }
+    // A leading `*.` is a CSP wildcard for subdomains; a bare `*` is every
+    // host, which is what the list exists to prevent.
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let label = |l: &str| {
+        l.bytes().any(|b| b.is_ascii_alphanumeric())
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !name.split('.').all(label) {
+        return Err(invalid(
+            "the host must be letters, digits, '.' and '-' (optionally after '*.'), \
+             or a bracketed IPv6 address",
+        ));
     }
     Ok(())
 }
@@ -1113,23 +1191,15 @@ pub(super) fn validate_ws_handshake_auth(
 ) -> bool {
     use subtle::ConstantTimeEq;
 
-    let auth_header = req
-        .headers()
-        .get("Authorization")
-        .and_then(|v| v.to_str().ok());
+    let auth_header = req.headers().get("Authorization").map(|v| v.as_bytes());
 
-    let x_api_key_header = req.headers().get("X-API-Key").and_then(|v| v.to_str().ok());
+    let x_api_key_header = req.headers().get("X-API-Key").map(|v| v.as_bytes());
 
     // Check API key via Bearer header
     if let Some(expected_key) = api_key {
         if let Some(auth_value) = auth_header {
-            if let Some(bearer_token) = auth_value.strip_prefix("Bearer ") {
-                if bool::from(
-                    bearer_token
-                        .trim()
-                        .as_bytes()
-                        .ct_eq(expected_key.as_bytes()),
-                ) {
+            if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
+                if bool::from(bearer_token.ct_eq(expected_key.as_bytes())) {
                     return true;
                 }
             }
@@ -1137,7 +1207,7 @@ pub(super) fn validate_ws_handshake_auth(
 
         // Check X-API-Key header
         if let Some(key) = x_api_key_header {
-            if bool::from(key.as_bytes().ct_eq(expected_key.as_bytes())) {
+            if bool::from(key.ct_eq(expected_key.as_bytes())) {
                 return true;
             }
         }
@@ -1161,24 +1231,9 @@ pub(super) fn validate_ws_handshake_auth(
 
     // Check HTTP Basic Auth
     if let Some(basic_config) = basic_auth {
-        if let Some(auth_value) = auth_header {
-            if let Some(credentials) = auth_value.strip_prefix("Basic ") {
-                if let Ok(decoded) = base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    credentials.trim(),
-                ) {
-                    if let Ok(credentials_str) = String::from_utf8(decoded) {
-                        if let Some((username, password)) = credentials_str.split_once(':') {
-                            if basic_config.verify_with_policy(
-                                username,
-                                password,
-                                allow_legacy_password_hashes,
-                            ) {
-                                return true;
-                            }
-                        }
-                    }
-                }
+        if let Some((username, password)) = auth_header.and_then(super::verify::basic_credentials) {
+            if basic_config.verify_with_policy(&username, &password, allow_legacy_password_hashes) {
+                return true;
             }
         }
     }
@@ -1256,6 +1311,7 @@ pub(super) async fn ws_handler(
 /// Sessions list HTTP handler
 #[cfg(feature = "streaming")]
 pub(super) async fn sessions_handler(
+    uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
     axum::extract::State(server): axum::extract::State<Arc<StreamingServer>>,
 ) -> impl axum::response::IntoResponse {
@@ -1273,7 +1329,7 @@ pub(super) async fn sessions_handler(
     // is told apart only by its Host. With auth configured the Host is left
     // alone, for proxies that forward their public one.
     let authenticated = server.config.api_key.is_some() || server.config.http_basic_auth.is_some();
-    let host = headers.get("host").and_then(|v| v.to_str().ok());
+    let host = guarded_host(&headers, &uri);
     if !authenticated && !StaticHostGuard::from_bind_addr(&server.addr).allows(host) {
         return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }
@@ -1378,11 +1434,19 @@ pub(super) async fn stats_ws_handler(
             let _slot = GlobalClientGuard { server: &server };
             tokio::select! {
                 _ = server.shutdown_requested() => {}
-                result = handle_stats_websocket(socket, interval_secs, keepalive_secs) => {
+                result = handle_stats_websocket(&mut socket, interval_secs, keepalive_secs) => {
                     if let Err(e) = result {
                         crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
                     }
                 }
+            }
+            if server.shutdown_reason().is_some() {
+                let close =
+                    axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1001,
+                        reason: "server shutting down".into(),
+                    }));
+                let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(close)).await;
             }
         })
         .into_response()
@@ -1395,7 +1459,7 @@ const MAX_STATS_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// Handle stats-only WebSocket connection
 #[cfg(feature = "streaming")]
 pub(super) async fn handle_stats_websocket(
-    socket: axum::extract::ws::WebSocket,
+    socket: &mut axum::extract::ws::WebSocket,
     interval_secs: u64,
     keepalive_secs: u64,
 ) -> Result<()> {

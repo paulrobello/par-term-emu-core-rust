@@ -5,6 +5,7 @@
 //! this module owns the wiring.
 
 use anyhow::{Context, Result};
+use par_term_emu_core_rust::macros::Macro;
 use par_term_emu_core_rust::pty_session::PtySession;
 use par_term_emu_core_rust::streaming::auth_hash::legacy_hash_format;
 use par_term_emu_core_rust::streaming::{
@@ -35,8 +36,8 @@ use crate::theme::Theme;
 pub enum RunMode {
     /// Play back a macro file against a dedicated single PTY session.
     Macro {
-        /// Path of the YAML macro file to play.
-        macro_file: String,
+        /// The loaded macro.
+        macro_data: Macro,
         /// The PTY session the macro plays into.
         pty_session: Arc<Mutex<PtySession>>,
     },
@@ -149,23 +150,72 @@ fn spawn_event_forwarder(
 }
 
 /// Resolve the run mode from CLI arguments, creating the macro-mode PTY
-/// session (with the theme applied) when `--macro-file` is given.
-pub fn resolve_run_mode(args: &Args, cols: u16, rows: u16, theme: &Theme) -> RunMode {
-    match &args.macro_file {
-        Some(macro_file) => {
+/// session (with the theme and the macro's variables applied) when
+/// `--macro-file` is given.
+pub fn resolve_run_mode(
+    args: &Args,
+    cols: u16,
+    rows: u16,
+    theme: &Theme,
+    macro_data: Option<Macro>,
+) -> RunMode {
+    match macro_data {
+        Some(macro_data) => {
             info!("Creating PTY session for macro mode ({}x{})", cols, rows);
-            let ps = PtySession::new(cols as usize, rows as usize, args.scrollback);
+            let mut ps = PtySession::new(cols as usize, rows as usize, args.scrollback);
+            apply_macro_env(&mut ps, &macro_data.env);
             let terminal = ps.terminal();
             {
                 let mut term = terminal.write();
                 theme.apply(&mut term);
             }
             RunMode::Macro {
-                macro_file: macro_file.clone(),
+                macro_data,
                 pty_session: Arc::new(Mutex::new(ps)),
             }
         }
         None => RunMode::Shell,
+    }
+}
+
+/// Whether a macro may set `name` for the shell it plays into. A macro file
+/// types into that shell; it does not choose what the loader or the shell
+/// runs before it.
+fn macro_may_set(name: &str) -> bool {
+    const REFUSED: [&str; 10] = [
+        "BASH_ENV",
+        "BASHOPTS",
+        "ENV",
+        "IFS",
+        "PATH",
+        "PROMPT_COMMAND",
+        "PS4",
+        "SHELLOPTS",
+        "ZDOTDIR",
+        "HOME",
+    ];
+    !name.is_empty()
+        && !name.contains(['=', '\0'])
+        && !["LD_", "DYLD_", "BASH_FUNC_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        && !REFUSED.contains(&name)
+}
+
+/// Give the macro's shell the variables it was recorded with. Names are
+/// logged, values never.
+fn apply_macro_env(pty: &mut PtySession, env: &HashMap<String, String>) {
+    let mut skipped = Vec::new();
+    for (name, value) in env {
+        if macro_may_set(name) && !value.contains('\0') {
+            pty.set_env(name, value);
+        } else {
+            skipped.push(escape_ctl(name));
+        }
+    }
+    if !skipped.is_empty() {
+        skipped.sort();
+        warn!("Macro variables not applied: {}", skipped.join(", "));
     }
 }
 
@@ -407,7 +457,7 @@ impl ServerState {
                     let mut session = self.pty_session.lock();
 
                     if let Some(ref shell) = self.shell_command {
-                        info!("Spawning custom shell: {}", shell);
+                        info!("Spawning custom shell: {}", escape_ctl(shell));
                         session.spawn(shell, &[])
                     } else {
                         info!("Spawning default shell");
@@ -522,6 +572,71 @@ impl ServerState {
 // Binary Session Factory (Multi-Session Support)
 // =============================================================================
 
+fn spawn_command(
+    pty: &mut PtySession,
+    program: &str,
+    args: &[String],
+) -> std::result::Result<(), par_term_emu_core_rust::pty_error::PtyError> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    pty.spawn(program, &args)
+}
+
+/// What a preset's value runs.
+#[derive(Debug, PartialEq)]
+pub struct PresetCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    /// Whether `program` names an executable file, on `PATH` or as given.
+    pub found: bool,
+}
+
+/// A value that names a program runs as that program, spaces included.
+/// Otherwise it is split with shell quoting, and the split is used when its
+/// first word names a program. Anything else is left whole, for the spawn to
+/// report.
+pub fn preset_command(value: &str) -> PresetCommand {
+    let whole = |found| PresetCommand {
+        program: value.to_string(),
+        args: Vec::new(),
+        found,
+    };
+    if names_a_program(value) {
+        return whole(true);
+    }
+    let mut words = shell_words::split(value).unwrap_or_default().into_iter();
+    match words.next() {
+        Some(program) if names_a_program(&program) => PresetCommand {
+            program,
+            args: words.collect(),
+            found: true,
+        },
+        _ => whole(false),
+    }
+}
+
+fn names_a_program(name: &str) -> bool {
+    let executable = |path: &std::path::Path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            path.is_file() || path.with_extension("exe").is_file()
+        }
+    };
+    if name.is_empty() {
+        return false;
+    }
+    if std::path::Path::new(name).components().count() > 1 {
+        return executable(std::path::Path::new(name));
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| executable(&dir.join(name))))
+}
+
 /// One factory session's process.
 #[derive(Clone)]
 pub struct PtyEntry {
@@ -530,7 +645,7 @@ pub struct PtyEntry {
     closed: Arc<AtomicBool>,
     /// The program the session was created with, restarted when it exits;
     /// `None` is the default shell.
-    command: Option<String>,
+    command: Option<(String, Vec<String>)>,
 }
 
 /// Holds an id while its shell spawns, and gives it up unless [`Self::fill`]
@@ -668,20 +783,27 @@ impl SessionFactory for BinarySessionFactory {
 
         let pty_session = Arc::new(Mutex::new(pty_session));
 
+        // A preset may carry arguments; `--shell` is a program name.
+        let command = shell_command
+            .map(|value| {
+                let preset = preset_command(value);
+                (preset.program, preset.args)
+            })
+            .or_else(|| self.default_shell.clone().map(|shell| (shell, Vec::new())));
+
         // Spawn the shell
         {
             let mut session = pty_session.lock();
-            let shell_cmd = shell_command.or(self.default_shell.as_deref());
-            if let Some(cmd) = shell_cmd {
-                session.spawn(cmd, &[]).map_err(|e| {
-                    StreamingError::ServerError(format!(
+            if let Some((cmd, args)) = &command {
+                spawn_command(&mut session, cmd, args).map_err(|e| {
+                    StreamingError::SpawnFailed(format!(
                         "Failed to spawn shell '{}' for session '{}': {}",
                         cmd, session_id, e
                     ))
                 })?;
             } else {
                 session.spawn_shell().map_err(|e| {
-                    StreamingError::ServerError(format!(
+                    StreamingError::SpawnFailed(format!(
                         "Failed to spawn default shell for session '{}': {}",
                         session_id, e
                     ))
@@ -699,9 +821,7 @@ impl SessionFactory for BinarySessionFactory {
         let entry = PtyEntry {
             pty: Arc::clone(&pty_session),
             closed: Arc::default(),
-            command: shell_command
-                .or(self.default_shell.as_deref())
-                .map(str::to_string),
+            command,
         };
         if !reservation.fill(entry) {
             end_processes(&[pty_session]);
@@ -799,7 +919,7 @@ impl SessionFactory for BinarySessionFactory {
                     }
                     info!("Restarting shell for session '{}'", session_id_clone);
                     let spawned = match command {
-                        Some(ref shell) => ps.spawn(shell, &[]),
+                        Some((ref program, ref args)) => spawn_command(&mut ps, program, args),
                         None => ps.spawn_shell(),
                     };
                     spawned.map(|()| ps.get_writer())
@@ -990,8 +1110,8 @@ fn looks_like_hash(s: &str) -> bool {
         || s.starts_with("{SHA}")
 }
 
-/// True if `s` reads as a `crypt`-style hash (`$id$...`) or a `user:hash`
-/// line. Only decides whether to warn: such a value may be a real password.
+/// True if `s` reads as a `crypt`-style hash (`$id$...`), an LDAP-style
+/// `{SCHEME}...` value or a `user:hash` line. Only decides whether to warn: such a value may be a real password.
 fn resembles_hash(s: &str) -> bool {
     let crypt = |s: &str| {
         s.strip_prefix('$')
@@ -1000,9 +1120,20 @@ fn resembles_hash(s: &str) -> bool {
                 !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
     };
+    let braced = |s: &str| {
+        s.strip_prefix('{')
+            .and_then(|rest| rest.split_once('}'))
+            .is_some_and(|(scheme, _)| {
+                !scheme.is_empty()
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
     crypt(s)
+        || braced(s)
         || s.split_once(':')
-            .is_some_and(|(_, hash)| crypt(hash) || looks_like_hash(hash))
+            .is_some_and(|(_, hash)| crypt(hash) || braced(hash) || looks_like_hash(hash))
 }
 
 /// True if `s` carries a bcrypt prefix (the set `verify_htpasswd_hash` accepts).
@@ -1136,7 +1267,7 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
                     warn!(
                         "Password file {} has insecure permissions {:o}. \
                          Consider restricting to owner-only (chmod 600).",
-                        file_path,
+                        escape_ctl(file_path),
                         mode & 0o777
                     );
                 }
@@ -1160,10 +1291,13 @@ pub fn resolve_http_basic_auth(args: &Args) -> Result<Option<HttpBasicAuthConfig
 
         // Determine if it's a hash or clear text
         if looks_like_hash(password_value) {
-            info!("Using password hash from file: {}", file_path);
+            info!("Using password hash from file: {}", escape_ctl(file_path));
             HttpBasicAuthConfig::with_hash(username, password_value.to_string())
         } else {
-            info!("Using clear text password from file: {}", file_path);
+            info!(
+                "Using clear text password from file: {}",
+                escape_ctl(file_path)
+            );
             HttpBasicAuthConfig::with_password(username, password_value.to_string())
         }
     } else if let Some(ref hash) = args.http_password_hash {
@@ -1296,10 +1430,22 @@ mod tests {
 
     #[test]
     fn only_hash_shapes_are_warned_about() {
-        for shaped in ["$6$salt$digest", "$2x$05$x", "admin:$2y$05$x", "a:{SHA}x"] {
+        for shaped in [
+            "$6$salt$digest",
+            "$2x$05$x",
+            "admin:$2y$05$x",
+            "a:{SHA}x",
+            "{SSHA}bm90IGEgaGFzaA==",
+            "{CRYPT}x",
+            "{SHA-512}x",
+            "admin:{SSHA}x",
+        ] {
             assert!(resembles_hash(shaped), "{shaped}");
         }
-        for plain in ["secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c"] {
+        for plain in [
+            "secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c", "{}x", "{a b}x", "{open",
+            "a{SSHA}x",
+        ] {
             assert!(!resembles_hash(plain), "{plain}");
         }
     }
@@ -1449,7 +1595,10 @@ mod tests {
         let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, false);
         assert!(factory
             .create_session("a", 80, 24, Some("/nonexistent/shell"))
-            .is_err());
+            .is_err_and(|e| matches!(
+                e,
+                par_term_emu_core_rust::streaming::error::StreamingError::SpawnFailed(_)
+            )));
         assert!(!factory.pty_sessions.read().contains_key("a"));
         factory.pty_sessions.write().insert("b".into(), None);
         factory.teardown_session("b");
@@ -1457,6 +1606,59 @@ mod tests {
         assert!(factory.is_session_alive("b"));
         factory.create_session("a", 80, 24, None).expect("create");
         factory.teardown_all();
+    }
+
+    /// R3-IMP-05: a preset may carry arguments, quoted as in a shell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_preset_with_arguments_starts_and_restarts_with_them() {
+        let dir = tempfile::tempdir().expect("dir");
+        let runs = dir.path().join("runs");
+        let preset = format!(
+            "sh -c 'echo \"$0\" >> {}; exit 0' 'two words'",
+            runs.display()
+        );
+        let factory = BinarySessionFactory::new(Some("/bin/sh".into()), 100, None, true);
+        let made = factory
+            .create_session("a", 80, 24, Some(&preset))
+            .expect("create");
+        let session = Arc::new(StreamSessionState::new(
+            "a".to_string(),
+            made.terminal,
+            None,
+            true,
+        ));
+        factory.setup_session("a", &session).expect("setup");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let text = loop {
+            let text = std::fs::read_to_string(&runs).unwrap_or_default();
+            if text.lines().count() >= 2 {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "no restart: {text:?}");
+            time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(text.lines().all(|line| line == "two words"), "{text:?}");
+        factory.teardown_all();
+    }
+
+    /// R3-IMP-05: a value that names a program is not split.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_path_with_a_space_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let program = dir.path().join("my shell");
+        std::fs::write(&program, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        let whole = program.display().to_string();
+        let resolved = preset_command(&whole);
+        assert_eq!(
+            (resolved.program, resolved.args, resolved.found),
+            (whole, vec![], true)
+        );
+        let missing = preset_command("/no/such/program --flag");
+        assert_eq!(missing.program, "/no/such/program --flag");
+        assert!(!missing.found);
     }
 
     /// Teardown ends a session's whole process tree, a job that ignores

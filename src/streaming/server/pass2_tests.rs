@@ -854,3 +854,405 @@ async fn an_oversized_message_closes_with_1009() {
         .expect("close frame");
     }
 }
+
+/// R3-033: a `pane-` or `workspace-` id outside the id charset is refused,
+/// not replaced by the shared session. Other invalid ids still fall back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_pane_id_is_refused() {
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    for query in [
+        "session=pane-+77",
+        "session=pane-%2B77",
+        "session=pane-%2077",
+        "session=workspace-a/b",
+    ] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        let refused = server
+            .resolve_session_off_runtime(&params)
+            .await
+            .map(|s| s.id.clone())
+            .expect_err(query);
+        assert_eq!(
+            super::ws_session::refusal_reason(&refused),
+            "invalid session id",
+            "{query}"
+        );
+    }
+    for query in ["session=a/b", "session=..", "readonly=1"] {
+        let params = ConnectionParams::from_uri_query(Some(query));
+        assert_eq!(params.session_id, "default", "{query}");
+    }
+}
+
+/// R3-IMP-10: a shutdown closes viewers and `/stats` viewers with 1001.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_closes_with_going_away() {
+    for (enable_http, path) in [(false, ""), (true, "ws"), (true, "stats")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.enable_system_stats = true;
+        });
+        let url = format!("ws://127.0.0.1:{}/{path}", running.port);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("connect");
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        // The first frame shows the session loop is up.
+        socket.next().await.expect("open").expect("frame");
+        running.server.shutdown("done".to_string());
+        let code = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close(frame))) => break frame.map(|f| u16::from(f.code)),
+                    Some(Ok(_)) => {}
+                    other => panic!("{path}: no close frame: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("close");
+        assert_eq!(code, Some(1001), "http={enable_http} path={path:?}");
+    }
+}
+
+/// A throwaway certificate for 127.0.0.1 and a client that trusts it.
+#[cfg(unix)]
+fn tls_pair() -> (crate::streaming::TlsConfig, tokio_rustls::TlsConnector) {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_rustls::rustls;
+
+    let dir = tempfile::tempdir().expect("cert dir");
+    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=localhost"])
+        .args(["-addext", "subjectAltName=IP:127.0.0.1"])
+        .args(["-addext", "basicConstraints=critical,CA:FALSE", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "openssl failed");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let config = crate::streaming::TlsConfig::from_files(&cert, &key).expect("tls");
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in &config.certs {
+        roots.add(cert.clone()).expect("root");
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (config, tokio_rustls::TlsConnector::from(Arc::new(client)))
+}
+
+#[cfg(unix)]
+async fn tls_dial(
+    connector: &tokio_rustls::TlsConnector,
+    port: u16,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let tcp = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let name =
+        tokio_rustls::rustls::pki_types::ServerName::try_from("127.0.0.1").expect("server name");
+    tokio::time::timeout(Duration::from_secs(5), connector.connect(name, tcp))
+        .await
+        .expect("handshake in time")
+        .expect("handshake")
+}
+
+/// R3-019: a full WSS listener says so inside TLS.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_wss_listener_answers_503_inside_tls() {
+    let (config, connector) = tls_pair();
+    let running = start(|c| {
+        c.enable_http = false;
+        c.max_clients = 1;
+        c.tls = Some(config);
+    });
+    assert!(running.server.try_add_client());
+    let mut stream = tls_dial(&connector, running.port).await;
+    stream
+        .write_all(upgrade("/", running.port, "").as_bytes())
+        .await
+        .expect("send");
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut reply))
+        .await
+        .expect("closed in time")
+        .expect("a clean TLS close");
+    assert!(reply.starts_with("HTTP/1.1 503 "), "{reply:?}");
+    running.server.remove_client();
+}
+
+/// Whether the server closes `stream` within 12 s of the last byte sent.
+async fn closes<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> bool {
+    let mut sink = Vec::new();
+    tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut sink))
+        .await
+        .is_ok()
+}
+
+/// What a silent client may have sent: an unfinished head, or one whole
+/// request on a connection it then keeps open.
+fn stalled_heads(port: u16) -> [String; 5] {
+    [
+        String::new(),
+        "G".to_string(),
+        "P".to_string(),
+        format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"),
+        format!("GET /a.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    ]
+}
+
+/// R3-053: an unfinished request head is closed, an open viewer is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_request_head_is_closed() {
+    let running = start(|_| {});
+    let port = running.port;
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let (mut viewer, _) = tokio_tungstenite::connect_async(url).await.expect("viewer");
+    let mut waits = Vec::new();
+    for head in stalled_heads(port) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream.write_all(head.as_bytes()).await.expect("send");
+        waits.push(tokio::spawn(async move {
+            assert!(
+                closes(&mut stream).await,
+                "plain: still open after {head:?}"
+            );
+        }));
+    }
+    // The viewer answers pings while the others wait.
+    let viewing = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(13);
+        while let Ok(frame) = tokio::time::timeout_at(deadline, viewer.next()).await {
+            let frame = frame.expect("open").expect("no error");
+            assert!(!frame.is_close(), "viewer closed: {frame:?}");
+        }
+    });
+    for wait in waits {
+        wait.await.expect("closed");
+    }
+    viewing.await.expect("viewer");
+}
+
+/// R3-053, on the TLS listener.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_request_head_is_closed_inside_tls() {
+    let (config, connector) = tls_pair();
+    let running = start(|c| c.tls = Some(config));
+    let mut waits = Vec::new();
+    for head in stalled_heads(running.port) {
+        let mut stream = tls_dial(&connector, running.port).await;
+        stream.write_all(head.as_bytes()).await.expect("send");
+        stream.flush().await.expect("flush");
+        waits.push(tokio::spawn(async move {
+            assert!(closes(&mut stream).await, "tls: still open after {head:?}");
+        }));
+    }
+    for wait in waits {
+        wait.await.expect("closed");
+    }
+}
+
+/// Status of `GET /sessions` (HTTP) or of an upgrade (WebSocket only) that
+/// sends `header`.
+async fn auth_status(enable_http: bool, key: &str, header: &str) -> String {
+    let running = start(|c| {
+        c.enable_http = enable_http;
+        c.api_key = Some(key.to_string());
+        basic(c);
+    });
+    let port = running.port;
+    let request = if enable_http {
+        get("/sessions", port, header)
+    } else {
+        upgrade("/", port, header)
+    };
+    let (head, _) = open(&running, request).await;
+    status(&head).to_string()
+}
+
+/// R3-074: RFC 9110 §11.1 matches the scheme name without case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_authorization_scheme_has_no_case() {
+    for (enable_http, admitted) in [(true, "200"), (false, "101")] {
+        for header in [
+            "Authorization: bearer made-up-key\r\n",
+            "Authorization: BEARER made-up-key\r\n",
+            "Authorization: basic dXNlcjpwYXNz\r\n",
+        ] {
+            let got = auth_status(enable_http, "made-up-key", header).await;
+            assert_eq!(got, admitted, "http={enable_http} {header:?}");
+        }
+        let got = auth_status(
+            enable_http,
+            "made-up-key",
+            "Authorization: bearer wrong\r\n",
+        )
+        .await;
+        assert_eq!(got, "401", "http={enable_http}");
+    }
+}
+
+/// R3-095: a key outside ASCII is compared byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_ascii_key_works_in_both_headers() {
+    let key = "made-up-cl\u{e9}";
+    for (enable_http, admitted) in [(true, "200"), (false, "101")] {
+        for header in [
+            format!("Authorization: Bearer {key}\r\n"),
+            format!("X-API-Key: {key}\r\n"),
+        ] {
+            let got = auth_status(enable_http, key, &header).await;
+            assert_eq!(got, admitted, "http={enable_http} {header:?}");
+        }
+        let got = auth_status(enable_http, key, "X-API-Key: made-up-cle\r\n").await;
+        assert_eq!(got, "401", "http={enable_http}");
+    }
+}
+
+/// R3-062: `*` names no origin and must not end the HTTP server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wildcard_origin_does_not_panic_the_http_server() {
+    let server = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+        StreamingConfig {
+            allowed_origins: Some(vec!["*".to_string()]),
+            ..StreamingConfig::default()
+        },
+    ));
+    let _app = server.build_http_app();
+    assert!(!http::check_ws_origin(
+        Some("https://app.example.com"),
+        server.config.allowed_origins.as_deref()
+    ));
+}
+/// R3-IMP-04: an entry written another way admits the origin it names.
+#[test]
+fn an_allowed_origin_is_normalised() {
+    let admits =
+        |entry: &str, origin: &str| http::check_ws_origin(Some(origin), Some(&[entry.to_string()]));
+    for entry in [
+        "https://app.example.com/",
+        "HTTPS://App.Example.com",
+        "https://app.example.com:443",
+        " https://app.example.com ",
+    ] {
+        assert!(admits(entry, "https://app.example.com"), "{entry:?}");
+        for other in [
+            "http://app.example.com",
+            "https://app.example.com:8443",
+            "https://example.com",
+        ] {
+            assert!(!admits(entry, other), "{entry:?} admits {other}");
+        }
+    }
+    assert!(admits("http://[::1]:80", "http://[::1]"));
+    // What matched exactly before still does.
+    for entry in ["null", "tauri://localhost", "https://a.example:443"] {
+        assert!(admits(entry, entry), "{entry:?}");
+    }
+    for entry in ["", "app.example.com", "https://app.example.com/path"] {
+        assert!(!admits(entry, "https://app.example.com"), "{entry:?}");
+        assert!(!admits(entry, "http://localhost:3000"), "{entry:?}");
+    }
+}
+
+/// R3-059: a host the operator listed as an origin may load the page; no
+/// other foreign Host may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_origin_host_loads_the_page() {
+    let running = start(|c| {
+        c.allowed_origins = Some(vec![
+            "HTTPS://Term.Example:8443/".to_string(),
+            "not an origin".to_string(),
+        ]);
+    });
+    for (host, expected) in [
+        ("term.example:8443", "200"),
+        ("term.example", "200"),
+        ("127.0.0.1", "200"),
+        ("attacker.example", "403"),
+        ("term.example.attacker.example", "403"),
+        ("[::1", "403"),
+        ("", "403"),
+    ] {
+        let request = format!("GET /a.js HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let (head, _) = open(&running, request).await;
+        assert_eq!(status(&head), expected, "{host:?}: {head}");
+    }
+}
+
+/// R3-059: the login of a page behind a TLS proxy that keeps `Host`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxied_page_login_opens_the_websocket() {
+    let running = start(|c| {
+        basic(c);
+        c.allowed_origins = Some(vec!["https://term.example:8443".to_string()]);
+    });
+    let host = "Host: term.example:8443\r\n";
+    let page = format!("GET / HTTP/1.1\r\n{host}{BASIC}Connection: close\r\n\r\n");
+    let (head, _) = open(&running, page).await;
+    assert_eq!(status(&head), "200", "{head}");
+    let cookie = head
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|value| value.split(';').next())
+        .expect("a cookie");
+    let ws = upgrade("/ws", running.port, "").replace(
+        &format!("Host: 127.0.0.1:{}\r\n", running.port),
+        &format!("{host}Origin: https://term.example:8443\r\nCookie: {cookie}\r\n"),
+    );
+    let (head, _) = open(&running, ws).await;
+    assert_eq!(status(&head), "101", "{head}");
+}
+
+/// R3-073: HTTP/2 names the host in `:authority`, which the guard must read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_requests_are_held_to_the_host_guard() {
+    use tower::ServiceExt;
+    let running = start(|_| {});
+    let app = running.server.build_http_app();
+    for path in ["/sessions", "/a.js"] {
+        for (host, expected) in [
+            ("attacker.example", 403),
+            ("127.0.0.1", 200),
+            ("localhost", 200),
+        ] {
+            let request = axum::http::Request::builder()
+                .version(axum::http::Version::HTTP_2)
+                .uri(format!("http://{host}:{}{path}", running.port))
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("infallible");
+            assert_eq!(response.status().as_u16(), expected, "{host} {path}");
+        }
+        // A Host that is there but unreadable is not a missing one.
+        let request = axum::http::Request::builder()
+            .uri(path)
+            .header(
+                "host",
+                axum::http::HeaderValue::from_bytes(b"\xe9.example").expect("header"),
+            )
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 403, "non-ASCII {path}");
+    }
+}
