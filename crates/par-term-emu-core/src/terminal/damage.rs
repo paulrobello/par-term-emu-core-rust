@@ -175,12 +175,6 @@ impl Terminal {
         }
     }
 
-    /// Mark an inclusive range of rows dirty — scrolling changes every row
-    /// in the scrolled region, not just the ones that received cells.
-    pub(crate) fn mark_rows_dirty(&mut self, top: usize, bottom: usize) {
-        self.active_grid_mut().mark_rows_damage(top, bottom);
-    }
-
     /// Carry the maximum damage generation across both grids. Generations
     /// are per grid, but consumers remember one number; syncing before any
     /// wholesale mark keeps both grids' stamps comparable (ENH-025).

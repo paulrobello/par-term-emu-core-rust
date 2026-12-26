@@ -128,6 +128,25 @@ impl Terminal {
         }
     }
 
+    /// Move the cursor `line_feeds` lines down from an image just placed, and
+    /// to the line start. Every protocol advances through the ordinary
+    /// newline path, so the image scrolls with its line and the scroll region
+    /// and scrollback rules of text apply.
+    pub(crate) fn advance_past_image(&mut self, line_feeds: usize) {
+        for _ in 0..line_feeds.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS) {
+            self.write_char('\n');
+        }
+        self.write_char('\r');
+    }
+
+    /// The screen row of a placement after the cursor moved past it.
+    pub(crate) fn placement_row(&self, id: u64) -> usize {
+        self.graphics
+            .graphics_store
+            .placement_by_id(id)
+            .map_or(0, |g| g.position.1)
+    }
+
     /// Blank the alternate screen: its text and its images.
     pub(crate) fn clear_alternate_screen(&mut self) {
         self.alt_grid.clear();
@@ -690,53 +709,21 @@ impl Terminal {
                     let (cell_w, cell_h) = self.graphics.cell_dimensions;
                     graphic.set_cell_dimensions(cell_w, cell_h);
 
-                    // Calculate graphic height in terminal rows (ceiling division)
+                    // The cursor goes to the line below the image.
                     let graphic_height_in_rows = graphic.height.div_ceil(cell_h as usize);
-
-                    // Move cursor to line below graphic (similar to Sixel behavior)
-                    let new_cursor_col = 0;
-                    let new_cursor_row = self.cursor.row.saturating_add(graphic_height_in_rows);
-
-                    // Check if we need to scroll
-                    let (_, rows) = self.size();
-                    if new_cursor_row >= rows {
-                        // Graphic pushed cursor past bottom, need to scroll
-                        let scroll_amount = new_cursor_row - rows + 1;
-                        let scroll_top = self.margins.scroll_region_top;
-                        let scroll_bottom = self.margins.scroll_region_bottom;
-
-                        // Scroll the grid and existing graphics
-                        super::damage::row_operation_ctx(self)
-                            .scroll
-                            .scroll_region_up_tracked(scroll_amount, scroll_top, scroll_bottom);
-                        self.mark_rows_dirty(scroll_top, scroll_bottom);
-
-                        // Adjust new graphic's position for the scroll
-                        let original_row = graphic.position.1;
-                        let new_row = original_row.saturating_sub(scroll_amount);
-                        graphic.position.1 = new_row;
-
-                        // Track rows that scrolled off top
-                        if scroll_amount > original_row {
-                            graphic.scroll_offset_rows = scroll_amount - original_row;
-                        }
-
-                        self.cursor.row = rows - 1;
-                        self.cursor.col = new_cursor_col;
-                    } else {
-                        self.cursor.row = new_cursor_row;
-                        self.cursor.col = new_cursor_col;
-                    }
+                    let id = graphic.id;
+                    let (width, height) = (graphic.width, graphic.height);
 
                     // Add to graphics store (limit enforced internally)
-                    self.add_placement(graphic.clone());
+                    self.add_placement(graphic);
+                    self.advance_past_image(graphic_height_in_rows);
 
                     // Announce placement like the Sixel path (dcs) does so
                     // graphics subscribers hear iTerm2 images too.
                     self.events
                         .push(crate::terminal::TerminalEvent::GraphicsAdded {
-                            image_id: graphic.id,
-                            row: graphic.position.1,
+                            image_id: id,
+                            row: self.placement_row(id),
                         });
 
                     crate::debug_log!(
@@ -744,8 +731,8 @@ impl Terminal {
                         "Added iTerm image at ({}, {}), size {}x{}, cursor moved to ({}, {})",
                         position.0,
                         position.1,
-                        graphic.width,
-                        graphic.height,
+                        width,
+                        height,
                         self.cursor.col,
                         self.cursor.row
                     );

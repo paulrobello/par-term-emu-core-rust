@@ -1185,12 +1185,7 @@ impl Terminal {
                                 // scrollback promotion apply exactly as they
                                 // do for a multi-row text write. Virtual
                                 // placements (U=1) never move the cursor.
-                                let line_feeds =
-                                    span_rows.min(crate::graphics::MAX_PLACEMENT_LINE_FEEDS);
-                                for _ in 0..line_feeds {
-                                    self.write_char('\n');
-                                }
-                                self.write_char('\r');
+                                self.advance_past_image(span_rows);
                             }
                         }
                         Ok(
