@@ -20,7 +20,7 @@ const UNSIGNED_PARAMS: &[(&str, ParamSlot<u32>)] = &[
     ("Q", |p| &mut p.parent_placement_id),
 ];
 
-/// Signed counterparts: `H=`/`V=` relative offsets in pixels. `V=` is
+/// Signed counterparts: `H=`/`V=` relative offsets in cells. `V=` is
 /// parsed unconditionally (like `H=`); the offset is only *applied* when a
 /// parent (`P=`) is set (see build_graphic), so storing it early removes
 /// the asymmetry where `V=` was dropped unless `P=` had already been

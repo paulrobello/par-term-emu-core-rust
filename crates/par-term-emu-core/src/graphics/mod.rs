@@ -389,9 +389,9 @@ pub struct TerminalGraphic {
     pub parent_image_id: Option<u32>,
     /// Parent placement ID for relative positioning (Q= key)
     pub parent_placement_id: Option<u32>,
-    /// X offset relative to parent placement (in pixels)
+    /// X offset relative to parent placement (in cells)
     pub relative_x_offset: i32,
-    /// Y offset relative to parent placement (in pixels)
+    /// Y offset relative to parent placement (in cells)
     pub relative_y_offset: i32,
     /// Whether the original data was compressed (for diagnostics)
     pub was_compressed: bool,
