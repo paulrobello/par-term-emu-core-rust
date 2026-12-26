@@ -691,6 +691,9 @@ impl Terminal {
             }
             self.grid.scrollback_len()
         };
+        // The regrid can advance one grid's clock past the other's; later
+        // edits must stamp above both.
+        self.sync_damage_generations();
         // Both grids' damage bitsets were resized and fully marked by their
         // resize calls: a resize reflows/redraws the whole screen, and a
         // damage-driven renderer (FFI readback) must repaint all of it.

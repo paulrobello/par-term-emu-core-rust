@@ -148,3 +148,4 @@ mod arc006_events {
 }
 mod decsc_state;
 mod height_shrink;
+mod state_damage_resize;
