@@ -41,3 +41,22 @@ fn an_image_scrolled_past_the_bottom_margin_is_dropped() {
         assert_eq!(term.graphics_store().retained_bytes(), 4, "{seq:?}");
     }
 }
+
+#[test]
+fn a_height_shrink_drops_the_images_of_the_rows_it_cuts() {
+    for (xterm, alternate) in [(false, false), (true, false), (false, true)] {
+        let mut term = Terminal::with_scrollback(8, 4, 50);
+        term.set_xterm_resize(xterm);
+        if alternate {
+            term.process(b"\x1b[?1049h");
+        }
+        term.process(b"\x1b[4;1HQ");
+        term.process(&image(1));
+        term.process(b"\x1b[H");
+        term.resize(8, 3);
+        assert!(term.all_graphics().is_empty(), "{xterm} {alternate}");
+        term.resize(8, 4);
+        assert!(term.all_graphics().is_empty(), "{xterm} {alternate}");
+        assert_eq!(term.scrollback_graphics_count(), 0);
+    }
+}

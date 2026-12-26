@@ -691,6 +691,9 @@ impl Terminal {
             }
             self.grid.scrollback_len()
         };
+        if cols > 0 && rows > 0 {
+            self.graphics.graphics_store.drop_placements_from_row(rows);
+        }
         // Both grids' damage bitsets were resized and fully marked by their
         // resize calls: a resize reflows/redraws the whole screen, and a
         // damage-driven renderer (FFI readback) must repaint all of it.
@@ -876,6 +879,15 @@ impl Terminal {
                 };
                 let old = old_scrollback + top;
                 let last = reflow.lines.len() as isize - 1;
+                // Nothing at or below the line survived and no lines could
+                // join (the width did not grow): it was cut off the bottom,
+                // and its image goes past the screen to be dropped.
+                if cols <= old_cols
+                    && (reflow.trimmed as isize..=last).contains(&old)
+                    && reflow.lines[old as usize..].iter().all(Option::is_none)
+                {
+                    return rows as isize;
+                }
                 let line = if (0..=last).contains(&old) {
                     reflow.follow(old as usize).map(|line| line as isize)
                 } else {

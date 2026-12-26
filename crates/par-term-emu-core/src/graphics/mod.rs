@@ -904,6 +904,12 @@ impl GraphicsStore {
         }
     }
 
+    /// Drop the placements of either screen that start at or below row
+    /// `rows`, whose lines a resize cut off.
+    pub(crate) fn drop_placements_from_row(&mut self, rows: usize) {
+        self.retain_placements(|g| g.position.1 < rows);
+    }
+
     /// Add a graphic placement.
     ///
     /// Kitty placements with explicit nonzero image and placement IDs are
