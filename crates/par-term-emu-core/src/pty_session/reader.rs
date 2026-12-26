@@ -187,9 +187,11 @@ impl Applier {
             if self.gate.retired.load(Ordering::SeqCst) {
                 return;
             }
-            let ended = term.end_unfinished_input();
+            // Held output is parsed here: as in `apply`, a panic must not
+            // end this thread.
+            let ended = super::isolate("terminal parser", || term.end_unfinished_input());
             self.geometry.publish(&term);
-            ended
+            ended.unwrap_or_default()
         };
         drop(current);
         if shown {
