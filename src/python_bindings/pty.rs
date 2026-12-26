@@ -242,7 +242,17 @@ impl crate::python_bindings::common::DeferredFlush for PyPtyTerminal {
     fn flush_deferred(
         slf: &pyo3::Bound<'_, Self>,
     ) -> PyResult<crate::terminal::ObserverDispatchBatch> {
-        Ok(slf.get().term_mut().flush_synchronized_updates_deferred())
+        let this = slf.get();
+        let (held, batch) = {
+            let mut term = this.term_mut();
+            let held = !term.synchronized_update_buffer().is_empty();
+            (held, term.flush_synchronized_updates_deferred())
+        };
+        // After the terminal lock is released: the session lock is taken.
+        if held {
+            this.session().mark_updated();
+        }
+        Ok(batch)
     }
 }
 
@@ -1708,6 +1718,26 @@ mod gil_tests {
                 .and_then(|line| line.extract(py))
                 .expect("get_line");
             assert_eq!(line.trim_end(), "ALT");
+        });
+    }
+
+    /// R3-092: a manual flush is an update like any other.
+    #[test]
+    fn advr3_a_manual_flush_advances_the_generation() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 3, 100).expect("terminal")).expect("object");
+            term.get().term_mut().process(b"GO\x1b[?2026hHELD");
+            let before = term.get().session().update_generation();
+            term.call_method0(py, "flush_synchronized_updates")
+                .expect("flush");
+            assert!(term.get().session().update_generation() > before);
+            assert_eq!(term.get().session().cursor_position(), (6, 0));
+            // Nothing held: nothing changes.
+            let after = term.get().session().update_generation();
+            term.call_method0(py, "flush_synchronized_updates")
+                .expect("flush");
+            assert_eq!(term.get().session().update_generation(), after);
         });
     }
 
