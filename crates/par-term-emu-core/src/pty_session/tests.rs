@@ -3503,3 +3503,32 @@ fn a_repeated_history_search_agrees_with_the_export() {
     }
     assert_eq!(hits, [true; 4]);
 }
+
+/// R3-070: an assignment that follows a comma is examined like any other.
+#[test]
+fn redaction_covers_assignments_after_a_comma() {
+    use super::lifecycle::{redact_args, redact_secret_assignments};
+    for (input, expected) in [
+        ("username=u,password=FAKE //h/s", "username=u,password=<redacted> //h/s"),
+        ("-o username=u,password=FA,KE //h/s", "-o username=u,password=<redacted> //h/s"),
+        ("mount -o ro,password=FAKE //h/s", "mount -o ro,password=<redacted> //h/s"),
+        ("--opt=user=u,password=FAKE", "--opt=user=u,password=<redacted>"),
+        ("--set a=1,db.password=FAKE", "--set a=1,db.password=<redacted>"),
+        ("-o 'username=u,password=FA KE' h", "-o 'username=u,password=<redacted>' h"),
+        ("-o user=\"u\",password=FAKE h", "-o user=\"u\",password=<redacted> h"),
+        ("o=\"a,password=FA KE\" h", "o=\"a,password=<redacted>\" h"),
+        ("--password ,FAKE", "--password <redacted>"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected, "{input}");
+    }
+    for unchanged in ["a=1,b=2", "-o ro,uid=1000 //h/s", "--mount type=bind,src=/a,dst=/b"] {
+        assert!(
+            matches!(redact_secret_assignments(unchanged), std::borrow::Cow::Borrowed(_)),
+            "{unchanged}"
+        );
+    }
+    assert_eq!(
+        redact_args(&["-o", "username=u,password=two words", "a=1,b=2"]),
+        ["-o", "username=u,password=<redacted>", "a=1,b=2"]
+    );
+}

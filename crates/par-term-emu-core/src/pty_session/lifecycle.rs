@@ -156,14 +156,18 @@ fn skip_option_names(mut word: &str) -> &str {
     word
 }
 
-/// The value of every `NAME=value` whitespace token with a secret name, less
-/// closing punctuation. [`redact_secret_assignments`] always covers these:
+/// The value of every `NAME=value` with a secret name that starts a
+/// whitespace token or follows a comma in one, less closing punctuation. [`redact_secret_assignments`] always covers these:
 /// its quote and shell-break rules may only widen what a token redacts.
 fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
     input
         .split(|c: char| c.is_ascii_whitespace())
-        .filter_map(|token| {
-            let word = skip_option_names(token.trim_start_matches(is_quote));
+        .flat_map(|token| {
+            let listed = token.match_indices(',').map(|(at, _)| &token[at + 1..]);
+            std::iter::once(token).chain(listed)
+        })
+        .filter_map(|part| {
+            let word = skip_option_names(part.trim_start_matches(is_quote));
             let (name, value) = word.trim_start_matches(is_quote).split_once('=')?;
             if !(is_env_name_shape(name) && is_secret_env_name(name)) {
                 return None;
@@ -182,7 +186,7 @@ fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
 
 /// Redact the values of secret-shaped assignments (`NAME=value`,
 /// `NAME+=value`, `--name=value`) and of `--name value` options, wherever a
-/// shell word starts. The whole value goes, quoted spaces included; the
+/// shell word starts and after a comma. The whole value goes, quoted spaces included; the
 /// name and any surrounding quotes stay. A string with nothing to redact is
 /// returned borrowed, so an unredacted line stays byte-identical.
 pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str> {
@@ -192,6 +196,8 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
     // Set by a `--secret-name` word: the next word is its value.
     let mut value_next = false;
     let mut in_backtick = false;
+    // After a comma: the quoting and `-c` state of the word it is in.
+    let mut listed: Option<(Option<u8>, bool)> = None;
     let mut i = 0;
     while i < bytes.len() {
         if is_shell_break(bytes[i]) && !(value_next && bytes[i] == b'`') {
@@ -201,8 +207,9 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             continue;
         }
         // Quotes opening the word; the innermost one encloses the value.
-        let mut enclosing = None;
-        let script = input[..i].trim_end().ends_with("-c");
+        let (mut enclosing, script) = listed
+            .take()
+            .unwrap_or_else(|| (None, input[..i].trim_end().ends_with("-c")));
         while i < bytes.len() && is_quote(char::from(bytes[i])) {
             enclosing = Some(bytes[i]);
             i += 1;
@@ -230,7 +237,8 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             if value_next && !word.starts_with('-') && (!word.is_empty() || substitution) {
                 Some(start)
             } else if bytes.get(i) == Some(&b'=') {
-                let name = word.strip_suffix('+').unwrap_or(word);
+                let name = word.rsplit(',').next().unwrap_or(word);
+                let name = name.strip_suffix('+').unwrap_or(name);
                 (is_env_name_shape(name) && is_secret_env_name(name)).then_some(i + 1)
             } else {
                 None
@@ -252,8 +260,21 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             }
             i = end;
         }
-        // The rest of the word, its closing quote included.
+        // The rest of the word, its closing quote included, or up to a
+        // comma, after which another assignment can start.
         while i < bytes.len() && !is_shell_break(bytes[i]) {
+            if bytes[i] == b',' && !value_next {
+                listed = Some((enclosing, script));
+                i += 1;
+                break;
+            }
+            if is_quote(char::from(bytes[i])) {
+                enclosing = match enclosing {
+                    Some(open) if open == bytes[i] => None,
+                    Some(open) => Some(open),
+                    None => Some(bytes[i]),
+                };
+            }
             i += 1;
         }
     }
@@ -275,6 +296,22 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
     Cow::Owned(out)
 }
 
+/// The value of the secret assignment that is `word`, or one item of the
+/// comma list it starts with: the rest of the word, which no shell splits.
+fn listed_secret_value(word: &str) -> Option<&str> {
+    let mut part = word;
+    loop {
+        if let Some((name, value)) = part.split_once('=') {
+            let name = name.strip_suffix('+').unwrap_or(name);
+            if is_env_name_shape(name) && is_secret_env_name(name) {
+                return Some(value);
+            }
+        }
+        let at = part.find(|c: char| c == ',' || c.is_whitespace())?;
+        part = part[at..].strip_prefix(',')?;
+    }
+}
+
 /// [`redact_secret_assignments`] over an argument vector. An argument that is
 /// itself a secret assignment has no shell to split it, so its whole value
 /// goes, and `--name` and its value can be separate arguments.
@@ -288,14 +325,10 @@ pub(super) fn redact_args(args: &[&str]) -> Vec<String> {
                 && !arg.starts_with('-');
             let script = previous == "-c";
             previous = arg;
-            let word = skip_option_names(arg);
-            let assigned = word.split_once('=').filter(|(name, _)| {
-                let name = name.strip_suffix('+').unwrap_or(name);
-                !script && is_env_name_shape(name) && is_secret_env_name(name)
-            });
+            let assigned = listed_secret_value(skip_option_names(arg)).filter(|_| !script);
             if is_value {
                 "<redacted>".to_string()
-            } else if let Some((_, value)) = assigned {
+            } else if let Some(value) = assigned {
                 format!("{}<redacted>", &arg[..arg.len() - value.len()])
             } else {
                 redact_secret_assignments(arg).into_owned()
