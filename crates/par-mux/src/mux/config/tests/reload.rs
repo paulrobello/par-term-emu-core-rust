@@ -117,3 +117,19 @@ fn reload_applies_exit_action_live() {
         "the same value is unchanged: {report}"
     );
 }
+
+/// R3-016: the applied state directory is absolute, so a relative spelling
+/// of it in the file is not a change.
+#[test]
+fn reload_reads_a_relative_state_dir_as_the_applied_one() {
+    let file = load_str("[daemon]\nstate-dir = \"st\"\n").expect("parse");
+    let mut applied = EffectiveConfig {
+        state_dir: std::path::absolute("st")
+            .expect("absolute")
+            .to_string_lossy()
+            .into_owned(),
+        ..EffectiveConfig::default()
+    };
+    let report = reload_report(&mut applied, Some(&file));
+    assert!(report.contains("unchanged: daemon.state-dir"), "{report}");
+}

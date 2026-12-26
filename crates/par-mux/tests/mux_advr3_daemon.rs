@@ -11,7 +11,8 @@ use common::{sigterm_clean, wait_listening, wait_registered, DaemonGuard, MuxFix
 use par_mux::mux::MuxClient;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// A `par-mux` command on the fixture's socket with a hermetic config.
@@ -50,6 +51,19 @@ fn ok(client: &mut MuxClient, line: &str) -> Vec<String> {
     let reply = client.send_checked(line).expect("the daemon answers");
     assert!(reply.ok, "{line}: {:?}", reply.body);
     reply.body
+}
+
+fn output(command: &mut Command) -> Output {
+    command.output().expect("par-mux runs")
+}
+
+/// Stops a detached daemon no `Child` handle exists for.
+struct StopOnDrop<'a>(&'a MuxFixture);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = par_mux(self.0).arg("--stop").output();
+    }
 }
 
 /// R3-008 and R3-052: a restored `--pane-endpoints` daemon answers a hook
@@ -151,4 +165,46 @@ fn load_layout_short_of_descriptors_keeps_the_live_panes() {
             reply.body
         );
     }
+}
+
+/// R3-016: a relative `--state-dir` still names the same directory when
+/// `--restart` runs from somewhere else.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_elsewhere_keeps_a_relative_state_dir() {
+    let fixture = MuxFixture::new("rel");
+    let (a, b) = (fixture.dir().join("a"), fixture.dir().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let mut command = par_mux(&fixture);
+    command
+        .args(["--state-dir", "st", "--foreground", "--keep-alive"])
+        .current_dir(&a)
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut first = spawn(command);
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s keepme");
+    let options = ok(&mut client, "show-options").join("\n");
+    let dir = options
+        .lines()
+        .find_map(|line| line.strip_prefix("state-dir="))
+        .expect("state-dir");
+    assert!(Path::new(dir).is_absolute(), "state-dir={dir}");
+    drop(client);
+
+    let _stop = StopOnDrop(&fixture);
+    let restart = output(
+        par_mux(&fixture)
+            .args(["--restart", "--no-attach", "--keep-alive"])
+            .current_dir(&b),
+    );
+    assert!(restart.status.success(), "{restart:?}");
+    let _ = first.wait();
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    let sessions = ok(&mut client, "list-sessions").join("\n");
+    assert!(sessions.contains("keepme"), "{sessions:?}: {restart:?}");
 }
