@@ -15,11 +15,18 @@ static HASH_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
     Arc::new(tokio::sync::Semaphore::new((cores / 2).max(1)))
 });
 
+/// The credentials of an `Authorization` value using `scheme`, whose name is
+/// matched without case (RFC 9110 §11.1).
+pub(super) fn scheme_value<'a>(authorization: &'a str, scheme: &str) -> Option<&'a str> {
+    let (name, value) = authorization.split_once(' ')?;
+    name.eq_ignore_ascii_case(scheme).then(|| value.trim())
+}
+
 /// The user name and password of a `Basic` authorization value.
 pub(super) fn basic_credentials(authorization: &str) -> Option<(String, String)> {
-    let encoded = authorization.strip_prefix("Basic ")?;
+    let encoded = scheme_value(authorization, "Basic")?;
     let decoded =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).ok()?;
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (username, password) = text.split_once(':')?;
     Some((username.to_string(), password.to_string()))

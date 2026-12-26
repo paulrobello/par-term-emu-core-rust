@@ -366,13 +366,8 @@ pub(super) async fn api_auth_middleware(
     // Check Bearer token against API key
     if let Some(ref expected_key) = auth_config.api_key {
         if let Some(ref auth_value) = auth_header {
-            if let Some(bearer_token) = auth_value.strip_prefix("Bearer ") {
-                if bool::from(
-                    bearer_token
-                        .trim()
-                        .as_bytes()
-                        .ct_eq(expected_key.as_bytes()),
-                ) {
+            if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
+                if bool::from(bearer_token.as_bytes().ct_eq(expected_key.as_bytes())) {
                     auth_throttle.lock().record_success(peer_ip);
                     return next.run(req).await;
                 }
@@ -1123,13 +1118,8 @@ pub(super) fn validate_ws_handshake_auth(
     // Check API key via Bearer header
     if let Some(expected_key) = api_key {
         if let Some(auth_value) = auth_header {
-            if let Some(bearer_token) = auth_value.strip_prefix("Bearer ") {
-                if bool::from(
-                    bearer_token
-                        .trim()
-                        .as_bytes()
-                        .ct_eq(expected_key.as_bytes()),
-                ) {
+            if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
+                if bool::from(bearer_token.as_bytes().ct_eq(expected_key.as_bytes())) {
                     return true;
                 }
             }
@@ -1161,24 +1151,9 @@ pub(super) fn validate_ws_handshake_auth(
 
     // Check HTTP Basic Auth
     if let Some(basic_config) = basic_auth {
-        if let Some(auth_value) = auth_header {
-            if let Some(credentials) = auth_value.strip_prefix("Basic ") {
-                if let Ok(decoded) = base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    credentials.trim(),
-                ) {
-                    if let Ok(credentials_str) = String::from_utf8(decoded) {
-                        if let Some((username, password)) = credentials_str.split_once(':') {
-                            if basic_config.verify_with_policy(
-                                username,
-                                password,
-                                allow_legacy_password_hashes,
-                            ) {
-                                return true;
-                            }
-                        }
-                    }
-                }
+        if let Some((username, password)) = auth_header.and_then(super::verify::basic_credentials) {
+            if basic_config.verify_with_policy(&username, &password, allow_legacy_password_hashes) {
+                return true;
             }
         }
     }

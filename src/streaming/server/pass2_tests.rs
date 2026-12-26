@@ -1068,3 +1068,43 @@ async fn an_unfinished_request_head_is_closed_inside_tls() {
         wait.await.expect("closed");
     }
 }
+
+/// Status of `GET /sessions` (HTTP) or of an upgrade (WebSocket only) that
+/// sends `header`.
+async fn auth_status(enable_http: bool, key: &str, header: &str) -> String {
+    let running = start(|c| {
+        c.enable_http = enable_http;
+        c.api_key = Some(key.to_string());
+        basic(c);
+    });
+    let port = running.port;
+    let request = if enable_http {
+        get("/sessions", port, header)
+    } else {
+        upgrade("/", port, header)
+    };
+    let (head, _) = open(&running, request).await;
+    status(&head).to_string()
+}
+
+/// R3-074: RFC 9110 §11.1 matches the scheme name without case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_authorization_scheme_has_no_case() {
+    for (enable_http, admitted) in [(true, "200"), (false, "101")] {
+        for header in [
+            "Authorization: bearer made-up-key\r\n",
+            "Authorization: BEARER made-up-key\r\n",
+            "Authorization: basic dXNlcjpwYXNz\r\n",
+        ] {
+            let got = auth_status(enable_http, "made-up-key", header).await;
+            assert_eq!(got, admitted, "http={enable_http} {header:?}");
+        }
+        let got = auth_status(
+            enable_http,
+            "made-up-key",
+            "Authorization: bearer wrong\r\n",
+        )
+        .await;
+        assert_eq!(got, "401", "http={enable_http}");
+    }
+}
