@@ -426,13 +426,6 @@ fn status_draw_places_the_cursor_at_the_tracked_cell() {
         "the tracked-cell CUP must close the draw: {:?}",
         String::from_utf8_lossy(&bytes)
     );
-    // The wrap survives (protects the draw against interleaved output
-    // within itself) but the restore no longer closes it.
-    assert!(
-        bytes.windows(2).any(|w| w == b"\x1b7") && bytes.windows(2).any(|w| w == b"\x1b8"),
-        "the ESC7/ESC8 wrap stays inside the draw: {:?}",
-        String::from_utf8_lossy(&bytes)
-    );
     // The DECSTBM reserve semantics are unchanged.
     assert!(
         bytes.windows(7).any(|w| w == b"\x1b[1;23r"),
@@ -708,5 +701,61 @@ fn the_status_draw_keeps_the_panes_saved_cursor() {
     for row in 0..23 {
         let cells = |terminal: &Terminal| terminal.active_grid().row(row).map(<[_]>::to_vec);
         assert_eq!(cells(&host), cells(&pane), "row {row}");
+    }
+}
+
+/// A restore the pane never saved for goes to the pane's default position:
+/// the status draw must not give the host a saved cursor the pane lacks.
+#[test]
+fn the_status_draw_adds_no_saved_cursor() {
+    use par_term_emu_core::terminal::Terminal;
+    for (tag, setup, restore) in [
+        ("decrc", "\x1b[5;5H", "\x1b8Z"),
+        ("1049l", "ab", "\x1b[?1049lZ"),
+        ("charsets", "\x1b(0\x1b)0\x0e\x1b[1;34m\x1b[7;3H", "qx\x0fq"),
+    ] {
+        let (_rx, mut session) = scripted_passthrough(&format!("pt-unsaved-{tag}"), &[]);
+        session.emulator = render::PaneEmulator::new(40, 23);
+        let mut pane = Terminal::new(40, 23);
+        let mut host = Terminal::new(40, 24);
+        session.emulator.feed(setup.as_bytes());
+        pane.process(setup.as_bytes());
+        host.process(b"\x1b[1;23r\x1b[H");
+        host.process(setup.as_bytes());
+
+        let draw = session.status_draw_bytes(24, 40);
+        assert!(
+            !draw.windows(2).any(|w| w == b"\x1b7" || w == b"\x1b8"),
+            "{tag}: {:?}",
+            String::from_utf8_lossy(&draw)
+        );
+        host.process(&draw);
+        for terminal in [&mut pane, &mut host] {
+            terminal.process(restore.as_bytes());
+        }
+        for row in 0..23 {
+            let cells = |terminal: &Terminal| terminal.active_grid().row(row).map(<[_]>::to_vec);
+            assert_eq!(cells(&host), cells(&pane), "{tag} row {row}");
+        }
+    }
+}
+
+/// A pane's replay leaves no earlier pane's saved cursor on the host.
+#[test]
+fn a_replay_leaves_no_earlier_panes_saved_cursor_on_the_host() {
+    use par_term_emu_core::terminal::Terminal;
+    for screen in ["", "\x1b[?47h"] {
+        let mut host = Terminal::new(40, 24);
+        host.process(screen.as_bytes());
+        host.process(b"\x1b[9;9H\x1b7");
+        host.process(b"\x1b[?47l");
+        host.process(&passthrough_replay(&[String::new()], 40, 23, false));
+        host.process(screen.as_bytes());
+        host.process(b"\x1b8Z");
+        assert!(
+            host.content().starts_with('Z'),
+            "{screen:?}: {:?}",
+            host.content()
+        );
     }
 }

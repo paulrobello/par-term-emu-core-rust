@@ -102,12 +102,10 @@ impl Session {
     /// them off), and re-place the cursor ABSOLUTELY at the pane's tracked
     /// cell.
     ///
-    /// ESC 7/ESC 8 carry the pen across the draw, unless the pane holds a
-    /// cursor save of its own, which ESC 7 would replace: then the pen is
-    /// written out again from the shadow. The final position is a fresh
-    /// absolute CUP either way, computed from the shadow emulator's tracked
-    /// cell, never a restored one: a scroll landing between a save and its
-    /// restore leaves the saved position one line off.
+    /// The draw never uses ESC 7/ESC 8: it would replace the pane's cursor
+    /// save, or give the host one the pane does not have. The pen and the
+    /// character set are written out again from the shadow, and the cursor
+    /// is an absolute CUP at the shadow's tracked cell.
     pub(super) fn draw_status(&mut self) {
         let (cols, rows) = conn::terminal_grid();
         if rows < 2 || cols < 2 {
@@ -145,30 +143,15 @@ impl Session {
         let margins = pane
             .use_lr_margins
             .then_some((pane.left_margin, pane.right_margin));
-        let holds_a_save = if pane.alt_screen_active {
-            pane.alternate_saved.is_some()
-        } else {
-            pane.saved_cursor.is_some()
-        };
 
-        let mut draw = String::new();
-        if !holds_a_save {
-            draw.push_str("\x1b7");
-        }
-        draw.push_str("\x1b[?6l");
+        let mut draw = String::from("\x1b[?6l");
         if margins.is_some() {
             draw.push_str("\x1b[?69l");
         }
-        // ASCII for the text, where ESC 8 can put the pane's set back.
-        if !holds_a_save {
-            draw.push_str("\x1b(B\x0f");
-        }
+        // ASCII for the text; the pane's set is put back below.
+        draw.push_str("\x1b(B\x0f");
         draw.push_str(&format!("\x1b[{bottom};1H\x1b[0m\x1b[7m{text}\x1b[0m"));
-        if holds_a_save {
-            draw.push_str(&pen(&pane));
-        } else {
-            draw.push_str("\x1b8");
-        }
+        draw.push_str(&pen_and_charset(&pane));
         // DECSTBM, DECSLRM and origin mode home the cursor, so the cursor
         // is placed last.
         draw.push_str(&format!("\x1b[{};{}r", top + 1, region_bottom + 1));
@@ -208,6 +191,30 @@ impl Session {
             row.min(pane_rows.saturating_sub(1)),
         )
     }
+}
+
+/// The pane's pen, border pen included, and its character set, written over
+/// a reset pen and ASCII in G0.
+fn pen_and_charset(
+    pane: &par_term_emu_core::terminal::replay_snapshot::TerminalSnapshot,
+) -> String {
+    use par_term_emu_core::cell_borders::{encode_pen_transition, BorderSet};
+    use par_term_emu_core::terminal::Charset;
+
+    let mut out = pen(pane);
+    let border = (pane.border_id as usize)
+        .checked_sub(1)
+        .and_then(|index| pane.border_sets.get(index));
+    if let Some(&border) = border {
+        out.push_str(&encode_pen_transition(BorderSet::EMPTY, border));
+    }
+    if pane.charsets.g0 == Charset::DecLineDrawing {
+        out.push_str("\x1b(0");
+    }
+    if pane.charsets.active_g == 1 {
+        out.push('\x0e');
+    }
+    out
 }
 
 /// The SGR run for the pane's current pen. The core's default colors are
