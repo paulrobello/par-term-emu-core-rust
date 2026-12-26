@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 - Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
   `SpawnFailed`, which breaks exhaustive matches. Add an arm or a wildcard.
-- PTY: `spawn` fails for a missing or non-executable `#!` interpreter and for
-  oversized arguments, where it used to report success. Handle the error from
-  `spawn`.
+- PTY: `spawn` fails for a missing or non-executable `#!` interpreter (on Linux
+  also one further down a chain of `#!` scripts) and for oversized arguments,
+  where it used to report success. Handle the error from `spawn`.
 - The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
   lines joined. It was newest first.
 - RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
@@ -41,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
-  finished its request head in 10 s, idle keep-alive connections included, and a
-  WSS dial over the client cap is refused inside TLS.
+  finished its request head in 10 s, idle keep-alive connections included. They
+  also close an HTTP/2 connection with no request in flight for 10 s. A WSS dial
+  over the client cap is refused inside TLS.
 - Streaming: the loopback `Host` guard also applies to HTTP/2 requests, invalid
   `pane-` and `workspace-` session ids are refused instead of resolving to a
   default, and `--allowed-origins` entries are normalised. The page is now
@@ -52,7 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   control bytes in option values are escaped in output, and the startup terminal
   size is held to the client limits.
 - A 16 KiB read of REP sequences or declared-size Sixels holds the terminal lock
-  for far less time. REP's cap now counts cells.
+  for far less time. REP's cap now counts cells: one sequence writes at most a
+  screenful, the sequences of one read at most four screenfuls between them, and
+  past that each fills at most a row.
 - `export_html` keeps colors and attributes and links only `http`, `https` and
   `mailto`. SVG screenshots no longer contain concealed text.
 - `133;C` options are no longer reported as the command.
@@ -93,8 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - HPR (`CSI n a`) and VPR (`CSI n e`).
 - Kitty relative placements: a child is placed from, moves with and is deleted
-  with its parent, with `ENOPARENT`, `ECYCLE` and `ETOODEEP` replies.
-- Rust: `Terminal::render_snapshot_for`.
+  with its parent, with `ENOPARENT`, `ECYCLE` and `ETOODEEP` replies. A virtual
+  placement that names a parent answers `EINVAL`.
+- Rust: `Terminal::render_snapshot_for`, `TerminalGraphic::visible_rgba` (the
+  pixels of an image that the screen shows), and `keyboard()` on par-mux's
+  `StreamReader` and `StreamDecoder`.
 - par-mux: `status` and `show-options` report a failed state save.
 
 ### Fixed
@@ -104,41 +110,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `input_dropped`, at most one per second. Before, it was told nothing.
 - Text: zero-width characters such as vowel signs, ZWNJ and tag characters are
   kept, an emoji after a ZWJ sequence takes its own cell, and a flag at the line
-  end wraps whole.
+  end wraps whole. The screen replay keeps narrow emoji and regional indicators
+  narrow in history too.
 - A width change keeps colored blanks and marks at the end of a line, adds no
   spaces inside wrapped wide-character text, and leaves a cursor or saved cursor
   after a full line waiting to wrap. Erases, line edits, region scrolls and
-  rectangle operations no longer leave lines joined to replaced rows.
+  rectangle operations no longer leave lines joined to replaced rows, and
+  neither does a line feed or SU in a scroll region.
 - A resize keeps existing tab stops, and edits after a shrink are reported as
   damage again.
 - Rectangle operations read an empty or zero bottom or right bound as the last
-  line or column. `133;C` keeps semicolons, decodes `cmdline_url=` and
-  `cmdline=`, and empty text clears the command. tmux control mode is detected
-  however reads are split.
+  line or column. `133;C` keeps any number of semicolons, decodes `cmdline_url=`
+  and `cmdline=`, and empty text clears the command. tmux control mode is
+  detected however reads are split.
 - Images: Sixel and iTerm2 images advance the cursor as Kitty placements do.
   Images are dropped with lines lost to scroll-down, a resize or an absent
-  scrollback, move with IL, DL and history reflow, and no longer slow down
-  scrolling.
+  scrollback, move with IL, DL and history reflow, stay beside their text when a
+  width change rewraps it, cross between screen and history with their lines on
+  a resize, and no longer slow down scrolling.
 - `include_scrollback` screenshots include the history; the flag was ignored.
-  SVG draws cell backgrounds and reverse video. A default screenshot no longer
-  copies the scrollback under the terminal lock.
+  Screenshots no longer draw image rows cut at a scroll region's top margin or,
+  without history, scrolled off the screen, and they draw a Kitty placement's
+  source crop. SVG draws cell backgrounds and reverse video. A default
+  screenshot no longer copies the scrollback under the terminal lock.
 - Shell integration: bash no longer exits under `set -eu`, works in POSIX mode
   and with `promptvars` or history off, marks `( )` commands before their output
   (bash 4.4 and newer), and reports each exit status once. zsh marks survive
-  shell options and later prompt hooks. fish 4 reports each command once.
+  shell options and later prompt hooks. fish 4 reports each command once, and
+  older fish no longer reports an exit status again on each repaint.
   `install.sh` follows `XDG_CONFIG_HOME` for fish and adds its block once. No
   shell reports an error without `hostname` or a finished command before its
   first prompt, bash leaves `PROMPT_COMMAND` text as it was, and its
   `precmd`/`preexec` hooks see the real exit status.
 - par-mux: `new-window -t` accepts window names and pane titles. `--restart`
   keeps a relative state directory, and run inside one of the daemon's panes no
-  longer leaves no daemon running (not with `--foreground`). Endpoint remnants
-  are swept before a restore, an unanswered pane count shows `?`, and a pane
-  judged dead while its program runs is logged.
+  longer leaves no daemon running (with `--foreground` it is refused there
+  before anything stops). Endpoint remnants are swept before a restore, an
+  unanswered pane count shows `?`, and a pane judged dead while its program runs
+  is logged.
 - par-mux attach: the passthrough status row no longer interrupts a pane's
   sequences or overwrites its saved cursor, switching panes or re-attaching
   keeps keyboard state, returning to a pane restores its title, palette and
-  pointer, and split host replies are no longer typed into panes.
+  pointer, and split host replies are no longer typed into panes. The popup
+  takes its pane's keyboard state.
 - Web terminal: screens over 1 MiB are shown, session-end and error notices
   follow the output before them, and the page loads when site storage is blocked
   or full.
@@ -154,12 +168,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python: `encode_server_message` and `encode_client_message` document their
   `ValueError`.
 - Streaming: mux mirrors place images on the same rows as the pane, inline
-  images leave out rows that scrolled off, a mirror that joins par-mux late
-  gets only the visible rows of a partly scrolled image, and viewers decode
-  invalid UTF-8 as the terminal does.
+  images leave out rows that scrolled off, a mirror that joins par-mux late gets
+  only the visible rows of a partly scrolled image, both apply a Kitty
+  placement's source crop, and viewers decode invalid UTF-8 as the terminal
+  does.
 - Python `StreamingServer`: a viewer that joins while the program prints gets
   each byte of output once, and a sequence or character cut in two arrives
   whole.
+- Streaming: a WebSocket-only server that cannot listen no longer blocks PTY
+  output.
 
 ## [0.103.0] - 2026-12-25
 
