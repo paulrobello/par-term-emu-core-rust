@@ -17,13 +17,16 @@ static HASH_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
 
 /// The credentials of an `Authorization` value using `scheme`, whose name is
 /// matched without case (RFC 9110 §11.1).
-pub(super) fn scheme_value<'a>(authorization: &'a str, scheme: &str) -> Option<&'a str> {
-    let (name, value) = authorization.split_once(' ')?;
-    name.eq_ignore_ascii_case(scheme).then(|| value.trim())
+/// Bytes, not text: a key may hold bytes that `HeaderValue::to_str` refuses.
+pub(super) fn scheme_value<'a>(authorization: &'a [u8], scheme: &str) -> Option<&'a [u8]> {
+    let space = authorization.iter().position(|b| *b == b' ')?;
+    let (name, value) = authorization.split_at(space);
+    name.eq_ignore_ascii_case(scheme.as_bytes())
+        .then(|| value.trim_ascii())
 }
 
 /// The user name and password of a `Basic` authorization value.
-pub(super) fn basic_credentials(authorization: &str) -> Option<(String, String)> {
+pub(super) fn basic_credentials(authorization: &[u8]) -> Option<(String, String)> {
     let encoded = scheme_value(authorization, "Basic")?;
     let decoded =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()?;
@@ -132,8 +135,8 @@ impl<S: AsyncRead + Unpin> Prefixed<S> {
                 if settled(&request) {
                     return None;
                 }
-                let authorization = request.headers().get("Authorization")?.to_str().ok()?;
-                return basic_credentials(authorization);
+                let authorization = request.headers().get("Authorization")?;
+                return basic_credentials(authorization.as_bytes());
             }
         }
         None

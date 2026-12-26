@@ -1108,3 +1108,20 @@ async fn the_authorization_scheme_has_no_case() {
         assert_eq!(got, "401", "http={enable_http}");
     }
 }
+
+/// R3-095: a key outside ASCII is compared byte for byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_non_ascii_key_works_in_both_headers() {
+    let key = "made-up-cl\u{e9}";
+    for (enable_http, admitted) in [(true, "200"), (false, "101")] {
+        for header in [
+            format!("Authorization: Bearer {key}\r\n"),
+            format!("X-API-Key: {key}\r\n"),
+        ] {
+            let got = auth_status(enable_http, key, &header).await;
+            assert_eq!(got, admitted, "http={enable_http} {header:?}");
+        }
+        let got = auth_status(enable_http, key, "X-API-Key: made-up-cle\r\n").await;
+        assert_eq!(got, "401", "http={enable_http}");
+    }
+}

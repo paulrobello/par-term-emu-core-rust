@@ -347,14 +347,12 @@ pub(super) async fn api_auth_middleware(
     let auth_header = req
         .headers()
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(|v| v.as_bytes().to_vec());
 
     let x_api_key_header = req
         .headers()
         .get("X-API-Key")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(|v| v.as_bytes().to_vec());
 
     // The backoff is per source (ST-004): the peer IP the listener injected
     // via `into_make_service_with_connect_info` keys the throttle entry.
@@ -367,7 +365,7 @@ pub(super) async fn api_auth_middleware(
     if let Some(ref expected_key) = auth_config.api_key {
         if let Some(ref auth_value) = auth_header {
             if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
-                if bool::from(bearer_token.as_bytes().ct_eq(expected_key.as_bytes())) {
+                if bool::from(bearer_token.ct_eq(expected_key.as_bytes())) {
                     auth_throttle.lock().record_success(peer_ip);
                     return next.run(req).await;
                 }
@@ -376,7 +374,7 @@ pub(super) async fn api_auth_middleware(
 
         // Check X-API-Key header
         if let Some(ref key) = x_api_key_header {
-            if bool::from(key.as_bytes().ct_eq(expected_key.as_bytes())) {
+            if bool::from(key.ct_eq(expected_key.as_bytes())) {
                 auth_throttle.lock().record_success(peer_ip);
                 return next.run(req).await;
             }
@@ -1108,18 +1106,15 @@ pub(super) fn validate_ws_handshake_auth(
 ) -> bool {
     use subtle::ConstantTimeEq;
 
-    let auth_header = req
-        .headers()
-        .get("Authorization")
-        .and_then(|v| v.to_str().ok());
+    let auth_header = req.headers().get("Authorization").map(|v| v.as_bytes());
 
-    let x_api_key_header = req.headers().get("X-API-Key").and_then(|v| v.to_str().ok());
+    let x_api_key_header = req.headers().get("X-API-Key").map(|v| v.as_bytes());
 
     // Check API key via Bearer header
     if let Some(expected_key) = api_key {
         if let Some(auth_value) = auth_header {
             if let Some(bearer_token) = super::verify::scheme_value(auth_value, "Bearer") {
-                if bool::from(bearer_token.as_bytes().ct_eq(expected_key.as_bytes())) {
+                if bool::from(bearer_token.ct_eq(expected_key.as_bytes())) {
                     return true;
                 }
             }
@@ -1127,7 +1122,7 @@ pub(super) fn validate_ws_handshake_auth(
 
         // Check X-API-Key header
         if let Some(key) = x_api_key_header {
-            if bool::from(key.as_bytes().ct_eq(expected_key.as_bytes())) {
+            if bool::from(key.ct_eq(expected_key.as_bytes())) {
                 return true;
             }
         }
