@@ -75,3 +75,75 @@ fn startup_output_escapes_option_values() {
     }
     assert!(raw.is_empty(), "raw control bytes from {raw:#?}");
 }
+
+/// Play a macro that writes what its shell sees into a file.
+fn play_macro(size: &str, flags: &[&str]) -> (String, String) {
+    let dir = tempfile::tempdir().expect("dir");
+    let seen = dir.path().join("seen");
+    let command = format!(
+        "stty size > {0}.tmp; echo \"Z=$ZED P=$PATH B=$BASH_ENV\" >> {0}.tmp; mv {0}.tmp {0}",
+        seen.display()
+    );
+    let keys: String = command
+        .chars()
+        .map(|c| c.to_string())
+        .chain(["enter".to_string()])
+        .map(|key| {
+            let key = key.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("- {{type: key, key: \"{key}\", timestamp: 0}}\n")
+        })
+        .collect();
+    let file = dir.path().join("m.yaml");
+    std::fs::write(
+        &file,
+        format!(
+            "name: m\ncreated: 0\nterminal_size: {size}\nduration: 0\n\
+             env: {{ZED: '42', PATH: /made/up, BASH_ENV: /made/up}}\nevents:\n{keys}"
+        ),
+    )
+    .expect("macro");
+    let log = dir.path().join("log");
+    let out = std::fs::File::create(&log).expect("log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
+        .args(["--port", "0", "--shell", "/bin/sh", "--macro-file"])
+        .arg(&file)
+        .args(flags)
+        .env("HOME", dir.path())
+        .env_remove("BASH_ENV")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().expect("clone"))
+        .stderr(out)
+        .spawn()
+        .expect("spawn");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !seen.exists() && Instant::now() < deadline && child.try_wait().expect("wait").is_none() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().ok();
+    child.wait().expect("wait");
+    let read = |path: &std::path::Path| {
+        String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+    };
+    (read(&seen), read(&log))
+}
+
+/// R3-063: no source of the size can start a terminal outside 2-1000 x 1-500.
+#[test]
+fn a_startup_size_is_held_to_the_limits() {
+    for (size, flags, expected) in [
+        ("[100, 30]", &["--cols", "0"][..], "1 2x24"),
+        ("[100, 30]", &["--rows", "0"][..], "1 80x1"),
+        ("[100, 30]", &["--cols", "5000"][..], "24 1000x24"),
+    ] {
+        let (seen, log) = play_macro(size, flags);
+        let (rows, banner) = expected.split_once(' ').expect("pair");
+        assert!(
+            log.contains(&format!("Terminal: {banner}")),
+            "{flags:?}: {log}"
+        );
+        assert!(!log.contains("panicked"), "{log}");
+        if rows != "1" {
+            assert!(seen.starts_with(&format!("{rows} ")), "{seen:?}");
+        }
+    }
+}

@@ -1386,16 +1386,24 @@ fn assemble_server(
     (factory, streaming_server)
 }
 
-/// Terminal size, held to the client limit: viewers refuse a larger one.
+/// Terminal size, held to the client limits: a terminal with no columns or
+/// rows cannot run, and viewers refuse an oversized one.
 fn resolve_size(args: &Args) -> (u16, u16) {
-    use par_term_emu_core_rust::streaming::server::{MAX_COLS, MAX_ROWS};
+    use par_term_emu_core_rust::streaming::server::{MAX_COLS, MAX_ROWS, MIN_COLS, MIN_ROWS};
     let (cols, rows) = requested_size(args);
-    if cols > MAX_COLS || rows > MAX_ROWS {
+    let held = (
+        cols.clamp(MIN_COLS, MAX_COLS),
+        rows.clamp(MIN_ROWS, MAX_ROWS),
+    );
+    if held != (cols, rows) {
         log::warn!(
-            "Terminal size {cols}x{rows} is over the {MAX_COLS}x{MAX_ROWS} limit; reducing it"
+            "Terminal size {cols}x{rows} is outside {MIN_COLS}x{MIN_ROWS} to \
+             {MAX_COLS}x{MAX_ROWS}; using {}x{}",
+            held.0,
+            held.1
         );
     }
-    (cols.min(MAX_COLS), rows.min(MAX_ROWS))
+    held
 }
 
 /// Priority: `--use-tty-size` > `--size` > `--cols`/`--rows`.
