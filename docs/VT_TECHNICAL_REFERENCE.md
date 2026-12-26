@@ -189,6 +189,7 @@ CSI (Control Sequence Introducer) sequences follow the pattern: `ESC [ params in
 - Default tab stops every 8 columns
 - HTS (ESC H) sets tab at current column
 - Tabs respect left/right margins
+- A resize keeps the stops of existing columns; RIS restores the default stops
 
 ### SGR (Select Graphic Rendition)
 
@@ -320,6 +321,7 @@ CSI 49 m    - Default background
 - No scrollback buffer in alternate screen
 - Commonly used by full-screen applications (vim, less, etc.)
 - Mode 1049 combines cursor save with screen switch
+- Modes 47 and 1047 keep one cursor for both screens: switching leaves it where it is
 - Alt screens do not nest: setting 47/1047/1049 while already on the
   alternate screen is a no-op, and any of the three resets returns to primary
 
@@ -957,7 +959,7 @@ Implementation: `crates/par-term-emu-core/src/terminal/sequences/csi/color_stack
 **Markers:**
 - `A` - Prompt start
 - `B` - Prompt end / command start
-- `C` - Command end / output start
+- `C` - Command end / output start. `C ; text` names the command, semicolons included, up to the parser's limit of 16 OSC parameters. Of the semantic-prompt options only `cmdline_url=` (percent-encoded) and `cmdline=` name a command. Empty text clears the stored command
 - `D ; exit_code` - Output end with exit code
 
 **Usage:** Enables semantic markup of shell prompt, command, and output zones for:
@@ -1376,7 +1378,9 @@ Several keys change meaning with the action. Put `a=` before them in the control
 - `z=<index>` - Z-index; negative draws under text (on `a=f` and `a=a`: frame gap in milliseconds)
 - `P=<parent_id>` - Parent image ID for relative positioning
 - `Q=<parent_placement>` - Parent placement ID for relative positioning
-- `H=`, `V=` - Offset from the parent
+- `H=`, `V=` - Offset from the parent in cells
+
+A relative placement moves with its parent and is deleted with it, and placing it never moves the cursor. It is refused with `ENOPARENT` (no such parent), `ECYCLE` (it would be its own ancestor) or `ETOODEEP` (more than 8 ancestors). A child of a virtual or scrolled-off parent is placed at the cursor. A negative column is held at 0, and a large `V=` can give a row below the screen.
 
 **Chunking:**
 - `m=1` - More chunks follow

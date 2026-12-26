@@ -461,7 +461,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 #### Export Functions
 - `export_text() -> str`: Export entire buffer as plain text without styling
 - `export_styled() -> str`: Export entire buffer with ANSI styling
-- `export_html(include_styles: bool = True) -> str`: Export as HTML (full document or content only)
+- `export_html(include_styles: bool = True) -> str`: Export the current screen as HTML with colors and attributes, and OSC 8 `http`, `https` and `mailto` links as anchors (full document or content only)
 - `export_scrollback(format: str = "plain", max_lines: int | None = None) -> str`: Export scrollback buffer. Format can be "plain", "html", or "ansi" ("ansi" preserves SGR colors/attributes per run). Raises `ValueError` for any other format. Lines are newest-first (the line directly above the screen leads). `max_lines` is a tail limit: it keeps the newest `max_lines` scrollback rows, so the result is a prefix of the full export (its first `max_lines` rows; "ansi" joins soft-wrapped rows into one line, head row first, so it can hold fewer lines, and a cut inside a wrapped line keeps only that line's newest rows). If max_lines is None, exports all scrollback.
 
 #### Screenshots
@@ -472,6 +472,12 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - `screenshot_to_file_config(path: str, config: ScreenshotConfig, scrollback_offset: int = 0)`: Take a screenshot to a file using a reusable `ScreenshotConfig`. Available on both `Terminal` and `PtyTerminal`.
 
 **Supported Formats:** PNG, JPEG, BMP, SVG (vector). HTML output is not a screenshot format — use `export_html()` for HTML export.
+
+**`include_scrollback`:** the history is drawn above the view, oldest line first, and the image grows with it. With `scrollback_offset` the history ends where the view starts, and no images or cursor are drawn. The alternate screen has no history. History lines wider than the screen are clipped, and an image cut by a scroll region and later scrolled to the top row can be placed too high.
+
+**Size limits:** an image of more than 100,000,000 pixels is refused (for SVG, when history is included), and JPEG also refuses a side over 65,535 pixels.
+
+**SVG:** draws cell backgrounds, reverse video and omits concealed text. It does not draw images, the cursor or cell borders, and uses the cell colors without the contrast or P3 adjustments.
 
 **Example:**
 ```python
@@ -658,7 +664,7 @@ Returns a structured snapshot as a Python dict.
 - `cursor_col`, `cursor_row` (`int`): Cursor position (0-indexed)
 - `alt_screen_active` (`bool`): Whether alternate screen buffer is active
 - `visible_text` (`str`): Plain text of visible screen
-- `scrollback_text` (`str | None`): Scrollback text (`"full"` scope only)
+- `scrollback_text` (`str | None`): Scrollback text, oldest line first, with wrapped lines joined (`"full"` scope only)
 - `zones` (`list[dict]`): Semantic zones with `id`, `zone_type`, `abs_row_start`, `abs_row_end`, `text`, `command`, `exit_code`, `timestamp`
 - `commands` (`list[dict]`): Command history with `command`, `cwd`, `start_time`, `end_time`, `exit_code`, `duration_ms`, `success`, `output`
 - `cwd`, `hostname`, `username` (`str | None`): Current environment context

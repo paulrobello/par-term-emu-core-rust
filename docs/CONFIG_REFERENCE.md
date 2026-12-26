@@ -475,7 +475,8 @@ The terminal core provides programmatic screenshot capabilities via Python and R
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `include_scrollback` | `bool` | `false` | Include scrollback buffer in screenshot |
+| `include_scrollback` | `bool` | `false` | Draw the history above the view, oldest line first; the alternate screen has none |
+| `scrollback_lines` | `Option<usize>` | `None` | With `include_scrollback`, the most history lines to draw (`None` = all). Rust only |
 | `scrollback_offset` | `usize` | `0` | Number of lines to scroll back from current position (method parameter) |
 
 **Note:** The `scrollback_offset` parameter is passed directly to the `screenshot()` method, not as part of the config options.

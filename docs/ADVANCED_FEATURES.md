@@ -1176,7 +1176,7 @@ The Kitty graphics protocol provides advanced features beyond Sixel:
 - **Virtual Placements**: Unicode placeholder-based image rendering
 - **Animation Support**: Multi-frame animations with control and timing
 - **File Transmission**: Load images from local files
-- **Relative Positioning**: Position images relative to parent placements
+- **Relative Positioning**: `P=`/`Q=` name a parent placement and `H=`/`V=` offset the child from it in cells. The child moves and is deleted with the parent. Refusals reply `ENOPARENT`, `ECYCLE` or `ETOODEEP` (more than 8 ancestors); a child of a virtual or scrolled-off parent is placed at the cursor
 
 Reference: [Kitty Graphics Protocol Documentation](https://sw.kovidgoyal.net/kitty/graphics-protocol/)
 
