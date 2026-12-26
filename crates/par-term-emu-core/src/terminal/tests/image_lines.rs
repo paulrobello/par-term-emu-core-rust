@@ -94,3 +94,29 @@ fn inserted_and_deleted_lines_take_their_images() {
         assert_eq!(term.scrollback_graphics_count(), 0, "{seq:?}");
     }
 }
+
+/// Scrolling and clearing recount the stored images only when a buffer
+/// actually changes hands (R3-051).
+#[test]
+fn scrolling_and_clearing_do_not_recount_the_stored_images() {
+    for placed in [false, true] {
+        let mut term = Terminal::with_scrollback(20, 6, 5);
+        for id in 1..=20 {
+            term.process(format!("\x1b_Ga=t,q=2,i={id},f=32,s=1,v=1;/wAA/w==\x1b\\").as_bytes());
+        }
+        if placed {
+            term.process(&image(99));
+        }
+        term.process(&b"\n".repeat(12));
+        let settled = term.graphics_store().ledger_rebuilds();
+        term.process(&b"line\r\n".repeat(50));
+        term.process(b"\x1b[2J\x1b[3J\x1b[?1049h\x1b[2J\x1b[?1049l");
+        assert_eq!(
+            term.graphics_store().ledger_rebuilds(),
+            settled,
+            "placed {placed}"
+        );
+        let store = term.graphics_store();
+        assert_eq!(store.retained_bytes(), if placed { 84 } else { 80 });
+    }
+}

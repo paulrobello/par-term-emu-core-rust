@@ -751,6 +751,10 @@ pub struct GraphicsStore {
     /// Count of graphics dropped due to limits
     dropped_count: usize,
 
+    /// How often the ledger was rebuilt from all four containers
+    #[cfg(test)]
+    ledger_rebuilds: usize,
+
     /// Pixel bytes retained by `shared_images` plus `animations`, counted
     /// once per buffer (a frame sharing its image's `Arc` is not re-counted)
     kitty_bytes: usize,
@@ -855,6 +859,10 @@ impl GraphicsStore {
         {
             return;
         }
+        #[cfg(test)]
+        {
+            self.ledger_rebuilds += 1;
+        }
         self.ledger.clear();
         for g in self.placements.iter().chain(self.scrollback.iter()) {
             self.ledger.place(&g.pixels);
@@ -871,6 +879,11 @@ impl GraphicsStore {
         self.scrollback.stale = false;
         self.shared_images.stale = false;
         self.animations.stale = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ledger_rebuilds(&self) -> usize {
+        self.ledger_rebuilds
     }
 
     fn remove_oldest_placement(&mut self) {
@@ -908,6 +921,24 @@ impl GraphicsStore {
     /// `rows`, whose lines a resize cut off.
     pub(crate) fn drop_placements_from_row(&mut self, rows: usize) {
         self.retain_placements(|g| g.position.1 < rows);
+    }
+
+    /// [`Self::retain_placements`] for the scrollback.
+    fn retain_scrollback(&mut self, mut keep: impl FnMut(&TerminalGraphic) -> bool) {
+        self.settle_ledger();
+        let ledger = &mut self.ledger;
+        let scrollback = self.scrollback.recorded();
+        let before = scrollback.len();
+        scrollback.retain(|g| {
+            let kept = keep(g);
+            if !kept {
+                ledger.unplace(&g.pixels);
+            }
+            kept
+        });
+        if scrollback.len() < before {
+            self.sync_shared_budget();
+        }
     }
 
     /// Add a graphic placement.
@@ -1029,14 +1060,12 @@ impl GraphicsStore {
         if excess == 0 {
             return;
         }
-        self.scrollback
-            .retain(|g| g.scrollback_row.is_none_or(|row| row >= excess));
-        for graphic in self.scrollback.iter_mut() {
+        self.retain_scrollback(|g| g.scrollback_row.is_none_or(|row| row >= excess));
+        for graphic in self.scrollback.recorded() {
             if let Some(row) = graphic.scrollback_row.as_mut() {
                 *row -= excess;
             }
         }
-        self.sync_shared_budget();
     }
 
     /// Move the on-screen placements with their lines after an xterm-style
@@ -1083,8 +1112,7 @@ impl GraphicsStore {
 
     /// Drop the placements of one screen, which was erased.
     pub(crate) fn clear_buffer(&mut self, buffer: PlacementBuffer) {
-        self.placements.retain(|g| g.placement.buffer != buffer);
-        self.sync_shared_budget();
+        self.retain_placements(|g| g.placement.buffer != buffer);
     }
 
     /// The placements of both screens, those of the active one last.
@@ -1151,8 +1179,7 @@ impl GraphicsStore {
 
     /// Clear all graphics
     pub fn clear(&mut self) {
-        self.placements.clear();
-        self.sync_shared_budget();
+        self.retain_placements(|_| false);
     }
 
     // --- Kitty image management ---
@@ -1775,8 +1802,7 @@ impl GraphicsStore {
 
     /// Clear scrollback graphics
     pub fn clear_scrollback_graphics(&mut self) {
-        self.scrollback.clear();
-        self.sync_shared_budget();
+        self.retain_scrollback(|_| false);
     }
 
     /// Get scrollback graphics count
