@@ -8,12 +8,19 @@
 //! buffers are `Arc`-shared), so a caller holds the lock only for the capture
 //! and renders from the detached [`TerminalRenderSnapshot`].
 
-use super::{render_grid_with_borders, ScreenshotConfig, ScreenshotResult, SixelRenderMode};
+#[cfg(test)]
+use super::with_border_ids;
+use super::{
+    render_view, wanted_history, Borders, History, ScreenshotConfig, ScreenshotResult,
+    SixelRenderMode,
+};
+use crate::cell::Cell;
 use crate::cell_borders::{BorderSet, BorderStore, MAX_BORDER_SETS};
 use crate::cursor::Cursor;
 use crate::graphics::{GraphicsStoreSnapshot, TerminalGraphic};
 use crate::grid::Grid;
 use crate::terminal::Terminal;
+#[cfg(test)]
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -48,6 +55,11 @@ pub struct TerminalRenderSnapshot {
     /// The border table the grid's border ids index, in id order
     /// (`borders[id - 1]`), copied from the terminal's store.
     borders: Vec<BorderSet>,
+    /// The scrollback lines above the view, oldest first, for
+    /// `include_scrollback`.
+    history: Vec<Vec<Cell>>,
+    /// The scrollback index of `history[0]`.
+    history_first_line: usize,
     theme: RenderTheme,
 }
 
@@ -95,17 +107,10 @@ impl TerminalRenderSnapshot {
         (store, remap)
     }
 
-    /// The view with its border ids read through the installed table. A
-    /// table copied from a valid store maps every id to itself, so the grid
-    /// is borrowed; only an edited table pays for the copy.
+    /// The view with its border ids read through the installed table.
+    #[cfg(test)]
     fn grid_with_border_ids(&self, remap: &[u32]) -> Cow<'_, Grid> {
-        if remap.iter().enumerate().all(|(id, to)| id as u32 == *to) {
-            Cow::Borrowed(&self.grid)
-        } else {
-            let mut grid = self.grid.clone();
-            grid.remap_border_ids(remap);
-            Cow::Owned(grid)
-        }
+        with_border_ids(Cow::Borrowed(&self.grid), remap)
     }
 
     /// Apply the captured theme values to `config`: the same fills
@@ -129,13 +134,47 @@ impl TerminalRenderSnapshot {
 
 impl Terminal {
     /// Copy the state a screenshot render reads: the scrollback-offset grid
-    /// view, cursor, theme values, border table and graphics store. Graphics
-    /// pixel buffers are `Arc`-shared, so the capture is a grid-cell clone
-    /// plus reference bumps; hold the terminal lock for this call, then drop
-    /// it and render from the returned snapshot.
+    /// view, the scrollback above it, cursor, theme values, border table and
+    /// graphics store. Graphics pixel buffers are `Arc`-shared, so the capture
+    /// is a cell clone plus reference bumps; hold the terminal lock for this
+    /// call, then drop it and render from the returned snapshot.
+    ///
+    /// This captures the whole history, so that any config can render from the
+    /// snapshot. When the config is known, [`Terminal::render_snapshot_for`]
+    /// copies only what it reads.
     #[cfg(feature = "screenshot")]
     pub fn render_snapshot(&self, scrollback_offset: usize) -> TerminalRenderSnapshot {
+        self.capture_render_state(scrollback_offset, usize::MAX)
+    }
+
+    /// [`Terminal::render_snapshot`] with only the history `config` includes:
+    /// none unless `include_scrollback` is set.
+    #[cfg(feature = "screenshot")]
+    pub fn render_snapshot_for(
+        &self,
+        config: &ScreenshotConfig,
+        scrollback_offset: usize,
+    ) -> TerminalRenderSnapshot {
+        let history_lines = wanted_history(usize::MAX, config);
+        self.capture_render_state(scrollback_offset, history_lines)
+    }
+
+    #[cfg(feature = "screenshot")]
+    fn capture_render_state(
+        &self,
+        scrollback_offset: usize,
+        history_lines: usize,
+    ) -> TerminalRenderSnapshot {
+        let grid = self.active_grid();
+        // The view starts `scrollback_offset` lines up, and the history ends
+        // where it starts.
+        let end = grid.scrollback_len().saturating_sub(scrollback_offset);
+        let start = end.saturating_sub(history_lines);
         TerminalRenderSnapshot {
+            history: (start..end)
+                .filter_map(|i| grid.scrollback_line(i).map(<[Cell]>::to_vec))
+                .collect(),
+            history_first_line: start,
             grid: self.grid_with_scrollback(scrollback_offset),
             cursor: (scrollback_offset == 0).then_some(self.cursor),
             graphics: if scrollback_offset == 0 {
@@ -178,13 +217,21 @@ pub fn render_terminal_from_snapshot(
         snap.graphics.placements()
     };
     let (borders, remap) = snap.border_store();
-    let grid = snap.grid_with_border_ids(&remap);
-    render_grid_with_borders(
-        &grid,
+    let rows = snap.history.iter().map(Vec::as_slice).collect();
+    let mut history = History::new(rows, snap.history_first_line, &config);
+    if config.sixel_render_mode != SixelRenderMode::Disabled {
+        history.graphics = snap.graphics.scrollback();
+    }
+    render_view(
+        &snap.grid,
+        &history,
         cursor,
         graphics,
-        &borders,
-        snap.theme.default_fg,
+        Some(Borders {
+            store: &borders,
+            default_fg: snap.theme.default_fg,
+            remap: &remap,
+        }),
         config,
     )
 }
@@ -207,7 +254,7 @@ mod tests {
     use crate::cell_borders::{BorderColor, BorderSegments, BorderStroke};
     use crate::color::Color;
     use crate::graphics::{next_graphic_id, GraphicProtocol};
-    use crate::screenshot::render_terminal;
+    use crate::screenshot::{render_grid_with_borders, render_terminal};
     use std::sync::Arc;
 
     /// A terminal with scrollback, themed colors, and two on-screen graphics
