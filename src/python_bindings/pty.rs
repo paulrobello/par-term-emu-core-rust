@@ -742,6 +742,11 @@ impl PyPtyTerminal {
             if py.detach(found) {
                 return Ok(true);
             }
+            // Under continuous output there is always a newer generation, so
+            // the wait below never reports the timeout.
+            if std::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
             match wait_for_update_or_signal(py, &waiter, seen, deadline)? {
                 Some(next) => seen = next,
                 // Content that raced the last generation check gets one look.
@@ -1784,6 +1789,36 @@ mod gil_tests {
             assert!(found("HISTORY", true), "history not searched");
             assert!(found("VISIBLE", true), "screen not searched");
             term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// R3-009: output that never stops does not extend the timeout.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_wait_for_text_keeps_its_timeout_under_continuous_output() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(200, 50, 10000).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", "yes hello"]))
+                .expect("spawn");
+            term.call_method1(py, "wait_for_text", ("hello", 30.0))
+                .expect("output");
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let watched = term.clone_ref(py);
+            // Ends a wait that overran, so that the test fails rather than hangs.
+            let watchdog = std::thread::spawn(move || {
+                if finished.recv_timeout(Duration::from_secs(20)).is_err() {
+                    Python::attach(|py| watched.call_method0(py, "kill").expect("kill"));
+                }
+            });
+            let start = Instant::now();
+            term.call_method1(py, "wait_for_text", ("never-printed", 0.5, true))
+                .expect("wait");
+            let took = start.elapsed();
+            done.send(()).ok();
+            py.detach(|| watchdog.join().expect("watchdog"));
+            term.call_method0(py, "kill").expect("kill");
+            assert!(took < Duration::from_secs(8), "a 0.5 s wait took {took:?}");
         });
     }
 
