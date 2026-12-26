@@ -133,6 +133,7 @@ impl Terminal {
     fn widen_cell_at(&mut self, col: usize, row: usize) -> Option<Cell> {
         let border_id = self.active_grid().get(col, row)?.border_id;
         let pair = self.wide_pair_for(border_id);
+        self.make_room_for_spacer(col + 1, row);
         // The spacer may land on half of the next wide character.
         let bg = self.active_grid().get(col, row)?.bg;
         let pen_border_id = self.attrs.border_id;
@@ -140,6 +141,19 @@ impl Terminal {
             .split_wide_chars_with_pen(row, col + 1, col + 2, bg, pen_border_id);
         let cell = self.active_grid_mut().get_mut(col, row)?;
         Some(widen_with_spacer(cell, pair))
+    }
+
+    /// Insert mode shifts the text once more when a written cell grows its
+    /// second column.
+    fn make_room_for_spacer(&mut self, col: usize, row: usize) {
+        if !self.modes.insert_mode {
+            return;
+        }
+        let cols = self.size().0;
+        let end = self.margins.line_end(col - 1, cols);
+        let border_id = self.attrs.border_id;
+        self.active_grid_mut()
+            .insert_chars_before(col, row, 1, end, border_id);
     }
 
     /// DECALN (`ESC # 8`): fill the screen with default-attribute `E`s,
@@ -789,9 +803,9 @@ impl Terminal {
     /// Always consumes the character.
     fn try_combine_regional_indicator(&mut self, c: char, cols: usize) {
         // While a wrap is pending the previous indicator sits in the last
-        // column with no room for the pair's second cell: start a new pair
-        // on the next row.
-        if self.pending_wrap {
+        // column with no room for the pair's second cell: take it to the next
+        // row, or start a new pair there.
+        if self.pending_wrap && !self.wrap_unpaired_indicator(cols) {
             return self.write_regional_indicator_first(c, cols);
         }
         // Check if previous cell is also a regional indicator (first half of a flag)
@@ -830,6 +844,10 @@ impl Terminal {
             } else {
                 None
             };
+
+            if spacer.is_some() {
+                self.make_room_for_spacer(cursor_col, cursor_row);
+            }
 
             // The spacer overwrites the cursor's cell: blank a wide
             // character it half overwrites (before the indicator widens).
@@ -879,6 +897,51 @@ impl Terminal {
         // Previous cell is not a lone regional indicator
         // Continue to write this as the first of a new pair
         self.write_regional_indicator_first(c, cols);
+    }
+
+    /// Move a lone regional indicator waiting in the last column to the start
+    /// of the next row, so its pair lands there whole. Returns `false`, with
+    /// nothing changed, when there is none or the next line has no room for
+    /// a pair.
+    fn wrap_unpaired_indicator(&mut self, cols: usize) -> bool {
+        let (col, row) = (self.cursor.col.min(cols - 1), self.cursor.row);
+        let start = if self.margins.use_lr_margins {
+            self.margins.left_margin.min(cols - 1)
+        } else {
+            0
+        };
+        if self.margins.line_end(start, cols) < start + 2 {
+            return false;
+        }
+        let Some(first) = self
+            .active_grid()
+            .get(col, row)
+            .filter(|cell| is_unpaired_regional_indicator(cell))
+            .cloned()
+        else {
+            return false;
+        };
+        let mut blank = first.clone();
+        blank.c = ' ';
+        // The vacated column must not stay underlined or clickable.
+        blank.flags = CellFlags::default();
+        blank.underline_color = PackedOptionColor::pack(None);
+        self.active_grid_mut().set(col, row, blank);
+        self.triggers.mark_written(row);
+        self.resolve_pending_wrap();
+
+        let row = self.cursor.row;
+        let end = self.margins.line_end(start, cols);
+        let (bg, border_id) = (first.bg, self.attrs.border_id);
+        if self.modes.insert_mode {
+            self.active_grid_mut()
+                .insert_chars_before(start, row, 1, end, border_id);
+        }
+        self.active_grid_mut()
+            .split_wide_chars_with_pen(row, start, start + 1, bg, border_id);
+        self.active_grid_mut().set(start, row, first);
+        self.cursor.col = start + 1;
+        true
     }
 
     /// Write the first regional indicator of a potential flag pair.
@@ -1069,6 +1132,68 @@ mod tests {
         let mut term = Terminal::new(20, 2);
         term.process("\u{1F468}\u{1F3FD}\u{200D}\u{1F4BB}X".as_bytes());
         assert_eq!(term.cursor.col, 3);
+    }
+
+    fn screen_rows(term: &Terminal, rows: usize) -> Vec<String> {
+        let cols = term.size().0;
+        (0..rows)
+            .map(|row| {
+                let line: String = (0..cols)
+                    .filter_map(|col| term.active_grid().get(col, row))
+                    .filter(|cell| !cell.flags.wide_char_spacer())
+                    .map(|cell| cell.get_grapheme())
+                    .collect();
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    const FLAG: &str = "\u{1F1FA}\u{1F1F8}";
+
+    /// R3-096: a flag with one column left wraps as a whole.
+    #[test]
+    fn flag_in_the_last_column_wraps_as_a_whole() {
+        let mut term = Terminal::new(9, 3);
+        // The second half arrives under another pen; the pair keeps the first's.
+        term.process("abcdefgh\x1b[31m\u{1F1FA}\x1b[32m\u{1F1F8}z".as_bytes());
+        assert_eq!(
+            screen_rows(&term, 2),
+            ["abcdefgh".to_string(), format!("{FLAG}z")]
+        );
+        assert_eq!((term.cursor.col, term.cursor.row), (3, 1));
+        assert!(term.active_grid().is_line_wrapped(0));
+        let base = term.active_grid().get(0, 1).unwrap();
+        assert_eq!(base.width(), 2);
+        assert_eq!(base.fg, term.active_grid().get(1, 1).unwrap().fg);
+
+        // On the bottom row the wrap scrolls.
+        let mut term = Terminal::new(9, 2);
+        term.process(format!("\r\nabcdefgh{FLAG}").as_bytes());
+        assert_eq!(
+            screen_rows(&term, 2),
+            ["abcdefgh".to_string(), FLAG.to_string()]
+        );
+
+        // A one-column screen has no room for a pair anywhere.
+        let mut term = Terminal::new(1, 3);
+        term.process(FLAG.as_bytes());
+        assert_eq!(term.active_grid().get(0, 0).unwrap().c, '\u{1F1FA}');
+        assert_eq!(term.active_grid().get(0, 1).unwrap().c, '\u{1F1F8}');
+    }
+
+    /// R3-096, and VS16 widening: insert mode makes room for both columns.
+    #[test]
+    fn widening_in_insert_mode_keeps_the_text_to_the_right() {
+        for emoji in [FLAG, "\u{263A}\u{FE0F}"] {
+            let mut term = Terminal::new(14, 3);
+            term.process(format!("abc\r\x1b[4h{emoji}").as_bytes());
+            assert_eq!(screen_rows(&term, 1), [format!("{emoji}abc")]);
+            assert_eq!(term.cursor.col, 2);
+        }
+        // And for a flag that wraps into existing text.
+        let mut term = Terminal::new(9, 3);
+        term.process(format!("\r\nxy\x1b[H\x1b[4habcdefgh\x1b[1;9H{FLAG}").as_bytes());
+        assert_eq!(screen_rows(&term, 2)[1], format!("{FLAG}xy"));
     }
 
     #[test]
