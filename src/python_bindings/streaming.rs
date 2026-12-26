@@ -1896,6 +1896,9 @@ impl PyStreamingConfig {
 /// Raises:
 ///     RuntimeError: If the type is unknown, encoding fails, or the
 ///         streaming feature is not enabled
+///     ValueError: If an integer is out of range for its field, a keyword is
+///         not one of the type's fields, or the message is too large to
+///         decode
 ///
 /// Example:
 ///     ```python
@@ -2092,6 +2095,9 @@ pub fn decode_server_message<'py>(
 /// Raises:
 ///     RuntimeError: If the type is unknown, encoding fails, or the
 ///         streaming feature is not enabled
+///     ValueError: If an integer is out of range for its field, a keyword is
+///         not one of the type's fields, or the message is too large to
+///         decode
 ///
 /// Example:
 ///     ```python
