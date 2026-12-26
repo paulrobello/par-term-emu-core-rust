@@ -408,17 +408,19 @@ pub(crate) fn kitty_query_reply(payload: &[u8]) -> Option<bool> {
         .then(|| message.starts_with("OK"))
 }
 
-/// The queries the render client sends at launch. `env` reads one
-/// environment variable.
+/// The queries the render client sends at launch. `tmux`, `sty` and `term`
+/// are the values of `TMUX`, `STY` and `TERM`.
 pub(crate) fn render_probe_queries(
     kitty_graphics: bool,
-    env: impl Fn(&str) -> Option<String>,
+    tmux: Option<&str>,
+    sty: Option<&str>,
+    term: Option<&str>,
 ) -> ProbeQueries {
-    let set = |name| env(name).is_some_and(|value| !value.is_empty());
+    let set = |value: Option<&str>| value.is_some_and(|value| !value.is_empty());
     // tmux and screen take an APC string as the pane or window title.
-    let multiplexer = set("TMUX")
-        || set("STY")
-        || env("TERM").is_some_and(|term| term.starts_with("tmux") || term.starts_with("screen"));
+    let multiplexer = set(tmux)
+        || set(sty)
+        || term.is_some_and(|term| term.starts_with("tmux") || term.starts_with("screen"));
     ProbeQueries {
         frame: true,
         kitty: kitty_graphics && !multiplexer,
@@ -910,16 +912,14 @@ mod tests {
     /// same: neither gets the kitty query.
     #[test]
     fn a_tmux_or_screen_host_is_not_asked_about_kitty_graphics() {
-        let asks = |name: &str, value: &str| {
-            render_probe_queries(true, |var| (var == name).then(|| value.to_string())).kitty
-        };
-        assert!(!asks("TMUX", "/tmp/tmux-1/default,1,0"));
-        assert!(!asks("STY", "1234.pts-0.host"));
-        assert!(!asks("TERM", "tmux-256color"));
-        assert!(!asks("TERM", "screen"));
-        assert!(asks("TERM", "xterm-256color"));
-        assert!(asks("TMUX", ""));
-        assert!(!render_probe_queries(false, |_| None).kitty);
+        let asks = |tmux, sty, term| render_probe_queries(true, tmux, sty, term).kitty;
+        assert!(!asks(Some("/tmp/tmux-1/default,1,0"), None, None));
+        assert!(!asks(None, Some("1234.pts-0.host"), None));
+        assert!(!asks(None, None, Some("tmux-256color")));
+        assert!(!asks(None, None, Some("screen")));
+        assert!(asks(None, None, Some("xterm-256color")));
+        assert!(asks(Some(""), None, None));
+        assert!(!render_probe_queries(false, None, None, None).kitty);
     }
 
     /// The kitty support query's two answer shapes: a kitty host replies

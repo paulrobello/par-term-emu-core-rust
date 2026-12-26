@@ -72,6 +72,9 @@ NOT_OURS: dict[str, str] = {
     "GROK_SESSION_ID": "grok's own session identity",
     "OMPCODE": "omp's nested-session marker (MUX.md)",
     "OS": "Windows built-in, PowerShell platform test",
+    "TMUX": "tmux's own marker: attach sends no kitty query under it",
+    "STY": "screen's own marker: attach sends no kitty query under it",
+    "TERM": "the host terminal's type, same test",
 }
 
 # Documented rows read through a std/dirs API instead of `env::var`; checked
