@@ -3574,3 +3574,21 @@ fn a_workspace_follow_does_not_apply_a_stale_report() {
         vec![w2]
     );
 }
+
+/// R3-055: `new-window -t <name>` reaches a window by name, after sessions.
+#[test]
+fn new_window_target_resolves_a_window_name() {
+    let mut tree = named_tree(None, None);
+    tree.rename_window(WindowId(0), "uniq").unwrap();
+    assert_eq!(
+        tree.resolve_new_window_target(AnyTarget::Name("uniq".to_string()))
+            .unwrap(),
+        (SessionId(0), Some(WindowId(0)))
+    );
+    tree.rename_window(WindowId(0), "dup").unwrap();
+    tree.rename_window(WindowId(1), "dup").unwrap();
+    assert!(matches!(
+        tree.resolve_new_window_target(AnyTarget::Name("dup".to_string())),
+        Err(MuxError::AmbiguousWindowTarget(..))
+    ));
+}

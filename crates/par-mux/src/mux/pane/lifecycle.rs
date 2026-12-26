@@ -165,6 +165,16 @@ impl MuxPane {
         self.session.exit_status_pending()
     }
 
+    /// The pid of a program that still runs although the pane counts as
+    /// dead: it closed its terminal (the liveness pass's backstop).
+    pub(crate) fn running_after_death(&mut self) -> Option<u32> {
+        if matches!(self.session.try_wait(), Ok(None)) {
+            self.session.child_pid()
+        } else {
+            None
+        }
+    }
+
     /// Whether a liveness pass has observed this pane's process dead.
     /// A dead pane is held (remain-on-exit): its frozen screen stays in
     /// the tree until `respawn-pane` restarts it or `kill-pane` removes
@@ -220,7 +230,39 @@ impl MuxPane {
     /// first, so a SIGHUP handler's parting bytes never reach the sink.
     pub fn kill(&mut self) -> Result<(), MuxError> {
         self.detach_output();
-        self.session.kill().map_err(MuxError::from)
+        // Named before the kill, and only for a child not yet reaped: a
+        // reaped one's id may already belong to another process.
+        #[cfg(unix)]
+        let group = matches!(self.session.try_wait(), Ok(None))
+            .then(|| self.session.child_pid())
+            .flatten();
+        self.session.kill().map_err(MuxError::from)?;
+        #[cfg(unix)]
+        if let Some(group) = group {
+            kill_group(group);
+        }
+        Ok(())
+    }
+}
+
+/// SIGKILL what is left of a killed pane's process group after a short
+/// grace. The pane's child is often a shell around the command, and the kill
+/// reaches the shell alone. A job an interactive shell put in a group of its
+/// own is not touched.
+#[cfg(unix)]
+fn kill_group(leader: u32) {
+    let Some(group) = libc::pid_t::try_from(leader).ok().filter(|&id| id > 1) else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    // SAFETY: signal 0 only asks whether the group has a member.
+    while unsafe { libc::killpg(group, 0) } == 0 {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: `group` is the pane child's own group, id above 1.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 

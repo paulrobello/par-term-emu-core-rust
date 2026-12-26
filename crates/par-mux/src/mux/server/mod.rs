@@ -578,6 +578,8 @@ impl MuxServer {
             // the daemon is gone.
             let _ = std::fs::write(save_failed_marker(&self.path), err.to_string());
         }
+        // Every pane's kill escalation finishes before the process can exit.
+        kill_panes(&self.tree);
         // The socket path is released only AFTER the final save is on disk.
         // `par-mux --stop`/`--restart` waits for the socket to stop
         // accepting, so an unlink inside the accept-loop teardown made that
@@ -659,7 +661,8 @@ impl MuxServer {
                 if self.fail_worker_spawn {
                     return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
                 }
-                spawn_persist_worker(path)
+                let save_error = Arc::clone(&self.tree.lock().save_error);
+                spawn_persist_worker(path, save_error)
             })
             .transpose()
             .map_err(|err| {
@@ -1423,6 +1426,25 @@ fn run_cadence_loop(handles: &CadenceHandles) {
     }
 }
 
+/// Kill every pane at once, escalation included (SIGHUP, then SIGKILL).
+/// Dropping the panes at exit cannot be relied on: a process that ignores
+/// SIGHUP outlived the daemon, and the next start ran a second copy.
+fn kill_panes(tree: &Mutex<MuxTree>) {
+    let mut guard = tree.lock();
+    std::thread::scope(|scope| {
+        for pane in guard.panes.values_mut() {
+            let spawned = std::thread::Builder::new()
+                .name("par-mux-pane-kill".into())
+                .spawn_scoped(scope, move || {
+                    let _ = pane.kill();
+                });
+            if let Err(err) = spawned {
+                log::warn!("par-mux: cannot spawn a pane kill thread ({err})");
+            }
+        }
+    });
+}
+
 /// Spawn the persist worker (ARC-003): the one thread that serializes and
 /// fsyncs state, so no dispatch ever holds the tree lock across a write.
 /// Dispatch captures a [`PersistState`] under the lock and sends it here;
@@ -1431,13 +1453,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
 /// inbox sender, so the inbox closing is no exit signal.
 fn spawn_persist_worker(
     path: PathBuf,
+    save_error: Arc<Mutex<Option<String>>>,
 ) -> std::io::Result<(PersistTx, crossbeam_channel::Sender<()>, JoinHandle<()>)> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (exit_tx, exit_rx) = crossbeam_channel::unbounded();
     let join = std::thread::Builder::new()
         .name("par-mux-persist".into())
         .spawn(move || {
-            persist_worker_loop(rx, exit_rx, &path, save_owned_state, || {
+            let save = |origin, state, path: &Path| {
+                let saved = save_owned_state(origin, state, path);
+                *save_error.lock() = saved.as_ref().err().map(ToString::to_string);
+                saved
+            };
+            persist_worker_loop(rx, exit_rx, &path, save, || {
                 crate::mux::allocator::trim_memory();
             });
         })?;
@@ -1573,7 +1601,9 @@ impl PaneEndpointRx {
     /// (IMP-004): the loop parks between connections instead of polling.
     #[cfg(unix)]
     fn set_wake(&mut self, pipe: Arc<WakePipe>) {
-        *self.wake.lock() = Some(pipe);
+        *self.wake.lock() = Some(Arc::clone(&pipe));
+        // A connection queued before now had no pipe to wake.
+        pipe.wake();
     }
 }
 

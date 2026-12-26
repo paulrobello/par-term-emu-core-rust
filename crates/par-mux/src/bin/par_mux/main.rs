@@ -1120,7 +1120,15 @@ fn main() -> std::process::ExitCode {
         Err(err) => {
             let refs: Vec<&str> = lossy.iter().map(String::as_str).collect();
             let code = usage_exit_code(&refs, &err);
-            let _ = err.print();
+            // `--help` and `--version` are output like any other: a failed
+            // write of them is not a success.
+            use std::io::Write as _;
+            if let Err(failed) = err.print().and_then(|()| std::io::stdout().flush()) {
+                if !err.use_stderr() && failed.kind() != std::io::ErrorKind::BrokenPipe {
+                    eprintln!("par-mux: write error: {failed}");
+                    return std::process::ExitCode::from(2);
+                }
+            }
             return std::process::ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };

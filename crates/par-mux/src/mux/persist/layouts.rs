@@ -138,6 +138,7 @@ pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, Persis
         });
     }
     check_layout_references(&state)?;
+    super::restore::check_unique_ids(&state).map_err(|err| corrupt_layout(err.to_string()))?;
     for window in state.sessions.iter().flat_map(|s| s.windows.iter()) {
         if window.layout.depth() > crate::mux::layout::MAX_LAYOUT_DEPTH {
             return Err(corrupt_layout(format!(

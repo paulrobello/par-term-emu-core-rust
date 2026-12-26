@@ -112,6 +112,24 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         Ok(tree) => tree,
         Err(err) => return Outcome::err(ctx, &err.to_string()),
     };
+    // The restore holds a pane it cannot spawn as a dead placeholder, the
+    // right thing at boot. Here the live panes would be killed for it, and
+    // both trees exist at once, so a shortage is likely: keep the live tree.
+    let unstarted = fresh.restore_shortages;
+    if unstarted > 0
+        && crate::mux::tree::with_tree(ctx.tree, |tree| {
+            tree.panes.values().any(|pane| !pane.dead())
+        })
+    {
+        std::thread::spawn(move || drop(fresh));
+        return Outcome::err(
+            ctx,
+            &format!(
+                "load-layout: {unstarted} pane(s) could not be started beside the running \
+                 ones; nothing was changed (the daemon log says why)"
+            ),
+        );
+    }
     // The new panes reuse ids: nothing owed for the old ones may lead them.
     // A killed pane's id can be among the new ones, so cut both sets.
     let mut outgoing: Vec<_> =

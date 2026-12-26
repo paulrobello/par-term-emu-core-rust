@@ -264,6 +264,12 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
     })
 }
 
+/// Whether a stated `daemon.state-dir` spells the applied one.
+fn same_directory(name: &str, stated: &str, applied: &str) -> bool {
+    name == "daemon.state-dir"
+        && std::path::absolute(stated).is_ok_and(|path| path == std::path::Path::new(applied))
+}
+
 /// The daemon-side `reload-config` report, over the re-read file and the
 /// applied copy: one `unchanged:`/`restart-required:`/`applied:` line per
 /// `[daemon]` setting. The file speaks only for settings it states — a
@@ -316,7 +322,10 @@ pub fn reload_report(applied: &mut EffectiveConfig, file: Option<&ConfigFile>) -
         ),
     ] {
         lines.push(match stated {
-            Some(v) if v != current => format!("restart-required: {name}"),
+            // The daemon applies its state directory made absolute.
+            Some(v) if v != current && !same_directory(name, v, current) => {
+                format!("restart-required: {name}")
+            }
             _ => format!("unchanged: {name}"),
         });
     }

@@ -20,6 +20,31 @@ pub fn config_file_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("par-mux").join("config.toml"))
 }
 
+/// The text of the config file at `path`. A FIFO with no writer would block
+/// `--stop`, a start and `reload-config`, so only a regular file is read (a
+/// character device too: `/dev/null` is an empty config).
+pub fn read_config_text(path: &Path) -> std::io::Result<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        let kind = file.metadata()?.file_type();
+        if !kind.is_file() && !kind.is_char_device() {
+            return Err(std::io::Error::other("not a regular file"));
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text)?;
+        Ok(text)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read_to_string(path)
+    }
+}
+
 /// Read and parse the config file at `path`. `Ok(None)` = no file
 /// (defaults apply); `Err` = a file exists but cannot be read, or is not
 /// valid TOML at the syntax level — callers surface that. A value of the
@@ -34,7 +59,7 @@ pub fn load_file(path: &Path) -> Result<Option<ConfigFile>, String> {
 pub(crate) fn load_file_reporting(
     path: &Path,
 ) -> Result<Option<(ConfigFile, Vec<String>)>, String> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match read_config_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("{}: {err}", path.display())),

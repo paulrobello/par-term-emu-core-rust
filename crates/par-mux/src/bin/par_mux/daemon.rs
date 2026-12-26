@@ -46,6 +46,18 @@ fn state_prepare_error(state_path: &std::path::Path, err: std::io::Error) -> std
     ))
 }
 
+/// Whether a daemon could create files in `state_path`'s directory. Not the
+/// state lock: the running daemon holds that.
+fn probe_state_dir(state_path: &std::path::Path) -> std::io::Result<()> {
+    let Some(dir) = state_path.parent() else {
+        return Ok(());
+    };
+    par_mux::mux::persist::create_private_dir_all(dir)?;
+    let probe = dir.join(format!(".restart-probe-{}", std::process::id()));
+    std::fs::File::create(&probe)?;
+    std::fs::remove_file(&probe)
+}
+
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running. The
 /// reply-read bound and the exit poll share one budget in tests; the
@@ -600,7 +612,14 @@ impl DaemonLaunch {
         // fork, what the fresh daemon will restore — and so the serving half
         // and the peek see the same resolved config. `effective` is pure:
         // flags > env > config-file tiers, no I/O beyond the config read.
-        let eff = effective(&cli, true);
+        let mut eff = effective(&cli, true);
+        // show-options hands this string to a later `--restart`, which may
+        // run from another directory.
+        if !eff.state_dir.is_empty() {
+            if let Ok(dir) = std::path::absolute(&eff.state_dir) {
+                eff.state_dir = dir.to_string_lossy().into_owned();
+            }
+        }
         let state_dir_pinned = !eff.state_dir.is_empty();
         let state_path = match eff.state_dir.as_str() {
             "" => par_mux::mux::persist::state_file_path(&path),
@@ -631,12 +650,31 @@ impl DaemonLaunch {
         let Some(dir) = dir.filter(|dir| !dir.is_empty()) else {
             return Ok(());
         };
+        let dir = self.resolve_running_state_dir(dir)?;
         eprintln!("par-mux: keeping the running daemon's state directory {dir}");
         self.state_path =
             par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), &self.path);
         self.eff.state_dir = dir;
         self.state_dir_pinned = true;
         Ok(())
+    }
+
+    /// An older daemon answers with the `--state-dir` as typed. A relative
+    /// one is this directory only if the daemon registered itself in it.
+    fn resolve_running_state_dir(&self, dir: String) -> std::io::Result<String> {
+        if std::path::Path::new(&dir).is_absolute() {
+            return Ok(dir);
+        }
+        let here = std::path::absolute(&dir)?;
+        if par_mux::mux::discovery::registered_pid(&here, &self.path).is_none() {
+            return Err(std::io::Error::other(format!(
+                "not restarting: the daemon on {} uses the relative state directory {dir}, \
+                 which is not under this directory; restart from where it was started, or \
+                 pass --state-dir <DIR>",
+                self.path.display()
+            )));
+        }
+        Ok(here.to_string_lossy().into_owned())
     }
 
     /// The command line the app wrapper re-runs this start with.
@@ -682,6 +720,10 @@ impl DaemonLaunch {
         // holds the tree the fresh daemon must restore.
         if self.cli.restart {
             self.adopt_running_state_dir()?;
+            // A directory the fresh daemon cannot use must be refused while
+            // the running one is still up.
+            probe_state_dir(&self.state_path)
+                .map_err(|err| state_prepare_error(&self.state_path, err))?;
         }
         // PM-029: the fallback pid source for a stop refused at the reader
         // limit — the registry entry this daemon keeps beside its state.
@@ -1092,6 +1134,13 @@ impl DaemonLaunch {
         // would come back partly dead.
         #[cfg(unix)]
         par_mux::mux::server::raise_nofile_soft_limit();
+        // Reclaim crash leftovers before the restore binds any endpoint, so
+        // the endpoint cap counts only live ones (ENH-039). Run after it, the
+        // sweep probes this daemon's own endpoints, 150 ms each, and fills
+        // the connection queue nothing drains yet.
+        if eff.pane_endpoints {
+            par_mux::mux::server::sweep_pane_endpoint_remnants(&path);
+        }
         let restored = match par_mux::mux::persist::load_or_quarantine(&state_path) {
             par_mux::mux::persist::Loaded::Fresh => None,
             par_mux::mux::persist::Loaded::State(state) => {
@@ -1165,11 +1214,6 @@ impl DaemonLaunch {
         let swept = par_mux::mux::uploads::sweep_stale_at_startup();
         if swept > 0 {
             log::info!("par-mux: startup sweep deleted {swept} stale upload spool file(s)");
-        }
-        if eff.pane_endpoints {
-            // Reclaim crash leftovers before this daemon binds anything, so the
-            // endpoint cap counts only live endpoints (ENH-039).
-            par_mux::mux::server::sweep_pane_endpoint_remnants(&path);
         }
         let mut server = match pane_endpoint_rx {
             Some(rx) => {

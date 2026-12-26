@@ -110,7 +110,10 @@ impl MuxTree {
             }
         }
 
+        check_unique_ids(state)?;
+
         let mut panes = HashMap::new();
+        let mut shortages = 0;
         // Each session with its windows in order; linked into the tree
         // through `MuxTree::insert_window` below, which maintains the
         // reverse indexes (ARC-096).
@@ -224,6 +227,8 @@ impl MuxTree {
                         &mut cwd_fallbacks,
                     )?;
                     if let Some(error) = created.restore_error.take() {
+                        shortages += usize::from(is_resource_shortage(&error));
+                        let error = error.to_string();
                         log::warn!(
                             "par-mux: pane %{} could not be restored ({error}); it is held \
                              dead and its saved state is kept for the next start",
@@ -295,6 +300,7 @@ impl MuxTree {
             saved.3.max(max_pane_id.saturating_add(1)),
         ));
         tree.panes = panes;
+        tree.restore_shortages = shortages;
         tree.buffers = state.buffers.clone();
         for (session, windows) in sessions {
             let session_id = session.id;
@@ -406,6 +412,40 @@ impl MuxTree {
     }
 }
 
+/// Pane, window and session ids are unique across the file, and every
+/// session is in exactly one workspace. The restore keys its maps by these
+/// ids, so a repeat or an orphan builds a tree the daemon cannot serve.
+pub(super) fn check_unique_ids(state: &PersistState) -> Result<(), PersistError> {
+    use std::collections::HashSet;
+    let corrupt = |detail: String| Err(PersistError::CorruptTreeState { detail });
+    let (mut sessions, mut windows, mut panes) = (HashSet::new(), HashSet::new(), HashSet::new());
+    for session in &state.sessions {
+        if !sessions.insert(session.id) {
+            return corrupt(format!("session {} appears twice", session.id));
+        }
+        for window in &session.windows {
+            if !windows.insert(window.id) {
+                return corrupt(format!("window {} appears twice", window.id));
+            }
+            for pane in &window.panes {
+                if !panes.insert(pane.id) {
+                    return corrupt(format!("pane {} appears twice", pane.id));
+                }
+            }
+        }
+    }
+    let mut members = HashSet::new();
+    for id in state.workspaces.iter().flat_map(|w| &w.sessions) {
+        if sessions.contains(id) && !members.insert(*id) {
+            return corrupt(format!("session {id} is in two workspaces"));
+        }
+    }
+    if let Some(id) = sessions.iter().find(|id| !members.contains(id)) {
+        return corrupt(format!("session {id} is in no workspace"));
+    }
+    Ok(())
+}
+
 /// The conversation a live pane would resume: its agent and the explicit
 /// session id or transcript path. A pane without an identity (a scrape-tier
 /// claim, or a `--last`-style resume) names no conversation, so two of them
@@ -461,7 +501,7 @@ fn demote_duplicate_claim(pane: &PersistPane, winner: u32) -> (PersistPane, Stri
 /// One restored pane and, when no process could be spawned for it, why.
 struct Restored {
     pane: crate::mux::pane::MuxPane,
-    restore_error: Option<String>,
+    restore_error: Option<crate::mux::pane::MuxError>,
 }
 
 /// Whether a spawn failed for want of a host resource. Such a failure says
@@ -663,7 +703,7 @@ fn spawn_restored_pane(
         match spawned {
             Ok(created) => created,
             Err(err) => {
-                restore_error = Some(err.to_string());
+                restore_error = Some(err);
                 factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, None)?
             }
         }

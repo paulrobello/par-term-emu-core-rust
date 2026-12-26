@@ -538,6 +538,11 @@ pub struct MuxTree {
     /// that changes which workspace a session belongs to — a session is
     /// immutable in this respect for its whole life.
     pub(crate) session_workspace: HashMap<SessionId, WorkspaceId>,
+    /// Panes the restore that built this tree held dead for want of a host
+    /// resource.
+    pub(crate) restore_shortages: usize,
+    /// Why the persist worker's last save failed; `None` once one succeeds.
+    pub(crate) save_error: Arc<parking_lot::Mutex<Option<String>>>,
     /// When this tree was rebuilt from persisted state at boot (a daemon
     /// restart's restore): the attach client's `restored` snapshot row
     /// and its "server was restarted" toast read it. `None` on a fresh
@@ -613,6 +618,8 @@ impl MuxTree {
             pane_window: HashMap::new(),
             window_session: HashMap::new(),
             session_workspace: HashMap::new(),
+            restore_shortages: 0,
+            save_error: Arc::default(),
             restored_at_boot: None,
             persist_nonce: std::format!(
                 "{:x}-{}",
@@ -646,6 +653,8 @@ impl MuxTree {
             live.3.max(stored.3),
         ));
         self.events = std::mem::take(&mut old.events);
+        // The persist worker holds this one.
+        self.save_error = Arc::clone(&old.save_error);
         self.restored_at_boot = old.restored_at_boot;
         self.client_views = std::mem::take(&mut old.client_views);
         self.streaming_mirrors = std::mem::take(&mut old.streaming_mirrors);
@@ -1006,9 +1015,24 @@ impl MuxTree {
                     .map(|session| (session, Some(window)))
                     .ok_or(MuxError::NoSuchPane(pane))
             }
-            AnyTarget::Name(name) => self
-                .resolve_session_target(Target::Name(name))
-                .map(|session| (session, None)),
+            AnyTarget::Name(name) => {
+                // Session names first, so a name that is both keeps
+                // appending to the session; only a miss moves on.
+                let miss = match self.resolve_session_target(Target::Name(name.clone())) {
+                    Err(err @ MuxError::NoSuchSessionNamed(_)) => err,
+                    resolved => return resolved.map(|session| (session, None)),
+                };
+                match self.resolve_window_target(Target::Name(name.clone())) {
+                    Err(MuxError::NoSuchWindowNamed(_)) => {}
+                    resolved => {
+                        return self.resolve_new_window_target(AnyTarget::Window(resolved?))
+                    }
+                }
+                match self.resolve_pane_target(Target::Name(name)) {
+                    Err(MuxError::NoSuchPaneNamed(_)) => Err(miss),
+                    resolved => self.resolve_new_window_target(AnyTarget::Pane(resolved?)),
+                }
+            }
         }
     }
 
