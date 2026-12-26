@@ -870,6 +870,11 @@ impl Terminal {
         // nothing else follows the alternate screen.
         let primary_reflow = self.grid.buffer_reflow();
         let alternate_reflow = self.alt_grid.take_buffer_reflow();
+        if let Some(reflow) = primary_reflow {
+            self.graphics
+                .graphics_store
+                .reflow_scrollback(|row| reflow.follow(row));
+        }
         if primary_reflow.is_some() || alternate_reflow.is_some() {
             let new_base = self.grid.scrollback_len() as isize;
             let alternate_base = self.alt_grid.scrollback_len() as isize;

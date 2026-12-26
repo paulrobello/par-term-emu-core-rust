@@ -136,3 +136,45 @@ fn an_xterm_resize_that_widens_drops_the_images_of_the_rows_it_cuts() {
         assert!(term.all_graphics().is_empty(), "alternate {alternate}");
     }
 }
+
+/// The history row holding `c`.
+fn history_row(term: &Terminal, c: char) -> usize {
+    let grid = term.grid();
+    (0..grid.scrollback_len())
+        .find(|&y| {
+            grid.scrollback_line(y)
+                .unwrap()
+                .iter()
+                .any(|cell| cell.c == c)
+        })
+        .unwrap()
+}
+
+#[test]
+fn an_xterm_reflow_keeps_history_images_beside_their_lines() {
+    for cols in [5, 40] {
+        let mut term = Terminal::with_scrollback(20, 4, 50);
+        term.set_xterm_resize(true);
+        // Two rows of one line when narrow, then the marked line.
+        term.process(b"abcdefghijklmnopqrstuvwxy\r\nQ");
+        term.process(&image(1));
+        term.process(&b"\r\n".repeat(6));
+        let anchor = |term: &Terminal| term.all_scrollback_graphics()[0].scrollback_row;
+        assert_eq!(anchor(&term), Some(history_row(&term, 'Q')));
+        term.resize(cols, 4);
+        assert_eq!(anchor(&term), Some(history_row(&term, 'Q')), "cols {cols}");
+    }
+}
+
+#[test]
+fn an_xterm_reflow_drops_the_images_of_trimmed_history() {
+    let mut term = Terminal::with_scrollback(20, 4, 8);
+    term.set_xterm_resize(true);
+    term.process(b"Q");
+    term.process(&image(1));
+    term.process(b"\r\n");
+    term.process(&b"abcdefghijklmnopqrst\r\n".repeat(7));
+    assert_eq!(term.scrollback_graphics_count(), 1);
+    term.resize(5, 4);
+    assert_eq!(term.scrollback_graphics_count(), 0);
+}

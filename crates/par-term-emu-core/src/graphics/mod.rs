@@ -1079,6 +1079,15 @@ impl GraphicsStore {
         }
     }
 
+    /// Move each history image to where a reflow put its line: `follow` maps
+    /// the old anchor to the new one, `None` when the line left the buffer.
+    pub(crate) fn reflow_scrollback(&mut self, follow: impl Fn(usize) -> Option<usize>) {
+        self.retain_scrollback(|g| g.scrollback_row.is_none_or(|row| follow(row).is_some()));
+        for graphic in self.scrollback.recorded() {
+            graphic.scrollback_row = graphic.scrollback_row.and_then(&follow);
+        }
+    }
+
     /// Move the on-screen placements with their lines after an xterm-style
     /// resize moved each buffer's lines (`Grid::resize_xterm`). Each placement
     /// follows its own buffer ([`ImagePlacement::buffer`]): `primary_row` maps
