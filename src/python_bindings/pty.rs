@@ -1643,6 +1643,22 @@ impl PyPtyTerminal {
         self.session().remove_output_listener(id)
     }
 
+    /// Listen to output under the terminal write lock, for a streaming
+    /// server to count it. `listener` must not block or run Python.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn add_applied_listener(
+        &self,
+        listener: crate::pty_session::AppliedOutputCallback,
+    ) -> u64 {
+        self.writer.add_applied_listener(listener)
+    }
+
+    /// Undo [`Self::add_applied_listener`].
+    #[cfg(feature = "streaming")]
+    pub(crate) fn remove_applied_listener(&self, id: u64) -> bool {
+        self.writer.remove_applied_listener(id)
+    }
+
     /// The writer a streaming server sends input to; it follows respawns.
     pub(crate) fn input_writer(
         &self,

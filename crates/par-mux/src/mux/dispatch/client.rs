@@ -271,23 +271,27 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     let mut lines: Vec<String> = Vec::new();
     let mut aggregate = 0usize;
     for graphic in store.iter().rev() {
+        // Rows above the screen are not on it, and the line has no field
+        // for them: send the pixels from the first visible row on.
+        let cut = graphic.hidden_pixel_rows(terminal.cell_dimensions());
+        let skip = cut.saturating_mul(graphic.width).saturating_mul(4);
+        let Some(pixels) = graphic.pixels.get(skip..).filter(|p| !p.is_empty()) else {
+            continue;
+        };
         if lines.len() >= SEED_GRAPHICS_MAX_FRAMES
-            || aggregate + graphic.pixels.len() > SEED_GRAPHICS_MAX_BYTES
+            || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
         {
             break;
         }
-        if graphic.pixels.len() > SEED_GRAPHICS_MAX_BYTES {
-            continue;
-        }
-        aggregate += graphic.pixels.len();
+        aggregate += pixels.len();
         lines.push(format!(
             "%gfx {} {} {} {} {} {}",
             graphic.id,
             graphic.position.0,
             graphic.position.1,
             graphic.width,
-            graphic.height,
-            base64::engine::general_purpose::STANDARD.encode(graphic.pixels.as_ref()),
+            graphic.height.saturating_sub(cut),
+            base64::engine::general_purpose::STANDARD.encode(pixels),
         ));
     }
     if lines.is_empty() {
@@ -747,6 +751,31 @@ pub(super) fn cmd_client_snapshot(ctx: &Ctx<'_>, window: Target<WindowId>) -> Ou
         }
     }
     Outcome::ok(ctx, &lines.join("\n"))
+}
+
+#[cfg(test)]
+mod graphics_seed_tests {
+    use super::*;
+
+    /// R3-038: a partly scrolled image seeds a mirror with its visible rows.
+    #[test]
+    fn a_scrolled_image_is_seeded_without_the_rows_above_the_screen() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 4);
+        terminal.set_cell_dimensions(10, 20);
+        // 10x60 RGBA, three rows: each row of cells has its own shade.
+        let pixels: Vec<u8> = (0..60u8).flat_map(|y| [y / 20; 40]).collect();
+        let data = base64::engine::general_purpose::STANDARD.encode(&pixels);
+        terminal.process(format!("\x1b_Ga=T,f=32,s=10,v=60;{data}\x1b\\").as_bytes());
+        terminal.process(b"\x1b[4;1H\n");
+
+        let section = graphics_seed_section(&terminal).expect("an image");
+        let line: Vec<&str> = section.lines().nth(1).expect("%gfx").split(' ').collect();
+        assert_eq!(&line[3..6], ["0", "10", "40"], "row, width, height");
+        let sent = base64::engine::general_purpose::STANDARD
+            .decode(line[6])
+            .expect("base64");
+        assert_eq!(sent, &pixels[20 * 40..]);
+    }
 }
 
 #[cfg(test)]

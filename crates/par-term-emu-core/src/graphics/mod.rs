@@ -579,6 +579,30 @@ impl TerminalGraphic {
         self.cell_dimensions = Some((cell_width, cell_height));
     }
 
+    /// The source pixel rows above the first visible cell row, for a
+    /// consumer that draws only what is on screen. It follows how
+    /// [`Self::cell_span`] scales the image: `r=` rows hold the whole
+    /// height, `c=` alone scales by the width.
+    pub fn hidden_pixel_rows(&self, fallback_cell: (u32, u32)) -> usize {
+        let hidden = self.scroll_offset_rows;
+        if hidden == 0 {
+            return 0;
+        }
+        let (cell_w, cell_h) = self.cell_dimensions.unwrap_or(fallback_cell);
+        let (cell_w, cell_h) = (cell_w.max(1) as usize, cell_h.max(1) as usize);
+        let rows = self.placement.rows.filter(|&r| r > 0);
+        let cols = self.placement.columns.filter(|&c| c > 0);
+        let cut = match (rows, cols) {
+            (Some(rows), _) => self.height.saturating_mul(hidden) / rows as usize,
+            (None, Some(cols)) => {
+                hidden.saturating_mul(cell_h).saturating_mul(self.width)
+                    / (cols as usize).saturating_mul(cell_w)
+            }
+            (None, None) => hidden.saturating_mul(cell_h),
+        };
+        cut.min(self.height)
+    }
+
     /// Calculate how many terminal cells this graphic spans
     ///
     /// An explicit placement footprint wins over pixel-derived sizes. When

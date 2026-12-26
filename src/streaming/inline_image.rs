@@ -10,7 +10,6 @@
 //! [`MAX_INLINE_IMAGE_BYTES`] is logged and skipped — the wire encoder
 //! would reject it anyway, and blocking the event pump is never right.
 
-use crate::graphics::TerminalGraphic;
 use crate::streaming::protocol::{
     terminal_event_to_server_message, InlineImageFrame, ServerMessage, MAX_INLINE_IMAGE_BYTES,
 };
@@ -45,7 +44,7 @@ pub fn inline_image_frame_struct(
     let graphic = term.graphics_store().placement_by_id(image_id)?;
     // Rows that scrolled off the top are not on screen, and the frame has no
     // field for them: send the pixels from the first visible row on.
-    let cut = hidden_pixel_rows(graphic, term.cell_dimensions());
+    let cut = graphic.hidden_pixel_rows(term.cell_dimensions());
     let skip = cut.saturating_mul(graphic.width).saturating_mul(4);
     let data = graphic.pixels.get(skip..).filter(|data| !data.is_empty())?;
     if data.len() > MAX_INLINE_IMAGE_BYTES {
@@ -78,29 +77,6 @@ pub fn inline_image_frame_struct(
         row,
         pane: None,
     })
-}
-
-/// The source pixel rows above the first visible cell row of `graphic`,
-/// following how [`TerminalGraphic::cell_span`] scales it: `r=` rows hold
-/// the whole height, `c=` alone scales by the width.
-fn hidden_pixel_rows(graphic: &TerminalGraphic, fallback_cell: (u32, u32)) -> usize {
-    let hidden = graphic.scroll_offset_rows;
-    if hidden == 0 {
-        return 0;
-    }
-    let (cell_w, cell_h) = graphic.cell_dimensions.unwrap_or(fallback_cell);
-    let (cell_w, cell_h) = (cell_w.max(1) as usize, cell_h.max(1) as usize);
-    let rows = graphic.placement.rows.filter(|&r| r > 0);
-    let cols = graphic.placement.columns.filter(|&c| c > 0);
-    let cut = match (rows, cols) {
-        (Some(rows), _) => graphic.height.saturating_mul(hidden) / rows as usize,
-        (None, Some(cols)) => {
-            hidden.saturating_mul(cell_h).saturating_mul(graphic.width)
-                / (cols as usize).saturating_mul(cell_w)
-        }
-        (None, None) => hidden.saturating_mul(cell_h),
-    };
-    cut.min(graphic.height)
 }
 
 /// Convert one terminal event into the server messages it streams, with
@@ -177,7 +153,7 @@ pub fn apply_inline_image(term: &mut Terminal, message: &ServerMessage) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{next_graphic_id, GraphicProtocol};
+    use crate::graphics::{next_graphic_id, GraphicProtocol, TerminalGraphic};
 
     fn make_graphic(id: u64, width: usize, height: usize) -> TerminalGraphic {
         TerminalGraphic::new(

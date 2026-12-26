@@ -2581,8 +2581,6 @@ mod tests {
         broadcaster.abort();
     }
 
-    /// Highest and lowest `L<n>` counter in `text`, plus whether the
-    /// counters it holds run consecutively.
     /// R3-093: a viewer fed the decoded text shows what the terminal that
     /// parsed the bytes shows, wherever the reads cut them.
     #[test]
@@ -3000,6 +2998,8 @@ mod tests {
             .expect("pump");
     }
 
+    /// Highest and lowest `L<n>` counter in `text`, plus whether the
+    /// counters it holds run consecutively.
     fn counter_span(text: &str) -> Option<(u64, u64, bool)> {
         let mut nums = Vec::new();
         let bytes = text.as_bytes();

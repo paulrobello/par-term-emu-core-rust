@@ -243,6 +243,28 @@ struct OutputListeners {
     entries: Vec<(u64, OutputCallback)>,
 }
 
+/// The applied-output hooks: the one callback
+/// [`PtySession::set_applied_output_callback`] installs, and the listeners a
+/// [`TerminalWriter`] adds next to it.
+#[derive(Default)]
+struct AppliedHooks {
+    callback: Option<AppliedOutputCallback>,
+    next_id: u64,
+    listeners: Vec<(u64, AppliedOutputCallback)>,
+}
+
+/// Call every applied-output hook, without holding their lock.
+fn notify_applied(hooks: &Mutex<AppliedHooks>, data: Option<&[u8]>, size: (usize, usize)) {
+    let (callback, listeners) = {
+        let hooks = hooks.lock();
+        let listeners: Vec<_> = hooks.listeners.iter().map(|(_, l)| Arc::clone(l)).collect();
+        (hooks.callback.clone(), listeners)
+    };
+    for hook in callback.into_iter().chain(listeners) {
+        isolate("applied output callback", || hook(data, size));
+    }
+}
+
 /// Call every listener with `data`, without holding the lock, so a listener
 /// may add or remove listeners.
 fn notify_listeners(listeners: &Mutex<OutputListeners>, data: &[u8]) {
@@ -352,7 +374,7 @@ pub struct PtySession {
     /// `add_output_listener` returned.
     output_listeners: Arc<Mutex<OutputListeners>>,
     /// See [`AppliedOutputCallback`].
-    applied_output_callback: Arc<Mutex<Option<AppliedOutputCallback>>>,
+    applied_output_callback: Arc<Mutex<AppliedHooks>>,
     /// Optional callback for the child's exit (see [`ExitCallback`]).
     /// Shared with the reader thread, which is usually the first to see it.
     exit_callback: Arc<Mutex<Option<ExitCallback>>>,
@@ -413,9 +435,30 @@ pub struct TerminalWriteGuard<'a> {
 pub struct TerminalWriter {
     terminal: Arc<RwLock<Terminal>>,
     geometry: Arc<GeometryMirror>,
+    applied: Arc<Mutex<AppliedHooks>>,
 }
 
 impl TerminalWriter {
+    /// Add an [`AppliedOutputCallback`] next to the one
+    /// [`PtySession::set_applied_output_callback`] installs. It runs under
+    /// the same terms, and also from [`PtySession::fire_output_callback`].
+    /// Returns an id for [`Self::remove_applied_listener`].
+    pub fn add_applied_listener(&self, listener: AppliedOutputCallback) -> u64 {
+        let mut hooks = self.applied.lock();
+        hooks.next_id += 1;
+        let id = hooks.next_id;
+        hooks.listeners.push((id, listener));
+        id
+    }
+
+    /// Remove a listener; `false` if `id` is not registered.
+    pub fn remove_applied_listener(&self, id: u64) -> bool {
+        let mut hooks = self.applied.lock();
+        let before = hooks.listeners.len();
+        hooks.listeners.retain(|(entry, _)| *entry != id);
+        hooks.listeners.len() != before
+    }
+
     /// Lock the terminal as [`PtySession::terminal_write`] does, giving up
     /// after `wait`, for a caller that holds another lock while it waits.
     pub fn write_within(&self, wait: std::time::Duration) -> Option<TerminalWriteGuard<'_>> {
