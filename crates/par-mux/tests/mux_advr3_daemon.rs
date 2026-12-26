@@ -1,0 +1,104 @@
+//! Round-3 campaign findings in the daemon lane, driven through the binary.
+
+#![cfg(all(feature = "mux", unix))]
+
+#[cfg(not(feature = "mux-bin"))]
+compile_error!("this test drives the par-mux binary: build it with --features mux-bin");
+
+mod common;
+
+use common::{sigterm_clean, wait_listening, wait_registered, DaemonGuard, MuxFixture};
+use par_mux::mux::MuxClient;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A `par-mux` command on the fixture's socket with a hermetic config.
+fn par_mux(fixture: &MuxFixture) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_par-mux"));
+    command
+        .arg("--socket")
+        .arg(fixture.socket())
+        .env("PAR_MUX_CONFIG", "/dev/null")
+        .env("PAR_MUX_NO_APP_WRAPPER", "1")
+        .env("PAR_MUX_NO_LAUNCHD", "1")
+        .env("SHELL", "/bin/sh")
+        .env_remove("PAR_MUX_ENV")
+        .stdin(Stdio::null());
+    command
+}
+
+fn foreground(fixture: &MuxFixture, extra: &[&str]) -> Command {
+    let mut command = par_mux(fixture);
+    command
+        .arg("--state-dir")
+        .arg(fixture.state_dir())
+        .arg("--foreground")
+        .args(extra)
+        .env("PAR_MUX_DIE_WITH_PARENT", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+fn spawn(mut command: Command) -> DaemonGuard {
+    DaemonGuard::wrap(command.spawn().expect("daemon spawns"))
+}
+
+fn ok(client: &mut MuxClient, line: &str) -> Vec<String> {
+    let reply = client.send_checked(line).expect("the daemon answers");
+    assert!(reply.ok, "{line}: {:?}", reply.body);
+    reply.body
+}
+
+/// R3-008 and R3-052: a restored `--pane-endpoints` daemon answers a hook
+/// report with no control client ever connecting, and does not spend the
+/// stale-socket re-probe window on each of its own endpoints.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restored_pane_endpoint_answers_before_any_control_client() {
+    const PANES: usize = 24;
+    let fixture = MuxFixture::new("ep");
+    let mut first = spawn(foreground(&fixture, &[]));
+    wait_listening(fixture.socket());
+    {
+        let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+        ok(&mut client, "new-session -s ep -- sleep 300");
+        for _ in 1..PANES {
+            ok(&mut client, "new-window -t ep -- sleep 300");
+        }
+    }
+    sigterm_clean(&mut first);
+
+    let started = Instant::now();
+    let _second = spawn(foreground(&fixture, &["--pane-endpoints"]));
+    wait_registered(&fixture.state_dir(), fixture.socket());
+    let elapsed = started.elapsed();
+
+    let name = fixture.socket().file_name().unwrap().to_string_lossy();
+    let stem = name.strip_suffix(".sock").unwrap_or(&name);
+    let endpoint = fixture
+        .socket()
+        .with_file_name(format!("{stem}.pane-%0.sock"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stream = std::os::unix::net::UnixStream::connect(endpoint).expect("endpoint");
+        writeln!(
+            stream,
+            r#"{{"id":1,"method":"pane.report_agent","params":{{"agent":"foo","seq":1,"state":"working","source":"t"}}}}"#
+        )
+        .expect("report");
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).expect("reply");
+        let _ = tx.send(reply);
+    });
+    let reply = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the endpoint answers with no control client");
+    assert!(reply.contains("result"), "{reply}");
+    // The probing sweep cost 150 ms per restored pane (3.6 s here).
+    assert!(
+        elapsed < Duration::from_millis(100 * PANES as u64),
+        "startup took {elapsed:?}"
+    );
+}

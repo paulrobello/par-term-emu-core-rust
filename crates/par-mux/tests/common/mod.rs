@@ -651,3 +651,13 @@ pub fn wait_for_pid(
     );
     pid_after(marker, &text).expect("ready() verified it")
 }
+
+/// Poll `ready` until it holds, or panic naming `what` after [`CEILING`].
+#[allow(dead_code)]
+pub fn wait_until_true(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + CEILING;
+    while !ready() {
+        assert!(Instant::now() < deadline, "not within {CEILING:?}: {what}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

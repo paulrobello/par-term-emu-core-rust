@@ -395,6 +395,45 @@ mod shutdown_sweep_tests {
 mod shared_endpoint_tests {
     use crate::mux::ids::PaneId;
 
+    /// R3-008: a connection queued before the server attached its wake pipe
+    /// is served without any control client connecting.
+    #[test]
+    fn a_connection_queued_before_the_server_binds_is_served() {
+        use std::io::{BufRead, Write};
+        let dir = tempfile::Builder::new()
+            .prefix("pm-ew-")
+            .tempdir()
+            .expect("tempdir");
+        let control = dir.path().join("c.sock");
+        let (tx, rx) = crate::mux::server::pane_endpoint_channel();
+        let endpoint = tx.endpoint(&control, PaneId(0)).expect("bind");
+        let mut stream =
+            std::os::unix::net::UnixStream::connect(&endpoint.socket_path).expect("connect");
+        writeln!(stream, "version").expect("write");
+        crate::mux::test_wait::until(
+            "the connection is queued",
+            std::time::Duration::from_secs(10),
+            || (!rx.inner.is_empty()).then_some(()),
+            || "nothing queued".to_string(),
+        );
+        let factory = crate::mux::pane::ShellPaneFactory::default();
+        let tree = crate::mux::tree::MuxTree::new(Box::new(factory));
+        let server = crate::mux::MuxServer::bind_with_tree_and_pane_endpoints(&control, tree, rx)
+            .expect("bind the server");
+        let shutdown = server.shutdown_signal();
+        let running = std::thread::spawn(move || server.run());
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        let mut reply = String::new();
+        std::io::BufReader::new(stream)
+            .read_line(&mut reply)
+            .expect("the queued connection is served");
+        assert!(reply.contains("hook-only endpoint"), "{reply}");
+        shutdown.request();
+        running.join().expect("the server ends");
+    }
+
     /// A replacement pane's spawn takes the live endpoint; dropping its
     /// handle (the spawn failed) leaves the old pane's endpoint serving, and
     /// the socket goes with the last holder.

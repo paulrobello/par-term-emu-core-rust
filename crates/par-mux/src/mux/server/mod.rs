@@ -1573,7 +1573,9 @@ impl PaneEndpointRx {
     /// (IMP-004): the loop parks between connections instead of polling.
     #[cfg(unix)]
     fn set_wake(&mut self, pipe: Arc<WakePipe>) {
-        *self.wake.lock() = Some(pipe);
+        *self.wake.lock() = Some(Arc::clone(&pipe));
+        // A connection queued before now had no pipe to wake.
+        pipe.wake();
     }
 }
 

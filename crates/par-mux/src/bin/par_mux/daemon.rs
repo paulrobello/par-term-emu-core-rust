@@ -1092,6 +1092,13 @@ impl DaemonLaunch {
         // would come back partly dead.
         #[cfg(unix)]
         par_mux::mux::server::raise_nofile_soft_limit();
+        // Reclaim crash leftovers before the restore binds any endpoint, so
+        // the endpoint cap counts only live ones (ENH-039). Run after it, the
+        // sweep probes this daemon's own endpoints, 150 ms each, and fills
+        // the connection queue nothing drains yet.
+        if eff.pane_endpoints {
+            par_mux::mux::server::sweep_pane_endpoint_remnants(&path);
+        }
         let restored = match par_mux::mux::persist::load_or_quarantine(&state_path) {
             par_mux::mux::persist::Loaded::Fresh => None,
             par_mux::mux::persist::Loaded::State(state) => {
@@ -1165,11 +1172,6 @@ impl DaemonLaunch {
         let swept = par_mux::mux::uploads::sweep_stale_at_startup();
         if swept > 0 {
             log::info!("par-mux: startup sweep deleted {swept} stale upload spool file(s)");
-        }
-        if eff.pane_endpoints {
-            // Reclaim crash leftovers before this daemon binds anything, so the
-            // endpoint cap counts only live endpoints (ENH-039).
-            par_mux::mux::server::sweep_pane_endpoint_remnants(&path);
         }
         let mut server = match pane_endpoint_rx {
             Some(rx) => {
