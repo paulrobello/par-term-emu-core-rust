@@ -186,3 +186,45 @@ describe('a snapshot over 1 MiB', () => {
     expect(Math.max(...writes.mock.calls.map(([data]) => data.length))).toBeLessThanOrEqual(128 * 1024);
   });
 });
+
+describe('notices keep their place in the output', () => {
+  const inOrder = (...parts: string[]) => {
+    const at = parts.map((part) => lines().indexOf(part));
+    expect(at, lines()).toEqual([...at].sort((a, b) => a - b));
+    expect(at, lines()).not.toContain(-1);
+  };
+
+  it.each([
+    ['session end', () => cb().onShutdown?.('Shell exited', 'session-ended'), 'Session ended: Shell exited'],
+    ['server error', () => cb().onServerError?.('boom'), 'Error: boom'],
+    ['disconnect', () => cb().onConnectionClosed?.(), 'Disconnected from server'],
+    ['connection error', () => cb().onConnectionError?.(), 'Connection error'],
+    ['dropped message', () => cb().onDecodeError?.('bad'), 'message was dropped (bad)'],
+  ])('draws a %s after the output of the same frame', async (_, notify, text) => {
+    output('FINAL-LINE\r\n');
+    act(() => { notify(); });
+    output('LATER\r\n');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    inOrder('FINAL-LINE', text, 'LATER');
+  });
+
+  it('keeps a session end that arrives after output was dropped', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    output('x'.repeat(3 * 1024 * 1024));
+    act(() => { cb().onServerError?.('early'); });
+    output('y'.repeat(3 * 1024 * 1024));
+    act(() => { cb().onShutdown?.('Shell exited', 'session-ended'); });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    inOrder('Error: early', 'Session ended: Shell exited');
+  });
+
+  it('keeps a notice still queued when a refresh replaces the screen', async () => {
+    act(() => { cb().onServerError?.('boom'); });
+    refresh('SCREEN\r\n');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    inOrder('SCREEN', 'Error: boom');
+  });
+});

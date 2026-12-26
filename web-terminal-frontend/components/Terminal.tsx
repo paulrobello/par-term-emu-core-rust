@@ -447,6 +447,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     }
     const warning = dropped.find((item) => item.kind === 'write' && item.warning);
     if (warning?.kind === 'write') droppedWarningRef.current = warning.data;
+    // The page's notices are not on the server's screen; keep them.
+    for (const item of dropped) {
+      if (item.kind === 'write' && item.notice && !item.warning) writeQueueRef.current?.push(item);
+    }
     // Images of a dropped screen replay are drawn after the next one.
     const undrawn = dropped.flatMap((item) => (item.kind === 'write' && item.image ? [item.image] : []));
     pendingGraphicsRef.current = [...undrawn, ...pendingGraphicsRef.current];
@@ -458,14 +462,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // queued) and schedule the flush that applies it.
   const queueWrite = useCallback((item: QueueItem) => {
     const restore = item.kind === 'write' && item.restore;
+    const notice = item.kind === 'write' && item.notice;
     // Nothing applies to a screen that is missing output.
-    if (staleRef.current && !restore) {
+    if (staleRef.current && !restore && !notice) {
       if (item.kind === 'write' && item.data.includes('\x1bc')) inputModesRef.current.clear();
       return;
     }
     // One large write on an empty queue is bounded by the message size.
     const queued = writeQueueRef.current?.pendingChars ?? 0;
-    if (item.kind === 'write' && !restore && queued > 0 && queued + item.data.length > MAX_QUEUED_CHARS) {
+    if (item.kind === 'write' && !restore && !notice && queued > 0 && queued + item.data.length > MAX_QUEUED_CHARS) {
       dropQueuedOutput(item.data);
       return;
     }
@@ -478,6 +483,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // Queue server output; consecutive writes coalesce into one per frame.
   const bufferWrite = useCallback((data: string) => {
     if (data.length > 0) queueWrite({ kind: 'write', data });
+  }, [queueWrite]);
+
+  // The page's own messages take their turn behind the output already queued.
+  const queueNotice = useCallback((data: string, warning = false) => {
+    queueWrite({ kind: 'write', notice: true, warning, data });
   }, [queueWrite]);
 
   // Apply theme to terminal (using protobuf ThemeInfo)
@@ -1178,15 +1188,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onRetryingChange,
         onConnectionClosed: () => {
           if (superseded()) return;
-          if (xtermRef.current) writeTerm(xtermRef.current, '\r\n\x1b[1;33mDisconnected from server\x1b[0m\r\n');
+          queueNotice('\r\n\x1b[1;33mDisconnected from server\x1b[0m\r\n');
         },
         onConnectionError: () => {
           if (superseded()) return;
-          if (xtermRef.current) writeTerm(xtermRef.current, '\r\n\x1b[1;31mConnection error\x1b[0m\r\n');
+          queueNotice('\r\n\x1b[1;31mConnection error\x1b[0m\r\n');
         },
         onDecodeError: (reason) => {
           const warning = `\r\n\x1b[1;33mWarning: a server message was dropped (${reason})\x1b[0m\r\n`;
-          if (xtermRef.current) writeTerm(xtermRef.current, warning);
+          queueNotice(warning, true);
           // The dropped message may have been the awaited refresh. One not yet
           // asked for is still due.
           if (!refreshDueRef.current) forgetDropped();
@@ -1203,7 +1213,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           connection.send(createRefreshMessage());
         },
         onInvalidUrl: (url) => {
-          if (xtermRef.current) writeTerm(xtermRef.current, `\r\n\x1b[1;31mInvalid WebSocket URL: ${url}\x1b[0m\r\n`);
+          queueNotice(`\r\n\x1b[1;31mInvalid WebSocket URL: ${url}\x1b[0m\r\n`);
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
@@ -1365,6 +1375,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             const seq = inlineImageSequence(frame);
             if (seq) queueWrite({ kind: 'write', restore: true, image: frame, data: seq });
           }
+          for (const item of unwritten) {
+            if (item.kind === 'write' && item.notice && !item.warning) queueWrite(item);
+          }
           if (droppedWarningRef.current) {
             queueWrite({ kind: 'write', warning: true, data: droppedWarningRef.current });
             droppedWarningRef.current = '';
@@ -1394,17 +1407,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           if (!term) return;
           if (code === 'read_only') setAccess('readonly');
           console.error('Server error:', message);
-          writeTerm(term, `\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
+          queueNotice(`\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
         },
         onShutdown: (reason, kind) => {
-          const term = xtermRef.current;
-          if (!term) return;
           if (kind === 'session-ended') {
-            writeTerm(term, `\r\n\x1b[1;31mSession ended: ${reason}\x1b[0m\r\n`);
+            queueNotice(`\r\n\x1b[1;31mSession ended: ${reason}\x1b[0m\r\n`);
           } else if (kind === 'idle-timeout') {
-            writeTerm(term, '\r\n\x1b[1;33mSession timed out due to inactivity\x1b[0m\r\n');
+            queueNotice('\r\n\x1b[1;33mSession timed out due to inactivity\x1b[0m\r\n');
           } else {
-            writeTerm(term, `\r\n\x1b[1;33mServer: ${reason}\x1b[0m\r\n`);
+            queueNotice(`\r\n\x1b[1;33mServer: ${reason}\x1b[0m\r\n`);
           }
         },
         onModeChanged: (mode, enabled) => {
@@ -1489,7 +1500,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     }
 
     connectionRef.current.connect();
-  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, forgetDropped, setAccess, sendWrite, fitsPane]);
+  }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, queueNotice, forgetDropped, setAccess, sendWrite, fitsPane]);
 
   const disconnect = useCallback(() => {
     connectionRef.current?.dispose();

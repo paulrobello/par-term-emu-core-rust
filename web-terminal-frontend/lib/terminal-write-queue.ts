@@ -12,9 +12,11 @@ import type { CellBorderUpdate, InlineImage } from '@/lib/proto/terminal_pb';
 export type QueueItem =
   /**
    * `restore` marks screen replacement writes, which `pendingChars` leaves
-   * out. `warning` marks the dropped-message warning.
+   * out. `warning` marks the dropped-message warning. A `notice` is the
+   * page's own text: it is left out of `pendingChars` and stays an item of
+   * its own, so dropping output can keep it.
    */
-  | { kind: 'write'; data: string; restore?: boolean; warning?: boolean; image?: InlineImage }
+  | { kind: 'write'; data: string; restore?: boolean; warning?: boolean; notice?: boolean; image?: InlineImage }
   | { kind: 'borders'; update: CellBorderUpdate; snapshot: boolean };
 
 export class WriteQueue {
@@ -32,11 +34,11 @@ export class WriteQueue {
   }
 
   push(item: QueueItem): void {
-    if (item.kind === 'write' && !item.restore) {
+    if (item.kind === 'write' && !item.restore && !item.notice) {
       this.pending += item.data.length;
       // Many small frames must not become as many items.
       const last = this.items.at(-1);
-      if (!item.warning && last?.kind === 'write' && !last.restore && !last.warning) {
+      if (!item.warning && last?.kind === 'write' && !last.restore && !last.warning && !last.notice) {
         last.data += item.data;
         return;
       }
@@ -64,7 +66,7 @@ export class WriteQueue {
       let data = '';
       while (this.items.length > 0 && this.items[0].kind === 'write') {
         const item = this.items.shift() as Extract<QueueItem, { kind: 'write' }>;
-        if (!item.restore) this.pending -= item.data.length;
+        if (!item.restore && !item.notice) this.pending -= item.data.length;
         data += item.data;
       }
       if (data.length > 0) {
