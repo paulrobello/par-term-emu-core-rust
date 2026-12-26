@@ -203,9 +203,9 @@ fn a_taller_xterm_resize_brings_history_images_back_with_their_lines() {
 }
 
 /// Every image stays beside its line, on screen or in history, whichever way
-/// an xterm resize takes the line.
+/// a resize takes the line, in either resize mode.
 #[test]
-fn an_xterm_resize_keeps_each_image_beside_its_line() {
+fn a_resize_keeps_each_image_beside_its_line() {
     const MARKS: &[u8] = b"ABCDEFGH";
     let sizes = [
         (10, 2),
@@ -216,10 +216,16 @@ fn an_xterm_resize_keeps_each_image_beside_its_line() {
         (8, 8),
         (20, 4),
         (5, 4),
+        (16, 4),
     ];
-    for (cursor, (cols, rows)) in (0..4).flat_map(|c| sizes.map(|size| (c, size))) {
-        let mut term = Terminal::with_scrollback(8, 4, 50);
-        term.set_xterm_resize(true);
+    let cases = [true, false].into_iter().flat_map(|xterm| {
+        [50, 3, 0]
+            .into_iter()
+            .flat_map(move |cap| (0..4).map(move |cursor| (xterm, cap, cursor)))
+    });
+    for ((xterm, cap, cursor), (cols, rows)) in cases.flat_map(|c| sizes.map(|size| (c, size))) {
+        let mut term = Terminal::with_scrollback(8, 4, cap);
+        term.set_xterm_resize(xterm);
         for (i, &mark) in MARKS.iter().enumerate() {
             let newline = if i == 0 { "" } else { "\r\n" };
             term.process(format!("{newline}{}xxxxx", mark as char).as_bytes());
@@ -256,7 +262,7 @@ fn an_xterm_resize_keeps_each_image_beside_its_line() {
                 assert_eq!(
                     count,
                     usize::from(alive),
-                    "{cols}x{rows} cursor {cursor}: images of {}",
+                    "xterm {xterm} cap {cap} {cols}x{rows} cursor {cursor}: images of {}",
                     mark as char
                 );
             }
@@ -264,7 +270,7 @@ fn an_xterm_resize_keeps_each_image_beside_its_line() {
                 let mark = MARKS[g.kitty_image_id.unwrap() as usize - 1] as char;
                 assert!(
                     lines[row].starts_with(mark),
-                    "{cols}x{rows} cursor {cursor}: {mark} beside {:?}",
+                    "xterm {xterm} cap {cap} {cols}x{rows} cursor {cursor}: {mark} beside {:?}",
                     lines[row]
                 );
             }
@@ -306,4 +312,72 @@ fn a_returning_image_does_not_shadow_a_newer_placement_of_its_ids() {
     assert_eq!(term.scrollback_graphics_count(), 0);
     let shown: Vec<_> = term.all_graphics().iter().map(|g| g.position).collect();
     assert_eq!(shown, [(0, 5)]);
+}
+
+/// `(row, scrolled-off rows)` of each image on screen.
+fn spots(term: &Terminal) -> Vec<(usize, usize)> {
+    term.all_graphics()
+        .iter()
+        .map(|g| (g.position.1, g.scroll_offset_rows))
+        .collect()
+}
+
+/// Default resize: an image on the second row of a wrapped line stays with
+/// that text when the rows join.
+#[test]
+fn a_default_resize_moves_an_image_on_a_continuation_row() {
+    let mut term = Terminal::with_scrollback(8, 4, 50);
+    term.process(b"abcdefghij");
+    term.process(&image(1));
+    term.process(b"\r\nQ");
+    term.process(&image(2));
+    term.resize(16, 5);
+    assert_eq!(spots(&term), [(0, 0), (1, 0)]);
+}
+
+/// Default resize: a partly scrolled image keeps its hidden rows and gains
+/// those its line loses to the reflow.
+#[test]
+fn a_default_resize_moves_a_partly_scrolled_image() {
+    let mut term = Terminal::with_scrollback(8, 4, 50);
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,r=3,c=1,q=2,C=1;/wAA/w==\x1b\\");
+    term.process(b"\r\nabcdefgh\r\nabcdefgh\x1b[4;1H\n");
+    assert_eq!(spots(&term), [(0, 1)]);
+    // Each full row splits in two, pushing the image's line off.
+    term.resize(4, 3);
+    assert_eq!(spots(&term), [(0, 2)]);
+    term.resize(3, 2);
+    assert!(term.all_graphics().is_empty());
+    assert_eq!(term.scrollback_graphics_count(), 1);
+}
+
+/// An image cut at a scroll region's top margin keeps its cut.
+#[test]
+fn a_default_resize_keeps_the_cut_of_a_scroll_region() {
+    let mut term = Terminal::with_scrollback(8, 6, 50);
+    term.process(b"\x1b[2;5r\x1b[2;1H");
+    term.process(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,r=3,c=1,q=2,C=1;/wAA/w==\x1b\\");
+    term.process(b"\x1b[5;1H\n");
+    assert_eq!(spots(&term), [(1, 1)]);
+    term.resize(10, 6);
+    assert_eq!(spots(&term), [(1, 1)]);
+}
+
+/// The primary screen reflows while the alternate screen is shown; the
+/// alternate screen's images keep their rows and leave with a cut row.
+#[test]
+fn a_default_resize_moves_each_screens_images_with_its_own_lines() {
+    let mut term = Terminal::with_scrollback(8, 4, 50);
+    term.process(b"abcdefghij\r\nQ");
+    term.process(&image(1));
+    term.process(b"\x1b[?1049h\x1b[4;1H");
+    term.process(&image(2));
+    term.process(b"\x1b[2;1HA");
+    term.process(&image(3));
+    term.resize(16, 3);
+    let mut shown = spots(&term);
+    shown.sort_unstable();
+    assert_eq!(shown, [(1, 0)], "alternate");
+    term.process(b"\x1b[?1049l");
+    assert_eq!(rows(&term), text_rows(&term, 'Q'));
 }

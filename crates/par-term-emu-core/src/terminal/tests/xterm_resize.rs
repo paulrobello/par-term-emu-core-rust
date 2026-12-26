@@ -203,8 +203,8 @@ fn a_width_change_moves_only_the_primary_images_while_the_alternate_screen_is_sh
 fn a_legacy_resize_moves_placements_only_with_a_scrolled_screen() {
     let mut term = Terminal::with_scrollback(10, 8, 100);
     term.set_compact_scrollback(true);
-    // The default resize mode never reflows. An image moves only when its
-    // screen scrolls to keep that screen's cursor line.
+    // At the same width the default resize mode reflows nothing: an image
+    // moves only when its screen scrolls to keep that screen's cursor line.
     term.process(b"0123456789abc\r\n");
     place_image(&mut term);
     term.process(b"\x1b[?1049h");

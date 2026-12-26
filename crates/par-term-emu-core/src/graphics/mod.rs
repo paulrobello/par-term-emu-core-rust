@@ -605,6 +605,18 @@ impl TerminalGraphic {
         cut.min(height)
     }
 
+    /// The source crop as `(x, y, width, height)` in pixels, the whole image
+    /// when there is none. `None` when it starts outside the image.
+    pub(crate) fn source_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let x = self.placement.source_x as usize;
+        let y = self.placement.source_y as usize;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let (width, height) = self.effective_source_dims();
+        Some((x, y, width as usize, height as usize))
+    }
+
     /// The RGBA pixels the screen shows, with their width and height: the
     /// source crop (`x=`, `y=`, `w=`, `h=`) without the rows that scrolled
     /// off the top. Borrowed unless the crop narrows the image. `None` when
@@ -613,13 +625,7 @@ impl TerminalGraphic {
         &self,
         fallback_cell: (u32, u32),
     ) -> Option<(usize, usize, std::borrow::Cow<'_, [u8]>)> {
-        let x = self.placement.source_x as usize;
-        let y = self.placement.source_y as usize;
-        if x >= self.width || y >= self.height {
-            return None;
-        }
-        let (width, height) = self.effective_source_dims();
-        let (width, height) = (width as usize, height as usize);
+        let (x, y, width, height) = self.source_rect()?;
         let cut = self.hidden_pixel_rows(fallback_cell);
         let rows = height.checked_sub(cut).filter(|&rows| rows > 0)?;
         let stride = self.width.checked_mul(4)?;
@@ -1149,6 +1155,25 @@ impl GraphicsStore {
         for graphic in self.scrollback.recorded() {
             graphic.scrollback_row = graphic.scrollback_row.and_then(&follow);
         }
+    }
+
+    /// Move the primary placements to where a reflow put the screen rows
+    /// they start on: `rows[old]` is the new row, negative above the screen,
+    /// which adds to the rows the image has already lost.
+    pub(crate) fn follow_primary_rows(&mut self, rows: &[isize]) {
+        for graphic in self.placements.recorded() {
+            if graphic.placement.buffer != PlacementBuffer::Primary {
+                continue;
+            }
+            let Some(&row) = rows.get(graphic.position.1) else {
+                continue;
+            };
+            graphic.position.1 = row.max(0) as usize;
+            graphic.scroll_offset_rows = graphic
+                .scroll_offset_rows
+                .saturating_add(row.min(0).unsigned_abs());
+        }
+        self.settle_relatives();
     }
 
     /// Move images between the screen and the history after a resize moved

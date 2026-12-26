@@ -1280,6 +1280,9 @@ impl Renderer {
         row: i64,
         skip: usize,
     ) {
+        let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
+            return;
+        };
         // Calculate pixel position from terminal position
         let x_offset = self.config.padding_px + graphic.position.0 as u32 * self.cell_width;
         let pad = i64::from(self.config.padding_px);
@@ -1298,13 +1301,13 @@ impl Renderer {
         let cut = ((pad - y_offset).max(0) as usize).max(skipped);
 
         // Blit the Sixel graphic pixels onto the image
-        for py in cut..graphic.height {
+        for py in cut..src_h {
             let dest_y = y_offset + py as i64;
             if dest_y >= i64::from(self.canvas_height) {
                 break;
             }
-            for px in 0..graphic.width {
-                if let Some((r, g, b, a)) = graphic.get_pixel(px, py) {
+            for px in 0..src_w {
+                if let Some((r, g, b, a)) = graphic.get_pixel(src_x + px, src_y + py) {
                     // Skip fully transparent pixels
                     if a == 0 {
                         continue;
@@ -1334,6 +1337,9 @@ impl Renderer {
         base_row: i64,
         skip: usize,
     ) -> ScreenshotResult<()> {
+        let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
+            return Ok(());
+        };
         // Calculate cell position from terminal position
         let base_col = graphic.position.0;
 
@@ -1365,9 +1371,9 @@ impl Renderer {
 
                 // Map this cell position to Sixel pixels
                 // The Sixel spans cells_wide x cells_high cells
-                // Each cell represents (graphic.width / cells_wide) x (graphic.height / cells_high) pixels
-                let pixels_per_cell_x = graphic.width as f32 / cells_wide as f32;
-                let pixels_per_cell_y = graphic.height as f32 / cells_high as f32;
+                // Each cell represents (src_w / cells_wide) x (src_h / cells_high) pixels
+                let pixels_per_cell_x = src_w as f32 / cells_wide as f32;
+                let pixels_per_cell_y = src_h as f32 / cells_high as f32;
 
                 // Sample at the center horizontally, and at 1/4 and 3/4 vertically
                 let sixel_x =
@@ -1378,14 +1384,14 @@ impl Renderer {
                     (cell_row as f32 * pixels_per_cell_y + 3.0 * pixels_per_cell_y / 4.0) as usize;
 
                 // Get top and bottom pixel colors
-                let top_color = if sixel_x < graphic.width && sixel_y_top < graphic.height {
-                    graphic.get_pixel(sixel_x, sixel_y_top)
+                let top_color = if sixel_x < src_w && sixel_y_top < src_h {
+                    graphic.get_pixel(src_x + sixel_x, src_y + sixel_y_top)
                 } else {
                     None
                 };
 
-                let bottom_color = if sixel_x < graphic.width && sixel_y_bottom < graphic.height {
-                    graphic.get_pixel(sixel_x, sixel_y_bottom)
+                let bottom_color = if sixel_x < src_w && sixel_y_bottom < src_h {
+                    graphic.get_pixel(src_x + sixel_x, src_y + sixel_y_bottom)
                 } else {
                     None
                 };
