@@ -357,3 +357,17 @@ fn status_names_a_failing_state_save() {
         !status().contains("save failed")
     });
 }
+
+/// R3-107: a daemon that does not answer has an unknown pane count, not 0.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn status_of_a_stopped_daemon_shows_an_unknown_pane_count() {
+    let fixture = MuxFixture::new("st");
+    let daemon = spawn(foreground(&fixture, &["--keep-alive"]));
+    wait_listening(fixture.socket());
+    unsafe { libc::kill(daemon.id() as i32, libc::SIGSTOP) };
+    let out = output(par_mux(&fixture).arg("status"));
+    unsafe { libc::kill(daemon.id() as i32, libc::SIGCONT) };
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("panes: ?"), "{text}");
+}

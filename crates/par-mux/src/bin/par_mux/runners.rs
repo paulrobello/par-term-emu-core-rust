@@ -521,10 +521,15 @@ fn run_status_budgeted(
         .next()
         .unwrap_or_else(|| "?".to_string());
     out.push_str(&format!("displayed: {displayed}\n"));
-    let panes = section(&mut client, "list-panes")
-        .into_iter()
-        .filter(|l| l.starts_with('%'))
-        .count();
+    let rows = section(&mut client, "list-panes");
+    let panes = if rows == ["?"] {
+        "?".to_string()
+    } else {
+        rows.iter()
+            .filter(|l| l.starts_with('%'))
+            .count()
+            .to_string()
+    };
     out.push_str(&format!("panes: {panes}\n"));
     // Present only while saves fail; an older daemon never says it.
     for line in section(&mut client, "show-options") {
