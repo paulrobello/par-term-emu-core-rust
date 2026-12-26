@@ -16,6 +16,13 @@ impl Terminal {
     /// Enable or disable tmux control mode auto-detection
     pub fn set_tmux_auto_detect(&mut self, enabled: bool) {
         self.tmux.tmux_parser.set_auto_detect(enabled);
+        if !enabled {
+            let held = self.tmux.tmux_parser.take_held();
+            if !held.is_empty() {
+                self.filter_apc_and_advance(&held);
+                self.flush_print_run();
+            }
+        }
     }
 
     /// Check if tmux control mode auto-detection is enabled
