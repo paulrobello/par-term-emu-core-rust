@@ -27,9 +27,21 @@ pub(super) fn run_machine_command(args: MachineArgs) -> ExitCode {
     }
 }
 
+/// The config text, empty when it cannot be read. A FIFO or other special
+/// file is refused: a plain read would block on it.
+fn config_text(path: &std::path::Path) -> Result<String, String> {
+    match par_mux::mux::config::read_config_text(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::Other => {
+            Err(format!("{}: {err}", path.display()))
+        }
+        Err(_) => Ok(String::new()),
+    }
+}
+
 fn run_machine(command: MachineCommand) -> Result<String, String> {
     let path = config_path_or_err()?;
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = config_text(&path)?;
     match command {
         MachineCommand::Add {
             target,
@@ -234,7 +246,7 @@ fn machine_relay(label: &str) -> Result<std::process::Child, String> {
     }
 
     let path = config_path_or_err()?;
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = config_text(&path)?;
     let machines = machines_from(&text)?;
     let profile = machines
         .get(label)

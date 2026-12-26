@@ -46,7 +46,7 @@ pub(crate) use file::load_file_reporting;
 #[cfg(test)]
 pub(crate) use file::load_str;
 pub use file::{
-    config_file_path, load_canonical, load_canonical_checked, load_file, render,
+    config_file_path, load_canonical, load_canonical_checked, load_file, read_config_text, render,
     socket_value_to_path, write_file,
 };
 pub use management::{management_chord, management_key, Management};
