@@ -33,6 +33,7 @@ impl Grid {
             cell.border_id = border_id;
         }
         self.wrapped.fill(false);
+        self.end_wrap_into(0);
         // A default background and no borders leave default cells behind.
         let used = if bg == DEFAULT_BG && border_id == 0 {
             0
@@ -182,9 +183,36 @@ impl Grid {
     }
 
     /// An erased row no longer continues on the next one.
-    fn end_soft_wrap(&mut self, row: usize) {
+    pub(in crate::grid) fn end_soft_wrap(&mut self, row: usize) {
         if let Some(wrapped) = self.wrapped.get_mut(row) {
             *wrapped = false;
+        }
+    }
+
+    /// `row` was erased from its first column or replaced, so the line above
+    /// it, on the screen or the newest one in the scrollback, no longer
+    /// continues into it.
+    pub(in crate::grid) fn end_wrap_into(&mut self, row: usize) {
+        match row.checked_sub(1) {
+            Some(above) => {
+                if self.is_line_wrapped(above) {
+                    self.set_line_wrapped(above, false);
+                }
+            }
+            None => {
+                let Some(wrapped) = self.scrollback_wrapped.back_mut() else {
+                    return;
+                };
+                // Compact scrollback keeps a line that ends here without its
+                // trailing default cells.
+                if std::mem::replace(wrapped, false) && self.compact_scrollback {
+                    if let Some(line) = self.scrollback_rows.back_mut() {
+                        let mut cells = std::mem::take(line).into_vec();
+                        cells.truncate(super::used_len(&cells));
+                        *line = cells.into_boxed_slice();
+                    }
+                }
+            }
         }
     }
 
@@ -202,6 +230,9 @@ impl Grid {
         border_id: u32,
     ) {
         self.clear_line_right_with_pen(col, row, bg, border_id);
+        if col == 0 {
+            self.end_wrap_into(row);
+        }
         for r in (row + 1)..self.rows {
             self.clear_row_with_pen(r, bg, border_id);
             self.end_soft_wrap(r);
@@ -221,6 +252,7 @@ impl Grid {
         bg: Color,
         border_id: u32,
     ) {
+        self.end_wrap_into(0);
         for r in 0..row {
             self.clear_row_with_pen(r, bg, border_id);
             self.end_soft_wrap(r);
@@ -324,6 +356,9 @@ impl Grid {
         self.selective_clear_line_right_with_pen(col, row, bg, border_id);
         // As the selective whole-screen erase does, protected cells or not.
         self.end_soft_wrap(row);
+        if col == 0 {
+            self.end_wrap_into(row);
+        }
         for r in (row + 1)..self.rows {
             self.selective_clear_row_with_pen(r, bg, border_id);
             self.end_soft_wrap(r);
@@ -343,6 +378,7 @@ impl Grid {
         bg: Color,
         border_id: u32,
     ) {
+        self.end_wrap_into(0);
         for r in 0..row {
             self.selective_clear_row_with_pen(r, bg, border_id);
             self.end_soft_wrap(r);
@@ -365,6 +401,7 @@ impl Grid {
             self.erase_span_unprotected(row, 0, self.cols, bg, border_id);
         }
         self.wrapped.fill(false);
+        self.end_wrap_into(0);
         self.zones.clear();
     }
 

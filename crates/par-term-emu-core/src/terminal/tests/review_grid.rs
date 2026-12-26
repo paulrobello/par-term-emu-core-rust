@@ -237,3 +237,20 @@ fn a_saved_cursor_after_text_that_fills_the_new_width_waits_to_wrap() {
     term.process(b"\x1b8X");
     assert_eq!(term.grid().get(9, 0).unwrap().c, 'X');
 }
+
+#[test]
+fn clearing_the_screen_ends_the_wrap_into_it() {
+    for clear in [
+        "\x1b[H\x1b[2J",
+        "\x1b[H\x1b[J",
+        "\x1b[H\x1b[?2J",
+        "\x1b[H\x1b[?J",
+        "\x1b[2;2H\x1b[1J\x1b[H",
+        "\x1b[2;2H\x1b[?1J\x1b[H",
+    ] {
+        let mut term = Terminal::with_scrollback(10, 3, 50);
+        term.process(format!("0123456789ABCDEF\r\nx\r\ny{clear}new").as_bytes());
+        let text = term.export_text();
+        assert!(text.starts_with("0123456789\nnew"), "{clear:?} {text:?}");
+    }
+}
