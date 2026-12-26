@@ -1378,11 +1378,19 @@ pub(super) async fn stats_ws_handler(
             let _slot = GlobalClientGuard { server: &server };
             tokio::select! {
                 _ = server.shutdown_requested() => {}
-                result = handle_stats_websocket(socket, interval_secs, keepalive_secs) => {
+                result = handle_stats_websocket(&mut socket, interval_secs, keepalive_secs) => {
                     if let Err(e) = result {
                         crate::debug_error!("STREAMING", "Stats WebSocket error: {}", e);
                     }
                 }
+            }
+            if server.shutdown_reason().is_some() {
+                let close =
+                    axum::extract::ws::Message::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1001,
+                        reason: "server shutting down".into(),
+                    }));
+                let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(close)).await;
             }
         })
         .into_response()
@@ -1395,7 +1403,7 @@ const MAX_STATS_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// Handle stats-only WebSocket connection
 #[cfg(feature = "streaming")]
 pub(super) async fn handle_stats_websocket(
-    socket: axum::extract::ws::WebSocket,
+    socket: &mut axum::extract::ws::WebSocket,
     interval_secs: u64,
     keepalive_secs: u64,
 ) -> Result<()> {

@@ -886,3 +886,34 @@ async fn an_invalid_pane_id_is_refused() {
         assert_eq!(params.session_id, "default", "{query}");
     }
 }
+
+/// R3-IMP-10: a shutdown closes viewers and `/stats` viewers with 1001.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_closes_with_going_away() {
+    for (enable_http, path) in [(false, ""), (true, "ws"), (true, "stats")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.enable_system_stats = true;
+        });
+        let url = format!("ws://127.0.0.1:{}/{path}", running.port);
+        let (mut socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .expect("connect");
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        // The first frame shows the session loop is up.
+        socket.next().await.expect("open").expect("frame");
+        running.server.shutdown("done".to_string());
+        let code = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close(frame))) => break frame.map(|f| u16::from(f.code)),
+                    Some(Ok(_)) => {}
+                    other => panic!("{path}: no close frame: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("close");
+        assert_eq!(code, Some(1001), "http={enable_http} path={path:?}");
+    }
+}

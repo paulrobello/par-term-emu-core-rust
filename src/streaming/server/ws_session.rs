@@ -575,6 +575,10 @@ impl StreamingServer {
         // Best-effort: the connection may already be dead on error break paths;
         // when it is (reset / broken pipe), the failure to write the reply is
         // routine too (ST-020) and logs at DEBUG.
+        // RFC 6455 §7.4.1: a client can tell a shutdown from a lost network.
+        if self.shutdown_reason().is_some() {
+            close_code = Some((1001, "server shutting down"));
+        }
         if let Err(e) = client.close(close_code).await {
             let text = e.to_string();
             if text.contains("Connection reset by peer") || text.contains("Broken pipe") {
