@@ -850,6 +850,15 @@ impl Terminal {
         );
         let scrollback = self.grid.scrollback_len();
         let alt_scrollback = self.alt_grid.scrollback_len();
+        // A shorter screen first drops the lines below the cursor: the screen
+        // row where that cut starts, for each buffer.
+        let old_rows = self.grid.rows();
+        let cut_from = |cursor_row: usize| match rows < old_rows {
+            true => rows.max(cursor_row + 1) as isize,
+            false => isize::MAX,
+        };
+        let primary_cut = cut_from(primary.cursor_row);
+        let alternate_cut = cut_from(alternate.cursor_row);
         primary.viewport_top = viewport_top.unwrap_or(scrollback);
 
         self.grid.resize_xterm(cols, rows, true, &mut primary);
@@ -861,6 +870,11 @@ impl Terminal {
         // nothing else follows the alternate screen.
         let primary_reflow = self.grid.buffer_reflow();
         let alternate_reflow = self.alt_grid.take_buffer_reflow();
+        if let Some(reflow) = primary_reflow {
+            self.graphics
+                .graphics_store
+                .reflow_scrollback(|row| reflow.follow(row));
+        }
         if primary_reflow.is_some() || alternate_reflow.is_some() {
             let new_base = self.grid.scrollback_len() as isize;
             let alternate_base = self.alt_grid.scrollback_len() as isize;
@@ -872,16 +886,20 @@ impl Terminal {
             let follow = |reflow: Option<&crate::grid::BufferReflow>,
                           old_scrollback: isize,
                           new_base: isize,
+                          cut: isize,
                           top: isize|
              -> isize {
+                // A cut line's image goes past the screen to be dropped.
+                if top >= cut {
+                    return rows as isize;
+                }
                 let Some(reflow) = reflow else {
                     return top;
                 };
                 let old = old_scrollback + top;
                 let last = reflow.lines.len() as isize - 1;
-                // Nothing at or below the line survived and no lines could
-                // join (the width did not grow): it was cut off the bottom,
-                // and its image goes past the screen to be dropped.
+                // A narrower reflow cuts lines off the bottom too: nothing at
+                // or below the line survived, and no lines could join.
                 if cols <= old_cols
                     && (reflow.trimmed as isize..=last).contains(&old)
                     && reflow.lines[old as usize..].iter().all(Option::is_none)
@@ -896,12 +914,13 @@ impl Terminal {
                 line.unwrap_or(old - reflow.trimmed as isize) - new_base
             };
             self.graphics.graphics_store.move_placements(
-                |top| follow(primary_reflow, old_scrollback, new_base, top),
+                |top| follow(primary_reflow, old_scrollback, new_base, primary_cut, top),
                 |top| {
                     follow(
                         alternate_reflow.as_ref(),
                         old_alternate_scrollback,
                         alternate_base,
+                        alternate_cut,
                         top,
                     )
                 },

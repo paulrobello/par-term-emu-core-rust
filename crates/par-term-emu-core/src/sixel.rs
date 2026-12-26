@@ -163,6 +163,13 @@ impl SixelColor {
 /// Global counter for unique sixel graphic IDs
 static SIXEL_ID_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[cfg(test)]
+thread_local! {
+    /// The pixel buffer of the graphic this thread built last.
+    pub(crate) static LAST_BUILT_PIXELS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// A complete Sixel graphic
 #[derive(Debug, Clone)]
 pub struct SixelGraphic {
@@ -454,6 +461,9 @@ impl SixelParser {
                 }
             }
         }
+
+        #[cfg(test)]
+        LAST_BUILT_PIXELS.set(graphic.pixels.as_ptr() as usize);
 
         graphic
     }
