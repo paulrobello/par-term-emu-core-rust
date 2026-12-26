@@ -15,8 +15,18 @@
 
 type Limit = (cols: number, rows: number) => number;
 
+const byRows: Limit = (_, rows) => rows;
+const byCols: Limit = (cols) => cols;
+
+// REP, SU, SD, IL, DL, CHT and CBT: a screenful is all that can show.
 const LIMITS: Readonly<Record<string, Limit>> = {
   b: (cols, rows) => cols * rows,
+  S: byRows,
+  T: byRows,
+  L: byRows,
+  M: byRows,
+  I: byCols,
+  Z: byCols,
 };
 
 const INTRODUCER = /[\x1b\x9b]/g;

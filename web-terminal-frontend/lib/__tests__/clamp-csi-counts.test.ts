@@ -8,7 +8,7 @@ import { Terminal } from '@xterm/xterm';
 import { CsiCountClamp } from '@/lib/clamp-csi-counts';
 
 const HUGE = 2147483647;
-const LIMITS: Record<string, number> = { b: 80 * 24 };
+const LIMITS: Record<string, number> = { b: 80 * 24, S: 24, T: 24, L: 24, M: 24, I: 80, Z: 80 };
 
 /** The counts xterm.js dispatches for `chunks` filtered in order. */
 async function dispatched(final: string, chunks: string[]): Promise<number[]> {
@@ -85,5 +85,16 @@ describe('CSI b', () => {
       term.buffer.active.getLine(i)?.translateToString(true));
     expect(lines.join('')).toBe('é'.repeat(1 + 4 * 2));
     term.dispose();
+  });
+});
+
+describe('output frames', () => {
+  it('limits a count after a character whose UTF-8 bytes were split over frames', async () => {
+    const bytes = new TextEncoder().encode(`é€😀\x1b[${HUGE}b`);
+    for (let at = 0; at <= bytes.length; at += 1) {
+      const decoder = new TextDecoder();
+      const chunks = [bytes.slice(0, at), bytes.slice(at)].map((part) => decoder.decode(part, { stream: true }));
+      expect(await dispatched('b', chunks), `split at byte ${at}`).toEqual([80 * 24]);
+    }
   });
 });
