@@ -294,7 +294,7 @@ The same family is available as a feature-scoped facade, [TerminalClipboard](#te
 - `get_scrollback_usage() -> tuple[int, int]`: Get scrollback usage (used_lines, max_capacity)
 
 #### Cell Inspection
-- `get_line(row: int) -> str | None`: Get a specific line
+- `get_line(row: int) -> str | None`: Get a specific line of the screen in use (the alternate screen while it is shown)
 - `get_line_cells(row: int) -> list | None`: Get cells for a specific line with full metadata
 - `get_char(col: int, row: int) -> str | None`: Get character at position
 - `get_fg_color(col: int, row: int) -> tuple[int, int, int] | None`: Get foreground color (RGB)
@@ -1175,12 +1175,12 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 ### PTY-Specific Methods
 
 #### Process Management
-- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments. `env` and `cwd` apply to this spawn only. A `cwd` that is missing or is not a directory makes the spawn fail.
+- `spawn(command: str, args: list[str] | None = None, env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a command with arguments. `env` and `cwd` apply to this spawn only. A `cwd` that is missing or is not a directory makes the spawn fail. It also fails for a missing or non-executable `#!` interpreter and for oversized arguments; other exec failures can still show only as the child's exit
 - `spawn_shell(env: dict[str, str] | None = None, cwd: str | None = None)`: Spawn a shell (auto-detected from environment; defaults to /bin/bash on Unix, cmd.exe on Windows)
 - `child_pid() -> int | None`: Return the PID of the spawned child process. `None` before spawn, and after `try_wait()`/`wait()`/`kill()` has observed the exit: the PID is released and may belong to another process
 - `is_running() -> bool`: Check if the child process is still running
-- `wait() -> int | None`: Wait for child process to exit and return exit code. A child killed by a signal reports the negated signal number (`-9` for `SIGKILL`). Other threads can use the terminal while it waits, and if one of them spawns a new child, `wait()` follows the new child. It then waits, for at most 2 seconds, until that output is on the screen; a background process that keeps the PTY open (or, on Windows, ConPTY) can leave output arriving after it returns. `try_wait()` does not wait for output.
-- `try_wait() -> int | None`: Non-blocking check if child has exited
+- `wait() -> int | None`: Wait for child process to exit and return exit code. A child killed by a signal reports the negated signal number (`-9` for `SIGKILL`). Other threads can use the terminal while it waits, and if one of them spawns a new child, `wait()` follows the new child. It then waits, for at most 2 seconds, until that output is on the screen; a background process that keeps the PTY open (or, on Windows, ConPTY) can leave output arriving after it returns. `try_wait()` does not wait for output. With SIGCHLD ignored, or the child reaped elsewhere, the status is lost and the code is 0
+- `try_wait() -> int | None`: Non-blocking check if child has exited (0 when the status was lost to an ignored SIGCHLD)
 - `kill()`: Forcefully terminate the child process. A no-op once the exit has been observed. It ends a `write()` blocked on a child that reads nothing: that call raises and the queued input is dropped
 - `get_default_shell() -> str`: Get the default shell path
 
@@ -1192,7 +1192,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `get_allow_file_media() -> str`: Get the current Kitty file-media mode (`"off"`, `"temp_only"`, or `"all"`)
 
 #### I/O Operations
-- `write(data: bytes)`: Write bytes to the PTY
+- `write(data: bytes)`: Write bytes to the PTY. Ctrl-C interrupts a write that is waiting for the child to read, and the interrupted call queues nothing
 - Device-query replies are queued without blocking the reader thread. When the child does not read them, replies past 1 MiB of backlog are dropped and logged
 - `write_str(s: str)`: Write string to the PTY (convenience method)
 
@@ -1200,7 +1200,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `update_generation() -> int`: Get current update generation counter
 - `has_updates_since(last_generation: int) -> bool`: Check if terminal updated since generation
 - `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output A NaN `timeout` raises `ValueError`.
-- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`.
+- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`. History and screen are searched in printed order with wrapped lines joined
 - `send_resize_pulse()`: Send SIGWINCH to child process after resize
 - `bell_count() -> int`: Get bell event count (increments on BEL/\\x07)
 
@@ -1242,7 +1242,7 @@ Run external processes alongside the terminal session, optionally feeding termin
 - `read_from_coprocess(coprocess_id: int) -> list[str]`: Read buffered output lines from coprocess. Raises `ValueError` if not found.
 - `list_coprocesses() -> list[int]`: List active coprocess IDs. A finished coprocess stays listed until its output has been read.
 - `coprocess_status(coprocess_id: int) -> bool | None`: Check if coprocess is running. Returns `None` if not found.
-- `read_coprocess_errors(coprocess_id: int) -> list[str]`: Read buffered stderr lines from coprocess (drains the buffer). Raises `ValueError` if not found.
+- `read_coprocess_errors(coprocess_id: int) -> list[str]`: Read buffered stderr lines from coprocess (drains the buffer). Raises `ValueError` if not found. Output dropped because the coprocess was not reading is reported as one line with the byte count
 
 ### Method Availability
 
@@ -2317,6 +2317,8 @@ These functions are available when the `streaming` feature is enabled. They enco
 encode_server_message(message_type: str, **kwargs) -> bytes
 ```
 
+Raises `ValueError` for an integer out of range for its field, an unknown keyword, or a message too large to decode.
+
 Encode a server message into binary protobuf format.
 
 **Supported message types:**
@@ -2411,6 +2413,8 @@ When `type` is `"system_stats"`, the dict contains:
 ```python
 encode_client_message(message_type: str, **kwargs) -> bytes
 ```
+
+Raises `ValueError` for an integer out of range for its field, an unknown keyword, or a message too large to decode.
 
 Encode a client message to the binary protobuf wire format the server accepts on the WebSocket.
 
