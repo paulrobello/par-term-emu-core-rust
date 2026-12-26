@@ -1365,9 +1365,18 @@ impl Connection {
                 pane.exit_code()
                     .map_or_else(|| " exited=?".to_string(), |code| format!(" exited={code}"))
             });
-            let seed_item = |seed: &str, cols: usize, rows: usize, generation: u64| {
+            // The keyboard state goes on the header: the seed body does not
+            // carry it, and an escape there would reach observers' terminals.
+            // A finished process asked for nothing.
+            let dead = pane.dead();
+            let seed_item = |seed: &str,
+                             cols: usize,
+                             rows: usize,
+                             generation: u64,
+                             (keyboard, modify_other_keys): (u16, u8)| {
                 let body = format!(
-                    "pane {pane_id} {cols}x{rows}{} gen={generation}\n{seed}",
+                    "pane {pane_id} {cols}x{rows}{} gen={generation} kbd={keyboard} \
+                     mok={modify_other_keys}\n{seed}",
                     exited.as_deref().unwrap_or_default()
                 );
                 format!(
@@ -1405,6 +1414,11 @@ impl Connection {
                     pane.apply_generation(),
                     broadcast::seed_tail(&term),
                     self.output_epoch.breaks(pane_id),
+                    if dead {
+                        (0, 0)
+                    } else {
+                        (term.keyboard_flags(), term.modify_other_keys_mode())
+                    },
                 )
             };
             let (seed, clients) = stabilize_seed_export(
@@ -1419,10 +1433,10 @@ impl Connection {
                 &self.output_epoch,
                 &self.clients,
             );
-            let (seed, (cols, rows), generation, tail, breaks) = seed;
+            let (seed, (cols, rows), generation, tail, breaks, keys) = seed;
             self.output_epoch
                 .owe(&clients, self.client_id, pane_id, breaks, generation, tail);
-            let item = seed_item(&seed, cols, rows, generation);
+            let item = seed_item(&seed, cols, rows, generation, keys);
             match self.enqueue(item) {
                 Ok(()) => pane_id,
                 Err(()) => return Flow::Close,

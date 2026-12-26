@@ -84,9 +84,15 @@ pub struct StreamDecoder {
     parser: Option<TmuxControlParser>,
     seeded: bool,
     open: Option<(u32, Vec<String>)>,
+    keyboard: Option<(u16, u8)>,
 }
 
 impl StreamReader {
+    /// See [`StreamDecoder::keyboard`].
+    pub fn keyboard(&self) -> Option<(u16, u8)> {
+        self.decoder.keyboard()
+    }
+
     /// The next event, or `Ok(None)` at EOF.
     pub fn next_event(&mut self) -> io::Result<Option<StreamEvent>> {
         loop {
@@ -117,6 +123,13 @@ impl StreamReader {
 }
 
 impl StreamDecoder {
+    /// The pane's Kitty keyboard flags and modifyOtherKeys level as the seed
+    /// reply named them. The seed bytes do not carry either. `None` before
+    /// the seed, and from a daemon that does not say.
+    pub fn keyboard(&self) -> Option<(u16, u8)> {
+        self.keyboard
+    }
+
     /// Decode one line (its `\n` stripped): `Some` when it completes an
     /// event. Seed body lines keep any `\r` — the restore stream's bytes
     /// join back exactly.
@@ -138,6 +151,7 @@ impl StreamDecoder {
                     return Some(StreamEvent::Reply { ok, body });
                 }
                 self.seeded = true;
+                self.keyboard = body.first().and_then(|header| keyboard_state(header));
                 return Some(seed_event(&body));
             }
             _ => {}
@@ -166,6 +180,12 @@ impl StreamDecoder {
             _ => None,
         }
     }
+}
+
+/// The `kbd=` and `mok=` fields of the seed reply's header line.
+fn keyboard_state(header: &str) -> Option<(u16, u8)> {
+    let field = |name| header.split_whitespace().find_map(|f| f.strip_prefix(name));
+    field("kbd=")?.parse().ok().zip(field("mok=")?.parse().ok())
 }
 
 /// `%begin`/`%end`/`%error` with its command number.

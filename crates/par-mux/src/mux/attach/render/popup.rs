@@ -64,7 +64,17 @@ pub(super) fn open_stream(
     writer.set_pane(pane);
     let (tx, events) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        while let Ok(Some(event)) = reader.next_event() {
+        while let Ok(Some(mut event)) = reader.next_event() {
+            // The popup's mirror encodes its keys, and the seed bytes do not
+            // say which keyboard reporting the pane asked for.
+            if let (StreamEvent::Seed { seed, .. }, Some((flags, level))) =
+                (&mut event, reader.keyboard())
+            {
+                seed.extend(crate::mux::attach::reporting::pushed_flags(flags));
+                if level != 0 {
+                    seed.extend(format!("\x1b[>4;{level}m").into_bytes());
+                }
+            }
             if tx.send(event).is_err() {
                 return;
             }

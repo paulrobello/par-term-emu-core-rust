@@ -1171,3 +1171,21 @@ fn a_stream_on_a_terminal_resets_it_at_a_respawn() {
     assert_eq!(terminal.get_tab_stops(), untouched.get_tab_stops());
     assert!(!terminal.content().contains("ALTON"));
 }
+
+/// The stream reply names the pane's keyboard state on its header line.
+#[test]
+fn a_pane_stream_seed_names_the_keyboard_state() {
+    let (fixture, _daemon, mut ctl, a, _b) = two_panes("kbdseed");
+    ctl.command(&format!(
+        "send-keys -t {a} -l \"printf '\\033[>5u\\033[>4;2m'; echo KBD''ON; cat\""
+    ));
+    ctl.command(&format!("send-keys -t {a} Enter"));
+    ctl.command(&format!("wait-output -t {a} -m KBDON"));
+    let mut observer = Conn::connect(fixture.socket());
+    let reply = observer.command(&format!("observe-pane -t {a}"));
+    let header = reply
+        .iter()
+        .find(|line| line.starts_with("pane "))
+        .expect("header");
+    assert!(header.trim_end().ends_with(" kbd=5 mok=2"), "{header:?}");
+}
