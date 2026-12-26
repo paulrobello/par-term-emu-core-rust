@@ -9,31 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 - Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
-  `SpawnFailed`, which breaks exhaustive matches.
+  `SpawnFailed`, which breaks exhaustive matches. Add an arm or a wildcard.
 - PTY: `spawn` fails for a missing or non-executable `#!` interpreter and for
-  oversized arguments, where it used to report success.
+  oversized arguments, where it used to report success. Handle the error from
+  `spawn`.
 - The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
   lines joined. It was newest first.
 - RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
   where it is, and modes 47 and 1047 share one cursor between the two screens.
 - `par-term-streamer`: `--allowed-origins '*'` with `--enable-http` is refused
-  with an error. It used to panic at startup.
+  with an error that asks for each origin by name. It used to panic at startup.
 - Streaming: CSP connect origins that name no host are refused at startup: a
-  bare `*`, underscores, empty labels and malformed IPv6 literals.
+  bare `*`, underscores, empty labels and malformed IPv6 literals. Name each
+  host, or use a `*.` subdomain wildcard.
 - par-mux on Unix: killing a pane, and stopping the daemon, ends the pane's whole
   process group, a `nohup` child in it included. A job an interactive shell put in its
-  own group survives.
+  own group survives. Start anything that must outlive the pane in its own
+  session.
 - par-mux: `send-keys` consumes a leading unquoted `--` as the end of the flags,
   and without `-l`, `-H` or `--` refuses a leading `-N`, `-X`, `-R`, `-K`, `-F`,
-  `-M` or `-c`. Both used to be typed into the pane.
+  `-M` or `-c`. Both used to be typed into the pane: send them with `-l`.
 - Shell integration stays off under any `TERM` starting with `screen` or `tmux`,
   such as `screen-256color`, unless
   `ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX` is set.
 - par-mux: a saved state with colliding ids or a session in no workspace is
-  quarantined instead of loaded.
+  quarantined instead of loaded, and the daemon restores the last good copy if
+  there is one.
 - par-mux: a config path that is not a regular file or a character device, such
   as a pipe, is no longer read. A start uses the defaults with a warning, and
-  `reload-config` reports an error.
+  `reload-config` reports an error. Use a regular file.
 
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
@@ -53,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mailto`. SVG screenshots no longer contain concealed text.
 - `133;C` options are no longer reported as the command.
 - The PTY spawn log redacts secret assignments that follow a comma.
+- par-mux attach: a pipe at the config or client-state path no longer hangs it,
+  and `pane-hyperlinks = false` stays in force after a host resize.
 - Web terminal: huge repeat, scroll, line and tab counts no longer freeze the
   page, refused sessions back off to 5 s, and the page no longer answers color
   queries sent with a color set.
@@ -70,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Streaming: a `--preset` command takes arguments, and `--macro-file` playback
   uses the recorded environment variables, except those that change what the
   loader or shell runs, and the recorded terminal size when no size is given.
+- par-mux attach sends no Kitty graphics query under tmux or screen, so it draws
+  no images there.
 - par-mux: `load-layout` changes nothing when a stored pane cannot start beside
   live ones, `--restart` refuses an unusable state directory without stopping
   the daemon, and `--list-servers`, `--help` and `--version` exit 2 when their
@@ -109,7 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scrollback, move with IL, DL and history reflow, and no longer slow down
   scrolling.
 - `include_scrollback` screenshots include the history; the flag was ignored.
-  SVG draws cell backgrounds and reverse video.
+  SVG draws cell backgrounds and reverse video. A default screenshot no longer
+  copies the scrollback under the terminal lock.
 - Shell integration: bash no longer exits under `set -eu`, works in POSIX mode
   and with `promptvars` or history off, marks `( )` commands before their output
   (bash 4.4 and newer), and reports each exit status once. zsh marks survive
@@ -118,10 +127,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shell reports an error without `hostname` or a finished command before its
   first prompt, bash leaves `PROMPT_COMMAND` text as it was, and its
   `precmd`/`preexec` hooks see the real exit status.
-- par-mux: `new-window -t` accepts window names and pane titles, a relative
-  state directory survives `--restart`, endpoint remnants are swept before a
-  restore, an unanswered pane count shows `?`, and a pane judged dead while its
-  program runs is logged.
+- par-mux: `new-window -t` accepts window names and pane titles. `--restart`
+  keeps a relative state directory, and run inside one of the daemon's panes no
+  longer leaves no daemon running (not with `--foreground`). Endpoint remnants
+  are swept before a restore, an unanswered pane count shows `?`, and a pane
+  judged dead while its program runs is logged.
+- par-mux attach: the passthrough status row no longer interrupts a pane's
+  sequences or overwrites its saved cursor, switching panes or re-attaching
+  keeps keyboard state, returning to a pane restores its title, palette and
+  pointer, and split host replies are no longer typed into panes.
 - Web terminal: screens over 1 MiB are shown, session-end and error notices
   follow the output before them, and the page loads when site storage is blocked
   or full.
@@ -136,12 +150,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the automatic release of a synchronized update.
 - Python: `encode_server_message` and `encode_client_message` document their
   `ValueError`.
-- A default screenshot no longer copies the scrollback under the terminal lock.
 - Streaming: mux mirrors place images on the same rows as the pane, inline
   images leave out rows that scrolled off, and viewers decode invalid UTF-8 as
   the terminal does.
-- par-mux: `--restart` run inside one of the daemon's panes no longer leaves no
-  daemon running (not with `--foreground`).
 
 ## [0.103.0] - 2026-12-25
 
