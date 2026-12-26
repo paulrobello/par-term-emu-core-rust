@@ -7,7 +7,9 @@ compile_error!("this test drives the par-mux binary: build it with --features mu
 
 mod common;
 
-use common::{sigterm_clean, wait_listening, wait_registered, DaemonGuard, MuxFixture};
+use common::{
+    sigterm_clean, wait_listening, wait_registered, wait_until_true, DaemonGuard, MuxFixture,
+};
 use par_mux::mux::MuxClient;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
@@ -231,4 +233,100 @@ fn a_restart_into_an_unusable_state_dir_leaves_the_daemon_running() {
     assert!(!stderr.contains("stopped the daemon"), "{stderr}");
     let mut client = MuxClient::connect(fixture.socket()).expect("the daemon survives");
     ok(&mut client, "version");
+}
+
+/// R3-100: no pane process outlives `--stop`, SIGHUP ignored or not.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn stop_kills_panes_that_ignore_sighup() {
+    const PANES: usize = 8;
+    let fixture = MuxFixture::new("hup");
+    let _daemon = spawn(foreground(&fixture, &[]));
+    wait_listening(fixture.socket());
+    let pid_file = |i: usize| fixture.dir().join(format!("pid{i}"));
+    {
+        let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+        for i in 0..PANES {
+            let verb = if i == 0 {
+                "new-session -s hup"
+            } else {
+                "new-window -t hup"
+            };
+            // Both shapes: the program as the pane's own child, and below a
+            // shell that stays (which `sh` does on its own is a platform's).
+            let (before, after) = if i % 2 == 0 {
+                ("exec", "")
+            } else {
+                ("", "; true")
+            };
+            ok(
+                &mut client,
+                &format!(
+                    "{verb} -- {before} sh -c 'trap \"\" HUP; echo $$ > {}; exec sleep 120'{after}",
+                    pid_file(i).display()
+                ),
+            );
+        }
+    }
+    let mut pids = Vec::new();
+    for i in 0..PANES {
+        wait_until_true("the pane wrote its pid", || {
+            let pid = std::fs::read_to_string(pid_file(i))
+                .ok()
+                .and_then(|text| text.trim().parse::<i32>().ok());
+            pids.extend(pid);
+            pid.is_some()
+        });
+    }
+    let stop = output(par_mux(&fixture).arg("--stop"));
+    assert!(stop.status.success(), "{stop:?}");
+    // The daemon is gone once its socket is; only init's reaping remains.
+    let alive = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pids.iter().any(|&pid| alive(pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survivors: Vec<i32> = pids.iter().copied().filter(|&pid| alive(pid)).collect();
+    for &pid in &survivors {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert!(survivors.is_empty(), "alive after --stop: {survivors:?}");
+}
+
+/// R3-100: `kill-pane` reaches a SIGHUP-ignoring program below a pane shell.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn kill_pane_kills_a_program_below_the_pane_shell() {
+    let fixture = MuxFixture::new("kp");
+    let _daemon = spawn(foreground(&fixture, &["--keep-alive"]));
+    wait_listening(fixture.socket());
+    let pid_file = fixture.dir().join("pid");
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s kp");
+    ok(
+        &mut client,
+        &format!(
+            "split-window -t %0 -- sh -c 'trap \"\" HUP; echo $$ > {}; exec sleep 120'; true",
+            pid_file.display()
+        ),
+    );
+    let mut pid = None;
+    wait_until_true("the program wrote its pid", || {
+        pid = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok());
+        pid.is_some()
+    });
+    let pid = pid.expect("waited for it");
+    ok(&mut client, "kill-pane -t %1");
+    let alive = || unsafe { libc::kill(pid, 0) == 0 };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survived = alive();
+    if survived {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert!(!survived, "alive after kill-pane: {pid}");
 }

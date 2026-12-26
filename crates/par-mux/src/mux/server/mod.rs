@@ -578,6 +578,8 @@ impl MuxServer {
             // the daemon is gone.
             let _ = std::fs::write(save_failed_marker(&self.path), err.to_string());
         }
+        // Every pane's kill escalation finishes before the process can exit.
+        kill_panes(&self.tree);
         // The socket path is released only AFTER the final save is on disk.
         // `par-mux --stop`/`--restart` waits for the socket to stop
         // accepting, so an unlink inside the accept-loop teardown made that
@@ -1421,6 +1423,25 @@ fn run_cadence_loop(handles: &CadenceHandles) {
         // Whatever a wake changed, the next scrape reads it.
         scrape_owed |= !by_deadline;
     }
+}
+
+/// Kill every pane at once, escalation included (SIGHUP, then SIGKILL).
+/// Dropping the panes at exit cannot be relied on: a process that ignores
+/// SIGHUP outlived the daemon, and the next start ran a second copy.
+fn kill_panes(tree: &Mutex<MuxTree>) {
+    let mut guard = tree.lock();
+    std::thread::scope(|scope| {
+        for pane in guard.panes.values_mut() {
+            let spawned = std::thread::Builder::new()
+                .name("par-mux-pane-kill".into())
+                .spawn_scoped(scope, move || {
+                    let _ = pane.kill();
+                });
+            if let Err(err) = spawned {
+                log::warn!("par-mux: cannot spawn a pane kill thread ({err})");
+            }
+        }
+    });
 }
 
 /// Spawn the persist worker (ARC-003): the one thread that serializes and
