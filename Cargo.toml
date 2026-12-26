@@ -144,6 +144,8 @@ reqwest = { version = "0.13.4", default-features = false, features = ["json", "r
 flate2 = { workspace = true }
 
 # Archive extraction
+# Splits a `--preset` command; already in the tree through another dependency.
+shell-words = { version = "1.1", optional = true }
 tar = { version = "0.4.46", optional = true }
 # SHA-256 verification of the downloaded web frontend archive (SEC-203)
 sha2 = { workspace = true, optional = true }
@@ -279,7 +281,7 @@ streaming = ["par-term-emu-derive", "tokio", "tokio-tungstenite", "axum", "tower
 # Standalone `par-term-streamer` binary only (ARC-015): CLI/logging/download
 # deps the library streaming module never uses. Depends on `streaming`.
 self-update = ["par-term-emu-core/self-update"]
-streaming-bin = ["self-update", "streaming", "clap", "anyhow", "tracing", "tracing-subscriber", "reqwest", "tar", "sha2", "pty_session", "macro-yaml"]
+streaming-bin = ["self-update", "streaming", "clap", "anyhow", "tracing", "tracing-subscriber", "reqwest", "tar", "sha2", "pty_session", "macro-yaml", "dep:shell-words"]
 
 # OpenTelemetry OTLP metrics for the streaming server (kanban 01a18331,
 # patterned on par-rt-db's ENH-018). Default off everywhere — never enabled by

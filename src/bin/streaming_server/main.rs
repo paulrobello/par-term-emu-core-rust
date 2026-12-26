@@ -1104,6 +1104,13 @@ async fn run() -> Result<()> {
                 bootstrap::escape_ctl(name),
                 bootstrap::escape_ctl(cmd)
             );
+            if !bootstrap::preset_command(cmd).found {
+                log::warn!(
+                    "preset '{}': no program found for '{}', so its sessions will not start",
+                    bootstrap::escape_ctl(name),
+                    bootstrap::escape_ctl(cmd)
+                );
+            }
         }
     }
 
