@@ -111,6 +111,7 @@ impl MuxTree {
         }
 
         let mut panes = HashMap::new();
+        let mut shortages = 0;
         // Each session with its windows in order; linked into the tree
         // through `MuxTree::insert_window` below, which maintains the
         // reverse indexes (ARC-096).
@@ -224,6 +225,8 @@ impl MuxTree {
                         &mut cwd_fallbacks,
                     )?;
                     if let Some(error) = created.restore_error.take() {
+                        shortages += usize::from(is_resource_shortage(&error));
+                        let error = error.to_string();
                         log::warn!(
                             "par-mux: pane %{} could not be restored ({error}); it is held \
                              dead and its saved state is kept for the next start",
@@ -295,6 +298,7 @@ impl MuxTree {
             saved.3.max(max_pane_id.saturating_add(1)),
         ));
         tree.panes = panes;
+        tree.restore_shortages = shortages;
         tree.buffers = state.buffers.clone();
         for (session, windows) in sessions {
             let session_id = session.id;
@@ -461,7 +465,7 @@ fn demote_duplicate_claim(pane: &PersistPane, winner: u32) -> (PersistPane, Stri
 /// One restored pane and, when no process could be spawned for it, why.
 struct Restored {
     pane: crate::mux::pane::MuxPane,
-    restore_error: Option<String>,
+    restore_error: Option<crate::mux::pane::MuxError>,
 }
 
 /// Whether a spawn failed for want of a host resource. Such a failure says
@@ -663,7 +667,7 @@ fn spawn_restored_pane(
         match spawned {
             Ok(created) => created,
             Err(err) => {
-                restore_error = Some(err.to_string());
+                restore_error = Some(err);
                 factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, None)?
             }
         }

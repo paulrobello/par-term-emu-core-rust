@@ -10,6 +10,7 @@ mod common;
 use common::{sigterm_clean, wait_listening, wait_registered, DaemonGuard, MuxFixture};
 use par_mux::mux::MuxClient;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -101,4 +102,53 @@ fn a_restored_pane_endpoint_answers_before_any_control_client() {
         elapsed < Duration::from_millis(100 * PANES as u64),
         "startup took {elapsed:?}"
     );
+}
+
+/// R3-012: a `load-layout -f` that cannot start every pane beside the live
+/// tree is refused, with the live panes untouched.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn load_layout_short_of_descriptors_keeps_the_live_panes() {
+    const PANES: usize = 22;
+    let fixture = MuxFixture::new("fd");
+    let mut command = foreground(&fixture, &[]);
+    // A hard cap, so the daemon's soft-limit raise cannot undo it.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 128,
+                rlim_max: 128,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let _daemon = spawn(command);
+    wait_listening(fixture.socket());
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    ok(&mut client, "new-session -s fd -- sleep 300");
+    for _ in 1..PANES {
+        ok(&mut client, "new-window -t fd -- sleep 300");
+    }
+    ok(&mut client, "save-layout zz");
+    let reply = client.send_checked("load-layout -f zz").expect("answered");
+    let panes = ok(
+        &mut client,
+        "list-panes -a -F '#{pane_id} dead=#{pane_dead}'",
+    );
+    let live = panes.iter().filter(|l| l.ends_with("dead=0")).count();
+    assert_eq!(
+        live, PANES,
+        "reply {:?} {:?}: {panes:?}",
+        reply.ok, reply.body
+    );
+    if !reply.ok {
+        assert!(
+            reply.body.join(" ").contains("could not be started"),
+            "{:?}",
+            reply.body
+        );
+    }
 }

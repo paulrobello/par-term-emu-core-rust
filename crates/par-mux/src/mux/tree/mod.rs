@@ -538,6 +538,9 @@ pub struct MuxTree {
     /// that changes which workspace a session belongs to — a session is
     /// immutable in this respect for its whole life.
     pub(crate) session_workspace: HashMap<SessionId, WorkspaceId>,
+    /// Panes the restore that built this tree held dead for want of a host
+    /// resource.
+    pub(crate) restore_shortages: usize,
     /// When this tree was rebuilt from persisted state at boot (a daemon
     /// restart's restore): the attach client's `restored` snapshot row
     /// and its "server was restarted" toast read it. `None` on a fresh
@@ -613,6 +616,7 @@ impl MuxTree {
             pane_window: HashMap::new(),
             window_session: HashMap::new(),
             session_workspace: HashMap::new(),
+            restore_shortages: 0,
             restored_at_boot: None,
             persist_nonce: std::format!(
                 "{:x}-{}",
