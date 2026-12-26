@@ -515,23 +515,33 @@ pub struct Reply {
     /// row off the daemon grid. `false` for every other reply, on an error
     /// close, and from a daemon older than the flag.
     pub reflow: bool,
+    /// The replayed pane's keyboard state, which the body does not carry:
+    /// its Kitty keyboard flags (`kbd=<flags>`) and modifyOtherKeys level
+    /// (`mok=<level>`). `None` from a daemon that does not say.
+    pub keyboard: Option<(u16, u8)>,
 }
 
 /// The daemon's flag space on a reply's closing line (`%end <command-number>
 /// <ok> …`): the replay fence `gen=<N>` (card 01a205ba) and the replayed
-/// pane's resize reflow `reflow=1` (card 01a22d75). Only the tokens after
-/// the fixed prefix read as flags.
-fn closing_flags(line: &str) -> (Option<u64>, bool) {
+/// pane's resize reflow `reflow=1` (card 01a22d75) and keyboard state
+/// `kbd=<flags> mok=<level>`. Only the tokens after the fixed prefix read as
+/// flags.
+fn closing_flags(line: &str) -> (Option<u64>, bool, Option<(u16, u8)>) {
     let mut generation = None;
     let mut reflow = false;
+    let (mut keyboard, mut modify_other_keys) = (None, None);
     for token in line.split_whitespace().skip(3) {
         if let Some(digits) = token.strip_prefix("gen=") {
             generation = digits.parse().ok();
         } else if token == "reflow=1" {
             reflow = true;
+        } else if let Some(digits) = token.strip_prefix("kbd=") {
+            keyboard = digits.parse().ok();
+        } else if let Some(digits) = token.strip_prefix("mok=") {
+            modify_other_keys = digits.parse().ok();
         }
     }
-    (generation, reflow)
+    (generation, reflow, keyboard.zip(modify_other_keys))
 }
 
 impl Drop for MuxClient {
@@ -734,12 +744,13 @@ fn reader_loop(
                 // The closing line's trailing tokens are the daemon's flag
                 // space: the replay fence and the replayed pane's resize
                 // reflow ride there (cards 01a205ba, 01a22d75).
-                let (generation, reflow) = closing_flags(&line);
+                let (generation, reflow, keyboard) = closing_flags(&line);
                 let reply = Reply {
                     body,
                     ok: kind == Framing::End,
                     generation,
                     reflow,
+                    keyboard,
                 };
                 if reply_tx.send(reply).is_err() {
                     break;
@@ -1371,6 +1382,7 @@ mod tests {
                 ok: true,
                 generation: None,
                 reflow: false,
+                keyboard: None,
             },
             "mismatched framing numbers are content"
         );
@@ -1394,6 +1406,7 @@ mod tests {
                 ok: false,
                 generation: None,
                 reflow: false,
+                keyboard: None,
             }
         );
 
@@ -2005,13 +2018,25 @@ mod tests {
     /// after the fixed prefix read as flags, and only `reflow=1` counts.
     #[test]
     fn closing_flags_carry_the_fence_and_the_replay_reflow() {
-        assert_eq!(closing_flags("%end 7 1 gen=42 reflow=1"), (Some(42), true));
-        assert_eq!(closing_flags("%end 7 1 reflow=1"), (None, true));
-        assert_eq!(closing_flags("%end 7 1 gen=42"), (Some(42), false));
+        assert_eq!(
+            closing_flags("%end 7 1 gen=42 reflow=1"),
+            (Some(42), true, None)
+        );
+        assert_eq!(closing_flags("%end 7 1 reflow=1"), (None, true, None));
+        assert_eq!(closing_flags("%end 7 1 gen=42"), (Some(42), false, None));
         // A pre-flag daemon's plain close, and malformed values.
-        assert_eq!(closing_flags("%end 7 1"), (None, false));
-        assert_eq!(closing_flags("%error 7 1 gen=x reflow=0"), (None, false));
+        assert_eq!(closing_flags("%end 7 1"), (None, false, None));
+        assert_eq!(
+            closing_flags("%end 7 1 gen=4 reflow=1 kbd=5 mok=0"),
+            (Some(4), true, Some((5, 0)))
+        );
+        // One token alone says nothing.
+        assert_eq!(closing_flags("%end 7 1 kbd=5"), (None, false, None));
+        assert_eq!(
+            closing_flags("%error 7 1 gen=x reflow=0"),
+            (None, false, None)
+        );
         // The command number is not a flag.
-        assert_eq!(closing_flags("%end gen=1 1 reflow=1"), (None, true));
+        assert_eq!(closing_flags("%end gen=1 1 reflow=1"), (None, true, None));
     }
 }

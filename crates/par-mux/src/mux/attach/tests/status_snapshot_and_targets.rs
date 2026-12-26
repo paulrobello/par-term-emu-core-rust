@@ -220,6 +220,7 @@ fn two_session_query(
             ok: true,
             generation: None,
             reflow: false,
+            keyboard: None,
         })
     }
 }
@@ -313,6 +314,7 @@ fn picked_target_stays_out_of_the_way() {
             ok: true,
             generation: None,
             reflow: false,
+            keyboard: None,
         })
     };
     assert_eq!(
@@ -339,6 +341,7 @@ fn prefer_default_workspace_picks_the_default_workspaces_session() {
                 ok: true,
                 generation: None,
                 reflow: false,
+                keyboard: None,
             })
         },
         None,
@@ -370,6 +373,7 @@ fn prefer_default_workspace_falls_back_to_the_first_workspace() {
                 ok: true,
                 generation: None,
                 reflow: false,
+                keyboard: None,
             })
         },
         None,
@@ -399,6 +403,7 @@ fn prefer_default_workspace_keeps_the_single_workspace_rule() {
                     ok: true,
                     generation: None,
                     reflow: false,
+                    keyboard: None,
                 })
             },
             None,

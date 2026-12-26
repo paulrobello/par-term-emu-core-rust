@@ -189,6 +189,8 @@ pub struct InputParser {
     /// Host terminal reports consumed from the stream (never forwarded to
     /// a pane), drained by [`Self::take_host_reports`].
     host_reports: Vec<HostReport>,
+    /// Set while replies to the client's queries are due.
+    replies_due: Option<std::time::Instant>,
 }
 
 /// A host terminal report the parser consumed instead of forwarding.
@@ -216,12 +218,45 @@ impl InputParser {
         std::mem::take(&mut self.host_reports)
     }
 
+    /// Replies to the client's own queries are due, ending with DA1. Until
+    /// that arrives, or `until`, the opener of a reply is held and not read
+    /// as the Alt chord it spells.
+    pub(crate) fn expect_replies(&mut self, until: std::time::Instant) {
+        self.replies_due = Some(until);
+    }
+
+    /// Give up on the replies at `now`; true when what is held must be read
+    /// again.
+    pub(crate) fn replies_overdue(&mut self, now: std::time::Instant) -> bool {
+        let overdue = self.replies_due.is_some_and(|until| now >= until);
+        if overdue {
+            self.replies_due = None;
+        }
+        overdue
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire(&mut self, now: std::time::Instant) -> Vec<Token> {
+        if self.replies_overdue(now) {
+            self.feed(&[])
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Feed one stdin burst, returning every complete token in order.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Token> {
         self.pending.extend_from_slice(bytes);
         let mut tokens = Vec::new();
         let mut plain = Vec::new();
-        let data = std::mem::take(&mut self.pending);
+        let mut data = std::mem::take(&mut self.pending);
+        // A host may answer with C1 controls.
+        if self.replies_due.is_some() && !self.paste {
+            let (seven_bit, cut) = seven_bit(&data);
+            self.pending = data[data.len() - cut..].to_vec();
+            data = seven_bit;
+        }
+        let cut = std::mem::take(&mut self.pending);
         let mut i = 0;
         while i < data.len() {
             if self.paste {
@@ -275,11 +310,12 @@ impl InputParser {
                     // trailing ESC (nothing after it at all) is delivered
                     // as the Escape key now, and the ESC byte is consumed
                     // (the loop advances past it).
-                    if consumed == 1 {
+                    if consumed == 1 && self.replies_due.is_none() {
                         tokens.push(Token::Key(TermKeyEvent::functional(TermKey::Escape, 0)));
                         i += 1;
                     } else {
                         self.pending = data[i..].to_vec();
+                        self.pending.extend_from_slice(&cut);
                         return tokens;
                     }
                 }
@@ -288,6 +324,7 @@ impl InputParser {
         if !plain.is_empty() {
             tokens.push(Token::Bytes(plain));
         }
+        self.pending.extend_from_slice(&cut);
         tokens
     }
 
@@ -297,6 +334,15 @@ impl InputParser {
     fn scan_escape(&mut self, data: &[u8]) -> EscapeScan {
         if data.len() < 2 {
             return EscapeScan::Incomplete(1);
+        }
+        // Too short to tell a reply's opener from an Alt chord.
+        let openers: [&[u8]; 3] = [b"\x1b]11;", b"\x1b_G", b"\x1bP1+b"];
+        if self.replies_due.is_some()
+            && openers
+                .iter()
+                .any(|opener| data.len() < opener.len() && opener.starts_with(data))
+        {
+            return EscapeScan::Incomplete(data.len());
         }
         match data[1] {
             b'[' => self.scan_csi(data),
@@ -331,6 +377,8 @@ impl InputParser {
                             self.note_background(&data[5..i]);
                             return EscapeScan::Token(Token::Bytes(Vec::new()), i + 2);
                         }
+                        // The ST's other half is still to come.
+                        0x1b if i + 1 == data.len() => break,
                         // A stray ESC without the ST partner ends the
                         // malformed report; consume through it.
                         0x1b => return EscapeScan::Token(Token::Bytes(Vec::new()), i + 1),
@@ -488,6 +536,10 @@ impl InputParser {
             if !(0x40..=0x7E).contains(&data[i]) {
                 return EscapeScan::Token(Token::Bytes(Vec::new()), i);
             }
+            // DA1 comes last of the replies.
+            if data[i] == b'c' {
+                self.replies_due = None;
+            }
             match &data[3..=i] {
                 b"997;1n" => self
                     .host_reports
@@ -543,6 +595,38 @@ impl InputParser {
             None => EscapeScan::Token(Token::Bytes(Vec::new()), consumed),
         }
     }
+}
+
+/// `data` with each C1 introducer and ST outside a UTF-8 character written as
+/// ESC and its 7-bit byte, and the count of bytes left at the end for the rest
+/// of a character.
+fn seven_bit(data: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        let byte = data[i];
+        let len = match byte {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        let tail = &data[i + 1..data.len().min(i + len)];
+        if len > 1 && tail.iter().all(|b| b & 0xC0 == 0x80) {
+            if i + len > data.len() {
+                return (out, data.len() - i);
+            }
+            out.extend_from_slice(&data[i..i + len]);
+            i += len;
+            continue;
+        }
+        match byte {
+            0x90 | 0x9B | 0x9C | 0x9D | 0x9F => out.extend_from_slice(&[0x1b, byte - 0x40]),
+            _ => out.push(byte),
+        }
+        i += 1;
+    }
+    (out, 0)
 }
 
 enum EscapeScan {
@@ -1662,9 +1746,33 @@ pub(super) struct BorderProbeInput {
     pub(super) pending: Vec<u8>,
     pub(super) report: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
     pub(super) awaiting_da1: bool,
+    /// When to stop waiting for it.
+    pub(super) until: Option<std::time::Instant>,
+    /// Past that, an opener that could be typing is no longer held; a reply
+    /// is still dropped whenever it comes.
+    pub(super) late: bool,
+}
+
+/// A reply's opener that is also a key: Esc, Alt+P, Alt+[ or a lone C1 byte.
+fn could_be_typed(held: &[u8]) -> bool {
+    matches!(held, [0x1b] | [0x1b, b'P' | b'['] | [0x90 | 0x9b])
 }
 
 impl BorderProbeInput {
+    /// Past the deadline, hand back what was held for the probe's replies.
+    pub(super) fn expire(&mut self, now: std::time::Instant) -> Vec<u8> {
+        if !self.until.is_some_and(|until| now >= until) {
+            return Vec::new();
+        }
+        self.until = None;
+        self.late = true;
+        if could_be_typed(&self.pending) {
+            std::mem::take(&mut self.pending)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         if !self.awaiting_da1 {
             return bytes.to_vec();
@@ -1679,29 +1787,57 @@ impl BorderProbeInput {
                 out.extend_from_slice(rest);
                 break;
             }
+            // A character's continuation bytes are not C1 controls.
+            let len = match rest[0] {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => 1,
+            };
+            if len > 1 && rest.iter().take(len).skip(1).all(|b| b & 0xC0 == 0x80) {
+                if rest.len() < len {
+                    self.pending.extend_from_slice(rest);
+                    break;
+                }
+                out.extend_from_slice(&rest[..len]);
+                i += len;
+                continue;
+            }
             const BORDER: &[u8] = b"\x1bP1+bcell-border;ok;";
             const DA1: &[u8] = b"\x1b[?";
-            if rest.starts_with(BORDER) {
-                if let Some(end) = rest.windows(2).position(|w| w == b"\x1b\\") {
-                    let reply = &rest[..end + 2];
-                    if let Some((features, _)) = super::conn::find_border_reply(reply) {
+            const BORDER_C1: &[u8] = b"\x901+bcell-border;ok;";
+            const DA1_C1: &[u8] = b"\x9b?";
+            let border = [BORDER, BORDER_C1]
+                .into_iter()
+                .find(|p| rest.starts_with(p));
+            let da1 = [DA1, DA1_C1].into_iter().find(|p| rest.starts_with(p));
+            if border.is_some() {
+                let st = rest
+                    .windows(2)
+                    .position(|w| w == b"\x1b\\")
+                    .map(|at| (at, 2));
+                let st_c1 = rest.iter().position(|&b| b == 0x9c).map(|at| (at, 1));
+                if let Some((end, len)) = [st, st_c1].into_iter().flatten().min() {
+                    let body = &rest[border.map_or(0, <[u8]>::len)..end];
+                    let reply = [BORDER, body, b"\x1b\\"].concat();
+                    if let Some((features, _)) = super::conn::find_border_reply(&reply) {
                         self.report = (!features.is_empty()).then_some(features);
                     }
-                    i += reply.len();
+                    i += end + len;
                     continue;
                 }
                 if rest.len() <= 256 {
                     self.pending.extend_from_slice(rest);
                     break;
                 }
-            } else if rest.starts_with(DA1) {
-                match rest[DA1.len()..]
+            } else if let Some(da1) = da1 {
+                match rest[da1.len()..]
                     .iter()
                     .position(|b| !b.is_ascii_digit() && *b != b';')
                 {
-                    Some(end) if rest[DA1.len() + end] == b'c' => {
+                    Some(end) if rest[da1.len() + end] == b'c' => {
                         self.awaiting_da1 = false;
-                        i += DA1.len() + end + 1;
+                        i += da1.len() + end + 1;
                         continue;
                     }
                     None if rest.len() <= 64 => {
@@ -1710,7 +1846,11 @@ impl BorderProbeInput {
                     }
                     _ => {}
                 }
-            } else if rest.len() > 1 && (BORDER.starts_with(rest) || DA1.starts_with(rest)) {
+            } else if [BORDER, DA1, BORDER_C1, DA1_C1]
+                .iter()
+                .any(|p| p.starts_with(rest))
+                && !(self.late && could_be_typed(rest))
+            {
                 self.pending.extend_from_slice(rest);
                 break;
             }
@@ -1733,4 +1873,154 @@ fn passthrough_probe_filter_preserves_application_replies_after_sentinel() {
     next.extend_from_slice(application_reply);
     assert_eq!(filter.feed(&next), application_reply);
     assert_eq!(filter.report.take().unwrap().to_string(), "pen,rect");
+}
+
+#[cfg(test)]
+mod split_reply_tests {
+    use super::*;
+
+    /// Everything a host that supports it all answers, in query order, with
+    /// 8-bit and 16-bit colour components, and the same with C1 controls.
+    fn replies() -> Vec<Vec<u8>> {
+        let tail: &[u8] =
+            b"\x1b[6;16;8t\x1b_Gi=31;OK\x1b\\\x1bP1+bcell-border;ok;1;pen,rect\x1b\\\x1b[?62;4c";
+        let mut all = Vec::new();
+        for color in ["14/19/1e", "1414/1919/1e1e"] {
+            let seven = [format!("\x1b]11;rgb:{color}\x1b\\").as_bytes(), tail].concat();
+            let mut eight = Vec::new();
+            let mut bytes = seven.iter().copied();
+            while let Some(byte) = bytes.next() {
+                eight.push(match byte {
+                    0x1b => bytes.next().expect("an introducer") + 0x40,
+                    other => other,
+                });
+            }
+            all.push(seven);
+            all.push(eight);
+        }
+        all
+    }
+
+    fn typed(tokens: &[Token]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for token in tokens {
+            match token {
+                Token::Bytes(run) => out.extend_from_slice(run),
+                other => panic!("not plain input: {other:?}"),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn no_split_of_the_probe_replies_reaches_a_pane() {
+        for stream in replies() {
+            for cut in 0..=stream.len() {
+                let mut parser = InputParser::default();
+                parser
+                    .expect_replies(std::time::Instant::now() + std::time::Duration::from_secs(9));
+                let mut tokens = parser.feed(&stream[..cut]);
+                tokens.extend(parser.feed(&stream[cut..]));
+                tokens.extend(parser.feed(b"hello"));
+                assert_eq!(typed(&tokens), b"hello", "cut {cut} of {stream:x?}");
+            }
+        }
+    }
+
+    /// An Alt chord that looks like a reply's opener is delivered when the
+    /// replies end, or at the deadline, and at once after that.
+    #[test]
+    fn an_alt_chord_typed_while_replies_are_due_still_arrives() {
+        let now = std::time::Instant::now();
+        let later = now + std::time::Duration::from_secs(2);
+        for chord in [b"\x1b_", b"\x1bP", b"\x1b]"] {
+            let key = Token::Key(TermKeyEvent::char_(char::from(chord[1]), modifiers::ALT));
+            let mut parser = InputParser::default();
+            parser.expect_replies(later);
+            assert!(parser.feed(chord).is_empty(), "{chord:?} is held");
+            assert!(parser.expire(now).is_empty());
+            assert_eq!(parser.expire(later), vec![key.clone()]);
+            assert_eq!(parser.feed(chord), vec![key.clone()], "and at once after");
+
+            parser.expect_replies(later);
+            assert!(parser.feed(chord).is_empty());
+            assert!(parser.feed(b"\x1b[?62;4c").contains(&key), "{chord:?}");
+            assert_eq!(parser.feed(chord), vec![key]);
+        }
+    }
+
+    /// Non-ASCII typing is not read as C1 controls.
+    #[test]
+    fn utf8_typed_while_replies_are_due_is_untouched() {
+        let text = "ス❛П".as_bytes();
+        for cut in 0..=text.len() {
+            let mut parser = InputParser::default();
+            parser.expect_replies(std::time::Instant::now() + std::time::Duration::from_secs(9));
+            let mut tokens = parser.feed(&text[..cut]);
+            tokens.extend(parser.feed(&text[cut..]));
+            assert_eq!(typed(&tokens), text, "cut {cut}");
+        }
+    }
+
+    /// A host slower than the deadline still has its replies dropped.
+    #[test]
+    fn passthrough_drops_replies_that_come_after_the_deadline() {
+        let now = std::time::Instant::now();
+        let seven: &[u8] = b"\x1bP1+bcell-border;ok;1;pen\x1b\\\x1b[?62;4c";
+        let eight: &[u8] = b"\x901+bcell-border;ok;1;pen\x9c\x9b?62;4c";
+        for reply in [seven, eight] {
+            let mut filter = BorderProbeInput {
+                awaiting_da1: true,
+                until: Some(now),
+                ..Default::default()
+            };
+            assert!(filter.expire(now).is_empty());
+            for typed in [&b"\x1b"[..], b"\x1bP", b"\x1b["] {
+                assert_eq!(filter.feed(typed), typed, "{typed:x?}");
+            }
+            let mut out = filter.feed(reply);
+            out.extend(filter.feed(b"hello"));
+            assert_eq!(out, b"hello", "{reply:x?}");
+        }
+    }
+
+    #[test]
+    fn passthrough_drops_the_border_replies_at_every_split() {
+        let seven: &[u8] = b"\x1bP1+bcell-border;ok;1;pen,rect\x1b\\\x1b[?62;4c";
+        let eight: &[u8] = b"\x901+bcell-border;ok;1;pen,rect\x9c\x9b?62;4c";
+        for (reply, cut) in [seven, eight]
+            .iter()
+            .flat_map(|reply| (0..=reply.len()).map(move |cut| (*reply, cut)))
+        {
+            let mut filter = BorderProbeInput {
+                awaiting_da1: true,
+                ..Default::default()
+            };
+            let mut out = filter.feed(&reply[..cut]);
+            out.extend(filter.feed(&reply[cut..]));
+            out.extend(filter.feed(b"hello"));
+            assert_eq!(out, b"hello", "cut {cut} of {reply:x?}");
+        }
+    }
+
+    /// Non-ASCII typing passes the passthrough filter at any split, and a
+    /// lone ESC is handed back at the deadline.
+    #[test]
+    fn passthrough_passes_typing_while_replies_are_due() {
+        let now = std::time::Instant::now();
+        let text = "ЛАス".as_bytes();
+        for cut in 0..=text.len() {
+            let mut filter = BorderProbeInput {
+                awaiting_da1: true,
+                until: Some(now),
+                ..Default::default()
+            };
+            let mut out = filter.feed(&text[..cut]);
+            out.extend(filter.feed(&text[cut..]));
+            assert_eq!(out, text, "cut {cut}");
+            assert!(filter.feed(b"\x1b").is_empty());
+            assert_eq!(filter.expire(now), b"\x1b");
+            assert_eq!(filter.feed(b"\x1b"), b"\x1b");
+        }
+    }
 }

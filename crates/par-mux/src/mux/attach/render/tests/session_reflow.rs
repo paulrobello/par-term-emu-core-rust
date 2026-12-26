@@ -188,3 +188,18 @@ fn reset_pane_keeps_the_panes_reflow_mode() {
         "the fresh emulator keeps the pane's mode"
     );
 }
+
+/// A replay rebuilds a mirror the client may never have had (a window
+/// switch, a new attach): the reply's `kbd=`/`mok=` say what the pane asked
+/// for.
+#[test]
+fn a_replay_takes_the_panes_keyboard_state_from_the_reply() {
+    let script = replay_reply("kbd=1 mok=2");
+    let (_rx, mut conn, mut session) = two_pane_session("replay-keys", script);
+    assert!(session.replay_panes(&mut conn, &[1]), "the replay succeeds");
+    let mirror = session.renderer.emulators[&1].terminal();
+    assert_eq!(
+        (mirror.keyboard_flags(), mirror.modify_other_keys_mode()),
+        (1, 2)
+    );
+}

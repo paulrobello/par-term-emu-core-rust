@@ -76,7 +76,10 @@ impl FrameBuffers {
         if (cols, rows) == (self.width, self.height) {
             return;
         }
+        // `relay_links` is a setting, not frame content.
+        let relay_links = self.relay_links;
         *self = Self::new(cols, rows);
+        self.relay_links = relay_links;
     }
 
     /// Forget the last painted frame so the next frame's diff emits
@@ -337,5 +340,20 @@ impl FrameBuffers {
         positions.sort_unstable_by_key(|&(x, y)| (y, x));
         positions.dedup();
         positions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resize_keeps_the_hyperlink_setting() {
+        let mut frames = FrameBuffers::new(10, 3);
+        frames.set_relay_links(false);
+        frames.resize(8, 2);
+        assert!(!frames.relays_links());
+        frames.set_link(0, 0, LinkRef { pane: 1, id: 1 });
+        assert_eq!(frames.link_at(0, 0).id, 0);
     }
 }
