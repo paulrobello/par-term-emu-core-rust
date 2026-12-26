@@ -195,27 +195,25 @@ fn render_view(
     let mut renderer = Renderer::new(rows, cols, config.clone())?;
     let grid = lay_out();
 
-    // With no history a graphic keeps the row it has always been drawn at.
-    // With it, a graphic partly scrolled off the screen starts in the history
-    // rows. One cut at a scroll region's top margin does not: those rows never
-    // reached the history.
+    // A graphic's scrolled-off rows are not drawn: they left the screen, or
+    // a scroll region at its top margin. With history, one partly scrolled
+    // off the screen starts in the history rows instead. One cut at a margin
+    // does not: those rows never reached the history.
     let mut placed: Vec<PlacedGraphic> = Vec::new();
     if above > 0 {
         placed.extend(history.graphics.iter().filter_map(|graphic| {
             let row = graphic.scrollback_row? as i64 - history.first_line as i64;
-            Some((row, graphic))
+            Some((row, graphic, 0))
         }));
     }
     placed.extend(graphics.iter().map(|graphic| {
-        let row = graphic.position.1 as i64;
-        match (above, row) {
-            (0, _) => (row, graphic),
-            (_, 0) => (
-                (above as i64).saturating_sub(graphic.scroll_offset_rows as i64),
-                graphic,
-            ),
-            _ => (above as i64 + row, graphic),
-        }
+        let row = (above as i64).saturating_add(graphic.position.1 as i64);
+        let hidden = graphic.scroll_offset_rows;
+        let skip = match (above, graphic.position.1) {
+            (1.., 0) => 0,
+            _ => hidden,
+        };
+        (row.saturating_sub(hidden as i64), graphic, skip)
     }));
     let cursor = cursor.map(|c| Cursor {
         row: c.row.saturating_add(above),

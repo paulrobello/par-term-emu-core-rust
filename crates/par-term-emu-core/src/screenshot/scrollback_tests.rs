@@ -305,3 +305,84 @@ fn an_image_cut_by_a_scroll_region_stays_in_its_region() {
         assert_eq!(full, format!(".....{screen}"), "{mode:?}");
     }
 }
+
+fn settings_for(mode: SixelRenderMode, include_scrollback: bool) -> ScreenshotConfig {
+    let mut settings = config(include_scrollback);
+    settings.sixel_render_mode = mode;
+    settings
+}
+
+/// Without history, the rows of an image that scrolled off the screen or out
+/// of a scroll region are cut, not drawn from the image's top.
+#[test]
+fn a_partly_scrolled_image_starts_at_its_first_visible_row() {
+    let (_, ch) = cell_size();
+    for top in [0, 1] {
+        let mut term = Terminal::new(4, 4);
+        let mut graphic = TerminalGraphic::new(
+            next_graphic_id(),
+            GraphicProtocol::Sixel,
+            (0, top),
+            2,
+            2 * ch as usize,
+            // One cell row of blue above one of white.
+            [
+                [0, 0, 255, 255].repeat(2 * ch as usize),
+                [255; 4].repeat(2 * ch as usize),
+            ]
+            .concat(),
+        );
+        graphic.scroll_offset_rows = 1;
+        term.graphics_store_mut().add_graphic(graphic);
+        for mode in [SixelRenderMode::Pixels, SixelRenderMode::HalfBlocks] {
+            let image = png(&term, settings_for(mode, false), 0);
+            let row = |r: u32| image.get_pixel(PAD, PAD + r * ch + 1).0;
+            if mode == SixelRenderMode::Pixels {
+                assert_eq!(row(top as u32), [255; 4], "top {top}");
+            } else {
+                assert_ne!(row(top as u32)[0], 0, "top {top} halfblocks");
+            }
+            for r in (0..4).filter(|&r| r != top as u32) {
+                assert_eq!(row(r), [0, 0, 0, 255], "top {top} row {r} {mode:?}");
+            }
+            // With history above it, the screen part is the same.
+            if top > 0 {
+                term.process(b"\x1b[4;1H\n");
+                term.process(b"\x1b[H");
+                let mut graphic = term.all_graphics()[0].clone();
+                (graphic.position.1, graphic.scroll_offset_rows) = (top, 1);
+                graphic.id = next_graphic_id();
+                term.graphics_store_mut().clear();
+                term.graphics_store_mut().add_graphic(graphic);
+                let plain = png(&term, settings_for(mode, false), 0);
+                let full = png(&term, settings_for(mode, true), 0);
+                let above = full.height() - plain.height();
+                assert!(above > 0);
+                for (x, y, pixel) in plain.enumerate_pixels().filter(|p| p.1 >= PAD) {
+                    assert_eq!(full.get_pixel(x, y + above), pixel, "{mode:?} at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
+/// A scaled image's cut follows its cell rows, not the screenshot's.
+#[test]
+fn a_scaled_partly_scrolled_image_keeps_its_last_row() {
+    let (_, ch) = cell_size();
+    let mut term = Terminal::new(4, 4);
+    let mut graphic = TerminalGraphic::new(
+        next_graphic_id(),
+        GraphicProtocol::Kitty,
+        (0, 0),
+        2,
+        40,
+        [255; 4].repeat(2 * 40),
+    );
+    graphic.placement.rows = Some(4);
+    graphic.scroll_offset_rows = 3;
+    term.graphics_store_mut().add_graphic(graphic);
+    let image = png(&term, settings_for(SixelRenderMode::Pixels, false), 0);
+    assert_eq!(image.get_pixel(PAD, PAD + 1).0, [255; 4]);
+    assert_eq!(image.get_pixel(PAD, PAD + ch + 1).0, [0, 0, 0, 255]);
+}
