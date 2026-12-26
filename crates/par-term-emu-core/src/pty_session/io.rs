@@ -406,6 +406,20 @@ pub fn pixel_extent(cells: u16, cell_px: u16) -> u16 {
     u16::try_from(u32::from(cells) * u32::from(cell_px)).unwrap_or(u16::MAX)
 }
 
+/// Whether nothing else reaped the child, which releases its PID for another
+/// process: the kernel does where SIGCHLD is ignored. `WNOWAIT` leaves the
+/// status for the session.
+#[cfg(unix)]
+pub(super) fn still_our_child(pid: u32) -> bool {
+    // SAFETY: an all-zero `siginfo_t` is valid and `waitid` only writes it.
+    let failed = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) != 0
+    };
+    !(failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+}
+
 /// Deliver SIGWINCH to the child's process group, falling back to the PID.
 ///
 /// The single delivery path for every resize trigger — the reader thread's
@@ -415,8 +429,8 @@ pub fn pixel_extent(cells: u16, cell_px: u16) -> u16 {
 /// first so grandchildren (apps launched from the shell) also recalculate;
 /// the direct PID is the fallback for a child that left its group.
 ///
-/// Callers hold the session's reap-record lock and have seen it empty
-/// (SEC-125); see [`PtySession::signal_winch`].
+/// Callers hold the session's reap-record lock, have seen it empty (SEC-125)
+/// and have checked [`still_our_child`]; see [`PtySession::signal_winch`].
 #[cfg(unix)]
 pub(super) fn send_sigwinch(pid: u32, tag: &str, context: &str) -> std::io::Result<()> {
     // SAFETY: `kill(2)` has no memory-safety preconditions. The caller holds
@@ -889,7 +903,7 @@ impl PtySession {
         if record.is_some() {
             return Ok(());
         }
-        if let Some(pid) = self.child_pid {
+        if let Some(pid) = self.child_pid.filter(|&pid| still_our_child(pid)) {
             #[cfg(test)]
             if self
                 .fail_next_resize_step

@@ -366,7 +366,9 @@ fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), 
     #[cfg(test)]
     if FAIL_THREAD.get() == Some(name) {
         FAIL_THREAD.set(None);
-        return Err(format!("Failed to spawn coprocess: injected {name} failure"));
+        return Err(format!(
+            "Failed to spawn coprocess: injected {name} failure"
+        ));
     }
     std::thread::Builder::new()
         .name(name.to_string())
@@ -377,7 +379,9 @@ fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), 
 
 /// End a child whose start failed part way.
 fn discard_child(child: &mut Child) {
-    let _ = child.kill();
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+    }
     let _ = child.wait();
 }
 
@@ -423,18 +427,17 @@ fn spawn_run(
             }
             None => stdin.close(),
         }
-        let collect = |name: &str,
-                       pipe: Option<Box<dyn Read + Send>>,
-                       buffer: &Arc<Mutex<LineBuffer>>| {
-            let Some(pipe) = pipe else { return Ok(()) };
-            open_pipes.fetch_add(1, Ordering::SeqCst);
-            let buffer = Arc::clone(buffer);
-            let open_pipes = Arc::clone(&open_pipes);
-            spawn_thread(name, move || {
-                read_lines(pipe, &buffer, max_lines);
-                open_pipes.fetch_sub(1, Ordering::SeqCst);
-            })
-        };
+        let collect =
+            |name: &str, pipe: Option<Box<dyn Read + Send>>, buffer: &Arc<Mutex<LineBuffer>>| {
+                let Some(pipe) = pipe else { return Ok(()) };
+                open_pipes.fetch_add(1, Ordering::SeqCst);
+                let buffer = Arc::clone(buffer);
+                let open_pipes = Arc::clone(&open_pipes);
+                spawn_thread(name, move || {
+                    read_lines(pipe, &buffer, max_lines);
+                    open_pipes.fetch_sub(1, Ordering::SeqCst);
+                })
+            };
         let out = child.stdout.take().map(|p| Box::new(p) as _);
         collect("coproc-stdout", out, output)?;
         let err = child.stderr.take().map(|p| Box::new(p) as _);
@@ -582,8 +585,11 @@ impl CoprocessManager {
         let mut state = coproc.shared.state.lock();
         state.stopped = true;
         state.run.stdin.close();
-        let _ = state.run.child.kill();
-        let _ = state.run.child.wait();
+        // A child reaped by the kernel (SIGCHLD ignored) or elsewhere must
+        // not be signalled: its PID may be another process's.
+        if state.run.poll_exit().is_none() {
+            discard_child(&mut state.run.child);
+        }
         coproc.shared.wake.notify_all();
         Ok(())
     }
@@ -805,7 +811,10 @@ mod tests {
             .split_whitespace()
             .find_map(|word| word.parse().ok())
             .expect("a byte count");
-        assert!(bytes > 0 && bytes % chunk.len() as u64 == 0, "{report}");
+        assert!(
+            bytes > 0 && bytes.is_multiple_of(chunk.len() as u64),
+            "{report}"
+        );
         assert!(mgr.read_errors(id).unwrap().is_empty(), "reported once");
     }
 

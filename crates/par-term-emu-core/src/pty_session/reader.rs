@@ -2,9 +2,9 @@
 //! terminal under the write lock, answers device queries, and fans the raw
 //! bytes out to coprocesses, the output callback, and observers.
 
-#[cfg(unix)]
-use super::send_sigwinch;
 use super::PtySession;
+#[cfg(unix)]
+use super::{send_sigwinch, still_our_child};
 use crate::debug;
 use crate::terminal::MAX_SYNC_UPDATE_AGE;
 use parking_lot::{Condvar, Mutex};
@@ -345,7 +345,7 @@ impl Applier {
                 // lock order deadlock-free.
                 #[cfg(unix)]
                 if let (Some(pid), Some(record)) = (self.child_pid, self.reaped.try_lock()) {
-                    if record.is_none() {
+                    if record.is_none() && still_our_child(pid) {
                         #[cfg(test)]
                         self.signals_sent.fetch_add(1, Ordering::SeqCst);
                         // Current dimensions, not stale captured values

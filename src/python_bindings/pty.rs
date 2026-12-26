@@ -547,6 +547,9 @@ impl PyPtyTerminal {
 
     /// Try to get the exit status without blocking
     ///
+    /// Where the host ignores SIGCHLD or reaps the child itself, the status
+    /// is lost and ``wait()`` and ``try_wait()`` report 0.
+    ///
     /// Returns:
     ///     Exit code if the process has exited, None otherwise
     ///
@@ -1724,9 +1727,7 @@ mod gil_tests {
         Python::attach(|py| {
             let term =
                 Py::new(py, PyPtyTerminal::new(20, 3, 100).expect("terminal")).expect("object");
-            term.get()
-                .term_mut()
-                .process(b"MAIN\x1b[?1049h\x1b[HALT");
+            term.get().term_mut().process(b"MAIN\x1b[?1049h\x1b[HALT");
             let line: String = term
                 .call_method1(py, "get_line", (0,))
                 .and_then(|line| line.extract(py))

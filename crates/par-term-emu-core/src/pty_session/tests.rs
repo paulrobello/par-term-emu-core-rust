@@ -3497,7 +3497,12 @@ fn a_repeated_history_search_agrees_with_the_export() {
                 continue;
             }
             let expected = term.export_text().contains(needles[i]);
-            assert_eq!(search.found_in(&term), expected, "{:?} {chunk:?}", needles[i]);
+            assert_eq!(
+                search.found_in(&term),
+                expected,
+                "{:?} {chunk:?}",
+                needles[i]
+            );
             hits[i] |= expected;
         }
     }
@@ -3509,21 +3514,49 @@ fn a_repeated_history_search_agrees_with_the_export() {
 fn redaction_covers_assignments_after_a_comma() {
     use super::lifecycle::{redact_args, redact_secret_assignments};
     for (input, expected) in [
-        ("username=u,password=FAKE //h/s", "username=u,password=<redacted> //h/s"),
-        ("-o username=u,password=FA,KE //h/s", "-o username=u,password=<redacted> //h/s"),
-        ("mount -o ro,password=FAKE //h/s", "mount -o ro,password=<redacted> //h/s"),
-        ("--opt=user=u,password=FAKE", "--opt=user=u,password=<redacted>"),
-        ("--set a=1,db.password=FAKE", "--set a=1,db.password=<redacted>"),
-        ("-o 'username=u,password=FA KE' h", "-o 'username=u,password=<redacted>' h"),
-        ("-o user=\"u\",password=FAKE h", "-o user=\"u\",password=<redacted> h"),
+        (
+            "username=u,password=FAKE //h/s",
+            "username=u,password=<redacted> //h/s",
+        ),
+        (
+            "-o username=u,password=FA,KE //h/s",
+            "-o username=u,password=<redacted> //h/s",
+        ),
+        (
+            "mount -o ro,password=FAKE //h/s",
+            "mount -o ro,password=<redacted> //h/s",
+        ),
+        (
+            "--opt=user=u,password=FAKE",
+            "--opt=user=u,password=<redacted>",
+        ),
+        (
+            "--set a=1,db.password=FAKE",
+            "--set a=1,db.password=<redacted>",
+        ),
+        (
+            "-o 'username=u,password=FA KE' h",
+            "-o 'username=u,password=<redacted>' h",
+        ),
+        (
+            "-o user=\"u\",password=FAKE h",
+            "-o user=\"u\",password=<redacted> h",
+        ),
         ("o=\"a,password=FA KE\" h", "o=\"a,password=<redacted>\" h"),
         ("--password ,FAKE", "--password <redacted>"),
     ] {
         assert_eq!(redact_secret_assignments(input), expected, "{input}");
     }
-    for unchanged in ["a=1,b=2", "-o ro,uid=1000 //h/s", "--mount type=bind,src=/a,dst=/b"] {
+    for unchanged in [
+        "a=1,b=2",
+        "-o ro,uid=1000 //h/s",
+        "--mount type=bind,src=/a,dst=/b",
+    ] {
         assert!(
-            matches!(redact_secret_assignments(unchanged), std::borrow::Cow::Borrowed(_)),
+            matches!(
+                redact_secret_assignments(unchanged),
+                std::borrow::Cow::Borrowed(_)
+            ),
             "{unchanged}"
         );
     }
@@ -3566,4 +3599,42 @@ fn a_respawn_ends_the_sequence_the_old_child_left_open() {
         );
         session.kill().expect("kill");
     }
+}
+
+/// R3-110: a child somebody else reaped is gone: `kill`, `try_wait` and
+/// `wait` succeed, and nothing is signalled.
+#[cfg(unix)]
+#[test]
+fn a_child_reaped_elsewhere_counts_as_exited() {
+    fn reaped_elsewhere() -> PtySession {
+        let mut session = PtySession::new(40, 8, 100);
+        session
+            .spawn("/bin/sh", &["-c", "exec sleep 30"])
+            .expect("spawn");
+        let pid = session.child_pid().expect("pid") as libc::pid_t;
+        let mut status = 0;
+        // SAFETY: the session's own child, not yet reaped.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGKILL), 0);
+            assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        }
+        session
+    }
+
+    let mut session = reaped_elsewhere();
+    session.kill().expect("kill");
+    assert!(!session.is_running());
+    assert_eq!(session.wait().expect("wait"), 0);
+    assert_eq!(session.child_pid(), None);
+
+    assert_eq!(reaped_elsewhere().try_wait().expect("try_wait"), Some(0));
+    assert_eq!(reaped_elsewhere().wait().expect("wait"), 0);
+
+    let mut session = reaped_elsewhere();
+    session.resize(50, 10).expect("resize");
+    assert_eq!(session.signals_sent.load(Ordering::SeqCst), 0);
+    session
+        .spawn("/bin/sh", &["-c", "exec sleep 30"])
+        .expect("respawn");
+    session.kill().expect("kill");
 }

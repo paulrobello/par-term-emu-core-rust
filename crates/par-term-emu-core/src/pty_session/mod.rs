@@ -143,7 +143,7 @@ mod updates;
 #[doc(hidden)]
 pub use io::pixel_extent;
 #[cfg(unix)]
-use io::send_sigwinch;
+use io::{send_sigwinch, still_our_child};
 // The cloneable input handle par-mux and the Python bindings write through.
 #[doc(hidden)]
 pub use io::PtyInputHandle;
