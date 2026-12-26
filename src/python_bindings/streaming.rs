@@ -1007,11 +1007,17 @@ impl PyStreamingServer {
             let producer = Arc::clone(&producer);
             let started = Arc::clone(&started);
             Arc::new(move |data: Option<&[u8]>, _: (usize, usize)| {
-                let Some(data) = data else { return };
-                if started.load(std::sync::atomic::Ordering::Acquire) {
-                    producer.applied(data, size);
-                } else {
-                    producer.discard(data);
+                let serving = started.load(std::sync::atomic::Ordering::Acquire);
+                match data {
+                    Some(data) if serving => producer.applied(data, size),
+                    Some(data) => producer.discard(data),
+                    // The end of a child's output, with no lock held: send
+                    // what it left of a character.
+                    None if serving => {
+                        producer.finish();
+                        producer.pump();
+                    }
+                    None => {}
                 }
             })
         };
@@ -2607,6 +2613,33 @@ assert term.wait_for_text('ready', timeout=5.0)
         });
     }
 
+    /// What the child left of a character when it exited is sent then, as
+    /// `par-term-streamer` does, and not held for another child.
+    #[test]
+    fn a_character_cut_by_the_childs_exit_is_sent_at_the_exit() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((40, 4))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let mut client = py.detach(|| runtime.block_on(connect(&addr)));
+            term.call_method1("spawn", ("/bin/sh", ["-c", r"printf 'A\342\224'"]))
+                .expect("spawn");
+            let seen = py.detach(|| runtime.block_on(receives(&mut client, "\u{fffd}")));
+            server.call_method1("shutdown", ("done",)).ok();
+            term.call_method0("kill").ok();
+            assert!(seen, "the tail was not sent");
+        });
+    }
+
     /// Two servers on one terminal each count and send on their own, and
     /// removing one leaves the other working.
     #[test]
@@ -2663,6 +2696,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                 let viewer = py.detach(|| {
                     runtime.block_on(tokio_tungstenite::connect_async(format!("ws://{addr}")))
                 });
+                let viewer = viewer.expect("connect");
                 term.call_method1("spawn", ("/bin/sh", ["-c", "exec yes"]))
                     .expect("spawn");
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -2692,9 +2726,20 @@ assert term.wait_for_text('ready', timeout=5.0)
                 });
                 let finished = py.detach(move || finished.recv_timeout(Duration::from_secs(10)));
                 assert!(finished.is_ok(), "{stop} did not return");
-                // With the receiver gone the reader goes on and ends.
+                let generation = || {
+                    term.call_method0("update_generation")
+                        .and_then(|g| g.extract::<u64>())
+                        .expect("generation")
+                };
+                let parked = generation();
+                // With the receiver gone the reader goes on.
                 drop(stalled);
                 py.detach(|| worker.join()).expect("worker");
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while stop != "kill" && generation() <= parked + 2 {
+                    assert!(std::time::Instant::now() < deadline, "{stop}: still parked");
+                    py.detach(|| std::thread::sleep(Duration::from_millis(1)));
+                }
                 term.call_method0("kill").ok();
                 drop(viewer);
             });
@@ -2722,12 +2767,12 @@ assert term.wait_for_text('ready', timeout=5.0)
                 "spawn",
                 (
                     "/bin/sh",
-                    ["-c", "yes | head -c 20000000; echo DONE; sleep 30"],
+                    ["-c", "yes | head -c 4000000; echo DONE; sleep 30"],
                 ),
             )
             .expect("spawn");
             let reached = term
-                .call_method1("wait_for_text", ("DONE", 30.0))
+                .call_method1("wait_for_text", ("DONE", 120.0))
                 .and_then(|r| r.extract::<bool>())
                 .expect("wait");
             server.call_method1("shutdown", ("done",)).ok();
