@@ -240,56 +240,8 @@ pub(super) fn set_nodelay(stream: &TcpStream) {
     }
 }
 
-/// The HTTP listener: each accepted socket counts its writes.
-pub(super) struct ProgressListener(pub(super) TcpListener);
-
-impl axum::serve::Listener for ProgressListener {
-    type Io = ProgressIo<TcpStream>;
-    type Addr = std::net::SocketAddr;
-
-    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        let (stream, addr) = axum::serve::Listener::accept(&mut self.0).await;
-        set_nodelay(&stream);
-        (ProgressIo::new(stream), addr)
-    }
-
-    fn local_addr(&self) -> std::io::Result<Self::Addr> {
-        self.0.local_addr()
-    }
-}
-
-/// What the plain HTTP listener knows about a connection.
-#[derive(Debug, Clone)]
-pub(super) struct PeerInfo {
-    addr: std::net::SocketAddr,
-    progress: Progress,
-}
-
-impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, ProgressListener>>
-    for PeerInfo
-{
-    fn connect_info(stream: axum::serve::IncomingStream<'_, ProgressListener>) -> Self {
-        Self {
-            addr: *stream.remote_addr(),
-            progress: stream.io().progress(),
-        }
-    }
-}
-
-/// Split [`PeerInfo`] into the two request extensions the handlers read.
-pub(super) async fn peer_info_middleware(
-    mut req: axum::http::Request<axum::body::Body>,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    use axum::extract::ConnectInfo;
-    if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<PeerInfo>>().cloned() {
-        req.extensions_mut().insert(ConnectInfo(peer.addr));
-        req.extensions_mut().insert(peer.progress);
-    }
-    next.run(req).await
-}
-
-/// The HTTPS counterpart of [`ProgressListener`], run before the TLS accept.
+/// The HTTP and HTTPS acceptor: each accepted socket counts its writes. On
+/// HTTPS it runs before the TLS accept.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ProgressAcceptor;
 
@@ -372,19 +324,13 @@ mod tests {
     /// STREAMCONN-15: both HTTP accept paths turn Nagle off.
     #[tokio::test]
     async fn http_accept_paths_set_nodelay() {
-        use axum::serve::Listener;
         use axum_server::accept::Accept;
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
 
-        let mut plain = ProgressListener(listener);
         let _client = TcpStream::connect(addr).await.expect("connect");
-        let (io, _) = plain.accept().await;
-        assert!(io.inner.nodelay().expect("nodelay"), "plain HTTP");
-
-        let _client = TcpStream::connect(addr).await.expect("connect");
-        let (stream, _) = plain.0.accept().await.expect("accept");
+        let (stream, _) = listener.accept().await.expect("accept");
         let (io, _) = ProgressAcceptor.accept(stream, ()).await.expect("acceptor");
-        assert!(io.inner.nodelay().expect("nodelay"), "HTTPS");
+        assert!(io.inner.nodelay().expect("nodelay"));
     }
 }

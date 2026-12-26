@@ -994,3 +994,77 @@ async fn a_full_wss_listener_answers_503_inside_tls() {
     assert!(reply.starts_with("HTTP/1.1 503 "), "{reply:?}");
     running.server.remove_client();
 }
+
+/// Whether the server closes `stream` within 12 s of the last byte sent.
+async fn closes<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> bool {
+    let mut sink = Vec::new();
+    tokio::time::timeout(Duration::from_secs(12), stream.read_to_end(&mut sink))
+        .await
+        .is_ok()
+}
+
+/// What a silent client may have sent: an unfinished head, or one whole
+/// request on a connection it then keeps open.
+fn stalled_heads(port: u16) -> [String; 5] {
+    [
+        String::new(),
+        "G".to_string(),
+        "P".to_string(),
+        format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"),
+        format!("GET /a.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    ]
+}
+
+/// R3-053: an unfinished request head is closed, an open viewer is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_request_head_is_closed() {
+    let running = start(|_| {});
+    let port = running.port;
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let (mut viewer, _) = tokio_tungstenite::connect_async(url).await.expect("viewer");
+    let mut waits = Vec::new();
+    for head in stalled_heads(port) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream.write_all(head.as_bytes()).await.expect("send");
+        waits.push(tokio::spawn(async move {
+            assert!(
+                closes(&mut stream).await,
+                "plain: still open after {head:?}"
+            );
+        }));
+    }
+    // The viewer answers pings while the others wait.
+    let viewing = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(13);
+        while let Ok(frame) = tokio::time::timeout_at(deadline, viewer.next()).await {
+            let frame = frame.expect("open").expect("no error");
+            assert!(!frame.is_close(), "viewer closed: {frame:?}");
+        }
+    });
+    for wait in waits {
+        wait.await.expect("closed");
+    }
+    viewing.await.expect("viewer");
+}
+
+/// R3-053, on the TLS listener.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_request_head_is_closed_inside_tls() {
+    let (config, connector) = tls_pair();
+    let running = start(|c| c.tls = Some(config));
+    let mut waits = Vec::new();
+    for head in stalled_heads(running.port) {
+        let mut stream = tls_dial(&connector, running.port).await;
+        stream.write_all(head.as_bytes()).await.expect("send");
+        stream.flush().await.expect("flush");
+        waits.push(tokio::spawn(async move {
+            assert!(closes(&mut stream).await, "tls: still open after {head:?}");
+        }));
+    }
+    for wait in waits {
+        wait.await.expect("closed");
+    }
+}
