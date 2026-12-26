@@ -418,14 +418,15 @@ def test_installer_adds_one_block(shell: str, tmp_path: Path) -> None:
     config = tmp_path / "xdg"
     home.mkdir()
     env = {"HOME": str(home), "XDG_CONFIG_HOME": str(config), "PATH": "/usr/bin:/bin"}
+    stderr = b""
     for _ in range(3):
-        result = subprocess.run(
+        stderr = subprocess.run(
             ["/bin/bash", str(SI / "install.sh"), shell],
             env=env,
             capture_output=True,
             timeout=30,
             check=True,
-        )
+        ).stderr
     rc = {
         "bash": home / ".bashrc",
         "zsh": home / ".zshrc",
@@ -433,7 +434,7 @@ def test_installer_adds_one_block(shell: str, tmp_path: Path) -> None:
     }[shell]
 
     assert rc.read_text().count("# par-term-emu-core-rust shell integration") == 1
-    assert b"already installed" in result.stderr, result.stderr
+    assert b"already installed" in stderr, stderr
 
 
 def test_installer_respects_a_manual_install(tmp_path: Path) -> None:
