@@ -154,3 +154,35 @@ describe('counts that xterm.js would loop over', () => {
     expect(seen).toEqual([80 * 24, 80 * 24, 80 * 24]);
   });
 });
+
+// A large grid of 24-bit colours is over 1 MiB on screen alone.
+describe('a snapshot over 1 MiB', () => {
+  // xterm.js refuses a write once 50,000,000 characters wait, and a throw inside
+  // the queue's drain would stop all drawing.
+  it('leaves the rest of a huge write to the last one, under what xterm.js takes', async () => {
+    const lengths: number[] = [];
+    vi.spyOn(term(), 'write').mockImplementation((data, done) => {
+      lengths.push(data.length);
+      done?.();
+    });
+    output('x'.repeat(60_000_000));
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    const before = lengths.slice(0, -1).reduce((sum, length) => sum + length, 0);
+    expect(before).toBeLessThanOrEqual(50_000_000);
+    expect(before + (lengths.at(-1) as number)).toBe(60_000_000);
+    output('next');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(lengths.at(-1)).toBe(4);
+  });
+
+  it('is shown, handed to xterm.js in pieces', async () => {
+    const writes = vi.spyOn(term(), 'write');
+    refresh(`${'\x1b[38;2;200;100;50;48;2;10;20;30mx\r'.repeat(50_000)}\x1b[0mshown`);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+
+    expect(lines()).toBe('shown');
+    expect(writes.mock.calls.length).toBeGreaterThan(1);
+    expect(Math.max(...writes.mock.calls.map(([data]) => data.length))).toBeLessThanOrEqual(128 * 1024);
+  });
+});

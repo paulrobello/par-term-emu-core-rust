@@ -370,7 +370,7 @@ describe('output a hidden tab cannot draw', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     start();
     flood(100);
-    refresh('a'.repeat(1024 * 1024 + 1));
+    refresh('a'.repeat(40 * 1024 * 1024 + 1));
     xterm.writes.length = 0;
     output('later');
     expect(drawn()).toBe('later');

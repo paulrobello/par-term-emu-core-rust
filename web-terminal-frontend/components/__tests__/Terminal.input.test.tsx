@@ -423,9 +423,10 @@ describe('refresh content that restores modes', () => {
     expect(xterm.writes.join('')).toBe('\x1b[?1000l');
   });
 
-  it('accepts content of exactly 1 MiB, the server cap', () => {
-    expect(refresh('a'.repeat(1024 * 1024))).toHaveLength(1024 * 1024 + '\x1bc'.length);
-    expect(refresh('a'.repeat(1024 * 1024 + 1))).toContain('snapshot too large');
+  it('accepts content of exactly 40 MiB and no more', () => {
+    const limit = 40 * 1024 * 1024;
+    expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1bc'.length);
+    expect(refresh('a'.repeat(limit + 1))).toContain('snapshot too large');
   });
 });
 

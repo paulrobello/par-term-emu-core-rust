@@ -93,6 +93,11 @@ const MAX_SERVER_ROWS = 500;
 // is written to the session then.
 type Access = 'unknown' | 'readonly' | 'readwrite';
 
+const WRITE_PIECE_CHARS = 128 * 1024;
+// xterm.js throws on a write once 50,000,000 characters wait. One write of any
+// size is taken, so past this many the rest goes in the last one.
+const MAX_PIECED_CHARS = 45_000_000;
+
 // Each xterm's clamp follows its parser state, so it lives and dies with it.
 const clamps = new WeakMap<XTerm, CsiCountClamp>();
 
@@ -103,7 +108,14 @@ const writeTerm = (term: XTerm, data: string, done?: () => void): void => {
     clamp = new CsiCountClamp();
     clamps.set(term, clamp);
   }
-  term.write(clamp.filter(data, term.cols, term.rows), done);
+  const safe = clamp.filter(data, term.cols, term.rows);
+  // xterm.js yields between writes, not inside one. All pieces are handed
+  // over at once, so no other write can land between them.
+  let from = 0;
+  for (; safe.length - from > WRITE_PIECE_CHARS && from < MAX_PIECED_CHARS; from += WRITE_PIECE_CHARS) {
+    term.write(safe.slice(from, from + WRITE_PIECE_CHARS));
+  }
+  term.write(from === 0 ? safe : safe.slice(from), done);
 };
 
 // Resize xterm to a size the server reported, without echoing it back. Returns
@@ -194,8 +206,11 @@ const debugLog = (...args: unknown[]): void => {
 // Shared TextDecoder instance - reuse instead of creating per message
 const sharedDecoder = new TextDecoder();
 
-// Maximum snapshot size (1MB) to prevent UI freeze from large payloads
-const MAX_SNAPSHOT_SIZE = 1024 * 1024;
+// The server trims history to 1 MiB but sends the visible screen whole. With
+// every attribute and three 24-bit colours a cell takes about 82 bytes, 41 MB
+// on a MAX_SERVER_COLS x MAX_SERVER_ROWS grid. xterm.js refuses writes once
+// 50,000,000 characters wait, so this stays under that.
+const MAX_SNAPSHOT_SIZE = 40 * 1024 * 1024;
 
 // Most output held for the next frame. A hidden tab gets no animation frames,
 // so without a limit the queue grows with whatever the pane prints.
