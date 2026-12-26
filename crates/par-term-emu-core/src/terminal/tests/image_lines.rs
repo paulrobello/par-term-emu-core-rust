@@ -1,0 +1,43 @@
+//! Images leave with their lines (R3-026, 084, 099, IMP-01).
+
+use crate::terminal::Terminal;
+
+/// A one-cell Kitty image at the cursor, which stays.
+fn image(id: u32) -> Vec<u8> {
+    format!("\x1b_Ga=T,f=32,s=1,v=1,i={id},q=2,C=1;/wAA/w==\x1b\\").into_bytes()
+}
+
+fn rows(term: &Terminal) -> Vec<usize> {
+    term.all_graphics().iter().map(|g| g.position.1).collect()
+}
+
+fn text_rows(term: &Terminal, c: char) -> Vec<usize> {
+    let grid = term.active_grid();
+    (0..grid.rows())
+        .filter(|&y| grid.row(y).unwrap().iter().any(|cell| cell.c == c))
+        .collect()
+}
+
+/// `B` and an image on row 3 of a 20x6 terminal.
+fn marked() -> Terminal {
+    let mut term = Terminal::with_scrollback(20, 6, 50);
+    term.process(b"\x1b[4;1HB");
+    term.process(&image(1));
+    term
+}
+
+#[test]
+fn an_image_scrolled_past_the_bottom_margin_is_dropped() {
+    for seq in [
+        "\x1b[T".repeat(4),
+        "\x1b[8T".into(),
+        format!("\x1b[H{}", "\x1bM".repeat(8)),
+        "\x1b[2;5r\x1b[4T".into(),
+    ] {
+        let mut term = marked();
+        term.process(seq.as_bytes());
+        assert_eq!(rows(&term), text_rows(&term, 'B'), "{seq:?}");
+        assert!(term.all_graphics().is_empty(), "{seq:?}");
+        assert_eq!(term.graphics_store().retained_bytes(), 4, "{seq:?}");
+    }
+}

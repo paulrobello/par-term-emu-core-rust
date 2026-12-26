@@ -1055,15 +1055,10 @@ mod tests {
             .graphics_store
             .add_graphic(create_test_graphic(0, 22, 10, 4));
 
-        // Scroll down 5 lines - graphic shouldn't move beyond bottom
+        // Scroll down 5 lines: the graphic's line leaves at the bottom
         adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 5, 0, 23);
 
-        assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
-        // Graphic stays at 22 because new_row (27) > bottom (23)
-        assert_eq!(
-            term.graphics.graphics_store.all_graphics()[0].position.1,
-            22
-        );
+        assert_eq!(term.graphics.graphics_store.graphics_count(), 0);
     }
 
     #[test]
@@ -1099,11 +1094,7 @@ mod tests {
         // Scroll down 3 lines - would go to row 17 which is beyond bottom (15)
         adjust_graphics_for_scroll_down(&mut term.graphics.graphics_store, 3, 0, 15);
 
-        assert_eq!(term.graphics.graphics_store.graphics_count(), 1);
-        assert_eq!(
-            term.graphics.graphics_store.all_graphics()[0].position.1,
-            14
-        ); // Doesn't move
+        assert_eq!(term.graphics.graphics_store.graphics_count(), 0);
     }
 
     #[test]

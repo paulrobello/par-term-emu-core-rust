@@ -885,6 +885,25 @@ impl GraphicsStore {
         self.ledger.unplace(&removed.pixels);
     }
 
+    /// Drop the placements `keep` refuses, entering each removal in the
+    /// ledger so that the stored images are not recounted.
+    fn retain_placements(&mut self, mut keep: impl FnMut(&mut TerminalGraphic) -> bool) {
+        self.settle_ledger();
+        let ledger = &mut self.ledger;
+        let placements = self.placements.recorded();
+        let before = placements.len();
+        placements.retain_mut(|g| {
+            let kept = keep(g);
+            if !kept {
+                ledger.unplace(&g.pixels);
+            }
+            kept
+        });
+        if placements.len() < before {
+            self.sync_shared_budget();
+        }
+    }
+
     /// Add a graphic placement.
     ///
     /// Kitty placements with explicit nonzero image and placement IDs are
@@ -1691,24 +1710,18 @@ impl GraphicsStore {
         }
     }
 
-    /// Adjust graphics positions when scrolling down
+    /// Adjust graphics positions when scrolling down. An image whose line
+    /// passes the bottom margin is dropped with it.
     pub fn adjust_for_scroll_down(&mut self, lines: usize, top: usize, bottom: usize) {
         let screen = self.active_buffer;
-        for g in self.placements.recorded() {
-            if g.placement.buffer != screen {
-                continue;
+        self.retain_placements(|g| {
+            let row = g.position.1;
+            if g.placement.buffer != screen || row < top || row > bottom {
+                return true;
             }
-            let graphic_row = g.position.1;
-            let graphic_height_in_rows = g.height_in_rows(1, 2);
-            let graphic_bottom = graphic_row + graphic_height_in_rows;
-            // Graphic starts within scroll region
-            if graphic_bottom > top && graphic_row >= top && graphic_row <= bottom {
-                let new_row = graphic_row + lines;
-                if new_row <= bottom {
-                    g.position.1 = new_row;
-                }
-            }
-        }
+            g.position.1 = row.saturating_add(lines);
+            g.position.1 <= bottom
+        });
     }
 
     // --- Scrollback ---
