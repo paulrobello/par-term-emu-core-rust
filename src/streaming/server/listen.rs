@@ -361,6 +361,8 @@ impl StreamingServer {
         self: Arc<Self>,
         pre_bound: Option<std::net::TcpListener>,
     ) -> Result<()> {
+        // Before anything that can fail: the output queue needs its reader.
+        self.spawn_default_broadcaster();
         let listener = tokio_listener(pre_bound, &self.addr).await?;
         crate::debug_info!(
             "STREAMING",
@@ -368,7 +370,6 @@ impl StreamingServer {
             self.addr
         );
 
-        self.spawn_default_broadcaster();
         self.spawn_idle_reaper();
 
         self.accept_loop(listener, |stream| async move { Ok(stream) }, "Client")
@@ -380,6 +381,7 @@ impl StreamingServer {
         self: Arc<Self>,
         pre_bound: Option<std::net::TcpListener>,
     ) -> Result<()> {
+        self.spawn_default_broadcaster();
         let tls_config = self
             .config
             .tls
@@ -396,7 +398,6 @@ impl StreamingServer {
             self.addr
         );
 
-        self.spawn_default_broadcaster();
         self.spawn_idle_reaper();
 
         self.accept_loop(
