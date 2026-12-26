@@ -724,11 +724,13 @@ impl Terminal {
             self.pixels.height
         );
 
-        // Update tab stops (guard against zero-width terminal)
+        // Kept columns keep their tab stops; only new ones get the default.
+        // (guard against zero-width terminal)
         if cols > 0 {
+            let kept = self.tab_stops.len();
             self.tab_stops.resize(cols, false);
-            for i in (0..cols).step_by(8) {
-                self.tab_stops[i] = true;
+            for (col, stop) in self.tab_stops.iter_mut().enumerate().skip(kept) {
+                *stop = col % 8 == 0;
             }
         }
 
