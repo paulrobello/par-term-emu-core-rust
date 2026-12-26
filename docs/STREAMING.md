@@ -486,7 +486,7 @@ while pty_terminal.is_running():
 streaming_server.shutdown("Server stopping")
 ```
 
-`start()` binds the listener before it returns and raises `OSError` when the address cannot be parsed or bound. `shutdown()` closes the listener and ends every session before it returns, and the server cannot be started again. `send_output()` raises `RuntimeError` for a payload too large to fit one frame (about 9 MiB). The server listens beside any output callback you set, so two servers can share one terminal, and it keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
+`start()` binds the listener before it returns and raises `OSError` when the address cannot be parsed or bound. `shutdown()` closes the listener and ends every session before it returns, and the server cannot be started again. `send_output()` raises `RuntimeError` for a payload too large to fit one frame (about 9 MiB). When the server's output queue is full, the terminal's output waits for it instead of being dropped, while `send_output()` raises. The server listens beside any output callback you set, so two servers can share one terminal, and it keeps the `PtyTerminal` and its child alive until `shutdown()` or until the server is dropped.
 
 **Creating a Custom StreamingConfig:**
 

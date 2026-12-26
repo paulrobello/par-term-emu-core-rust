@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   colors, so embedders read named colors instead of fixed RGB values.
 - Screen replays carry the hidden alternate screen, so they are larger after a
   full-screen program.
+- Python `StreamingServer`: when the server's output queue is full, the
+  terminal's output waits for it instead of being dropped. `send_output` still
+  raises on a full queue.
 
 ### Added
 - HPR (`CSI n a`) and VPR (`CSI n e`).
@@ -151,8 +154,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python: `encode_server_message` and `encode_client_message` document their
   `ValueError`.
 - Streaming: mux mirrors place images on the same rows as the pane, inline
-  images leave out rows that scrolled off, and viewers decode invalid UTF-8 as
-  the terminal does.
+  images leave out rows that scrolled off, a mirror that joins par-mux late
+  gets only the visible rows of a partly scrolled image, and viewers decode
+  invalid UTF-8 as the terminal does.
+- Python `StreamingServer`: a viewer that joins while the program prints gets
+  each byte of output once, and a sequence or character cut in two arrives
+  whole.
 
 ## [0.103.0] - 2026-12-25
 
