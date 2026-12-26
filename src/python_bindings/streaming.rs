@@ -2513,7 +2513,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                     wrong.push((i, got, expected.trim_end().to_string()));
                 }
             }
-            server.call_method0("shutdown").ok();
+            server.call_method1("shutdown", ("done",)).ok();
             term.call_method0("kill").ok();
             assert!(
                 wrong.is_empty(),
@@ -2601,7 +2601,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                     .await;
                 })
             });
-            server.call_method0("shutdown").ok();
+            server.call_method1("shutdown", ("done",)).ok();
             term.call_method0("kill").ok();
             assert_eq!(screen.content().trim_end(), "readyHELD|end|");
         });
@@ -2624,6 +2624,116 @@ assert term.wait_for_text('ready', timeout=5.0)
                 .call_method1("shutdown", ("done",))
                 .expect("shutdown");
             term.call_method0("kill").ok();
+        });
+    }
+
+    /// `shutdown`, dropping the server and `kill` each return while the PTY
+    /// reader is parked on a full queue with a viewer that does not read.
+    #[test]
+    fn stopping_returns_while_the_pty_reader_waits_on_a_full_queue() {
+        for stop in ["shutdown", "drop", "kill"] {
+            Python::attach(|py| {
+                let term = py
+                    .get_type::<PyPtyTerminal>()
+                    .call1((80, 24))
+                    .expect("terminal")
+                    .cast_into::<PyPtyTerminal>()
+                    .expect("type");
+                let server = py
+                    .get_type::<PyStreamingServer>()
+                    .call1((&term, "127.0.0.1:0"))
+                    .expect("server")
+                    .cast_into::<PyStreamingServer>()
+                    .expect("type");
+                let session = server
+                    .get()
+                    .server()
+                    .and_then(|s| s.get_session("default"))
+                    .expect("session");
+                // A broadcaster that has stopped draining.
+                let stalled = Arc::clone(&session.output_rx)
+                    .try_lock_owned()
+                    .expect("idle");
+                server.call_method0("start").expect("start");
+                let addr: String = server
+                    .getattr("addr")
+                    .and_then(|a| a.extract())
+                    .expect("addr");
+                let runtime = tokio::runtime::Runtime::new().expect("runtime");
+                let viewer = py.detach(|| {
+                    runtime.block_on(tokio_tungstenite::connect_async(format!("ws://{addr}")))
+                });
+                term.call_method1("spawn", ("/bin/sh", ["-c", "exec yes"]))
+                    .expect("spawn");
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while stalled.len() < stalled.max_capacity() {
+                    assert!(std::time::Instant::now() < deadline, "never filled");
+                    py.detach(|| std::thread::sleep(Duration::from_millis(1)));
+                }
+                drop(session);
+                let (done, finished) = std::sync::mpsc::channel();
+                let terminal = term.clone().unbind();
+                let server = server.unbind();
+                let worker = std::thread::spawn(move || {
+                    Python::attach(|py| {
+                        match stop {
+                            "shutdown" => {
+                                server
+                                    .call_method1(py, "shutdown", ("done",))
+                                    .expect("shutdown");
+                            }
+                            "drop" => drop(server),
+                            _ => {
+                                terminal.call_method0(py, "kill").expect("kill");
+                            }
+                        }
+                        done.send(()).ok();
+                    });
+                });
+                let finished = py.detach(move || finished.recv_timeout(Duration::from_secs(10)));
+                assert!(finished.is_ok(), "{stop} did not return");
+                // With the receiver gone the reader goes on and ends.
+                drop(stalled);
+                py.detach(|| worker.join()).expect("worker");
+                term.call_method0("kill").ok();
+                drop(viewer);
+            });
+        }
+    }
+
+    /// A viewer that reads nothing does not stop the terminal's output.
+    #[test]
+    fn a_viewer_that_does_not_read_does_not_stop_the_terminal() {
+        Python::attach(|py| {
+            let term = py
+                .get_type::<PyPtyTerminal>()
+                .call1((80, 24))
+                .expect("terminal")
+                .cast_into::<PyPtyTerminal>()
+                .expect("type");
+            let server = server(py, &term);
+            let addr: String = server
+                .getattr("addr")
+                .and_then(|a| a.extract())
+                .expect("addr");
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let viewer = py.detach(|| runtime.block_on(connect(&addr)));
+            term.call_method1(
+                "spawn",
+                (
+                    "/bin/sh",
+                    ["-c", "yes | head -c 20000000; echo DONE; sleep 30"],
+                ),
+            )
+            .expect("spawn");
+            let reached = term
+                .call_method1("wait_for_text", ("DONE", 30.0))
+                .and_then(|r| r.extract::<bool>())
+                .expect("wait");
+            server.call_method1("shutdown", ("done",)).ok();
+            term.call_method0("kill").ok();
+            drop(viewer);
+            assert!(reached, "the output stopped");
         });
     }
 
@@ -2696,7 +2806,7 @@ assert term.wait_for_text('ready', timeout=5.0)
             term.get()
                 .session_for_test(|session| session.fire_output_callback(b"A\xffB"));
             let seen = py.detach(|| runtime.block_on(receives(&mut client, "A\u{fffd}B")));
-            server.call_method0("shutdown").ok();
+            server.call_method1("shutdown", ("done",)).ok();
             assert!(seen, "the viewer did not get the output");
         });
     }
@@ -2743,7 +2853,7 @@ assert term.wait_for_text('ready', timeout=5.0)
                 .expect("type");
             let server = server(py, &term);
             let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
-            server.call_method0("shutdown").ok();
+            server.call_method1("shutdown", ("done",)).ok();
             term.call_method0("kill").ok();
             assert!(arrived, "the input was lost");
         });
@@ -2757,7 +2867,7 @@ assert term.wait_for_text('ready', timeout=5.0)
             let server = server(py, &term);
             term.call_method0("kill").expect("kill");
             let arrived = input_reaches_a_child_spawned_now(py, &term, &server);
-            server.call_method0("shutdown").ok();
+            server.call_method1("shutdown", ("done",)).ok();
             term.call_method0("kill").ok();
             assert!(arrived, "the input was lost");
         });
