@@ -465,9 +465,47 @@ pub(super) fn check_ws_origin(origin: Option<&str>, allowed_origins: Option<&[St
         return true;
     };
     match allowed_origins {
-        Some(list) => list.iter().any(|o| o == origin),
+        Some(list) => list
+            .iter()
+            .any(|o| o == origin || normalize_origin(o).as_deref() == Some(origin)),
         None => is_local_origin(origin),
     }
+}
+
+/// An allowlist entry written as a browser sends an origin: trimmed, scheme
+/// and host in lower case, no default port, no trailing slash. `None` for an
+/// entry that is not `scheme://host[:port]`.
+pub fn normalize_origin(entry: &str) -> Option<String> {
+    let (scheme, rest) = entry.trim().split_once("://")?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let scheme = scheme.to_ascii_lowercase();
+    let plain = |c: char| !(c.is_whitespace() || c.is_control() || "/?#@*".contains(c));
+    if scheme.is_empty() || !authority.chars().all(plain) {
+        return None;
+    }
+    let host = host_of_authority(authority);
+    if host.is_empty() {
+        return None;
+    }
+    let host_end = match authority.find(']') {
+        Some(bracket) => bracket + 1,
+        None => host.len(),
+    };
+    let (host, port) = authority.split_at(host_end);
+    let host = host.to_ascii_lowercase();
+    let port = match port.strip_prefix(':') {
+        None | Some("") => None,
+        Some(port) => Some(port.parse::<u16>().ok()?),
+    };
+    let default = match scheme.as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    };
+    Some(match port.filter(|p| Some(*p) != default) {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
 }
 
 /// True if `origin` (e.g. `http://localhost:8099`) points at a loopback host.
@@ -562,6 +600,8 @@ pub(super) fn build_cors_layer(
             let origins: Vec<HeaderValue> = list
                 .iter()
                 .filter(|o| o.as_str() != "*")
+                .flat_map(|o| [Some(o.clone()), normalize_origin(o)])
+                .flatten()
                 .filter_map(|o| o.parse().ok())
                 .collect();
             CorsLayer::new()

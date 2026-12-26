@@ -1258,8 +1258,18 @@ fn validate_csp_connect_origins(args: &Args) {
 /// Refuse `*` where it would end the HTTP server; elsewhere it only matches
 /// nothing, and the server has always started.
 fn validate_allowed_origins(args: &Args) {
-    let wildcard = args.allowed_origins.iter().flatten().any(|o| o == "*");
-    if !wildcard {
+    use par_term_emu_core_rust::streaming::server::normalize_origin;
+    let entries = || args.allowed_origins.iter().flatten();
+    for entry in entries().filter(|e| *e != "*" && *e != "null") {
+        if normalize_origin(entry).is_none() {
+            log::warn!(
+                "--allowed-origins '{}' is not a scheme://host[:port] origin; \
+                 no browser origin matches it",
+                bootstrap::escape_ctl(entry)
+            );
+        }
+    }
+    if !entries().any(|o| o == "*") {
         return;
     }
     if args.enable_http {

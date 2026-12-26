@@ -1143,3 +1143,33 @@ async fn a_wildcard_origin_does_not_panic_the_http_server() {
         server.config.allowed_origins.as_deref()
     ));
 }
+/// R3-IMP-04: an entry written another way admits the origin it names.
+#[test]
+fn an_allowed_origin_is_normalised() {
+    let admits =
+        |entry: &str, origin: &str| http::check_ws_origin(Some(origin), Some(&[entry.to_string()]));
+    for entry in [
+        "https://app.example.com/",
+        "HTTPS://App.Example.com",
+        "https://app.example.com:443",
+        " https://app.example.com ",
+    ] {
+        assert!(admits(entry, "https://app.example.com"), "{entry:?}");
+        for other in [
+            "http://app.example.com",
+            "https://app.example.com:8443",
+            "https://example.com",
+        ] {
+            assert!(!admits(entry, other), "{entry:?} admits {other}");
+        }
+    }
+    assert!(admits("http://[::1]:80", "http://[::1]"));
+    // What matched exactly before still does.
+    for entry in ["null", "tauri://localhost", "https://a.example:443"] {
+        assert!(admits(entry, entry), "{entry:?}");
+    }
+    for entry in ["", "app.example.com", "https://app.example.com/path"] {
+        assert!(!admits(entry, "https://app.example.com"), "{entry:?}");
+        assert!(!admits(entry, "http://localhost:3000"), "{entry:?}");
+    }
+}

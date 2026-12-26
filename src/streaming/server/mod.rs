@@ -82,8 +82,8 @@ mod ws_session;
 use stall::{Bounded, Progress, ProgressIo};
 
 mod http;
-pub use http::validate_csp_connect_origin;
 use http::*;
+pub use http::{normalize_origin, validate_csp_connect_origin};
 
 /// Request/response types for the tungstenite WS handshake header callback,
 /// aliased for readability (the `Callback` trait fixes these exactly).
