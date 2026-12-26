@@ -2401,7 +2401,7 @@ macro_rules! impl_terminal_exports {
             ) -> pyo3::PyResult<Option<String>> {
                 let row = row.0;
                 let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
-                if let Some(line) = t.grid().row(row) {
+                if let Some(line) = t.active_grid().row(row) {
                     Ok(Some(
                         line.iter()
                             .filter(|cell| !cell.flags().wide_char_spacer())

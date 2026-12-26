@@ -1694,6 +1694,23 @@ mod gil_tests {
         }
     }
 
+    /// R3-094: `get_line` reads the screen that is shown.
+    #[test]
+    fn advr3_get_line_reads_the_alternate_screen() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 3, 100).expect("terminal")).expect("object");
+            term.get()
+                .term_mut()
+                .process(b"MAIN\x1b[?1049h\x1b[HALT");
+            let line: String = term
+                .call_method1(py, "get_line", (0,))
+                .and_then(|line| line.extract(py))
+                .expect("get_line");
+            assert_eq!(line.trim_end(), "ALT");
+        });
+    }
+
     /// BINDINGS-01: leaving the block reaps a child that exited by itself.
     #[test]
     fn exit_reaps_a_child_that_exited_by_itself() {
