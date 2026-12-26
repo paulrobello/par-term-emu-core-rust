@@ -367,7 +367,7 @@ fn the_screen_replay_of_a_narrow_emoji_keeps_pen_and_region() {
         let mut joiner = Terminal::new(20, 3);
         let restore = live.export_screen_restore_sequence();
         // The blanks a deletion brings in are default on every receiver.
-        assert!(restore.contains("\x1b[0m\x1b[1;10H\x1b["), "{restore:?}");
+        assert!(restore.contains("\x1b[0m\x1b[10G\x1b["), "{restore:?}");
         joiner.process(restore.as_bytes());
         assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
         for term in [&mut live, &mut joiner] {
@@ -413,4 +413,65 @@ fn a_reflow_leaves_no_pending_wrap_without_autowrap() {
     term.resize(10, 4);
     term.process(b"X");
     assert_eq!(term.export_text().trim_end(), "012345678X");
+}
+
+/// R3-085: a line feed or SU that scrolls a region whose last row wraps into
+/// the row below it ends that wrap.
+#[test]
+fn scrolling_a_region_ends_the_wrap_out_of_its_last_row() {
+    // (region top, region bottom), 1-based: the text starts on the bottom row
+    for (top, bottom) in [(1, 2), (2, 3)] {
+        let at = format!("\x1b[{bottom};1H");
+        for (name, seq) in [
+            ("LF", format!("{at}\n")),
+            ("IND", format!("{at}\x1bD")),
+            ("NEL", format!("{at}\x1bE")),
+            ("SU", "\x1b[S".to_string()),
+            ("SU 9", "\x1b[9S".to_string()),
+        ] {
+            let mut term = Terminal::with_scrollback(10, 5, 50);
+            term.process(format!("{at}0123456789ABC\x1b[{top};{bottom}r{seq}").as_bytes());
+            let grid = term.grid();
+            for row in 0..bottom {
+                assert!(
+                    !grid.is_line_wrapped(row),
+                    "{name} {top};{bottom} row {row}"
+                );
+            }
+            for line in 0..grid.scrollback_len() {
+                assert!(
+                    !grid.is_scrollback_wrapped(line),
+                    "{name} {top};{bottom} history {line}"
+                );
+            }
+        }
+    }
+}
+
+/// History lines are replayed with the same narrow clusters as screen rows.
+#[test]
+fn the_screen_replay_keeps_narrow_clusters_in_history() {
+    for (cols, text, width) in [
+        (10, "status ok\u{26a0}\u{fe0f}", 20),
+        (10, "status ok\u{26a0}\u{fe0f}xy", 9),
+        (4, "abc\u{1f1fa}\u{1f1f8}\u{1f1fa}z", 12),
+    ] {
+        let mut live = Terminal::with_scrollback(cols, 3, 20);
+        live.process(text.as_bytes());
+        live.resize(width, 3);
+        live.process(b"\r\n\r\n\r\n\r\n\r\n");
+        let mut joiner = Terminal::with_scrollback(width, 3, 20);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        let history = |term: &Terminal| -> Vec<Vec<crate::cell::Cell>> {
+            let grid = term.grid();
+            (0..grid.scrollback_len())
+                .map(|i| {
+                    let mut line = grid.scrollback_line(i).unwrap().to_vec();
+                    line.resize(width.max(line.len()), Default::default());
+                    line
+                })
+                .collect()
+        };
+        assert_eq!(history(&joiner), history(&live), "{text:?}");
+    }
 }

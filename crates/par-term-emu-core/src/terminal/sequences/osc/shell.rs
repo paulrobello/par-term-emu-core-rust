@@ -346,10 +346,17 @@ fn handle_osc133(
                 // Shell scripts send: \033]133;C;<command>\007
                 // An empty text means the command is not to be named; a mark
                 // with no text field leaves what the host set.
-                // The OSC parser split the text at every `;` (and drops what
-                // follows its 16th parameter).
+                // The OSC parser split the text at every `;`. It keeps 16
+                // parameters; the OSC guard folded the later `;` into the last.
                 if params.len() > 2 {
-                    let text = params[2..].join(&b';');
+                    let mut text = params[2..].join(&b';');
+                    if params.len() == 16 {
+                        for byte in &mut text {
+                            if *byte == crate::terminal::FOLDED_SEMICOLON {
+                                *byte = b';';
+                            }
+                        }
+                    }
                     match osc133_command(String::from_utf8_lossy(&text).trim()) {
                         Some(cmd) => shell_state.shell_integration.set_command(cmd),
                         None => shell_state.shell_integration.clear_command(),

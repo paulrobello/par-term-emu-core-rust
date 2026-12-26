@@ -530,7 +530,15 @@ pub(crate) struct CharsetState {
     /// Every other parser callback clears it, as in xterm.js, so REP only
     /// repeats a character it directly follows.
     pub(crate) rep_char: Option<char>,
+    /// Cells REP has printed since the last read began (see
+    /// [`REP_SCREENFULS_PER_READ`]). RIS keeps it.
+    pub(crate) rep_cells: usize,
 }
+
+/// How many screens of cells the REP sequences of one read may print between
+/// them; past that each one still fills up to a row. A few bytes ask for a
+/// whole screen, and the read is parsed under the terminal lock.
+pub(crate) const REP_SCREENFULS_PER_READ: usize = 4;
 
 impl Default for CharsetState {
     fn default() -> Self {
@@ -539,6 +547,7 @@ impl Default for CharsetState {
             g1_charset: Charset::Ascii,
             active_g: 0,
             rep_char: None,
+            rep_cells: 0,
         }
     }
 }
@@ -1468,6 +1477,10 @@ pub(crate) struct SecurityFlagsState {
     pub(crate) osc_in_osc: bool,
     /// SEC-003 incremental OSC guard: payload bytes fed for the in-flight OSC.
     pub(crate) osc_in_flight: usize,
+    /// How much of `133;C;` the in-flight OSC payload starts with.
+    pub(crate) osc_mark_prefix: u8,
+    /// The `;` bytes of the in-flight OSC payload.
+    pub(crate) osc_semicolons: usize,
     /// SEC-003 incremental OSC guard: set when the in-flight OSC exceeded
     /// `max_osc_data_length`; the next `osc_dispatch` is dropped whole.
     pub(crate) osc_discard_dispatch: bool,
@@ -1482,6 +1495,8 @@ impl Default for SecurityFlagsState {
             osc_seen_esc: false,
             osc_in_osc: false,
             osc_in_flight: 0,
+            osc_mark_prefix: 0,
+            osc_semicolons: 0,
             osc_discard_dispatch: false,
         }
     }

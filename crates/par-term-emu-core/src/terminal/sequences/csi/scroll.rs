@@ -22,7 +22,7 @@ pub(super) fn handle_csi_scroll(
             let n = if n == 0 { 1 } else { n };
             let top = margins.scroll_region_top;
             let bottom = margins.scroll_region_bottom;
-            ctx.scroll_region_up_tracked(n, top, bottom);
+            ctx.feed_region_up_tracked(n, top, bottom);
         }
         'T' => {
             // Scroll down (SD)
