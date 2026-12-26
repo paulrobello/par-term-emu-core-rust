@@ -290,8 +290,8 @@ impl StreamingServer {
         let mut keepalive = Keepalive::new(self.config.keepalive_interval);
         // IMP-001: a read-only connection that sends a write-class frame is
         // told so once per connection, instead of every frame vanishing
-        // silently.
-        let mut read_only_notified = false;
+        // silently. Input the queue refuses is reported the same way.
+        let mut notices = ConnNotices::default();
         // ST-018: the RFC 6455 close status carried by the closing
         // handshake, set by the loop arm that ends the session.
         let mut close_code: Option<(u16, &'static str)> = None;
@@ -377,7 +377,7 @@ impl StreamingServer {
                                     },
                                     &mut subscriptions,
                                     &mut rate_limiter,
-                                    &mut read_only_notified,
+                                    &mut notices,
                                     client_msg,
                                 )
                                 .await

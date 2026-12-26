@@ -383,6 +383,16 @@ struct ConnCtx<'a> {
     read_only: bool,
 }
 
+/// What a connection has already been told about its own refused frames,
+/// so a client that keeps sending them is not answered every time.
+#[derive(Debug, Default)]
+struct ConnNotices {
+    /// The `read_only` error was sent.
+    read_only: bool,
+    /// When the last `input_dropped` error was sent.
+    input_dropped: Option<std::time::Instant>,
+}
+
 /// The fields of a decoded `ClientMessage::Mouse` that
 /// [`StreamingServer::handle_mouse`] turns into a mouse report.
 ///

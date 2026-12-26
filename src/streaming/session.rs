@@ -38,18 +38,20 @@ type PtyWriterHandle = Arc<Mutex<Box<dyn std::io::Write + Send>>>;
 /// session so `build_connect_message` can stamp `Connected.graphics`.
 type GraphicsPaneMap = Arc<Mutex<HashMap<u64, String>>>;
 
-/// Message capacity of the per-session PTY input queue (QA-131).
-/// cap: Client input chunks queued per session pending write to the PTY.
-const INPUT_QUEUE_MESSAGES: usize = 256;
 /// Byte budget for the per-session PTY input queue (QA-131): the total
-/// size of chunks waiting to be written to the PTY. A child that never
+/// size of chunks waiting to be written to the PTY, each charged
+/// [`INPUT_CHUNK_OVERHEAD`] on top of its bytes. A child that never
 /// reads stdin makes the drain task stall, and past this budget further
 /// client input is dropped, counted in
-/// [`SessionMetrics::dropped_messages`], and logged once per second —
-/// keystrokes are lossy under this pressure by design; memory is not
-/// unbounded.
+/// [`SessionMetrics::dropped_messages`], logged once per second, and
+/// reported to the client that sent it. There is no separate chunk limit:
+/// a burst of one-byte frames is ordinary typing and must arrive whole.
 /// cap: Client input bytes queued per session pending write to the PTY.
 const MAX_QUEUED_INPUT_BYTES: usize = 4 * 1024 * 1024;
+/// What a queued chunk costs beyond its bytes: its `Vec`, channel slot and
+/// allocation. Without it, one-byte chunks would fit the budget by the
+/// million.
+const INPUT_CHUNK_OVERHEAD: usize = 64;
 
 /// Graphics frames the connect handshake's `Connected.graphics` replay may
 /// seed, NEWEST first (the ones likeliest still on screen).
@@ -603,14 +605,14 @@ pub struct StreamSessionState {
     /// first use) owns all PTY writes, so channel order is byte order on
     /// the PTY. `None` until the first input after PTY attach.
     ///
-    /// Bounded (QA-131): the channel caps queued messages and
-    /// [`Self::queued_input_bytes`] caps their total size, so a client
-    /// feeding a child that never reads stdin drops input instead of
-    /// growing session memory without limit.
-    pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::SyncSender<Vec<u8>>>>,
-    /// Bytes currently sitting in the PTY input queue (QA-131). Counted up
-    /// by [`Self::enqueue_pty_input`], down by the drain task as it takes
-    /// each chunk; approximate under concurrent producers.
+    /// Bounded (QA-131): [`Self::queued_input_bytes`] caps the total size
+    /// of the queued chunks, so a client feeding a child that never reads
+    /// stdin drops input instead of growing session memory without limit.
+    pub(crate) pty_input_tx: RwLock<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
+    /// Bytes currently sitting in the PTY input queue (QA-131), plus
+    /// [`INPUT_CHUNK_OVERHEAD`] per chunk. Counted up by
+    /// [`Self::enqueue_pty_input`], down by the drain task as it takes
+    /// each chunk.
     queued_input_bytes: AtomicUsize,
     /// Last `debug_error!` about a dropped PTY input chunk, epoch millis —
     /// drops are logged at most once per second so a sustained overflow
@@ -1539,19 +1541,19 @@ impl StreamSessionState {
     /// channel closes, and the task exits instead of leaking a blocking
     /// thread per session.
     ///
-    /// Bounded (QA-131): the channel holds at most
-    /// [`INPUT_QUEUE_MESSAGES`] chunks totaling at most
-    /// [`MAX_QUEUED_INPUT_BYTES`] bytes. A child that never reads stdin
-    /// stalls the drain task inside `write_all`; past the bounds the input
+    /// Bounded (QA-131): the queued chunks total at most
+    /// [`MAX_QUEUED_INPUT_BYTES`]. A child that never reads stdin
+    /// stalls the drain task inside `write_all`; past the budget the input
     /// is dropped here — counted in
     /// [`SessionMetrics::dropped_messages`] and logged at most once per
     /// second — instead of growing session memory without limit. Ordering
     /// of what survives is preserved either way.
-    pub(crate) fn enqueue_pty_input(self: &Arc<Self>, bytes: Vec<u8>) {
+    ///
+    /// Returns whether the input was queued.
+    pub(crate) fn enqueue_pty_input(self: &Arc<Self>, bytes: Vec<u8>) -> bool {
         // Fast path: the drain task is up, hand it the bytes.
         if let Some(tx) = self.pty_input_tx.read().as_ref().cloned() {
-            self.try_enqueue_pty_input(&tx, bytes);
-            return;
+            return self.try_enqueue_pty_input(&tx, bytes);
         }
 
         // First input after attach: create the channel and start the drain
@@ -1560,11 +1562,11 @@ impl StreamSessionState {
         // store.
         //
         // std channel, not tokio: a parked tokio `blocking_recv` can miss a
-        // `try_send` wakeup for as long as nothing else stirs the runtime;
+        // send's wakeup for as long as nothing else stirs the runtime;
         // std's condvar wakeup has no runtime context to lose.
         let mut guard = self.pty_input_tx.write();
         if guard.is_none() {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE_MESSAGES);
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
             let weak = Arc::downgrade(self);
             // A detached std thread: it owns one blocking job for the
             // session's lifetime and exits when the channel closes (the
@@ -1588,9 +1590,11 @@ impl StreamSessionState {
                 }
             }
         }
-        if let Some(tx) = guard.as_ref() {
-            self.try_enqueue_pty_input(tx, bytes);
-        }
+        let Some(tx) = guard.as_ref() else {
+            self.note_dropped_input(bytes.len(), "no drain thread");
+            return false;
+        };
+        self.try_enqueue_pty_input(tx, bytes)
     }
 
     /// Body of the per-session drain thread: write each queued chunk to the
@@ -1619,7 +1623,7 @@ impl StreamSessionState {
             // written or not.
             session
                 .queued_input_bytes
-                .fetch_sub(bytes.len(), Ordering::Relaxed);
+                .fetch_sub(bytes.len() + INPUT_CHUNK_OVERHEAD, Ordering::Relaxed);
             let writer = session.pty_writer.read().as_ref().cloned();
             let Some(writer) = writer else {
                 session
@@ -1672,34 +1676,35 @@ impl StreamSessionState {
         self.enqueue_pty_input(bytes);
     }
 
-    /// Enqueue one chunk under the QA-131 bounds, dropping and counting on
-    /// overflow instead of blocking or growing.
-    fn try_enqueue_pty_input(&self, tx: &std::sync::mpsc::SyncSender<Vec<u8>>, bytes: Vec<u8>) {
+    /// Enqueue one chunk under the QA-131 budget, dropping and counting on
+    /// overflow instead of blocking or growing. Returns whether it was
+    /// queued.
+    fn try_enqueue_pty_input(&self, tx: &std::sync::mpsc::Sender<Vec<u8>>, bytes: Vec<u8>) -> bool {
         let len = bytes.len();
-        if self.queued_input_bytes.load(Ordering::Relaxed) + len > MAX_QUEUED_INPUT_BYTES {
+        let cost = len + INPUT_CHUNK_OVERHEAD;
+        let reserved =
+            self.queued_input_bytes
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |queued| {
+                    Some(queued + cost).filter(|total| *total <= MAX_QUEUED_INPUT_BYTES)
+                });
+        if reserved.is_err() {
             self.note_dropped_input(len, "over the byte budget");
-            return;
+            return false;
         }
-        self.queued_input_bytes.fetch_add(len, Ordering::Relaxed);
-        match tx.try_send(bytes) {
-            Ok(()) => {}
-            Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                self.queued_input_bytes.fetch_sub(len, Ordering::Relaxed);
-                self.note_dropped_input(len, "queue full");
-            }
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                self.queued_input_bytes.fetch_sub(len, Ordering::Relaxed);
-                // The drain task is gone (session dropped): the write side
-                // closing is an error condition, not backpressure.
-                self.metrics.errors.fetch_add(1, Ordering::Relaxed);
-                crate::debug_error!(
-                    "STREAMING",
-                    "PTY input queue closed for session {}; dropping {} bytes",
-                    self.id,
-                    len
-                );
-            }
+        if tx.send(bytes).is_err() {
+            self.queued_input_bytes.fetch_sub(cost, Ordering::Relaxed);
+            // The drain task is gone (session dropped): the write side
+            // closing is an error condition, not backpressure.
+            self.metrics.errors.fetch_add(1, Ordering::Relaxed);
+            crate::debug_error!(
+                "STREAMING",
+                "PTY input queue closed for session {}; dropping {} bytes",
+                self.id,
+                len
+            );
+            return false;
         }
+        true
     }
 
     /// Count a dropped input chunk in metrics and log it, at most once per
@@ -3704,6 +3709,17 @@ mod tests {
             "input past the budget must be dropped and counted"
         );
 
+        // One-byte chunks fill the budget by their overhead, so they cannot
+        // pile up by the million.
+        let queued = (0..200_000)
+            .filter(|_| session.enqueue_pty_input(vec![b'x']))
+            .count();
+        assert!(
+            queued <= MAX_QUEUED_INPUT_BYTES / INPUT_CHUNK_OVERHEAD,
+            "{queued} one-byte chunks queued"
+        );
+        assert!(session.queued_input_bytes.load(Ordering::Relaxed) <= MAX_QUEUED_INPUT_BYTES);
+
         // Release the stalled writer so the drain task can drain what
         // remains and exit with the session instead of parking a blocking
         // thread past the end of the test.
@@ -3809,6 +3825,34 @@ mod tests {
         drop(held);
 
         wait_for_bytes(&sink, b"12");
+        assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
+    }
+
+    /// Small frames that arrive faster than the pane reads all reach the PTY,
+    /// in order.
+    #[test]
+    fn a_burst_of_small_chunks_is_delivered_whole() {
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        let session = Arc::new(StreamSessionState::new(
+            "burst".to_string(),
+            terminal,
+            None,
+            true,
+        ));
+        let sink = SharedSink::default();
+        let writer: PtyWriterHandle = Arc::new(Mutex::new(Box::new(sink.clone())));
+        session.set_pty_writer(Arc::clone(&writer));
+
+        let held = writer.lock();
+        let mut want = Vec::new();
+        for i in 0..2000 {
+            let chunk = format!("{i},").into_bytes();
+            want.extend_from_slice(&chunk);
+            session.send_input(chunk);
+        }
+        drop(held);
+
+        wait_for_bytes(&sink, &want);
         assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 0);
     }
 

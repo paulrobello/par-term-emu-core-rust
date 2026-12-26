@@ -110,7 +110,7 @@ impl StreamingServer {
     /// `_ => {}` wildcard.)
     ///
     /// `ctx` is the connection's identity and write permission.
-    /// `subscriptions` and `rate_limiter` are the caller's per-connection
+    /// `subscriptions`, `rate_limiter` and `notices` are the caller's per-connection
     /// state, mutated in place. Returns the direct replies to send back to
     /// this client; messages that only write to the PTY or broadcast to the
     /// session produce no direct reply.
@@ -128,7 +128,7 @@ impl StreamingServer {
             std::collections::HashSet<crate::streaming::protocol::EventType>,
         >,
         rate_limiter: &mut Option<InputRateLimiter>,
-        read_only_notified: &mut bool,
+        notices: &mut ConnNotices,
         msg: crate::streaming::protocol::ClientMessage,
     ) -> Vec<ServerMessage> {
         let ConnCtx {
@@ -154,8 +154,8 @@ impl StreamingServer {
                     | crate::streaming::protocol::ClientMessage::Resize { .. }
             )
         {
-            if !*read_only_notified {
-                *read_only_notified = true;
+            if !notices.read_only {
+                notices.read_only = true;
                 return vec![ServerMessage::Error {
                     message: "read-only connection: write frames are ignored".to_string(),
                     code: Some("read_only".to_string()),
@@ -207,14 +207,15 @@ impl StreamingServer {
                 }
             }
             crate::streaming::protocol::ClientMessage::Input { data } => {
-                Self::handle_input(
+                replies.extend(Self::handle_input(
                     session,
                     transport_label,
                     client_id,
                     read_only,
                     rate_limiter,
+                    notices,
                     data,
-                );
+                ));
             }
             crate::streaming::protocol::ClientMessage::Resize { cols, rows } => {
                 Self::handle_resize(session, transport_label, client_id, read_only, cols, rows);
@@ -237,9 +238,10 @@ impl StreamingServer {
                 alt,
                 event_type,
             } => {
-                Self::handle_mouse(
+                replies.extend(Self::handle_mouse(
                     session,
                     read_only,
+                    notices,
                     MouseInput {
                         col,
                         row,
@@ -249,20 +251,23 @@ impl StreamingServer {
                         alt,
                         event_type,
                     },
-                );
+                ));
             }
             crate::streaming::protocol::ClientMessage::FocusChange { focused } => {
-                Self::handle_focus_change(session, read_only, focused);
+                replies.extend(Self::handle_focus_change(
+                    session, read_only, notices, focused,
+                ));
             }
             crate::streaming::protocol::ClientMessage::Paste { content } => {
-                Self::handle_paste(
+                replies.extend(Self::handle_paste(
                     session,
                     transport_label,
                     client_id,
                     read_only,
                     rate_limiter,
+                    notices,
                     content,
-                );
+                ));
             }
             crate::streaming::protocol::ClientMessage::SelectionRequest {
                 start_col,
@@ -895,8 +900,29 @@ impl StreamingServer {
     /// write (SEC-005). No handler may reach the session channel directly —
     /// a second write site is how the Mouse/FocusChange arms drifted before
     /// QA-110.
-    pub(super) fn enqueue_input(session: &Arc<StreamSessionState>, bytes: Vec<u8>) {
-        session.enqueue_pty_input(bytes);
+    ///
+    /// Returns the `input_dropped` error for the client when the queue
+    /// refused the bytes, at most once a second per connection.
+    fn enqueue_input(
+        session: &Arc<StreamSessionState>,
+        notices: &mut ConnNotices,
+        bytes: Vec<u8>,
+    ) -> Option<ServerMessage> {
+        if session.enqueue_pty_input(bytes) {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if notices
+            .input_dropped
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return None;
+        }
+        notices.input_dropped = Some(now);
+        Some(ServerMessage::error_with_code(
+            "input dropped: the terminal is not taking input fast enough".to_string(),
+            "input_dropped".to_string(),
+        ))
     }
 
     /// `Input`: cap, rate-limit, and write keystrokes to the PTY through the
@@ -907,10 +933,11 @@ impl StreamingServer {
         client_id: uuid::Uuid,
         read_only: bool,
         rate_limiter: &mut Option<InputRateLimiter>,
+        notices: &mut ConnNotices,
         data: String,
-    ) {
+    ) -> Option<ServerMessage> {
         if read_only {
-            return;
+            return None;
         }
         if data.len() > MAX_INPUT_PAYLOAD_BYTES {
             crate::debug_error!(
@@ -925,7 +952,7 @@ impl StreamingServer {
                 .metrics
                 .dropped_messages
                 .fetch_add(1, Ordering::Relaxed);
-            return;
+            return None;
         }
         if let Some(ref mut limiter) = rate_limiter {
             if !limiter.try_consume(data.len()) {
@@ -939,7 +966,7 @@ impl StreamingServer {
                     .metrics
                     .dropped_messages
                     .fetch_add(1, Ordering::Relaxed);
-                return;
+                return None;
             }
         }
         if Self::session_has_writer(session) {
@@ -947,7 +974,7 @@ impl StreamingServer {
                 .metrics
                 .input_bytes
                 .fetch_add(data.len(), Ordering::Relaxed);
-            Self::enqueue_input(session, data.into_bytes());
+            return Self::enqueue_input(session, notices, data.into_bytes());
         } else {
             // The no-writer guard in `handle_client_message` drops input
             // before dispatch; reaching here means the writer detached
@@ -965,6 +992,7 @@ impl StreamingServer {
                 .dropped_messages
                 .fetch_add(1, Ordering::Relaxed);
         }
+        None
     }
 
     /// `Resize`: validate the requested size and forward it to the session's
@@ -1013,8 +1041,9 @@ impl StreamingServer {
     pub(super) fn handle_mouse(
         session: &Arc<StreamSessionState>,
         read_only: bool,
+        notices: &mut ConnNotices,
         input: MouseInput,
-    ) {
+    ) -> Option<ServerMessage> {
         let MouseInput {
             col,
             row,
@@ -1025,7 +1054,7 @@ impl StreamingServer {
             event_type,
         } = input;
         if read_only {
-            return;
+            return None;
         }
         if Self::session_has_writer(session) {
             let bytes = {
@@ -1061,9 +1090,10 @@ impl StreamingServer {
                 // QA-110: same serialized input path as keystrokes —
                 // a mouse report may not overtake or trail the
                 // keystrokes around it.
-                Self::enqueue_input(session, bytes);
+                return Self::enqueue_input(session, notices, bytes);
             }
         }
+        None
     }
 
     /// `FocusChange`: emit the focus in/out report when the terminal has
@@ -1071,10 +1101,11 @@ impl StreamingServer {
     pub(super) fn handle_focus_change(
         session: &Arc<StreamSessionState>,
         read_only: bool,
+        notices: &mut ConnNotices,
         focused: bool,
-    ) {
+    ) -> Option<ServerMessage> {
         if read_only {
-            return;
+            return None;
         }
         if Self::session_has_writer(session) {
             let bytes = {
@@ -1095,9 +1126,10 @@ impl StreamingServer {
                     .input_bytes
                     .fetch_add(bytes.len(), Ordering::Relaxed);
                 // QA-110: same serialized input path as keystrokes.
-                Self::enqueue_input(session, bytes);
+                return Self::enqueue_input(session, notices, bytes);
             }
         }
+        None
     }
 
     /// Paste text with every ESC (U+001B) and C1 CSI (U+009B) character
@@ -1131,10 +1163,11 @@ impl StreamingServer {
         client_id: uuid::Uuid,
         read_only: bool,
         rate_limiter: &mut Option<InputRateLimiter>,
+        notices: &mut ConnNotices,
         content: String,
-    ) {
+    ) -> Option<ServerMessage> {
         if read_only {
-            return;
+            return None;
         }
         if content.len() > MAX_PASTE_PAYLOAD_BYTES {
             crate::debug_error!(
@@ -1149,7 +1182,7 @@ impl StreamingServer {
                 .metrics
                 .dropped_messages
                 .fetch_add(1, Ordering::Relaxed);
-            return;
+            return None;
         }
         if let Some(ref mut limiter) = rate_limiter {
             if !limiter.try_consume(content.len()) {
@@ -1163,7 +1196,7 @@ impl StreamingServer {
                     .metrics
                     .dropped_messages
                     .fetch_add(1, Ordering::Relaxed);
-                return;
+                return None;
             }
         }
         if Self::session_has_writer(session) {
@@ -1195,7 +1228,7 @@ impl StreamingServer {
             frame.extend_from_slice(&start);
             frame.extend_from_slice(&payload);
             frame.extend_from_slice(&end);
-            Self::enqueue_input(session, frame);
+            return Self::enqueue_input(session, notices, frame);
         } else {
             // Same mid-dispatch detach race as `handle_input`'s else arm.
             crate::debug_error!(
@@ -1210,6 +1243,7 @@ impl StreamingServer {
                 .dropped_messages
                 .fetch_add(1, Ordering::Relaxed);
         }
+        None
     }
 
     /// `SelectionRequest`: apply the selection to the terminal and broadcast

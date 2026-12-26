@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `par-term-streamer`: a burst of more than 256 input messages no longer loses
+  input. The input queue is limited by size only (4 MiB per session), and a
+  client whose input is dropped past that gets an `error` message with code
+  `input_dropped`, at most one per second. Before, it was told nothing.
+
 ## [0.103.0] - 2026-12-25
 
 ### Breaking

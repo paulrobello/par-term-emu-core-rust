@@ -451,7 +451,7 @@ async fn input_without_pty_writer_is_counted_and_dropped() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -547,7 +547,7 @@ async fn upload_messages_without_a_mux_pipe_are_refused_inline() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -658,7 +658,7 @@ async fn a_late_cell_border_declaration_is_answered_with_the_border_snapshot() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -728,7 +728,7 @@ async fn a_late_cell_border_declaration_is_answered_with_the_border_snapshot() {
             },
             &mut None,
             &mut None,
-            &mut false,
+            &mut super::ConnNotices::default(),
             ClientMessage::CellBorderSupport {
                 features: "rect".to_string(),
             },
@@ -1421,7 +1421,7 @@ async fn snapshot_request_replies_with_semantic_snapshot() {
                 },
                 &mut None,
                 &mut None,
-                &mut false,
+                &mut super::ConnNotices::default(),
                 msg,
             )
             .await
@@ -1484,7 +1484,7 @@ async fn pane_create_is_refused_when_the_flag_is_off() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -1547,7 +1547,7 @@ async fn pane_create_is_refused_read_only_and_without_a_daemon_when_enabled() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -1615,7 +1615,7 @@ async fn pane_create_rejects_names_over_the_bound_or_with_control_characters() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     ClientMessage::PaneCreateRequest {
                         correlation_id: "corr-3".to_string(),
                         session_id: "$0".to_string(),
@@ -1726,7 +1726,7 @@ async fn dispatch_mouse(
             },
             &mut subscriptions,
             &mut rate_limiter,
-            &mut false,
+            &mut super::ConnNotices::default(),
             crate::streaming::protocol::ClientMessage::Mouse {
                 col: 1,
                 row: 1,
@@ -1846,7 +1846,7 @@ async fn mouse_move_rides_the_serialized_input_path_with_keystrokes() {
                     },
                     &mut None,
                     &mut None,
-                    &mut false,
+                    &mut super::ConnNotices::default(),
                     msg,
                 )
                 .await
@@ -1864,6 +1864,96 @@ async fn mouse_move_rides_the_serialized_input_path_with_keystrokes() {
     .await;
 
     wait_for_writer_bytes(&captured, b"q\x1b[<32;2;2Mx");
+}
+
+/// A PTY that reads nothing until its gate's sender is dropped.
+struct GatedWriter {
+    gate: std::sync::mpsc::Receiver<()>,
+    buf: Arc<parking_lot::Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for GatedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.gate.recv();
+        self.buf.lock().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Input the session's queue refuses is reported to the connection that sent
+/// it, at most once a second, and one connection's report does not use up
+/// another's.
+#[tokio::test]
+async fn dropped_input_is_reported_to_the_client_that_sent_it() {
+    use crate::streaming::protocol::ClientMessage;
+
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    let session = server.get_session("default").expect("default session");
+    let (gate_tx, gate) = std::sync::mpsc::channel();
+    let buf = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    session.set_pty_writer(Arc::new(parking_lot::Mutex::new(Box::new(GatedWriter {
+        gate,
+        buf: Arc::clone(&buf),
+    }))));
+
+    let mut told = [Vec::new(), Vec::new()];
+    let mut notices = [super::ConnNotices::default(), super::ConnNotices::default()];
+    for (told, notices) in told.iter_mut().zip(&mut notices) {
+        // 8 MiB per connection, twice what a session queues.
+        for _ in 0..128 {
+            let replies = server
+                .handle_client_message(
+                    &session,
+                    super::ConnCtx {
+                        transport_label: "ws-test",
+                        client_id: uuid::Uuid::new_v4(),
+                        read_only: false,
+                    },
+                    &mut None,
+                    &mut None,
+                    notices,
+                    ClientMessage::Input {
+                        data: "x".repeat(64 * 1024),
+                    },
+                )
+                .await;
+            told.extend(replies);
+        }
+    }
+    let dropped = session.metrics.dropped_messages.load(Ordering::Relaxed);
+    assert!(dropped > 128, "premise: both connections lost input");
+    for told in &told {
+        assert!(
+            !told.is_empty() && told.len() < 10,
+            "one report a second, not one per frame: {}",
+            told.len()
+        );
+        for reply in told {
+            assert!(
+                matches!(reply, ServerMessage::Error { code: Some(c), .. } if c == "input_dropped"),
+                "{reply:?}"
+            );
+        }
+    }
+
+    // Everything that was not reported as dropped is written.
+    drop(gate_tx);
+    let want = (256 - dropped) * 64 * 1024;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while buf.lock().len() < want {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} of {want} queued bytes written",
+            buf.lock().len()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 // ─── InputRateLimiter tests ─────────────────────────────────────────────
@@ -1911,7 +2001,7 @@ async fn dispatch_paste(
             },
             &mut None,
             &mut None,
-            &mut false,
+            &mut super::ConnNotices::default(),
             ClientMessage::Paste {
                 content: content.to_string(),
             },
@@ -2582,7 +2672,7 @@ async fn pane_create_does_not_block_the_runtime() {
                 },
                 &mut None,
                 &mut None,
-                &mut false,
+                &mut super::ConnNotices::default(),
                 ClientMessage::PaneCreateRequest {
                     correlation_id: "c".to_string(),
                     session_id: "$0".to_string(),

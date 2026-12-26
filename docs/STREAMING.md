@@ -917,7 +917,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `file_transfer_completed` | `id: uint64`, `filename?: string`, `size: uint64` | File transfer completed successfully |
 | `file_transfer_failed` | `id: uint64`, `reason: string` | File transfer failed |
 | `upload_requested` | `format: string` | Upload requested by terminal application |
-| `error` | `message: string`, `code?: string` | Error occurred |
+| `error` | `message: string`, `code?: string` | Error occurred. Not always fatal: after `input_dropped` or `read_only` the connection stays open |
 | `shutdown` | `reason: string` | Server shutting down |
 | `pong` | (none) | Keepalive response |
 | `screen_cleared` | `include_scrollback: bool` | Screen cleared (ED 2J or ED 3J) |
@@ -1636,7 +1636,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 |-------|----------|
 | Input or Paste payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`) | That message is dropped |
 | Client over its `--input-rate-limit` budget | That message is dropped |
-| Session input queue full (`INPUT_QUEUE_MESSAGES` chunks, in `src/streaming/session.rs`) or over its byte budget (`MAX_QUEUED_INPUT_BYTES`), because the child is not reading stdin | The chunk is dropped |
+| Session input queue over its byte budget (`MAX_QUEUED_INPUT_BYTES`, in `src/streaming/session.rs`; each queued message also costs 64 bytes), because the child is not reading stdin | That message is dropped, and the client that sent it gets an `error` with code `input_dropped`, at most one per second. The connection stays open |
 | Session has no PTY writer | That message is dropped; the connection stays open (see below) |
 
 Cap values are in the [SECURITY.md Resource Limits Reference](SECURITY.md#resource-limits-reference).

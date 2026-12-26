@@ -1716,13 +1716,12 @@ sections; the numbers live here.
 | `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:53` | Bytes of a request head read ahead of the WebSocket handshake. |
 | `MAX_HEAD_READS` | 512 | `src/streaming/server/verify.rs:56` | Reads that request head may arrive in. |
 | `MAX_CELL_BORDER_FEATURES_BYTES` | `crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES` | `src/streaming/session.rs:29` | Bytes of a cell_border_support feature list the server parses. |
-| `INPUT_QUEUE_MESSAGES` | 256 | `src/streaming/session.rs:42` | Client input chunks queued per session pending write to the PTY. |
-| `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:51` | Client input bytes queued per session pending write to the PTY. |
-| `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:56` | Graphics frames replayed to one client in the connect handshake. |
-| `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:62` | Aggregate replay payload bytes carried in one connect handshake. |
-| `MAX_IDENTITY_CHANGES` | 4 | `src/streaming/session.rs:113` | viewer_identity changes accepted from one connection. |
-| `RING_IMAGE_BYTES` | 256 KiB | `src/streaming/session.rs:118` | Largest image payload held in a session's broadcast ring itself. |
-| `PARKED_IMAGE_BYTES` | 64 MiB | `src/streaming/session.rs:121` | Image bytes a session keeps for viewers that have not read them yet. |
+| `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:49` | Client input bytes queued per session pending write to the PTY. |
+| `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:58` | Graphics frames replayed to one client in the connect handshake. |
+| `MAX_CONNECT_REPLAY_BYTES` | 8 MiB | `src/streaming/session.rs:64` | Aggregate replay payload bytes carried in one connect handshake. |
+| `MAX_IDENTITY_CHANGES` | 4 | `src/streaming/session.rs:115` | viewer_identity changes accepted from one connection. |
+| `RING_IMAGE_BYTES` | 256 KiB | `src/streaming/session.rs:120` | Largest image payload held in a session's broadcast ring itself. |
+| `PARKED_IMAGE_BYTES` | 64 MiB | `src/streaming/session.rs:123` | Image bytes a session keeps for viewers that have not read them yet. |
 
 <!-- caps-table:end -->
 
