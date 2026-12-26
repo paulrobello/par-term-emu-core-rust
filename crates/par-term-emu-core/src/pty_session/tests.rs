@@ -3693,3 +3693,38 @@ fn spawn_reports_an_exec_that_cannot_succeed() {
         session.spawn(&script, &[&large]).expect(name);
     }
 }
+
+/// R3-110: a forked copy of the host cannot wait for the parent's child. That
+/// is not an exit.
+#[cfg(unix)]
+#[test]
+fn a_forked_process_does_not_report_a_live_child_as_exited() {
+    let mut session = PtySession::new(80, 24, 100);
+    session
+        .spawn("/bin/sh", &["-c", "exec sleep 30"])
+        .expect("spawn");
+
+    // SAFETY: the child only polls the session and calls `_exit`; the parent
+    // bounds its lifetime below.
+    let forked = unsafe { libc::fork() };
+    assert!(forked >= 0, "fork failed");
+    if forked == 0 {
+        let claimed = !matches!(session.try_wait(), Err(_));
+        // SAFETY: terminates the forked child without running test teardown.
+        unsafe { libc::_exit(i32::from(claimed)) };
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut status = 0;
+    // SAFETY: `forked` is this test's own child and `status` is a live local.
+    while unsafe { libc::waitpid(forked, &mut status, libc::WNOHANG) } == 0 {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: as above; the child is still unreaped.
+            unsafe { libc::kill(forked, libc::SIGKILL) };
+            panic!("the forked child hung");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(libc::WEXITSTATUS(status), 0, "the fork reported an exit");
+    assert_eq!(session.try_wait().expect("try_wait"), None);
+}

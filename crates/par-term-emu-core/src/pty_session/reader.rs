@@ -347,7 +347,7 @@ impl Applier {
                 // lock order deadlock-free.
                 #[cfg(unix)]
                 if let (Some(pid), Some(record)) = (self.child_pid, self.reaped.try_lock()) {
-                    if record.is_none() && still_our_child(pid) {
+                    if record.is_none() && still_our_child(pid, std::process::id()) {
                         #[cfg(test)]
                         self.signals_sent.fetch_add(1, Ordering::SeqCst);
                         // Current dimensions, not stale captured values

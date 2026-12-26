@@ -360,12 +360,14 @@ fn exit_code_of(child: &mut (dyn Child + Send + Sync), status: &portable_pty::Ex
 const UNKNOWN_EXIT_CODE: i32 = 0;
 
 /// Whether `err` says the child is gone, though this session did not reap it.
-fn reaped_elsewhere(err: &std::io::Error) -> bool {
+/// A forked copy of the host gets the same error for a child that is alive:
+/// only `owner`, the process that spawned it, can tell.
+fn reaped_elsewhere(err: &std::io::Error, owner: u32) -> bool {
     #[cfg(unix)]
-    return err.raw_os_error() == Some(libc::ECHILD);
+    return err.raw_os_error() == Some(libc::ECHILD) && std::process::id() == owner;
     #[cfg(not(unix))]
     {
-        let _ = err;
+        let _ = (err, owner);
         false
     }
 }
@@ -375,11 +377,12 @@ fn reaped_elsewhere(err: &std::io::Error) -> bool {
 fn reaped_code(
     child: &mut (dyn Child + Send + Sync),
     waited: std::io::Result<Option<portable_pty::ExitStatus>>,
+    owner: u32,
 ) -> std::io::Result<Option<i32>> {
     match waited {
         Ok(Some(status)) => Ok(Some(exit_code_of(child, &status))),
         Ok(None) => Ok(None),
-        Err(e) if reaped_elsewhere(&e) => Ok(Some(UNKNOWN_EXIT_CODE)),
+        Err(e) if reaped_elsewhere(&e, owner) => Ok(Some(UNKNOWN_EXIT_CODE)),
         Err(e) => Err(e),
     }
 }
@@ -389,15 +392,16 @@ fn reaped_code(
 /// another process's. portable-pty's own `kill` goes on to SIGKILL when its
 /// wait fails.
 #[cfg(unix)]
-fn kill_child(child: &mut (dyn Child + Send + Sync)) -> std::io::Result<()> {
-    let Some(pid) = child.process_id() else {
+fn kill_child(child: &mut (dyn Child + Send + Sync), owner: u32) -> std::io::Result<()> {
+    // A forked copy of the host cannot wait for the child to check on it.
+    let Some(pid) = child.process_id().filter(|_| std::process::id() == owner) else {
         return child.kill();
     };
     for signal in [libc::SIGHUP, libc::SIGKILL] {
         match child.try_wait() {
             Ok(None) => {}
             Ok(Some(_)) => return Ok(()),
-            Err(e) if reaped_elsewhere(&e) => return Ok(()),
+            Err(e) if reaped_elsewhere(&e, owner) => return Ok(()),
             Err(e) => return Err(e),
         }
         // SAFETY: `kill(2)` has no memory-safety preconditions, and the wait
@@ -420,14 +424,14 @@ fn kill_child(child: &mut (dyn Child + Send + Sync)) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn kill_child(child: &mut (dyn Child + Send + Sync)) -> std::io::Result<()> {
+fn kill_child(child: &mut (dyn Child + Send + Sync), _owner: u32) -> std::io::Result<()> {
     child.kill()
 }
 
 /// Kill and reap a child whose session never finished starting, so a failed
 /// `spawn()` leaves no orphan. Best effort: the child may already be gone.
 fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
-    let _ = kill_child(child.as_mut());
+    let _ = kill_child(child.as_mut(), std::process::id());
     let _ = child.wait();
 }
 
@@ -666,7 +670,7 @@ impl PtySession {
             let mut record = self.reaped.lock();
             // Try to reap the child if it hasn't been reaped yet
             let waited = child.try_wait();
-            match reaped_code(child.as_mut(), waited) {
+            match reaped_code(child.as_mut(), waited, self.owner_pid) {
                 Ok(Some(code)) => {
                     *record = Some(code);
                     debug::log(
@@ -681,9 +685,9 @@ impl PtySession {
                         "PTY_CLEANUP",
                         "Previous child still running, killing",
                     );
-                    let _ = kill_child(child.as_mut());
+                    let _ = kill_child(child.as_mut(), self.owner_pid);
                     let waited = child.wait().map(Some);
-                    if let Ok(code) = reaped_code(child.as_mut(), waited) {
+                    if let Ok(code) = reaped_code(child.as_mut(), waited, self.owner_pid) {
                         *record = code;
                     }
                 }
@@ -1165,6 +1169,7 @@ impl PtySession {
             &mut (dyn Child + Send + Sync),
         ) -> std::io::Result<Option<portable_pty::ExitStatus>>,
     ) -> Result<Option<i32>, PtyError> {
+        let owner = self.owner_pid;
         let Some(child) = self.child.as_mut() else {
             return Err(PtyError::NotStartedError);
         };
@@ -1173,7 +1178,7 @@ impl PtySession {
             Some(code) => code,
             None => {
                 let waited = query(child.as_mut());
-                match reaped_code(child.as_mut(), waited)? {
+                match reaped_code(child.as_mut(), waited, owner)? {
                     Some(code) => {
                         *record = Some(code);
                         code
@@ -1198,7 +1203,7 @@ impl PtySession {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
         while record.is_none() {
             let waited = child.try_wait();
-            match reaped_code(child.as_mut(), waited) {
+            match reaped_code(child.as_mut(), waited, self.owner_pid) {
                 Ok(Some(code)) => *record = Some(code),
                 Ok(None) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1224,7 +1229,7 @@ impl PtySession {
                 queue.hold();
             }
             if record.is_none() {
-                if let Err(e) = kill_child(child.as_mut()) {
+                if let Err(e) = kill_child(child.as_mut(), self.owner_pid) {
                     if let Some(queue) = queue {
                         queue.release();
                     }
@@ -1239,7 +1244,7 @@ impl PtySession {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
                 while std::time::Instant::now() < deadline {
                     let waited = child.try_wait();
-                    match reaped_code(child.as_mut(), waited) {
+                    match reaped_code(child.as_mut(), waited, self.owner_pid) {
                         Ok(Some(code)) => {
                             *record = Some(code);
                             break;

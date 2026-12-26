@@ -462,7 +462,11 @@ pub fn pixel_extent(cells: u16, cell_px: u16) -> u16 {
 /// process: the kernel does where SIGCHLD is ignored. `WNOWAIT` leaves the
 /// status for the session.
 #[cfg(unix)]
-pub(super) fn still_our_child(pid: u32) -> bool {
+pub(super) fn still_our_child(pid: u32, owner: u32) -> bool {
+    // A forked copy of the host cannot ask.
+    if std::process::id() != owner {
+        return true;
+    }
     // SAFETY: an all-zero `siginfo_t` is valid and `waitid` only writes it.
     let failed = unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
@@ -955,7 +959,10 @@ impl PtySession {
         if record.is_some() {
             return Ok(());
         }
-        if let Some(pid) = self.child_pid.filter(|&pid| still_our_child(pid)) {
+        if let Some(pid) = self
+            .child_pid
+            .filter(|&pid| still_our_child(pid, self.owner_pid))
+        {
             #[cfg(test)]
             if self
                 .fail_next_resize_step
