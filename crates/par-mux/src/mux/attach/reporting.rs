@@ -121,15 +121,20 @@ impl Reporting {
 
     /// What to write after the replay of a pane returned to, now tracked by
     /// `new`. Flags are pushed, since the switch away popped the host's stack
-    /// and the application's own pop must still end at none.
-    pub(super) fn restore(&mut self, new: &par_term_emu_core::terminal::Terminal) -> Vec<u8> {
+    /// and the application's own pop must still end at none. `keyboard` is
+    /// false when the replay reply named the keyboard state itself.
+    pub(super) fn restore(
+        &mut self,
+        new: &par_term_emu_core::terminal::Terminal,
+        keyboard: bool,
+    ) -> Vec<u8> {
         let Some(Hidden { emulator, modes }) = self.returning.take() else {
             return Vec::new();
         };
         let old = emulator.terminal();
         let mut out = modes.restore();
         out.extend_from_slice(&colors(old));
-        if old.is_alt_screen_active() == new.is_alt_screen_active() {
+        if keyboard && old.is_alt_screen_active() == new.is_alt_screen_active() {
             out.extend_from_slice(&pushed_flags(old.keyboard_flags()));
             if old.modify_other_keys_mode() != 0 {
                 let mode = old.modify_other_keys_mode();

@@ -727,6 +727,13 @@ impl PaneRenderer {
         self.frames.dirty = true;
     }
 
+    /// The keyboard state `pane`'s replay reply named.
+    pub(crate) fn set_pane_replay_keyboard(&mut self, pane: u32, keyboard: Option<(u16, u8)>) {
+        if let Some(emulator) = self.emulators.get_mut(&pane) {
+            emulator.set_replay_keyboard(keyboard);
+        }
+    }
+
     /// Put `pane`'s emulator on the daemon pane's resize reflow mode
     /// (ENH-045): `on` when the pane's replay reply carried `reflow=1`.
     /// From then on an in-place re-fit moves the emulator's lines the way

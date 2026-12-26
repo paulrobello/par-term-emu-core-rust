@@ -7,6 +7,11 @@ use super::*;
 /// Serve one connection answering the pane replay with `SEED` and the
 /// scripted closing flags (`None`: a pre-fence daemon, plain `1`).
 fn serve_with_fence(stream: crate::mux::LocalStream, generation: Option<u64>) {
+    let flags = generation.map_or_else(|| "1".to_string(), |g| format!("1 gen={g}"));
+    serve_with_flags(stream, flags);
+}
+
+fn serve_with_flags(stream: crate::mux::LocalStream, flags: String) {
     use interprocess::TryClone as _;
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
@@ -24,7 +29,6 @@ fn serve_with_fence(stream: crate::mux::LocalStream, generation: Option<u64>) {
         }
         number += 1;
         let block = if trimmed.starts_with("refresh-client -t %0") && !trimmed.contains("-C") {
-            let flags = generation.map_or_else(|| "1".to_string(), |g| format!("1 gen={g}"));
             crate::mux::emit_block_flags(number, "\x1b[1;1HSEED", true, &flags)
         } else {
             emit_block(number, "", true)
@@ -169,4 +173,30 @@ fn output_ahead_of_the_respawn_notification_is_not_lost() {
     assert_eq!(session.output_fence, Some(1));
     assert!(session.handle_event(&output(b"+NEXT", Some(2)), &mut dirty));
     assert_eq!(row0(&session), "SEED+NEXT");
+}
+
+/// Passthrough sets the host up with the keyboard state the reply names, on
+/// an attach that has seen none of the pane's output.
+#[test]
+fn a_resync_gives_the_host_the_replys_keyboard_state() {
+    let path = test_socket("pt-keys");
+    let _ = std::fs::remove_file(&path);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    std::thread::spawn(move || {
+        if let Ok(stream) = listener.accept() {
+            serve_with_flags(stream, "1 gen=1 kbd=1 mok=2".to_string());
+        }
+    });
+    let conn = conn::AttachConn::connect(&path).expect("connect");
+    let mut session = passthrough_session(conn, "@0", "%0");
+    HOST_BYTES.with_borrow_mut(Vec::clear);
+    session.resync();
+    let host = HOST_BYTES.with_borrow(|host| String::from_utf8_lossy(host).into_owned());
+    assert!(host.contains("\x1b[>1u"), "{host:?}");
+    assert!(host.contains("\x1b[>4;2m"), "{host:?}");
+    let shadow = session.emulator.terminal();
+    assert_eq!(
+        (shadow.keyboard_flags(), shadow.modify_other_keys_mode()),
+        (1, 2)
+    );
 }

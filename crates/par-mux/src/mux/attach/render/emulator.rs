@@ -26,6 +26,9 @@ pub struct PaneEmulator {
     /// History rows the resizes pushed under the scroll hold, for the next
     /// replay to report with its own.
     resize_pushed: usize,
+    /// The keyboard state the next replay's reply names, over the one this
+    /// mirror tracked.
+    replay_keyboard: Option<(u16, u8)>,
     /// Read a `t=t` image file and leave it: another terminal draws it.
     retain_temp_files: bool,
 }
@@ -44,6 +47,7 @@ impl PaneEmulator {
             hold_scroll: false,
             resized: false,
             resize_pushed: 0,
+            replay_keyboard: None,
             retain_temp_files: false,
         }
     }
@@ -79,6 +83,10 @@ impl PaneEmulator {
     /// The emulator's grid state.
     pub fn terminal(&self) -> &Terminal {
         &self.term
+    }
+
+    pub(crate) fn terminal_mut(&mut self) -> &mut Terminal {
+        &mut self.term
     }
 
     /// The client-side scroll offset (0 = live bottom).
@@ -169,11 +177,13 @@ impl PaneEmulator {
         let mut old = std::mem::replace(&mut self.term, term);
         self.hold_scroll = false;
         self.feed(bytes);
-        // A replay carries no keyboard reporting. Leaving the alternate
-        // screen drops it, as in the pane's own terminal. The flags go back
-        // as a push, so that the application's pop still ends at none.
-        if !was_alt || self.term.is_alt_screen_active() {
-            let (flags, modify_other_keys) = keys;
+        // A replay carries no keyboard reporting: the reply's flags name it.
+        // Without them, leaving the alternate screen drops it, as in the
+        // pane's own terminal. The flags go back as a push, so that the
+        // application's pop still ends at none.
+        let named = self.replay_keyboard.take();
+        if named.is_some() || !was_alt || self.term.is_alt_screen_active() {
+            let (flags, modify_other_keys) = named.unwrap_or(keys);
             self.term
                 .process(&crate::mux::attach::reporting::pushed_flags(flags));
             self.term.set_modify_other_keys_mode(modify_other_keys);
@@ -198,6 +208,11 @@ impl PaneEmulator {
         };
         self.scroll = (scroll + grew).saturating_sub(shrank).min(now);
         grew + resize_pushed
+    }
+
+    /// The keyboard state the replay about to be fed came with.
+    pub(crate) fn set_replay_keyboard(&mut self, keyboard: Option<(u16, u8)>) {
+        self.replay_keyboard = keyboard;
     }
 
     /// Scroll this pane's client-side view by `delta` lines (positive =

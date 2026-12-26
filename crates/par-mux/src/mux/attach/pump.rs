@@ -95,22 +95,50 @@ impl Session {
             render::PaneEmulator::shadow(shadow_cols, shadow_rows),
         );
         self.emulator.feed(&bytes);
-        // A dead process's reporting was taken back at its exit.
-        let keys = if resized && self.exited.is_none() {
-            super::keyboard_restore(old.terminal(), self.emulator.terminal())
-        } else {
-            Vec::new()
-        };
-        // The host kept its own stack across the redraw; the shadow starts
-        // one, so the application's pop finds the same there.
-        if !keys.is_empty() {
+        // The reply names the pane's keyboard state. A daemon that does not
+        // say leaves what this client tracked.
+        let keys = if let Some((flags, modify_other_keys)) = reply.keyboard {
+            // The flags the old shadow holds are on the host already: set
+            // those, and push where it holds none, so that the
+            // application's pop still ends at none.
+            let had = (
+                old.terminal().keyboard_flags(),
+                old.terminal().modify_other_keys_mode(),
+            );
+            let mut keys = if had.0 == 0 {
+                reporting::pushed_flags(flags)
+            } else {
+                format!("\x1b[={flags};1u").into_bytes()
+            };
+            if modify_other_keys != 0 || had.1 != 0 {
+                keys.extend_from_slice(format!("\x1b[>4;{modify_other_keys}m").as_bytes());
+            }
+            self.emulator.feed(&reporting::pushed_flags(flags));
             self.emulator
-                .feed(&reporting::pushed_flags(old.terminal().keyboard_flags()));
-        }
-        self.emulator.feed(&keys);
+                .terminal_mut()
+                .set_modify_other_keys_mode(modify_other_keys);
+            keys
+        } else {
+            // A dead process's reporting was taken back at its exit.
+            let keys = if resized && self.exited.is_none() {
+                super::keyboard_restore(old.terminal(), self.emulator.terminal())
+            } else {
+                Vec::new()
+            };
+            // The host kept its own stack across the redraw; the shadow
+            // starts one, so the application's pop finds the same there.
+            if !keys.is_empty() {
+                self.emulator
+                    .feed(&reporting::pushed_flags(old.terminal().keyboard_flags()));
+            }
+            self.emulator.feed(&keys);
+            keys
+        };
         // The host kept the pane's colors across the redraw.
         self.emulator.feed(&reporting::colors(old.terminal()));
-        let returned = self.reporting.restore(self.emulator.terminal());
+        let returned = self
+            .reporting
+            .restore(self.emulator.terminal(), reply.keyboard.is_none());
         self.emulator.feed(&returned);
         self.note_host_tabs();
         // The reply's export-time generation fences the pane's feed (card
