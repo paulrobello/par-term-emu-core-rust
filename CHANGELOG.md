@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an error. It used to panic at startup.
 - Streaming: CSP connect origins that name no host are refused at startup: a
   bare `*`, underscores, empty labels and malformed IPv6 literals.
-- par-mux: killing a pane, and stopping the daemon, ends the pane's whole process
-  group, a `nohup` child in it included. A job an interactive shell put in its
+- par-mux on Unix: killing a pane, and stopping the daemon, ends the pane's whole
+  process group, a `nohup` child in it included. A job an interactive shell put in its
   own group survives.
 - par-mux: `send-keys` without `-l`, `-H` or `--` refuses a leading `-N`, `-X`,
   `-R`, `-K`, `-F`, `-M` or `-c` instead of typing it.
@@ -60,8 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `the session's command could not be started` where that is the reason, and
   a server shutdown closes viewers with status 1001.
 - Streaming: a `--preset` command takes arguments, and `--macro-file` playback
-  uses the recorded terminal size and environment variables, except those that
-  change what the loader or shell runs.
+  uses the recorded environment variables, except those that change what the
+  loader or shell runs, and the recorded terminal size when no size is given.
 - par-mux: `load-layout` changes nothing when a stored pane cannot start beside
   live ones, `--restart` refuses an unusable state directory without stopping
   the daemon, and `--list-servers`, `--help` and `--version` exit 2 when their

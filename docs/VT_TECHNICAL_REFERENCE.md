@@ -1355,7 +1355,7 @@ The following is specific to this terminal and not part of the protocol.
 | Direct | `t=d` | Data in the escape sequence (default) |
 | File | `t=f` | Load from file path (requires file-media mode `all`; refused by default) |
 | Temporary File | `t=t` | Load from temporary file (default mode: spec-named temp files only) |
-| Shared Memory | `t=s` | Load from a shared memory object |
+| Shared Memory | `t=s` | Not supported; the image is refused |
 
 #### Parameters
 
