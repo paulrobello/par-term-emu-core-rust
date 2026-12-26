@@ -225,11 +225,6 @@ PROBES: dict[str, Probe] = {
         lambda t: t.set_tmux_control_mode(True),
         lambda t: t.is_tmux_control_mode(),
     ),
-    # xterm keeps tab stops across RIS.
-    "set_tab_stop": (
-        lambda t: t.set_tab_stop(3),
-        lambda t: t.get_tab_stops(),
-    ),
 }
 
 # no comparable Python getter; the named Rust test asserts it survives
@@ -243,6 +238,7 @@ RUST_COVERED: dict[str, str] = {
 # program-visible state RIS resets by design
 VT_STATE: dict[str, str] = {
     "set_title": "OSC 0/2 title",
+    "set_tab_stop": "HTS/TBC; xterm resets the stops on RIS",
     "set_cursor_style": "DECSCUSR",
     "set_bracketed_paste": "DECSET 2004",
     "set_focus_tracking": "DECSET 1004",

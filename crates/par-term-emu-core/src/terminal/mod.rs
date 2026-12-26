@@ -1637,9 +1637,6 @@ impl Terminal {
         // Carried into the new grids below (ENH-025).
         let max_gen = self.grid.generation().max(self.alt_grid.generation());
 
-        // xterm keeps user-configured tab stops across RIS.
-        let tab_stops = self.tab_stops.clone();
-
         // The screens are blanked in place: building new ones for every RIS
         // costs time in proportion to the screen size.
         let grid = std::mem::replace(&mut self.grid, Grid::new(0, 0, 0));
@@ -1744,7 +1741,6 @@ impl Terminal {
         // The new grids' counters start at zero; raising them to the old
         // maximum keeps the reset screen dirty for every consumer (ENH-025).
         *self = fresh;
-        self.tab_stops = tab_stops;
         self.wire_output_budget();
 
         self.grid.raise_generation(max_gen);
