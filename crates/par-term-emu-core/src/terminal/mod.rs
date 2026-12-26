@@ -1525,6 +1525,7 @@ impl Terminal {
     /// original early return when data is being buffered for synchronized-
     /// update coalescing rather than parsed immediately.
     fn process_internal(&mut self, data: &[u8]) -> bool {
+        self.charset_state.rep_cells = 0;
         if self.recording_state.is_recording.load(Ordering::SeqCst) {
             self.record_event(RecordingEventType::Output, data.to_vec());
         }
@@ -1676,6 +1677,8 @@ impl Terminal {
 
         std::mem::swap(&mut fresh.host, &mut self.host);
         fresh.apply_host_config();
+        // RIS is output too: it must not refill the read's REP budget.
+        fresh.charset_state.rep_cells = self.charset_state.rep_cells;
 
         // Security policy survives; the in-flight OSC-guard fields reset
         // with the parser state they track.

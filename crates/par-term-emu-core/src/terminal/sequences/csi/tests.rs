@@ -1562,3 +1562,32 @@ fn wide_rep_is_capped_in_cells_and_matches_printing() {
         }
     }
 }
+
+/// R3-098: the REP cells one read can print are bounded however many
+/// sequences it holds, RIS included. Over the budget a REP still fills a row,
+/// and the next read starts afresh.
+#[test]
+fn rep_output_is_bounded_per_read() {
+    use crate::terminal::Terminal;
+    let (cols, rows) = (40, 12);
+    for c in ["a", "\u{65e5}"] {
+        let mut term = Terminal::with_scrollback(cols, rows, 100_000);
+        term.process(format!("{c}\x1b[65535b").repeat(1000).as_bytes());
+        // Four screenfuls, then a row for each of the 1000 sequences.
+        let lines = term.grid().scrollback_len();
+        assert!(lines <= 4 * rows + 1100, "{c}: {lines}");
+
+        // RIS does not refill the budget.
+        term.process(format!("{}\x1bc{c}\x1b[65535b", "a\x1b[65535b".repeat(10)).as_bytes());
+        assert_eq!(term.grid().row_text(2).trim_end(), "", "{c}");
+
+        for process in [
+            Terminal::process as fn(&mut Terminal, &[u8]),
+            |term, data| term.apply_actions(crate::terminal::action::parse_to_actions(data)),
+        ] {
+            term.process("a\x1b[65535b".repeat(10).as_bytes());
+            process(&mut term, format!("\x1bc{c}\x1b[65535b").as_bytes());
+            assert_ne!(term.grid().row_text(rows - 1).trim_end(), "", "{c}");
+        }
+    }
+}

@@ -530,7 +530,15 @@ pub(crate) struct CharsetState {
     /// Every other parser callback clears it, as in xterm.js, so REP only
     /// repeats a character it directly follows.
     pub(crate) rep_char: Option<char>,
+    /// Cells REP has printed since the last read began (see
+    /// [`REP_SCREENFULS_PER_READ`]). RIS keeps it.
+    pub(crate) rep_cells: usize,
 }
+
+/// How many screens of cells the REP sequences of one read may print between
+/// them; past that each one still fills up to a row. A few bytes ask for a
+/// whole screen, and the read is parsed under the terminal lock.
+pub(crate) const REP_SCREENFULS_PER_READ: usize = 4;
 
 impl Default for CharsetState {
     fn default() -> Self {
@@ -539,6 +547,7 @@ impl Default for CharsetState {
             g1_charset: Charset::Ascii,
             active_g: 0,
             rep_char: None,
+            rep_cells: 0,
         }
     }
 }
