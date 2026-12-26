@@ -2345,11 +2345,12 @@ fn dynamic_color_reset_restores_the_hosts_colors_or_the_built_ins() {
     let mut plain = Terminal::new(80, 24);
     plain.process(set);
     plain.process(reset);
-    let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
-    assert_eq!(
-        colors(&plain),
-        (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in)
-    );
+    // What a terminal that was never told a colour has, so reset cells and
+    // the pen stay default (R3-034).
+    assert_eq!(colors(&plain), colors(&Terminal::new(80, 24)));
+    plain.process(b"x\r\n");
+    let restore = plain.export_screen_restore_sequence();
+    assert!(!restore.contains("38;2;"), "{restore:?}");
 
     let mut themed = Terminal::new(80, 24);
     let theme = (

@@ -988,9 +988,9 @@ mod tests {
     /// ARC-101 limit, pinned: "default" is recognized by value, because a
     /// cell stores the color SGR 0/39/49 copied, not a "default" marker.
     /// A cell written under an earlier OSC 10 keeps that color and loses
-    /// the default flag once OSC 10 changes again. OSC 110 stores an RGB
-    /// default, so a bold default cell written before it (Named White)
-    /// stays bright, while one written after it is not brightened.
+    /// the default flag once OSC 10 changes again. OSC 110 without a host
+    /// colour returns to a new terminal's default, so bold default cells
+    /// written before and after it look the same (R3-034).
     #[test]
     fn resolve_cell_colors_default_is_recognized_by_value() {
         let mut term = create_test_terminal();
@@ -1014,16 +1014,10 @@ mod tests {
         let b = term.active_grid().get(0, 0).expect("cell").clone();
         let c = term.active_grid().get(1, 0).expect("cell").clone();
         let bright_white = term.get_ansi_palette()[15].to_rgb();
-        let before = term.resolve_cell_colors(&b);
-        assert!(before.default_fg);
-        assert_eq!(
-            before.fg,
-            (0xE5, 0xE5, 0xE5),
-            "the default is now Rgb, which bold brightening leaves alone"
-        );
-        let after = term.resolve_cell_colors(&c);
-        assert!(after.default_fg);
-        assert_eq!(after.fg, (0xE5, 0xE5, 0xE5));
-        assert_ne!(before.fg, bright_white);
+        for cell in [&b, &c] {
+            let got = term.resolve_cell_colors(cell);
+            assert!(got.default_fg);
+            assert_eq!(got.fg, bright_white);
+        }
     }
 }

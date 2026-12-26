@@ -1607,14 +1607,17 @@ mod retarget_tests {
         }
         assert!(told, "a message viewer is told the badge is gone");
 
-        let built_in = Color::Rgb(0xE5, 0xE5, 0xE5);
-        let plain = (built_in, Color::Rgb(0x14, 0x19, 0x1E), built_in);
         let colors = |term: &Terminal| (term.default_fg(), term.default_bg(), term.cursor_color());
+        // A new terminal's, so reset cells and the pen stay default (R3-034).
+        let plain = colors(&Terminal::new(80, 24));
         let mirror = link.terminal.read();
         assert_eq!(mirror.badge_format(), None, "mirror badge");
         assert_eq!(colors(&mirror), plain, "mirror");
         assert_eq!(colors(&viewer.screen), plain, "viewer");
         assert_eq!(viewer.screen.badge_format(), None, "viewer badge");
+        let restore = mirror.export_screen_restore_sequence();
+        assert!(!restore.contains("38;2;"), "{restore:?}");
+        assert!(!restore.contains("48;2;"), "{restore:?}");
         assert_eq!(themed.screen.default_fg(), Color::Rgb(9, 8, 7));
         assert_eq!(themed.screen.default_bg(), Color::Rgb(6, 5, 4));
         assert_eq!(themed.screen.cursor_color(), Color::Rgb(3, 2, 1));
