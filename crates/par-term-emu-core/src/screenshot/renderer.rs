@@ -831,8 +831,21 @@ impl Renderer {
         grid: &Grid,
         clip_bottom: u32,
     ) -> ScreenshotResult<()> {
-        // Get line text first
-        let line_text = grid.row_text(row);
+        // Get line text first. A concealed cell is shaped as blank, or its
+        // combining marks would land on the next column and be drawn.
+        let mut line_text = String::new();
+        for cell in (0..grid.cols()).filter_map(|col| grid.get(col, row)) {
+            if cell.flags.wide_char_spacer() {
+                continue;
+            }
+            if !cell.flags.hidden() {
+                cell.push_grapheme(&mut line_text);
+            } else if cell.flags.wide_char() {
+                line_text.push_str("  ");
+            } else {
+                line_text.push(' ');
+            }
+        }
         if line_text.is_empty() {
             return Ok(());
         }

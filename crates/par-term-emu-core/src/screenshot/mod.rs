@@ -2,8 +2,8 @@
 //!
 //! [`render_terminal`] and [`save_terminal`] render a [`Terminal`]'s grid,
 //! cursor, cell borders and inline graphics to PNG, JPEG, SVG or BMP with
-//! embedded fonts. SVG output carries the text only, without the cursor,
-//! borders or graphics.
+//! embedded fonts. SVG output carries the text and the cell backgrounds,
+//! without the cursor, borders or graphics.
 
 mod config;
 mod error;
@@ -82,7 +82,8 @@ fn render_raster(
 
     // SVG doesn't support cursor, borders or sixel rendering yet
     if config.format == ImageFormat::Svg {
-        return formats::svg::encode(grid, config.font_size, config.padding_px);
+        let background = config.background_color.unwrap_or((0, 0, 0));
+        return formats::svg::encode(grid, config.font_size, config.padding_px, background);
     }
 
     // Raster formats (PNG, JPEG, BMP)
@@ -293,6 +294,25 @@ mod tests {
 #[cfg(test)]
 mod bounds_tests {
     use super::*;
+
+    /// A row with a flag is shaped as a whole, so a font ligature could give
+    /// a visible cell a glyph that depends on its concealed neighbour.
+    #[test]
+    fn a_shaped_row_draws_nothing_of_a_concealed_cell() {
+        let render = |input: &str| {
+            let mut term = Terminal::new(20, 2);
+            term.process(input.as_bytes());
+            render_terminal(&term, ScreenshotConfig::default(), 0).unwrap()
+        };
+        let flag = "\u{1F1FA}\u{1F1F8}";
+        for (concealed, visible) in [("-", ">"), ("=", "="), ("!", "="), ("e\u{301}", "x")] {
+            let hidden = render(&format!("{flag} \x1b[8m{concealed}\x1b[0m{visible}"));
+            assert!(
+                hidden == render(&format!("{flag}  {visible}")),
+                "{concealed:?} shows beside {visible:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_graphic_spanning_billions_of_rows_renders() {
