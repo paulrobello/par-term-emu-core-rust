@@ -76,3 +76,21 @@ fn an_image_leaving_a_screen_with_no_history_is_dropped() {
         assert!(term.all_graphics().is_empty(), "resize {resize}");
     }
 }
+
+#[test]
+fn inserted_and_deleted_lines_take_their_images() {
+    for (seq, expected) in [
+        ("\x1b[2;1H\x1b[L", vec![4]),
+        ("\x1b[2;1H\x1b[M", vec![2]),
+        ("\x1b[2;1H\x1b[5L", vec![]),
+        ("\x1b[4;1H\x1b[M", vec![]),
+        ("\x1b[H\x1b[5M", vec![]),
+        ("\x1b[5;1H\x1b[M", vec![3]),
+    ] {
+        let mut term = marked();
+        term.process(seq.as_bytes());
+        assert_eq!(rows(&term), expected, "{seq:?}");
+        assert_eq!(text_rows(&term, 'B'), expected, "{seq:?}");
+        assert_eq!(term.scrollback_graphics_count(), 0, "{seq:?}");
+    }
+}
