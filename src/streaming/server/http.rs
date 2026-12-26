@@ -710,6 +710,17 @@ impl StaticHostGuard {
     }
 }
 
+/// The host the request names: `Host`, or the URI authority HTTP/2 puts in
+/// its place. A `Host` that is not text is named, and allowed by no list.
+#[cfg(feature = "streaming")]
+fn guarded_host<'a>(
+    headers: &'a axum::http::HeaderMap,
+    uri: &'a axum::http::Uri,
+) -> Option<&'a str> {
+    super::page_session::request_authority(headers, uri)
+        .or_else(|| headers.contains_key(axum::http::header::HOST).then_some(""))
+}
+
 /// Reject static-route requests whose Host header is not in the loopback
 /// allowlist (SEC-003). Layered around the static fallback only; the API
 /// routes keep their own auth and origin checks.
@@ -721,11 +732,7 @@ pub(super) async fn static_host_guard_middleware(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let host = req
-        .headers()
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if !guard.allows(host) {
+    if !guard.allows(guarded_host(req.headers(), req.uri())) {
         return (axum::http::StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }
     next.run(req).await
@@ -1286,6 +1293,7 @@ pub(super) async fn ws_handler(
 /// Sessions list HTTP handler
 #[cfg(feature = "streaming")]
 pub(super) async fn sessions_handler(
+    uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
     axum::extract::State(server): axum::extract::State<Arc<StreamingServer>>,
 ) -> impl axum::response::IntoResponse {
@@ -1303,7 +1311,7 @@ pub(super) async fn sessions_handler(
     // is told apart only by its Host. With auth configured the Host is left
     // alone, for proxies that forward their public one.
     let authenticated = server.config.api_key.is_some() || server.config.http_basic_auth.is_some();
-    let host = headers.get("host").and_then(|v| v.to_str().ok());
+    let host = guarded_host(&headers, &uri);
     if !authenticated && !StaticHostGuard::from_bind_addr(&server.addr).allows(host) {
         return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }

@@ -1222,3 +1222,37 @@ async fn a_proxied_page_login_opens_the_websocket() {
     let (head, _) = open(&running, ws).await;
     assert_eq!(status(&head), "101", "{head}");
 }
+
+/// R3-073: HTTP/2 names the host in `:authority`, which the guard must read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_requests_are_held_to_the_host_guard() {
+    use tower::ServiceExt;
+    let running = start(|_| {});
+    let app = running.server.build_http_app();
+    for path in ["/sessions", "/a.js"] {
+        for (host, expected) in [
+            ("attacker.example", 403),
+            ("127.0.0.1", 200),
+            ("localhost", 200),
+        ] {
+            let request = axum::http::Request::builder()
+                .version(axum::http::Version::HTTP_2)
+                .uri(format!("http://{host}:{}{path}", running.port))
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("infallible");
+            assert_eq!(response.status().as_u16(), expected, "{host} {path}");
+        }
+        // A Host that is there but unreadable is not a missing one.
+        let request = axum::http::Request::builder()
+            .uri(path)
+            .header(
+                "host",
+                axum::http::HeaderValue::from_bytes(b"\xe9.example").expect("header"),
+            )
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 403, "non-ASCII {path}");
+    }
+}

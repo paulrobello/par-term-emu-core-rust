@@ -166,10 +166,10 @@ fn split_authority(authority: &str) -> Option<(&str, Option<u16>)> {
 /// The host and port the client addressed: `Host`, or the URI authority that
 /// replaces it on HTTP/2.
 pub(super) fn request_authority<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
-    headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()))
+    match headers.get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => uri.authority().map(|a| a.as_str()),
+    }
 }
 
 /// Cookies are shared between the ports of a host, so the name carries it.
