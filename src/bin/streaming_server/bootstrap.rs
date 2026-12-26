@@ -990,8 +990,8 @@ fn looks_like_hash(s: &str) -> bool {
         || s.starts_with("{SHA}")
 }
 
-/// True if `s` reads as a `crypt`-style hash (`$id$...`) or a `user:hash`
-/// line. Only decides whether to warn: such a value may be a real password.
+/// True if `s` reads as a `crypt`-style hash (`$id$...`), an LDAP-style
+/// `{SCHEME}...` value or a `user:hash` line. Only decides whether to warn: such a value may be a real password.
 fn resembles_hash(s: &str) -> bool {
     let crypt = |s: &str| {
         s.strip_prefix('$')
@@ -1000,9 +1000,20 @@ fn resembles_hash(s: &str) -> bool {
                 !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
     };
+    let braced = |s: &str| {
+        s.strip_prefix('{')
+            .and_then(|rest| rest.split_once('}'))
+            .is_some_and(|(scheme, _)| {
+                !scheme.is_empty()
+                    && scheme
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
     crypt(s)
+        || braced(s)
         || s.split_once(':')
-            .is_some_and(|(_, hash)| crypt(hash) || looks_like_hash(hash))
+            .is_some_and(|(_, hash)| crypt(hash) || braced(hash) || looks_like_hash(hash))
 }
 
 /// True if `s` carries a bcrypt prefix (the set `verify_htpasswd_hash` accepts).
@@ -1296,10 +1307,22 @@ mod tests {
 
     #[test]
     fn only_hash_shapes_are_warned_about() {
-        for shaped in ["$6$salt$digest", "$2x$05$x", "admin:$2y$05$x", "a:{SHA}x"] {
+        for shaped in [
+            "$6$salt$digest",
+            "$2x$05$x",
+            "admin:$2y$05$x",
+            "a:{SHA}x",
+            "{SSHA}bm90IGEgaGFzaA==",
+            "{CRYPT}x",
+            "{SHA-512}x",
+            "admin:{SSHA}x",
+        ] {
             assert!(resembles_hash(shaped), "{shaped}");
         }
-        for plain in ["secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c"] {
+        for plain in [
+            "secret", "$ecret", "pa$$word", "a:b", "$$x", "$a b$c", "{}x", "{a b}x", "{open",
+            "a{SSHA}x",
+        ] {
             assert!(!resembles_hash(plain), "{plain}");
         }
     }
