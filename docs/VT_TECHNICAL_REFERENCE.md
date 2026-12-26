@@ -1342,39 +1342,47 @@ The following is specific to this terminal and not part of the protocol.
 
 | Format | Code | Description |
 |--------|------|-------------|
-| PNG | `f=100` | PNG image data (default) |
-| RGB/RGBA | `f=24/32` | Raw RGB(A) pixel data |
+| RGBA | `f=32` | Raw 32-bit RGBA pixel data (default) |
+| RGB | `f=24` | Raw 24-bit RGB pixel data |
+| PNG | `f=100` | PNG image data |
+
+| Medium | Code | Description |
+|--------|------|-------------|
+| Direct | `t=d` | Data in the escape sequence (default) |
 | File | `t=f` | Load from file path (requires file-media mode `all`; refused by default) |
 | Temporary File | `t=t` | Load from temporary file (default mode: spec-named temp files only) |
+| Shared Memory | `t=s` | Load from a shared memory object |
 
 #### Parameters
 
+Several keys change meaning with the action. Put `a=` before them in the control list.
+
 **Image Identification:**
 - `i=<id>` - Image ID for reuse
-- `I=<placement_id>` - Placement ID (unique instance)
+- `p=<id>` - Placement ID
 
 **Dimensions:**
-- `s=<width>` - Source width in pixels
-- `v=<height>` - Source height in pixels
-- `c=<cols>` - Display width in terminal cells
-- `r=<rows>` - Display height in terminal cells
+- `s=<width>` - Image width in pixels (on `a=a`: playback state, `1` stop, `2` loading, `3` loop)
+- `v=<height>` - Image height in pixels (on `a=a`: number of plays)
+- `c=<cols>` - Display width in terminal cells (on `a=f`: base frame; on `a=a`: frame to show)
+- `r=<rows>` - Display height in terminal cells (on `a=f` and `a=a`: frame number)
+- `x=`, `y=`, `w=`, `h=` - Source rectangle in pixels
 
 **Positioning:**
-- `X=<offset>` - Left edge offset in pixels
-- `Y=<offset>` - Top edge offset in pixels
+- `X=<offset>` - Left offset in pixels (on `a=f`: composition mode, `0` alpha blend, `1` overwrite)
+- `Y=<offset>` - Top offset in pixels (on `a=f`: background color)
+- `z=<index>` - Z-index; negative draws under text (on `a=f` and `a=a`: frame gap in milliseconds)
 - `P=<parent_id>` - Parent image ID for relative positioning
 - `Q=<parent_placement>` - Parent placement ID for relative positioning
-
-**Animation:**
-- `z=<index>` - Frame index (0-based)
-- `g=<gap>` - Gap in milliseconds before next frame
-- `s=<composition>` - Composition mode (0=alpha blend, 1=overwrite)
+- `H=`, `V=` - Offset from the parent
 
 **Chunking:**
 - `m=1` - More chunks follow
 - `m=0` - Last chunk (default)
 
 **Other:**
+- `d=<letter>` - What `a=d` deletes
+- `q=<level>` - Reply suppression (`1` suppresses `OK`, `2` suppresses all replies)
 - `U=1` - Virtual placement (Unicode placeholder mode)
 - `o=z` - Compression (z=zlib)
 - `C=1` - Suppress cursor movement after display (default: cursor advances below the image)
