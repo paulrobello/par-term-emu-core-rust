@@ -3,6 +3,90 @@
 
 use super::*;
 
+/// The search `wait_for_text(scrollback=True)` repeats after each update: the
+/// history and the screen in printed order with wrapped lines joined, as
+/// `export_text()` gives them. A search after the first reads only the screen
+/// and the history added since, so its cost does not grow with the history.
+#[doc(hidden)]
+pub struct HistorySearch {
+    needle: String,
+    /// Width and lines scrolled at the last search.
+    seen: Option<(usize, usize)>,
+}
+
+impl HistorySearch {
+    pub fn new(needle: String) -> Self {
+        Self { needle, seen: None }
+    }
+
+    /// Read all of the history at the next search. A cleared and refilled
+    /// history cannot be told from one that only grew.
+    pub fn restart(&mut self) {
+        self.seen = None;
+    }
+
+    pub fn found_in(&mut self, terminal: &Terminal) -> bool {
+        let history = terminal.grid();
+        let screen = terminal.active_grid();
+        let len = history.scrollback_len();
+        let scrolled = history.total_lines_scrolled();
+        let mut from = match self.seen {
+            Some((cols, before)) if cols == history.cols() && scrolled >= before => {
+                len - (scrolled - before).min(len)
+            }
+            _ => 0,
+        };
+        self.seen = Some((history.cols(), scrolled));
+        // Back to where a match ending in the new rows could begin.
+        let mut lines = self.needle.matches('\n').count() + 1;
+        while from > 0 {
+            if !history.is_scrollback_wrapped(from - 1) {
+                if lines == 0 {
+                    break;
+                }
+                lines -= 1;
+            }
+            from -= 1;
+        }
+
+        let mut text = String::new();
+        for index in from..len {
+            let Some(cells) = history.scrollback_line_without_pad(index) else {
+                continue;
+            };
+            text.push_str(&crate::text_utils::cells_to_plain_text(cells));
+            if !history.is_scrollback_wrapped(index) {
+                end_line(&mut text);
+            }
+        }
+        // The alternate screen does not continue the history's last line.
+        if !std::ptr::eq(history, screen) && !text.is_empty() && !text.ends_with('\n') {
+            end_line(&mut text);
+        }
+        for row in 0..screen.rows() {
+            let Some(cells) = screen.row_without_pad(row) else {
+                continue;
+            };
+            text.push_str(&crate::text_utils::cells_to_plain_text(cells));
+            if row + 1 < screen.rows() && !screen.is_line_wrapped(row) {
+                end_line(&mut text);
+            }
+        }
+        text.truncate(text.trim_end_matches(is_pad).len());
+        text.contains(&self.needle)
+    }
+}
+
+fn is_pad(c: char) -> bool {
+    c.is_whitespace() && c != '\n'
+}
+
+/// Trim the line's trailing whitespace, then end it.
+fn end_line(text: &mut String) {
+    text.truncate(text.trim_end_matches(is_pad).len());
+    text.push('\n');
+}
+
 impl PtySession {
     /// Get an owned, shared handle to the underlying terminal.
     ///

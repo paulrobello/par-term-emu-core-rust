@@ -2,9 +2,9 @@
 //! terminal under the write lock, answers device queries, and fans the raw
 //! bytes out to coprocesses, the output callback, and observers.
 
-#[cfg(unix)]
-use super::send_sigwinch;
 use super::PtySession;
+#[cfg(unix)]
+use super::{send_sigwinch, still_our_child};
 use crate::debug;
 use crate::terminal::MAX_SYNC_UPDATE_AGE;
 use parking_lot::{Condvar, Mutex};
@@ -177,6 +177,30 @@ impl Applier {
         });
     }
 
+    /// Before the first read: the parser must not take this child's output
+    /// for the rest of the last child's sequence. On the reader thread,
+    /// because `spawn()` must not wait for the terminal lock.
+    fn end_inherited_input(&self) {
+        let current = self.gate.busy.lock();
+        let (shown, batch) = {
+            let mut term = self.terminal.write();
+            if self.gate.retired.load(Ordering::SeqCst) {
+                return;
+            }
+            // Held output is parsed here: as in `apply`, a panic must not
+            // end this thread.
+            let ended = super::isolate("terminal parser", || term.end_unfinished_input());
+            self.geometry.publish(&term);
+            ended.unwrap_or_default()
+        };
+        drop(current);
+        if shown {
+            self.update_generation.fetch_add(1, Ordering::SeqCst);
+            wake_waiters(&self.update_signal);
+        }
+        batch.deliver();
+    }
+
     /// Apply `input`, then do everything that follows a change of the
     /// screen. `false` once this reader is retired.
     fn apply(self: &Arc<Self>, input: Input<'_>) -> bool {
@@ -272,7 +296,10 @@ impl Applier {
                     held_until.is_none() && whole && open.is_empty()
                 };
                 if fits {
-                    forward.to_mut().extend(term.update_release_bytes());
+                    let marker = term.update_release_bytes();
+                    // A replay sees no timer either.
+                    term.record_output(&marker);
+                    forward.to_mut().extend(marker);
                     delivery.marker_owed = false;
                 }
             }
@@ -320,7 +347,7 @@ impl Applier {
                 // lock order deadlock-free.
                 #[cfg(unix)]
                 if let (Some(pid), Some(record)) = (self.child_pid, self.reaped.try_lock()) {
-                    if record.is_none() {
+                    if record.is_none() && still_our_child(pid, std::process::id()) {
                         #[cfg(test)]
                         self.signals_sent.fetch_add(1, Ordering::SeqCst);
                         // Current dimensions, not stale captured values
@@ -521,6 +548,7 @@ impl PtySession {
 
         let handle = super::spawn_worker("pty-reader", move || {
             let mut buffer = [0u8; 16384];
+            applier.end_inherited_input();
             // The damage chain anchor (card 01a19ca4): every chunk's ranges
             // are computed since the previous chunk's generation, so a
             // consumer sees exactly the rows each chunk changed. Reader

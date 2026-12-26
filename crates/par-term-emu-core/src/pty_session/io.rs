@@ -5,6 +5,7 @@ use super::*;
 use crate::terminal::ObserverDispatchBatch;
 use parking_lot::Condvar;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 /// Capacity of the per-session input queue: the number of `write` chunks a
 /// caller may run ahead of the tty before backpressure blocks it. 16 chunks
@@ -70,12 +71,29 @@ impl QueueShared {
         self.changed.notify_all();
     }
 
+    /// Block while the queue is full or held, at most until `deadline`.
+    /// `false` when the deadline passed first.
+    fn wait_for_room(
+        &self,
+        state: &mut parking_lot::MutexGuard<'_, QueueState>,
+        deadline: Option<Instant>,
+    ) -> bool {
+        while !state.closed && (state.held || state.chunks.len() >= INPUT_QUEUE_CHUNKS) {
+            match deadline {
+                None => self.changed.wait(state),
+                Some(deadline) if Instant::now() < deadline => {
+                    self.changed.wait_until(state, deadline);
+                }
+                Some(_) => return false,
+            }
+        }
+        true
+    }
+
     /// Block while the queue is full or held. `false` once it is closed.
     fn push(&self, chunk: Vec<u8>) -> bool {
         let mut state = self.state.lock();
-        while !state.closed && (state.held || state.chunks.len() >= INPUT_QUEUE_CHUNKS) {
-            self.changed.wait(&mut state);
-        }
+        self.wait_for_room(&mut state, None);
         if state.closed {
             return false;
         }
@@ -236,7 +254,27 @@ impl InputWriterQueue {
     /// [`Self::write`] for several parts that nothing may split: they are
     /// one chunk, so neither another writer nor a reply lands between them.
     pub(super) fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
-        let _turn = self.turn.lock();
+        let turn = self.turn.lock();
+        self.write_in_turn(turn, parts)
+    }
+
+    /// [`Self::write_parts`] that gives up after `wait`, returning `None`
+    /// with nothing queued or recorded.
+    fn write_parts_within(&self, parts: &[&[u8]], wait: Duration) -> Option<Result<(), PtyError>> {
+        let deadline = Instant::now() + wait;
+        let turn = self.turn.try_lock_until(deadline)?;
+        // Room made now stays: only a holder of the turn adds chunks.
+        let room = self
+            .shared
+            .wait_for_room(&mut self.shared.state.lock(), Some(deadline));
+        room.then(|| self.write_in_turn(turn, parts))
+    }
+
+    fn write_in_turn(
+        &self,
+        _turn: parking_lot::MutexGuard<'_, ()>,
+        parts: &[&[u8]],
+    ) -> Result<(), PtyError> {
         if let Some(err) = self.error.lock().clone() {
             return Err(PtyError::IoError(std::io::Error::other(err)));
         }
@@ -376,6 +414,20 @@ impl PtyInputHandle {
         }
         self.queue.write_parts(parts)
     }
+
+    /// [`Self::write_parts`] for a caller that must stay responsive: `None`
+    /// when the queue had no room within `wait`, with nothing queued.
+    #[doc(hidden)]
+    pub fn write_parts_within(
+        &self,
+        parts: &[&[u8]],
+        wait: Duration,
+    ) -> Option<Result<(), PtyError>> {
+        if !self.running.load(Ordering::SeqCst) {
+            return Some(Err(PtyError::NotStartedError));
+        }
+        self.queue.write_parts_within(parts, wait)
+    }
 }
 
 /// The input of whichever child the session has when a write happens: what
@@ -406,6 +458,24 @@ pub fn pixel_extent(cells: u16, cell_px: u16) -> u16 {
     u16::try_from(u32::from(cells) * u32::from(cell_px)).unwrap_or(u16::MAX)
 }
 
+/// Whether nothing else reaped the child, which releases its PID for another
+/// process: the kernel does where SIGCHLD is ignored. `WNOWAIT` leaves the
+/// status for the session.
+#[cfg(unix)]
+pub(super) fn still_our_child(pid: u32, owner: u32) -> bool {
+    // A forked copy of the host cannot ask.
+    if std::process::id() != owner {
+        return true;
+    }
+    // SAFETY: an all-zero `siginfo_t` is valid and `waitid` only writes it.
+    let failed = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) != 0
+    };
+    !(failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD))
+}
+
 /// Deliver SIGWINCH to the child's process group, falling back to the PID.
 ///
 /// The single delivery path for every resize trigger — the reader thread's
@@ -415,8 +485,8 @@ pub fn pixel_extent(cells: u16, cell_px: u16) -> u16 {
 /// first so grandchildren (apps launched from the shell) also recalculate;
 /// the direct PID is the fallback for a child that left its group.
 ///
-/// Callers hold the session's reap-record lock and have seen it empty
-/// (SEC-125); see [`PtySession::signal_winch`].
+/// Callers hold the session's reap-record lock, have seen it empty (SEC-125)
+/// and have checked [`still_our_child`]; see [`PtySession::signal_winch`].
 #[cfg(unix)]
 pub(super) fn send_sigwinch(pid: u32, tag: &str, context: &str) -> std::io::Result<()> {
     // SAFETY: `kill(2)` has no memory-safety preconditions. The caller holds
@@ -889,7 +959,10 @@ impl PtySession {
         if record.is_some() {
             return Ok(());
         }
-        if let Some(pid) = self.child_pid {
+        if let Some(pid) = self
+            .child_pid
+            .filter(|&pid| still_our_child(pid, self.owner_pid))
+        {
             #[cfg(test)]
             if self
                 .fail_next_resize_step

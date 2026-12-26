@@ -156,14 +156,18 @@ fn skip_option_names(mut word: &str) -> &str {
     word
 }
 
-/// The value of every `NAME=value` whitespace token with a secret name, less
-/// closing punctuation. [`redact_secret_assignments`] always covers these:
+/// The value of every `NAME=value` with a secret name that starts a
+/// whitespace token or follows a comma in one, less closing punctuation. [`redact_secret_assignments`] always covers these:
 /// its quote and shell-break rules may only widen what a token redacts.
 fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
     input
         .split(|c: char| c.is_ascii_whitespace())
-        .filter_map(|token| {
-            let word = skip_option_names(token.trim_start_matches(is_quote));
+        .flat_map(|token| {
+            let listed = token.match_indices(',').map(|(at, _)| &token[at + 1..]);
+            std::iter::once(token).chain(listed)
+        })
+        .filter_map(|part| {
+            let word = skip_option_names(part.trim_start_matches(is_quote));
             let (name, value) = word.trim_start_matches(is_quote).split_once('=')?;
             if !(is_env_name_shape(name) && is_secret_env_name(name)) {
                 return None;
@@ -182,7 +186,7 @@ fn token_value_ranges(input: &str) -> Vec<(usize, usize)> {
 
 /// Redact the values of secret-shaped assignments (`NAME=value`,
 /// `NAME+=value`, `--name=value`) and of `--name value` options, wherever a
-/// shell word starts. The whole value goes, quoted spaces included; the
+/// shell word starts and after a comma. The whole value goes, quoted spaces included; the
 /// name and any surrounding quotes stay. A string with nothing to redact is
 /// returned borrowed, so an unredacted line stays byte-identical.
 pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str> {
@@ -192,6 +196,8 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
     // Set by a `--secret-name` word: the next word is its value.
     let mut value_next = false;
     let mut in_backtick = false;
+    // After a comma: the quoting and `-c` state of the word it is in.
+    let mut listed: Option<(Option<u8>, bool)> = None;
     let mut i = 0;
     while i < bytes.len() {
         if is_shell_break(bytes[i]) && !(value_next && bytes[i] == b'`') {
@@ -201,10 +207,14 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             continue;
         }
         // Quotes opening the word; the innermost one encloses the value.
-        let mut enclosing = None;
-        let script = input[..i].trim_end().ends_with("-c");
+        let mut carried = listed.is_some();
+        let (mut enclosing, script) = listed
+            .take()
+            .unwrap_or_else(|| (None, input[..i].trim_end().ends_with("-c")));
         while i < bytes.len() && is_quote(char::from(bytes[i])) {
-            enclosing = Some(bytes[i]);
+            // The first quote after a comma can close the one still open.
+            let closes = std::mem::take(&mut carried) && enclosing == Some(bytes[i]);
+            enclosing = (!closes).then_some(bytes[i]);
             i += 1;
         }
         let start = i;
@@ -230,7 +240,8 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             if value_next && !word.starts_with('-') && (!word.is_empty() || substitution) {
                 Some(start)
             } else if bytes.get(i) == Some(&b'=') {
-                let name = word.strip_suffix('+').unwrap_or(word);
+                let name = word.rsplit(',').next().unwrap_or(word);
+                let name = name.strip_suffix('+').unwrap_or(name);
                 (is_env_name_shape(name) && is_secret_env_name(name)).then_some(i + 1)
             } else {
                 None
@@ -252,8 +263,21 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
             }
             i = end;
         }
-        // The rest of the word, its closing quote included.
+        // The rest of the word, its closing quote included, or up to a
+        // comma, after which another assignment can start.
         while i < bytes.len() && !is_shell_break(bytes[i]) {
+            if bytes[i] == b',' && !value_next {
+                listed = Some((enclosing, script));
+                i += 1;
+                break;
+            }
+            if is_quote(char::from(bytes[i])) {
+                enclosing = match enclosing {
+                    Some(open) if open == bytes[i] => None,
+                    Some(open) => Some(open),
+                    None => Some(bytes[i]),
+                };
+            }
             i += 1;
         }
     }
@@ -275,6 +299,17 @@ pub(super) fn redact_secret_assignments(input: &str) -> std::borrow::Cow<'_, str
     Cow::Owned(out)
 }
 
+/// The value of the secret assignment that is `word`, or one item of the
+/// comma list it starts with: the rest of the word, which no shell splits.
+fn listed_secret_value(word: &str) -> Option<&str> {
+    let after_commas = word.match_indices(',').map(|(at, _)| at + 1);
+    std::iter::once(0).chain(after_commas).find_map(|at| {
+        let (name, value) = word[at..].split_once('=')?;
+        let name = name.strip_suffix('+').unwrap_or(name);
+        (is_env_name_shape(name) && is_secret_env_name(name)).then_some(value)
+    })
+}
+
 /// [`redact_secret_assignments`] over an argument vector. An argument that is
 /// itself a secret assignment has no shell to split it, so its whole value
 /// goes, and `--name` and its value can be separate arguments.
@@ -288,14 +323,10 @@ pub(super) fn redact_args(args: &[&str]) -> Vec<String> {
                 && !arg.starts_with('-');
             let script = previous == "-c";
             previous = arg;
-            let word = skip_option_names(arg);
-            let assigned = word.split_once('=').filter(|(name, _)| {
-                let name = name.strip_suffix('+').unwrap_or(name);
-                !script && is_env_name_shape(name) && is_secret_env_name(name)
-            });
+            let assigned = listed_secret_value(skip_option_names(arg)).filter(|_| !script);
             if is_value {
                 "<redacted>".to_string()
-            } else if let Some((_, value)) = assigned {
+            } else if let Some(value) = assigned {
                 format!("{}<redacted>", &arg[..arg.len() - value.len()])
             } else {
                 redact_secret_assignments(arg).into_owned()
@@ -323,10 +354,84 @@ fn exit_code_of(child: &mut (dyn Child + Send + Sync), status: &portable_pty::Ex
     status.exit_code() as i32
 }
 
+/// The exit code of a child that something else reaped: the kernel where
+/// SIGCHLD is ignored, or a `waitpid` elsewhere in the process. The status is
+/// lost, and `subprocess` reports 0 too.
+const UNKNOWN_EXIT_CODE: i32 = 0;
+
+/// Whether `err` says the child is gone, though this session did not reap it.
+/// A forked copy of the host gets the same error for a child that is alive:
+/// only `owner`, the process that spawned it, can tell.
+fn reaped_elsewhere(err: &std::io::Error, owner: u32) -> bool {
+    #[cfg(unix)]
+    return err.raw_os_error() == Some(libc::ECHILD) && std::process::id() == owner;
+    #[cfg(not(unix))]
+    {
+        let _ = (err, owner);
+        false
+    }
+}
+
+/// The code to record for what a wait on `child` returned, or `None` while it
+/// runs.
+fn reaped_code(
+    child: &mut (dyn Child + Send + Sync),
+    waited: std::io::Result<Option<portable_pty::ExitStatus>>,
+    owner: u32,
+) -> std::io::Result<Option<i32>> {
+    match waited {
+        Ok(Some(status)) => Ok(Some(exit_code_of(child, &status))),
+        Ok(None) => Ok(None),
+        Err(e) if reaped_elsewhere(&e, owner) => Ok(Some(UNKNOWN_EXIT_CODE)),
+        Err(e) => Err(e),
+    }
+}
+
+/// SIGHUP, a grace period, then SIGKILL, signalling only a child the OS still
+/// reports as running: once something else has reaped it the PID may be
+/// another process's. portable-pty's own `kill` goes on to SIGKILL when its
+/// wait fails.
+#[cfg(unix)]
+fn kill_child(child: &mut (dyn Child + Send + Sync), owner: u32) -> std::io::Result<()> {
+    // A forked copy of the host cannot wait for the child to check on it.
+    let Some(pid) = child.process_id().filter(|_| std::process::id() == owner) else {
+        return child.kill();
+    };
+    for signal in [libc::SIGHUP, libc::SIGKILL] {
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(_)) => return Ok(()),
+            Err(e) if reaped_elsewhere(&e, owner) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        // SAFETY: `kill(2)` has no memory-safety preconditions, and the wait
+        // above saw the child unreaped.
+        if unsafe { libc::kill(pid as libc::pid_t, signal) } != 0 {
+            let err = std::io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ESRCH) => Ok(()),
+                _ => Err(err),
+            };
+        }
+        if signal == libc::SIGHUP {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn kill_child(child: &mut (dyn Child + Send + Sync), _owner: u32) -> std::io::Result<()> {
+    child.kill()
+}
+
 /// Kill and reap a child whose session never finished starting, so a failed
 /// `spawn()` leaves no orphan. Best effort: the child may already be gone.
 fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
-    let _ = child.kill();
+    let _ = kill_child(child.as_mut(), std::process::id());
     let _ = child.wait();
 }
 
@@ -564,30 +669,26 @@ impl PtySession {
         if let Some(mut child) = self.child.take() {
             let mut record = self.reaped.lock();
             // Try to reap the child if it hasn't been reaped yet
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    *record = Some(exit_code_of(child.as_mut(), &status));
+            let waited = child.try_wait();
+            match reaped_code(child.as_mut(), waited, self.owner_pid) {
+                Ok(Some(code)) => {
+                    *record = Some(code);
                     debug::log(
                         debug::DebugLevel::Debug,
                         "PTY_CLEANUP",
-                        &format!(
-                            "Previous child reaped with exit code: {}",
-                            status.exit_code()
-                        ),
+                        &format!("Previous child reaped with exit code: {code}"),
                     );
                 }
                 Ok(None) => {
-                    // Child still running - kill it. `try_wait` just saw it
-                    // unreaped on this thread (std caches a prior reap), so
-                    // portable-pty's raw SIGHUP cannot reach a released PID.
                     debug::log(
                         debug::DebugLevel::Info,
                         "PTY_CLEANUP",
                         "Previous child still running, killing",
                     );
-                    let _ = child.kill();
-                    if let Ok(status) = child.wait() {
-                        *record = Some(exit_code_of(child.as_mut(), &status));
+                    let _ = kill_child(child.as_mut(), self.owner_pid);
+                    let waited = child.wait().map(Some);
+                    if let Ok(code) = reaped_code(child.as_mut(), waited, self.owner_pid) {
+                        *record = code;
                     }
                 }
                 Err(e) => {
@@ -812,6 +913,11 @@ impl PtySession {
         // master side sees EOF; macOS keeps it (see `held_slave`).
         let PtyPair { master, slave } = pair;
 
+        #[cfg(unix)]
+        if let Some(err) = preflight::exec_error(&cmd) {
+            return Err(PtyError::ProcessSpawnError(err));
+        }
+
         let child = if is_login_shell {
             // For login shells, we need to set argv[0] to "-bash" for the shell
             // to properly recognize itself as a login shell via $0 and shopt login_shell.
@@ -1034,6 +1140,7 @@ impl PtySession {
 
     /// Try to get the exit status without blocking
     ///
+    /// A child that something else reaped (SIGCHLD ignored) has exit code 0.
     /// Returns None if the process hasn't exited yet. Once the exit has
     /// been observed, every later call returns the recorded code.
     pub fn try_wait(&mut self) -> Result<Option<i32>, PtyError> {
@@ -1062,20 +1169,23 @@ impl PtySession {
             &mut (dyn Child + Send + Sync),
         ) -> std::io::Result<Option<portable_pty::ExitStatus>>,
     ) -> Result<Option<i32>, PtyError> {
+        let owner = self.owner_pid;
         let Some(child) = self.child.as_mut() else {
             return Err(PtyError::NotStartedError);
         };
         let mut record = self.reaped.lock();
         let code = match *record {
             Some(code) => code,
-            None => match query(child.as_mut()).map_err(PtyError::IoError)? {
-                Some(status) => {
-                    let code = exit_code_of(child.as_mut(), &status);
-                    *record = Some(code);
-                    code
+            None => {
+                let waited = query(child.as_mut());
+                match reaped_code(child.as_mut(), waited, owner)? {
+                    Some(code) => {
+                        *record = Some(code);
+                        code
+                    }
+                    None => return Ok(None),
                 }
-                None => return Ok(None),
-            },
+            }
         };
         self.running.store(false, Ordering::SeqCst);
         self.notify_exit();
@@ -1092,8 +1202,9 @@ impl PtySession {
         let mut record = self.reaped.lock();
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
         while record.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => *record = Some(exit_code_of(child.as_mut(), &status)),
+            let waited = child.try_wait();
+            match reaped_code(child.as_mut(), waited, self.owner_pid) {
+                Ok(Some(code)) => *record = Some(code),
                 Ok(None) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -1109,9 +1220,8 @@ impl PtySession {
     pub fn kill(&mut self) -> Result<(), PtyError> {
         if let Some(ref mut child) = self.child {
             let mut record = self.reaped.lock();
-            // portable-pty's kill opens with a raw `kill(pid, SIGHUP)` that,
-            // unlike std's `Child::kill`, does not check for a prior reap, so
-            // it may only run while the record says unreaped.
+            // The kill sends raw signals, so it may only run while the record
+            // says unreaped.
             // Senders wait while the kill runs: the dying child frees queue
             // space, which would let a blocked write report success.
             let queue = self.input_queue.as_deref();
@@ -1119,23 +1229,24 @@ impl PtySession {
                 queue.hold();
             }
             if record.is_none() {
-                if let Err(e) = child.kill() {
+                if let Err(e) = kill_child(child.as_mut(), self.owner_pid) {
                     if let Some(queue) = queue {
                         queue.release();
                     }
                     return Err(PtyError::IoError(e));
                 }
-                // portable-pty's kill escalates SIGHUP → SIGKILL but never
-                // waits, so a child that ignores SIGHUP (a shell that trapped
+                // `kill_child` escalates SIGHUP → SIGKILL but never waits for
+                // the SIGKILL, so a child that ignores SIGHUP (a shell that trapped
                 // it) would stay a zombie until this process exits. SIGKILL
-                // cannot be trapped, so a bounded poll reaps it here. When
-                // portable-pty's own grace loop already reaped it, std's
-                // cached status still answers the first poll.
+                // cannot be trapped, so a bounded poll reaps it here. When the
+                // grace loop already reaped it, std's cached status still
+                // answers the first poll.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
                 while std::time::Instant::now() < deadline {
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            *record = Some(exit_code_of(child.as_mut(), &status));
+                    let waited = child.try_wait();
+                    match reaped_code(child.as_mut(), waited, self.owner_pid) {
+                        Ok(Some(code)) => {
+                            *record = Some(code);
                             break;
                         }
                         Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),

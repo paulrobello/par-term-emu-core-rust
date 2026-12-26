@@ -6,6 +6,8 @@
 // Submodules
 pub mod action;
 mod apc_filter;
+#[cfg(feature = "pty_session")]
+mod respawn;
 mod unfinished;
 // Fuzz-only re-export (ENH-020): the module is pub(crate), the fuzz crate is
 // an external path dependency, and cargo-fuzz is the only builder that sets

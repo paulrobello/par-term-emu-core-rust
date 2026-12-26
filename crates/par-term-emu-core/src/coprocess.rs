@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,8 @@ pub struct CoprocessConfig {
     pub env: HashMap<String, String>,
     /// Whether to copy terminal output to this coprocess's stdin. At most
     /// 1 MiB waits for a coprocess that reads slower than the terminal
-    /// prints; output past that is dropped and logged.
+    /// prints; output past that is dropped, and
+    /// [`CoprocessManager::read_errors`] reports how much.
     pub copy_terminal_output: bool,
     /// Restart policy when the coprocess exits
     pub restart_policy: RestartPolicy,
@@ -78,6 +79,7 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 const SHORT_RUN: Duration = Duration::from_secs(1);
 const MIN_RESTART_DELAY: Duration = Duration::from_millis(200);
 const SUPERVISE_INTERVAL: Duration = Duration::from_millis(100);
+const STDIN_FULL: &str = "Write error: coprocess is not reading its stdin";
 
 /// Serialises coprocess spawns: macOS has no atomic close-on-exec pipe, so
 /// concurrent spawns can leak one child's pipe ends into another.
@@ -198,7 +200,7 @@ impl StdinQueue {
                      ({MAX_STDIN_BYTES} bytes queued)"
                 );
             }
-            return Err("Write error: coprocess is not reading its stdin".to_string());
+            return Err(STDIN_FULL.to_string());
         }
         state.bytes += data.len();
         state.chunks.push_back(data.to_vec());
@@ -316,6 +318,8 @@ struct Shared {
     wake: Condvar,
     output: Arc<Mutex<LineBuffer>>,
     errors: Arc<Mutex<LineBuffer>>,
+    /// Terminal output dropped since `read_errors` last reported it.
+    dropped_bytes: AtomicU64,
 }
 
 /// A running coprocess
@@ -349,6 +353,38 @@ impl Default for CoprocessManager {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The thread the next start on this thread fails to create.
+    static FAIL_THREAD: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+    static LAST_CHILD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A thread that cannot be created is an error, never a panic.
+fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    #[cfg(test)]
+    if FAIL_THREAD.get() == Some(name) {
+        FAIL_THREAD.set(None);
+        return Err(format!(
+            "Failed to spawn coprocess: injected {name} failure"
+        ));
+    }
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(body)
+        .map(drop)
+        .map_err(|e| format!("Failed to spawn coprocess: {e}"))
+}
+
+/// End a child whose start failed part way.
+fn discard_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
 /// Spawn one child with its stdin writer and output reader threads.
 fn spawn_run(
     config: &CoprocessConfig,
@@ -377,29 +413,41 @@ fn spawn_run(
             .map_err(|e| format!("Failed to spawn coprocess: {}", e))?
     };
 
-    let stdin = Arc::new(StdinQueue::default());
-    match child.stdin.take() {
-        Some(pipe) => {
-            let queue = Arc::clone(&stdin);
-            std::thread::spawn(move || queue.write_to(pipe));
-        }
-        None => stdin.close(),
-    }
+    #[cfg(test)]
+    LAST_CHILD.set(child.id());
 
+    let stdin = Arc::new(StdinQueue::default());
     // The threads are never joined: a grandchild can hold a pipe open.
     let open_pipes = Arc::new(AtomicUsize::new(0));
-    let collect = |pipe: Option<Box<dyn Read + Send>>, buffer: &Arc<Mutex<LineBuffer>>| {
-        let Some(pipe) = pipe else { return };
-        open_pipes.fetch_add(1, Ordering::SeqCst);
-        let buffer = Arc::clone(buffer);
-        let open_pipes = Arc::clone(&open_pipes);
-        std::thread::spawn(move || {
-            read_lines(pipe, &buffer, max_lines);
-            open_pipes.fetch_sub(1, Ordering::SeqCst);
-        });
-    };
-    collect(child.stdout.take().map(|p| Box::new(p) as _), output);
-    collect(child.stderr.take().map(|p| Box::new(p) as _), errors);
+    let threads = (|| {
+        match child.stdin.take() {
+            Some(pipe) => {
+                let queue = Arc::clone(&stdin);
+                spawn_thread("coproc-stdin", move || queue.write_to(pipe))?;
+            }
+            None => stdin.close(),
+        }
+        let collect =
+            |name: &str, pipe: Option<Box<dyn Read + Send>>, buffer: &Arc<Mutex<LineBuffer>>| {
+                let Some(pipe) = pipe else { return Ok(()) };
+                open_pipes.fetch_add(1, Ordering::SeqCst);
+                let buffer = Arc::clone(buffer);
+                let open_pipes = Arc::clone(&open_pipes);
+                spawn_thread(name, move || {
+                    read_lines(pipe, &buffer, max_lines);
+                    open_pipes.fetch_sub(1, Ordering::SeqCst);
+                })
+            };
+        let out = child.stdout.take().map(|p| Box::new(p) as _);
+        collect("coproc-stdout", out, output)?;
+        let err = child.stderr.take().map(|p| Box::new(p) as _);
+        collect("coproc-stderr", err, errors)
+    })();
+    if let Err(e) = threads {
+        stdin.close();
+        discard_child(&mut child);
+        return Err(e);
+    }
 
     Ok(Run {
         child,
@@ -502,12 +550,19 @@ impl CoprocessManager {
             wake: Condvar::new(),
             output,
             errors,
+            dropped_bytes: AtomicU64::new(0),
         });
         if config.restart_policy != RestartPolicy::Never {
-            let shared = Arc::clone(&shared);
+            let supervised = Arc::clone(&shared);
             let config = config.clone();
             let max_lines = self.max_buffer_lines;
-            std::thread::spawn(move || supervise(shared, config, max_lines));
+            let started = spawn_thread("coproc-supervisor", move || {
+                supervise(supervised, config, max_lines)
+            });
+            if let Err(e) = started {
+                discard_child(&mut shared.state.lock().run.child);
+                return Err(e);
+            }
         }
 
         let id = self.next_id;
@@ -530,8 +585,11 @@ impl CoprocessManager {
         let mut state = coproc.shared.state.lock();
         state.stopped = true;
         state.run.stdin.close();
-        let _ = state.run.child.kill();
-        let _ = state.run.child.wait();
+        // A child reaped by the kernel (SIGCHLD ignored) or elsewhere must
+        // not be signalled: its PID may be another process's.
+        if state.run.poll_exit().is_none() {
+            discard_child(&mut state.run.child);
+        }
         coproc.shared.wake.notify_all();
         Ok(())
     }
@@ -576,8 +634,20 @@ impl CoprocessManager {
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
+    ///
+    /// Terminal output dropped for a coprocess that does not read it is
+    /// reported here too, as one line with the byte count.
     pub fn read_errors(&self, id: CoprocessId) -> Result<Vec<String>, String> {
-        Ok(self.get(id)?.shared.errors.lock().drain())
+        let shared = &self.get(id)?.shared;
+        let mut lines = shared.errors.lock().drain();
+        let dropped = shared.dropped_bytes.swap(0, Ordering::SeqCst);
+        if dropped > 0 {
+            lines.push(format!(
+                "par-term-emu: dropped {dropped} bytes of terminal output: \
+                 the coprocess is not reading its stdin"
+            ));
+        }
+        Ok(lines)
     }
 
     /// Feed terminal output to all coprocesses that have copy_terminal_output
@@ -589,14 +659,18 @@ impl CoprocessManager {
         self.coprocesses.retain(|_, coproc| {
             let mut state = coproc.shared.state.lock();
             if !state.run.finished() {
-                if coproc.config.copy_terminal_output {
-                    let _ = state.run.stdin.push(data);
+                if coproc.config.copy_terminal_output
+                    && state.run.stdin.push(data).is_err_and(|e| e == STDIN_FULL)
+                {
+                    let dropped = &coproc.shared.dropped_bytes;
+                    dropped.fetch_add(data.len() as u64, Ordering::SeqCst);
                 }
                 return true;
             }
             state.wants_restart(coproc.config.restart_policy)
                 || !coproc.shared.output.lock().lines.is_empty()
                 || !coproc.shared.errors.lock().lines.is_empty()
+                || coproc.shared.dropped_bytes.load(Ordering::SeqCst) > 0
         });
     }
 }
@@ -678,6 +752,70 @@ mod tests {
     fn test_coprocess_manager_new() {
         let mgr = CoprocessManager::new();
         assert_eq!(mgr.list().len(), 0);
+    }
+
+    /// R3-007: a thread that cannot be created fails the start and leaves no
+    /// child behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_cannot_create_a_thread_leaves_no_child() {
+        for thread in [
+            "coproc-stdin",
+            "coproc-stdout",
+            "coproc-stderr",
+            "coproc-supervisor",
+        ] {
+            let mut mgr = CoprocessManager::new();
+            FAIL_THREAD.set(Some(thread));
+            let error = mgr
+                .start(CoprocessConfig {
+                    command: "sleep".to_string(),
+                    args: vec!["30".to_string()],
+                    restart_policy: RestartPolicy::Always,
+                    ..Default::default()
+                })
+                .expect_err(thread);
+            assert!(error.contains("Failed to spawn coprocess"), "{error}");
+            assert!(mgr.list().is_empty());
+            let pid = LAST_CHILD.get() as libc::pid_t;
+            // Reaped, so the PID names nothing.
+            // SAFETY: signal 0 only asks whether the process exists.
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "{thread}: child left");
+        }
+    }
+
+    /// R3-056: output dropped for a coprocess that does not read is reported
+    /// by `read_errors`, after the coprocess has exited too.
+    #[test]
+    fn dropped_output_is_reported_by_read_errors() {
+        let mut mgr = CoprocessManager::new();
+        let id = mgr
+            .start(script_child("sleep 30", "ping -n 30 127.0.0.1 >NUL"))
+            .unwrap();
+        let chunk = vec![b'x'; 256 * 1024];
+        // The pipe and the queue take a little over 1 MiB.
+        for _ in 0..16 {
+            mgr.feed_output(&chunk);
+        }
+        {
+            let mut state = mgr.get(id).unwrap().shared.state.lock();
+            discard_child(&mut state.run.child);
+        }
+        assert!(poll_until(5000, || mgr.status(id) == Some(false)));
+        mgr.feed_output(b"after the exit");
+
+        let errors = mgr.read_errors(id).expect("kept while unread");
+        let report = errors.join("\n");
+        assert!(report.contains("dropped"), "{report}");
+        let bytes: u64 = report
+            .split_whitespace()
+            .find_map(|word| word.parse().ok())
+            .expect("a byte count");
+        assert!(
+            bytes > 0 && bytes.is_multiple_of(chunk.len() as u64),
+            "{report}"
+        );
+        assert!(mgr.read_errors(id).unwrap().is_empty(), "reported once");
     }
 
     #[test]

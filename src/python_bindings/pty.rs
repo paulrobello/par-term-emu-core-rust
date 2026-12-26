@@ -242,7 +242,17 @@ impl crate::python_bindings::common::DeferredFlush for PyPtyTerminal {
     fn flush_deferred(
         slf: &pyo3::Bound<'_, Self>,
     ) -> PyResult<crate::terminal::ObserverDispatchBatch> {
-        Ok(slf.get().term_mut().flush_synchronized_updates_deferred())
+        let this = slf.get();
+        let (held, batch) = {
+            let mut term = this.term_mut();
+            let held = !term.synchronized_update_buffer().is_empty();
+            (held, term.flush_synchronized_updates_deferred())
+        };
+        // After the terminal lock is released: the session lock is taken.
+        if held {
+            this.session().mark_updated();
+        }
+        Ok(batch)
     }
 }
 
@@ -267,7 +277,9 @@ impl crate::python_bindings::common::PixelResize for PyPtyTerminal {
 }
 
 /// Write `parts` to the child's input with the GIL released and no session
-/// lock held, so `kill()` can end a write the child is not reading.
+/// lock held, so `kill()` can end a write the child is not reading. The wait
+/// for queue space is sliced so that signal handlers (Ctrl-C) run; a raised
+/// one leaves nothing of the call queued.
 fn write_pty(
     py: pyo3::Python<'_>,
     input: Option<pty_session::PtyInputHandle>,
@@ -275,10 +287,14 @@ fn write_pty(
 ) -> PyResult<()> {
     let input = input.ok_or(crate::pty_error::PtyError::NotStartedError)?;
     let parts: Vec<Vec<u8>> = parts.iter().map(|part| part.to_vec()).collect();
-    py.detach(move || {
-        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        input.write_parts(&parts).map_err(pyo3::PyErr::from)
-    })
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let slice = std::time::Duration::from_millis(100);
+    loop {
+        if let Some(sent) = py.detach(|| input.write_parts_within(&parts, slice)) {
+            return sent.map_err(pyo3::PyErr::from);
+        }
+        py.check_signals()?;
+    }
 }
 
 #[pymethods]
@@ -338,6 +354,14 @@ impl PyPtyTerminal {
 
     /// Spawn a process with the specified command and arguments
     ///
+    /// A new program on the same terminal starts with a clean parser: an
+    /// escape sequence or synchronized update the previous one left open is
+    /// ended. The screen, scrollback, modes and character sets stay.
+    ///
+    /// Raises ``RuntimeError`` when the command cannot be run, including a
+    /// script whose ``#!`` interpreter is missing and arguments over the
+    /// kernel's limit.
+    ///
     /// Args:
     ///     command: The command to execute
     ///     args: Optional list of command-line arguments
@@ -380,7 +404,8 @@ impl PyPtyTerminal {
     /// tty in FIFO order; this call blocks only on the queue's backpressure
     /// window (16 chunks), never on the tty round trip. The GIL is
     /// released while the enqueue blocks, so other Python threads keep
-    /// running. A tty write failure is latched sticky and reported by a
+    /// running, and signal handlers run: a ``KeyboardInterrupt`` raised out
+    /// of a blocked write means none of that call's data was queued. A tty write failure is latched sticky and reported by a
     /// later `write` call.
     ///
     /// Args:
@@ -532,6 +557,9 @@ impl PyPtyTerminal {
     }
 
     /// Try to get the exit status without blocking
+    ///
+    /// Where the host ignores SIGCHLD or reaps the child itself, the status
+    /// is lost and ``wait()`` and ``try_wait()`` report 0.
     ///
     /// Returns:
     ///     Exit code if the process has exited, None otherwise
@@ -694,7 +722,9 @@ impl PyPtyTerminal {
     ///     needle: The text to wait for
     ///     timeout: Maximum seconds to block (default 5.0)
     ///     scrollback: Also search scrollback history (default ``False`` —
-    ///         only the visible screen is searched)
+    ///         only the visible screen is searched). History and screen are
+    ///         searched in printed order with wrapped lines joined, as
+    ///         ``export_text()`` returns them
     ///
     /// Returns:
     ///     ``True`` if the text appeared within the timeout.
@@ -720,22 +750,27 @@ impl PyPtyTerminal {
             let session = self.session();
             (session.update_waiter(), session.update_generation())
         };
-        let found = || {
-            use crate::terminal::ExportFormat;
+        let mut history = pty_session::HistorySearch::new(needle.clone());
+        let mut found = |whole: bool| {
             let t = self.terminal.read();
-            t.content().contains(&needle)
-                || (scrollback
-                    && t.export_scrollback(ExportFormat::Plain, None)
-                        .contains(&needle))
+            if whole {
+                history.restart();
+            }
+            t.content().contains(&needle) || (scrollback && history.found_in(&t))
         };
         loop {
-            if py.detach(found) {
+            if py.detach(|| found(false)) {
                 return Ok(true);
+            }
+            // Under continuous output there is always a newer generation, so
+            // the wait below never reports the timeout.
+            if std::time::Instant::now() >= deadline {
+                return Ok(py.detach(|| found(true)));
             }
             match wait_for_update_or_signal(py, &waiter, seen, deadline)? {
                 Some(next) => seen = next,
                 // Content that raced the last generation check gets one look.
-                None => return Ok(py.detach(found)),
+                None => return Ok(py.detach(|| found(true))),
             }
             py.check_signals()?;
         }
@@ -764,7 +799,7 @@ impl PyPtyTerminal {
     /// is True) and its stdout is buffered for reading via read_from_coprocess().
     /// At most 1 MiB of output waits for a coprocess that reads slower than
     /// the terminal prints; past that, chunks are dropped (lines are cut at
-    /// the gap) and the drop is logged.
+    /// the gap) and :meth:`read_coprocess_errors` reports the byte count.
     ///
     /// Args:
     ///     config: CoprocessConfig with command and options
@@ -895,6 +930,9 @@ impl PyPtyTerminal {
     }
 
     /// Read buffered stderr output from a coprocess (drains the buffer)
+    ///
+    /// Terminal output dropped because the coprocess was not reading its
+    /// stdin is reported here too, as one line with the byte count.
     ///
     /// Args:
     ///     coprocess_id: ID of the coprocess
@@ -1694,6 +1732,41 @@ mod gil_tests {
         }
     }
 
+    /// R3-094: `get_line` reads the screen that is shown.
+    #[test]
+    fn advr3_get_line_reads_the_alternate_screen() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 3, 100).expect("terminal")).expect("object");
+            term.get().term_mut().process(b"MAIN\x1b[?1049h\x1b[HALT");
+            let line: String = term
+                .call_method1(py, "get_line", (0,))
+                .and_then(|line| line.extract(py))
+                .expect("get_line");
+            assert_eq!(line.trim_end(), "ALT");
+        });
+    }
+
+    /// R3-092: a manual flush is an update like any other.
+    #[test]
+    fn advr3_a_manual_flush_advances_the_generation() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 3, 100).expect("terminal")).expect("object");
+            term.get().term_mut().process(b"GO\x1b[?2026hHELD");
+            let before = term.get().session().update_generation();
+            term.call_method0(py, "flush_synchronized_updates")
+                .expect("flush");
+            assert!(term.get().session().update_generation() > before);
+            assert_eq!(term.get().session().cursor_position(), (6, 0));
+            // Nothing held: nothing changes.
+            let after = term.get().session().update_generation();
+            term.call_method0(py, "flush_synchronized_updates")
+                .expect("flush");
+            assert_eq!(term.get().session().update_generation(), after);
+        });
+    }
+
     /// BINDINGS-01: leaving the block reaps a child that exited by itself.
     #[test]
     fn exit_reaps_a_child_that_exited_by_itself() {
@@ -1733,6 +1806,67 @@ mod gil_tests {
             assert!(found("VISIBLE", false));
             assert!(found("HISTORY", true), "history not searched");
             assert!(found("VISIBLE", true), "screen not searched");
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// R3-009: output that never stops does not extend the timeout.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_wait_for_text_keeps_its_timeout_under_continuous_output() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(200, 50, 10000).expect("terminal")).expect("object");
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", "yes hello"]))
+                .expect("spawn");
+            term.call_method1(py, "wait_for_text", ("hello", 30.0))
+                .expect("output");
+            let (done, finished) = std::sync::mpsc::channel::<()>();
+            let watched = term.clone_ref(py);
+            // Ends a wait that overran, so that the test fails rather than hangs.
+            let watchdog = std::thread::spawn(move || {
+                if finished.recv_timeout(Duration::from_secs(20)).is_err() {
+                    Python::attach(|py| watched.call_method0(py, "kill").expect("kill"));
+                }
+            });
+            let start = Instant::now();
+            term.call_method1(py, "wait_for_text", ("never-printed", 0.5, true))
+                .expect("wait");
+            let took = start.elapsed();
+            done.send(()).ok();
+            py.detach(|| watchdog.join().expect("watchdog"));
+            term.call_method0(py, "kill").expect("kill");
+            assert!(took < Duration::from_secs(8), "a 0.5 s wait took {took:?}");
+        });
+    }
+
+    /// R3-035: history is searched in printed order, wrapped lines joined,
+    /// so text is found wherever it has scrolled to.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_wait_for_text_finds_text_spanning_rows_in_history() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 5, 100).expect("terminal")).expect("object");
+            // "split" and "boundary" end up on either side of the history's edge.
+            let script = "echo alpha; echo beta; echo abcdefghijklmnopqrstuvwxyz; \
+                          echo split; echo boundary; printf '1\\n2\\n3\\nDONE'; sleep 20";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            let found = |needle: &str, timeout: f64| -> bool {
+                term.call_method1(py, "wait_for_text", (needle, timeout, true))
+                    .and_then(|found| found.extract(py))
+                    .expect("wait_for_text")
+            };
+            assert!(found("DONE", 30.0));
+            for needle in [
+                "alpha\nbeta",
+                "abcdefghijklmnopqrstuvwxyz",
+                "split\nboundary",
+            ] {
+                assert!(found(needle, 0.2), "{needle:?} not found");
+            }
+            assert!(!found("beta\nalpha", 0.2));
             term.call_method0(py, "kill").expect("kill");
         });
     }
@@ -1780,6 +1914,60 @@ for wait in (lambda: term.wait_for_text('never', 8.0),
     assert done, 'the forked child hung'
     code = os.waitstatus_to_exitcode(status)
     assert code == 0, f'not interrupted in time: {code}'
+",
+                Some(&globals),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// R3-113: SIGINT ends a `write()` that waits for a child which is not
+    /// reading.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_a_signal_interrupts_a_blocked_write() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 24, 100).expect("terminal")).expect("object");
+            let script = "stty raw -echo; printf ready; exec sleep 30";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            term.call_method1(py, "wait_for_text", ("ready", 30.0))
+                .expect("ready");
+            let globals = pyo3::types::PyDict::new(py);
+            globals.set_item("term", &term).expect("bind");
+            py.run(
+                c"
+import os, signal, threading, time, warnings
+warnings.simplefilter('ignore', DeprecationWarning)
+pid = os.fork()
+if pid == 0:
+    # The writer thread is the parent's: the queue fills and stays full.
+    code = 1
+    try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+        started = time.monotonic()
+        try:
+            for _ in range(200):
+                term.write(b'x' * 65536)
+        except KeyboardInterrupt:
+            code = 0 if time.monotonic() - started < 4 else 2
+    finally:
+        os._exit(code)
+deadline = time.monotonic() + 15
+done = 0
+while not done and time.monotonic() < deadline:
+    done, status = os.waitpid(pid, os.WNOHANG)
+    time.sleep(0.01)
+if not done:
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+assert done, 'the write was not interrupted'
+code = os.waitstatus_to_exitcode(status)
+assert code == 0, f'not interrupted in time: {code}'
 ",
                 Some(&globals),
                 None,

@@ -3464,3 +3464,267 @@ fn drop_reaps_a_child_that_exited_by_itself() {
         "the child was left for this process to reap"
     );
 }
+
+/// R3-035: each repeated search finds what a search of the whole export would.
+#[test]
+fn a_repeated_history_search_agrees_with_the_export() {
+    let mut term = crate::terminal::Terminal::with_scrollback(10, 3, 20);
+    let needles = [
+        "abcdefghijklmnopqrstuvwxyz",
+        "one\ntwo",
+        "tail\n\nhead",
+        "wide \u{65e5}\u{672c}",
+    ];
+    let mut searches: Vec<HistorySearch> = needles
+        .iter()
+        .map(|needle| HistorySearch::new(needle.to_string()))
+        .collect();
+    let mut hits = [false; 4];
+    let chunks = [
+        "one\r\n",
+        "two\r\nabcdefghij",
+        "klmnopqrst",
+        "uvwxyz\r\ntail\r\n",
+        "\r\nhead\r\n",
+        "wide \u{65e5}\u{672c}\r\n",
+        "x\r\nx\r\nx\r\nx\r\n",
+    ];
+    for chunk in chunks {
+        term.process(chunk.as_bytes());
+        for (i, search) in searches.iter_mut().enumerate() {
+            // A wait ends at its first match.
+            if hits[i] {
+                continue;
+            }
+            let expected = term.export_text().contains(needles[i]);
+            assert_eq!(
+                search.found_in(&term),
+                expected,
+                "{:?} {chunk:?}",
+                needles[i]
+            );
+            hits[i] |= expected;
+        }
+    }
+    assert_eq!(hits, [true; 4]);
+}
+
+/// R3-070: an assignment that follows a comma is examined like any other.
+#[test]
+fn redaction_covers_assignments_after_a_comma() {
+    use super::lifecycle::{redact_args, redact_secret_assignments};
+    for (input, expected) in [
+        (
+            "username=u,password=FAKE //h/s",
+            "username=u,password=<redacted> //h/s",
+        ),
+        (
+            "-o username=u,password=FA,KE //h/s",
+            "-o username=u,password=<redacted> //h/s",
+        ),
+        (
+            "mount -o ro,password=FAKE //h/s",
+            "mount -o ro,password=<redacted> //h/s",
+        ),
+        (
+            "--opt=user=u,password=FAKE",
+            "--opt=user=u,password=<redacted>",
+        ),
+        (
+            "--set a=1,db.password=FAKE",
+            "--set a=1,db.password=<redacted>",
+        ),
+        (
+            "-o 'username=u,password=FA KE' h",
+            "-o 'username=u,password=<redacted>' h",
+        ),
+        (
+            "-o user=\"u\",password=FAKE h",
+            "-o user=\"u\",password=<redacted> h",
+        ),
+        ("o=\"a,password=FA KE\" h", "o=\"a,password=<redacted>\" h"),
+        (
+            "-o user=\"u,\",password=\"FA KE\" h",
+            "-o user=\"u,\",password=<redacted> h",
+        ),
+        ("--password ,FAKE", "--password <redacted>"),
+    ] {
+        assert_eq!(redact_secret_assignments(input), expected, "{input}");
+    }
+    for unchanged in [
+        "a=1,b=2",
+        "-o ro,uid=1000 //h/s",
+        "--mount type=bind,src=/a,dst=/b",
+    ] {
+        assert!(
+            matches!(
+                redact_secret_assignments(unchanged),
+                std::borrow::Cow::Borrowed(_)
+            ),
+            "{unchanged}"
+        );
+    }
+    assert_eq!(
+        redact_args(&["-o", "username=u,password=two words", "a=1,b=2"]),
+        ["-o", "username=u,password=<redacted>", "a=1,b=2"]
+    );
+    assert_eq!(
+        redact_args(&["domain=my corp,password=two words"]),
+        ["domain=my corp,password=<redacted>"]
+    );
+}
+
+/// R3-037: a sequence a dead child left open does not take the next child's
+/// output.
+#[cfg(unix)]
+#[test]
+fn a_respawn_ends_the_sequence_the_old_child_left_open() {
+    use std::time::Duration;
+    for tail in [
+        "\\033]0;half",
+        "\\033Pq#0",
+        "\\033_Gf=24;",
+        "\\033[?2026h\\033]0;x",
+        "\\033[?2026hHELD\\033_Gf=24;",
+        "\\033[3",
+        "\\342",
+    ] {
+        let mut session = PtySession::new(40, 8, 100);
+        let script = format!("printf 'GO{tail}'; exec sleep 30");
+        session.spawn("/bin/sh", &["-c", &script]).expect("spawn");
+        assert!(
+            session.wait_until(Duration::from_secs(10), |t| t.content().contains("GO")),
+            "{tail}: no output"
+        );
+        session.kill().expect("kill");
+        session
+            .spawn("/bin/sh", &["-c", "printf '\\rNEW'; exec sleep 30"])
+            .expect("respawn");
+        assert!(
+            session.wait_until(Duration::from_secs(10), |t| t.content().contains("NEW")),
+            "{tail}: {:?}",
+            session.content()
+        );
+        session.kill().expect("kill");
+    }
+}
+
+/// R3-110: a child somebody else reaped is gone: `kill`, `try_wait` and
+/// `wait` succeed, and nothing is signalled.
+#[cfg(unix)]
+#[test]
+fn a_child_reaped_elsewhere_counts_as_exited() {
+    fn reaped_elsewhere() -> PtySession {
+        let mut session = PtySession::new(40, 8, 100);
+        session
+            .spawn("/bin/sh", &["-c", "exec sleep 30"])
+            .expect("spawn");
+        let pid = session.child_pid().expect("pid") as libc::pid_t;
+        let mut status = 0;
+        // SAFETY: the session's own child, not yet reaped.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGKILL), 0);
+            assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        }
+        session
+    }
+
+    let mut session = reaped_elsewhere();
+    session.kill().expect("kill");
+    assert!(!session.is_running());
+    assert_eq!(session.wait().expect("wait"), 0);
+    assert_eq!(session.child_pid(), None);
+
+    assert_eq!(reaped_elsewhere().try_wait().expect("try_wait"), Some(0));
+    assert_eq!(reaped_elsewhere().wait().expect("wait"), 0);
+
+    let mut session = reaped_elsewhere();
+    session.resize(50, 10).expect("resize");
+    assert_eq!(session.signals_sent.load(Ordering::SeqCst), 0);
+    session
+        .spawn("/bin/sh", &["-c", "exec sleep 30"])
+        .expect("respawn");
+    session.kill().expect("kill");
+}
+
+/// R3-036: what `exec` would refuse is an error from `spawn()`, not a child
+/// that aborts; what `exec` would run is not refused.
+#[cfg(unix)]
+#[test]
+fn spawn_reports_an_exec_that_cannot_succeed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = |name: &str, text: &str, mode: u32| -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        path.to_str().expect("utf-8").to_string()
+    };
+    let plain = file("plain", "", 0o644);
+    let missing = file("missing", "#!/nonexistent/interpreter\necho hi\n", 0o755);
+    let crlf = file("crlf", "#!/bin/sh\r\necho hi\r\n", 0o755);
+    let not_executable = file("noexec", &format!("#! {plain} -x\n"), 0o755);
+    let directory = file("directory", "#!/\n", 0o755);
+    let huge = "x".repeat(8 * 1024 * 1024);
+    let refused: [(&str, &[&str], &str); 5] = [
+        (&missing, &[], "/nonexistent/interpreter"),
+        (&crlf, &[], "/bin/sh\\r"),
+        (&not_executable, &[], "Permission denied"),
+        (&directory, &[], "Permission denied"),
+        ("/bin/echo", &[&huge], "Argument list too long"),
+    ];
+    for (command, args, cause) in refused {
+        let mut session = PtySession::new(80, 24, 100);
+        let error = session.spawn(command, args).expect_err(cause).to_string();
+        assert!(error.contains(cause), "{command}: {error}");
+        assert!(!session.is_running());
+    }
+
+    let large = "x".repeat(64 * 1024);
+    for (name, text) in [
+        ("env", "#!/usr/bin/env no-such-program\n"),
+        ("options", "#!/bin/sh -e\r\n"),
+        ("bare", "echo hi\n"),
+        ("unterminated", "#!/bin/sh"),
+        ("relative", "#!sh\n"),
+    ] {
+        let script = file(name, text, 0o755);
+        let mut session = PtySession::new(80, 24, 100);
+        session.spawn(&script, &[&large]).expect(name);
+    }
+}
+
+/// R3-110: a forked copy of the host cannot wait for the parent's child. That
+/// is not an exit.
+#[cfg(unix)]
+#[test]
+fn a_forked_process_does_not_report_a_live_child_as_exited() {
+    let mut session = PtySession::new(80, 24, 100);
+    session
+        .spawn("/bin/sh", &["-c", "exec sleep 30"])
+        .expect("spawn");
+
+    // SAFETY: the child only polls the session and calls `_exit`; the parent
+    // bounds its lifetime below.
+    let forked = unsafe { libc::fork() };
+    assert!(forked >= 0, "fork failed");
+    if forked == 0 {
+        let claimed = session.try_wait().is_ok();
+        // SAFETY: terminates the forked child without running test teardown.
+        unsafe { libc::_exit(i32::from(claimed)) };
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut status = 0;
+    // SAFETY: `forked` is this test's own child and `status` is a live local.
+    while unsafe { libc::waitpid(forked, &mut status, libc::WNOHANG) } == 0 {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: as above; the child is still unreaped.
+            unsafe { libc::kill(forked, libc::SIGKILL) };
+            panic!("the forked child hung");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(libc::WEXITSTATUS(status), 0, "the fork reported an exit");
+    assert_eq!(session.try_wait().expect("try_wait"), None);
+}
