@@ -43,6 +43,15 @@ impl Grid {
             top..=(top + n - 1)
         };
         let to_scrollback = to_scrollback && self.max_scrollback > 0 && self.cols > 0;
+        // Lines that leave for the scrollback take their wrap with them.
+        // Otherwise the line above the region lost its continuation, and so
+        // did the row a downward move left at the bottom.
+        if !to_scrollback {
+            self.end_wrap_into(top);
+        }
+        if !up && self.is_line_wrapped(bottom) {
+            self.set_line_wrapped(bottom, false);
+        }
         for row in blanks.clone() {
             let wrapped = std::mem::replace(&mut self.wrapped[row], false);
             let used = std::mem::replace(&mut self.row_used[row], 0).min(self.cols);
@@ -301,7 +310,8 @@ impl Grid {
     /// line's first row still on the screen when the reflow pushed its own into
     /// the scrollback. Past its line's text it stays that far past it, as far as
     /// the row has room. A pending wrap survives only where the cursor lands in
-    /// the last column. Without a width change, a shrink that would cut the
+    /// the last column; a saved cursor also gains one where its text now ends
+    /// exactly at the row's end. Without a width change, a shrink that would cut the
     /// cursor's row off first scrolls the rows above it into the scrollback
     /// (dropped when the grid keeps none), and both positions move up with
     /// their lines; otherwise the cursor is only clamped into the new width.
@@ -440,20 +450,25 @@ impl Grid {
             ]
             .map(|position| {
                 position.map(|(col, row, pending_wrap)| {
-                    (self.logical_position(col, row, pending_wrap), pending_wrap)
+                    (
+                        self.logical_position(col, row, pending_wrap),
+                        pending_wrap,
+                        self.follows_written_text(col, row),
+                    )
                 })
             })
         });
         let logical_lines = self.extract_main_grid_logical_lines(old_cols, old_rows);
         let mut all_cells = Vec::new();
         let mut all_wrapped = Vec::new();
+        let mut all_used = Vec::new();
         // Each tracked position's row and column in the reflowed buffer.
         let mut tracked_screen: [Option<(usize, usize)>; 2] = [None, None];
 
         for (line_index, logical_line) in logical_lines.iter().enumerate() {
             if let Some(tracked) = &tracked {
                 for (slot, screen) in tracked.iter().zip(tracked_screen.iter_mut()) {
-                    if let Some(((index, logical_col), _)) = slot {
+                    if let Some(((index, logical_col), ..)) = slot {
                         if *index == line_index {
                             let (row_in_line, col) =
                                 place_in_line(logical_line, new_cols, *logical_col);
@@ -463,13 +478,14 @@ impl Grid {
                 }
             }
 
-            let (cells, wrapped_flags) = self.rewrap_logical_line(logical_line, new_cols);
+            let (cells, rows) = self.rewrap_logical_line(logical_line, new_cols);
 
             if cells.is_empty() {
                 for _ in 0..new_cols {
                     all_cells.push(Cell::default());
                 }
                 all_wrapped.push(false);
+                all_used.push(0);
                 continue;
             }
 
@@ -478,7 +494,9 @@ impl Grid {
                 while all_cells.len() % new_cols != 0 {
                     all_cells.push(Cell::default());
                 }
-                all_wrapped.push(wrapped_flags.get(i).copied().unwrap_or(false));
+                let (wrapped, used) = rows.get(i).copied().unwrap_or((false, new_cols));
+                all_wrapped.push(wrapped);
+                all_used.push(used);
             }
         }
 
@@ -488,7 +506,7 @@ impl Grid {
             let end = (start + new_cols).min(all_cells.len());
             if all_cells[start..end]
                 .iter()
-                .any(|c| c.c != ' ' || !c.is_empty())
+                .any(|c| c.c != ' ' || !c.is_empty() || c.has_combining_chars())
             {
                 last_content_line = line_idx + 1;
             }
@@ -501,6 +519,7 @@ impl Grid {
             let keep_start = excess_lines * new_cols;
             all_cells = all_cells[keep_start..].to_vec();
             all_wrapped = all_wrapped[excess_lines..].to_vec();
+            all_used.drain(..excess_lines);
         }
 
         // A position whose own row left for the scrollback lands on the
@@ -523,14 +542,19 @@ impl Grid {
                 && col == new_cols - 1
                 && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
         };
+        // A save also starts to wrap when the reflow leaves it past a row
+        // that its own text fills.
         if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
-            *saved_wrap = tracked[1].is_some_and(|(_, wrapped)| still_wraps(1, wrapped, col));
+            *saved_wrap = tracked[1].is_some_and(|(_, wrapped, follows_text)| {
+                still_wraps(1, wrapped, col)
+                    || (follows_text && tracked_screen[1].is_some_and(|(_, col)| col == new_cols))
+            });
         }
         let moved = match (positions, tracked) {
             (Some(positions), Some(tracked)) => {
                 tracked[0]
                     .zip(landed[0])
-                    .map(|((_, pending_wrap), (col, row))| ScreenPositions {
+                    .map(|((_, pending_wrap, _), (col, row))| ScreenPositions {
                         cursor: (col, row, still_wraps(0, pending_wrap, col)),
                         saved: landed[1].or(positions.saved),
                     })
@@ -549,9 +573,17 @@ impl Grid {
         self.cols = new_cols;
         self.rows = new_rows;
         self.screen = super::rows_from_cells(&all_cells, new_cols, new_rows);
-        self.row_used = vec![new_cols; new_rows];
+        all_used.resize(new_rows, new_cols);
+        self.row_used = all_used;
         self.wrapped = new_wrapped;
         moved
+    }
+
+    /// Whether `col` of screen row `row` is directly after what was printed
+    /// there: its written part, or its last cell that is not blank.
+    fn follows_written_text(&self, col: usize, row: usize) -> bool {
+        self.row(row)
+            .is_some_and(|cells| col == self.row_used[row] || col == super::used_len(cells))
     }
 
     /// The logical line screen row `row` is part of, by its index among the
@@ -575,14 +607,21 @@ impl Grid {
         } else {
             col
         };
-        (line_index, (row - line_start) * self.cols + col)
+        let pads = (line_start..row)
+            .filter(|&above| {
+                self.row_without_pad(above)
+                    .is_some_and(|c| c.len() < self.cols)
+            })
+            .count();
+        (line_index, (row - line_start) * self.cols + col - pads)
     }
 
     fn extract_main_grid_logical_lines(&self, old_cols: usize, old_rows: usize) -> Vec<Line> {
         let mut logical_lines = Vec::new();
         let mut current_line: Line = Vec::new();
         for row in 0..old_rows {
-            for col in 0..old_cols {
+            let end = self.row_without_pad(row).map_or(old_cols, <[Cell]>::len);
+            for col in 0..end {
                 if let Some(cell) = self.get(col, row) {
                     if cell.flags.wide_char_spacer() {
                         continue;
@@ -603,7 +642,7 @@ impl Grid {
             if !self.is_line_wrapped(row) {
                 while current_line
                     .last()
-                    .is_some_and(|lc| lc.cell.c == ' ' && lc.cell.is_empty())
+                    .is_some_and(|lc| lc.cell == Cell::default())
                 {
                     current_line.pop();
                 }
@@ -616,19 +655,26 @@ impl Grid {
         logical_lines
     }
 
-    fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<bool>) {
+    /// `line` cut into rows of `width`: the cells, and for each row whether it
+    /// continues on the next one and its written part. The coloured blanks
+    /// that end a line stop at the end of the text's last row.
+    fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<(bool, usize)>) {
         let mut new_cells = Vec::new();
-        let mut wrapped_flags = Vec::new();
+        let mut rows = Vec::new();
         let mut current_col = 0;
+        let text = text_len(line);
 
-        for lc in line {
+        for (index, lc) in line.iter().enumerate() {
             let char_width = lc.cell.width();
             if current_col + char_width > width {
+                if index >= text {
+                    break;
+                }
+                rows.push((true, current_col));
                 while current_col < width {
                     new_cells.push(Cell::default());
                     current_col += 1;
                 }
-                wrapped_flags.push(true);
                 current_col = 0;
             }
             new_cells.push(lc.cell.clone());
@@ -637,8 +683,8 @@ impl Grid {
                 new_cells.push(lc.cell.spacer_after(lc.spacer_border_id));
             }
         }
-        wrapped_flags.push(false);
-        (new_cells, wrapped_flags)
+        rows.push((false, current_col));
+        (new_cells, rows)
     }
 }
 
@@ -664,7 +710,7 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
     // The columns before the cell at `col`; a wide cell that does not fit
     // leaves `col` short of them at the row's end.
     let mut columns = 0;
-    for lc in line {
+    for lc in &line[..text_len(line)] {
         let char_width = lc.cell.width();
         if col + char_width > width {
             row += 1;
@@ -677,6 +723,14 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
         col += char_width;
     }
     (row, col + logical_col.saturating_sub(columns))
+}
+
+/// How many leading cells of `line` are its text. The rest are blanks that
+/// carry only colours: they are kept, but never start a row of their own.
+fn text_len(line: &[LogicalCell]) -> usize {
+    line.iter()
+        .rposition(|lc| lc.cell.c != ' ' || !lc.cell.is_empty() || lc.cell.has_combining_chars())
+        .map_or(0, |last| last + 1)
 }
 
 /// One non-spacer cell of a logical line during a reflow, with the border

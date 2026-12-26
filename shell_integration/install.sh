@@ -64,6 +64,15 @@ EOF
   exit 0
 fi
 
+# Matches the block written below, the README's manual lines (the fish ones split
+# the path across a variable) and a source of the repository's script
+function is_installed() {
+  grep -q -e "# par-term-emu-core-rust shell integration" \
+    -e "par-term-emu-core-rust/shell_integration" \
+    -e "__par_term_emu_config_dir/shell_integration" \
+    -e "par_term_emu_core_rust_shell_integration" "$1" 2>/dev/null
+}
+
 function install_bash() {
   info "Installing shell integration for Bash..."
 
@@ -83,7 +92,7 @@ function install_bash() {
   chmod +x "$INSTALL_FILE"
 
   # Check if already installed
-  if grep -q "par_term_emu_core_rust_shell_integration" "$DOTFILE" 2>/dev/null; then
+  if is_installed "$DOTFILE"; then
     warn "Bash shell integration already installed in $DOTFILE"
   else
     info "Adding source command to $DOTFILE..."
@@ -119,7 +128,7 @@ function install_zsh() {
   chmod +x "$INSTALL_FILE"
 
   # Check if already installed
-  if grep -q "par_term_emu_core_rust_shell_integration" "$DOTFILE" 2>/dev/null; then
+  if is_installed "$DOTFILE"; then
     warn "Zsh shell integration already installed in $DOTFILE"
   else
     info "Adding source command to $DOTFILE..."
@@ -155,7 +164,7 @@ function install_fish() {
     warn "Fish shell not found in PATH"
   fi
 
-  FISH_CONFIG_DIR="${HOME}/.config/fish"
+  FISH_CONFIG_DIR="${XDG_CONFIG_HOME_DEFAULT}/fish"
   mkdir -p "$FISH_CONFIG_DIR"
 
   DOTFILE="${FISH_CONFIG_DIR}/config.fish"
@@ -167,7 +176,7 @@ function install_fish() {
   chmod +x "$INSTALL_FILE"
 
   # Check if already installed
-  if grep -q "par_term_emu_core_rust_shell_integration" "$DOTFILE" 2>/dev/null; then
+  if is_installed "$DOTFILE"; then
     warn "Fish shell integration already installed in $DOTFILE"
   else
     info "Adding source command to $DOTFILE..."
@@ -205,10 +214,10 @@ function uninstall_shell() {
 
   info "Shell integration files removed."
   warn "Note: Source lines in your shell RC files were not removed."
-  warn "Please manually remove lines containing 'par_term_emu_core_rust_shell_integration' from:"
+  warn "Please manually remove the block under '# par-term-emu-core-rust shell integration' from:"
   warn "  - ~/.bashrc or ~/.bash_profile"
   warn "  - ~/.zshrc"
-  warn "  - ~/.config/fish/config.fish"
+  warn "  - ${XDG_CONFIG_HOME_DEFAULT}/fish/config.fish"
 }
 
 # Parse arguments

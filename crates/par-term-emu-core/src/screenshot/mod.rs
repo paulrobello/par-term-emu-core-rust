@@ -2,8 +2,8 @@
 //!
 //! [`render_terminal`] and [`save_terminal`] render a [`Terminal`]'s grid,
 //! cursor, cell borders and inline graphics to PNG, JPEG, SVG or BMP with
-//! embedded fonts. SVG output carries the text only, without the cursor,
-//! borders or graphics.
+//! embedded fonts. SVG output carries the text and the cell backgrounds,
+//! without the cursor, borders or graphics.
 
 mod config;
 mod error;
@@ -21,12 +21,14 @@ pub use snapshot::{
     render_terminal_from_snapshot, save_terminal_from_snapshot, TerminalRenderSnapshot,
 };
 
+use crate::cell::Cell;
 use crate::cell_borders::BorderStore;
 use crate::cursor::Cursor;
 use crate::graphics::TerminalGraphic;
 use crate::grid::Grid;
 use crate::terminal::Terminal;
-use renderer::Renderer;
+use renderer::{PlacedGraphic, Renderer};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// Cursor information for rendering
@@ -43,13 +45,17 @@ pub struct CursorInfo {
 }
 
 /// Render a grid to an image, without cell borders.
+///
+/// With `include_scrollback` the grid's scrollback is laid out above its
+/// screen, as [`render_terminal`] does.
 pub fn render_grid(
     grid: &Grid,
     cursor: Option<&Cursor>,
     graphics: &[TerminalGraphic],
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
-    render_raster(grid, cursor, graphics, None, config)
+    let history = History::of_grid(grid, &config);
+    render_view(grid, &history, cursor, graphics, None, config)
 }
 
 /// Render a grid to an image, drawing the cell borders its cells carry.
@@ -67,35 +73,158 @@ pub fn render_grid_with_borders(
     default_fg: (u8, u8, u8),
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
-    render_raster(grid, cursor, graphics, Some((borders, default_fg)), config)
+    let history = History::of_grid(grid, &config);
+    let borders = Borders {
+        store: borders,
+        default_fg,
+        remap: &[],
+    };
+    render_view(grid, &history, cursor, graphics, Some(borders), config)
 }
 
-/// The body [`render_grid`] and [`render_grid_with_borders`] share.
-fn render_raster(
-    grid: &Grid,
+/// The border table of a render.
+struct Borders<'a> {
+    store: &'a BorderStore,
+    default_fg: (u8, u8, u8),
+    /// What each cell's border id reads as; empty when every id is itself.
+    remap: &'a [u32],
+}
+
+/// The scrollback a render lays out above its view.
+#[derive(Default)]
+struct History<'a> {
+    /// Oldest first.
+    rows: Vec<&'a [Cell]>,
+    /// The scrollback index of `rows[0]`.
+    first_line: usize,
+    /// The graphics that have left the screen.
+    graphics: &'a [TerminalGraphic],
+}
+
+impl<'a> History<'a> {
+    /// The newest rows of `rows`, the oldest of which is scrollback line
+    /// `first_line`, that `config` asks for.
+    fn new(rows: Vec<&'a [Cell]>, first_line: usize, config: &ScreenshotConfig) -> Self {
+        let wanted = wanted_history(rows.len(), config);
+        let skipped = rows.len() - wanted;
+        History {
+            rows: rows[skipped..].to_vec(),
+            first_line: first_line + skipped,
+            graphics: &[],
+        }
+    }
+
+    fn of_grid(grid: &'a Grid, config: &ScreenshotConfig) -> Self {
+        let lines = 0..grid.scrollback_len();
+        let rows = lines.filter_map(|i| grid.scrollback_line(i)).collect();
+        History::new(rows, 0, config)
+    }
+}
+
+/// How many of `available` history lines `config` asks for.
+fn wanted_history(available: usize, config: &ScreenshotConfig) -> usize {
+    if !config.include_scrollback {
+        return 0;
+    }
+    config
+        .scrollback_lines
+        .map_or(available, |n| n.min(available))
+}
+
+/// `history` above `view`, as one grid as wide as the view.
+fn stack(history: &[&[Cell]], view: &Grid) -> Grid {
+    let mut grid = Grid::new(view.cols(), history.len() + view.rows(), 0);
+    let screen = (0..view.rows()).filter_map(|row| view.row(row));
+    for (row, line) in history.iter().copied().chain(screen).enumerate() {
+        for (col, cell) in line.iter().enumerate() {
+            grid.set(col, row, cell.clone());
+        }
+    }
+    grid
+}
+
+/// `grid` with its border ids read through `remap`. A table copied from a
+/// valid store maps every id to itself, so the grid stays borrowed; only an
+/// edited table pays for the copy.
+fn with_border_ids<'a>(mut grid: Cow<'a, Grid>, remap: &[u32]) -> Cow<'a, Grid> {
+    if remap.iter().enumerate().any(|(id, to)| id as u32 != *to) {
+        grid.to_mut().remap_border_ids(remap);
+    }
+    grid
+}
+
+/// Render `view` with `history` above it. The cursor and `graphics` are
+/// placed relative to the view.
+fn render_view(
+    view: &Grid,
+    history: &History,
     cursor: Option<&Cursor>,
     graphics: &[TerminalGraphic],
-    borders: Option<(&BorderStore, (u8, u8, u8))>,
+    borders: Option<Borders>,
     config: ScreenshotConfig,
 ) -> ScreenshotResult<Vec<u8>> {
     config.validate()?;
 
+    let above = history.rows.len();
+    let (rows, cols) = (above + view.rows(), view.cols());
+    let remap = borders.as_ref().map_or(&[][..], |b| b.remap);
+    // Called once the image's size has passed its limit.
+    let lay_out = || {
+        let grid = if above == 0 {
+            Cow::Borrowed(view)
+        } else {
+            Cow::Owned(stack(&history.rows, view))
+        };
+        with_border_ids(grid, remap)
+    };
+
     // SVG doesn't support cursor, borders or sixel rendering yet
     if config.format == ImageFormat::Svg {
-        return formats::svg::encode(grid, config.font_size, config.padding_px);
+        if above > 0 {
+            let (width, height) =
+                formats::svg::canvas_size(rows, cols, config.font_size, config.padding_px);
+            renderer::check_canvas_size(width as u64, height as u64)?;
+        }
+        let background = config.background_color.unwrap_or((0, 0, 0));
+        return formats::svg::encode(&lay_out(), config.font_size, config.padding_px, background);
     }
 
     // Raster formats (PNG, JPEG, BMP)
-    let rows = grid.rows();
-    let cols = grid.cols();
-
     let mut renderer = Renderer::new(rows, cols, config.clone())?;
-    let image = match borders {
-        Some((borders, default_fg)) => {
-            renderer.render_grid_with_borders(grid, cursor, graphics, borders, default_fg)?
+    let grid = lay_out();
+
+    // With no history a graphic keeps the row it has always been drawn at.
+    // With it, a graphic partly scrolled off the screen starts in the history
+    // rows. One cut at a scroll region's top margin does not: those rows never
+    // reached the history.
+    let mut placed: Vec<PlacedGraphic> = Vec::new();
+    if above > 0 {
+        placed.extend(history.graphics.iter().filter_map(|graphic| {
+            let row = graphic.scrollback_row? as i64 - history.first_line as i64;
+            Some((row, graphic))
+        }));
+    }
+    placed.extend(graphics.iter().map(|graphic| {
+        let row = graphic.position.1 as i64;
+        match (above, row) {
+            (0, _) => (row, graphic),
+            (_, 0) => (
+                (above as i64).saturating_sub(graphic.scroll_offset_rows as i64),
+                graphic,
+            ),
+            _ => (above as i64 + row, graphic),
         }
-        None => renderer.render_grid(grid, cursor, graphics)?,
-    };
+    }));
+    let cursor = cursor.map(|c| Cursor {
+        row: c.row.saturating_add(above),
+        ..*c
+    });
+
+    let no_borders = BorderStore::new();
+    let (store, default_fg) = borders
+        .as_ref()
+        .map_or((&no_borders, (0, 0, 0)), |b| (b.store, b.default_fg));
+    let image = renderer.render_placed(&grid, cursor.as_ref(), &placed, store, default_fg)?;
 
     // Encode based on format
     match config.format {
@@ -120,7 +249,9 @@ pub fn save_grid(
 }
 
 /// Render a terminal's visible buffer (with optional scrollback offset) to
-/// image bytes. Free-function screenshot entry point over `&Terminal` so the
+/// image bytes. With `config.include_scrollback` the history above that view
+/// is laid out over it, oldest line first, and the image grows with it; the
+/// alternate screen has none. Free-function screenshot entry point over `&Terminal` so the
 /// capability is reachable without the `Terminal` methods (ARC-021).
 ///
 /// Defined as capture-then-render ([`Terminal::render_snapshot`] +
@@ -131,7 +262,8 @@ pub fn render_terminal(
     config: ScreenshotConfig,
     scrollback_offset: usize,
 ) -> ScreenshotResult<Vec<u8>> {
-    render_terminal_from_snapshot(&term.render_snapshot(scrollback_offset), config)
+    let snap = term.render_snapshot_for(&config, scrollback_offset);
+    render_terminal_from_snapshot(&snap, config)
 }
 
 /// Render a terminal's visible buffer and save it to a file (free-function
@@ -142,13 +274,13 @@ pub fn save_terminal(
     config: ScreenshotConfig,
     scrollback_offset: usize,
 ) -> ScreenshotResult<()> {
-    save_terminal_from_snapshot(&term.render_snapshot(scrollback_offset), path, config)
+    let snap = term.render_snapshot_for(&config, scrollback_offset);
+    save_terminal_from_snapshot(&snap, path, config)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::Cell;
     use crate::color::{Color, NamedColor};
     use crate::grid::Grid;
 
@@ -294,6 +426,25 @@ mod tests {
 mod bounds_tests {
     use super::*;
 
+    /// A row with a flag is shaped as a whole, so a font ligature could give
+    /// a visible cell a glyph that depends on its concealed neighbour.
+    #[test]
+    fn a_shaped_row_draws_nothing_of_a_concealed_cell() {
+        let render = |input: &str| {
+            let mut term = Terminal::new(20, 2);
+            term.process(input.as_bytes());
+            render_terminal(&term, ScreenshotConfig::default(), 0).unwrap()
+        };
+        let flag = "\u{1F1FA}\u{1F1F8}";
+        for (concealed, visible) in [("-", ">"), ("=", "="), ("!", "="), ("e\u{301}", "x")] {
+            let hidden = render(&format!("{flag} \x1b[8m{concealed}\x1b[0m{visible}"));
+            assert!(
+                hidden == render(&format!("{flag}  {visible}")),
+                "{concealed:?} shows beside {visible:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_graphic_spanning_billions_of_rows_renders() {
         let (done, rendered) = std::sync::mpsc::channel();
@@ -364,3 +515,6 @@ mod bounds_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod scrollback_tests;

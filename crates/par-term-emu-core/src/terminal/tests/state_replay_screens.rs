@@ -60,6 +60,14 @@ fn the_hidden_alternate_screen_is_replayed() {
 }
 
 #[test]
+fn hidden_rows_with_wide_and_narrow_emoji_are_replayed() {
+    // A wide character wrapped off the last column, and emoji whose width
+    // the table and the cell can disagree on.
+    round_trip("\x1b[?47habcdefghijklmnopqrs\u{65e5}x\x1b[?47l");
+    round_trip("\x1b[?47h\u{2764}\u{fe0f}a \u{263a}b \u{1f600}c\x1b[?47l");
+}
+
+#[test]
 fn the_hidden_main_screen_is_replayed() {
     round_trip("one\r\ntwo\x1b[?47h\x1b[4;4HALT");
     round_trip("one\r\ntwo\x1b[?1049h\x1b[4;4HALT");

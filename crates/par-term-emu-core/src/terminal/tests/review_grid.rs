@@ -112,3 +112,267 @@ fn cell_underline_colours_survive_the_restore_sequence() {
     };
     assert_eq!(colours(&replay), colours(&live));
 }
+
+#[test]
+fn wide_text_is_unchanged_after_narrow_and_back() {
+    let texts = [
+        "a見出し日本語テキスト",
+        "見出し日本語テキスト",
+        "abcd世界",
+        "0123456789abcdefghij",
+        "ab 世界 cd 漢字 efg",
+        "x世y界z漢w字v",
+        "🎉🎊ok🎉🎊ok🎉",
+    ];
+    for text in texts {
+        let mut term = Terminal::with_scrollback(24, 20, 100);
+        term.process(text.as_bytes());
+        for width in [9, 24, 8, 24, 10, 24, 5, 7, 24] {
+            term.resize(width, 20);
+            assert_eq!(term.grid().scrollback_len(), 0);
+            assert_eq!(term.export_text().trim_end(), text, "width {width}");
+        }
+    }
+}
+
+/// Printing leaves the same free cell a reflow does.
+#[test]
+fn a_wide_character_wrapping_while_printed_adds_no_space() {
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd世界".as_bytes());
+    assert_eq!(term.export_text().trim_end(), "abcd世界");
+    assert!(term.export_styled().starts_with("abcd世界"));
+    // A space the program printed there stays.
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd 世界".as_bytes());
+    assert_eq!(term.export_text().trim_end(), "abcd 世界");
+    term.resize(12, 4);
+    assert_eq!(term.export_text().trim_end(), "abcd 世界");
+}
+
+#[test]
+fn cursors_follow_their_text_past_dropped_pad_cells() {
+    let mut term = Terminal::new(5, 6);
+    // Pads at the end of rows 0 and 1; the saved cursor is on 'b'.
+    term.process("abcd世世xy界b\x1b[D\x1b7".as_bytes());
+    term.process(b"cd");
+    term.resize(24, 6);
+    term.process(b"X");
+    assert_eq!(term.export_text().trim_end(), "abcd世世xy界cdX");
+    term.process(b"\x1b8Y");
+    assert_eq!(term.export_text().trim_end(), "abcd世世xy界YdX");
+}
+
+#[test]
+fn a_restored_snapshot_still_knows_its_pad_cells() {
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd世界".as_bytes());
+    let snapshot = term.grid().capture_snapshot();
+    let mut restored = Terminal::new(5, 4);
+    restored.active_grid_mut().restore_from_snapshot(&snapshot);
+    restored.resize(12, 4);
+    assert_eq!(restored.export_text().trim_end(), "abcd世界");
+}
+
+#[test]
+fn coloured_blanks_survive_a_width_change() {
+    let blue = crate::color::Color::Named(crate::color::NamedColor::Blue);
+    for seq in [
+        "\x1b[44mSTATUS\x1b[K\x1b[0m",
+        "\x1b[44mSTATUS              \x1b[0m",
+    ] {
+        for cols in [21, 12] {
+            let mut term = Terminal::new(20, 3);
+            term.process(seq.as_bytes());
+            term.resize(cols, 3);
+            let grid = term.grid();
+            for col in 0..cols.min(20) {
+                assert_eq!(grid.get(col, 0).unwrap().bg(), blue, "{seq:?} {cols} {col}");
+            }
+            // Cut at the new width, never wrapped onto a second row.
+            assert!(!grid.is_line_wrapped(0));
+            assert_eq!(grid.get(0, 1), Some(&crate::cell::Cell::default()));
+        }
+    }
+}
+
+#[test]
+fn a_combining_mark_on_a_trailing_blank_survives_a_width_change() {
+    let mut term = Terminal::new(10, 3);
+    term.process("ab  \u{301}".as_bytes());
+    term.resize(11, 3);
+    assert!(
+        term.export_text().contains('\u{301}'),
+        "{:?}",
+        term.export_text()
+    );
+}
+
+#[test]
+fn a_saved_cursor_after_text_that_fills_the_new_width_waits_to_wrap() {
+    for after in [10, 5] {
+        for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+            let mut term = Terminal::with_scrollback(16, 4, 20);
+            term.process(format!("0123456789{save}").as_bytes());
+            term.resize(after, 4);
+            term.process(format!("{restore}X").as_bytes());
+            assert_eq!(
+                term.export_text().trim_end(),
+                "0123456789X",
+                "{save:?} {after}"
+            );
+        }
+    }
+    // A trailing space is text too.
+    let mut term = Terminal::new(16, 4);
+    term.process(b"012345678 \x1b7");
+    term.resize(10, 4);
+    term.process(b"\x1b8X");
+    assert_eq!(term.export_text().trim_end(), "012345678 X");
+    // A save parked past short text only clamps, also after another reflow.
+    let mut term = Terminal::new(20, 4);
+    term.process(b"ab\x1b[1;11H\x1b7");
+    term.resize(16, 4);
+    term.resize(10, 4);
+    term.process(b"\x1b8X");
+    assert_eq!(term.grid().get(9, 0).unwrap().c, 'X');
+}
+
+#[test]
+fn clearing_the_screen_ends_the_wrap_into_it() {
+    for clear in [
+        "\x1b[H\x1b[2J",
+        "\x1b[H\x1b[J",
+        "\x1b[H\x1b[?2J",
+        "\x1b[H\x1b[?J",
+        "\x1b[2;2H\x1b[1J\x1b[H",
+        "\x1b[2;2H\x1b[?1J\x1b[H",
+    ] {
+        let mut term = Terminal::with_scrollback(10, 3, 50);
+        term.process(format!("0123456789ABCDEF\r\nx\r\ny{clear}new").as_bytes());
+        let text = term.export_text();
+        assert!(text.starts_with("0123456789\nnew"), "{clear:?} {text:?}");
+    }
+}
+
+#[test]
+fn replacing_the_continuation_row_ends_the_wrap() {
+    for (name, seq) in [
+        ("IL", "\x1b[2;1H\x1b[Lz"),
+        ("DL", "\x1b[2;1H\x1b[Mz"),
+        ("RI", "\x1b[2;4r\x1b[2;1H\x1bMz"),
+        ("SU", "\x1b[2;4r\x1b[S\x1b[2;1Hz"),
+        ("DECERA", "\x1b[1;1;4;10$z\x1b[Ha\r\nz"),
+        ("DECERA row 2", "\x1b[2;1;2;10$z\x1b[2;1Hz"),
+        ("DECFRA row 2", "\x1b[122;2;1;2;10$x"),
+        ("DECCRA onto row 2", "\x1b[3;1;3;10;1;2;1$v"),
+    ] {
+        let mut term = Terminal::new(10, 4);
+        term.process(format!("0123456789ABC\r\nnext{seq}").as_bytes());
+        assert!(
+            !term.grid().is_line_wrapped(0),
+            "{name} {:?}",
+            term.export_text()
+        );
+    }
+    // DL also ends the wrap of the region's last row, whose continuation
+    // stays below the region.
+    let mut term = Terminal::new(10, 5);
+    term.process(b"a\r\nb\r\n0123456789ABC\x1b[1;3r\x1b[H\x1b[M");
+    assert!(!term.grid().is_line_wrapped(1), "{:?}", term.export_text());
+    // Scrolling down ends the wrap of the row pushed to the region's end.
+    let mut term = Terminal::new(10, 5);
+    term.process(b"0123456789ABC\x1b[1;2r\x1b[T");
+    assert!(!term.grid().is_line_wrapped(1), "{:?}", term.export_text());
+}
+
+/// A soft wrap made by printing at the bottom of a region still joins.
+#[test]
+fn a_wrap_at_the_region_bottom_still_joins() {
+    let mut term = Terminal::new(10, 5);
+    term.process(b"top\r\n\x1b[2;4r\x1b[4;1H0123456789ABC");
+    assert!(term.grid().is_line_wrapped(2), "{:?}", term.export_text());
+}
+
+#[test]
+fn decaln_ends_the_wrap_of_the_newest_history_row() {
+    let mut term = Terminal::with_scrollback(10, 3, 50);
+    term.process(b"0123456789ABCDEF\r\nx\r\ny\x1b#8");
+    let text = term.export_text();
+    assert!(text.starts_with("0123456789\nE"), "{text:?}");
+}
+
+#[test]
+fn the_screen_replay_keeps_a_narrow_emoji_narrow() {
+    for (cols, before, resize, after) in [
+        (10, "status ok\u{26a0}\u{fe0f}", Some(20), "0123456789"),
+        (
+            12,
+            "abcdefghijkl\x1b[?69h\x1b[1;5s\x1b[1;1H1234\u{26a0}\u{fe0f}",
+            None,
+            "",
+        ),
+        (10, "status ok\u{1f1fa}\u{1f1f8}", Some(20), "0123456789"),
+        (
+            10,
+            "status ok\x1b[4m\u{26a0}\u{fe0f}",
+            Some(20),
+            "01\x1b[0m23",
+        ),
+    ] {
+        let mut live = Terminal::new(cols, 3);
+        live.process(before.as_bytes());
+        if let Some(cols) = resize {
+            live.resize(cols, 3);
+        }
+        live.process(after.as_bytes());
+        let mut joiner = Terminal::new(live.size().0, 3);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{before:?}");
+    }
+}
+
+fn screen_cells(term: &Terminal) -> Vec<Vec<crate::cell::Cell>> {
+    let grid = term.active_grid();
+    (0..grid.rows())
+        .map(|row| grid.row(row).unwrap().to_vec())
+        .collect()
+}
+
+/// Narrow clusters a reflow moved to the first column or next to each other.
+#[test]
+fn the_screen_replay_keeps_moved_narrow_clusters() {
+    for (cols, text, width) in [
+        (10, "status ok\u{26a0}\u{fe0f}xy", 9),
+        (4, "abc\u{1f1fa}\u{1f1f8}\u{1f1fa}z", 12),
+    ] {
+        let mut live = Terminal::new(cols, 4);
+        live.process(text.as_bytes());
+        live.resize(width, 4);
+        let mut joiner = Terminal::new(width, 4);
+        joiner.process(live.export_screen_restore_sequence().as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{text:?}");
+    }
+}
+
+/// The replay of a kept-narrow cluster leaks no pen into what follows, and
+/// works on a row outside the scroll region.
+#[test]
+fn the_screen_replay_of_a_narrow_emoji_keeps_pen_and_region() {
+    for after in ["\x1b[2;1H0123", "\x1b[2;3r\x1b[1;1H"] {
+        let mut live = Terminal::new(10, 3);
+        live.process(b"status ok\x1b[44m\xe2\x9a\xa0\xef\xb8\x8f");
+        live.resize(20, 3);
+        live.process(after.as_bytes());
+        let mut joiner = Terminal::new(20, 3);
+        let restore = live.export_screen_restore_sequence();
+        // The blanks a deletion brings in are default on every receiver.
+        assert!(restore.contains("\x1b[0m\x1b[1;10H\x1b["), "{restore:?}");
+        joiner.process(restore.as_bytes());
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
+        for term in [&mut live, &mut joiner] {
+            term.process(b"\x1b[3;1Hafter\r\nscrolled");
+        }
+        assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
+    }
+}

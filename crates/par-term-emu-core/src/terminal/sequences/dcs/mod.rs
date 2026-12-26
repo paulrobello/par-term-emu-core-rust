@@ -251,38 +251,23 @@ impl Terminal {
                 };
                 let sixel_graphic = parser.build_graphic(position);
 
-                // Convert SixelGraphic to TerminalGraphic
-                let mut pixels = Vec::with_capacity(sixel_graphic.width * sixel_graphic.height * 4);
-                for y in 0..sixel_graphic.height {
-                    for x in 0..sixel_graphic.width {
-                        if let Some((r, g, b, a)) = sixel_graphic.get_pixel(x, y) {
-                            pixels.push(r);
-                            pixels.push(g);
-                            pixels.push(b);
-                            pixels.push(a);
-                        } else {
-                            pixels.extend_from_slice(&[0, 0, 0, 0]);
-                        }
-                    }
-                }
-
+                // The buffer moves over whole: a pass over its pixels would
+                // cost the declared size, however little was drawn.
+                let (width, height) = (sixel_graphic.width, sixel_graphic.height);
                 let mut graphic = TerminalGraphic::new(
                     next_graphic_id(),
                     GraphicProtocol::Sixel,
                     position,
-                    sixel_graphic.width,
-                    sixel_graphic.height,
-                    pixels,
+                    width,
+                    height,
+                    sixel_graphic.pixels,
                 );
 
                 let (cell_w, cell_h) = self.graphics.cell_dimensions;
                 graphic.set_cell_dimensions(cell_w, cell_h);
 
-                let row = if display_mode { 0 } else { self.cursor.row };
                 let image_id = graphic.id;
                 self.add_placement(graphic);
-                self.events
-                    .push(crate::terminal::TerminalEvent::GraphicsAdded { image_id, row });
 
                 // The cursor rests ON the image's last row (PM-006): a
                 // 120-px image in 20-px cells occupies rows 4-9 and parks
@@ -290,12 +275,13 @@ impl Terminal {
                 // the decoder — completes the move below the image. (DECSDM
                 // display mode leaves the cursor where it was.)
                 if !display_mode && cell_h > 0 {
-                    let rows = (sixel_graphic.height as f32 / cell_h as f32).ceil() as usize;
-                    self.cursor.col = 0;
-                    let (_cols, screen_rows) = self.size();
-                    self.cursor
-                        .move_down(rows.saturating_sub(1), screen_rows.saturating_sub(1));
+                    let rows = height.div_ceil(cell_h as usize);
+                    self.advance_past_image(rows.saturating_sub(1));
                 }
+
+                let row = self.placement_row(image_id);
+                self.events
+                    .push(crate::terminal::TerminalEvent::GraphicsAdded { image_id, row });
             }
         }
 

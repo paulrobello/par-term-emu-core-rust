@@ -16,11 +16,11 @@
 #     source "${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust/shell_integration.zsh"
 
 if [[ -o interactive ]]; then
-  if [ "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}""$TERM" != "tmux-256color" -a \
-       "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}""$TERM" != "screen" -a \
-       "${PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED-}" = "" -a \
-       "$TERM" != linux -a \
-       "$TERM" != dumb ]; then
+  if [[ "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}${TERM-}" != screen* &&
+        "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}${TERM-}" != tmux* &&
+        "${PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED-}" = "" &&
+        "${TERM-}" != linux &&
+        "${TERM-}" != dumb ]]; then
 
     PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
     PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
@@ -86,7 +86,8 @@ if [[ -o interactive ]]; then
 
     # Send current directory and custom user vars
     par_term_emu_print_state_data() {
-      local _hostname=$(hostname -f 2>/dev/null || hostname)
+      local _hostname=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
+      _hostname=${_hostname:-${HOST-}}
 
       # OSC 7 - Set current directory
       local REPLY
@@ -100,7 +101,6 @@ if [[ -o interactive ]]; then
     # OSC 133 ; D ; exit_code - Report command exit status
     par_term_emu_after_cmd_executes() {
       printf "\033]133;D;%s\007" "$STATUS"
-      par_term_emu_print_state_data
     }
 
     # OSC 133 ; A - Mark prompt start
@@ -134,54 +134,79 @@ if [[ -o interactive ]]; then
     # 3) A new shell is born:
     #    * PS1 has initial value
     #    * par_term_emu_precmd is invoked
-    #      * PAR_TERM_EMU_SHOULD_DECORATE_PROMPT is set to 1
+    #      * nothing is reported as finished (PAR_TERM_EMU_PROMPTED is unset)
     #      * PAR_TERM_EMU_PRECMD_PS1 is set to initial PS1
     #      * PS1 gets our escape sequences added to it
 
+    # Globals are set with typeset -g, which warncreateglobal does not report
     par_term_emu_decorate_prompt() {
       # Save the raw PS1 without our escape sequences
-      PAR_TERM_EMU_PRECMD_PS1="$PS1"
-      PAR_TERM_EMU_SHOULD_DECORATE_PROMPT=""
+      typeset -g PAR_TERM_EMU_PRECMD_PS1="$PS1"
+      typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT=""
 
-      # Add escape sequences to PS1
-      # Check if prompt already has our mark (for custom prompts)
-      local PREFIX=""
-      if [[ $PS1 == *"$(par_term_emu_prompt_mark)"* ]]; then
-        PREFIX=""
-      else
-        PREFIX="%{$(par_term_emu_prompt_mark)%}"
+      # %{ %} is text in a prompt without promptpercent
+      local open='' close=''
+      if [[ -o promptpercent ]]; then
+        open='%{' close='%}'
       fi
 
-      PS1="$PREFIX$PS1%{$(par_term_emu_prompt_end)%}"
-      PAR_TERM_EMU_DECORATED_PS1="$PS1"
+      # A custom prompt can hold the marks itself, expanded or through
+      # promptsubst
+      local PREFIX="" SUFFIX=""
+      if [[ $PS1 != *"$(par_term_emu_prompt_mark)"* &&
+            $PS1 != *'$(par_term_emu_prompt_mark)'* ]]; then
+        PREFIX="$open$(par_term_emu_prompt_mark)$close"
+      fi
+      if [[ $PS1 != *'$(par_term_emu_prompt_end)'* ]]; then
+        SUFFIX="$open$(par_term_emu_prompt_end)$close"
+      fi
+
+      typeset -g PS1="$PREFIX$PS1$SUFFIX"
+      typeset -g PAR_TERM_EMU_DECORATED_PS1="$PS1"
+    }
+
+    # emulate: no nested-variable warning and no ksharrays in here
+    par_term_emu_run_last() {
+      emulate -L zsh
+      precmd_functions=(${precmd_functions[@]:#par_term_emu_precmd} par_term_emu_precmd)
     }
 
     # Called before each prompt display
     par_term_emu_precmd() {
       local STATUS="$?"
 
-      if [ -z "${PAR_TERM_EMU_SHOULD_DECORATE_PROMPT-}" ]; then
-        # You pressed ^C while entering a command
-        par_term_emu_before_cmd_executes
-        if [ "$PS1" != "${PAR_TERM_EMU_DECORATED_PS1-}" ]; then
-          # PS1 changed, perhaps in another precmd
-          PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
+      # A new shell has run no command: a mark here would finish the one that
+      # started it
+      if [[ -n "${PAR_TERM_EMU_PROMPTED-}" ]]; then
+        if [[ -z "${PAR_TERM_EMU_SHOULD_DECORATE_PROMPT-}" ]]; then
+          # You pressed ^C while entering a command
+          par_term_emu_before_cmd_executes
+          if [[ "$PS1" != "${PAR_TERM_EMU_DECORATED_PS1-}" ]]; then
+            # PS1 changed, perhaps in another precmd
+            typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
+          fi
         fi
+        par_term_emu_after_cmd_executes "$STATUS"
       fi
+      typeset -g PAR_TERM_EMU_PROMPTED="1"
 
-      par_term_emu_after_cmd_executes "$STATUS"
+      par_term_emu_print_state_data
 
-      if [ -n "$PAR_TERM_EMU_SHOULD_DECORATE_PROMPT" ]; then
+      if [[ -n "${PAR_TERM_EMU_SHOULD_DECORATE_PROMPT-}" ]]; then
         par_term_emu_decorate_prompt
       fi
+
+      # A hook added later that sets PS1 would drop the marks: run after it from
+      # the next prompt on
+      par_term_emu_run_last
     }
 
     # Called before each command execution (not run if you press ^C)
     # $1: the full command line (provided by zsh's preexec hook)
     par_term_emu_preexec() {
       # Restore PS1 to its raw value before command execution
-      PS1="$PAR_TERM_EMU_PRECMD_PS1"
-      PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
+      typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
+      typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
       par_term_emu_before_cmd_executes "$1"
     }
 
@@ -191,7 +216,7 @@ if [[ -o interactive ]]; then
         par_term_emu_hostname=$(hostname -f 2>/dev/null)
         # Some BSDs don't have -f option
         if [ $? -ne 0 ]; then
-          par_term_emu_hostname=$(hostname)
+          par_term_emu_hostname=$(hostname 2>/dev/null)
         fi
       fi
     fi

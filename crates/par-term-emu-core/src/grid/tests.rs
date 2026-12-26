@@ -1999,7 +1999,8 @@ fn scroll_down_preserves_inline_and_spilled_combining() {
     // Wrapped flags shift down with the rows; the vacated top row is false.
     assert!(!grid.is_line_wrapped(0));
     assert!(grid.is_line_wrapped(1));
-    assert!(grid.is_line_wrapped(3));
+    // Row 2's continuation left the screen, so its wrap ended with it.
+    assert!(!grid.is_line_wrapped(3));
     // Scrolling down never feeds scrollback.
     assert_eq!(grid.scrollback_len(), 0);
 }

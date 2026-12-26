@@ -39,7 +39,7 @@ Then copy the integration script into the XDG config directory:
 ```bash
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust"
 mkdir -p "$CONFIG_DIR"
-cp par_term_emu_shell_integration.bash "$CONFIG_DIR/shell_integration.bash"
+cp par_term_emu_core_rust_shell_integration.bash "$CONFIG_DIR/shell_integration.bash"
 source "$CONFIG_DIR/shell_integration.bash"
 ```
 
@@ -58,7 +58,7 @@ Then copy the integration script:
 ```bash
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust"
 mkdir -p "$CONFIG_DIR"
-cp par_term_emu_shell_integration.zsh "$CONFIG_DIR/shell_integration.zsh"
+cp par_term_emu_core_rust_shell_integration.zsh "$CONFIG_DIR/shell_integration.zsh"
 source "$CONFIG_DIR/shell_integration.zsh"
 ```
 
@@ -84,7 +84,7 @@ Then copy the integration script:
 ```bash
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/par-term-emu-core-rust"
 mkdir -p "$CONFIG_DIR"
-cp par_term_emu_shell_integration.fish "$CONFIG_DIR/shell_integration.fish"
+cp par_term_emu_core_rust_shell_integration.fish "$CONFIG_DIR/shell_integration.fish"
 source "$CONFIG_DIR/shell_integration.fish"
 ```
 
@@ -159,11 +159,19 @@ par_term_emu_generate_ps1() {
 
 If you have a custom prompt theme that doesn't work well with automatic injection, you can manually embed the markers:
 
-#### Bash/Zsh
+#### Bash
 
 ```bash
 # In your PS1:
 PS1='$(par_term_emu_prompt_mark)\u@\h:\w$(par_term_emu_prompt_suffix)$ '
+```
+
+#### Zsh
+
+```zsh
+# After the source line:
+setopt promptsubst
+PS1='%{$(par_term_emu_prompt_mark)%}%n@%m:%~%{$(par_term_emu_prompt_end)%}$ '
 ```
 
 #### Fish
@@ -224,7 +232,8 @@ drwxr-xr-x 10 user user 4096 Nov 13 09:00 ..
 
 - **Bash**: 3.2+ (tested on 4.0+, 5.0+)
 - **Zsh**: 5.0+ (uses native precmd/preexec)
-- **Fish**: 2.3+ (uses event system)
+- **Fish**: 2.3+ (uses event system). Fish 4 and newer sends the `A`, `C` and `D`
+  marks itself, so the script adds only `B`, the directory and the user variables.
 
 ### Terminal Compatibility
 
@@ -237,7 +246,7 @@ Shell integration scripts work with:
 
 ### tmux/screen
 
-By default, shell integration is disabled inside tmux or screen sessions to avoid conflicts. To enable it in tmux:
+By default, shell integration is disabled inside tmux or screen sessions (`TERM` starting with `screen` or `tmux`) to avoid conflicts. To enable it there:
 
 ```bash
 export ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX=1
@@ -262,7 +271,8 @@ If your prompt appears corrupted:
 
 If you already use bash-preexec or have custom DEBUG traps:
 
-1. Source shell integration **after** other prompt customizations
+1. Source shell integration **after** other prompt customizations. In zsh, a
+   `precmd` hook added later that sets `PS1` leaves the first prompt unmarked.
 2. Add to `precmd_functions` or `preexec_functions` arrays instead of overwriting
 
 ### Performance issues
@@ -282,10 +292,9 @@ Run the installer with the `--uninstall` flag:
 
 This removes the integration scripts but leaves source lines in your RC files. Remove those manually:
 
-```bash
-# Remove from ~/.bashrc, ~/.zshrc, or ~/.config/fish/config.fish
-# Lines containing: par_term_emu_shell_integration
-```
+Remove the block that starts with `# par-term-emu-core-rust shell integration`
+from `~/.bashrc` (or `~/.bash_profile`), `~/.zshrc` or
+`${XDG_CONFIG_HOME:-~/.config}/fish/config.fish`.
 
 ## Examples
 

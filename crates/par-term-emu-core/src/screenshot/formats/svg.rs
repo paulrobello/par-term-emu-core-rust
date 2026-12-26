@@ -1,3 +1,4 @@
+use crate::cell::Cell;
 use crate::color::{Color, NamedColor};
 use crate::grid::Grid;
 use crate::screenshot::ScreenshotResult;
@@ -6,19 +7,22 @@ use crate::screenshot::ScreenshotResult;
 ///
 /// SVG encoder for terminal screenshots that generates clean, scalable vector graphics
 /// that preserve text as actual SVG text elements (not rasterized).
-pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec<u8>> {
+///
+/// `background` fills the canvas; each run of cells with another background
+/// gets its own rectangle. Reverse video swaps a cell's colours, and the
+/// text of a concealed cell is not written to the file.
+pub fn encode(
+    grid: &Grid,
+    font_size: f32,
+    padding: u32,
+    background: (u8, u8, u8),
+) -> ScreenshotResult<Vec<u8>> {
     let rows = grid.rows();
     let cols = grid.cols();
 
     // Calculate dimensions
-    // SVG uses font size directly for spacing
-    let char_width = font_size * 0.6; // Monospace approximation
-    let line_height = font_size * 1.2;
-
-    let content_width = cols as f32 * char_width;
-    let content_height = rows as f32 * line_height;
-    let canvas_width = content_width + (padding as f32 * 2.0);
-    let canvas_height = content_height + (padding as f32 * 2.0);
+    let (char_width, line_height) = cell_size(font_size);
+    let (canvas_width, canvas_height) = canvas_size(rows, cols, font_size, padding);
 
     let mut svg = String::new();
 
@@ -46,16 +50,10 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
 "#,
     );
 
-    // Background - use default black
-    let bg_color = grid
-        .get(0, 0)
-        .map(|cell| cell.bg().to_rgb())
-        .unwrap_or((0, 0, 0));
-
     svg.push_str(&format!(
         r#"<rect width="100%" height="100%" fill="rgb({},{},{})" />
 "#,
-        bg_color.0, bg_color.1, bg_color.2
+        background.0, background.1, background.2
     ));
 
     // Group for content with padding offset
@@ -64,6 +62,43 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
 "#,
         padding, padding
     ));
+
+    // All backgrounds come before any text, so that no row's rectangles
+    // cover the descenders of the row above.
+    for row in 0..rows {
+        // The background a cell paints over the canvas. As in the raster
+        // formats, a wide character's spacer paints none.
+        let painted = |col: usize| {
+            let cell = grid.get(col, row)?;
+            if cell.flags.wide_char_spacer() {
+                return None;
+            }
+            Some(colors(cell).1.to_rgb()).filter(|&rgb| rgb != background)
+        };
+        let mut col = 0;
+        while col < cols {
+            let start_col = col;
+            let fill = painted(col);
+            col += 1;
+            let Some((r, g, b)) = fill else {
+                continue;
+            };
+            while col < cols && painted(col) == fill {
+                col += 1;
+            }
+            svg.push_str(&format!(
+                r#"<rect x="{}" y="{}" width="{}" height="{}" fill="rgb({},{},{})" />
+"#,
+                start_col as f32 * char_width,
+                row as f32 * line_height,
+                (col - start_col) as f32 * char_width,
+                line_height,
+                r,
+                g,
+                b
+            ));
+        }
+    }
 
     // Render each row
     for row in 0..rows {
@@ -81,14 +116,14 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
             };
 
             // Skip empty cells (spaces with default colors)
-            if cell.c == ' ' && is_default_color(&cell.fg()) {
+            if cell.c == ' ' && is_default_color(&colors(cell).0) {
                 col += 1;
                 continue;
             }
 
             // Collect run of cells with same attributes
             let mut run_text = String::new();
-            let fg = cell.fg().to_rgb();
+            let fg = colors(cell).0.to_rgb();
             let start_col = col;
             let bold = cell.flags.bold();
             let italic = cell.flags.italic();
@@ -103,7 +138,7 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
                 };
 
                 // Check if attributes match
-                let current_fg = current.fg().to_rgb();
+                let current_fg = colors(current).0.to_rgb();
                 if current_fg != fg
                     || current.flags.bold() != bold
                     || current.flags.italic() != italic
@@ -115,9 +150,13 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
                 }
 
                 // Output full grapheme cluster (base char + combining chars)
-                run_text.push(current.c);
-                for &combining in current.combining() {
-                    run_text.push(combining);
+                if current.flags.hidden() {
+                    run_text.push(' ');
+                } else {
+                    run_text.push(current.c);
+                    for &combining in current.combining() {
+                        run_text.push(combining);
+                    }
                 }
                 col += 1;
             }
@@ -170,6 +209,30 @@ pub fn encode(grid: &Grid, font_size: f32, padding: u32) -> ScreenshotResult<Vec
     Ok(svg.into_bytes())
 }
 
+/// The size of one cell. SVG uses the font size directly for spacing, with a
+/// monospace approximation of the width.
+fn cell_size(font_size: f32) -> (f32, f32) {
+    (font_size * 0.6, font_size * 1.2)
+}
+
+/// The width and height of the image of a `cols` by `rows` grid.
+pub(crate) fn canvas_size(rows: usize, cols: usize, font_size: f32, padding: u32) -> (f32, f32) {
+    let (char_width, line_height) = cell_size(font_size);
+    (
+        cols as f32 * char_width + (padding as f32 * 2.0),
+        rows as f32 * line_height + (padding as f32 * 2.0),
+    )
+}
+
+/// A cell's foreground and background, swapped for reverse video.
+fn colors(cell: &Cell) -> (Color, Color) {
+    if cell.flags.reverse() {
+        (cell.bg(), cell.fg())
+    } else {
+        (cell.fg(), cell.bg())
+    }
+}
+
 /// Check if color is default foreground (white)
 fn is_default_color(color: &Color) -> bool {
     matches!(color, Color::Named(NamedColor::White))
@@ -194,7 +257,6 @@ fn escape_xml(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cell::Cell;
     use crate::grid::Grid;
 
     #[test]
@@ -207,7 +269,7 @@ mod tests {
             grid.set(col, 0, cell);
         }
 
-        let result = encode(&grid, 14.0, 10);
+        let result = encode(&grid, 14.0, 10, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -316,7 +378,7 @@ mod tests {
     #[test]
     fn test_svg_contains_xml_declaration() {
         let grid = Grid::new(10, 5, 100);
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -326,7 +388,7 @@ mod tests {
     #[test]
     fn test_svg_contains_xmlns() {
         let grid = Grid::new(10, 5, 100);
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -336,7 +398,7 @@ mod tests {
     #[test]
     fn test_svg_contains_css_styles() {
         let grid = Grid::new(10, 5, 100);
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -351,7 +413,7 @@ mod tests {
     #[test]
     fn test_svg_has_background_rect() {
         let grid = Grid::new(10, 5, 100);
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -365,7 +427,7 @@ mod tests {
         cell.flags.set_bold(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -379,7 +441,7 @@ mod tests {
         cell.flags.set_italic(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -393,7 +455,7 @@ mod tests {
         cell.flags.set_underline(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -407,7 +469,7 @@ mod tests {
         cell.flags.set_strikethrough(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -421,7 +483,7 @@ mod tests {
         cell.flags.set_dim(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -437,7 +499,7 @@ mod tests {
         cell.flags.set_underline(true);
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -454,7 +516,7 @@ mod tests {
         grid.set(0, 0, cell);
 
         let font_size = 20.0;
-        let result = encode(&grid, font_size, 0);
+        let result = encode(&grid, font_size, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -466,7 +528,7 @@ mod tests {
     fn test_svg_with_custom_padding() {
         let grid = Grid::new(10, 5, 100);
         let padding = 25u32;
-        let result = encode(&grid, 14.0, padding);
+        let result = encode(&grid, 14.0, padding, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -477,7 +539,7 @@ mod tests {
     #[test]
     fn test_svg_empty_grid() {
         let grid = Grid::new(10, 5, 100);
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -493,7 +555,7 @@ mod tests {
         let cell = Cell::new('X');
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -509,7 +571,7 @@ mod tests {
         cell.set_fg(Color::Rgb(255, 128, 64));
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -526,7 +588,7 @@ mod tests {
             grid.set(col, 0, cell);
         }
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -540,7 +602,7 @@ mod tests {
         let cell = Cell::new('<');
         grid.set(0, 0, cell);
 
-        let result = encode(&grid, 14.0, 0);
+        let result = encode(&grid, 14.0, 0, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -577,7 +639,7 @@ mod tests {
     #[test]
     fn test_svg_viewbox_matches_dimensions() {
         let grid = Grid::new(80, 24, 1000);
-        let result = encode(&grid, 14.0, 10);
+        let result = encode(&grid, 14.0, 10, (0, 0, 0));
         assert!(result.is_ok());
 
         let svg = String::from_utf8(result.unwrap()).unwrap();
@@ -602,5 +664,94 @@ mod tests {
 
         // Allow small floating point differences
         assert!((x - 84.0).abs() < 0.01); // 10 * 8.4
+    }
+
+    /// The SVG of a 30x2 terminal that was fed `input`, without its header
+    /// and style block.
+    fn terminal_svg(input: &[u8]) -> String {
+        let mut term = crate::terminal::Terminal::new(30, 2);
+        term.process(input);
+        svg_of(&term)
+    }
+
+    fn svg_of(term: &crate::terminal::Terminal) -> String {
+        let config = crate::screenshot::ScreenshotConfig {
+            format: crate::screenshot::ImageFormat::Svg,
+            ..Default::default()
+        };
+        let bytes = crate::screenshot::render_terminal(term, config, 0).unwrap();
+        let svg = String::from_utf8(bytes).unwrap();
+        svg.split("</style>").nth(1).unwrap().to_string()
+    }
+
+    /// The `<rect>` elements after the canvas one.
+    fn cell_rects(svg: &str) -> Vec<&str> {
+        svg.lines()
+            .filter(|l| l.starts_with("<rect") && !l.contains(r#"width="100%""#))
+            .collect()
+    }
+
+    fn rect(col: usize, row: usize, cells: usize, rgb: (u8, u8, u8)) -> String {
+        let (cw, lh) = (14.0f32 * 0.6, 14.0f32 * 1.2);
+        format!(
+            r#"<rect x="{}" y="{}" width="{}" height="{}" fill="rgb({},{},{})" />"#,
+            col as f32 * cw,
+            row as f32 * lh,
+            cells as f32 * cw,
+            lh,
+            rgb.0,
+            rgb.1,
+            rgb.2
+        )
+    }
+
+    #[test]
+    fn test_svg_draws_one_rect_per_background_run() {
+        let svg = terminal_svg(b"\x1b[41mA\x1b[0m \x1b[44mBLUEBG\x1b[0m\r\n \x1b[41m   \x1b[0m");
+        let red = Color::Named(NamedColor::Red).to_rgb();
+        let blue = Color::Named(NamedColor::Blue).to_rgb();
+        assert_eq!(
+            cell_rects(&svg),
+            [rect(0, 0, 1, red), rect(2, 0, 6, blue), rect(1, 1, 3, red)],
+            "{svg}"
+        );
+        assert!(
+            svg.find("<text").unwrap() > svg.rfind("<rect").unwrap(),
+            "no background may paint over text"
+        );
+    }
+
+    #[test]
+    fn test_svg_canvas_is_the_default_background_not_the_first_cell() {
+        let mut term = crate::terminal::Terminal::new(30, 2);
+        term.set_default_bg(Color::Rgb(1, 2, 3));
+        term.process(b"\x1b[41mA");
+        let svg = svg_of(&term);
+        assert!(
+            svg.contains(r#"<rect width="100%" height="100%" fill="rgb(1,2,3)" />"#),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn test_svg_swaps_colours_for_reverse_video() {
+        let svg = terminal_svg(b"\x1b[38;2;10;20;30;48;2;40;50;60;7mREV");
+        assert_eq!(cell_rects(&svg), [rect(0, 0, 3, (10, 20, 30))], "{svg}");
+        assert!(svg.contains(r#"fill="rgb(40,50,60)">REV<"#), "{svg}");
+    }
+
+    #[test]
+    fn test_svg_leaves_concealed_text_out_of_the_file() {
+        let svg = terminal_svg("ab\x1b[8mHIDDEN e\u{301}\x1b[0mcd".as_bytes());
+        for concealed in ["H", "I", "DDEN", "e", "\u{301}"] {
+            let texts: String = svg
+                .lines()
+                .filter_map(|l| l.strip_prefix("<text")?.split_once('>'))
+                .map(|(_, t)| t.trim_end_matches("</text>"))
+                .collect();
+            assert!(!texts.contains(concealed), "{concealed:?} in {svg}");
+        }
+        // The visible text keeps its columns.
+        assert!(svg.contains(">ab        cd"), "{svg}");
     }
 }

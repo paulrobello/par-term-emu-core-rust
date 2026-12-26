@@ -37,6 +37,12 @@ mod fast_paths;
 #[cfg(test)]
 mod grid_integration_tests;
 #[cfg(test)]
+mod image_advance;
+#[cfg(test)]
+mod image_lines;
+#[cfg(test)]
+mod image_relative;
+#[cfg(test)]
 mod image_screens;
 #[cfg(test)]
 mod keyboard;
