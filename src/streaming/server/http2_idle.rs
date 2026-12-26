@@ -1,9 +1,11 @@
-//! The bound on an HTTP/2 connection with no request in flight. HTTP/1 has
-//! `header_read_timeout` for the same thing; hyper has no such timer for
-//! HTTP/2, and its PING keepalive only drops a peer that stops answering.
+//! The bounds on an HTTP/2 connection with no request in flight, and on one
+//! whose response the client stops taking. HTTP/1 has `header_read_timeout`
+//! for the first; hyper has no such timer for HTTP/2, and its PING keepalive
+//! only drops a peer that stops answering.
 
 use super::stall::Progress;
 use super::{Duration, WS_HANDSHAKE_TIMEOUT};
+use axum::body::Bytes;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -19,6 +21,10 @@ use tokio::time::Instant;
 const GOAWAY_GRACE: Duration = Duration::from_secs(2);
 /// The longest a graceful close may take while it is still writing.
 const GOAWAY_LIMIT: Duration = Duration::from_secs(60);
+
+/// Bytes of a response body handed to HTTP/2 at a time. Each piece taken
+/// is the response's progress.
+const BODY_PIECE: usize = 16 * 1024;
 
 /// One connection's requests in flight, added to each of its requests.
 #[derive(Debug, Clone)]
@@ -57,7 +63,12 @@ impl Drop for InFlight {
 
 /// The router layer. Other protocol versions, and requests that did not come
 /// through the server's acceptor, pass untouched.
-pub(super) async fn track(request: Request, next: Next) -> Response {
+///
+/// A response no piece of which is taken for `stall` ends its connection. The
+/// socket's byte count cannot say this: a client's PINGs are answered on it.
+/// The time starts once the handler has answered, and every body is complete
+/// by then.
+pub(super) async fn track(stall: Duration, request: Request, next: Next) -> Response {
     let extensions = request.extensions();
     let connection = (request.version() == axum::http::Version::HTTP_2)
         .then(|| {
@@ -74,15 +85,47 @@ pub(super) async fn track(request: Request, next: Next) -> Response {
     let in_flight = InFlight::new(activity.clone());
     if !activity.0.watched.swap(true, Ordering::Relaxed) {
         let count = activity.0.in_flight.subscribe();
-        tokio::spawn(close_when_idle(count, progress, shutdown));
+        tokio::spawn(close_when_idle(count, progress, shutdown.clone()));
     }
     let response = next.run(request).await;
     response.map(|body| {
-        axum::body::Body::from_stream(body.into_data_stream().map(move |chunk| {
+        let (taken, watched) = watch::channel(());
+        tokio::spawn(close_when_stalled(watched, stall, shutdown));
+        let pieces = body.into_data_stream().flat_map(|chunk| {
+            let (mut rest, failed) = match chunk {
+                Ok(bytes) => (bytes, None),
+                Err(error) => (Bytes::new(), Some(error)),
+            };
+            // The last byte goes alone: HTTP/2 takes it only once the
+            // client's window covers what went before, so the request stays
+            // in flight while the end of its response waits for window.
+            let pieces = std::iter::from_fn(move || {
+                let most = rest.len().saturating_sub(1).clamp(1, BODY_PIECE);
+                (!rest.is_empty()).then(|| Ok(rest.split_to(most)))
+            });
+            futures_util::stream::iter(pieces.chain(failed.map(Err)))
+        });
+        axum::body::Body::from_stream(pieces.map(move |piece| {
             let _held = &in_flight;
-            chunk
+            taken.send_replace(());
+            piece
         }))
     })
+}
+
+/// Ends with the response body, which holds the sender of `taken`.
+async fn close_when_stalled(
+    mut taken: watch::Receiver<()>,
+    stall: Duration,
+    shutdown: ConnectionShutdown,
+) {
+    loop {
+        match tokio::time::timeout(stall, taken.changed()).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => return,
+            Err(_) => return shutdown.shutdown(),
+        }
+    }
 }
 
 /// Ends with the connection, which holds the only sender of `count`.

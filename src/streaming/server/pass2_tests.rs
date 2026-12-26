@@ -1266,17 +1266,24 @@ fn h2_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// An h2c connection that asks for `path` and then never acks anything.
-async fn h2_get(port: u16, path: &str) -> TcpStream {
+/// The opening of an HTTP/2 connection that asks for `path`, offering
+/// `window` bytes on each stream, and then never acks anything.
+fn h2_request(port: u16, path: &str, window: u32) -> Vec<u8> {
     let authority = format!("127.0.0.1:{port}");
     // GET, http, then :path and :authority as literals.
     let mut block = vec![0x82, 0x86, 0x04, path.len() as u8];
     block.extend_from_slice(path.as_bytes());
     block.extend_from_slice(&[0x01, authority.len() as u8]);
     block.extend_from_slice(authority.as_bytes());
+    let mut settings = vec![0, 4];
+    settings.extend_from_slice(&window.to_be_bytes());
     let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
-    request.extend_from_slice(&h2_frame(4, 0, 0, &[]));
+    request.extend_from_slice(&h2_frame(4, 0, 0, &settings));
     request.extend_from_slice(&h2_frame(1, 0x5, 1, &block));
+    request
+}
+
+async fn h2_open(port: u16, request: Vec<u8>) -> TcpStream {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
@@ -1284,8 +1291,15 @@ async fn h2_get(port: u16, path: &str) -> TcpStream {
     stream
 }
 
+async fn h2_get(port: u16, path: &str) -> TcpStream {
+    h2_open(port, h2_request(port, path, 65_535)).await
+}
+
 /// The DATA bytes of stream 1 up to its end, or `None` at end of file.
-async fn h2_body(stream: &mut TcpStream, got: &mut usize) -> Option<usize> {
+async fn h2_body<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+    got: &mut usize,
+) -> Option<usize> {
     loop {
         let mut head = [0u8; 9];
         stream.read_exact(&mut head).await.ok()?;
@@ -1336,7 +1350,103 @@ async fn a_slow_http2_download_outlasts_the_idle_limit() {
     std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
     let mut client = h2_get(running.port, "/big.js").await;
     // The initial window holds 65535 bytes; the rest waits for an update.
-    tokio::time::sleep(Duration::from_secs(14)).await;
+    // Past the idle limit and the grace of the close that would follow it.
+    tokio::time::sleep(Duration::from_secs(18)).await;
+    let update = (SIZE as u32).to_be_bytes();
+    let mut more = h2_frame(8, 0, 0, &update);
+    more.extend_from_slice(&h2_frame(8, 0, 1, &update));
+    client.write_all(&more).await.expect("window");
+    let mut got = 0;
+    let done = tokio::time::timeout(Duration::from_secs(30), h2_body(&mut client, &mut got)).await;
+    assert_eq!(done.ok().flatten(), Some(SIZE), "received {got}");
+}
+
+/// A response the client gives no window ends with the connection after the
+/// send-stall limit, however often the client pings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_http2_response_is_closed_despite_pings() {
+    // A keepalive of 8 s gives a 16 s stall limit, past the 10 s idle one.
+    let running = start(|c| c.keepalive_interval = 8);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; 300 * 1024]).expect("file");
+    // One response the window never opens for, and one it stops part way.
+    let stream = h2_open(running.port, h2_request(running.port, "/a.js", 0)).await;
+    let mut part = h2_get(running.port, "/big.js").await;
+    let (mut read, mut write) = stream.into_split();
+    let started = std::time::Instant::now();
+    let pings = tokio::spawn(async move {
+        while write.write_all(&h2_frame(6, 0, 0, &[1; 8])).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let mut buf = [0u8; 4096];
+    let closed = tokio::time::timeout(Duration::from_secs(30), async {
+        while read.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    pings.abort();
+    assert!(closed.is_ok(), "still open after {:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_secs(15), "closed early");
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while part.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(closed.is_ok(), "the part-read response stayed open");
+}
+
+/// A download that moves slowly, for longer than the stall limit, is not cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slowly_moving_http2_download_survives_the_stall_limit() {
+    const SIZE: usize = 96 * 1024;
+    const STEP: u32 = 8 * 1024;
+    let running = start(|c| c.keepalive_interval = 8);
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
+    let stream = h2_open(running.port, h2_request(running.port, "/big.js", 0)).await;
+    let (mut read, mut write) = stream.into_split();
+    let updates = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut more = h2_frame(8, 0, 0, &STEP.to_be_bytes());
+            more.extend_from_slice(&h2_frame(8, 0, 1, &STEP.to_be_bytes()));
+            if write.write_all(&more).await.is_err() {
+                return;
+            }
+        }
+    });
+    let mut got = 0;
+    let done = tokio::time::timeout(Duration::from_secs(40), h2_body(&mut read, &mut got)).await;
+    updates.abort();
+    assert_eq!(done.ok().flatten(), Some(SIZE), "received {got}");
+}
+
+/// The idle limit holds over TLS too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_http2_connection_over_tls_is_closed() {
+    let (tls, connector) = tls_pair();
+    let running = start(|c| c.tls = Some(tls));
+    let mut client = tls_dial(&connector, running.port).await;
+    client
+        .write_all(&h2_request(running.port, "/a.js", 65_535))
+        .await
+        .expect("send");
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 4096];
+    let closed = tokio::time::timeout(Duration::from_secs(25), async {
+        while client.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(closed.is_ok(), "still open after {:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_secs(9), "closed early");
+}
+
+/// The end of a response that is waiting for window is not an idle
+/// connection, though the handler and its body are done with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_http2_client_gets_the_tail_of_a_response() {
+    const SIZE: usize = 8 * 1024;
+    let running = start(|_| {});
+    std::fs::write(running._root.path().join("tail.js"), vec![b'1'; SIZE]).expect("file");
+    let mut client = h2_open(running.port, h2_request(running.port, "/tail.js", 1)).await;
+    tokio::time::sleep(Duration::from_secs(18)).await;
     let update = (SIZE as u32).to_be_bytes();
     let mut more = h2_frame(8, 0, 0, &update);
     more.extend_from_slice(&h2_frame(8, 0, 1, &update));
