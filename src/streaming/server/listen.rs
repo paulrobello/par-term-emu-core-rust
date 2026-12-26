@@ -177,7 +177,8 @@ impl StreamingServer {
                 },
             ))
             .layer(axum::middleware::from_fn_with_state(
-                StaticHostGuard::from_bind_addr(&self.addr),
+                StaticHostGuard::from_bind_addr(&self.addr)
+                    .admitting(self.config.allowed_origins.as_deref()),
                 static_host_guard_middleware,
             ));
         let cookie_server = Arc::clone(self);

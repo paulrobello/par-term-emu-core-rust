@@ -673,6 +673,21 @@ impl StaticHostGuard {
         }
     }
 
+    /// Also admit the hosts of the origins the operator listed, for a proxy
+    /// that forwards its public `Host`.
+    pub(super) fn admitting(mut self, allowed_origins: Option<&[String]>) -> Self {
+        let hosts = allowed_origins
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| normalize_origin(entry))
+            .filter_map(|origin| {
+                let (_, authority) = origin.split_once("://")?;
+                Some(host_of_authority(authority).to_string())
+            });
+        self.allowed_hosts.extend(hosts);
+        self
+    }
+
     /// Whether the guard is active for this bind.
     #[cfg(test)]
     pub(super) fn is_enabled(&self) -> bool {

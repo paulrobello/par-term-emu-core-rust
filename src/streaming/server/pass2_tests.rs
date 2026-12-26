@@ -1173,3 +1173,52 @@ fn an_allowed_origin_is_normalised() {
         assert!(!admits(entry, "http://localhost:3000"), "{entry:?}");
     }
 }
+
+/// R3-059: a host the operator listed as an origin may load the page; no
+/// other foreign Host may.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_origin_host_loads_the_page() {
+    let running = start(|c| {
+        c.allowed_origins = Some(vec![
+            "HTTPS://Term.Example:8443/".to_string(),
+            "not an origin".to_string(),
+        ]);
+    });
+    for (host, expected) in [
+        ("term.example:8443", "200"),
+        ("term.example", "200"),
+        ("127.0.0.1", "200"),
+        ("attacker.example", "403"),
+        ("term.example.attacker.example", "403"),
+        ("[::1", "403"),
+        ("", "403"),
+    ] {
+        let request = format!("GET /a.js HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        let (head, _) = open(&running, request).await;
+        assert_eq!(status(&head), expected, "{host:?}: {head}");
+    }
+}
+
+/// R3-059: the login of a page behind a TLS proxy that keeps `Host`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proxied_page_login_opens_the_websocket() {
+    let running = start(|c| {
+        basic(c);
+        c.allowed_origins = Some(vec!["https://term.example:8443".to_string()]);
+    });
+    let host = "Host: term.example:8443\r\n";
+    let page = format!("GET / HTTP/1.1\r\n{host}{BASIC}Connection: close\r\n\r\n");
+    let (head, _) = open(&running, page).await;
+    assert_eq!(status(&head), "200", "{head}");
+    let cookie = head
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .and_then(|value| value.split(';').next())
+        .expect("a cookie");
+    let ws = upgrade("/ws", running.port, "").replace(
+        &format!("Host: 127.0.0.1:{}\r\n", running.port),
+        &format!("{host}Origin: https://term.example:8443\r\nCookie: {cookie}\r\n"),
+    );
+    let (head, _) = open(&running, ws).await;
+    assert_eq!(status(&head), "101", "{head}");
+}
