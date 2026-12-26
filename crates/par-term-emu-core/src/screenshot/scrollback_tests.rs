@@ -386,3 +386,98 @@ fn a_scaled_partly_scrolled_image_keeps_its_last_row() {
     assert_eq!(image.get_pixel(PAD, PAD + 1).0, [255; 4]);
     assert_eq!(image.get_pixel(PAD, PAD + ch + 1).0, [0, 0, 0, 255]);
 }
+
+use crate::graphics::serialization::SerializableGraphic;
+
+/// A Kitty source crop is what is drawn: on screen, partly scrolled, scaled,
+/// and in history.
+#[test]
+fn a_source_crop_is_drawn_and_nothing_beside_it() {
+    let (cw, ch) = cell_size();
+    let (w, h) = (cw as usize, ch as usize);
+    // Three cells by four rows of red, but for a white block at cell (1, 1),
+    // one cell wide and two high, whose lower half is blue.
+    let mut pixels = [255, 0, 0, 255].repeat(3 * w * 4 * h);
+    for y in h..3 * h {
+        for x in w..2 * w {
+            let shade = if y < 2 * h {
+                [255; 4]
+            } else {
+                [0, 0, 255, 255]
+            };
+            pixels[(y * 3 * w + x) * 4..][..4].copy_from_slice(&shade);
+        }
+    }
+    let white = [255u8; 4];
+    let blue = [0, 0, 255, 255];
+    let black = [0, 0, 0, 255];
+    for mode in [SixelRenderMode::Pixels, SixelRenderMode::HalfBlocks] {
+        // (rows given by r=, scrolled rows, the colour of each screen row)
+        for (scaled, hidden, shown) in [
+            (None, 0, [white, blue, black, black]),
+            (None, 1, [blue, black, black, black]),
+            (Some(4), 0, [white, white, blue, blue]),
+            (Some(4), 3, [blue, black, black, black]),
+        ] {
+            // (on screen, history above the screen)
+            for (stored, history) in [(false, false), (false, true), (true, true)] {
+                let mut term = Terminal::with_scrollback(4, 4, 10);
+                term.process(b"\n\n\n\n\n\n\n\n");
+                let above = term.grid().scrollback_len();
+                let mut graphic = TerminalGraphic::new(
+                    next_graphic_id(),
+                    GraphicProtocol::Kitty,
+                    (0, 0),
+                    3 * w,
+                    4 * h,
+                    pixels.clone(),
+                );
+                graphic.placement.source_x = cw;
+                graphic.placement.source_y = ch;
+                graphic.placement.source_width = cw;
+                graphic.placement.source_height = 2 * ch;
+                graphic.placement.rows = scaled;
+                graphic.placement.columns = scaled.map(|_| 1);
+                graphic.scroll_offset_rows = hidden;
+                if stored {
+                    if hidden > 0 {
+                        continue;
+                    }
+                    let mut snapshot = term.graphics_store().export_snapshot();
+                    let mut entry = SerializableGraphic::from(&graphic);
+                    entry.scrollback_row = Some(0);
+                    snapshot.scrollback.push(entry);
+                    term.graphics_store_mut()
+                        .import_snapshot(&snapshot)
+                        .unwrap();
+                } else {
+                    term.graphics_store_mut().add_graphic(graphic);
+                }
+                let image = png(&term, settings_for(mode, history), 0);
+                // History images start at the image's first row.
+                let first = if history && !stored { above as u32 } else { 0 };
+                // Pixels mode draws native size: scaled rows stay unfilled.
+                let shown = match (mode, scaled, hidden) {
+                    (SixelRenderMode::Pixels, Some(_), 0) => [white, blue, black, black],
+                    // With history the two native rows end above the screen.
+                    (SixelRenderMode::Pixels, Some(_), 3) if history => [black; 4],
+                    _ => shown,
+                };
+                let case = format!("{mode:?} {scaled:?} {hidden} {stored} {history}");
+                for (row, want) in shown.into_iter().enumerate() {
+                    let y = PAD + (first + row as u32) * ch + ch / 4;
+                    let got = image.get_pixel(PAD + cw / 2, y).0;
+                    if mode == SixelRenderMode::Pixels {
+                        assert_eq!(got, want, "{case} row {row}");
+                    } else {
+                        // A half block blends its glyph over its background.
+                        let lit = |p: [u8; 4]| (p[0] > 128, p[2] > 128);
+                        assert_eq!(lit(got), lit(want), "{case} row {row}");
+                    }
+                    let beside = image.get_pixel(PAD + cw + cw / 2, y).0;
+                    assert_eq!(beside, black, "{case} beside row {row}");
+                }
+            }
+        }
+    }
+}

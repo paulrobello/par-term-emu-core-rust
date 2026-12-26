@@ -605,6 +605,18 @@ impl TerminalGraphic {
         cut.min(height)
     }
 
+    /// The source crop as `(x, y, width, height)` in pixels, the whole image
+    /// when there is none. `None` when it starts outside the image.
+    pub(crate) fn source_rect(&self) -> Option<(usize, usize, usize, usize)> {
+        let x = self.placement.source_x as usize;
+        let y = self.placement.source_y as usize;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let (width, height) = self.effective_source_dims();
+        Some((x, y, width as usize, height as usize))
+    }
+
     /// The RGBA pixels the screen shows, with their width and height: the
     /// source crop (`x=`, `y=`, `w=`, `h=`) without the rows that scrolled
     /// off the top. Borrowed unless the crop narrows the image. `None` when
@@ -613,13 +625,7 @@ impl TerminalGraphic {
         &self,
         fallback_cell: (u32, u32),
     ) -> Option<(usize, usize, std::borrow::Cow<'_, [u8]>)> {
-        let x = self.placement.source_x as usize;
-        let y = self.placement.source_y as usize;
-        if x >= self.width || y >= self.height {
-            return None;
-        }
-        let (width, height) = self.effective_source_dims();
-        let (width, height) = (width as usize, height as usize);
+        let (x, y, width, height) = self.source_rect()?;
         let cut = self.hidden_pixel_rows(fallback_cell);
         let rows = height.checked_sub(cut).filter(|&rows| rows > 0)?;
         let stride = self.width.checked_mul(4)?;
