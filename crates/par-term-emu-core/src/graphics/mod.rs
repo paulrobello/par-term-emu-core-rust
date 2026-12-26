@@ -579,10 +579,10 @@ impl TerminalGraphic {
         self.cell_dimensions = Some((cell_width, cell_height));
     }
 
-    /// The source pixel rows above the first visible cell row, for a
-    /// consumer that draws only what is on screen. It follows how
-    /// [`Self::cell_span`] scales the image: `r=` rows hold the whole
-    /// height, `c=` alone scales by the width.
+    /// The source pixel rows above the first visible cell row, counted from
+    /// the top of the source crop, for a consumer that draws only what is on
+    /// screen. It follows how [`Self::cell_span`] scales the image: `r=` rows
+    /// hold the whole crop, `c=` alone scales by its width.
     pub fn hidden_pixel_rows(&self, fallback_cell: (u32, u32)) -> usize {
         let hidden = self.scroll_offset_rows;
         if hidden == 0 {
@@ -590,17 +590,56 @@ impl TerminalGraphic {
         }
         let (cell_w, cell_h) = self.cell_dimensions.unwrap_or(fallback_cell);
         let (cell_w, cell_h) = (cell_w.max(1) as usize, cell_h.max(1) as usize);
+        let (width, height) = self.effective_source_dims();
+        let (width, height) = (width as usize, height as usize);
         let rows = self.placement.rows.filter(|&r| r > 0);
         let cols = self.placement.columns.filter(|&c| c > 0);
         let cut = match (rows, cols) {
-            (Some(rows), _) => self.height.saturating_mul(hidden) / rows as usize,
+            (Some(rows), _) => height.saturating_mul(hidden) / rows as usize,
             (None, Some(cols)) => {
-                hidden.saturating_mul(cell_h).saturating_mul(self.width)
+                hidden.saturating_mul(cell_h).saturating_mul(width)
                     / (cols as usize).saturating_mul(cell_w)
             }
             (None, None) => hidden.saturating_mul(cell_h),
         };
-        cut.min(self.height)
+        cut.min(height)
+    }
+
+    /// The RGBA pixels the screen shows, with their width and height: the
+    /// source crop (`x=`, `y=`, `w=`, `h=`) without the rows that scrolled
+    /// off the top. Borrowed unless the crop narrows the image. `None` when
+    /// nothing is left.
+    pub fn visible_rgba(
+        &self,
+        fallback_cell: (u32, u32),
+    ) -> Option<(usize, usize, std::borrow::Cow<'_, [u8]>)> {
+        let x = self.placement.source_x as usize;
+        let y = self.placement.source_y as usize;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let (width, height) = self.effective_source_dims();
+        let (width, height) = (width as usize, height as usize);
+        let cut = self.hidden_pixel_rows(fallback_cell);
+        let rows = height.checked_sub(cut).filter(|&rows| rows > 0)?;
+        let stride = self.width.checked_mul(4)?;
+        let start = (y + cut).checked_mul(stride)?;
+        let data = if width == self.width {
+            let end = if y + height == self.height {
+                self.pixels.len()
+            } else {
+                (y + height).checked_mul(stride)?
+            };
+            std::borrow::Cow::Borrowed(self.pixels.get(start..end)?)
+        } else {
+            let mut data = Vec::new();
+            for row in 0..rows {
+                let at = start + row * stride + x * 4;
+                data.extend_from_slice(self.pixels.get(at..at + width * 4)?);
+            }
+            std::borrow::Cow::Owned(data)
+        };
+        (!data.is_empty()).then_some((width, rows, data))
     }
 
     /// Calculate how many terminal cells this graphic spans
