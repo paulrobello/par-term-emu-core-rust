@@ -423,6 +423,41 @@ impl OutputProducer {
         }
     }
 
+    /// Decode output that no viewer is to get, keeping the character it
+    /// cuts in two for what follows.
+    #[cfg(any(feature = "python", feature = "python-test"))]
+    pub(crate) fn discard(&self, data: &[u8]) {
+        let mut state = self.state.lock();
+        state.pending_utf8.extend_from_slice(data);
+        take_complete_utf8(&mut state.pending_utf8);
+    }
+
+    /// Queue text the terminal never sees, without waiting. It counts like
+    /// the terminal's output: a joiner's cut is a byte offset into the whole
+    /// stream. A full queue drops the text.
+    #[cfg(any(feature = "python", feature = "python-test"))]
+    pub(crate) fn try_inject(
+        &self,
+        text: String,
+    ) -> std::result::Result<(), mpsc::error::TrySendError<()>> {
+        let mut state = self.state.lock();
+        // Behind what is already counted and not yet sent.
+        if !state.queue.is_empty() {
+            if self.sender.is_closed() {
+                return Err(mpsc::error::TrySendError::Closed(()));
+            }
+            if self.sender.capacity() == 0 {
+                return Err(mpsc::error::TrySendError::Full(()));
+            }
+            self.push_text(&mut state, text);
+            return Ok(());
+        }
+        let permit = self.sender.try_reserve()?;
+        self.applied.fetch_add(text.len() as u64, Ordering::Release);
+        permit.send(OutputChunk::plain(text));
+        Ok(())
+    }
+
     /// Queue an announcement of `size` even though it did not change.
     pub fn resize(&self, size: (usize, usize)) {
         let mut state = self.state.lock();

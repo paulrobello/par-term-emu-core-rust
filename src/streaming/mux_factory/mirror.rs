@@ -1592,7 +1592,7 @@ mod retarget_tests {
                 window: "@1".to_string(),
                 cols: 80,
                 rows: 24,
-                status_line: String::new(),
+                status_line: "%2 @1 80x24 cell=8x16".to_string(),
                 screen: "retargeted".to_string(),
                 graphics: Vec::new(),
                 generation: None,
@@ -1622,6 +1622,7 @@ mod retarget_tests {
         let plain = colors(&Terminal::new(80, 24));
         let mirror = link.terminal.read();
         assert_eq!(mirror.badge_format(), None, "mirror badge");
+        assert_eq!(mirror.cell_dimensions(), (8, 16), "the new pane's cell");
         assert_eq!(colors(&mirror), plain, "mirror");
         assert_eq!(colors(&viewer.screen), plain, "viewer");
         assert_eq!(viewer.screen.badge_format(), None, "viewer badge");
