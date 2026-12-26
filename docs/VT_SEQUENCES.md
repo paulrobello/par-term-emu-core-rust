@@ -42,6 +42,8 @@ VT100 cursor movement sequences.
 - `CSI <row> ; <col> H` - Cursor position (CUP)
 - `CSI <row> ; <col> f` - Cursor position (HVP - alternative)
 - `CSI <n> d` - Line position absolute (VPA)
+- `CSI <n> a` - Horizontal position relative (HPR, moves as CUF does)
+- `CSI <n> e` - Vertical position relative (VPR, moves as CUD does)
 - `CSI s` - Save cursor position (ANSI.SYS/SCOSC)
 - `CSI u` - Restore cursor position (ANSI.SYS/SCORC)
 - `ESC 7` - Save cursor (DECSC)
@@ -83,7 +85,7 @@ VT220 insert/delete operations.
 - `CSI <n> @` - Insert n blank characters (ICH)
 - `CSI <n> P` - Delete n characters (DCH)
 - `CSI <n> X` - Erase n characters (ECH)
-- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence repeats at most one screenful (columns x rows); larger counts are cut to that
+- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence writes at most one screenful of cells (columns x rows), so a wide character repeats half as many times; larger counts are cut to that
 
 ## Rectangle Operations
 
@@ -97,6 +99,9 @@ VT420 advanced text editing operations that work on rectangular regions of the s
 - `CSI Pt ; Pl ; Pb ; Pr ; Ps $ t` - DECRARA: Reverse attributes in rectangle
 - `CSI Ps * x` - DECSACE: Select attribute change extent for DECCARA/DECRARA (`0`/`1` = stream, `2` = rectangle; see note)
 - `CSI Pi ; Pg ; Pt ; Pl ; Pb ; Pr * y` - DECRQCRA: Request rectangle checksum
+
+> An omitted, empty or `0` `Pb` means the last line, and an omitted, empty or
+> `0` `Pr` the last column.
 
 > DECSACE note: the terminal starts in rectangle extent (preserving the
 > pre-DECSACE behavior); VT420 powers on in stream mode. DECSTR/RIS restore
@@ -252,6 +257,7 @@ DEC Private Mode sequences.
 - `?69` - Enable left/right margins (DECLRMM)
 - `?47` - Use alternate screen (no clear, no cursor save)
 - `?1047` - Use alternate screen, cleared on entry and exit
+- Modes 47 and 1047 keep one cursor for both screens: switching leaves it where it is
 - `?1048` - Save/restore cursor (like DECSC/DECRC)
 - `?1049` - Save cursor as in DECSC and use alternate screen; DECRST restores as in DECRC (the primary screen's slot; each screen has its own for ESC 7/ESC 8)
 
@@ -292,7 +298,7 @@ Modern terminal features and VT520 extensions.
 **VT520 features:**
 - `CSI Ps SP u` - Set Margin-Bell Volume (DECSMBV, Ps = 0-8)
 - `CSI Ps SP t` - Set Warning-Bell Volume (DECSWBV, Ps = 0-8)
-- `CSI Pl ; Pc " p` - Set Conformance Level (DECSCL, Pl = 61-65 for VT100-VT520, Pc = 0/2 for 8-bit controls)
+- `CSI Pl ; Pc " p` - Set Conformance Level (DECSCL, Pl = 61-65 for VT100-VT520, Pc is ignored; 8-bit C1 controls are not supported)
 
 **Character protection:**
 - `ESC V` / `ESC W` - Start/End Protected Area (SPA/EPA)
@@ -377,7 +383,11 @@ iTerm2/VSCode compatible shell integration markers:
 
 - `OSC 133;A ST` - Prompt start
 - `OSC 133;B ST` - Command start
-- `OSC 133;C ST` - Command executed
+- `OSC 133;C ST` - Command executed. The text after `C;` is the command,
+  semicolons included, up to the parser's limit of 16 OSC parameters (the rest
+  is lost). If the text is semantic-prompt options, only `cmdline_url=`
+  (percent-encoded) and `cmdline=` name a command and the known options are
+  ignored. Empty text clears the stored command
 - `OSC 133;D;exit_code ST` - Command finished
 
 ### Color Operations
@@ -550,6 +560,12 @@ Kitty graphics protocol support for modern terminal graphics with animation, com
 - `t=t` - Read from temp file and delete (default `temp_only` mode: spec-named files under an allowed temp root only)
 - `t=s` - Shared memory (not supported)
 
+**Relative placements** (`P=`, `Q=`, `H=`, `V=`): the child is placed at a cell
+offset from its parent, moves with it and is deleted with it, and placing it
+never moves the cursor. Errors reply `ENOPARENT` (no such parent), `ECYCLE` or
+`ETOODEEP` (more than 8 ancestors). A child of a virtual or scrolled-off parent
+is placed at the cursor. A negative column is held at 0.
+
 **Additional features:**
 - Animation support with frame control and composition modes
 - Virtual placements and relative positioning
@@ -577,8 +593,8 @@ ASCII control characters.
 
 ## Reset Sequences
 
-- `ESC c` - Reset to initial state (RIS)
-- `CSI ! p` - Soft terminal reset (DECSTR)
+- `ESC c` - Reset to initial state (RIS). Tab stops return to every 8 columns
+- `CSI ! p` - Soft terminal reset (DECSTR). The cursor does not move
 
 ## See Also
 

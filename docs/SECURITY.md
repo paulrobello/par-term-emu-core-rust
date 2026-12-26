@@ -1076,6 +1076,12 @@ This is the accepted posture, not an oversight:
 - `--allowed-origins` / `PAR_TERM_ALLOWED_ORIGINS` controls which browser
   origins can connect. By default, non-browser clients and loopback origins
   are allowed; remote browser origins are rejected (HTTP 403).
+- Entries are normalised before comparison, and one that is not a
+  `scheme://host[:port]` origin is warned about at startup. `*` matches no
+  origin: with `--enable-http` it is refused, without it the server warns.
+- The loopback `Host` guard (HTTP/1.1 and HTTP/2) also serves static files to
+  the hosts of listed origins. Without authentication, `/sessions` still refuses
+  them.
 - A `tower-http` `CorsLayer` mirrors the policy on HTTP routes (without an
   allowlist, only loopback origins get `Access-Control-Allow-Origin`).
 - The `/sessions` HTTP endpoint applies the same origin check and rejects

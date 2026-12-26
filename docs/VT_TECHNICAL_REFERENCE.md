@@ -189,6 +189,7 @@ CSI (Control Sequence Introducer) sequences follow the pattern: `ESC [ params in
 - Default tab stops every 8 columns
 - HTS (ESC H) sets tab at current column
 - Tabs respect left/right margins
+- A resize keeps the stops of existing columns; RIS restores the default stops
 
 ### SGR (Select Graphic Rendition)
 
@@ -320,6 +321,7 @@ CSI 49 m    - Default background
 - No scrollback buffer in alternate screen
 - Commonly used by full-screen applications (vim, less, etc.)
 - Mode 1049 combines cursor save with screen switch
+- Modes 47 and 1047 keep one cursor for both screens: switching leaves it where it is
 - Alt screens do not nest: setting 47/1047/1049 while already on the
   alternate screen is a no-op, and any of the three resets returns to primary
 
@@ -575,11 +577,11 @@ All other mode numbers return state `0` (not recognized).
   - `5` or `65` - VT520 (default)
 - `Pc` - 8-bit control mode:
   - `0` - 7-bit controls
-  - `1` or `2` - 8-bit controls (default: 2)
+  - `1` or `2` - 8-bit controls (accepted and ignored)
 
 **Notes:**
 - Changes the terminal's conformance level, affecting which sequences are recognized
-- The 8-bit control mode parameter is parsed but not enforced (modern terminals support 8-bit regardless)
+- The 8-bit control mode parameter is ignored. 8-bit C1 controls are not supported: U+0080 to U+009F are ignored and the bytes after them are printed as text. The raw byte `0x9C` still ends a DCS or Kitty APC string
 - Device Attributes (DA) response reflects the current conformance level
 - Default conformance level is VT520
 
@@ -589,7 +591,7 @@ All other mode numbers return state `0` (not recognized).
 
 **Example:**
 ```text
-CSI 62 ; 2 " p    # Set to VT220 with 8-bit controls
+CSI 62 ; 1 " p    # Set to VT220 (the second parameter is ignored)
 CSI 5 " p         # Set to VT520 (short form)
 CSI 65 " p        # Set to VT520 (long form)
 ```
@@ -711,7 +713,9 @@ Mode 1049 saves into the primary screen's slot on entry and restores from it on 
 - Moves cursor up one line
 - If at top of scroll region, scrolls region down
 - Respects scroll region boundaries
-- New line filled with blanks using current background color
+- New line filled with blanks using the default background, not the current one
+
+**Background color erase (bce):** ED, EL, ECH and the selective erases (DECSED, DECSEL, DECSERA) fill with the current background color. LF, IND and NEL at the bottom margin, RI, SU, SD, IL, DL, ICH and DCH fill with the default background. A PTY session sets `TERM=xterm-256color`, whose terminfo entry declares `bce`; that capability does not hold for these sequences.
 
 ### Index (IND) Behavior
 
@@ -955,7 +959,7 @@ Implementation: `crates/par-term-emu-core/src/terminal/sequences/csi/color_stack
 **Markers:**
 - `A` - Prompt start
 - `B` - Prompt end / command start
-- `C` - Command end / output start
+- `C` - Command end / output start. `C ; text` names the command, semicolons included, up to the parser's limit of 16 OSC parameters. Of the semantic-prompt options only `cmdline_url=` (percent-encoded) and `cmdline=` name a command. Empty text clears the stored command
 - `D ; exit_code` - Output end with exit code
 
 **Usage:** Enables semantic markup of shell prompt, command, and output zones for:
@@ -1342,39 +1346,49 @@ The following is specific to this terminal and not part of the protocol.
 
 | Format | Code | Description |
 |--------|------|-------------|
-| PNG | `f=100` | PNG image data (default) |
-| RGB/RGBA | `f=24/32` | Raw RGB(A) pixel data |
+| RGBA | `f=32` | Raw 32-bit RGBA pixel data (default) |
+| RGB | `f=24` | Raw 24-bit RGB pixel data |
+| PNG | `f=100` | PNG image data |
+
+| Medium | Code | Description |
+|--------|------|-------------|
+| Direct | `t=d` | Data in the escape sequence (default) |
 | File | `t=f` | Load from file path (requires file-media mode `all`; refused by default) |
 | Temporary File | `t=t` | Load from temporary file (default mode: spec-named temp files only) |
+| Shared Memory | `t=s` | Not supported; the image is refused |
 
 #### Parameters
 
+Several keys change meaning with the action. Put `a=` before them in the control list.
+
 **Image Identification:**
 - `i=<id>` - Image ID for reuse
-- `I=<placement_id>` - Placement ID (unique instance)
+- `p=<id>` - Placement ID
 
 **Dimensions:**
-- `s=<width>` - Source width in pixels
-- `v=<height>` - Source height in pixels
-- `c=<cols>` - Display width in terminal cells
-- `r=<rows>` - Display height in terminal cells
+- `s=<width>` - Image width in pixels (on `a=a`: playback state, `1` stop, `2` loading, `3` loop)
+- `v=<height>` - Image height in pixels (on `a=a`: number of plays)
+- `c=<cols>` - Display width in terminal cells (on `a=f`: base frame; on `a=a`: frame to show)
+- `r=<rows>` - Display height in terminal cells (on `a=f` and `a=a`: frame number)
+- `x=`, `y=`, `w=`, `h=` - Source rectangle in pixels
 
 **Positioning:**
-- `X=<offset>` - Left edge offset in pixels
-- `Y=<offset>` - Top edge offset in pixels
+- `X=<offset>` - Left offset in pixels (on `a=f`: composition mode, `0` alpha blend, `1` overwrite)
+- `Y=<offset>` - Top offset in pixels (on `a=f`: background color)
+- `z=<index>` - Z-index; negative draws under text (on `a=f` and `a=a`: frame gap in milliseconds)
 - `P=<parent_id>` - Parent image ID for relative positioning
 - `Q=<parent_placement>` - Parent placement ID for relative positioning
+- `H=`, `V=` - Offset from the parent in cells
 
-**Animation:**
-- `z=<index>` - Frame index (0-based)
-- `g=<gap>` - Gap in milliseconds before next frame
-- `s=<composition>` - Composition mode (0=alpha blend, 1=overwrite)
+A relative placement moves with its parent and is deleted with it, and placing it never moves the cursor. It is refused with `ENOPARENT` (no such parent), `ECYCLE` (it would be its own ancestor) or `ETOODEEP` (more than 8 ancestors). A child of a virtual or scrolled-off parent is placed at the cursor. A negative column is held at 0, and a large `V=` can give a row below the screen.
 
 **Chunking:**
 - `m=1` - More chunks follow
 - `m=0` - Last chunk (default)
 
 **Other:**
+- `d=<letter>` - What `a=d` deletes
+- `q=<level>` - Reply suppression (`1` suppresses `OK`, `2` suppresses all replies)
 - `U=1` - Virtual placement (Unicode placeholder mode)
 - `o=z` - Compression (z=zlib)
 - `C=1` - Suppress cursor movement after display (default: cursor advances below the image)
@@ -1608,7 +1622,7 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 | Feature Category | Support | Notes |
 |------------------|---------|-------|
 | Line editing | ✅ Full | IL, DL, ICH, DCH, ECH |
-| 8-bit controls | ✅ Full | Via UTF-8 encoding |
+| 8-bit controls | ❌ Not supported | C1 characters are ignored; use the 7-bit `ESC` forms |
 | Soft fonts | ❌ Not implemented | DECDLD (rarely used) |
 | DRCS | ❌ Not implemented | Downloadable character sets |
 

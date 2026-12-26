@@ -1,7 +1,7 @@
 /*
  * terminal_core_layout.h — hand-written companion to the cbindgen-generated
  * terminal_core.h (ENH-027). cbindgen emits the structs and prototypes; this
- * file carries what it cannot: the TERM_* constants and the _Static_asserts
+ * file carries what it cannot: the TERM_* constants and the static asserts
  * that pin the generated layouts to the Rust #[repr(C)] side. It is included
  * from the trailer of terminal_core.h — do not include it directly.
  *
@@ -165,41 +165,50 @@
  * when the generated layout no longer matches the values the Rust
  * offset_of! tests in src/ffi.rs enforce on the other side.
  */
-_Static_assert(sizeof(SharedCell) == 16, "SharedCell must match Rust repr(C) layout");
-_Static_assert(offsetof(SharedCell, attrs) == 12, "SharedCell.attrs offset must match Rust");
-_Static_assert(offsetof(SharedCell, width) == 14, "SharedCell.width offset must match Rust");
+/* _Static_assert is not a C++ keyword. */
+#ifdef __cplusplus
+#define PTEC_LAYOUT_ASSERT static_assert
+#else
+#define PTEC_LAYOUT_ASSERT _Static_assert
+#endif
+
+PTEC_LAYOUT_ASSERT(sizeof(SharedCell) == 16, "SharedCell must match Rust repr(C) layout");
+PTEC_LAYOUT_ASSERT(offsetof(SharedCell, attrs) == 12, "SharedCell.attrs offset must match Rust");
+PTEC_LAYOUT_ASSERT(offsetof(SharedCell, width) == 14, "SharedCell.width offset must match Rust");
 
 /* ptec_terminal_read_row_border_masks writes one uint16_t per cell; the
  * Rust side writes a u16 (border_mask_element_layout_matches_header). */
-_Static_assert(sizeof(uint16_t) == 2, "border mask elements must be 16-bit");
+PTEC_LAYOUT_ASSERT(sizeof(uint16_t) == 2, "border mask elements must be 16-bit");
 
 #ifdef __LP64__
-_Static_assert(sizeof(SharedState) == 80, "SharedState must match Rust repr(C) layout (LP64)");
-_Static_assert(offsetof(SharedState, title) == 24, "SharedState.title offset must match Rust (LP64)");
+PTEC_LAYOUT_ASSERT(sizeof(SharedState) == 80, "SharedState must match Rust repr(C) layout (LP64)");
+PTEC_LAYOUT_ASSERT(offsetof(SharedState, title) == 24, "SharedState.title offset must match Rust (LP64)");
 #endif
 
 #ifdef __LP64__
-_Static_assert(sizeof(TerminalObserverVtable) == 56, "vtable must match Rust repr(C) layout (LP64)");
-_Static_assert(offsetof(TerminalObserverVtable, on_event_v2) == 40, "vtable.on_event_v2 offset must match Rust (LP64)");
-_Static_assert(sizeof(TermEvent) == 16, "TermEvent must match Rust repr(C) layout (LP64)");
-_Static_assert(offsetof(TermEvent, payload) == 8, "TermEvent.payload offset must match Rust (LP64)");
+PTEC_LAYOUT_ASSERT(sizeof(TerminalObserverVtable) == 56, "vtable must match Rust repr(C) layout (LP64)");
+PTEC_LAYOUT_ASSERT(offsetof(TerminalObserverVtable, on_event_v2) == 40, "vtable.on_event_v2 offset must match Rust (LP64)");
+PTEC_LAYOUT_ASSERT(sizeof(TermEvent) == 16, "TermEvent must match Rust repr(C) layout (LP64)");
+PTEC_LAYOUT_ASSERT(offsetof(TermEvent, payload) == 8, "TermEvent.payload offset must match Rust (LP64)");
 #endif
-_Static_assert(offsetof(TermEvent, payload_len) == 4, "TermEvent.payload_len offset must match Rust");
+PTEC_LAYOUT_ASSERT(offsetof(TermEvent, payload_len) == 4, "TermEvent.payload_len offset must match Rust");
 
-_Static_assert(sizeof(TermRowRange) == 8, "TermRowRange must match Rust repr(C) layout");
-_Static_assert(sizeof(TermScrollDelta) == 16, "TermScrollDelta must match Rust repr(C) layout");
+PTEC_LAYOUT_ASSERT(sizeof(TermRowRange) == 8, "TermRowRange must match Rust repr(C) layout");
+PTEC_LAYOUT_ASSERT(sizeof(TermScrollDelta) == 16, "TermScrollDelta must match Rust repr(C) layout");
 
 #ifdef __LP64__
-_Static_assert(sizeof(TermCursorState) == 12, "TermCursorState must match Rust repr(C) layout (LP64)");
+PTEC_LAYOUT_ASSERT(sizeof(TermCursorState) == 12, "TermCursorState must match Rust repr(C) layout (LP64)");
 #endif
 
 #ifdef __LP64__
-_Static_assert(sizeof(TermModeState) == 24, "TermModeState must match Rust repr(C) layout (LP64)");
-_Static_assert(offsetof(TermModeState, drop_target) == 20, "TermModeState.drop_target offset must match Rust (LP64)");
+PTEC_LAYOUT_ASSERT(sizeof(TermModeState) == 24, "TermModeState must match Rust repr(C) layout (LP64)");
+PTEC_LAYOUT_ASSERT(offsetof(TermModeState, drop_target) == 20, "TermModeState.drop_target offset must match Rust (LP64)");
 #endif
 
-_Static_assert(sizeof(TermKeyEvent) == 8, "TermKeyEvent must match Rust repr(C) layout");
-_Static_assert(offsetof(TermKeyEvent, codepoint) == 4, "TermKeyEvent.codepoint offset must match Rust");
-_Static_assert(sizeof(TermKeyOptions) == 2, "TermKeyOptions must match Rust repr(C) layout");
+PTEC_LAYOUT_ASSERT(sizeof(TermKeyEvent) == 8, "TermKeyEvent must match Rust repr(C) layout");
+PTEC_LAYOUT_ASSERT(offsetof(TermKeyEvent, codepoint) == 4, "TermKeyEvent.codepoint offset must match Rust");
+PTEC_LAYOUT_ASSERT(sizeof(TermKeyOptions) == 2, "TermKeyOptions must match Rust repr(C) layout");
+
+#undef PTEC_LAYOUT_ASSERT
 
 #endif /* PAR_TERM_EMU_CORE_TERMINAL_CORE_LAYOUT_H */

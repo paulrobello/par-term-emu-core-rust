@@ -485,6 +485,8 @@ The macro system uses human-readable key names instead of raw bytes or escape se
 
 ## Playback
 
+`par-term-streamer --macro-file` plays a macro into a shell with the recorded environment variables. Unless `--size`, `--cols`, `--rows` or `--use-tty-size` is given, the shell starts at the recorded terminal size, held within the 1000x500 limit. It skips the variables that change what the loader or shell runs (`PATH`, `HOME`, `ZDOTDIR`, `IFS`, `ENV`, `BASH_ENV`, `BASHOPTS`, `SHELLOPTS`, `PROMPT_COMMAND`, `PS4`, `LD_*`, `DYLD_*`, `BASH_FUNC_*`) and logs their names.
+
 ### Basic Playback
 
 **Python Playback:**
