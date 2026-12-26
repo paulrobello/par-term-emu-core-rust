@@ -575,11 +575,11 @@ All other mode numbers return state `0` (not recognized).
   - `5` or `65` - VT520 (default)
 - `Pc` - 8-bit control mode:
   - `0` - 7-bit controls
-  - `1` or `2` - 8-bit controls (default: 2)
+  - `1` or `2` - 8-bit controls (accepted and ignored)
 
 **Notes:**
 - Changes the terminal's conformance level, affecting which sequences are recognized
-- The 8-bit control mode parameter is parsed but not enforced (modern terminals support 8-bit regardless)
+- The 8-bit control mode parameter is ignored. 8-bit C1 controls are not supported: U+0080 to U+009F are ignored and the bytes after them are printed as text. The raw byte `0x9C` still ends a DCS or Kitty APC string
 - Device Attributes (DA) response reflects the current conformance level
 - Default conformance level is VT520
 
@@ -589,7 +589,7 @@ All other mode numbers return state `0` (not recognized).
 
 **Example:**
 ```text
-CSI 62 ; 2 " p    # Set to VT220 with 8-bit controls
+CSI 62 ; 1 " p    # Set to VT220 (the second parameter is ignored)
 CSI 5 " p         # Set to VT520 (short form)
 CSI 65 " p        # Set to VT520 (long form)
 ```
@@ -1616,7 +1616,7 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 | Feature Category | Support | Notes |
 |------------------|---------|-------|
 | Line editing | ✅ Full | IL, DL, ICH, DCH, ECH |
-| 8-bit controls | ✅ Full | Via UTF-8 encoding |
+| 8-bit controls | ❌ Not supported | C1 characters are ignored; use the 7-bit `ESC` forms |
 | Soft fonts | ❌ Not implemented | DECDLD (rarely used) |
 | DRCS | ❌ Not implemented | Downloadable character sets |
 

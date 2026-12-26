@@ -292,7 +292,7 @@ Modern terminal features and VT520 extensions.
 **VT520 features:**
 - `CSI Ps SP u` - Set Margin-Bell Volume (DECSMBV, Ps = 0-8)
 - `CSI Ps SP t` - Set Warning-Bell Volume (DECSWBV, Ps = 0-8)
-- `CSI Pl ; Pc " p` - Set Conformance Level (DECSCL, Pl = 61-65 for VT100-VT520, Pc = 0/2 for 8-bit controls)
+- `CSI Pl ; Pc " p` - Set Conformance Level (DECSCL, Pl = 61-65 for VT100-VT520, Pc is ignored; 8-bit C1 controls are not supported)
 
 **Character protection:**
 - `ESC V` / `ESC W` - Start/End Protected Area (SPA/EPA)
