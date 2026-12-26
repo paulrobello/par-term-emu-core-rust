@@ -217,6 +217,25 @@ pub(super) fn parse_send_keys_payload(raw: &str) -> Result<SendKeysPayload, Stri
         _ if let Some(rest) = raw.strip_prefix("-H ") => (false, true, rest),
         _ => (false, false, raw),
     };
+    // One unquoted `--` ends the flags, as in tmux; alone it is text.
+    let mut body = body.trim_start();
+    let mut flags_ended = false;
+    if let Some(rest) = body.strip_prefix("--") {
+        if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+            body = rest.trim_start();
+            flags_ended = true;
+        }
+    }
+    // tmux flags this grammar does not read would be typed into the pane.
+    if !literal && !hex && !flags_ended {
+        if let Some(word @ ("-N" | "-X" | "-R" | "-K" | "-F" | "-M" | "-c")) =
+            body.split_whitespace().next()
+        {
+            return Err(format!(
+                "send-keys does not support {word}; use -l to type it as text"
+            ));
+        }
+    }
     let tokens = shell_split(body);
     if tokens.is_empty() {
         return Err("send-keys requires a payload".to_string());
@@ -250,4 +269,40 @@ pub(super) fn parse_send_keys_payload(raw: &str) -> Result<SendKeysPayload, Stri
         out.push_bytes(b"\r");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod flag_word_tests {
+    use super::*;
+
+    fn bytes(raw: &str) -> Vec<u8> {
+        let payload = parse_send_keys_payload(raw).expect(raw);
+        payload
+            .0
+            .into_iter()
+            .flat_map(|part| match part {
+                SendKeysPart::Bytes(bytes) => bytes,
+                SendKeysPart::Key(key) => panic!("{raw}: a key {key:?}"),
+            })
+            .collect()
+    }
+
+    /// R3-IMP-02: one unquoted leading `--` ends the flags, and a tmux flag
+    /// this grammar does not read is refused rather than typed.
+    #[test]
+    fn tmux_flag_words_are_not_typed_into_the_pane() {
+        assert_eq!(bytes("-l -- '-x y'"), b"-x y");
+        assert_eq!(bytes("-- word"), b"word");
+        assert_eq!(bytes("-- -N"), b"-N");
+        assert_eq!(bytes("-l -- -- a"), b"--a");
+        assert_eq!(bytes("-l --"), b"--");
+        assert_eq!(bytes("--"), b"--");
+        assert_eq!(bytes("-l '--' a"), b"--a");
+        assert_eq!(bytes("-l -N 3"), b"-N3");
+        assert_eq!(bytes("'-N' 3"), b"-N3");
+        for raw in ["-N 3 z", "-X cancel", "-R", "-K x", "-F x", "-M", "-c x"] {
+            let err = parse_send_keys_payload(raw).expect_err(raw);
+            assert!(err.contains("-l"), "{raw}: {err}");
+        }
+    }
 }
