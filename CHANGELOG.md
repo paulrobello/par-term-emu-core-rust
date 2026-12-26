@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it is, and modes 47 and 1047 share one cursor between the two screens.
 - `par-term-streamer`: `--allowed-origins '*'` with `--enable-http` is refused
   with an error that asks for each origin by name. It used to panic at startup.
-- Streaming: CSP connect origins that name no host are refused at startup: a
-  bare `*`, underscores, empty labels and malformed IPv6 literals. Name each
-  host, or use a `*.` subdomain wildcard.
+- Streaming: `--csp-connect-origins` entries that name no host are refused at
+  startup: a bare `*`, underscores, empty labels and malformed IPv6 literals.
+  Name each host, or use a `*.` subdomain wildcard.
 - par-mux on Unix: killing a pane, and stopping the daemon, ends the pane's whole
   process group, a `nohup` child in it included. A job an interactive shell put in its
   own group survives. Start anything that must outlive the pane in its own
