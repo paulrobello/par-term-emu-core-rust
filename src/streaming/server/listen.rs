@@ -239,6 +239,8 @@ impl StreamingServer {
                 let csp = csp.clone();
                 async move { add_security_headers(req, next, &csp).await }
             }))
+            // Outermost, so that a refused request counts too.
+            .layer(axum::middleware::from_fn(super::http2_idle::track))
     }
 
     /// Start server with HTTP static file serving using Axum
@@ -309,7 +311,8 @@ impl StreamingServer {
     /// A client gets `WS_HANDSHAKE_TIMEOUT` to finish a request head: the
     /// first one with the protocol detection before it, then each later one
     /// on a kept-alive connection. Neither limit touches a request body or
-    /// an upgraded WebSocket.
+    /// an upgraded WebSocket. [`super::http2_idle`] bounds an idle HTTP/2
+    /// connection the same way.
     #[cfg(feature = "streaming")]
     async fn http_server(
         &self,

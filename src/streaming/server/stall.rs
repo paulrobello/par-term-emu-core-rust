@@ -3,6 +3,7 @@
 //! resetting it.
 
 use super::*;
+use http2_idle::Http2Activity;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicU64;
@@ -29,7 +30,7 @@ const MAX_SOCKET_WRITE: usize = 64 * 1024;
 pub(super) struct Progress(Arc<AtomicU64>);
 
 impl Progress {
-    fn get(&self) -> u64 {
+    pub(super) fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 
@@ -247,7 +248,8 @@ pub(super) struct ProgressAcceptor;
 
 impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
     type Stream = ProgressIo<TcpStream>;
-    type Service = axum::middleware::AddExtension<S, Progress>;
+    type Service =
+        axum::middleware::AddExtension<axum::middleware::AddExtension<S, Progress>, Http2Activity>;
     type Future = std::future::Ready<std::io::Result<(Self::Stream, Self::Service)>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
@@ -255,6 +257,7 @@ impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
         set_nodelay(&stream);
         let io = ProgressIo::new(stream);
         let service = axum::Extension(io.progress()).layer(service);
+        let service = axum::Extension(Http2Activity::default()).layer(service);
         std::future::ready(Ok((io, service)))
     }
 }

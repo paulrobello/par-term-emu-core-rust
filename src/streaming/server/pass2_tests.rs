@@ -1256,3 +1256,92 @@ async fn http2_requests_are_held_to_the_host_guard() {
         assert_eq!(response.status().as_u16(), 403, "non-ASCII {path}");
     }
 }
+
+/// One HTTP/2 frame on the wire.
+fn h2_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = (payload.len() as u32).to_be_bytes()[1..].to_vec();
+    out.extend_from_slice(&[kind, flags]);
+    out.extend_from_slice(&stream.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// An h2c connection that asks for `path` and then never acks anything.
+async fn h2_get(port: u16, path: &str) -> TcpStream {
+    let authority = format!("127.0.0.1:{port}");
+    // GET, http, then :path and :authority as literals.
+    let mut block = vec![0x82, 0x86, 0x04, path.len() as u8];
+    block.extend_from_slice(path.as_bytes());
+    block.extend_from_slice(&[0x01, authority.len() as u8]);
+    block.extend_from_slice(authority.as_bytes());
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend_from_slice(&h2_frame(4, 0, 0, &[]));
+    request.extend_from_slice(&h2_frame(1, 0x5, 1, &block));
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    stream.write_all(&request).await.expect("send");
+    stream
+}
+
+/// The DATA bytes of stream 1 up to its end, or `None` at end of file.
+async fn h2_body(stream: &mut TcpStream, got: &mut usize) -> Option<usize> {
+    loop {
+        let mut head = [0u8; 9];
+        stream.read_exact(&mut head).await.ok()?;
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+        let mut payload = vec![0; length];
+        stream.read_exact(&mut payload).await.ok()?;
+        if head[3] == 0 {
+            *got += length;
+        }
+        if head[3] <= 1 && head[4] & 1 != 0 {
+            return Some(*got);
+        }
+    }
+}
+
+/// An HTTP/2 connection with nothing in flight is closed; a WebSocket that is
+/// as quiet is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_http2_connection_is_closed() {
+    let running = start(|_| {});
+    let (head, mut viewer) = open(&running, upgrade("/ws", running.port, "")).await;
+    assert_eq!(status(&head), "101", "{head}");
+
+    let mut idle = h2_get(running.port, "/a.js").await;
+    let started = std::time::Instant::now();
+    let mut buf = [0u8; 4096];
+    let closed = tokio::time::timeout(Duration::from_secs(25), async {
+        while idle.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(closed.is_ok(), "still open after {:?}", started.elapsed());
+    assert!(started.elapsed() >= Duration::from_secs(9), "closed early");
+
+    // Drain what the viewer was sent: it must not end in end of file.
+    let read = tokio::time::timeout(Duration::from_secs(1), async {
+        while viewer.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    assert!(read.is_err(), "the WebSocket was closed");
+    settles_at(&running.server, 1, Duration::from_secs(1)).await;
+}
+
+/// A response the client takes longer than the idle limit to read is not cut.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_http2_download_outlasts_the_idle_limit() {
+    const SIZE: usize = 300 * 1024;
+    let running = start(|_| {});
+    std::fs::write(running._root.path().join("big.js"), vec![b'1'; SIZE]).expect("file");
+    let mut client = h2_get(running.port, "/big.js").await;
+    // The initial window holds 65535 bytes; the rest waits for an update.
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    let update = (SIZE as u32).to_be_bytes();
+    let mut more = h2_frame(8, 0, 0, &update);
+    more.extend_from_slice(&h2_frame(8, 0, 1, &update));
+    client.write_all(&more).await.expect("window");
+    let mut got = 0;
+    let done = tokio::time::timeout(Duration::from_secs(5), h2_body(&mut client, &mut got)).await;
+    assert_eq!(done.ok().flatten(), Some(SIZE), "received {got}");
+}

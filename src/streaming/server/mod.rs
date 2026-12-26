@@ -69,6 +69,8 @@ const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 // listeners, per-message handlers, the WebSocket session loop, and the
 // `send_*` broadcast API. Construction and `start` stay here.
 mod busy_ids;
+#[cfg(feature = "streaming")]
+mod http2_idle;
 mod listen;
 mod messages;
 #[cfg(feature = "streaming")]
