@@ -304,8 +304,10 @@ fn handle_osc133(
                 // Shell scripts send: \033]133;C;<command>\007
                 // An empty text means the command is not to be named; a mark
                 // with no text field leaves what the host set.
-                if let Some(cmd_bytes) = params.get(2) {
-                    if let Ok(cmd) = std::str::from_utf8(cmd_bytes) {
+                // The OSC parser split the text at every `;` (and drops what
+                // follows its 16th parameter).
+                if params.len() > 2 {
+                    if let Ok(cmd) = std::str::from_utf8(&params[2..].join(&b';')) {
                         match cmd.trim() {
                             "" => shell_state.shell_integration.clear_command(),
                             cmd => shell_state.shell_integration.set_command(cmd.to_string()),

@@ -2385,3 +2385,14 @@ fn osc133_c_with_empty_text_clears_the_command() {
     assert_eq!(command_after(";"), None);
     assert_eq!(command_after(";   "), None);
 }
+
+/// R3-042: the OSC parser splits at every `;`, the command keeps them.
+#[test]
+fn osc133_c_keeps_semicolons_in_the_command() {
+    for command in ["echo a; false", "a;b;;c;", "ls ; echo \u{e9}"] {
+        assert_eq!(
+            command_after(&format!(";{command}")).as_deref(),
+            Some(command)
+        );
+    }
+}
