@@ -20,19 +20,23 @@
 
 if begin; status --is-interactive; and \
           not functions -q -- par_term_emu_status; and \
-          test "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX""$TERM" != screen; and \
-          test "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX""$TERM" != screen-256color; and \
-          test "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX""$TERM" != tmux-256color; and \
+          not string match -qr '^(screen|tmux)' -- "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX$TERM"; and \
           test "$TERM" != dumb; and \
           test "$TERM" != linux; end
 
+  # fish 4 sends OSC 133 A, C and D itself: sending them too reports every
+  # command twice
+  set -g __par_term_emu_native_marks (string match -qr '^([4-9]|[1-9][0-9])\.' -- $version; and echo 1; or echo 0)
+
   # OSC 133 ; D ; exit_code - Report command exit status
   function par_term_emu_status
+    test $__par_term_emu_native_marks = 1; and return
     printf "\033]133;D;%s\007" $argv
   end
 
   # OSC 133 ; A - Mark prompt start
   function par_term_emu_prompt_mark
+    test $__par_term_emu_native_marks = 1; and return
     printf "\033]133;A\007"
   end
 
@@ -51,6 +55,7 @@ if begin; status --is-interactive; and \
   # This runs automatically before each command via fish_preexec event
   # $argv[1]: the command line being executed
   function par_term_emu_preexec --on-event fish_preexec
+    test $__par_term_emu_native_marks = 1; and return
     set -l text (par_term_emu_strip_controls $argv[1])
     printf "\033]133;C;%s\007" "$text"
   end
@@ -70,7 +75,14 @@ if begin; status --is-interactive; and \
 
   # Send current directory and custom user vars
   function par_term_emu_write_remotehost_currentdir_uservars
-    set -l hostname_value (hostname -f 2>/dev/null; or hostname)
+    # Without the program, fish's own hostname function prints a trace
+    set -l hostname_value
+    if command -s hostname >/dev/null
+      set hostname_value (command hostname -f 2>/dev/null; or command hostname 2>/dev/null)
+    end
+    if test -z "$hostname_value"
+      set hostname_value $hostname
+    end
 
     # OSC 7 - Set current directory (file:// URL format), percent-encoded so a
     # directory name cannot end the OSC. Fish older than 3.0 cannot encode and
@@ -101,8 +113,12 @@ if begin; status --is-interactive; and \
   function par_term_emu_common_prompt
     set -l last_status $status
 
-    # Report last command exit status
-    par_term_emu_status $last_status
+    # Report last command exit status. A new shell has run no command: a mark
+    # here would finish the one that started it
+    if set -q __par_term_emu_prompted
+      par_term_emu_status $last_status
+    end
+    set -g __par_term_emu_prompted 1
 
     # Send current directory and user vars
     par_term_emu_write_remotehost_currentdir_uservars

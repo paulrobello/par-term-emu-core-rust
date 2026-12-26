@@ -20,12 +20,13 @@
 # - Not already installed
 # - Not in tmux/screen (unless explicitly enabled)
 # - Not in dumb/linux terminal
-if [[ "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX""$TERM" != screen && \
-      "$ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX""$TERM" != tmux-256color && \
-      "$PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED" = "" && \
+# Every expansion here has a default: under `set -u` a bare one ends the shell.
+if [[ "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}${TERM-}" != screen* && \
+      "${ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX-}${TERM-}" != tmux* && \
+      "${PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED-}" = "" && \
       "$-" == *i* && \
-      "$TERM" != linux && \
-      "$TERM" != dumb ]]; then
+      "${TERM-}" != linux && \
+      "${TERM-}" != dumb ]]; then
 
 # Check for incompatible bash features
 if shopt extdebug | grep on > /dev/null; then
@@ -42,6 +43,22 @@ PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
 # startup files. One inherited from an older integration is still exported.
 unset PAR_TERM_EMU_ORIG_PS1 PAR_TERM_EMU_PREV_PS1
 PAR_TERM_EMU_PREV_PS1="$PS1"
+
+# Used by the prompt functions too, which also run beside another bash-preexec
+# The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
+__bp_history_entry() {
+    export LC_ALL=C
+    HISTTIMEFORMAT= builtin history 1
+}
+
+__bp_history_text() {
+    export LC_ALL=C
+    sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$1"
+}
+
+__bp_history_can_skip() {
+    [[ "${HISTCONTROL:-}" == *ignorespace* || "${HISTCONTROL:-}" == *ignoreboth* || -n "${HISTIGNORE:-}" ]]
+}
 
 # Install bash-preexec for precmd/preexec support
 # This is a minimal inline version - for full version see https://github.com/rcaloras/bash-preexec
@@ -61,9 +78,6 @@ __bp_inside_precmd=0
 __bp_inside_preexec=0
 __bp_preexec_interactive_mode=""
 
-declare -a precmd_functions
-declare -a preexec_functions
-
 __bp_trim_whitespace() {
     local var=${1:?} text=${2:-}
     text="${text#"${text%%[![:space:]]*}"}"
@@ -79,7 +93,6 @@ __bp_precmd_invoke_cmd() {
     __bp_last_ret_value="$?" BP_PIPESTATUS=("${PIPESTATUS[@]}")
 
     if (( __bp_inside_precmd > 0 )); then
-      (exit $__bp_last_ret_value)
       return
     fi
     local __bp_inside_precmd=1
@@ -87,19 +100,24 @@ __bp_precmd_invoke_cmd() {
     __bp_arrange_prompt_command
 
     local precmd_function
-    for precmd_function in "${precmd_functions[@]}"; do
+    for precmd_function in ${precmd_functions[@]+"${precmd_functions[@]}"}; do
         if type -t "$precmd_function" 1>/dev/null; then
+            __bp_set_ret_value "$__bp_last_ret_value" && :
             "$precmd_function"
         fi
     done
-    (exit $__bp_last_ret_value)
+    # Under errexit a non-zero return here would end the shell
+    if [[ "$-" == *e* ]]; then
+        return 0
+    fi
+    return "$__bp_last_ret_value"
 }
 
 # The DEBUG trap takes the first command after __bp_interactive_mode for the
 # user's, so that must stay the last entry. Entries can be added at any time and
 # as array elements, so this folds them into element 0 again at every prompt.
 __bp_arrange_prompt_command() {
-    local first="${PROMPT_COMMAND:-}" text="${PROMPT_COMMAND:-}" after="" i
+    local first="${PROMPT_COMMAND:-}" text="${PROMPT_COMMAND:-}" after="" i extra=""
     if [[ "$first" == *__bp_interactive_mode* ]]; then
         after="${first##*__bp_interactive_mode}"
     fi
@@ -110,29 +128,36 @@ __bp_arrange_prompt_command() {
                 text+=$'\n'"${PROMPT_COMMAND[i]}"
                 after+=$'\n'"${PROMPT_COMMAND[i]}"
                 unset "PROMPT_COMMAND[$i]"
+                extra="yes"
             fi
         done
     fi
 
-    # Other code can share the installer's line: take only the installer out
-    text="${text//"${__bp_trap_installer:-}"/:}"
+    __bp_trailing=()
+    if [[ -z "$extra" && -n "$text" && "$text" == "${__bp_arranged-}" ]]; then
+        return 0
+    fi
 
-    local line entries=""
-    while IFS= read -r line; do
-        case "$line" in
-            ""|:|":;"|__bp_precmd_invoke_cmd|__par_term_emu_prompt_command|__bp_interactive_mode)
-                continue ;;
-        esac
+    # Take out our own lines and nothing else: the user's text can hold blank
+    # lines inside a quoted string or a here-document.
+    local nl=$'\n' marker
+    text="$nl$text$nl"
+    for marker in "${__bp_trap_installer:-}" __bp_precmd_invoke_cmd \
+        __par_term_emu_prompt_command __bp_interactive_mode; do
+        [[ -n "$marker" ]] || continue
+        while [[ "$text" == *"$nl$marker$nl"* ]]; do
+            text=${text//"$nl$marker$nl"/$nl}
+        done
         # A marker joined to other code on one line: keep the syntax valid
-        line="${line//__bp_precmd_invoke_cmd/:}"
-        line="${line//__par_term_emu_prompt_command/:}"
-        line="${line//__bp_interactive_mode/:}"
-        entries+="$line"$'\n'
-    done <<< "$text"
-    PROMPT_COMMAND=$'__bp_precmd_invoke_cmd\n'"${entries}"$'__par_term_emu_prompt_command\n__bp_interactive_mode'
+        text=${text//"$marker"/:}
+    done
+    text="${text#"$nl"}"
+    text="${text%"$nl"}"
+    PROMPT_COMMAND="__bp_precmd_invoke_cmd$nl${text:+$text$nl}__par_term_emu_prompt_command${nl}__bp_interactive_mode"
+    __bp_arranged="$PROMPT_COMMAND"
 
     # What still runs behind __bp_interactive_mode at this prompt
-    __bp_trailing=()
+    local line
     while IFS= read -r line; do
         __bp_trim_whitespace line "${line:- }"
         if [[ -n "$line" ]]; then
@@ -143,23 +168,6 @@ __bp_arrange_prompt_command() {
 
 __bp_set_ret_value() {
     return ${1:-}
-}
-
-__bp_in_prompt_command() {
-    local prompt_command_array
-    IFS=$'\n;' read -rd '' -a prompt_command_array <<< "${PROMPT_COMMAND:-}"
-
-    local trimmed_arg
-    __bp_trim_whitespace trimmed_arg "${1:-}"
-
-    local command trimmed_command
-    for command in "${prompt_command_array[@]:-}"; do
-        __bp_trim_whitespace trimmed_command "$command"
-        if [[ "$trimmed_command" == "$trimmed_arg" ]]; then
-            return 0
-        fi
-    done
-    return 1
 }
 
 __bp_preexec_invoke_exec() {
@@ -196,27 +204,26 @@ __bp_preexec_invoke_exec() {
         fi
     done
 
-    if  __bp_in_prompt_command "${BASH_COMMAND:-}"; then
+    # Nothing was entered: PROMPT_COMMAND is starting again
+    if [[ "${BASH_COMMAND:-}" == __bp_precmd_invoke_cmd ]]; then
         __bp_preexec_interactive_mode=""
         return
     fi
 
-    local entry this_command unrecorded=""
-    entry=$(__bp_history_entry)
-    this_command=$(export LC_ALL=C; sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$entry")
+    # Empty without a history: after `set +o history` the last entry is stale
+    local entry="" this_command=""
+    if [[ -o history ]]; then
+        entry=$(__bp_history_entry)
+        this_command=$(__bp_history_text "$entry")
+    fi
 
     # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
     # then still ends with an earlier one. Name it only if it is what runs.
     if [[ "$entry" == "${__bp_last_history:-}" && "$this_command" != "${BASH_COMMAND:-}" ]] &&
-        [[ "${HISTCONTROL:-}" == *ignorespace* || "${HISTCONTROL:-}" == *ignoreboth* || -n "${HISTIGNORE:-}" ]]; then
+        __bp_history_can_skip; then
         this_command=""
-        unrecorded="yes"
     fi
     __bp_last_history="$entry"
-
-    if [[ -z "$this_command" && -z "$unrecorded" ]]; then
-        return
-    fi
 
     local preexec_function
     for preexec_function in "${preexec_functions[@]:-}"; do
@@ -224,12 +231,6 @@ __bp_preexec_invoke_exec() {
             "$preexec_function" "$this_command"
         fi
     done
-}
-
-# The newest history line, with its number. Call in $( ) only: it sets LC_ALL.
-__bp_history_entry() {
-    export LC_ALL=C
-    HISTTIMEFORMAT= builtin history 1
 }
 
 # Restores the $? and $_ a chained DEBUG trap would have seen on its own
@@ -242,9 +243,10 @@ __bp_trap_enter() {
 # trap the user's startup files set.
 __bp_install_trap() {
     local ours='__bp_preexec_invoke_exec "$_"'
-    if [[ -n "${__bp_saved_trap:-}" ]]; then
-        # $__bp_saved_trap is `trap -- 'command' DEBUG`
-        eval "set -- ${__bp_saved_trap}"
+    # $__bp_saved_trap is `trap -- 'command' DEBUG`. In posix mode an unset
+    # trap is listed too, with - as its command.
+    eval "set -- ${__bp_saved_trap:-}"
+    if [[ -n "${3-}" && "${3-}" != - ]]; then
         # `&& :` keeps a failed status from firing the ERR trap or errexit
         ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
     fi
@@ -262,7 +264,7 @@ __bp_install() {
     precmd_functions+=(precmd)
     preexec_functions+=(preexec)
 
-    __bp_precmd_invoke_cmd
+    __bp_arrange_prompt_command
 
     __bp_trap_installer='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'
     PROMPT_COMMAND="${__bp_trap_installer}"$'\n'"${PROMPT_COMMAND}"
@@ -320,7 +322,8 @@ __par_term_emu_strip_controls() {
 }
 
 function par_term_emu_print_state_data() {
-  local _hostname=$(hostname -f 2>/dev/null || hostname)
+  local _hostname=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
+  _hostname="${_hostname:-${HOSTNAME-}}"
 
   # Send current directory (OSC 7)
   local __par_term_emu_clean
@@ -370,42 +373,98 @@ function par_term_emu_prompt_suffix() {
 
 # OSC 133 ; D ; exit_code - Report last command exit code
 function par_term_emu_prompt_prefix() {
+  local code="${1-$?}"
   par_term_emu_begin_osc
-  printf "133;D;\$?"
+  printf "133;D;%s" "$code"
   par_term_emu_end_osc
 }
 
-# Runs before command execution
-__par_term_emu_preexec() {
-    __par_term_emu_last_ret_value="$?"
-
-    # OSC 133 ; C - Mark command execution start
-    # $1 contains the command line (provided by bash-preexec)
+# OSC 133 ; C - Mark command execution start, $1 is the command line
+__par_term_emu_mark_executed() {
     local __par_term_emu_clean
     __par_term_emu_strip_controls "$1" 2>/dev/null
     par_term_emu_begin_osc
     printf "133;C;%s" "$__par_term_emu_clean"
     par_term_emu_end_osc
+}
 
-    # Restore PS1 if we modified it
-    if [ -n "${PAR_TERM_EMU_ORIG_PS1+xxx}" -a "$PS1" = "$PAR_TERM_EMU_PREV_PS1" ]; then
-      PS1="$PAR_TERM_EMU_ORIG_PS1"
+# PS0 (bash 4.4) is printed before anything runs, a ( ) command included, which
+# the DEBUG trap only sees afterwards or not at all. It runs in a subshell, and
+# its status tells the shell whether the mark has been sent.
+__par_term_emu_ps0() {
+    local entry="" text=""
+    if [[ -o history ]]; then
+        entry=$(__bp_history_entry)
+        text=$(__bp_history_text "$entry")
+        # Not recorded, or recorded before: the DEBUG trap can compare the
+        # command itself
+        if [[ -n "$entry" && "$entry" == "${__bp_last_history:-}" ]] &&
+            __bp_history_can_skip; then
+            # It never fires ahead of a ( ) command: after one, mark it here,
+            # without a name
+            [[ "$text" == "("* ]] || return 1
+            text=""
+        fi
+    fi
+    __par_term_emu_mark_executed "$text"
+}
+__par_term_emu_ps0_prefix='$(__par_term_emu_ps0)${__par_term_emu_empty:$((__par_term_emu_ps0_status=$?,0)):0}'
+__par_term_emu_empty=""
+__par_term_emu_ps0_status=""
+__par_term_emu_prompted=""
+
+# Runs before command execution
+__par_term_emu_preexec() {
+    # $1 contains the command line (provided by bash-preexec)
+    if [[ "${__par_term_emu_ps0_status:-}" != 0 ]]; then
+        __par_term_emu_mark_executed "${1:-}"
     fi
 
+    __par_term_emu_restore_ps1
     par_term_emu_ran_preexec="yes"
     return 0
 }
 
+# Restore PS1 if we modified it
+__par_term_emu_restore_ps1() {
+    if [[ -n "${PAR_TERM_EMU_ORIG_PS1+xxx}" && "$PS1" == "$PAR_TERM_EMU_PREV_PS1" ]]; then
+      PS1="$PAR_TERM_EMU_ORIG_PS1"
+    fi
+}
+
 # Runs before prompt display
 function __par_term_emu_prompt_command () {
-    __par_term_emu_last_ret_value="$?"
+    # The user's PROMPT_COMMAND entries have run since, so prefer the saved one
+    local code="${__bp_last_ret_value-$?}"
 
-    # Handle ^C (preexec didn't run)
-    if [[ -z "${par_term_emu_ran_preexec:-}" ]]; then
-        ( exit $__par_term_emu_last_ret_value )
-        __par_term_emu_preexec ""
+    # A new shell has run no command: a mark here would finish the one that
+    # started it
+    if [[ -n "$__par_term_emu_prompted" ]]; then
+        # Handle ^C and an empty line (nothing marked the start)
+        if [[ -z "${par_term_emu_ran_preexec:-}" && "$__par_term_emu_ps0_status" != 0 ]]; then
+            __par_term_emu_mark_executed ""
+        fi
+        # Printed here, not from PS1, which is drawn again on every redraw
+        par_term_emu_prompt_prefix "$code"
     fi
+    __par_term_emu_prompted="yes"
     par_term_emu_ran_preexec=""
+    __par_term_emu_ps0_status=""
+    __par_term_emu_restore_ps1
+
+    if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+        local ps0="${PS0-}"
+        ps0=${ps0//"$__par_term_emu_ps0_prefix"/}
+        # Without promptvars the prefix would be printed as text
+        if shopt -q promptvars; then
+            PS0="$__par_term_emu_ps0_prefix$ps0"
+        else
+            PS0="$ps0"
+        fi
+    fi
+
+    # The history as it is before the next command
+    __bp_last_history=$(__bp_history_entry)
 
     # Save original PS1 on first run
     if [ -z "${PAR_TERM_EMU_ORIG_PS1+xxx}" ]; then
@@ -422,19 +481,17 @@ function __par_term_emu_prompt_command () {
       PAR_TERM_EMU_ORIG_PS1="$PS1"
     fi
 
-    # Get prompt prefix (with exit code)
-    \local par_term_emu_prompt_prefix_value="$(par_term_emu_prompt_prefix)"
-
     # Add prompt mark unless PS1 already contains it
+    local mark=""
     if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_mark)'* ]]; then
-      par_term_emu_prompt_prefix_value="$par_term_emu_prompt_prefix_value$(par_term_emu_prompt_mark)"
+      mark="$(par_term_emu_prompt_mark)"
     fi
 
     # Send state data (directory, etc.)
     par_term_emu_print_state_data
 
     # Build PS1 with markers
-    PS1="\[$par_term_emu_prompt_prefix_value\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
+    PS1="\[$mark\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
     PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 
