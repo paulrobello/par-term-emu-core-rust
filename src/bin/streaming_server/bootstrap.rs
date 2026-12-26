@@ -1111,7 +1111,8 @@ fn looks_like_hash(s: &str) -> bool {
 }
 
 /// True if `s` reads as a `crypt`-style hash (`$id$...`), an LDAP-style
-/// `{SCHEME}...` value or a `user:hash` line. Only decides whether to warn: such a value may be a real password.
+/// `{SCHEME}...` value or a `user:hash` line. Only decides whether to warn:
+/// such a value may be a real password.
 fn resembles_hash(s: &str) -> bool {
     let crypt = |s: &str| {
         s.strip_prefix('$')

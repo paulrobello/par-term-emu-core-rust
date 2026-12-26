@@ -2702,7 +2702,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     format: Image format ("png", "jpeg", "svg", "bmp"). Default: "png"
             ///     font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             ///     font_size: Font size in pixels. Default: 14.0
-            ///     include_scrollback: Include scrollback buffer. Default: False
+            ///     include_scrollback: Draw the scrollback above the view, oldest
+            ///         line first; the image grows with it. Default: False
             ///     padding: Padding around content in pixels. Default: 10
             ///     quality: JPEG quality (1-100). Default: 90
             ///     render_cursor: Render cursor in screenshot. Default: False
@@ -2726,8 +2727,10 @@ macro_rules! impl_terminal_screenshot_methods {
             ///
             /// Raises:
             ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, and 100
-            ///         million pixels for raster formats) or a name is not recognized
+            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///         pixels for raster formats and for SVG with include_scrollback,
+            ///         and 65,535 pixels per side for JPEG) or a name is not
+            ///         recognized
             ///     RuntimeError: If rendering fails
             #[pyo3(signature = (
                                                                         format = "png",
@@ -2797,7 +2800,13 @@ macro_rules! impl_terminal_screenshot_methods {
                     (
                         t.bold_brightening(),
                         t.default_bg().to_rgb(),
-                        t.render_snapshot(scrollback_offset),
+                        t.render_snapshot_for(
+                            &ScreenshotConfig {
+                                include_scrollback,
+                                ..Default::default()
+                            },
+                            scrollback_offset,
+                        ),
                     )
                 };
 
@@ -2841,7 +2850,8 @@ macro_rules! impl_terminal_screenshot_methods {
             ///     format: Image format (optional, auto-detected from extension)
             ///     font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             ///     font_size: Font size in pixels. Default: 14.0
-            ///     include_scrollback: Include scrollback buffer. Default: False
+            ///     include_scrollback: Draw the scrollback above the view, oldest
+            ///         line first; the image grows with it. Default: False
             ///     padding: Padding around content in pixels. Default: 10
             ///     quality: JPEG quality (1-100). Default: 90
             ///     render_cursor: Render cursor in screenshot. Default: False
@@ -2865,8 +2875,10 @@ macro_rules! impl_terminal_screenshot_methods {
             ///
             /// Raises:
             ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, and 100
-            ///         million pixels for raster formats) or a name is not recognized
+            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///         pixels for raster formats and for SVG with include_scrollback,
+            ///         and 65,535 pixels per side for JPEG) or a name is not
+            ///         recognized
             ///     RuntimeError: If rendering fails
             ///     OSError: If the file cannot be written
             #[pyo3(signature = (
@@ -2963,8 +2975,10 @@ macro_rules! impl_terminal_screenshot_methods {
             ///
             /// Raises:
             ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, and 100
-            ///         million pixels for raster formats) or a name is not recognized
+            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///         pixels for raster formats and for SVG with include_scrollback,
+            ///         and 65,535 pixels per side for JPEG) or a name is not
+            ///         recognized
             ///     RuntimeError: If rendering fails
             #[pyo3(signature = (config, scrollback_offset=0))]
             fn screenshot_config(
@@ -2976,7 +2990,7 @@ macro_rules! impl_terminal_screenshot_methods {
                 let cfg = config.to_screenshot_config()?;
                 let snap = {
                     let t = $crate::python_bindings::common::TerminalAccess::term_ref(self);
-                    t.render_snapshot(scrollback_offset)
+                    t.render_snapshot_for(&cfg, scrollback_offset)
                 };
                 $crate::python_bindings::common::render_snapshot_detached(py, &snap, cfg)
             }
@@ -2985,8 +2999,10 @@ macro_rules! impl_terminal_screenshot_methods {
             ///
             /// Raises:
             ///     ValueError: If a setting is out of range (font_size 1-512, line and
-            ///         character multipliers 0.1-10, padding up to 4096, and 100
-            ///         million pixels for raster formats) or a name is not recognized
+            ///         character multipliers 0.1-10, padding up to 4096, 100 million
+            ///         pixels for raster formats and for SVG with include_scrollback,
+            ///         and 65,535 pixels per side for JPEG) or a name is not
+            ///         recognized
             ///     RuntimeError: If rendering fails
             ///     OSError: If the file cannot be written
             #[pyo3(signature = (path, config, scrollback_offset=0))]

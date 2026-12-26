@@ -407,8 +407,7 @@ impl PtyInputHandle {
 
     /// [`Self::write`] for several chunks that no other writer may split,
     /// such as a bracketed paste.
-    #[doc(hidden)]
-    pub fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
+    fn write_parts(&self, parts: &[&[u8]]) -> Result<(), PtyError> {
         if !self.running.load(Ordering::SeqCst) {
             return Err(PtyError::NotStartedError);
         }

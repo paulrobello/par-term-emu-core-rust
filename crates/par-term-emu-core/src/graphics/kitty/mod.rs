@@ -307,9 +307,9 @@ pub struct KittyParser {
     pub parent_image_id: Option<u32>,
     /// Parent placement ID for relative positioning (Q= key)
     pub parent_placement_id: Option<u32>,
-    /// Relative X offset (H= key) in pixels
+    /// Relative X offset (H= key) in cells
     pub relative_x_offset: Option<i32>,
-    /// Relative Y offset (V= key) in pixels
+    /// Relative Y offset (V= key) in cells
     pub relative_y_offset: Option<i32>,
     /// Frame number for animation: the frame `a=f` edits, or whose gap `a=a` sets (`r=`)
     pub frame_number: Option<u32>,

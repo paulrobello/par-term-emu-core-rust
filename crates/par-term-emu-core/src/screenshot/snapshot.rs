@@ -132,6 +132,13 @@ impl TerminalRenderSnapshot {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// History lines the last snapshot captured on this thread copied.
+    pub(crate) static CAPTURED_HISTORY: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl Terminal {
     /// Copy the state a screenshot render reads: the scrollback-offset grid
     /// view, the scrollback above it, cursor, theme values, border table and
@@ -170,6 +177,8 @@ impl Terminal {
         // where it starts.
         let end = grid.scrollback_len().saturating_sub(scrollback_offset);
         let start = end.saturating_sub(history_lines);
+        #[cfg(test)]
+        CAPTURED_HISTORY.set(end - start);
         TerminalRenderSnapshot {
             history: (start..end)
                 .filter_map(|i| grid.scrollback_line(i).map(<[Cell]>::to_vec))

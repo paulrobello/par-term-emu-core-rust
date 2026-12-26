@@ -249,7 +249,10 @@ impl PtySession {
     ) -> crate::screenshot::ScreenshotResult<Vec<u8>> {
         // The read lock is held only to copy the render state (ARC-004);
         // rendering and encoding run on the detached snapshot.
-        let snapshot = self.terminal.read().render_snapshot(scrollback_offset);
+        let snapshot = self
+            .terminal
+            .read()
+            .render_snapshot_for(&config, scrollback_offset);
         crate::screenshot::render_terminal_from_snapshot(&snapshot, config)
     }
 
@@ -273,7 +276,10 @@ impl PtySession {
         scrollback_offset: usize,
     ) -> crate::screenshot::ScreenshotResult<()> {
         // The read lock is held only to copy the render state (ARC-004).
-        let snapshot = self.terminal.read().render_snapshot(scrollback_offset);
+        let snapshot = self
+            .terminal
+            .read()
+            .render_snapshot_for(&config, scrollback_offset);
         crate::screenshot::save_terminal_from_snapshot(&snapshot, path, config)
     }
 
