@@ -56,6 +56,7 @@ if begin; status --is-interactive; and \
   # $argv[1]: the command line being executed
   function par_term_emu_preexec --on-event fish_preexec
     test $__par_term_emu_native_marks = 1; and return
+    set -g __par_term_emu_ran 1
     set -l text (par_term_emu_strip_controls $argv[1])
     printf "\033]133;C;%s\007" "$text"
   end
@@ -113,12 +114,12 @@ if begin; status --is-interactive; and \
   function par_term_emu_common_prompt
     set -l last_status $status
 
-    # Report last command exit status. A new shell has run no command: a mark
-    # here would finish the one that started it
-    if set -q __par_term_emu_prompted
+    # Report the exit status once per command: a repaint runs this again, and
+    # a new shell has run no command to finish
+    if set -q __par_term_emu_ran
+      set -e __par_term_emu_ran
       par_term_emu_status $last_status
     end
-    set -g __par_term_emu_prompted 1
 
     # Send current directory and user vars
     par_term_emu_write_remotehost_currentdir_uservars

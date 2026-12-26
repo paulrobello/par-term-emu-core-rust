@@ -481,7 +481,9 @@ def test_fish_marks_each_step_once(tmp_path: Path) -> None:
         ).stdout
 
     version = run("echo $version")
-    out = run(f"source '{SCRIPTS['fish']}'; {calls}; fish_prompt")
+    # A mode prompt, which fish 3 ships, would take the prompt logic over.
+    setup = f"function fish_mode_prompt; end; source '{SCRIPTS['fish']}'"
+    out = run(f"{setup}; {calls}; fish_prompt")
     major = int(re.search(rb"(\d+)\.", version).group(1))  # type: ignore[union-attr]
 
     assert PROMPT_END in out, out
@@ -489,8 +491,34 @@ def test_fish_marks_each_step_once(tmp_path: Path) -> None:
         for mark in (b"133;A", b"133;C", b"133;D"):
             assert mark not in out, out
     else:
-        # The first prompt of a shell finishes no command.
-        assert out.count(b"133;D") == 1, out
+        # One mark from the direct call, one for the command before the prompt.
+        assert out.count(b"133;D") == 2, out
+
+
+# R3-082
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_fish_repaint_reports_the_exit_status_once(tmp_path: Path) -> None:
+    assert FISH
+    env = {"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
+    command = (
+        f"function fish_mode_prompt; end; source '{SCRIPTS['fish']}'; fish_prompt; "
+        "emit fish_preexec x; false; fish_prompt; fish_prompt"
+    )
+
+    def run(command: str) -> bytes:
+        return subprocess.run(
+            [str(FISH), "--no-config", "-i", "-c", command],
+            env=env,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        ).stdout
+
+    major = re.search(rb"(\d+)\.", run("echo $version"))
+    assert major
+    if int(major.group(1)) < 4:
+        out = run(command)
+        assert re.findall(rb"133;D;(\d+)", out) == [b"1"], out
 
 
 @pytest.mark.parametrize("bash", BASHES)
