@@ -3532,3 +3532,38 @@ fn redaction_covers_assignments_after_a_comma() {
         ["-o", "username=u,password=<redacted>", "a=1,b=2"]
     );
 }
+
+/// R3-037: a sequence a dead child left open does not take the next child's
+/// output.
+#[cfg(unix)]
+#[test]
+fn a_respawn_ends_the_sequence_the_old_child_left_open() {
+    use std::time::Duration;
+    for tail in [
+        "\\033]0;half",
+        "\\033Pq#0",
+        "\\033_Gf=24;",
+        "\\033[?2026h\\033]0;x",
+        "\\033[?2026hHELD\\033_Gf=24;",
+        "\\033[3",
+        "\\342",
+    ] {
+        let mut session = PtySession::new(40, 8, 100);
+        let script = format!("printf 'GO{tail}'; exec sleep 30");
+        session.spawn("/bin/sh", &["-c", &script]).expect("spawn");
+        assert!(
+            session.wait_until(Duration::from_secs(10), |t| t.content().contains("GO")),
+            "{tail}: no output"
+        );
+        session.kill().expect("kill");
+        session
+            .spawn("/bin/sh", &["-c", "printf '\\rNEW'; exec sleep 30"])
+            .expect("respawn");
+        assert!(
+            session.wait_until(Duration::from_secs(10), |t| t.content().contains("NEW")),
+            "{tail}: {:?}",
+            session.content()
+        );
+        session.kill().expect("kill");
+    }
+}

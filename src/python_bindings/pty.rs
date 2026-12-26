@@ -348,6 +348,10 @@ impl PyPtyTerminal {
 
     /// Spawn a process with the specified command and arguments
     ///
+    /// A new program on the same terminal starts with a clean parser: an
+    /// escape sequence or synchronized update the previous one left open is
+    /// ended. The screen, scrollback, modes and character sets stay.
+    ///
     /// Args:
     ///     command: The command to execute
     ///     args: Optional list of command-line arguments
