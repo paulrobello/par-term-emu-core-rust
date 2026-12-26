@@ -1515,3 +1515,50 @@ fn hpr_and_vpr_move_like_cuf_and_cud() {
     assert_eq!(cursor("\x1b[3a\x1b[2e"), (3, 2));
     assert_eq!(cursor("\x1b[?3a\x1b[>3e"), (0, 0));
 }
+
+/// R3-098: the REP cap counts cells, so a wide character repeats half as
+/// often as a narrow one, and the row-at-a-time copy of a wide run stores
+/// what one print per repeat stores.
+#[test]
+fn wide_rep_is_capped_in_cells_and_matches_printing() {
+    let dump = |term: &crate::terminal::Terminal| {
+        let grid = term.active_grid();
+        let (cols, rows) = term.size();
+        let screen: Vec<_> = (0..rows)
+            .map(|row| (grid.row(row).unwrap().to_vec(), grid.is_line_wrapped(row)))
+            .collect();
+        let back: Vec<_> = (0..grid.scrollback_len())
+            .map(|row| grid.scrollback_line(row).map(<[_]>::to_vec))
+            .collect();
+        (
+            screen,
+            back,
+            term.cursor.col,
+            term.cursor.row,
+            term.pending_wrap,
+            cols,
+        )
+    };
+    for c in ["\u{65e5}", "\u{1F600}", "\u{f900}", "\u{2500}", "\u{1F1FA}"] {
+        for (cols, rows) in [(10, 4), (9, 3), (2, 2), (1, 2)] {
+            for prefix in ["", "a", "\x1b[31;4m", "\x1b[2;3r", "\x1b[4h", "\x1b[?7l"] {
+                for count in [1, 3, 9, 65535] {
+                    let mut rep = crate::terminal::Terminal::new(cols, rows);
+                    rep.process(format!("{prefix}{c}\x1b[{count}b\x1b[mz").as_bytes());
+                    let width = crate::unicode_width_config::char_width(
+                        c.chars().next().unwrap(),
+                        &Default::default(),
+                    );
+                    let times = count.min(cols * rows / width);
+                    let mut printed = crate::terminal::Terminal::new(cols, rows);
+                    printed.process(format!("{prefix}{c}{}\x1b[mz", c.repeat(times)).as_bytes());
+                    assert_eq!(
+                        dump(&rep),
+                        dump(&printed),
+                        "{c} {cols}x{rows} {prefix:?} {count}"
+                    );
+                }
+            }
+        }
+    }
+}

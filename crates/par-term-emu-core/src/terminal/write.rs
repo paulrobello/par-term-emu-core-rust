@@ -279,6 +279,69 @@ impl Terminal {
         }
     }
 
+    /// Fill the rest of the cursor's row, up to `max` times, with copies of
+    /// the character `c` just printed there, and return how many were
+    /// written. REP uses it so a long repeat costs one print per row. Writes
+    /// nothing whenever a print could differ from a copy of the last one.
+    pub(super) fn copy_print_across_row(&mut self, c: char, max: usize) -> usize {
+        // Regional indicators pair with each other, so no two prints match.
+        if grapheme::is_regional_indicator(c)
+            || self.pending_wrap
+            || self.modes.insert_mode
+            || self.margins.use_lr_margins
+            || !self.modes.auto_wrap
+            || debug::is_enabled(debug::DebugLevel::Trace)
+            || per_char_print_for_tests()
+        {
+            return 0;
+        }
+        let stored = if self.unicode_state.normalization_form.is_none() {
+            c
+        } else {
+            let normalized = self.unicode_state.normalization_form.normalize_char(c);
+            match normalized.chars().next() {
+                Some(first) if normalized.chars().count() == 1 => first,
+                _ => return 0,
+            }
+        };
+        let (cols, _rows) = self.size();
+        let (col, row) = (self.cursor.col, self.cursor.row);
+        let Some((from, _)) = self.last_written_cell(cols).filter(|&(_, r)| r == row) else {
+            return 0;
+        };
+        let Some(base) = self.active_grid().get(from, row) else {
+            return 0;
+        };
+        let width = base.width();
+        // Only a cell the print made on its own: not one it attached to.
+        if base.c != stored || base.combining.is_some() || width == 0 || from + width != col {
+            return 0;
+        }
+        let n = max.min((cols - col) / width);
+        if n == 0 {
+            return 0;
+        }
+        let pattern: Vec<Cell> = (from..col)
+            .filter_map(|i| self.active_grid().get(i, row).cloned())
+            .collect();
+        let end = col + n * width;
+        let (bg, border_id) = (pattern[0].bg, self.attrs.border_id);
+        self.active_grid_mut()
+            .split_wide_chars_with_pen(row, col, end, bg, border_id);
+        if let Some(cells) = self.active_grid_mut().row_mut(row) {
+            for pair in cells[col..end].chunks_mut(width) {
+                pair.clone_from_slice(&pattern);
+            }
+        }
+        self.triggers.mark_written(row);
+        self.cursor.col = end;
+        if end >= cols {
+            self.cursor.col = cols - 1;
+            self.pending_wrap = true;
+        }
+        n
+    }
+
     /// Perform the wrap a character written in the last column left
     /// pending (DECAWM): mark the row wrapped and move to the start of the
     /// next row, scrolling the region when the cursor is at its bottom.
