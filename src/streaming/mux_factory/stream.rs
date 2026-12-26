@@ -5,7 +5,8 @@
 use super::control::{InputConn, MuxLines};
 use super::mirror::{
     apply_polled_row, apply_resize_seed, cwd_changed_message, follow_active_workspace,
-    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink, Sink,
+    publish_process_state, query_viewer_status, record_cwd, reseed_after_respawn, MirrorLink,
+    PaneMetrics, Sink,
 };
 use super::MUX_REPLY_TIMEOUT;
 use crate::cell_borders::CellBorderFeatures;
@@ -519,7 +520,7 @@ impl Drain {
             line,
         ) else {
             let size = self.reply_scan.size.take();
-            let resized = size.is_some_and(|(cols, rows)| self.resize_mirror(cols, rows));
+            let resized = size.is_some_and(|metrics| self.resize_mirror(metrics));
             // A new size is the one awaited. A reply that keeps the size is,
             // once no other query is out.
             let answered = resized
@@ -707,12 +708,20 @@ impl Drain {
         }
     }
 
-    /// Re-fit the mirror to the grid the daemon reports for its pane.
-    fn resize_mirror(&mut self, cols: usize, rows: usize) -> bool {
+    /// Re-fit the mirror to the grid and cell size the daemon reports for its
+    /// pane; `true` when the grid changed.
+    fn resize_mirror(&mut self, ((cols, rows), cell): PaneMetrics) -> bool {
         // Observer delivery waits for the guard to drop
         // (ARC-001).
         let dispatch_batch = {
             let mut term = self.link.terminal.write();
+            if term.cell_dimensions() != cell {
+                term.set_cell_dimensions(cell.0, cell.1);
+                // Images since the change took the old number of rows.
+                if self.link.output_fence.lock().is_some() {
+                    self.reseed.resized(Instant::now());
+                }
+            }
             (term.size() != (cols, rows)).then(|| {
                 // Counted under the lock, for a joiner's cut.
                 self.link
@@ -778,10 +787,10 @@ struct ReplyScan {
     seed: Option<(Vec<String>, u64)>,
     /// An `%error` reply just ended.
     failed: bool,
-    /// The pane grid of the last row read in the open reply.
-    row_size: Option<(usize, usize)>,
-    /// The pane grid a finished `pane-info` reply reported.
-    size: Option<(usize, usize)>,
+    /// The pane metrics of the last row read in the open reply.
+    row_size: Option<PaneMetrics>,
+    /// The pane metrics a finished `pane-info` reply reported.
+    size: Option<PaneMetrics>,
 }
 
 impl ReplyScan {

@@ -4022,3 +4022,68 @@ async fn an_unclosed_synchronized_update_reaches_the_mirror() {
     });
     assert!(!session.terminal.read().synchronized_updates());
 }
+
+/// R3-003: an image without `r=` takes as many rows in the mirror as in the
+/// pane, at the cell size the pane has, also when a client changes it.
+#[cfg(unix)]
+#[test]
+fn a_mirror_places_images_on_the_panes_rows() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAJUlEQVR42u3MsQkAAAjAsP7/tP4guAUyp6knqdVqtVqtVqvVdwu4ooCqTA4XeAAAAABJRU5ErkJggg==";
+    let rt = runtime();
+    let _entered = rt.enter();
+    let (dir, socket, _serving, mut control, pane) = daemon();
+    let server = streaming(&socket);
+    let session = mirror(&server, &pane);
+
+    let kitty = format!("\x1b_Ga=T,f=100,q=2;{PNG}\x1b\\");
+    let iterm = format!("\x1b]1337;File=inline=1:{PNG}\x07");
+    let sixel = format!(
+        "\x1bPq\"1;1;30;30#0;2;100;0;0#0{}\x1b\\",
+        ["!30~"; 5].join("-")
+    );
+    let images = [kitty, iterm, sixel];
+    let markers = |text: &str| -> Vec<(usize, String)> {
+        text.lines()
+            .enumerate()
+            .map(|(row, line)| (row, line.trim().to_string()))
+            .filter(|(_, line)| line.starts_with("mark-"))
+            .collect()
+    };
+    // The default cell, then one an attach client reports while the mirror runs.
+    for (round, cell) in [(10u32, 20u32), (5, 6)].into_iter().enumerate() {
+        if round > 0 {
+            control
+                .send(&format!("refresh-client -p {}x{}", cell.0, cell.1))
+                .expect("cell size");
+        }
+        wait("the pane's cell size", || {
+            let seen = session.terminal.read().cell_dimensions();
+            (seen != cell).then(|| format!("{seen:?}"))
+        });
+        let mut output = String::from("\x1b[2J\x1b[Hmark-before");
+        for (i, image) in images.iter().enumerate() {
+            output += &format!("\r\nmark-img{i} {image}");
+        }
+        output += &format!("\r\nmark-last{round}\r\n");
+        let file = dir.path().join(format!("round{round}"));
+        std::fs::write(&file, output).expect("image file");
+        run_in_pane(&mut control, &pane, &format!("cat '{}'", file.display()));
+        wait_mirror(&session, &format!("mark-last{round}"));
+        wait_pane(&mut control, &pane, &format!("mark-last{round}"));
+        let capture = control
+            .send(&format!("capture-pane -t {pane}"))
+            .expect("capture")
+            .join("\n");
+        let mirrored = session.terminal.read().content();
+        assert_eq!(markers(&mirrored), markers(&capture), "cell {cell:?}");
+    }
+}
+
+/// R3-003: a daemon that reports no cell size runs its panes at 10x20.
+#[test]
+fn a_row_without_a_cell_token_means_the_daemons_old_cell() {
+    use super::control::parse_cell_token;
+    assert_eq!(parse_cell_token("%0 @0 80x24 cell=8x16"), (8, 16));
+    assert_eq!(parse_cell_token("%0 @0 80x24 reflow=1"), (10, 20));
+    assert_eq!(parse_cell_token("%0 @0 80x24 cell=junk"), (10, 20));
+}
