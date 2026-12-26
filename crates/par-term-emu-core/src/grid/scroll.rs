@@ -301,7 +301,8 @@ impl Grid {
     /// line's first row still on the screen when the reflow pushed its own into
     /// the scrollback. Past its line's text it stays that far past it, as far as
     /// the row has room. A pending wrap survives only where the cursor lands in
-    /// the last column. Without a width change, a shrink that would cut the
+    /// the last column; a saved cursor also gains one where its text now ends
+    /// exactly at the row's end. Without a width change, a shrink that would cut the
     /// cursor's row off first scrolls the rows above it into the scrollback
     /// (dropped when the grid keeps none), and both positions move up with
     /// their lines; otherwise the cursor is only clamped into the new width.
@@ -440,7 +441,11 @@ impl Grid {
             ]
             .map(|position| {
                 position.map(|(col, row, pending_wrap)| {
-                    (self.logical_position(col, row, pending_wrap), pending_wrap)
+                    (
+                        self.logical_position(col, row, pending_wrap),
+                        pending_wrap,
+                        self.follows_written_text(col, row),
+                    )
                 })
             })
         });
@@ -454,7 +459,7 @@ impl Grid {
         for (line_index, logical_line) in logical_lines.iter().enumerate() {
             if let Some(tracked) = &tracked {
                 for (slot, screen) in tracked.iter().zip(tracked_screen.iter_mut()) {
-                    if let Some(((index, logical_col), _)) = slot {
+                    if let Some(((index, logical_col), ..)) = slot {
                         if *index == line_index {
                             let (row_in_line, col) =
                                 place_in_line(logical_line, new_cols, *logical_col);
@@ -471,7 +476,7 @@ impl Grid {
                     all_cells.push(Cell::default());
                 }
                 all_wrapped.push(false);
-                all_used.push(new_cols);
+                all_used.push(0);
                 continue;
             }
 
@@ -528,14 +533,19 @@ impl Grid {
                 && col == new_cols - 1
                 && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
         };
+        // A save also starts to wrap when the reflow leaves it past a row
+        // that its own text fills.
         if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
-            *saved_wrap = tracked[1].is_some_and(|(_, wrapped)| still_wraps(1, wrapped, col));
+            *saved_wrap = tracked[1].is_some_and(|(_, wrapped, follows_text)| {
+                still_wraps(1, wrapped, col)
+                    || (follows_text && tracked_screen[1].is_some_and(|(_, col)| col == new_cols))
+            });
         }
         let moved = match (positions, tracked) {
             (Some(positions), Some(tracked)) => {
                 tracked[0]
                     .zip(landed[0])
-                    .map(|((_, pending_wrap), (col, row))| ScreenPositions {
+                    .map(|((_, pending_wrap, _), (col, row))| ScreenPositions {
                         cursor: (col, row, still_wraps(0, pending_wrap, col)),
                         saved: landed[1].or(positions.saved),
                     })
@@ -558,6 +568,13 @@ impl Grid {
         self.row_used = all_used;
         self.wrapped = new_wrapped;
         moved
+    }
+
+    /// Whether `col` of screen row `row` is directly after what was printed
+    /// there: its written part, or its last cell that is not blank.
+    fn follows_written_text(&self, col: usize, row: usize) -> bool {
+        self.row(row)
+            .is_some_and(|cells| col == self.row_used[row] || col == super::used_len(cells))
     }
 
     /// The logical line screen row `row` is part of, by its index among the
@@ -657,7 +674,7 @@ impl Grid {
                 new_cells.push(lc.cell.spacer_after(lc.spacer_border_id));
             }
         }
-        rows.push((false, width));
+        rows.push((false, current_col));
         (new_cells, rows)
     }
 }
