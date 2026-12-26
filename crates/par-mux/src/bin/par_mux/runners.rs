@@ -438,7 +438,11 @@ pub(super) fn daemon_state_dir(socket: &std::path::Path) -> std::io::Result<Opti
     let Ok(mut client) = par_mux::mux::client::MuxClient::connect(socket) else {
         return Ok(None);
     };
-    let reply = client.send_checked("show-options")?;
+    let reply = client.send_checked("show-options");
+    // `--restart` forks next, which needs this process single-threaded.
+    #[cfg(unix)]
+    client.close_and_join();
+    let reply = reply?;
     reply
         .body
         .iter()
@@ -1126,5 +1130,37 @@ mod run_command_tests {
         );
         release.send(()).unwrap();
         holder.join().unwrap();
+    }
+}
+
+/// `--restart` forks right after asking for the state directory, and the fork
+/// needs a single-threaded process.
+#[cfg(all(test, unix))]
+mod state_dir_thread_tests {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    #[test]
+    fn asking_for_the_state_dir_leaves_no_reader_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind");
+        let daemon = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().expect("clone"))
+                .read_line(&mut line)
+                .expect("command");
+            stream
+                .write_all(b"%begin 1 1 1\nstate-dir=/x\n%end 1 1 1\n")
+                .expect("reply");
+            stream
+        });
+        let answered = super::daemon_state_dir(&socket).expect("reply");
+        assert_eq!(answered.as_deref(), Some("/x"));
+        let mut peer = daemon.join().expect("daemon");
+        // The reader thread holds the connection until it ends.
+        peer.set_nonblocking(true).expect("nonblocking");
+        let end = peer.read(&mut [0u8; 1]);
+        assert!(matches!(end, Ok(0)), "still connected: {end:?}");
     }
 }

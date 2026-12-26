@@ -106,6 +106,8 @@ pub struct MuxClient {
     /// wake so the handle dropping closes the connection instead of leaving
     /// it to whichever daemon push arrives next.
     closed: Arc<AtomicBool>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 /// Who a not-yet-arrived reply block belongs to.
@@ -299,7 +301,7 @@ impl MuxClient {
         let _ = stream.set_recv_timeout(Some(CLIENT_READER_POLL));
         let closed = Arc::new(AtomicBool::new(false));
         let reader_closed = Arc::clone(&closed);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             reader_loop(stream, reply_tx, notification_tx, &discard, reader_closed)
         });
         Ok(Self {
@@ -312,7 +314,22 @@ impl MuxClient {
             completed: VecDeque::new(),
             next_token: 0,
             closed,
+            reader: Some(reader),
         })
+    }
+
+    /// Drop the handle and wait for its reader thread to end, within
+    /// [`CLIENT_READER_POLL`]: a caller that forks next must have one thread.
+    // Unix only: a named pipe's read has no timeout to end it.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn close_and_join(mut self) {
+        let reader = self.reader.take();
+        drop(self);
+        if let Some(reader) = reader {
+            // A reader that panicked has ended too.
+            let _ = reader.join();
+        }
     }
 
     /// Run one command and return its reply block's body lines.
