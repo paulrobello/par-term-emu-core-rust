@@ -2,6 +2,23 @@
 
 use super::TmuxNotification;
 
+/// What `tmux -CC` puts directly in front of its first `%begin`.
+const DCS_OPENER: &[u8] = b"\x1bP1000p";
+const BEGIN: &[u8] = b"%begin";
+
+/// Where auto-detection stands after looking at the unconsumed bytes.
+enum Opener {
+    /// The control protocol starts at `control`; terminal output ends at
+    /// `output` (the DCS opener between them is consumed).
+    Found {
+        output: usize,
+        control: usize,
+    },
+    /// The bytes from here on may still become an opener.
+    Partial(usize),
+    Absent,
+}
+
 /// Parser for tmux control protocol messages
 pub struct TmuxControlParser {
     /// Buffer for accumulating incomplete lines
@@ -12,6 +29,10 @@ pub struct TmuxControlParser {
     /// This helps handle race conditions where data arrives before
     /// set_control_mode(true) is called
     auto_detect: bool,
+    /// The start of a possible opener that a read ended inside.
+    held: Vec<u8>,
+    /// Whether the terminal output passed through so far ends a line.
+    at_line_start: bool,
 }
 
 impl TmuxControlParser {
@@ -21,12 +42,15 @@ impl TmuxControlParser {
             line_buffer: Vec::new(),
             control_mode,
             auto_detect: false,
+            held: Vec::new(),
+            at_line_start: true,
         }
     }
 
     /// Enable or disable control mode
     pub fn set_control_mode(&mut self, enabled: bool) {
         self.control_mode = enabled;
+        self.at_line_start = true;
         // When explicitly enabling control mode, also enable auto-detect
         // so we catch the %begin even if there's a race condition
         if enabled {
@@ -45,7 +69,16 @@ impl TmuxControlParser {
     /// when it sees a `%begin` notification. This helps handle race conditions
     /// where tmux output arrives before set_control_mode(true) is called.
     pub fn set_auto_detect(&mut self, enabled: bool) {
+        if enabled && !self.auto_detect {
+            self.at_line_start = true;
+        }
         self.auto_detect = enabled;
+    }
+
+    /// Hand back the bytes held for a possible opener, for a caller that is
+    /// turning detection off and has to show them.
+    pub(crate) fn take_held(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
     }
 
     /// Check if auto-detection is enabled
@@ -70,63 +103,88 @@ impl TmuxControlParser {
                 return Vec::new();
             }
 
-            // If auto-detect is enabled, scan for %begin to auto-switch to control mode
             if self.auto_detect {
-                // Look for %begin in the data (could be at start of line)
-                // We need to find "\n%begin " or data starting with "%begin "
-                if let Some(begin_pos) = self.find_control_mode_start(data) {
-                    let mut notifications = Vec::new();
-
-                    // Return data before %begin as terminal output
-                    if begin_pos > 0 {
-                        notifications.push(TmuxNotification::TerminalOutput {
-                            data: data[..begin_pos].to_vec(),
-                        });
-                    }
-
-                    // Switch to control mode
-                    self.control_mode = true;
-
-                    // Parse the remaining data as control protocol
-                    let remaining = &data[begin_pos..];
-                    notifications.extend(self.parse_control_data(remaining));
-
-                    return notifications;
-                }
+                return self.detect(data);
             }
 
-            // No auto-detect or no %begin found, treat all data as terminal output
-            return vec![TmuxNotification::TerminalOutput {
-                data: data.to_vec(),
-            }];
+            let mut output = self.take_held();
+            output.extend_from_slice(data);
+            return vec![TmuxNotification::TerminalOutput { data: output }];
         }
 
         // Control mode is enabled, parse as tmux protocol
+        self.line_buffer.append(&mut self.held);
         self.parse_control_data(data)
     }
 
-    /// Find the start position of tmux control mode in the data
-    ///
-    /// Looks for `%begin` at the start of a line. Returns the byte offset
-    /// where the control protocol starts, or None if not found.
-    pub(super) fn find_control_mode_start(&self, data: &[u8]) -> Option<usize> {
-        // Check if data starts with %begin (handles case where %begin is at very start)
-        if data.starts_with(b"%begin ") || data.starts_with(b"%begin\n") {
-            return Some(0);
-        }
+    /// Pass terminal output through until an opener switches control mode on.
+    /// An opener may arrive over any number of reads.
+    fn detect(&mut self, data: &[u8]) -> Vec<TmuxNotification> {
+        let mut buf = std::mem::take(&mut self.held);
+        buf.extend_from_slice(data);
 
-        // Look for \n%begin in the data
-        for i in 0..data.len().saturating_sub(7) {
-            if data[i] == b'\n'
-                && data.get(i + 1..i + 7) == Some(b"%begin")
-                && (data.get(i + 7) == Some(&b' ') || data.get(i + 7) == Some(&b'\n'))
-            {
-                // Return position after the newline (start of %begin line)
-                return Some(i + 1);
+        let (output, control) = match self.find_opener(&buf) {
+            Opener::Found { output, control } => (output, Some(control)),
+            Opener::Partial(at) => {
+                self.held = buf.split_off(at);
+                (at, None)
+            }
+            Opener::Absent => (buf.len(), None),
+        };
+
+        let mut notifications = Vec::new();
+        if output > 0 {
+            self.at_line_start = buf[output - 1] == b'\n';
+            notifications.push(TmuxNotification::TerminalOutput {
+                data: buf[..output].to_vec(),
+            });
+        }
+        if let Some(control) = control {
+            self.control_mode = true;
+            notifications.extend(self.parse_control_data(&buf[control..]));
+        }
+        notifications
+    }
+
+    /// The first opener, or possible start of one: `%begin` at the start of a
+    /// line, or anywhere behind the DCS sequence that announces control mode.
+    fn find_opener(&self, data: &[u8]) -> Opener {
+        for (at, &byte) in data.iter().enumerate() {
+            let line_start = match at {
+                0 => self.at_line_start,
+                _ => data[at - 1] == b'\n',
+            };
+            let prefix: &[u8] = match byte {
+                b'\x1b' => DCS_OPENER,
+                b'%' if line_start => b"",
+                _ => continue,
+            };
+            let rest = &data[at..];
+            let len = prefix.len() + BEGIN.len();
+            if !prefix.iter().chain(BEGIN).zip(rest).all(|(a, b)| a == b) {
+                continue;
+            }
+            match rest.get(len) {
+                Some(b' ' | b'\n') => {
+                    return Opener::Found {
+                        output: at,
+                        control: at + prefix.len(),
+                    }
+                }
+                Some(_) => {}
+                None => return Opener::Partial(at),
             }
         }
+        Opener::Absent
+    }
 
-        None
+    /// Where the control protocol starts in `data`, if a whole opener is there.
+    #[cfg(test)]
+    pub(super) fn find_control_mode_start(&self, data: &[u8]) -> Option<usize> {
+        match self.find_opener(data) {
+            Opener::Found { control, .. } => Some(control),
+            _ => None,
+        }
     }
 
     /// Parse data as tmux control protocol
@@ -146,7 +204,9 @@ impl TmuxControlParser {
             if end > 0 && line_bytes[end - 1] == b'\r' {
                 end -= 1; // Also skip \r
             }
-            let line = String::from_utf8_lossy(&line_bytes[..end]).to_string();
+            let line = &line_bytes[..end];
+            let line = line.strip_prefix(DCS_OPENER).unwrap_or(line);
+            let line = String::from_utf8_lossy(line).to_string();
 
             // Parse the line
             if let Some(notification) = super::line::parse_line(&line) {
@@ -166,6 +226,7 @@ impl TmuxControlParser {
     /// Clear the internal line buffer
     pub fn clear_buffer(&mut self) {
         self.line_buffer.clear();
+        self.held.clear();
     }
 
     /// Get the current size of the internal line buffer

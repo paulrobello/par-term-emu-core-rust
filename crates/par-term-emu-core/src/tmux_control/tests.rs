@@ -1254,3 +1254,63 @@ fn extended_output_value_follows_the_lone_colon_separator() {
         }]
     );
 }
+
+/// R3-044: auto-detection gives the same result however the stream is split.
+#[test]
+fn auto_detect_does_not_depend_on_read_boundaries() {
+    let run = |chunks: &[&[u8]]| {
+        let mut term = crate::terminal::Terminal::new(40, 6);
+        term.set_tmux_auto_detect(true);
+        for chunk in chunks {
+            term.process(chunk);
+        }
+        let screen: Vec<String> = (0..6).map(|row| term.active_grid().row_text(row)).collect();
+        (
+            term.is_tmux_control_mode(),
+            format!("{:?}", term.tmux_notifications()),
+            screen,
+        )
+    };
+    let control: &[u8] = b"%begin 1 1 0\r\n%end 1 1 0\r\n%output %0 hi\r\n";
+    let plain = [b"$ tmux -CC\r\n".as_slice(), control].concat();
+    let with_dcs = [b"$ tmux -CC\r\n\x1bP1000p".as_slice(), control].concat();
+    // The DCS opener announces control mode wherever it stands.
+    let dcs_mid_line = [b"$ \x1bP1000p".as_slice(), control].concat();
+    // Not an opener: mid-line `%begin`, and near misses at a line start.
+    let near = b"100%begin x\r\n%best\r\n\x1bP1000q\x1b\\ok\r\n%beg".to_vec();
+
+    for (stream, detected) in [
+        (plain, true),
+        (with_dcs, true),
+        (dcs_mid_line, true),
+        (near, false),
+    ] {
+        let whole = run(&[&stream]);
+        assert_eq!(whole.0, detected);
+        for split in 1..stream.len() {
+            let (head, tail) = stream.split_at(split);
+            assert_eq!(run(&[head, tail]), whole, "split at {split}");
+        }
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(run(&bytes), whole, "one byte at a time");
+    }
+}
+
+#[test]
+fn turning_auto_detect_off_releases_the_held_bytes() {
+    let mut term = crate::terminal::Terminal::new(40, 3);
+    term.set_tmux_auto_detect(true);
+    term.process(b"a\r\n%beg");
+    term.set_tmux_auto_detect(false);
+    assert_eq!(term.active_grid().row_text(1).trim_end(), "%beg");
+}
+
+#[test]
+fn explicit_control_mode_skips_the_dcs_opener() {
+    let mut parser = TmuxControlParser::new(true);
+    let notifications = parser.parse(b"\x1bP1000p%begin 1 1 0\r\n");
+    assert!(
+        matches!(notifications[..], [TmuxNotification::Begin { .. }]),
+        "{notifications:?}"
+    );
+}

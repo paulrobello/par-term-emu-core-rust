@@ -2366,3 +2366,73 @@ fn dynamic_color_reset_restores_the_hosts_colors_or_the_built_ins() {
     themed.process(reset);
     assert_eq!(colors(&themed), theme);
 }
+
+/// The command of the `command_executed` event and of the output zone after
+/// `133;C` with the given tail, following a command named "earlier".
+fn command_after(tail: &str) -> Option<String> {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b]133;C;earlier\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07\r\n");
+    term.process(format!("\x1b]133;C{tail}\x07").as_bytes());
+    let command = term.shell_integration().command().map(str::to_string);
+    let zone = term.get_zones().last().unwrap().command.clone();
+    assert_eq!(zone, command, "{tail:?}");
+    command
+}
+
+/// R3-041: an empty command text is "no command", not the earlier one.
+#[test]
+fn osc133_c_with_empty_text_clears_the_command() {
+    assert_eq!(command_after(";"), None);
+    assert_eq!(command_after(";   "), None);
+}
+
+/// R3-042: the OSC parser splits at every `;`, the command keeps them.
+#[test]
+fn osc133_c_keeps_semicolons_in_the_command() {
+    for command in ["echo a; false", "a;b;;c;", "ls ; echo \u{e9}"] {
+        assert_eq!(
+            command_after(&format!(";{command}")).as_deref(),
+            Some(command)
+        );
+    }
+}
+
+/// R3-043: semantic-prompt options are not the command; `cmdline_url=` and
+/// `cmdline=` carry it.
+#[test]
+fn osc133_c_reads_options_instead_of_reporting_them() {
+    for (tail, want) in [
+        (";cmdline_url=echo%20hi", Some("echo hi")),
+        (
+            ";cmdline_url=echo%20a%3B%20b%C3%A9;aid=1",
+            Some("echo a; b\u{e9}"),
+        ),
+        (";aid=7;cmdline=ls -l", Some("ls -l")),
+        // Control characters do not come back through the encoding.
+        (";cmdline_url=a%1B%5Bm%0Ab", Some("a[m b")),
+        (";cmdline_url=100%", Some("100%")),
+        (";cmdline_url=", None),
+        (";aid=123", None),
+        (";special_key=1;click_events=1", None),
+        // Anything else is the command as sent.
+        (";FOO=1 make", Some("FOO=1 make")),
+        (";x=1; echo $x", Some("x=1; echo $x")),
+        (";k=1 ./run", Some("k=1 ./run")),
+    ] {
+        assert_eq!(command_after(tail).as_deref(), want, "{tail:?}");
+    }
+}
+
+/// R3-041: after `D`, neither a text field that is not UTF-8 nor the next
+/// `B` may name the finished command again.
+#[test]
+fn osc133_finished_command_does_not_name_the_next_one() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b]133;C;earlier\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+    assert_eq!(term.get_zones().last().unwrap().command, None);
+    assert_eq!(term.shell_integration().command(), Some("earlier"));
+    term.process(b"\r\n\x1b]133;C\x07");
+    assert_eq!(term.get_zones().last().unwrap().command, None);
+    term.process(b"\x1b]133;D;0\x07\x1b]133;C;ls \xff\x07");
+    assert_eq!(term.shell_integration().command(), Some("ls \u{fffd}"));
+}

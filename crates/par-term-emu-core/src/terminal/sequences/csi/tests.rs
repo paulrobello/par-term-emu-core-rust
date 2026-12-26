@@ -1448,3 +1448,117 @@ fn rep_does_nothing_without_a_character_right_before_it() {
     term.process(b"a\x1b[?3b");
     assert_eq!(rep_row(&term, 0), "a");
 }
+
+/// R3-028: an empty or zero Pb/Pr means the last line/column.
+#[test]
+fn rect_ops_treat_empty_and_zero_bottom_right_as_the_area() {
+    let screen = |op: &str| {
+        let mut term = crate::terminal::Terminal::new(6, 4);
+        term.process(b"abcdef\r\nghijkl\r\nmnopqr");
+        term.process(op.as_bytes());
+        (0..4)
+            .flat_map(|row| (0..6).map(move |col| (col, row)))
+            .map(|(col, row)| {
+                let cell = term.active_grid().get(col, row).unwrap();
+                (cell.c, cell.flags.reverse())
+            })
+            .collect::<Vec<_>>()
+    };
+    // (explicit corner, forms that default it)
+    for (full, short) in [
+        ("\x1b[2;2;4;6$z", ["\x1b[2;2;0;0$z", "\x1b[2;2;;$z"]),
+        (
+            "\x1b[42;2;2;4;6$x",
+            ["\x1b[42;2;2;0;0$x", "\x1b[42;2;2;;$x"],
+        ),
+        ("\x1b[2;2;4;6;7$r", ["\x1b[2;2;0;0;7$r", "\x1b[2;2;;;7$r"]),
+        ("\x1b[2;2;4;6;7$t", ["\x1b[2;2;0;0;7$t", "\x1b[2;2;;;7$t"]),
+        (
+            "\x1b[1;1;4;6;1;2;2$v",
+            ["\x1b[1;1;0;0;1;2;2$v", "\x1b[;;;;;2;2$v"],
+        ),
+        // Origin mode: the area is the margins.
+        (
+            "\x1b[2;3r\x1b[?6h\x1b[1;1;2;6$z",
+            [
+                "\x1b[2;3r\x1b[?6h\x1b[1;1;0;0$z",
+                "\x1b[2;3r\x1b[?6h\x1b[;;;$z",
+            ],
+        ),
+    ] {
+        for op in short {
+            assert_eq!(screen(op), screen(full), "{op:?}");
+        }
+        assert_ne!(screen(full), screen(""), "{full:?}");
+    }
+}
+
+/// R3-IMP-11: HPR (`CSI n a`) and VPR (`CSI n e`) move like CUF and CUD.
+#[test]
+fn hpr_and_vpr_move_like_cuf_and_cud() {
+    let cursor = |input: &str| {
+        let mut term = crate::terminal::Terminal::new(10, 5);
+        term.process(input.as_bytes());
+        (term.cursor.col, term.cursor.row)
+    };
+    for (relative, cursor_form) in [("a", "C"), ("e", "B")] {
+        for prefix in ["", "abcdefghij", "\x1b[2;3r"] {
+            for n in ["", "0", "3", "99"] {
+                assert_eq!(
+                    cursor(&format!("{prefix}\x1b[{n}{relative}")),
+                    cursor(&format!("{prefix}\x1b[{n}{cursor_form}")),
+                    "{prefix:?} {n}{relative}"
+                );
+            }
+        }
+    }
+    assert_eq!(cursor("\x1b[3a\x1b[2e"), (3, 2));
+    assert_eq!(cursor("\x1b[?3a\x1b[>3e"), (0, 0));
+}
+
+/// R3-098: the REP cap counts cells, so a wide character repeats half as
+/// often as a narrow one, and the row-at-a-time copy of a wide run stores
+/// what one print per repeat stores.
+#[test]
+fn wide_rep_is_capped_in_cells_and_matches_printing() {
+    let dump = |term: &crate::terminal::Terminal| {
+        let grid = term.active_grid();
+        let (cols, rows) = term.size();
+        let screen: Vec<_> = (0..rows)
+            .map(|row| (grid.row(row).unwrap().to_vec(), grid.is_line_wrapped(row)))
+            .collect();
+        let back: Vec<_> = (0..grid.scrollback_len())
+            .map(|row| grid.scrollback_line(row).map(<[_]>::to_vec))
+            .collect();
+        (
+            screen,
+            back,
+            term.cursor.col,
+            term.cursor.row,
+            term.pending_wrap,
+            cols,
+        )
+    };
+    for c in ["\u{65e5}", "\u{1F600}", "\u{f900}", "\u{2500}", "\u{1F1FA}"] {
+        for (cols, rows) in [(10, 4), (9, 3), (2, 2), (1, 2)] {
+            for prefix in ["", "a", "\x1b[31;4m", "\x1b[2;3r", "\x1b[4h", "\x1b[?7l"] {
+                for count in [1, 3, 9, 65535] {
+                    let mut rep = crate::terminal::Terminal::new(cols, rows);
+                    rep.process(format!("{prefix}{c}\x1b[{count}b\x1b[mz").as_bytes());
+                    let width = crate::unicode_width_config::char_width(
+                        c.chars().next().unwrap(),
+                        &Default::default(),
+                    );
+                    let times = count.min(cols * rows / width);
+                    let mut printed = crate::terminal::Terminal::new(cols, rows);
+                    printed.process(format!("{prefix}{c}{}\x1b[mz", c.repeat(times)).as_bytes());
+                    assert_eq!(
+                        dump(&rep),
+                        dump(&printed),
+                        "{c} {cols}x{rows} {prefix:?} {count}"
+                    );
+                }
+            }
+        }
+    }
+}

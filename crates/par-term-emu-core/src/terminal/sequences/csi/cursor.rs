@@ -58,12 +58,12 @@ pub(crate) fn handle_cursor_motion(ctx: CursorCtx<'_>, action: char, params: &Pa
             // Cursor up (CUU)
             cursor.row = cursor_up(cursor.row, count_param(params), margins);
         }
-        'B' => {
-            // Cursor down (CUD)
+        'B' | 'e' => {
+            // Cursor down (CUD), and VPR
             cursor.row = cursor_down(cursor.row, count_param(params), margins, rows);
         }
-        'C' => {
-            // Cursor forward (CUF)
+        'C' | 'a' => {
+            // Cursor forward (CUF), and HPR
             let last = margins.line_end(cursor.col, cols).saturating_sub(1);
             cursor.move_right(count_param(params), last);
         }

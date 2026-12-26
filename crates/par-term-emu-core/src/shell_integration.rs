@@ -18,6 +18,9 @@ pub struct ShellIntegration {
     current_marker: Option<ShellIntegrationMarker>,
     /// Command that was executed
     current_command: Option<String>,
+    /// Whether `current_command` has finished, so later marks must not name
+    /// their zones after it
+    command_finished: bool,
     /// Exit code of last command
     last_exit_code: Option<i32>,
     /// Current working directory
@@ -40,6 +43,7 @@ impl ShellIntegration {
         Self {
             current_marker: None,
             current_command: None,
+            command_finished: false,
             last_exit_code: None,
             cwd: None,
             hostname: None,
@@ -60,6 +64,21 @@ impl ShellIntegration {
     /// Set the current command
     pub fn set_command(&mut self, command: String) {
         self.current_command = Some(command);
+        self.command_finished = false;
+    }
+
+    /// Forget the current command
+    pub(crate) fn clear_command(&mut self) {
+        self.current_command = None;
+    }
+
+    pub(crate) fn finish_command(&mut self) {
+        self.command_finished = true;
+    }
+
+    /// The current command, unless it has already finished
+    pub(crate) fn running_command(&self) -> Option<&str> {
+        self.command().filter(|_| !self.command_finished)
     }
 
     /// Get the current command
