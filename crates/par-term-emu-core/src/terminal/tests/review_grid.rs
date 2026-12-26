@@ -112,3 +112,64 @@ fn cell_underline_colours_survive_the_restore_sequence() {
     };
     assert_eq!(colours(&replay), colours(&live));
 }
+
+#[test]
+fn wide_text_is_unchanged_after_narrow_and_back() {
+    let texts = [
+        "a見出し日本語テキスト",
+        "見出し日本語テキスト",
+        "abcd世界",
+        "0123456789abcdefghij",
+        "ab 世界 cd 漢字 efg",
+        "x世y界z漢w字v",
+        "🎉🎊ok🎉🎊ok🎉",
+    ];
+    for text in texts {
+        let mut term = Terminal::with_scrollback(24, 20, 100);
+        term.process(text.as_bytes());
+        for width in [9, 24, 8, 24, 10, 24, 5, 7, 24] {
+            term.resize(width, 20);
+            assert_eq!(term.grid().scrollback_len(), 0);
+            assert_eq!(term.export_text().trim_end(), text, "width {width}");
+        }
+    }
+}
+
+/// Printing leaves the same free cell a reflow does.
+#[test]
+fn a_wide_character_wrapping_while_printed_adds_no_space() {
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd世界".as_bytes());
+    assert_eq!(term.export_text().trim_end(), "abcd世界");
+    assert!(term.export_styled().starts_with("abcd世界"));
+    // A space the program printed there stays.
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd 世界".as_bytes());
+    assert_eq!(term.export_text().trim_end(), "abcd 世界");
+    term.resize(12, 4);
+    assert_eq!(term.export_text().trim_end(), "abcd 世界");
+}
+
+#[test]
+fn cursors_follow_their_text_past_dropped_pad_cells() {
+    let mut term = Terminal::new(5, 6);
+    // Pads at the end of rows 0 and 1; the saved cursor is on 'b'.
+    term.process("abcd世世xy界b\x1b[D\x1b7".as_bytes());
+    term.process(b"cd");
+    term.resize(24, 6);
+    term.process(b"X");
+    assert_eq!(term.export_text().trim_end(), "abcd世世xy界cdX");
+    term.process(b"\x1b8Y");
+    assert_eq!(term.export_text().trim_end(), "abcd世世xy界YdX");
+}
+
+#[test]
+fn a_restored_snapshot_still_knows_its_pad_cells() {
+    let mut term = Terminal::new(5, 4);
+    term.process("abcd世界".as_bytes());
+    let snapshot = term.grid().capture_snapshot();
+    let mut restored = Terminal::new(5, 4);
+    restored.active_grid_mut().restore_from_snapshot(&snapshot);
+    restored.resize(12, 4);
+    assert_eq!(restored.export_text().trim_end(), "abcd世界");
+}

@@ -447,6 +447,7 @@ impl Grid {
         let logical_lines = self.extract_main_grid_logical_lines(old_cols, old_rows);
         let mut all_cells = Vec::new();
         let mut all_wrapped = Vec::new();
+        let mut all_used = Vec::new();
         // Each tracked position's row and column in the reflowed buffer.
         let mut tracked_screen: [Option<(usize, usize)>; 2] = [None, None];
 
@@ -463,13 +464,14 @@ impl Grid {
                 }
             }
 
-            let (cells, wrapped_flags) = self.rewrap_logical_line(logical_line, new_cols);
+            let (cells, rows) = self.rewrap_logical_line(logical_line, new_cols);
 
             if cells.is_empty() {
                 for _ in 0..new_cols {
                     all_cells.push(Cell::default());
                 }
                 all_wrapped.push(false);
+                all_used.push(new_cols);
                 continue;
             }
 
@@ -478,7 +480,9 @@ impl Grid {
                 while all_cells.len() % new_cols != 0 {
                     all_cells.push(Cell::default());
                 }
-                all_wrapped.push(wrapped_flags.get(i).copied().unwrap_or(false));
+                let (wrapped, used) = rows.get(i).copied().unwrap_or((false, new_cols));
+                all_wrapped.push(wrapped);
+                all_used.push(used);
             }
         }
 
@@ -501,6 +505,7 @@ impl Grid {
             let keep_start = excess_lines * new_cols;
             all_cells = all_cells[keep_start..].to_vec();
             all_wrapped = all_wrapped[excess_lines..].to_vec();
+            all_used.drain(..excess_lines);
         }
 
         // A position whose own row left for the scrollback lands on the
@@ -549,7 +554,8 @@ impl Grid {
         self.cols = new_cols;
         self.rows = new_rows;
         self.screen = super::rows_from_cells(&all_cells, new_cols, new_rows);
-        self.row_used = vec![new_cols; new_rows];
+        all_used.resize(new_rows, new_cols);
+        self.row_used = all_used;
         self.wrapped = new_wrapped;
         moved
     }
@@ -575,14 +581,21 @@ impl Grid {
         } else {
             col
         };
-        (line_index, (row - line_start) * self.cols + col)
+        let pads = (line_start..row)
+            .filter(|&above| {
+                self.row_without_pad(above)
+                    .is_some_and(|c| c.len() < self.cols)
+            })
+            .count();
+        (line_index, (row - line_start) * self.cols + col - pads)
     }
 
     fn extract_main_grid_logical_lines(&self, old_cols: usize, old_rows: usize) -> Vec<Line> {
         let mut logical_lines = Vec::new();
         let mut current_line: Line = Vec::new();
         for row in 0..old_rows {
-            for col in 0..old_cols {
+            let end = self.row_without_pad(row).map_or(old_cols, <[Cell]>::len);
+            for col in 0..end {
                 if let Some(cell) = self.get(col, row) {
                     if cell.flags.wide_char_spacer() {
                         continue;
@@ -616,19 +629,21 @@ impl Grid {
         logical_lines
     }
 
-    fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<bool>) {
+    /// `line` cut into rows of `width`: the cells, and for each row whether it
+    /// continues on the next one and its written part.
+    fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<(bool, usize)>) {
         let mut new_cells = Vec::new();
-        let mut wrapped_flags = Vec::new();
+        let mut rows = Vec::new();
         let mut current_col = 0;
 
         for lc in line {
             let char_width = lc.cell.width();
             if current_col + char_width > width {
+                rows.push((true, current_col));
                 while current_col < width {
                     new_cells.push(Cell::default());
                     current_col += 1;
                 }
-                wrapped_flags.push(true);
                 current_col = 0;
             }
             new_cells.push(lc.cell.clone());
@@ -637,8 +652,8 @@ impl Grid {
                 new_cells.push(lc.cell.spacer_after(lc.spacer_border_id));
             }
         }
-        wrapped_flags.push(false);
-        (new_cells, wrapped_flags)
+        rows.push((false, width));
+        (new_cells, rows)
     }
 }
 

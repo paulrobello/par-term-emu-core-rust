@@ -647,6 +647,31 @@ impl Grid {
         }
     }
 
+    /// Screen row `row` without the column a wide character left free when it
+    /// wrapped. A space the program printed there is part of the written part
+    /// of the row and stays.
+    pub(crate) fn row_without_pad(&self, row: usize) -> Option<&[Cell]> {
+        let cells = self.row(row)?;
+        let pad = self.is_line_wrapped(row)
+            && self.row_used[row] < self.cols
+            && self
+                .row(row + 1)
+                .is_some_and(|next| is_wrap_pad(cells, next));
+        Some(&cells[..cells.len() - usize::from(pad)])
+    }
+
+    /// [`Grid::row_without_pad`] for a scrollback line, which keeps no written
+    /// part: a space printed ahead of a wrapping wide character reads as free.
+    pub(crate) fn scrollback_line_without_pad(&self, index: usize) -> Option<&[Cell]> {
+        let cells = self.scrollback_line(index)?;
+        let pad = self.is_scrollback_wrapped(index)
+            && self
+                .scrollback_line(index + 1)
+                .or_else(|| self.row(0))
+                .is_some_and(|next| is_wrap_pad(cells, next));
+        Some(&cells[..cells.len() - usize::from(pad)])
+    }
+
     /// Get a line from scrollback by index
     pub fn scrollback_line(&self, index: usize) -> Option<&[Cell]> {
         self.scrollback_rows.get(index).map(|row| &**row)
@@ -681,7 +706,8 @@ impl Grid {
     /// Restore this grid's state from a previously captured snapshot.
     pub fn restore_from_snapshot(&mut self, snap: &GridSnapshot) {
         self.screen = rows_from_cells(&snap.cells, snap.cols, snap.rows);
-        self.row_used = vec![snap.cols; snap.rows];
+        // A snapshot keeps no written part: trailing default cells are unused.
+        self.row_used = self.screen.iter().map(|row| used_len(row)).collect();
         self.scrollback_rows = Self::unflatten_scrollback(&snap.scrollback_cells, snap.cols);
         self.scrollback_lines = snap.scrollback_lines;
         self.max_scrollback = snap.max_scrollback;
@@ -826,6 +852,13 @@ impl Grid {
         }
         rows
     }
+}
+
+/// Whether the wrapped row `cells` ends in a blank that `next`, the row it
+/// continues on, shows to be the room a wide character did not fit in.
+fn is_wrap_pad(cells: &[Cell], next: &[Cell]) -> bool {
+    cells.last().is_some_and(|cell| *cell == Cell::default())
+        && next.first().is_some_and(|cell| cell.flags.wide_char())
 }
 
 /// How many leading cells of `cells` hold anything but `Cell::default()`.
