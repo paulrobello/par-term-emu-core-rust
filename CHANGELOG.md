@@ -42,8 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
   finished its request head in 10 s, idle keep-alive connections included. They
-  also close an HTTP/2 connection with no request in flight for 10 s. A WSS dial
-  over the client cap is refused inside TLS.
+  also close an HTTP/2 connection with no request in flight for 10 s. Any HTTP/2
+  connection is also closed, whole, when the client stops taking a response for
+  the send-stall limit (at most 60 s). A WSS dial over the client cap is refused
+  inside TLS.
 - Streaming: the loopback `Host` guard also applies to HTTP/2 requests, invalid
   `pane-` and `workspace-` session ids are refused instead of resolving to a
   default, and `--allowed-origins` entries are normalised. The page is now
@@ -126,8 +128,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Images: Sixel and iTerm2 images advance the cursor as Kitty placements do.
   Images are dropped with lines lost to scroll-down, a resize or an absent
   scrollback, move with IL, DL and history reflow, stay beside their text when a
-  width change rewraps it, cross between screen and history with their lines on
-  a resize, and no longer slow down scrolling.
+  width change rewraps it (lines above an image scroll into history to keep it
+  on screen), cross between screen and history with their lines on a resize, and
+  no longer slow down scrolling.
 - `include_scrollback` screenshots include the history; the flag was ignored.
   Screenshots no longer draw image rows cut at a scroll region's top margin or,
   without history, scrolled off the screen, and they draw a Kitty placement's
