@@ -1430,7 +1430,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onModeChanged: (mode, enabled) => {
           if (!xtermRef.current) return;
           debugLog(`Mode changed: ${mode} = ${enabled}`);
-          if (mode in INPUT_MODE_SEQUENCES) {
+          if (Object.hasOwn(INPUT_MODE_SEQUENCES, mode)) {
             // One tracking slot, as in xterm.js: a new mode replaces it and a
             // reset of any of them empties it.
             if (MOUSE_TRACKING_MODES.includes(mode)) {

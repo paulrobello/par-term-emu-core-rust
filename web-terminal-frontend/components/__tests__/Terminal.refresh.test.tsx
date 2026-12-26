@@ -262,3 +262,12 @@ describe('a session the server keeps refusing', () => {
     expect(count('Error: again')).toBe(2);
   });
 });
+
+describe('a mode name that Object.prototype has', () => {
+  it.each(['constructor', 'toString', 'hasOwnProperty'])('is ignored: %s', async (mode) => {
+    act(() => { cb().onModeChanged?.(mode, true); });
+    refresh('AFTER');
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(lines()).toBe('AFTER');
+  });
+});
