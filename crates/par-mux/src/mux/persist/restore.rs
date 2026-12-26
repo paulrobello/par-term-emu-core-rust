@@ -110,6 +110,8 @@ impl MuxTree {
             }
         }
 
+        check_unique_ids(state)?;
+
         let mut panes = HashMap::new();
         let mut shortages = 0;
         // Each session with its windows in order; linked into the tree
@@ -408,6 +410,40 @@ impl MuxTree {
             }
         }
     }
+}
+
+/// Pane, window and session ids are unique across the file, and every
+/// session is in exactly one workspace. The restore keys its maps by these
+/// ids, so a repeat or an orphan builds a tree the daemon cannot serve.
+pub(super) fn check_unique_ids(state: &PersistState) -> Result<(), PersistError> {
+    use std::collections::HashSet;
+    let corrupt = |detail: String| Err(PersistError::CorruptTreeState { detail });
+    let (mut sessions, mut windows, mut panes) = (HashSet::new(), HashSet::new(), HashSet::new());
+    for session in &state.sessions {
+        if !sessions.insert(session.id) {
+            return corrupt(format!("session {} appears twice", session.id));
+        }
+        for window in &session.windows {
+            if !windows.insert(window.id) {
+                return corrupt(format!("window {} appears twice", window.id));
+            }
+            for pane in &window.panes {
+                if !panes.insert(pane.id) {
+                    return corrupt(format!("pane {} appears twice", pane.id));
+                }
+            }
+        }
+    }
+    let mut members = HashSet::new();
+    for id in state.workspaces.iter().flat_map(|w| &w.sessions) {
+        if sessions.contains(id) && !members.insert(*id) {
+            return corrupt(format!("session {id} is in two workspaces"));
+        }
+    }
+    if let Some(id) = sessions.iter().find(|id| !members.contains(id)) {
+        return corrupt(format!("session {id} is in no workspace"));
+    }
+    Ok(())
 }
 
 /// The conversation a live pane would resume: its agent and the explicit

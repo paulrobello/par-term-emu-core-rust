@@ -5991,3 +5991,40 @@ fn a_save_removes_leftover_temp_files_only_under_the_state_lock() {
     assert!(link.symlink_metadata().is_ok(), "a symlink is left alone");
     assert_eq!(fs::read(&outside).expect("target"), b"keep");
 }
+
+/// R3-069: ids are unique across the whole file and every session is in
+/// exactly one workspace, for a layout load and for the boot restore.
+#[test]
+fn a_state_with_colliding_ids_or_orphan_sessions_is_refused() {
+    let base = tempfile::tempdir().expect("tempdir");
+    let good = populated_tree().try_to_persist_state().expect("capture");
+    let mut bad = Vec::new();
+    let mut state = good.clone();
+    let mut window = state.sessions[0].windows[0].clone();
+    window.id = 900;
+    state.sessions[0].windows.push(window);
+    bad.push(("panes", state));
+    let mut state = good.clone();
+    let mut window = state.sessions[0].windows[0].clone();
+    for pane in &mut window.panes {
+        pane.id += 900;
+    }
+    window.layout = crate::mux::layout::LayoutTree::Pane(PaneId(window.panes[0].id));
+    window.active_pane = window.panes[0].id;
+    window.panes.truncate(1);
+    state.sessions[0].windows.push(window);
+    bad.push(("windows", state));
+    let mut state = good.clone();
+    state.workspaces[0].sessions = vec![77];
+    bad.push(("orphan", state));
+    for (name, state) in bad {
+        save_layout_state_in(base.path(), &state, name).expect("save");
+        let loaded = load_layout_in(base.path(), name);
+        assert!(loaded.is_err(), "{name} loads");
+        let factory = Box::new(crate::mux::pane::ShellPaneFactory::default());
+        assert!(
+            MuxTree::from_persist_state(&state, factory).is_err(),
+            "{name} restores"
+        );
+    }
+}
