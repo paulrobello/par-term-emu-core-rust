@@ -32,10 +32,28 @@ const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 32;
 const DEFAULT_FONT_SIZE = 14;
 
+// localStorage throws when the browser blocks site data (the getter too) or
+// the quota is used up. Only the remembered settings may be lost to that.
+const readStored = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const writeStored = (key: string, value: string): void => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not remembered.
+  }
+};
+
 // Helper to safely read from localStorage
 const getStoredBoolean = (key: string, defaultValue: boolean): boolean => {
   if (typeof window === 'undefined') return defaultValue;
-  const stored = localStorage.getItem(key);
+  const stored = readStored(key);
   if (stored === null) return defaultValue;
   return stored === 'true';
 };
@@ -43,7 +61,7 @@ const getStoredBoolean = (key: string, defaultValue: boolean): boolean => {
 // Helper to safely read number from localStorage
 const getStoredNumber = (key: string, defaultValue: number, min: number, max: number): number => {
   if (typeof window === 'undefined') return defaultValue;
-  const stored = localStorage.getItem(key);
+  const stored = readStored(key);
   if (stored === null) return defaultValue;
   const num = parseInt(stored, 10);
   if (isNaN(num)) return defaultValue;
@@ -174,7 +192,7 @@ export default function Home() {
     setShowControls(storedShowControls);
 
     // Load showKeyboard from localStorage, defaulting to mobile detection if not set
-    const storedKeyboard = localStorage.getItem(STORAGE_KEY_SHOW_KEYBOARD);
+    const storedKeyboard = readStored(STORAGE_KEY_SHOW_KEYBOARD);
     if (storedKeyboard !== null) {
       setShowKeyboard(storedKeyboard === 'true');
     } else if (isMobileDevice()) {
@@ -188,17 +206,17 @@ export default function Home() {
 
   // Persist showControls to localStorage when it changes
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_SHOW_CONTROLS, String(showControls));
+    writeStored(STORAGE_KEY_SHOW_CONTROLS, String(showControls));
   }, [showControls]);
 
   // Persist showKeyboard to localStorage when it changes
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_SHOW_KEYBOARD, String(showKeyboard));
+    writeStored(STORAGE_KEY_SHOW_KEYBOARD, String(showKeyboard));
   }, [showKeyboard]);
 
   // Persist fontSize to localStorage when it changes
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_FONT_SIZE, String(fontSize));
+    writeStored(STORAGE_KEY_FONT_SIZE, String(fontSize));
   }, [fontSize]);
 
   return (

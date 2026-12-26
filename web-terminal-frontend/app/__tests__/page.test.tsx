@@ -79,3 +79,26 @@ describe('API key', () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain('secret');
   });
 });
+
+// Blocked site data makes the `localStorage` getter throw; a full quota makes
+// setItem throw. Either, unhandled in an effect, unmounts the page.
+describe('a browser that refuses localStorage', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const refusal = () => { throw new DOMException('denied', 'SecurityError'); };
+
+  // Spies on Storage.prototype do not reach this environment's storage.
+  const storage = (broken: Partial<Storage>) => () => {
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue({ getItem: () => null, setItem: () => {}, ...broken } as Storage);
+  };
+
+  it.each([
+    ['whose getter throws', () => { vi.spyOn(window, 'localStorage', 'get').mockImplementation(refusal); }],
+    ['whose writes throw', storage({ setItem: refusal })],
+    ['whose reads throw', storage({ getItem: refusal })],
+  ])('still shows the terminal and the controls, %s', (_, deny) => {
+    deny();
+    open('');
+    expect(last()?.wsUrl).toBe(`ws://${host()}/ws`);
+    expect(box().value).toBe(`ws://${host()}/ws`);
+  });
+});
