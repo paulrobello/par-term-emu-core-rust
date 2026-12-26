@@ -12,6 +12,7 @@ use crate::cell_borders::CellBorderFeatures;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{terminal_event_to_server_message, ServerMessage};
 use crate::streaming::server::StreamingServer;
+use crate::streaming::session::take_complete_utf8;
 use crate::streaming::session::OutputChunk;
 use crate::streaming::session::RESIZE_UNIT;
 use crate::terminal::TerminalEvent;
@@ -929,45 +930,6 @@ fn forward_graphics_added(link: &MirrorLink, image_id: u64, row: usize) {
     send_chunk(link, OutputChunk::event(ServerMessage::from(frame)));
 }
 
-/// Incrementally decode pane bytes into text, holding back a trailing
-/// incomplete UTF-8 sequence so a glyph severed at a relay chunk seam is
-/// completed by the next chunk instead of becoming U+FFFD on both sides of
-/// the seam (card 01a1b3c3). Genuinely invalid bytes keep
-/// `from_utf8_lossy` semantics: one replacement char per bad sequence.
-fn take_streaming_utf8(pending: &mut Vec<u8>, data: &[u8]) -> String {
-    pending.extend_from_slice(data);
-    let mut out = String::new();
-    while !pending.is_empty() {
-        match std::str::from_utf8(pending) {
-            Ok(_) => {
-                out.push_str(&String::from_utf8_lossy(pending));
-                pending.clear();
-            }
-            Err(e) => {
-                let up_to = e.valid_up_to();
-                if up_to > 0 {
-                    out.push_str(&String::from_utf8_lossy(&pending[..up_to]));
-                }
-                match e.error_len() {
-                    // Invalid bytes, not an incomplete tail: emit the
-                    // replacement char and rescan the remainder.
-                    Some(n) => {
-                        out.push('\u{FFFD}');
-                        pending.drain(..up_to + n);
-                    }
-                    // A lead byte announcing more continuation bytes than
-                    // the buffer holds: keep them for the next chunk.
-                    None => {
-                        pending.drain(..up_to);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Hand pane output to the session broadcaster, or buffer it until
 /// `setup_session` connects one. `damage` is the chunk the daemon reported
 /// for these bytes (`None` = not supplied - the chunk goes out without
@@ -989,7 +951,8 @@ pub(super) fn chunk_for(
         if pending.is_empty() && std::str::from_utf8(data).is_ok() {
             String::from_utf8_lossy(data).into_owned()
         } else {
-            take_streaming_utf8(&mut pending, data)
+            pending.extend_from_slice(data);
+            take_complete_utf8(&mut pending)
         }
     };
     link.output_applied
