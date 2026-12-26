@@ -3638,3 +3638,50 @@ fn a_child_reaped_elsewhere_counts_as_exited() {
         .expect("respawn");
     session.kill().expect("kill");
 }
+
+/// R3-036: what `exec` would refuse is an error from `spawn()`, not a child
+/// that aborts; what `exec` would run is not refused.
+#[cfg(unix)]
+#[test]
+fn spawn_reports_an_exec_that_cannot_succeed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = |name: &str, text: &str, mode: u32| -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+        path.to_str().expect("utf-8").to_string()
+    };
+    let plain = file("plain", "", 0o644);
+    let missing = file("missing", "#!/nonexistent/interpreter\necho hi\n", 0o755);
+    let crlf = file("crlf", "#!/bin/sh\r\necho hi\r\n", 0o755);
+    let not_executable = file("noexec", &format!("#! {plain} -x\n"), 0o755);
+    let directory = file("directory", "#!/\n", 0o755);
+    let huge = "x".repeat(8 * 1024 * 1024);
+    let refused: [(&str, &[&str], &str); 5] = [
+        (&missing, &[], "/nonexistent/interpreter"),
+        (&crlf, &[], "/bin/sh\\r"),
+        (&not_executable, &[], "Permission denied"),
+        (&directory, &[], "Permission denied"),
+        ("/bin/echo", &[&huge], "Argument list too long"),
+    ];
+    for (command, args, cause) in refused {
+        let mut session = PtySession::new(80, 24, 100);
+        let error = session.spawn(command, args).expect_err(cause).to_string();
+        assert!(error.contains(cause), "{command}: {error}");
+        assert!(!session.is_running());
+    }
+
+    let large = "x".repeat(64 * 1024);
+    for (name, text) in [
+        ("env", "#!/usr/bin/env no-such-program\n"),
+        ("options", "#!/bin/sh -e\r\n"),
+        ("bare", "echo hi\n"),
+        ("unterminated", "#!/bin/sh"),
+        ("relative", "#!sh\n"),
+    ] {
+        let script = file(name, text, 0o755);
+        let mut session = PtySession::new(80, 24, 100);
+        session.spawn(&script, &[&large]).expect(name);
+    }
+}

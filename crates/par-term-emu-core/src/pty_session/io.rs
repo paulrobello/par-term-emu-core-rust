@@ -260,11 +260,7 @@ impl InputWriterQueue {
 
     /// [`Self::write_parts`] that gives up after `wait`, returning `None`
     /// with nothing queued or recorded.
-    fn write_parts_within(
-        &self,
-        parts: &[&[u8]],
-        wait: Duration,
-    ) -> Option<Result<(), PtyError>> {
+    fn write_parts_within(&self, parts: &[&[u8]], wait: Duration) -> Option<Result<(), PtyError>> {
         let deadline = Instant::now() + wait;
         let turn = self.turn.try_lock_until(deadline)?;
         // Room made now stays: only a holder of the turn adds chunks.

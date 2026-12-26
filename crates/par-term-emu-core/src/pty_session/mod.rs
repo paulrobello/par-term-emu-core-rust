@@ -136,6 +136,8 @@ mod lifecycle;
 #[doc(hidden)]
 pub use lifecycle::dropped_by_name;
 pub use lifecycle::EXIT_STATUS_GRACE;
+#[cfg(unix)]
+mod preflight;
 mod query;
 #[doc(hidden)]
 pub use query::HistorySearch;

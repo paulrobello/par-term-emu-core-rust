@@ -911,6 +911,11 @@ impl PtySession {
         // master side sees EOF; macOS keeps it (see `held_slave`).
         let PtyPair { master, slave } = pair;
 
+        #[cfg(unix)]
+        if let Some(err) = preflight::exec_error(&cmd) {
+            return Err(PtyError::ProcessSpawnError(err));
+        }
+
         let child = if is_login_shell {
             // For login shells, we need to set argv[0] to "-bash" for the shell
             // to properly recognize itself as a login shell via $0 and shopt login_shell.

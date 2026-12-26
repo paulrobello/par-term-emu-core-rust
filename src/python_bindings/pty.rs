@@ -358,6 +358,10 @@ impl PyPtyTerminal {
     /// escape sequence or synchronized update the previous one left open is
     /// ended. The screen, scrollback, modes and character sets stay.
     ///
+    /// Raises ``RuntimeError`` when the command cannot be run, including a
+    /// script whose ``#!`` interpreter is missing and arguments over the
+    /// kernel's limit.
+    ///
     /// Args:
     ///     command: The command to execute
     ///     args: Optional list of command-line arguments
