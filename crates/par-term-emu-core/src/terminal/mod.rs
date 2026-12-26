@@ -1178,6 +1178,9 @@ impl Terminal {
                             graphic.set_cell_dimensions(cell_width, cell_height);
                             let span_rows = graphic.cell_span(cell_width, cell_height).1;
                             let image_id = graphic.id;
+                            let row = graphic.position.1;
+                            // A relative placement never moves the cursor.
+                            let relative = graphic.parent_image_id.is_some();
                             self.add_placement(graphic);
                             // Graphic landed on screen: notify like the Sixel
                             // (DCS) and iTerm2 inline paths do, so observers
@@ -1187,9 +1190,9 @@ impl Terminal {
                             self.events
                                 .push(crate::terminal::TerminalEvent::GraphicsAdded {
                                     image_id,
-                                    row: position.1,
+                                    row,
                                 });
-                            if !self.kitty_parser.suppress_cursor_move {
+                            if !relative && !self.kitty_parser.suppress_cursor_move {
                                 // Kitty TGP: a placement at the cursor moves it
                                 // to the first line below the image unless C=1
                                 // suppresses the move. Written through the

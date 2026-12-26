@@ -222,6 +222,7 @@ impl KittyParser {
                 });
             }
         }
+        store.settle_relatives();
         if free_data {
             affected.sort_unstable();
             affected.dedup();
@@ -300,6 +301,7 @@ impl KittyParser {
                 graphic.relative_x_offset = self.relative_x_offset.unwrap_or(0);
                 graphic.relative_y_offset = self.relative_y_offset.unwrap_or(0);
             }
+            store.attach_to_parent(&mut graphic)?;
 
             return Ok(KittyGraphicResult::Graphic(graphic));
         }
@@ -384,6 +386,7 @@ impl KittyParser {
                     graphic.relative_x_offset = self.relative_x_offset.unwrap_or(0);
                     graphic.relative_y_offset = self.relative_y_offset.unwrap_or(0);
                 }
+                store.attach_to_parent(&mut graphic)?;
 
                 Ok(KittyGraphicResult::Graphic(graphic))
             }

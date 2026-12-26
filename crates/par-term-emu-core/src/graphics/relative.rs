@@ -1,0 +1,251 @@
+//! Relative Kitty placements (`P=`, `Q=`, `H=`, `V=`): a child sits at a cell
+//! offset from its parent, moves with it and is deleted with it.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{GraphicsError, GraphicsStore, PlacementBuffer, TerminalGraphic};
+
+/// `(position, scroll_offset_rows)` of a placement.
+type Spot = ((usize, usize), usize);
+
+/// How many ancestors a placement may have (kitty's `ETOODEEP`).
+const MAX_PARENT_DEPTH: usize = 8;
+
+/// Whether `g` is a placement the `P=`/`Q=` pair names; `Q=0` names any
+/// placement of the image.
+fn named(g: &TerminalGraphic, image: u32, placement: Option<u32>) -> bool {
+    g.kitty_image_id == Some(image)
+        && placement.is_none_or(|p| p == 0 || g.kitty_placement_id == Some(p))
+}
+
+impl GraphicsStore {
+    /// The parent of `child` among the placements of the screen in use, the
+    /// scrollback and the virtual placements.
+    fn parent_of(&self, image: u32, placement: Option<u32>) -> Option<&TerminalGraphic> {
+        self.all_graphics()
+            .iter()
+            .chain(self.scrollback.iter())
+            .chain(self.virtual_placements.values())
+            .find(|g| named(g, image, placement))
+    }
+
+    /// Check the parent a new placement names and put the child at its offset
+    /// from it. A child of a virtual or scrolled-off parent has no cell to
+    /// follow and stays at the cursor.
+    pub(super) fn attach_to_parent(
+        &self,
+        child: &mut TerminalGraphic,
+    ) -> Result<(), GraphicsError> {
+        let Some(image) = child.parent_image_id else {
+            return Ok(());
+        };
+        let own_image = child.kitty_image_id.unwrap_or(0);
+        let own_placement = child.kitty_placement_id.unwrap_or(0);
+        let is_child = |image: u32, placement: Option<u32>| {
+            own_image != 0
+                && image == own_image
+                && placement.is_none_or(|p| p == 0 || p == own_placement)
+        };
+        let cycle = || GraphicsError::KittyParent("ECYCLE", "placement is its own ancestor".into());
+
+        let mut link = (image, child.parent_placement_id);
+        if is_child(link.0, link.1) {
+            return Err(cycle());
+        }
+        let parent = self.parent_of(link.0, link.1).ok_or_else(|| {
+            GraphicsError::KittyParent("ENOPARENT", "parent placement not found".into())
+        })?;
+        let mut ancestor = parent;
+        let mut depth = 1;
+        while let Some(next) = ancestor.parent_image_id {
+            link = (next, ancestor.parent_placement_id);
+            if is_child(link.0, link.1) {
+                return Err(cycle());
+            }
+            depth += 1;
+            if depth > MAX_PARENT_DEPTH {
+                return Err(GraphicsError::KittyParent(
+                    "ETOODEEP",
+                    "parent chain is too long".into(),
+                ));
+            }
+            match self.parent_of(link.0, link.1) {
+                Some(found) => ancestor = found,
+                None => break,
+            }
+        }
+
+        let on_screen = self
+            .all_graphics()
+            .iter()
+            .find(|g| named(g, image, child.parent_placement_id));
+        if let Some(parent) = on_screen {
+            (child.position, child.scroll_offset_rows) = offset_from(parent, child);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relative_passes(&self) -> usize {
+        self.relative_passes
+    }
+
+    /// Drop the placements whose parent is gone, their children with them,
+    /// and move the others to their offset from the parent. Costs one pass
+    /// over the placements when none is relative.
+    pub(super) fn settle_relatives(&mut self) {
+        if !self.placements.iter().any(|g| g.parent_image_id.is_some()) {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.relative_passes += 1;
+        }
+        self.settle_ledger();
+        loop {
+            let orphans: HashSet<u64> = {
+                let parents = index(self.placements.iter());
+                let elsewhere = index(
+                    self.scrollback
+                        .iter()
+                        .chain(self.virtual_placements.values()),
+                );
+                self.placements
+                    .iter()
+                    .filter(|child| {
+                        parent_key(child).is_some_and(|key| {
+                            !parents.contains_key(&(child.placement.buffer, key.0, key.1))
+                                && !elsewhere_holds(&elsewhere, key)
+                        })
+                    })
+                    .map(|child| child.id)
+                    .collect()
+            };
+            if orphans.is_empty() {
+                break;
+            }
+            let ledger = &mut self.ledger;
+            self.placements.recorded().retain(|g| {
+                let kept = !orphans.contains(&g.id);
+                if !kept {
+                    ledger.unplace(&g.pixels);
+                }
+                kept
+            });
+            self.sync_shared_budget();
+        }
+        // One pass per level: a child may come before its parent.
+        for _ in 0..MAX_PARENT_DEPTH {
+            let moves: Vec<(usize, Spot)> = {
+                let parents = index(self.placements.iter());
+                self.placements
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, child)| {
+                        let key = parent_key(child)?;
+                        let parent = parents.get(&(child.placement.buffer, key.0, key.1))?;
+                        let to = offset_from(parent, child);
+                        (to != (child.position, child.scroll_offset_rows)).then_some((at, to))
+                    })
+                    .collect()
+            };
+            if moves.is_empty() {
+                break;
+            }
+            let placements = self.placements.recorded();
+            for (at, (position, scrolled)) in moves {
+                placements[at].position = position;
+                placements[at].scroll_offset_rows = scrolled;
+            }
+        }
+    }
+
+    /// The children of `screen` that follow a placement on it, with the row
+    /// of the ancestor they all hang from. A scroll moves them by what
+    /// happens to that row, not to their own. Empty when no placement starts
+    /// in rows `top..=bottom`, as then the scroll moves nothing.
+    pub(super) fn follower_roots(
+        &self,
+        screen: PlacementBuffer,
+        top: usize,
+        bottom: usize,
+    ) -> HashMap<u64, usize> {
+        let children = || {
+            self.placements
+                .iter()
+                .filter(move |g| g.placement.buffer == screen && g.parent_image_id.is_some())
+        };
+        let mut roots = HashMap::new();
+        let reached = self
+            .placements
+            .iter()
+            .any(|g| g.placement.buffer == screen && (top..=bottom).contains(&g.position.1));
+        if !reached || children().next().is_none() {
+            return roots;
+        }
+        let parents = index(
+            self.placements
+                .iter()
+                .filter(|g| g.placement.buffer == screen),
+        );
+        let parent_of = |g: &TerminalGraphic| {
+            let key = parent_key(g)?;
+            parents.get(&(screen, key.0, key.1)).copied()
+        };
+        for child in children() {
+            let Some(mut root) = parent_of(child) else {
+                continue;
+            };
+            for _ in 1..MAX_PARENT_DEPTH {
+                match parent_of(root) {
+                    Some(above) => root = above,
+                    None => break,
+                }
+            }
+            roots.insert(child.id, root.position.1);
+        }
+        roots
+    }
+}
+
+/// Placements by the names a `P=`/`Q=` pair can give them, the first of each.
+type Index<'a> = HashMap<(PlacementBuffer, u32, u32), &'a TerminalGraphic>;
+
+fn index<'a>(placements: impl Iterator<Item = &'a TerminalGraphic>) -> Index<'a> {
+    let mut index = Index::new();
+    for g in placements {
+        let Some(image) = g.kitty_image_id else {
+            continue;
+        };
+        let buffer = g.placement.buffer;
+        index.entry((buffer, image, 0)).or_insert(g);
+        if let Some(placement) = g.kitty_placement_id.filter(|&p| p != 0) {
+            index.entry((buffer, image, placement)).or_insert(g);
+        }
+    }
+    index
+}
+
+/// The `(image, placement)` a child names, 0 for any placement.
+fn parent_key(child: &TerminalGraphic) -> Option<(u32, u32)> {
+    Some((
+        child.parent_image_id?,
+        child.parent_placement_id.unwrap_or(0),
+    ))
+}
+
+/// Scrollback and virtual placements hold their children on either screen.
+fn elsewhere_holds(index: &Index<'_>, (image, placement): (u32, u32)) -> bool {
+    [PlacementBuffer::Primary, PlacementBuffer::Alternate]
+        .into_iter()
+        .any(|buffer| index.contains_key(&(buffer, image, placement)))
+}
+
+/// Where `child` goes beside `parent`. A column left
+/// of the screen is held at the first one.
+fn offset_from(parent: &TerminalGraphic, child: &TerminalGraphic) -> Spot {
+    let col = (parent.position.0 as i64 + i64::from(child.relative_x_offset)).max(0) as usize;
+    let row = parent.position.1 as i64 - parent.scroll_offset_rows as i64
+        + i64::from(child.relative_y_offset);
+    ((col, row.max(0) as usize), (-row).max(0) as usize)
+}
