@@ -120,3 +120,19 @@ fn scrolling_and_clearing_do_not_recount_the_stored_images() {
         assert_eq!(store.retained_bytes(), if placed { 84 } else { 80 });
     }
 }
+
+#[test]
+fn an_xterm_resize_that_widens_drops_the_images_of_the_rows_it_cuts() {
+    for alternate in [false, true] {
+        let mut term = Terminal::with_scrollback(8, 4, 50);
+        term.set_xterm_resize(true);
+        if alternate {
+            term.process(b"\x1b[?1049h");
+        }
+        term.process(b"\x1b[4;1HQ");
+        term.process(&image(1));
+        term.process(b"\x1b[H");
+        term.resize(10, 3);
+        assert!(term.all_graphics().is_empty(), "alternate {alternate}");
+    }
+}
