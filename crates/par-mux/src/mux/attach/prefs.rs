@@ -33,7 +33,7 @@ pub(crate) fn prefs_path() -> Option<PathBuf> {
 /// Read the prefs at `path`; a missing or unreadable file is the
 /// defaults (UI state must never block an attach).
 pub(crate) fn load(path: &Path) -> ClientPrefs {
-    std::fs::read_to_string(path)
+    crate::mux::config::read_config_text(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
@@ -97,5 +97,26 @@ mod tests {
             },
             "a partial file keeps the rest unset"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fifo_tests {
+    use super::*;
+
+    #[test]
+    fn a_fifo_prefs_file_reads_as_the_defaults_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client-state.json");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(load(&path));
+        });
+        let prefs = result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read blocked on the FIFO");
+        assert_eq!(prefs, ClientPrefs::default());
     }
 }
