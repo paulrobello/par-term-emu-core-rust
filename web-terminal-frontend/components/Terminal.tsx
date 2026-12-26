@@ -485,8 +485,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     if (data.length > 0) queueWrite({ kind: 'write', data });
   }, [queueWrite]);
 
+  // Notices of tries without a session, each shown once until one is had.
+  const failureNoticesRef = useRef(new Set<string>());
+
   // The page's own messages take their turn behind the output already queued.
   const queueNotice = useCallback((data: string, warning = false) => {
+    if (!greetedRef.current) {
+      if (failureNoticesRef.current.has(data)) return;
+      failureNoticesRef.current.add(data);
+    }
     queueWrite({ kind: 'write', notice: true, warning, data });
   }, [queueWrite]);
 
@@ -1241,6 +1248,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           if (!term) return;
 
           greetedRef.current = true;
+          failureNoticesRef.current.clear();
           const initialScreenLength = connected.initialScreen?.length || 0;
           debugLog(`Session ID: ${connected.sessionId}`);
           debugLog(`Server initial size: ${connected.cols}x${connected.rows}, Client size: ${term.cols}x${term.rows}`);
@@ -1499,6 +1507,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       connectionRef.current = connection;
     }
 
+    // Asked for by the user (or a new URL): report its failure again.
+    failureNoticesRef.current.clear();
     connectionRef.current.connect();
   }, [wsUrl, apiKey, onRetryingChange, bufferWrite, queueWrite, queueNotice, forgetDropped, setAccess, sendWrite, fitsPane]);
 

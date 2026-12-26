@@ -228,3 +228,37 @@ describe('notices keep their place in the output', () => {
     inOrder('SCREEN', 'Error: boom');
   });
 });
+
+describe('a session the server keeps refusing', () => {
+  const refused = () =>
+    act(() => {
+      cb().onStatus?.('connecting');
+      cb().onStatus?.('connected');
+      cb().onServerError?.('session unavailable');
+      cb().onStatus?.('disconnected');
+      cb().onConnectionClosed?.();
+    });
+  const count = (text: string) => lines().split(text).length - 1;
+
+  it('says so once, and again after a session was had', async () => {
+    act(() => { cb().onStatus?.('disconnected'); });
+    refused();
+    refused();
+    refused();
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(count('Error: session unavailable')).toBe(1);
+    expect(count('Disconnected from server')).toBe(1);
+
+    greet();
+    await run();
+    refused();
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(count('Error: session unavailable')).toBe(1);
+  });
+
+  it('repeats an error of a live session', async () => {
+    act(() => { cb().onServerError?.('again'); cb().onServerError?.('again'); });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(count('Error: again')).toBe(2);
+  });
+});

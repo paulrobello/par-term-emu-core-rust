@@ -15,7 +15,6 @@ import { encodeClientMessage, createPingMessage, createResizeMessage } from '@/l
 import {
   ClientMessageSchema,
   ServerMessageSchema,
-  ConnectedSchema,
   ErrorSchema,
   ModeChangedSchema,
   OutputSchema,
@@ -25,6 +24,7 @@ import {
   ShutdownSchema,
   TitleSchema,
   BellSchema,
+  ConnectedSchema,
   InlineImageSchema,
   CwdChangedSchema,
   HyperlinkAddedSchema,
@@ -312,6 +312,22 @@ describe('reconnect backoff', () => {
     expect(sockets.length).toBe(1 + expectedDelays.length);
   });
 
+  it('keeps backing off while the server opens the socket and refuses the session', () => {
+    const { conn } = makeConnection();
+    conn.connect();
+
+    for (const delay of [500, 1000, 2000, 4000, 5000, 5000]) {
+      const ws = sockets[sockets.length - 1];
+      const before = sockets.length;
+      ws.simulateOpen();
+      ws.simulateClose();
+      vi.advanceTimersByTime(delay - 1);
+      expect(sockets.length, `before ${delay}ms`).toBe(before);
+      vi.advanceTimersByTime(1);
+      expect(sockets.length, `at ${delay}ms`).toBe(before + 1);
+    }
+  });
+
   it('resets the backoff to 500ms after a successful connection', () => {
     const { conn } = makeConnection();
     conn.connect();
@@ -319,7 +335,10 @@ describe('reconnect backoff', () => {
     sockets[0].simulateClose();
     vi.advanceTimersByTime(500); // first retry (backoff now 1000ms)
     expect(sockets).toHaveLength(2);
-    sockets[1].simulateOpen(); // resets the delay
+    sockets[1].simulateOpen();
+    sockets[1].simulateMessage(
+      serverFrame({ case: 'connected', value: create(ConnectedSchema, { sessionId: 's' }) }),
+    ); // resets the delay
 
     sockets[1].simulateClose();
     vi.advanceTimersByTime(499);

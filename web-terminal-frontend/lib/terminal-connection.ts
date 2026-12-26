@@ -156,8 +156,6 @@ export class TerminalConnection {
       if (this.ws !== ws) return;
       debugLog('WebSocket connected');
       this.callbacks.onStatus?.('connected');
-      // Reset retry delay on successful connection
-      this.retryDelay = RETRY_DELAY_BASE_MS;
       this.isRetrying = false;
       this.callbacks.onRetryingChange?.(false);
 
@@ -328,6 +326,8 @@ export class TerminalConnection {
         break;
 
       case 'connected':
+        // Only now is there a session: a refusal opens the socket too.
+        this.retryDelay = RETRY_DELAY_BASE_MS;
         this.rememberPresetSession(msg.message.value.sessionId);
         this.callbacks.onConnected?.(msg.message.value);
         break;
