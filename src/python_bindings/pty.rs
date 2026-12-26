@@ -704,7 +704,9 @@ impl PyPtyTerminal {
     ///     needle: The text to wait for
     ///     timeout: Maximum seconds to block (default 5.0)
     ///     scrollback: Also search scrollback history (default ``False`` —
-    ///         only the visible screen is searched)
+    ///         only the visible screen is searched). History and screen are
+    ///         searched in printed order with wrapped lines joined, as
+    ///         ``export_text()`` returns them
     ///
     /// Returns:
     ///     ``True`` if the text appeared within the timeout.
@@ -730,27 +732,27 @@ impl PyPtyTerminal {
             let session = self.session();
             (session.update_waiter(), session.update_generation())
         };
-        let found = || {
-            use crate::terminal::ExportFormat;
+        let mut history = pty_session::HistorySearch::new(needle.clone());
+        let mut found = |whole: bool| {
             let t = self.terminal.read();
-            t.content().contains(&needle)
-                || (scrollback
-                    && t.export_scrollback(ExportFormat::Plain, None)
-                        .contains(&needle))
+            if whole {
+                history.restart();
+            }
+            t.content().contains(&needle) || (scrollback && history.found_in(&t))
         };
         loop {
-            if py.detach(found) {
+            if py.detach(|| found(false)) {
                 return Ok(true);
             }
             // Under continuous output there is always a newer generation, so
             // the wait below never reports the timeout.
             if std::time::Instant::now() >= deadline {
-                return Ok(false);
+                return Ok(py.detach(|| found(true)));
             }
             match wait_for_update_or_signal(py, &waiter, seen, deadline)? {
                 Some(next) => seen = next,
                 // Content that raced the last generation check gets one look.
-                None => return Ok(py.detach(found)),
+                None => return Ok(py.detach(|| found(true))),
             }
             py.check_signals()?;
         }
@@ -1819,6 +1821,37 @@ mod gil_tests {
             py.detach(|| watchdog.join().expect("watchdog"));
             term.call_method0(py, "kill").expect("kill");
             assert!(took < Duration::from_secs(8), "a 0.5 s wait took {took:?}");
+        });
+    }
+
+    /// R3-035: history is searched in printed order, wrapped lines joined,
+    /// so text is found wherever it has scrolled to.
+    #[cfg(unix)]
+    #[test]
+    fn advr3_wait_for_text_finds_text_spanning_rows_in_history() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(20, 5, 100).expect("terminal")).expect("object");
+            // "split" and "boundary" end up on either side of the history's edge.
+            let script = "echo alpha; echo beta; echo abcdefghijklmnopqrstuvwxyz; \
+                          echo split; echo boundary; printf '1\\n2\\n3\\nDONE'; sleep 20";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            let found = |needle: &str, timeout: f64| -> bool {
+                term.call_method1(py, "wait_for_text", (needle, timeout, true))
+                    .and_then(|found| found.extract(py))
+                    .expect("wait_for_text")
+            };
+            assert!(found("DONE", 30.0));
+            for needle in [
+                "alpha\nbeta",
+                "abcdefghijklmnopqrstuvwxyz",
+                "split\nboundary",
+            ] {
+                assert!(found(needle, 0.2), "{needle:?} not found");
+            }
+            assert!(!found("beta\nalpha", 0.2));
+            term.call_method0(py, "kill").expect("kill");
         });
     }
 

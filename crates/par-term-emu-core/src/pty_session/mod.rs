@@ -137,6 +137,8 @@ mod lifecycle;
 pub use lifecycle::dropped_by_name;
 pub use lifecycle::EXIT_STATUS_GRACE;
 mod query;
+#[doc(hidden)]
+pub use query::HistorySearch;
 mod updates;
 #[doc(hidden)]
 pub use io::pixel_extent;

@@ -3464,3 +3464,42 @@ fn drop_reaps_a_child_that_exited_by_itself() {
         "the child was left for this process to reap"
     );
 }
+
+/// R3-035: each repeated search finds what a search of the whole export would.
+#[test]
+fn a_repeated_history_search_agrees_with_the_export() {
+    let mut term = crate::terminal::Terminal::with_scrollback(10, 3, 20);
+    let needles = [
+        "abcdefghijklmnopqrstuvwxyz",
+        "one\ntwo",
+        "tail\n\nhead",
+        "wide \u{65e5}\u{672c}",
+    ];
+    let mut searches: Vec<HistorySearch> = needles
+        .iter()
+        .map(|needle| HistorySearch::new(needle.to_string()))
+        .collect();
+    let mut hits = [false; 4];
+    let chunks = [
+        "one\r\n",
+        "two\r\nabcdefghij",
+        "klmnopqrst",
+        "uvwxyz\r\ntail\r\n",
+        "\r\nhead\r\n",
+        "wide \u{65e5}\u{672c}\r\n",
+        "x\r\nx\r\nx\r\nx\r\n",
+    ];
+    for chunk in chunks {
+        term.process(chunk.as_bytes());
+        for (i, search) in searches.iter_mut().enumerate() {
+            // A wait ends at its first match.
+            if hits[i] {
+                continue;
+            }
+            let expected = term.export_text().contains(needles[i]);
+            assert_eq!(search.found_in(&term), expected, "{:?} {chunk:?}", needles[i]);
+            hits[i] |= expected;
+        }
+    }
+    assert_eq!(hits, [true; 4]);
+}
