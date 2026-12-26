@@ -72,7 +72,7 @@ fn export_lines<'a>(primary: &'a Grid, active: &'a Grid) -> Vec<Vec<&'a [Cell]>>
     let mut lines = Vec::new();
     let mut line: Vec<&[Cell]> = Vec::new();
     for i in 0..primary.scrollback_len() {
-        let Some(cells) = primary.scrollback_line(i) else {
+        let Some(cells) = primary.scrollback_line_without_pad(i) else {
             continue;
         };
         line.push(cells);
@@ -84,7 +84,7 @@ fn export_lines<'a>(primary: &'a Grid, active: &'a Grid) -> Vec<Vec<&'a [Cell]>>
         lines.push(std::mem::take(&mut line));
     }
     for row in 0..active.rows() {
-        let Some(cells) = active.row(row) else {
+        let Some(cells) = active.row_without_pad(row) else {
             continue;
         };
         line.push(cells);
