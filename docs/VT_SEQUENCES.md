@@ -85,7 +85,7 @@ VT220 insert/delete operations.
 - `CSI <n> @` - Insert n blank characters (ICH)
 - `CSI <n> P` - Delete n characters (DCH)
 - `CSI <n> X` - Erase n characters (ECH)
-- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence writes at most one screenful of cells (columns x rows), so a wide character repeats half as many times; larger counts are cut to that
+- `CSI <n> b` - Repeat the preceding graphic character n times (REP). One sequence writes at most one screenful of cells (columns x rows), so a wide character repeats half as many times; larger counts are cut to that. The REP sequences of one read share a budget of four screenfuls; past it, each writes at most one row
 
 ## Rectangle Operations
 
@@ -564,7 +564,8 @@ Kitty graphics protocol support for modern terminal graphics with animation, com
 offset from its parent, moves with it and is deleted with it, and placing it
 never moves the cursor. Errors reply `ENOPARENT` (no such parent), `ECYCLE` or
 `ETOODEEP` (more than 8 ancestors). A child of a virtual or scrolled-off parent
-is placed at the cursor. A negative column is held at 0.
+is placed at the cursor. A negative column is held at 0. A virtual placement
+that names a parent answers `EINVAL`.
 
 **Additional features:**
 - Animation support with frame control and composition modes

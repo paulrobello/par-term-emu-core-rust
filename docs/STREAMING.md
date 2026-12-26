@@ -1590,7 +1590,7 @@ Everything else decided when a session is resolved comes after the `101 Switchin
 
 Protocol violations after the upgrade carry RFC 6455 §7.4.1 close codes: 1002 for framing violations (unmasked frames, RSV bits, reserved opcodes), 1007 for undecodable payloads, 1009 for frame/message/decompression limits. A server shutdown closes viewers, `/stats` viewers included, with 1001. A message that decodes cleanly but names no known `ClientMessage` member is ignored (forward compatibility), not treated as a failure. A client that sends nothing while keepalive pings are enabled is closed after `max(2 × keepalive interval, 10 s)` of silence with close status 1000 and reason `keepalive timeout`.
 
-**Request head.** The HTTP and HTTPS listeners close a connection that has not finished its request head within 10 s, which also ends idle keep-alive HTTP/1.1 connections.
+**Request head.** The HTTP and HTTPS listeners close a connection that has not finished its request head within 10 s, which also ends idle keep-alive HTTP/1.1 connections. An HTTP/2 connection with no request in flight for 10 s is closed too.
 
 **Stalled viewers.** A viewer is also dropped, without a closing handshake, when its socket accepts no bytes for that keepalive deadline, capped at 60 s, or 30 s with keepalive disabled. After a server shutdown, queued frames get 2 s to leave. A slow viewer that keeps reading stays connected.
 
