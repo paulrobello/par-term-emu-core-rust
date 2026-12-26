@@ -1509,30 +1509,74 @@ fn rich_like_payload(chunks: usize) -> Vec<u8> {
     out
 }
 
-/// Strip the passthrough client's own status draws from a host capture:
-/// each is one `ESC7 … ESC8 … ESC[r;cH` run written between whole `%output`
-/// chunks, so what remains is exactly the pane bytes the client forwarded.
+/// The passthrough client's own status draws in a host capture, each as its
+/// byte range and the 1-based row its closing CUP parks the cursor on. A draw
+/// opens with `CSI ?6l`, paints the row, sets the scroll region and places the
+/// cursor, printing the last cell again when a wrap is pending.
+#[cfg(unix)]
+fn status_draws(bytes: &[u8]) -> Vec<(std::ops::Range<usize>, u16)> {
+    /// The CSI at `at`: its end and final byte.
+    fn csi(bytes: &[u8], at: usize) -> Option<(usize, u8)> {
+        let params = bytes.get(at..)?.strip_prefix(b"\x1b[")?;
+        let len = params
+            .iter()
+            .position(|b| !matches!(b, b'0'..=b';' | b'?'))?;
+        Some((at + 2 + len + 1, params[len]))
+    }
+    /// The first CSI at or after `at` ending in `last`: its start and end.
+    fn next_csi(bytes: &[u8], at: usize, last: u8) -> Option<(usize, usize)> {
+        (at..bytes.len()).find_map(|i| {
+            csi(bytes, i)
+                .filter(|&(_, byte)| byte == last)
+                .map(|(end, _)| (i, end))
+        })
+    }
+    let end_of = |start: usize| -> Option<(usize, u16)> {
+        let mut at = start + bytes[start..].strip_prefix(b"\x1b[?6l").map(|_| 5)?;
+        if bytes[at..].starts_with(b"\x1b[?69l") {
+            at += 6;
+        }
+        if !bytes[at..].starts_with(b"\x1b(B\x0f\x1b[") {
+            return None;
+        }
+        let (_, region) = next_csi(bytes, at, b'r')?;
+        let (cup, mut end) = next_csi(bytes, region, b'H')?;
+        let row = bytes[cup + 2..end]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .fold(0, |row, b| row * 10 + u16::from(b - b'0'));
+        if bytes[end..].starts_with(b"\x1b(B\x0f") {
+            // The reprinted cell, then the pane's pen.
+            let (_, cell) = next_csi(bytes, end + 4, b'm')?;
+            end = next_csi(bytes, cell, b'm')?.1;
+        }
+        Some((end, row))
+    };
+    let mut draws = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match end_of(i) {
+            Some((end, row)) => {
+                draws.push((i..end, row));
+                i = end;
+            }
+            None => i += 1,
+        }
+    }
+    draws
+}
+
+/// A host capture without the status draws: the pane bytes the client
+/// forwarded, and whatever else it wrote.
 #[cfg(unix)]
 fn strip_status_draws(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"\x1b7\x1b[?6l") {
-            if let Some(close) = bytes[i..].windows(2).position(|w| w == b"\x1b8") {
-                let mut j = i + close + 2;
-                if bytes[j..].starts_with(b"\x1b[") {
-                    while j < bytes.len() && bytes[j] != b'H' {
-                        j += 1;
-                    }
-                    j += 1;
-                }
-                i = j;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let mut from = 0;
+    for (draw, _) in status_draws(bytes) {
+        out.extend_from_slice(&bytes[from..draw.start]);
+        from = draw.end;
     }
+    out.extend_from_slice(&bytes[from..]);
     out
 }
 
@@ -1545,25 +1589,13 @@ fn marked_region<'a>(bytes: &'a [u8], start: &[u8], end: &[u8]) -> Option<&'a [u
     Some(&bytes[s..s + e + end.len()])
 }
 
-/// Every status draw's closing placement CUP (`ESC8 ESC[r;cH`), as the
-/// 1-based row it parks the host cursor on.
+/// The 1-based row each status draw parks the host cursor on.
 #[cfg(unix)]
 fn status_draw_placement_rows(bytes: &[u8]) -> Vec<u16> {
-    let mut rows = Vec::new();
-    let mut i = 0;
-    while let Some(at) = bytes[i..].windows(4).position(|w| w == b"\x1b8\x1b[") {
-        let start = i + at + 4;
-        let digits: Vec<u8> = bytes[start..]
-            .iter()
-            .copied()
-            .take_while(u8::is_ascii_digit)
-            .collect();
-        if let Ok(row) = std::str::from_utf8(&digits).unwrap_or("").parse::<u16>() {
-            rows.push(row);
-        }
-        i = start;
-    }
-    rows
+    status_draws(bytes)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
 }
 
 /// How the stand-in host terminal drains the attach client's output.
