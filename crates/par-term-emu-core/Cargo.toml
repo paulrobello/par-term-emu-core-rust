@@ -5,7 +5,7 @@ name = "par-term-emu-core"
 # fails when it drifts from the root version or the root's dependency pin.
 version = "0.103.0"
 edition = "2021"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 authors = ["Paul Robello <probello@gmail.com>"]
 description = "Terminal emulator core for par-term-emu-core-rust: VT100-VT520 state machine, grid, PTY session, Sixel/iTerm2/Kitty graphics, screenshot renderer"
 readme = "DESIGN.md"
@@ -58,7 +58,6 @@ image = { workspace = true }
 # Optional (ARC-043): only the `screenshot` feature shapes text.
 swash = { version = "0.2.7", optional = true }
 parking_lot = { workspace = true }
-unicode-segmentation = "1.13.3"
 unicode-normalization = "0.1.25"
 lru = "0.19"
 # Hosts the `From<PtyError|GraphicsError|ScreenshotError> for PyErr`

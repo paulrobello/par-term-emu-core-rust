@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client whose input is dropped past that gets an `error` message with code
   `input_dropped`, at most one per second. Before, it was told nothing.
 
+### Changed
+- Building from source needs Rust 1.101 (was 1.100.1).
+- Dependencies: 17 transitive crates, maturin 1.17.1, the web terminal's
+  transitive packages with vite 8.4.6 and minimatch 11.0.27, and
+  `taiki-e/install-action` v2.91.9. `par-term-emu-core` no longer depends on
+  `unicode-segmentation`, which it never used. TypeScript stays at 5.9 because
+  `typescript-eslint` does not accept 6.1 or later yet.
+
 ## [0.103.0] - 2026-12-25
 
 ### Breaking

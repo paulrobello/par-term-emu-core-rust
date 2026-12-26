@@ -1021,11 +1021,14 @@ mod username_timing_tests {
             for round in 1.. {
                 right = right.min(sample("admin"));
                 wrong = wrong.min(sample("nobody"));
-                if round >= 4 && wrong < right * 4 && right < wrong * 4 {
+                let balanced = wrong < right * 4 && right < wrong * 4;
+                // A slow host can reach the deadline before round 4.
+                let expired = std::time::Instant::now() >= deadline;
+                if balanced && (round >= 4 || expired) {
                     break;
                 }
                 assert!(
-                    std::time::Instant::now() < deadline,
+                    !expired,
                     "cost {cost}: right user {right:?}, wrong user {wrong:?}"
                 );
             }

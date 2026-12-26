@@ -43,8 +43,8 @@
   },
   "overrides": {
     "postcss": "$postcss",
-    "minimatch": "^11.0.12",
-    "vite": "^8.4.2",
+    "minimatch": "^11.0.27",
+    "vite": "^8.4.6",
     "zod": "^4.6.7"
   }
 }
