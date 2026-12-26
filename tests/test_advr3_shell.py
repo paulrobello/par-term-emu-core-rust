@@ -191,8 +191,8 @@ def test_bash_repeated_subshell_with_ignoreboth(bash: str, tmp_path: Path) -> No
 
     # Neither is recorded and no DEBUG trap fires for them, so they are not
     # named, and never after the earlier command.
-    for seen in (again, hidden):
-        assert seen.count(b"\x1b]133;C;") == 1 and _c("") in seen, seen
+    _assert_c_before(again, "", b"SUB-2\r\n")
+    _assert_c_before(hidden, "", b"HID-2\r\n")
 
 
 @pytest.mark.parametrize("bash", PS0_BASHES)
@@ -236,12 +236,8 @@ def test_bash_promptvars_off_keeps_exit_codes(bash: str, tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("bash", BASHES)
-def test_bash_exit_code_survives_user_prompt_command(
-    bash: str, tmp_path: Path
-) -> None:
-    _, (failed,) = _session(
-        bash, tmp_path, _bash_rc("PROMPT_COMMAND=true"), ["false"]
-    )
+def test_bash_exit_code_survives_user_prompt_command(bash: str, tmp_path: Path) -> None:
+    _, (failed,) = _session(bash, tmp_path, _bash_rc("PROMPT_COMMAND=true"), ["false"])
 
     assert b"\x1b]133;D;1\x07" in failed, failed
 
@@ -265,9 +261,7 @@ def test_bash_command_equal_to_a_prompt_command(bash: str, tmp_path: Path) -> No
 def test_bash_without_history_marks_before_output(
     bash: str, disable: str, tmp_path: Path
 ) -> None:
-    _, (_, ran, again) = _session(
-        bash, tmp_path, _bash_rc(), [disable, OUT, OUT]
-    )
+    _, (_, ran, again) = _session(bash, tmp_path, _bash_rc(), [disable, OUT, OUT])
 
     for seen in (ran, again):
         _assert_c_before(seen, "", OUT_BYTES)
@@ -303,7 +297,7 @@ def test_bash_prompt_command_keeps_blank_lines(
         bash,
         tmp_path,
         _bash_rc(before, append),
-        ["", "", 'n=${#PROMPT_COMMAND}', 'echo "G=$((${#PROMPT_COMMAND}-n))"'],
+        ["", "", "n=${#PROMPT_COMMAND}", 'echo "G=$((${#PROMPT_COMMAND}-n))"'],
     )
 
     assert b"[a\r\n\r\nb]" in start, start
@@ -318,11 +312,7 @@ def test_nested_shell_sends_no_finish_before_its_first_prompt(
 ) -> None:
     zsh = shell.endswith("zsh")
     rc = _zsh_rc() if zsh else _bash_rc()
-    command = (
-        f"{shell} -d -i"
-        if zsh
-        else f'{shell} --noprofile --rcfile "$HOME/rc" -i'
-    )
+    command = f"{shell} -d -i" if zsh else f'{shell} --noprofile --rcfile "$HOME/rc" -i'
     start, (nested, _) = _session(shell, tmp_path, rc, [command, "exit"])
 
     assert b"\x1b]133;D" not in start, start
@@ -371,9 +361,7 @@ def test_no_hostname_program_is_silent(shell: str, tmp_path: Path) -> None:
 @pytest.mark.skipif(ZSH is None, reason="needs zsh")
 def test_zsh_without_prompt_percent(tmp_path: Path) -> None:
     assert ZSH
-    start, (ran,) = _session(
-        ZSH, tmp_path, _zsh_rc("unsetopt promptpercent"), ["true"]
-    )
+    start, (ran,) = _session(ZSH, tmp_path, _zsh_rc("unsetopt promptpercent"), ["true"])
 
     assert b"%{" not in start + ran, start + ran
     assert b"\x1b]133;A\x07" in ran, ran
@@ -418,9 +406,7 @@ def test_zsh_marks_survive_a_later_prompt_hook(extra: str, tmp_path: Path) -> No
 def test_zsh_manual_marks_are_not_doubled(tmp_path: Path) -> None:
     assert ZSH
     ps1 = "PS1='%{$(par_term_emu_prompt_mark)%}> '"
-    _, (ran,) = _session(
-        ZSH, tmp_path, _zsh_rc("setopt promptsubst", ps1), ["true"]
-    )
+    _, (ran,) = _session(ZSH, tmp_path, _zsh_rc("setopt promptsubst", ps1), ["true"])
 
     assert ran.count(b"\x1b]133;A\x07") == 1, ran
 
@@ -470,9 +456,9 @@ def test_installer_respects_a_manual_install(tmp_path: Path) -> None:
 # R3-101
 def test_readme_names_real_files_and_functions() -> None:
     readme = (SI / "README.md").read_text()
-    for name in re.findall(r"^cp (\S+) ", readme, re.M):
+    for name in re.findall(r"^cp (\S+) ", readme, re.MULTILINE):
         assert (SI / name).is_file(), name
-    for block in re.findall(r"```zsh\n(.*?)```", readme, re.S):
+    for block in re.findall(r"```zsh\n(.*?)```", readme, re.DOTALL):
         assert "par_term_emu_prompt_suffix" not in block, block
     assert "par_term_emu_shell_integration" not in readme
 
