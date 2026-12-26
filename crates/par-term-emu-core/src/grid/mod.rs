@@ -450,6 +450,7 @@ impl Grid {
         }
         self.row_used.fill(self.cols);
         self.wrapped.fill(false);
+        self.end_wrap_into(0);
         self.mark_rows_content(0, self.rows.saturating_sub(1));
     }
 

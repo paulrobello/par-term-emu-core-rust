@@ -43,6 +43,15 @@ impl Grid {
             top..=(top + n - 1)
         };
         let to_scrollback = to_scrollback && self.max_scrollback > 0 && self.cols > 0;
+        // Lines that leave for the scrollback take their wrap with them.
+        // Otherwise the line above the region lost its continuation, and so
+        // did the row a downward move left at the bottom.
+        if !to_scrollback {
+            self.end_wrap_into(top);
+        }
+        if !up && self.is_line_wrapped(bottom) {
+            self.set_line_wrapped(bottom, false);
+        }
         for row in blanks.clone() {
             let wrapped = std::mem::replace(&mut self.wrapped[row], false);
             let used = std::mem::replace(&mut self.row_used[row], 0).min(self.cols);

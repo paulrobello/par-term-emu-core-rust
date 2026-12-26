@@ -254,3 +254,50 @@ fn clearing_the_screen_ends_the_wrap_into_it() {
         assert!(text.starts_with("0123456789\nnew"), "{clear:?} {text:?}");
     }
 }
+
+#[test]
+fn replacing_the_continuation_row_ends_the_wrap() {
+    for (name, seq) in [
+        ("IL", "\x1b[2;1H\x1b[Lz"),
+        ("DL", "\x1b[2;1H\x1b[Mz"),
+        ("RI", "\x1b[2;4r\x1b[2;1H\x1bMz"),
+        ("SU", "\x1b[2;4r\x1b[S\x1b[2;1Hz"),
+        ("DECERA", "\x1b[1;1;4;10$z\x1b[Ha\r\nz"),
+        ("DECERA row 2", "\x1b[2;1;2;10$z\x1b[2;1Hz"),
+        ("DECFRA row 2", "\x1b[122;2;1;2;10$x"),
+        ("DECCRA onto row 2", "\x1b[3;1;3;10;1;2;1$v"),
+    ] {
+        let mut term = Terminal::new(10, 4);
+        term.process(format!("0123456789ABC\r\nnext{seq}").as_bytes());
+        assert!(
+            !term.grid().is_line_wrapped(0),
+            "{name} {:?}",
+            term.export_text()
+        );
+    }
+    // DL also ends the wrap of the region's last row, whose continuation
+    // stays below the region.
+    let mut term = Terminal::new(10, 5);
+    term.process(b"a\r\nb\r\n0123456789ABC\x1b[1;3r\x1b[H\x1b[M");
+    assert!(!term.grid().is_line_wrapped(1), "{:?}", term.export_text());
+    // Scrolling down ends the wrap of the row pushed to the region's end.
+    let mut term = Terminal::new(10, 5);
+    term.process(b"0123456789ABC\x1b[1;2r\x1b[T");
+    assert!(!term.grid().is_line_wrapped(1), "{:?}", term.export_text());
+}
+
+/// A soft wrap made by printing at the bottom of a region still joins.
+#[test]
+fn a_wrap_at_the_region_bottom_still_joins() {
+    let mut term = Terminal::new(10, 5);
+    term.process(b"top\r\n\x1b[2;4r\x1b[4;1H0123456789ABC");
+    assert!(term.grid().is_line_wrapped(2), "{:?}", term.export_text());
+}
+
+#[test]
+fn decaln_ends_the_wrap_of_the_newest_history_row() {
+    let mut term = Terminal::with_scrollback(10, 3, 50);
+    term.process(b"0123456789ABCDEF\r\nx\r\ny\x1b#8");
+    let text = term.export_text();
+    assert!(text.starts_with("0123456789\nE"), "{text:?}");
+}

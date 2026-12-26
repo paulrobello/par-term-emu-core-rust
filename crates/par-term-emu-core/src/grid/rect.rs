@@ -33,6 +33,19 @@ impl Grid {
                     *cell = fill_cell.clone();
                 }
             }
+            self.end_replaced_wraps(row, left, right);
+        }
+    }
+
+    /// End the soft wraps that columns `[left, right]` of `row` were part
+    /// of: into the row when they take its start, out of it when they take
+    /// its end.
+    fn end_replaced_wraps(&mut self, row: usize, left: usize, right: usize) {
+        if left == 0 {
+            self.end_wrap_into(row);
+        }
+        if right + 1 == self.cols {
+            self.end_soft_wrap(row);
         }
     }
 
@@ -104,6 +117,7 @@ impl Grid {
             // A source edge that cut a wide pair copies one lone half; blank
             // it, and blank the outside halves the copy orphaned.
             self.fix_copy_pair_edges(row, dst_left, dst_right, border_id);
+            self.end_replaced_wraps(row, dst_left, dst_right);
         }
     }
 
@@ -191,6 +205,7 @@ impl Grid {
                     cell.border_id = border_id;
                 }
             }
+            self.end_replaced_wraps(row, left, right);
         }
     }
 

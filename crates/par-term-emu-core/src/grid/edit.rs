@@ -74,6 +74,12 @@ impl Grid {
         // pointers; the deleted rows wrap around to the bottom of the
         // region and are blanked (ENH-038 generations move with them).
         self.rotate_region(n, row, effective_bottom, true, false, border_id);
+        // The row that was last in the region moved away from a continuation
+        // below it. A scroll does not do this: a wrap at the bottom margin
+        // scrolls the flagged row up above the row that continues it.
+        if n > 0 && effective_bottom >= row + n && self.is_line_wrapped(effective_bottom - n) {
+            self.set_line_wrapped(effective_bottom - n, false);
+        }
         self.mark_rows_damage(row, effective_bottom);
         if n > 0 {
             self.record_scroll_op(row, effective_bottom, n as i32);
