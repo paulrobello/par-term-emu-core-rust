@@ -397,3 +397,40 @@ fn a_pane_removed_with_its_program_running_is_logged() {
             .contains("%1 closed its terminal while its program")
     });
 }
+
+/// R3-IMP-07: a failed write of the one-shot outputs exits 2.
+#[test]
+fn one_shot_outputs_report_a_failed_write() {
+    let fixture = MuxFixture::new("wr");
+    let _daemon = spawn(foreground(&fixture, &["--keep-alive"]));
+    wait_listening(fixture.socket());
+    wait_registered(&fixture.state_dir(), fixture.socket());
+    for args in [&["--list-servers"][..], &["--help"], &["--version"]] {
+        let sink = std::fs::File::create(fixture.dir().join("sink")).unwrap();
+        let mut command = par_mux(&fixture);
+        command
+            .arg("--state-dir")
+            .arg(fixture.state_dir())
+            .args(args)
+            .stdout(sink)
+            .stderr(Stdio::piped());
+        // A zero file-size limit makes every write fail with EFBIG.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = output(&mut command);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("write error"), "{args:?}: {stderr}");
+    }
+}

@@ -305,22 +305,19 @@ pub(super) fn emit_stdout(text: &str) -> std::process::ExitCode {
 /// only so `par-mux --list-servers` reads uniformly with the other
 /// client-mode flags.
 pub(super) fn run_list_servers(cli: &Cli) -> std::process::ExitCode {
-    use std::io::Write as _;
     let base = discovery_base(cli);
     let found = par_mux::mux::discovery::enumerate(&base);
-    let mut out = std::io::stdout().lock();
     let default_socket = par_mux::mux::resolve_socket_path(None, None, None);
+    let mut rows = String::new();
     for server in &found.live {
         let row = par_mux::mux::discovery::describe_server(server, Some(&default_socket));
-        if writeln!(out, "{row}").is_err() {
-            break;
-        }
+        rows.push_str(&row);
+        rows.push('\n');
     }
-    let _ = out.flush();
     if found.live.is_empty() {
         eprintln!("par-mux: no running par-mux servers");
     }
-    std::process::ExitCode::SUCCESS
+    emit_stdout(&rows)
 }
 
 /// The registry base this invocation reads and writes: `--state-dir`'s
