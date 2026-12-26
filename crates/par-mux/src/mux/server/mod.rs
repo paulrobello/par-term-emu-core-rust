@@ -661,7 +661,8 @@ impl MuxServer {
                 if self.fail_worker_spawn {
                     return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
                 }
-                let save_error = Arc::clone(&self.tree.lock().save_error);
+                let save_error =
+                    crate::mux::tree::with_tree(&self.tree, |t| Arc::clone(&t.save_error));
                 spawn_persist_worker(path, save_error)
             })
             .transpose()
@@ -1430,18 +1431,19 @@ fn run_cadence_loop(handles: &CadenceHandles) {
 /// Dropping the panes at exit cannot be relied on: a process that ignores
 /// SIGHUP outlived the daemon, and the next start ran a second copy.
 fn kill_panes(tree: &Mutex<MuxTree>) {
-    let mut guard = tree.lock();
-    std::thread::scope(|scope| {
-        for pane in guard.panes.values_mut() {
-            let spawned = std::thread::Builder::new()
-                .name("par-mux-pane-kill".into())
-                .spawn_scoped(scope, move || {
-                    let _ = pane.kill();
-                });
-            if let Err(err) = spawned {
-                log::warn!("par-mux: cannot spawn a pane kill thread ({err})");
+    crate::mux::tree::with_tree_mut(tree, |guard| {
+        std::thread::scope(|scope| {
+            for pane in guard.panes.values_mut() {
+                let spawned = std::thread::Builder::new()
+                    .name("par-mux-pane-kill".into())
+                    .spawn_scoped(scope, move || {
+                        let _ = pane.kill();
+                    });
+                if let Err(err) = spawned {
+                    log::warn!("par-mux: cannot spawn a pane kill thread ({err})");
+                }
             }
-        }
+        });
     });
 }
 

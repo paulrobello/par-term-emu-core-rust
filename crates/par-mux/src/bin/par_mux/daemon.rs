@@ -838,7 +838,6 @@ impl DaemonLaunch {
     /// stops, naming that pane when the environment does.
     #[cfg(unix)]
     fn restart_pane(&self) -> Option<Option<u32>> {
-        let env = |name| std::env::var(name).ok();
         if !self.cli.restart
             || self.cli.foreground
             || self.handed_over
@@ -846,7 +845,10 @@ impl DaemonLaunch {
         {
             return None;
         }
-        let sockets = [env("PAR_MUX_SOCKET"), env("PAR_MUX_CONTROL_SOCKET")];
+        let sockets = [
+            std::env::var("PAR_MUX_SOCKET").ok(),
+            std::env::var("PAR_MUX_CONTROL_SOCKET").ok(),
+        ];
         // With --pane-endpoints a pane is handed `<stem>.pane-%N.sock`.
         let resolved = |path: &std::path::Path| path.canonicalize().unwrap_or(path.to_path_buf());
         let own = |socket: &str| {
@@ -865,7 +867,11 @@ impl DaemonLaunch {
         if sockets.iter().any(Option::is_some) && !sockets.iter().flatten().any(|s| own(s)) {
             return None;
         }
-        Some(env("PAR_MUX_PANE_ID").and_then(|id| id.strip_prefix('%')?.parse().ok()))
+        Some(
+            std::env::var("PAR_MUX_PANE_ID")
+                .ok()
+                .and_then(|id| id.strip_prefix('%')?.parse().ok()),
+        )
     }
 
     /// The unix detach: nested refusal, the macOS app hand-off, then the
