@@ -33,3 +33,23 @@ fn mode_1049_and_the_screen_api_still_bring_the_main_cursor_back() {
     term.use_primary_screen();
     assert_eq!(cursor(&term), (3, 3));
 }
+
+#[test]
+fn a_resize_under_the_alternate_screen_leaves_the_shared_cursor() {
+    for mode in [47, 1047] {
+        let mut term = Terminal::new(16, 4);
+        term.process(format!("0123456789\x1b[?{mode}h\x1b[2;3H").as_bytes());
+        term.resize(10, 4);
+        assert_eq!(cursor(&term), (2, 1), "{mode}");
+        assert!(!term.pending_wrap, "{mode}");
+        term.process(format!("\x1b[?{mode}lX").as_bytes());
+        assert_eq!(cursor(&term), (3, 1), "{mode}");
+        assert_eq!(term.export_text().trim_end(), "0123456789\n  X", "{mode}");
+    }
+    // 1049 brings the reflowed main cursor back, wrap included.
+    let mut term = Terminal::new(16, 4);
+    term.process(b"0123456789\x1b[?1049h\x1b[2;3H");
+    term.resize(10, 4);
+    term.process(b"\x1b[?1049lX");
+    assert_eq!(term.export_text().trim_end(), "0123456789X");
+}

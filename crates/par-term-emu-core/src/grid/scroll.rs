@@ -310,8 +310,8 @@ impl Grid {
     /// line's first row still on the screen when the reflow pushed its own into
     /// the scrollback. Past its line's text it stays that far past it, as far as
     /// the row has room. A pending wrap survives only where the cursor lands in
-    /// the last column; a saved cursor also gains one where its text now ends
-    /// exactly at the row's end. Without a width change, a shrink that would cut the
+    /// the last column, or one is gained where the cursor's text now ends exactly
+    /// at the row's end. Without a width change, a shrink that would cut the
     /// cursor's row off first scrolls the rows above it into the scrollback
     /// (dropped when the grid keeps none), and both positions move up with
     /// their lines; otherwise the cursor is only clamped into the new width.
@@ -542,25 +542,26 @@ impl Grid {
                 && col == new_cols - 1
                 && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
         };
-        // A save also starts to wrap when the reflow leaves it past a row
-        // that its own text fills.
-        if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
-            *saved_wrap = tracked[1].is_some_and(|(_, wrapped, follows_text)| {
-                still_wraps(1, wrapped, col)
-                    || (follows_text && tracked_screen[1].is_some_and(|(_, col)| col == new_cols))
-            });
-        }
-        let moved = match (positions, tracked) {
-            (Some(positions), Some(tracked)) => {
-                tracked[0]
-                    .zip(landed[0])
-                    .map(|((_, pending_wrap, _), (col, row))| ScreenPositions {
-                        cursor: (col, row, still_wraps(0, pending_wrap, col)),
-                        saved: landed[1].or(positions.saved),
-                    })
-            }
-            _ => None,
+        // A position also starts to wrap when the reflow leaves it past a
+        // row that its own text fills.
+        let wraps_now = |slot: usize, wrapped: bool, follows_text: bool, col: usize| {
+            still_wraps(slot, wrapped, col)
+                || (follows_text && tracked_screen[slot].is_some_and(|(_, col)| col == new_cols))
         };
+        if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
+            *saved_wrap = tracked[1]
+                .is_some_and(|(_, wrapped, follows_text)| wraps_now(1, wrapped, follows_text, col));
+        }
+        let moved =
+            match (positions, tracked) {
+                (Some(positions), Some(tracked)) => tracked[0].zip(landed[0]).map(
+                    |((_, pending_wrap, follows_text), (col, row))| ScreenPositions {
+                        cursor: (col, row, wraps_now(0, pending_wrap, follows_text, col)),
+                        saved: landed[1].or(positions.saved),
+                    },
+                ),
+                _ => None,
+            };
 
         let mut new_wrapped = vec![false; new_rows];
         let lines_to_copy = all_wrapped.len().min(new_rows);

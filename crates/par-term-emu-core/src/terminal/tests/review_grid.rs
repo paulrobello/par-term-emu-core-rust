@@ -376,3 +376,41 @@ fn the_screen_replay_of_a_narrow_emoji_keeps_pen_and_region() {
         assert_eq!(screen_cells(&joiner), screen_cells(&live), "{after:?}");
     }
 }
+
+#[test]
+fn a_cursor_after_text_that_fills_the_new_width_waits_to_wrap() {
+    for after in [10, 5] {
+        for (save, restore) in [("", ""), ("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+            let mut term = Terminal::with_scrollback(16, 4, 20);
+            term.process(format!("0123456789{save}").as_bytes());
+            term.resize(after, 4);
+            term.process(format!("{restore}X").as_bytes());
+            assert_eq!(
+                term.export_text().trim_end(),
+                "0123456789X",
+                "{save:?} {after}"
+            );
+        }
+    }
+    // A trailing space is text too.
+    let mut term = Terminal::new(16, 4);
+    term.process(b"012345678 ");
+    term.resize(10, 4);
+    term.process(b"X");
+    assert_eq!(term.export_text().trim_end(), "012345678 X");
+    // A cursor parked past short text only clamps.
+    let mut term = Terminal::new(16, 4);
+    term.process(b"ab\x1b[1;11H");
+    term.resize(10, 4);
+    term.process(b"X");
+    assert_eq!(term.grid().get(9, 0).unwrap().c, 'X');
+}
+
+#[test]
+fn a_reflow_leaves_no_pending_wrap_without_autowrap() {
+    let mut term = Terminal::new(16, 4);
+    term.process(b"\x1b[?7l0123456789");
+    term.resize(10, 4);
+    term.process(b"X");
+    assert_eq!(term.export_text().trim_end(), "012345678X");
+}

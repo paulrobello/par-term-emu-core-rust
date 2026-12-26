@@ -641,7 +641,7 @@ impl Terminal {
             if primary_active {
                 self.cursor.col = col;
                 self.cursor.row = row;
-                self.pending_wrap = pending_wrap;
+                self.pending_wrap = pending_wrap && self.modes.auto_wrap;
             } else {
                 self.alt_cursor.col = col;
                 self.alt_cursor.row = row;
