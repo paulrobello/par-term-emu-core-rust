@@ -1157,6 +1157,20 @@ impl GraphicsStore {
         }
     }
 
+    /// The `(row, rows)` each primary placement shows of a screen `screen`
+    /// rows high.
+    pub(crate) fn primary_rows(&self, screen: usize) -> Vec<(usize, usize)> {
+        self.placements_of_both_screens()
+            .iter()
+            .filter(|g| g.placement.buffer == PlacementBuffer::Primary && g.position.1 < screen)
+            .map(|g| {
+                let row = g.position.1;
+                let shown = g.height_in_rows(1, 2).saturating_sub(g.scroll_offset_rows);
+                (row, shown.min(screen - row))
+            })
+            .collect()
+    }
+
     /// Move the primary placements to where a reflow put the screen rows
     /// they start on: `rows[old]` is the new row, negative above the screen,
     /// which adds to the rows the image has already lost.
