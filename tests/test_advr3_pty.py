@@ -4,7 +4,6 @@ import signal
 import sys
 
 import pytest
-
 from par_term_emu_core_rust import PtyTerminal
 
 

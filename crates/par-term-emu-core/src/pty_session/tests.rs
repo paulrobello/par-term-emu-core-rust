@@ -3709,7 +3709,7 @@ fn a_forked_process_does_not_report_a_live_child_as_exited() {
     let forked = unsafe { libc::fork() };
     assert!(forked >= 0, "fork failed");
     if forked == 0 {
-        let claimed = !matches!(session.try_wait(), Err(_));
+        let claimed = session.try_wait().is_ok();
         // SAFETY: terminates the forked child without running test teardown.
         unsafe { libc::_exit(i32::from(claimed)) };
     }
