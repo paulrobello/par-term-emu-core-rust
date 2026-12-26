@@ -173,7 +173,9 @@ pub(super) fn cmd_show_options(ctx: &Ctx<'_>) -> Outcome {
         return Outcome::err(ctx, "show-options: no applied config on this server");
     };
     // Read before the config lock: the two are never held together.
-    let save_error = ctx.tree.lock().save_error.lock().clone();
+    let save_error =
+        crate::mux::tree::with_tree(ctx.tree, |t| std::sync::Arc::clone(&t.save_error));
+    let save_error = save_error.lock().clone();
     let guard = config.lock();
     let on = |b: bool| if b { "on" } else { "off" };
     let mut body = vec![

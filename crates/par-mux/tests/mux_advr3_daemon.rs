@@ -434,3 +434,95 @@ fn one_shot_outputs_report_a_failed_write() {
         assert!(stderr.contains("write error"), "{args:?}: {stderr}");
     }
 }
+
+/// R3-114: `--restart` run in one of the daemon's own panes brings the daemon
+/// back with its tree. Typed at a shell, the pane keeps its start command; as
+/// the pane's command, it comes back as a shell so the restart does not repeat.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_from_inside_a_pane_brings_the_daemon_back() {
+    // (tag, split-window suffix, pane typed into, --pane-endpoints, state dir)
+    for (tag, split, typed_into, endpoints, state) in [
+        ("rt", "", Some("%0"), false, None),
+        ("rk", " -- exec sh -i", Some("%1"), true, Some("state")),
+        ("rc", "", None, false, Some("state")),
+        ("rn", "", None, false, Some("fresh")),
+    ] {
+        let fixture = MuxFixture::new(tag);
+        let extra: &[&str] = match endpoints {
+            true => &["--keep-alive", "--pane-endpoints"],
+            false => &["--keep-alive"],
+        };
+        let mut command = foreground(&fixture, extra);
+        command.env("HOME", fixture.dir());
+        let mut first = spawn(command);
+        wait_listening(fixture.socket());
+        let out = fixture.dir().join("out");
+        // "state" is the daemon's own directory, "fresh" an empty one.
+        let flag = state.map_or(String::new(), |dir| {
+            format!("--state-dir {}", fixture.dir().join(dir).display())
+        });
+        let restart = format!(
+            "PAR_MUX_CONFIG=/dev/null PAR_MUX_NO_APP_WRAPPER=1 PAR_MUX_NO_LAUNCHD=1 \
+             {} --socket {} {flag} --restart --keep-alive > {} 2>&1",
+            env!("CARGO_BIN_EXE_par-mux"),
+            fixture.socket().display(),
+            out.display()
+        );
+        let _stop = StopOnDrop(&fixture);
+        {
+            let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+            ok(&mut client, "new-session -s work");
+            match typed_into {
+                Some(pane) => {
+                    ok(&mut client, &format!("split-window -t %0{split}"));
+                    ok(
+                        &mut client,
+                        &format!("send-keys -t {pane} -l '{restart}' --enter"),
+                    );
+                }
+                // The reply may be lost: the restart stops its sender.
+                None => {
+                    let _ = client.send_checked(&format!("split-window -t %0 -- {restart}"));
+                }
+            }
+        }
+        wait_until_true("the old daemon stops", || {
+            first.try_wait().expect("try_wait").is_some()
+        });
+        let printed = || std::fs::read_to_string(&out).unwrap_or_default();
+        wait_until_true("a fresh daemon answers", || {
+            MuxClient::connect(fixture.socket())
+                .and_then(|mut c| Ok(c.send_checked("list-sessions")?.body))
+                .is_ok_and(|body| state == Some("fresh") || body.iter().any(|l| l.contains("work")))
+        });
+        if state == Some("fresh") {
+            let stop = output(par_mux(&fixture).arg("--stop"));
+            assert!(stop.status.success(), "{stop:?} {}", printed());
+            continue;
+        }
+        let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+        assert_eq!(ok(&mut client, "list-panes").len(), 2, "{}", printed());
+        let daemon = ok(&mut client, "version");
+        // The restored panes are shells, and running one leaves the daemon be.
+        for pane in ["%0", "%1"] {
+            let mark = fixture.dir().join(&pane[1..]);
+            ok(
+                &mut client,
+                &format!(
+                    "send-keys -t {pane} -l 'echo ok > {}' --enter",
+                    mark.display()
+                ),
+            );
+            wait_until_true("the restored pane is a shell", || mark.exists());
+        }
+        assert_eq!(ok(&mut client, "version"), daemon, "{}", printed());
+        drop(client);
+        let stop = output(par_mux(&fixture).arg("--stop"));
+        assert!(stop.status.success(), "{stop:?}");
+        assert!(MuxClient::connect(fixture.socket()).is_err());
+        let saved = std::fs::read_to_string(fixture.state_path()).expect("state");
+        assert!(!saved.contains("--restart"), "{saved}");
+        assert_eq!(saved.contains("exec sh -i"), !split.is_empty(), "{saved}");
+    }
+}

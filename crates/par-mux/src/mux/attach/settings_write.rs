@@ -107,7 +107,7 @@ pub(crate) fn set_client_key(
 /// Set `[client] <key>` in the file at `path` (created when absent),
 /// through a sibling temp file and a rename.
 pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> Result<(), String> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match crate::mux::config::read_config_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("{}: {err}", path.display())),
@@ -181,5 +181,30 @@ mod tests {
             "[client\n",
             "a broken file is left alone"
         );
+    }
+
+    /// A FIFO at the config path has no writer: a plain read would hang
+    /// the dialog.
+    #[cfg(unix)]
+    #[test]
+    fn write_client_key_refuses_a_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        let (done, result) = std::sync::mpsc::channel();
+        let target = path.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(write_client_key(
+                &target,
+                "border-lines",
+                &SettingValue::Str("heavy".into()),
+            ));
+        });
+        let err = result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the write blocked on the FIFO")
+            .unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
     }
 }

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 - Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
   `SpawnFailed`, which breaks exhaustive matches.
+- PTY: `spawn` fails for a missing or non-executable `#!` interpreter and for
+  oversized arguments, where it used to report success.
 - The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
   lines joined. It was newest first.
 - RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
@@ -50,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `export_html` keeps colors and attributes and links only `http`, `https` and
   `mailto`. SVG screenshots no longer contain concealed text.
 - `133;C` options are no longer reported as the command.
+- The PTY spawn log redacts secret assignments that follow a comma.
 - Web terminal: huge repeat, scroll, line and tab counts no longer freeze the
   page, refused sessions back off to 5 s, and the page no longer answers color
   queries sent with a color set.
@@ -71,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   live ones, `--restart` refuses an unusable state directory without stopping
   the daemon, and `--list-servers`, `--help` and `--version` exit 2 when their
   output cannot be written.
+- OSC 110-112 with no host color configured restore a new terminal's default
+  colors, so embedders read named colors instead of fixed RGB values.
 - Screen replays carry the hidden alternate screen, so they are larger after a
   full-screen program.
 
@@ -121,6 +126,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   follow the output before them, and the page loads when site storage is blocked
   or full.
 - C: `terminal_core.h` compiles as strict C++.
+- PTY: `wait_for_text` keeps its timeout under continuous output and finds
+  wrapped or multi-line text in history. Ctrl-C interrupts a blocked `write`,
+  a respawn no longer continues an unfinished escape sequence, and `get_line`
+  reads the alternate screen while it is shown. With SIGCHLD ignored, `wait`,
+  `try_wait` and `kill` succeed, with exit code 0.
+- PTY: `read_coprocess_errors` reports dropped output, a coprocess thread that
+  cannot start is an error, a manual flush wakes waiters, and recordings include
+  the automatic release of a synchronized update.
+- Python: `encode_server_message` and `encode_client_message` document their
+  `ValueError`.
+- A default screenshot no longer copies the scrollback under the terminal lock.
+- Streaming: mux mirrors place images on the same rows as the pane, inline
+  images leave out rows that scrolled off, and viewers decode invalid UTF-8 as
+  the terminal does.
+- par-mux: `--restart` run inside one of the daemon's panes no longer leaves no
+  daemon running (not with `--foreground`).
 
 ## [0.103.0] - 2026-12-25
 

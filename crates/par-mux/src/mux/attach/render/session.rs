@@ -447,7 +447,11 @@ impl WindowSession {
             }
             HostReport::Appearance(appearance) => {
                 self.observe_host_appearance(appearance);
-                self.notify.outbox.extend_from_slice(b"\x1b]11;?\x1b\\");
+                // DA1 after it says when the reply is in.
+                self.notify
+                    .outbox
+                    .extend_from_slice(b"\x1b]11;?\x1b\\\x1b[c");
+                self.expect_host_replies();
             }
             HostReport::KittyGraphics(ok) => self.set_kitty_supported(ok),
             HostReport::CellBorders(features) => self.observe_host_borders(conn, features),
@@ -1134,6 +1138,7 @@ impl WindowSession {
                         // same way, so a refit that replays nothing leaves
                         // it on the daemon's base (card 01a22d75).
                         self.renderer.set_pane_resize_reflow(id, reply.reflow);
+                        self.renderer.set_pane_replay_keyboard(id, reply.keyboard);
                         let bytes = reply.body.join("\n").into_bytes();
                         let grew = self.renderer.feed_replay(id, &bytes);
                         if grew > 0 {

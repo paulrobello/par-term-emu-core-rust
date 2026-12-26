@@ -4,9 +4,11 @@
 //! is hidden. A replay carries none of this.
 
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-/// The report modes the core terminal does not track.
+/// What a pane asked of the host that the core terminal does not keep: the
+/// report modes, the palette above 15, the pointer shape and the title. It
+/// outlives the shadow emulator, which every redraw replaces.
 #[derive(Debug, Default)]
 pub(super) struct HostModes {
     /// Parameter bytes of the `CSI ?` sequence being read.
@@ -14,7 +16,16 @@ pub(super) struct HostModes {
     state: Scan,
     /// Pixel mouse (1016), in-band resize (2048), color scheme (2031).
     on: [bool; 3],
+    /// The body of the OSC being read.
+    osc: Vec<u8>,
+    /// OSC 4 specs for indexes 16-255, as the pane spelled them.
+    palette: BTreeMap<u8, Vec<u8>>,
+    pointer: Option<Vec<u8>>,
+    title: Option<Vec<u8>>,
 }
+
+/// cap: Bytes of one OSC the record reads; a longer one is skipped.
+const MAX_HOST_OSC: usize = 4096;
 
 const MODES: [&[u8]; 3] = [b"1016", b"2048", b"2031"];
 
@@ -25,16 +36,37 @@ enum Scan {
     Escape,
     Csi,
     Private,
+    Osc,
+    /// An ESC inside an OSC: the terminator, or a new sequence.
+    OscEscape,
 }
 
 impl HostModes {
     pub(super) fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.state = match (self.state, byte) {
+                (Scan::Osc, 0x07) | (Scan::OscEscape, b'\\') => {
+                    self.record_osc();
+                    Scan::Ground
+                }
+                (Scan::Osc, 0x1b) => Scan::OscEscape,
+                (_, 0x18 | 0x1a) => Scan::Ground,
+                (Scan::Osc, _) => {
+                    if self.osc.len() <= MAX_HOST_OSC {
+                        self.osc.push(byte);
+                    }
+                    Scan::Osc
+                }
                 (_, 0x1b) => Scan::Escape,
-                (Scan::Escape, b'[') => Scan::Csi,
-                (Scan::Escape, b'c') => {
+                (Scan::Escape | Scan::OscEscape, b']') => {
+                    self.osc.clear();
+                    Scan::Osc
+                }
+                (Scan::Escape | Scan::OscEscape, b'[') => Scan::Csi,
+                (Scan::Escape | Scan::OscEscape, b'c') => {
                     self.on = Default::default();
+                    self.palette.clear();
+                    self.pointer = None;
                     Scan::Ground
                 }
                 (Scan::Csi, b'?') => {
@@ -58,6 +90,38 @@ impl HostModes {
         }
     }
 
+    fn record_osc(&mut self) {
+        if self.osc.len() > MAX_HOST_OSC {
+            return;
+        }
+        let mut fields = self.osc.splitn(2, |&b| b == b';');
+        let command = fields.next().unwrap_or_default();
+        let body = fields.next();
+        let index = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u8>().ok();
+        match (command, body) {
+            (b"0" | b"2", Some(title)) => self.title = Some(title.to_vec()),
+            (b"4", Some(pairs)) => {
+                let mut pairs = pairs.split(|&b| b == b';');
+                while let (Some(at), Some(spec)) = (pairs.next(), pairs.next()) {
+                    // Colors 0-15 are the core terminal's to keep.
+                    if let Some(at) = index(at).filter(|&at| at >= 16 && spec != b"?") {
+                        self.palette.insert(at, spec.to_vec());
+                    }
+                }
+            }
+            (b"104", None | Some(b"")) => self.palette.clear(),
+            (b"104", Some(indexes)) => {
+                for at in indexes.split(|&b| b == b';').filter_map(index) {
+                    self.palette.remove(&at);
+                }
+            }
+            (b"22", Some(shape)) if !matches!(shape.first(), Some(b'?' | b'<' | b'>')) => {
+                self.pointer = (!shape.is_empty()).then(|| shape.to_vec());
+            }
+            _ => {}
+        }
+    }
+
     /// The bytes that turn on again what the pane had on.
     pub(super) fn restore(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -65,6 +129,20 @@ impl HostModes {
             out.extend_from_slice(b"\x1b[?");
             out.extend_from_slice(mode);
             out.push(b'h');
+        }
+        let mut osc = |command: &str, body: &[u8], end: &[u8]| {
+            out.extend_from_slice(format!("\x1b]{command};").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(end);
+        };
+        for (at, spec) in &self.palette {
+            osc(&format!("4;{at}"), spec, b"\x07");
+        }
+        if let Some(shape) = &self.pointer {
+            osc("22", shape, b"\x1b\\");
+        }
+        if let Some(title) = &self.title {
+            osc("2", title, b"\x07");
         }
         out
     }
@@ -80,6 +158,8 @@ pub(super) struct Hidden {
 #[derive(Default)]
 pub(super) struct Reporting {
     pub(super) shown: HostModes,
+    /// The status row's wait for a complete pane sequence.
+    pub(super) row: super::status_row::RowGate,
     hidden: HashMap<String, Hidden>,
     /// What the redraw after a switch sets again.
     pub(super) returning: Option<Hidden>,
@@ -119,15 +199,20 @@ impl Reporting {
 
     /// What to write after the replay of a pane returned to, now tracked by
     /// `new`. Flags are pushed, since the switch away popped the host's stack
-    /// and the application's own pop must still end at none.
-    pub(super) fn restore(&mut self, new: &par_term_emu_core::terminal::Terminal) -> Vec<u8> {
+    /// and the application's own pop must still end at none. `keyboard` is
+    /// false when the replay reply named the keyboard state itself.
+    pub(super) fn restore(
+        &mut self,
+        new: &par_term_emu_core::terminal::Terminal,
+        keyboard: bool,
+    ) -> Vec<u8> {
         let Some(Hidden { emulator, modes }) = self.returning.take() else {
             return Vec::new();
         };
         let old = emulator.terminal();
         let mut out = modes.restore();
         out.extend_from_slice(&colors(old));
-        if old.is_alt_screen_active() == new.is_alt_screen_active() {
+        if keyboard && old.is_alt_screen_active() == new.is_alt_screen_active() {
             out.extend_from_slice(&pushed_flags(old.keyboard_flags()));
             if old.modify_other_keys_mode() != 0 {
                 let mode = old.modify_other_keys_mode();

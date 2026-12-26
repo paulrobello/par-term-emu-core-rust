@@ -379,6 +379,10 @@ fn outcome_result(outcome: PumpOutcome, path: &std::path::Path) -> Result<(), At
     }
 }
 
+/// How long a query's replies are waited for before a split one is read as
+/// typing.
+pub(crate) const REPLY_WAIT: Duration = Duration::from_secs(2);
+
 /// How the pump ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PumpOutcome {
@@ -637,6 +641,8 @@ impl Session {
                     data
                 };
                 write_host(data);
+                self.reporting.row.saw_output();
+                self.draw_owed_status();
                 // The startup repaint flood (the daemon's re-fit repaint
                 // after the handshake's size report lands, amplified by
                 // ConPTY) can wipe the one-shot startup status draw. Output
@@ -1263,6 +1269,9 @@ pub(crate) fn passthrough_replay(
     reset_tabs: bool,
 ) -> Vec<u8> {
     let mut out = passthrough_host_reset(cols, reset_tabs);
+    // A cursor save left by another pane, on either screen, reads as none:
+    // the replay plants the ones this pane holds.
+    out.extend_from_slice(b"\x1b[?47h\x1b[H\x1b7\x1b[?47l\x1b[H\x1b7");
     // The replay scrolls its history away from the pane's last row, so that
     // row has to be the bottom of the scroll region. No final newline: on
     // that row it would scroll the screen by a line.

@@ -184,11 +184,30 @@ fn replay_pane_screen(ctx: &Ctx<'_>, pane: PaneId, graphics: bool) -> Outcome {
             Outcome::ok_flags(
                 ctx,
                 &replay_reply_body(&terminal, graphics),
-                &replay_reply_flags(&terminal, target.apply_generation()),
+                &pane_replay_flags(&terminal, target.apply_generation(), target.dead()),
             )
         }
         None => Outcome::err(ctx, &format!("no such pane: {pane}")),
     }
+}
+
+/// [`replay_reply_flags`] plus the keyboard state the body does not carry:
+/// the pane's Kitty keyboard flags (`kbd=<flags>`) and modifyOtherKeys level
+/// (`mok=<level>`). A client that rebuilds its mirror from the replay has no
+/// other source for them. Both are written when zero, so that a missing token
+/// means a daemon that does not say. A finished process asked for nothing.
+fn pane_replay_flags(
+    terminal: &par_term_emu_core::terminal::Terminal,
+    generation: u64,
+    dead: bool,
+) -> String {
+    let (keyboard, modify_other_keys) = if dead {
+        (0, 0)
+    } else {
+        (terminal.keyboard_flags(), terminal.modify_other_keys_mode())
+    };
+    let flags = replay_reply_flags(terminal, generation);
+    format!("{flags} kbd={keyboard} mok={modify_other_keys}")
 }
 
 /// The closing line's flag space of a pane replay reply: the export-time
@@ -756,5 +775,27 @@ mod graphics_seed_tests {
             .decode(line[6])
             .expect("base64");
         assert_eq!(sent, &pixels[20 * 40..]);
+    }
+}
+
+#[cfg(test)]
+mod replay_flag_tests {
+    use super::*;
+
+    /// Both tokens are always there, so that a client tells "none" from a
+    /// daemon that does not say. A dead process asks for nothing.
+    #[test]
+    fn replay_flags_carry_the_panes_keyboard_state() {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(10, 3);
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            "1 gen=4 kbd=0 mok=0"
+        );
+        terminal.process(b"\x1b[>5u\x1b[>4;2m");
+        assert_eq!(
+            pane_replay_flags(&terminal, 4, false),
+            "1 gen=4 kbd=5 mok=2"
+        );
+        assert_eq!(pane_replay_flags(&terminal, 4, true), "1 gen=4 kbd=0 mok=0");
     }
 }

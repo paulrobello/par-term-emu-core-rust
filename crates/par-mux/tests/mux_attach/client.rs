@@ -781,41 +781,14 @@ fn dead_pane_takes_no_typing_and_prefix_r_respawns() {
         String::from_utf8_lossy(&after)
     );
     // Only status-row redraws may appear after typing: every extra byte
-    // must sit inside a status-draw block — the ESC7..ESC8 wrap plus the
-    // absolute tracked-cell CUP (ESC[<r>;<c>H) that closes each draw (the
-    // settle/redraw discipline) — no pane output, no flood. Byte-COUNT
-    // budgets flake on slow machines where more redraws land in the window.
-    let mut residue: Vec<u8> = Vec::new();
-    let mut inside_draw = false;
-    let mut awaiting_placement_h = false;
-    let mut i = 0;
-    while i < extra.len() {
-        if extra[i..].starts_with(b"\x1b7") {
-            inside_draw = true;
-            i += 2;
-        } else if extra[i..].starts_with(b"\x1b8") {
-            // The wrap's restore is immediately followed by the draw's
-            // absolute tracked-cell CUP — still draw bytes until its H.
-            awaiting_placement_h = true;
-            inside_draw = true;
-            i += 2;
-        } else if awaiting_placement_h {
-            if extra[i] == b'H' {
-                awaiting_placement_h = false;
-                inside_draw = false;
-            }
-            i += 1;
-        } else {
-            if !inside_draw {
-                residue.push(extra[i]);
-            }
-            i += 1;
-        }
-    }
+    // must sit inside a status draw, pane output or flood being neither.
+    // Byte-COUNT budgets flake on slow machines where more redraws land in
+    // the window.
+    let residue = strip_status_draws(extra);
     assert!(
         residue.iter().all(|b| b.is_ascii_whitespace()),
         "a held-dead pane must take no stdin bytes: only status-row redraws \
-         (ESC7..ESC8 blocks) may follow, found {} bytes of other output: {:?}. \
+         (status draws) may follow, found {} bytes of other output: {:?}. \
          stderr: {}",
         residue.len(),
         String::from_utf8_lossy(&residue),
@@ -913,45 +886,16 @@ fn status_draw_tracks_the_cursor_under_output_flood() {
         b.extend_from_slice(&bytes);
     }
 
-    // Every draw closes with its absolute tracked-cell CUP: scan the whole
-    // capture for draw blocks and require the placement CUP right after
-    // each restore. (The exact cell at draw time is the emulator's
-    // business — the headless suite pins it; here the structural shape is
-    // the contract.)
-    let mut draws = 0usize;
-    let mut i = 0usize;
-    while i + 1 < b.len() {
-        if b[i] == 0x1b && b[i + 1] == 0x37 {
-            // ESC7: find the ESC8 close, then require ESC[ ... H after it.
-            let mut j = i + 2;
-            while j + 1 < b.len() && !(b[j] == 0x1b && b[j + 1] == 0x38) {
-                j += 1;
-            }
-            assert!(
-                j + 1 < b.len(),
-                "a draw never closed (no ESC8): bytes[{i}..]: {:?}",
-                String::from_utf8_lossy(&b[i..(i + 80).min(b.len())])
-            );
-            j += 2;
-            assert!(
-                j + 1 < b.len() && b[j] == 0x1b && b[j + 1] == b'[',
-                "a draw closed with a bare ESC8 (the raced shape): \
-                 bytes[{j}..]: {:?}",
-                String::from_utf8_lossy(&b[j..(j + 80).min(b.len())])
-            );
-            // The placement CUP's params end at 'H'.
-            while j < b.len() && b[j] != b'H' {
-                j += 1;
-            }
-            assert!(j < b.len(), "the placement CUP never closed");
-            draws += 1;
-            i = j + 1;
-        } else {
-            i += 1;
-        }
-    }
+    // No draw saves the cursor: the pane's ESC 7 slot is the host's.
+    let draws = status_draws(&b);
     assert!(
-        draws > 0,
+        draws
+            .iter()
+            .all(|(draw, _)| !b[draw.clone()].windows(2).any(|w| w == b"\x1b7")),
+        "a status draw saved the cursor"
+    );
+    assert!(
+        !draws.is_empty(),
         "at least one status draw must appear in the flood capture. stderr: {}",
         stderr.lock().unwrap()
     );
