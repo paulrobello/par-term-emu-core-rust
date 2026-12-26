@@ -643,9 +643,13 @@ impl Terminal {
             let history = self.grid.scrollback_len();
             let same_width = cols == self.grid.cols();
             let mut saved_wrap = self.saved_state[0].saved_dec.pending_wrap;
-            self.grid
-                .resize_with_saved_wrap(cols, rows, &mut positions, &mut saved_wrap);
+            let moved_rows =
+                self.grid
+                    .resize_with_saved_wrap(cols, rows, &mut positions, &mut saved_wrap);
             self.scroll_images_off(PlacementBuffer::Primary, pushed, old_rows, history);
+            if let Some(moved_rows) = moved_rows {
+                self.reflow_images(&moved_rows);
+            }
             let (col, row, pending_wrap) = positions.cursor;
             if primary_active {
                 self.cursor.col = col;
@@ -780,6 +784,19 @@ impl Terminal {
 
         self.record_resize(cols, rows);
         viewport_top
+    }
+
+    /// Move the primary images with the rows a default-mode reflow moved.
+    fn reflow_images(&mut self, moved_rows: &[isize]) {
+        let evicted = self.grid.take_scrollback_evictions();
+        let history = self.grid.scrollback_len();
+        let keeps = self.grid.max_scrollback() > 0;
+        let store = &mut self.graphics.graphics_store;
+        // Stored anchors first: the lines the reflow pushes are counted from
+        // the trimmed history.
+        store.rebase_scrollback_after_shrink(evicted);
+        store.follow_primary_rows(moved_rows);
+        store.exchange_with_history(history, keeps);
     }
 
     /// Move `buffer`'s images up with the `lines` a height shrink scrolled off

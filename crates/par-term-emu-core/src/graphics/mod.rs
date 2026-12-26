@@ -1151,6 +1151,25 @@ impl GraphicsStore {
         }
     }
 
+    /// Move the primary placements to where a reflow put the screen rows
+    /// they start on: `rows[old]` is the new row, negative above the screen,
+    /// which adds to the rows the image has already lost.
+    pub(crate) fn follow_primary_rows(&mut self, rows: &[isize]) {
+        for graphic in self.placements.recorded() {
+            if graphic.placement.buffer != PlacementBuffer::Primary {
+                continue;
+            }
+            let Some(&row) = rows.get(graphic.position.1) else {
+                continue;
+            };
+            graphic.position.1 = row.max(0) as usize;
+            graphic.scroll_offset_rows = graphic
+                .scroll_offset_rows
+                .saturating_add(row.min(0).unsigned_abs());
+        }
+        self.settle_relatives();
+    }
+
     /// Move images between the screen and the history after a resize moved
     /// lines across that boundary. `history` is the primary scrollback
     /// length now, `keeps` whether departing lines are kept at all. An image
