@@ -173,3 +173,37 @@ fn a_restored_snapshot_still_knows_its_pad_cells() {
     restored.resize(12, 4);
     assert_eq!(restored.export_text().trim_end(), "abcd世界");
 }
+
+#[test]
+fn coloured_blanks_survive_a_width_change() {
+    let blue = crate::color::Color::Named(crate::color::NamedColor::Blue);
+    for seq in [
+        "\x1b[44mSTATUS\x1b[K\x1b[0m",
+        "\x1b[44mSTATUS              \x1b[0m",
+    ] {
+        for cols in [21, 12] {
+            let mut term = Terminal::new(20, 3);
+            term.process(seq.as_bytes());
+            term.resize(cols, 3);
+            let grid = term.grid();
+            for col in 0..cols.min(20) {
+                assert_eq!(grid.get(col, 0).unwrap().bg(), blue, "{seq:?} {cols} {col}");
+            }
+            // Cut at the new width, never wrapped onto a second row.
+            assert!(!grid.is_line_wrapped(0));
+            assert_eq!(grid.get(0, 1), Some(&crate::cell::Cell::default()));
+        }
+    }
+}
+
+#[test]
+fn a_combining_mark_on_a_trailing_blank_survives_a_width_change() {
+    let mut term = Terminal::new(10, 3);
+    term.process("ab  \u{301}".as_bytes());
+    term.resize(11, 3);
+    assert!(
+        term.export_text().contains('\u{301}'),
+        "{:?}",
+        term.export_text()
+    );
+}

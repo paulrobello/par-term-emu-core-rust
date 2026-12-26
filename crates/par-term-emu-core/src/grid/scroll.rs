@@ -492,7 +492,7 @@ impl Grid {
             let end = (start + new_cols).min(all_cells.len());
             if all_cells[start..end]
                 .iter()
-                .any(|c| c.c != ' ' || !c.is_empty())
+                .any(|c| c.c != ' ' || !c.is_empty() || c.has_combining_chars())
             {
                 last_content_line = line_idx + 1;
             }
@@ -616,7 +616,7 @@ impl Grid {
             if !self.is_line_wrapped(row) {
                 while current_line
                     .last()
-                    .is_some_and(|lc| lc.cell.c == ' ' && lc.cell.is_empty())
+                    .is_some_and(|lc| lc.cell == Cell::default())
                 {
                     current_line.pop();
                 }
@@ -630,15 +630,20 @@ impl Grid {
     }
 
     /// `line` cut into rows of `width`: the cells, and for each row whether it
-    /// continues on the next one and its written part.
+    /// continues on the next one and its written part. The coloured blanks
+    /// that end a line stop at the end of the text's last row.
     fn rewrap_logical_line(&self, line: &Line, width: usize) -> (Vec<Cell>, Vec<(bool, usize)>) {
         let mut new_cells = Vec::new();
         let mut rows = Vec::new();
         let mut current_col = 0;
+        let text = text_len(line);
 
-        for lc in line {
+        for (index, lc) in line.iter().enumerate() {
             let char_width = lc.cell.width();
             if current_col + char_width > width {
+                if index >= text {
+                    break;
+                }
                 rows.push((true, current_col));
                 while current_col < width {
                     new_cells.push(Cell::default());
@@ -679,7 +684,7 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
     // The columns before the cell at `col`; a wide cell that does not fit
     // leaves `col` short of them at the row's end.
     let mut columns = 0;
-    for lc in line {
+    for lc in &line[..text_len(line)] {
         let char_width = lc.cell.width();
         if col + char_width > width {
             row += 1;
@@ -692,6 +697,14 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
         col += char_width;
     }
     (row, col + logical_col.saturating_sub(columns))
+}
+
+/// How many leading cells of `line` are its text. The rest are blanks that
+/// carry only colours: they are kept, but never start a row of their own.
+fn text_len(line: &[LogicalCell]) -> usize {
+    line.iter()
+        .rposition(|lc| lc.cell.c != ' ' || !lc.cell.is_empty() || lc.cell.has_combining_chars())
+        .map_or(0, |last| last + 1)
 }
 
 /// One non-spacer cell of a logical line during a reflow, with the border
