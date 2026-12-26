@@ -2366,3 +2366,22 @@ fn dynamic_color_reset_restores_the_hosts_colors_or_the_built_ins() {
     themed.process(reset);
     assert_eq!(colors(&themed), theme);
 }
+
+/// The command of the `command_executed` event and of the output zone after
+/// `133;C` with the given tail, following a command named "earlier".
+fn command_after(tail: &str) -> Option<String> {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b]133;C;earlier\x07\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07\r\n");
+    term.process(format!("\x1b]133;C{tail}\x07").as_bytes());
+    let command = term.shell_integration().command().map(str::to_string);
+    let zone = term.get_zones().last().unwrap().command.clone();
+    assert_eq!(zone, command, "{tail:?}");
+    command
+}
+
+/// R3-041: an empty command text is "no command", not the earlier one.
+#[test]
+fn osc133_c_with_empty_text_clears_the_command() {
+    assert_eq!(command_after(";"), None);
+    assert_eq!(command_after(";   "), None);
+}

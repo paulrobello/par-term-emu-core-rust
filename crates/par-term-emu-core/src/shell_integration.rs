@@ -62,6 +62,11 @@ impl ShellIntegration {
         self.current_command = Some(command);
     }
 
+    /// Forget the current command
+    pub(crate) fn clear_command(&mut self) {
+        self.current_command = None;
+    }
+
     /// Get the current command
     pub fn command(&self) -> Option<&str> {
         self.current_command.as_deref()
