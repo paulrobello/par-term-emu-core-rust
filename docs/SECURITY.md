@@ -1612,6 +1612,7 @@ sections; the numbers live here.
 | `MAX_PROJECT_LEN` | 128 | `crates/par-mux/src/mux/agent/host_probe.rs:287` | Bytes of project name the host probe serves for one pane cwd. |
 | `MAX_PLUGIN_BYTES` | 256 MiB | `crates/par-mux/src/mux/agent/plugins.rs:698` | Bytes one plugin install copies into the state dir. |
 | `MAX_PLUGIN_ENTRIES` | 10,000 | `crates/par-mux/src/mux/agent/plugins.rs:700` | Files and directories one plugin install copies. |
+| `MAX_HOST_OSC` | 4,096 | `crates/par-mux/src/mux/attach/reporting.rs:27` | Bytes of one OSC the record reads; a longer one is skipped. |
 | `MAX_REPLY_LINE_BYTES` | 4 MiB | `crates/par-mux/src/mux/client.rs:36` | Bytes accumulated from one daemon reply or notification line before the client closes the connection. |
 | `CLIENT_NOTIFICATION_QUEUE_BYTES` | 8 MiB | `crates/par-mux/src/mux/client.rs:48` | Bytes of parsed daemon notifications queued for a client's consumer before the reader closes the connection. |
 | `MIN_NOTIFICATION_BYTES` | 16 | `crates/par-mux/src/mux/client.rs:56` | Smallest per-item size credited by the client notification queue's byte ledger (daemon `MIN_BROADCAST_LINE_BYTES` parity). |
@@ -1622,7 +1623,7 @@ sections; the numbers live here.
 | `MAX_CLIENT_ROWS` | 500 | `crates/par-mux/src/mux/command/mod.rs:1061` | Rows a par-mux client may report or request for a window grid (`refresh-client -C`, `new-session -y`, `resize-pane -y`). |
 | `MAX_CELL_PIXELS` | 512 | `crates/par-mux/src/mux/command/mod.rs:1063` | Pixels per cell axis a par-mux client may report (`refresh-client -p`). |
 | `MAX_SCROLLBACK_LINES` | 1,000,000 | `crates/par-mux/src/mux/config/resolve.rs:108` | Scrollback lines one pane may be configured to keep. |
-| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:357` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
+| `STALLED_AFTER_MS` | 300,000 | `crates/par-mux/src/mux/dispatch/client.rs:380` | Milliseconds of no output, report, or agent progress before a working agent reads stalled. |
 | `EVENT_RING_CAPACITY` | 1,024 | `crates/par-mux/src/mux/events.rs:27` | Lifecycle events retained by the daemon's replay ring. |
 | `MAX_REPORT_VALUE_LEN` | 4,096 | `crates/par-mux/src/mux/hooks/mod.rs:197` | Bytes accepted for one hook or agent report value sent from a pane. |
 | `MAX_REPORT_SOURCES` | 32 | `crates/par-mux/src/mux/hooks/mod.rs:199` | Report `source` tags one pane holds sequence stamps for; a new one past it is refused. |
@@ -1657,12 +1658,12 @@ sections; the numbers live here.
 | `MAX_KITTY_PAYLOAD_BYTES` | 64 MiB | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:20` | Decoded bytes the kitty transmissions open at once may hold in |
 | `MAX_KITTY_DECOMPRESSED_BYTES` | `MAX_IMAGE_PIXELS * 4` | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:29` | Upper bound on one kitty zlib stream's decompressed output |
 | `MAX_OPEN_KITTY_TRANSMISSIONS` | 8 | `crates/par-term-emu-core/src/graphics/kitty/mod.rs:35` | Chunked transmissions a terminal holds open at once, keyed by image |
-| `MAX_IMAGE_DIMENSION` | 16 KiB | `crates/par-term-emu-core/src/graphics/mod.rs:49` | Width or height accepted for a graphic decoded from a protocol payload. |
-| `MAX_PLACEMENT_LINE_FEEDS` | 1,024 | `crates/par-term-emu-core/src/graphics/mod.rs:52` | Line feeds one image placement may move the cursor (RC-001). |
-| `MAX_IMAGE_PIXELS` | 67,108,864 | `crates/par-term-emu-core/src/graphics/mod.rs:59` | Total pixels accepted for a graphic decoded from a protocol payload. |
-| `DEFAULT_MAX_GRAPHICS_MEMORY_BYTES` | 256 MiB | `crates/par-term-emu-core/src/graphics/mod.rs:67` | Bytes of decoded kitty image and animation-frame pixels retained store-wide. |
-| `MAX_KITTY_IMAGES` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:72` | Kitty image IDs (stored images plus animations) retained store-wide. |
-| `MAX_VIRTUAL_PLACEMENTS` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:77` | Distinct kitty virtual placements retained from escape payloads. |
+| `MAX_IMAGE_DIMENSION` | 16 KiB | `crates/par-term-emu-core/src/graphics/mod.rs:50` | Width or height accepted for a graphic decoded from a protocol payload. |
+| `MAX_PLACEMENT_LINE_FEEDS` | 1,024 | `crates/par-term-emu-core/src/graphics/mod.rs:53` | Line feeds one image placement may move the cursor (RC-001). |
+| `MAX_IMAGE_PIXELS` | 67,108,864 | `crates/par-term-emu-core/src/graphics/mod.rs:60` | Total pixels accepted for a graphic decoded from a protocol payload. |
+| `DEFAULT_MAX_GRAPHICS_MEMORY_BYTES` | 256 MiB | `crates/par-term-emu-core/src/graphics/mod.rs:68` | Bytes of decoded kitty image and animation-frame pixels retained store-wide. |
+| `MAX_KITTY_IMAGES` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:73` | Kitty image IDs (stored images plus animations) retained store-wide. |
+| `MAX_VIRTUAL_PLACEMENTS` | 4,096 | `crates/par-term-emu-core/src/graphics/mod.rs:78` | Distinct kitty virtual placements retained from escape payloads. |
 | `MAX_EVICTED_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:11` | Evicted zones buffered per grid before they become events. |
 | `MAX_ZONES` | 10,000 | `crates/par-term-emu-core/src/grid/zone.rs:14` | Command zones kept per screen; the oldest tenth is dropped at the cap. |
 | `SIXEL_HARD_MAX_WIDTH` | 4 KiB | `crates/par-term-emu-core/src/sixel.rs:25` | Hard ceiling on sixel raster width from payload geometry or user config. |
@@ -1681,8 +1682,8 @@ sections; the numbers live here.
 | `DEFAULT_MAX_TRANSFER_SIZE` | 50 MiB | `crates/par-term-emu-core/src/terminal/file_transfer.rs:160` | Bytes accepted for one file-transfer payload. |
 | `DEFAULT_MAX_COMPLETED` | 32 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:164` | Completed transfers retained from client file-transfer requests. |
 | `DEFAULT_MAX_ACTIVE_TRANSFERS` | 8 | `crates/par-term-emu-core/src/terminal/file_transfer.rs:168` | Concurrent in-progress downloads from client file-transfer requests. |
-| `MAX_RESPONSE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/mod.rs:104` | Undrained device-query response bytes retained from processed output. |
-| `MAX_CLIPBOARD_CONTENT_SIZE` | 10 MiB | `crates/par-term-emu-core/src/terminal/mod.rs:173` | Clipboard content bytes accepted from an OSC 52 sequence. |
+| `MAX_RESPONSE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/mod.rs:106` | Undrained device-query response bytes retained from processed output. |
+| `MAX_CLIPBOARD_CONTENT_SIZE` | 10 MiB | `crates/par-term-emu-core/src/terminal/mod.rs:175` | Clipboard content bytes accepted from an OSC 52 sequence. |
 | `MAX_BOOKMARKS` | 1,000 | `crates/par-term-emu-core/src/terminal/semantic_snapshot.rs:194` | Bookmark entries retained for one terminal session. |
 | `MAX_DCS_BUFFER` | 65,536 | `crates/par-term-emu-core/src/terminal/sequences/dcs/mod.rs:72` | Payload bytes accumulated for one DCS sequence from terminal output. |
 | `MAX_SIXEL_DIMENSION` | 16 KiB | `crates/par-term-emu-core/src/terminal/sequences/dcs/sixel.rs:12` | Width or height accepted for a sixel raster declared in a DCS payload. |
@@ -1703,10 +1704,10 @@ sections; the numbers live here.
 | `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1504` | Distinct user variables (OSC 1337 SetUserVar) kept. |
 | `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1507` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
-| `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:89` | Combining characters kept in one cell; further ones are dropped. |
-| `MAX_ARCHIVE_BYTES` | 50 MiB | `src/bin/streaming_server/frontend_download.rs:34` | Bytes accepted from a downloaded web-frontend archive response. |
-| `MAX_SIDECAR_BYTES` | 1 KiB | `src/bin/streaming_server/frontend_download.rs:71` | Bytes accepted from a `.sha256` checksum sidecar response (SEC-203). |
-| `MAX_SIGNATURE_BYTES` | 4 KiB | `src/bin/streaming_server/frontend_download.rs:166` | Bytes accepted from a `.minisig` detached-signature sidecar (SEC-001). |
+| `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:93` | Combining characters kept in one cell; further ones are dropped. |
+| `MAX_ARCHIVE_BYTES` | 50 MiB | `src/bin/streaming_server/frontend_download.rs:35` | Bytes accepted from a downloaded web-frontend archive response. |
+| `MAX_SIDECAR_BYTES` | 1 KiB | `src/bin/streaming_server/frontend_download.rs:72` | Bytes accepted from a `.sha256` checksum sidecar response (SEC-203). |
+| `MAX_SIGNATURE_BYTES` | 4 KiB | `src/bin/streaming_server/frontend_download.rs:167` | Bytes accepted from a `.minisig` detached-signature sidecar (SEC-001). |
 | `MAX_DECOMPRESSED_SIZE` | 9 MiB | `src/streaming/proto.rs:45` | Decompressed bytes accepted from one zlib-compressed streaming frame. |
 | `MAX_INLINE_IMAGE_BYTES` | 8 MiB | `src/streaming/protocol/common.rs:174` | Image bytes accepted in one InlineImage streaming frame. |
 | `MAX_UPLOAD_CHUNK_BYTES` | 64 KiB | `src/streaming/protocol/common.rs:183` | Bytes accepted in one UploadChunk message payload from a streaming client. |
@@ -1719,8 +1720,8 @@ sections; the numbers live here.
 | `MAX_ROWS` | 500 | `src/streaming/server/mod.rs:106` | Rows a streaming client may request for its terminal. |
 | `MAX_SEND_STALL_SECS` | 60 | `src/streaming/server/stall.rs:13` | Seconds a send to a viewer may go without the socket accepting a byte. |
 | `MAX_SOCKET_WRITE` | 65,536 | `src/streaming/server/stall.rs:22` | Bytes handed to a viewer's socket in one write. |
-| `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:53` | Bytes of a request head read ahead of the WebSocket handshake. |
-| `MAX_HEAD_READS` | 512 | `src/streaming/server/verify.rs:56` | Reads that request head may arrive in. |
+| `MAX_HEAD_BYTES` | 64 KiB | `src/streaming/server/verify.rs:63` | Bytes of a request head read ahead of the WebSocket handshake. |
+| `MAX_HEAD_READS` | 512 | `src/streaming/server/verify.rs:66` | Reads that request head may arrive in. |
 | `MAX_CELL_BORDER_FEATURES_BYTES` | `crate::cell_borders::MAX_CELL_BORDER_PAYLOAD_BYTES` | `src/streaming/session.rs:29` | Bytes of a cell_border_support feature list the server parses. |
 | `MAX_QUEUED_INPUT_BYTES` | 4 MiB | `src/streaming/session.rs:49` | Client input bytes queued per session pending write to the PTY. |
 | `MAX_CONNECT_REPLAY_FRAMES` | 24 | `src/streaming/session.rs:58` | Graphics frames replayed to one client in the connect handshake. |

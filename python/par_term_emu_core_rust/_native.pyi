@@ -2070,6 +2070,9 @@ class PtyTerminal:
     def read_coprocess_errors(self, coprocess_id: Any) -> list[str]:
         """Read buffered stderr output from a coprocess (drains the buffer)
 
+        Terminal output dropped because the coprocess was not reading its
+        stdin is reported here too, as one line with the byte count.
+
         Args:
             coprocess_id: ID of the coprocess
 
@@ -2233,7 +2236,8 @@ class PtyTerminal:
             format: Image format ("png", "jpeg", "svg", "bmp"). Default: "png"
             font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             font_size: Font size in pixels. Default: 14.0
-            include_scrollback: Include scrollback buffer. Default: False
+            include_scrollback: Draw the scrollback above the view, oldest
+                line first; the image grows with it. Default: False
             padding: Padding around content in pixels. Default: 10
             quality: JPEG quality (1-100). Default: 90
             render_cursor: Render cursor in screenshot. Default: False
@@ -2257,8 +2261,10 @@ class PtyTerminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
         """
     def screenshot_config(self, config: Any, scrollback_offset: Any = 0) -> Any:
@@ -2277,8 +2283,10 @@ class PtyTerminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
         """
     def screenshot_to_file(
@@ -2311,7 +2319,8 @@ class PtyTerminal:
             format: Image format (optional, auto-detected from extension)
             font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             font_size: Font size in pixels. Default: 14.0
-            include_scrollback: Include scrollback buffer. Default: False
+            include_scrollback: Draw the scrollback above the view, oldest
+                line first; the image grows with it. Default: False
             padding: Padding around content in pixels. Default: 10
             quality: JPEG quality (1-100). Default: 90
             render_cursor: Render cursor in screenshot. Default: False
@@ -2335,8 +2344,10 @@ class PtyTerminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
             OSError: If the file cannot be written
         """
@@ -2347,8 +2358,10 @@ class PtyTerminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
             OSError: If the file cannot be written
         """
@@ -2807,6 +2820,14 @@ class PtyTerminal:
     ) -> Any:
         """Spawn a process with the specified command and arguments
 
+        A new program on the same terminal starts with a clean parser: an
+        escape sequence or synchronized update the previous one left open is
+        ended. The screen, scrollback, modes and character sets stay.
+
+        Raises ``RuntimeError`` when the command cannot be run, including a
+        script whose ``#!`` interpreter is missing and arguments over the
+        kernel's limit.
+
         Args:
             command: The command to execute
             args: Optional list of command-line arguments
@@ -2839,7 +2860,7 @@ class PtyTerminal:
         is True) and its stdout is buffered for reading via read_from_coprocess().
         At most 1 MiB of output waits for a coprocess that reads slower than
         the terminal prints; past that, chunks are dropped (lines are cut at
-        the gap) and the drop is logged.
+        the gap) and :meth:`read_coprocess_errors` reports the byte count.
 
         Args:
             config: CoprocessConfig with command and options
@@ -2960,6 +2981,9 @@ class PtyTerminal:
     def try_wait(self) -> Any:
         """Try to get the exit status without blocking
 
+        Where the host ignores SIGCHLD or reaps the child itself, the status
+        is lost and ``wait()`` and ``try_wait()`` report 0.
+
         Returns:
             Exit code if the process has exited, None otherwise
 
@@ -3027,7 +3051,9 @@ class PtyTerminal:
             needle: The text to wait for
             timeout: Maximum seconds to block (default 5.0)
             scrollback: Also search scrollback history (default ``False`` —
-                only the visible screen is searched)
+                only the visible screen is searched). History and screen are
+                searched in printed order with wrapped lines joined, as
+                ``export_text()`` returns them
 
         Returns:
             ``True`` if the text appeared within the timeout.
@@ -3090,12 +3116,13 @@ class PtyTerminal:
     def write(self, data: Any) -> Any:
         """Write data to the PTY (send to the child process)
 
-        The bytes are enqueued for a background writer thread and reach the
-        tty in FIFO order; this call blocks only on the queue's backpressure
-        window (16 chunks), never on the tty round trip. The GIL is
-        released while the enqueue blocks, so other Python threads keep
-        running. A tty write failure is latched sticky and reported by a
-        later `write` call.
+        The bytes are enqueued for a background writer thread and reach the tty
+        in FIFO order; this call blocks only on the queue's backpressure window
+        (16 chunks), never on the tty round trip. The GIL is released while the
+        enqueue blocks, so other Python threads keep running, and signal
+        handlers run: a ``KeyboardInterrupt`` raised out of a blocked write
+        means none of that call's data was queued. A tty write failure is
+        latched sticky and reported by a later `write` call.
 
         Args:
             data: Bytes to write
@@ -7792,7 +7819,8 @@ class Terminal:
             format: Image format ("png", "jpeg", "svg", "bmp"). Default: "png"
             font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             font_size: Font size in pixels. Default: 14.0
-            include_scrollback: Include scrollback buffer. Default: False
+            include_scrollback: Draw the scrollback above the view, oldest
+                line first; the image grows with it. Default: False
             padding: Padding around content in pixels. Default: 10
             quality: JPEG quality (1-100). Default: 90
             render_cursor: Render cursor in screenshot. Default: False
@@ -7816,8 +7844,10 @@ class Terminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
         """
     def screenshot_config(self, config: Any, scrollback_offset: Any = 0) -> Any:
@@ -7836,8 +7866,10 @@ class Terminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
         """
     def screenshot_to_file(
@@ -7870,7 +7902,8 @@ class Terminal:
             format: Image format (optional, auto-detected from extension)
             font_path: Path to TTF/OTF font file. Default: None (use embedded JetBrains Mono)
             font_size: Font size in pixels. Default: 14.0
-            include_scrollback: Include scrollback buffer. Default: False
+            include_scrollback: Draw the scrollback above the view, oldest
+                line first; the image grows with it. Default: False
             padding: Padding around content in pixels. Default: 10
             quality: JPEG quality (1-100). Default: 90
             render_cursor: Render cursor in screenshot. Default: False
@@ -7894,8 +7927,10 @@ class Terminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
             OSError: If the file cannot be written
         """
@@ -7906,8 +7941,10 @@ class Terminal:
 
         Raises:
             ValueError: If a setting is out of range (font_size 1-512, line and
-                character multipliers 0.1-10, padding up to 4096, and 100
-                million pixels for raster formats) or a name is not recognized
+                character multipliers 0.1-10, padding up to 4096, 100 million
+                pixels for raster formats and for SVG with include_scrollback,
+                and 65,535 pixels per side for JPEG) or a name is not
+                recognized
             RuntimeError: If rendering fails
             OSError: If the file cannot be written
         """
@@ -9717,6 +9754,9 @@ def encode_client_message(message_type: Any, **kwargs: Any) -> bytes:
     Raises:
         RuntimeError: If the type is unknown, encoding fails, or the
             streaming feature is not enabled
+        ValueError: If an integer is out of range for its field, a keyword is
+            not one of the type's fields, or the message is too large to
+            decode
 
     Example:
         ```python
@@ -9740,6 +9780,9 @@ def encode_server_message(message_type: Any, **kwargs: Any) -> bytes:
     Raises:
         RuntimeError: If the type is unknown, encoding fails, or the
             streaming feature is not enabled
+        ValueError: If an integer is out of range for its field, a keyword is
+            not one of the type's fields, or the message is too large to
+            decode
 
     Example:
         ```python
