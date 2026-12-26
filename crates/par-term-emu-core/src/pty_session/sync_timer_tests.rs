@@ -284,3 +284,21 @@ fn an_owed_marker_does_not_cut_into_a_new_update() {
     }
     assert_eq!(copy.content(), session.content());
 }
+
+/// R3-086: a recording holds the release, so a replay ends on the same screen.
+#[test]
+fn a_recording_holds_the_release_of_an_abandoned_update() {
+    let (session, feed, chunks) = fed_session();
+    session.terminal().write().start_recording(None);
+    feed.send(b"GO\x1b[?2026hHELD").unwrap();
+    next(&chunks);
+    assert_eq!(next(&chunks), b"\x1b[?2026l");
+
+    let recording = session.terminal().write().stop_recording().unwrap();
+    let mut replay = crate::terminal::Terminal::new(80, 24);
+    for event in &recording.events {
+        replay.process(&event.data);
+    }
+    assert_eq!(replay.content(), session.content());
+    assert!(!replay.synchronized_updates());
+}

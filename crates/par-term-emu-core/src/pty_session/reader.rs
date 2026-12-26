@@ -272,7 +272,10 @@ impl Applier {
                     held_until.is_none() && whole && open.is_empty()
                 };
                 if fits {
-                    forward.to_mut().extend(term.update_release_bytes());
+                    let marker = term.update_release_bytes();
+                    // A replay sees no timer either.
+                    term.record_output(&marker);
+                    forward.to_mut().extend(marker);
                     delivery.marker_owed = false;
                 }
             }
