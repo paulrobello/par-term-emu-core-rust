@@ -3641,9 +3641,20 @@ fn a_child_reaped_elsewhere_counts_as_exited() {
     let mut session = reaped_elsewhere();
     session.resize(50, 10).expect("resize");
     assert_eq!(session.signals_sent.load(Ordering::SeqCst), 0);
+    // Nothing on the session observed this exit, so `spawn()` accepts a new
+    // child only once the reader has seen the end of the output.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while session.is_running() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reader did not see the end of the output"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     session
         .spawn("/bin/sh", &["-c", "exec sleep 30"])
         .expect("respawn");
+    assert_eq!(session.signals_sent.load(Ordering::SeqCst), 0);
     session.kill().expect("kill");
 }
 
