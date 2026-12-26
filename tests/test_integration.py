@@ -66,7 +66,7 @@ class TestFeatureIntegration:
         # Mode 47: switch to alt screen without clearing it
         term.process_str("\x1b[?47h")
         assert term.is_alt_screen_active()
-        term.process_str("alt47")
+        term.process_str("\x1b[Halt47")
         term.process_str("\x1b[?47l")
         assert not term.is_alt_screen_active()
         assert "primary" in term.get_line(0)

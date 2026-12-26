@@ -22,20 +22,32 @@ impl Terminal {
         self.alt_screen_active
     }
 
-    /// Switch to alternate screen
+    /// Switch to alternate screen. It gets back the cursor position it was
+    /// left with, as mode 1049 and the screen API do.
     pub fn use_alt_screen(&mut self) {
-        self.enter_alt_screen(true);
+        if !self.alt_screen_active {
+            let kept = self.alt_cursor;
+            self.enter_alt_screen(true);
+            (self.cursor.col, self.cursor.row) = (kept.col, kept.row);
+        }
     }
 
-    /// Switch to primary screen
+    /// Switch to primary screen, bringing back the cursor position it had
+    /// when it was left.
     pub fn use_primary_screen(&mut self) {
-        self.exit_alt_screen(false);
+        if self.alt_screen_active {
+            let kept = self.alt_cursor;
+            self.exit_alt_screen(false);
+            (self.cursor.col, self.cursor.row) = (kept.col, kept.row);
+        }
     }
 
     /// Enter the alternate screen buffer (DECSET 47/1047/1049).
     /// `clear_alt` blanks the alternate grid on entry (1047/1049); mode 47
-    /// preserves the alternate screen's prior contents. No-op when already
-    /// on the alternate screen — xterm does not nest alt screens.
+    /// preserves the alternate screen's prior contents. The cursor is shared
+    /// and stays put (modes 47/1047); `alt_cursor` records where this screen
+    /// was left. No-op when already on the alternate screen — xterm does not
+    /// nest alt screens.
     pub(super) fn enter_alt_screen(&mut self, clear_alt: bool) {
         if !self.alt_screen_active {
             // Pending trigger rows index the primary grid; scan them before
@@ -46,17 +58,12 @@ impl Terminal {
             // Parser-driven switches clear it per dispatch (xterm).
             self.charset_state.rep_char = None;
             debug::log_screen_switch(true, "use_alt_screen");
-            // Save current (primary) cursor position before switching
-            let primary_cursor = self.cursor;
+            self.alt_cursor = self.cursor;
             self.alt_screen_active = true;
             self.graphics
                 .graphics_store
                 .set_active_buffer(PlacementBuffer::Alternate);
             self.pending_wrap = false;
-            // Restore alternate screen cursor (or use saved position)
-            (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
-            // Save primary cursor for when we switch back
-            self.alt_cursor = primary_cursor;
             if clear_alt {
                 // Clear the alternate screen buffer to ensure it starts blank
                 self.clear_alternate_screen();
@@ -88,17 +95,12 @@ impl Terminal {
             if clear_alt {
                 self.clear_alternate_screen();
             }
-            // Save current (alternate) cursor position before switching
-            let alt_cursor = self.cursor;
+            self.alt_cursor = self.cursor;
             self.alt_screen_active = false;
             self.graphics
                 .graphics_store
                 .set_active_buffer(PlacementBuffer::Primary);
             self.pending_wrap = false;
-            // Restore primary cursor
-            (self.cursor.col, self.cursor.row) = (self.alt_cursor.col, self.alt_cursor.row);
-            // Save alternate cursor for when we switch back
-            self.alt_cursor = alt_cursor;
             self.invalidate_visible_screen();
             // Reset keyboard protocol flags when exiting alternate screen
             // TUI apps may enable Kitty keyboard protocol and fail to disable it on exit

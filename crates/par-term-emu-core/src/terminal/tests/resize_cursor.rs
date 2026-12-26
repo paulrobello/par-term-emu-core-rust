@@ -259,7 +259,7 @@ fn the_saved_cursor_follows_its_line_too() {
 fn a_cursor_saved_on_the_alternate_screen_stays_where_it_was_saved() {
     let mut term = Terminal::with_scrollback(10, 5, 100);
     term.process(b"abcdefghijklmn\r\n$ ");
-    term.process(b"\x1b[?1047hxy\x1b[5;4H\x1b7");
+    term.process(b"\x1b[?1047h\x1b[Hxy\x1b[5;4H\x1b7");
     term.resize(20, 5);
     term.process(b"\x1b8Z");
     assert_eq!(screen(term.active_grid()), ["xy", "", "", "", "   Z"]);

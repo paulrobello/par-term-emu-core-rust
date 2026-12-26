@@ -8,7 +8,7 @@ fn styles_become_spans_and_the_flag_adds_a_document() {
     term.process(b"\x1b[31mred\x1b[0m \x1b[1;3;4;9mbold\x1b[0m\r\n<a&b> \x1b[38;2;1;2;3;48;5;21mX\x1b[0m");
     let body = term.export_html(false);
     assert!(
-        body.contains("<span style=\"color: #800000\">red</span>"),
+        body.contains("<span style=\"color: #b43c2a\">red</span>"),
         "{body}"
     );
     assert!(body.contains("font-weight: bold"), "{body}");
@@ -33,7 +33,7 @@ fn reverse_video_swaps_the_default_colours() {
     term.process(b"\x1b[7mR\x1b[0m\x1b[44m  ");
     let body = term.export_html(false);
     assert!(
-        body.contains("color: #000000; background-color: #c0c0c0\">R</span>"),
+        body.contains("color: #14191e; background-color: #e5e5e5\">R</span>"),
         "{body}"
     );
     // Trailing blanks with a background stay.

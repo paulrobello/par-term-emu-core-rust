@@ -329,7 +329,7 @@ fn test_private_mode_47_alt_screen() {
     // Mode 47: switch to alt screen, no clear, no cursor save
     term.process(b"\x1b[?47h");
     assert!(term.alt_screen_active);
-    term.process(b"alt47");
+    term.process(b"\x1b[Halt47");
 
     // Switch back; primary content intact
     term.process(b"\x1b[?47l");
