@@ -731,7 +731,7 @@ impl Terminal {
             return true;
         }
 
-        // Check if previous cell has ZWJ - if so, this char is part of ZWJ sequence
+        // Check if the previous cell ends in a ZWJ - if so, this char is part of ZWJ sequence
         // and should be added as combining character (e.g., 👨 + ZWJ + 💻 = 👨‍💻).
         // With per-code-point widths an emoji after a ZWJ takes its own cells.
         if role != AttachRole::ZwjContinuation {
@@ -739,11 +739,15 @@ impl Terminal {
         }
 
         if let Some((target_col, target_row)) = self.last_written_cell(cols) {
-            // Check if target cell has ZWJ in combining chars
-            let continues_zwj = self
-                .active_grid()
-                .get(target_col, target_row)
-                .is_some_and(|cell| cell.combining_has('\u{200D}'));
+            // Only a ZWJ that ends the cell joins: an earlier one already
+            // has its continuation.
+            let continues_zwj =
+                self.active_grid()
+                    .get(target_col, target_row)
+                    .is_some_and(|cell| {
+                        cell.combining_has('\u{200D}')
+                            && cell.combining().last() == Some(&'\u{200D}')
+                    });
             if !continues_zwj {
                 return false;
             }
@@ -1043,6 +1047,28 @@ mod tests {
             "\u{0e01}\u{0e34}"
         );
         assert_eq!(term.active_grid().get(0, 1).unwrap().c, 'b');
+    }
+
+    /// R3-045: only a ZWJ that ends the previous cell joins the next emoji.
+    #[test]
+    fn emoji_after_a_zwj_sequence_takes_its_own_cell() {
+        for (sample, col) in [
+            ("\u{1F468}\u{200D}\u{1F469}\u{1F44B}X", 5),
+            ("\u{1F469}\u{200D}\u{1F4BB}\u{1F44D}X", 5),
+            ("\u{2764}\u{FE0F}\u{200D}\u{1F525}\u{1F44D}X", 5),
+            (
+                "\u{1F468}\u{200D}\u{1F469}\u{1F468}\u{200D}\u{1F469}\u{1F468}\u{200D}\u{1F469}X",
+                7,
+            ),
+        ] {
+            let mut term = Terminal::new(20, 2);
+            term.process(sample.as_bytes());
+            assert_eq!(term.cursor.col, col, "{sample:?}");
+        }
+        // A skin tone between the ZWJ sequence's members still continues it.
+        let mut term = Terminal::new(20, 2);
+        term.process("\u{1F468}\u{1F3FD}\u{200D}\u{1F4BB}X".as_bytes());
+        assert_eq!(term.cursor.col, 3);
     }
 
     #[test]
