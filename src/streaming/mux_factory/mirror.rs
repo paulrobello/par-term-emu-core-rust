@@ -1017,7 +1017,14 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
     }
     let (screen, graphics) = split_graphics_seed(reply);
     let mut batches = Vec::new();
-    let (ingested, chunk) = {
+    // Taken before the terminal is locked.
+    let pane_label = link.pane_label();
+    let session = link
+        .session
+        .read()
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade);
+    let (images, chunk) = {
         let mut term = link.terminal.write();
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
@@ -1046,20 +1053,27 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         let tabs = default_tab_stops(cols);
         let restore = trim_history(term.export_screen_restore_sequence(), screen_frame_budget());
         let push = format!("\x1bc{tabs}{restore}{kept}");
-        (ingested, chunk_for(link, push.as_bytes(), None))
-    };
-    {
-        let pane_label = format!("pane-{}", link.pane());
-        let mut map = link.graphics_panes.lock();
-        map.retain(|id, _| ingested.contains(id));
-        for id in &ingested {
-            map.insert(*id, pane_label.clone());
+        {
+            // Before the replay, which reads each frame's pane from it.
+            let mut map = link.graphics_panes.lock();
+            map.retain(|id, _| ingested.contains(id));
+            for id in &ingested {
+                map.insert(*id, pane_label.clone());
+            }
         }
-    }
+        // The reset drops the viewers' images.
+        let images = session.map_or_else(Vec::new, |session| {
+            session.graphics_replay(&term, usize::MAX)
+        });
+        (images, chunk_for(link, push.as_bytes(), None))
+    };
     for batch in batches {
         batch.deliver();
     }
     send_chunk(link, chunk);
+    for image in images.into_iter().rev() {
+        send_chunk(link, OutputChunk::event(ServerMessage::from(image)));
+    }
 }
 
 /// Re-seed the mirror in place after `%pane-respawned`: the daemon gave
@@ -1661,6 +1675,41 @@ mod retarget_tests {
             assert_eq!(term.default_bg(), Color::Rgb(7, 8, 9), "{who}");
             assert_eq!(term.cursor_color(), Color::Rgb(10, 11, 12), "{who}");
         }
+    }
+
+    /// s3-02: the reset drops the viewers' images, so the re-seed sends them
+    /// again, behind the screen.
+    #[test]
+    fn a_resize_seed_that_resets_viewers_sends_the_images_again() {
+        let link = buffering_link();
+        let server = Arc::new(StreamingServer::new(
+            Arc::clone(&link.terminal),
+            "127.0.0.1:0".to_string(),
+        ));
+        let session = server.get_session("default").expect("session");
+        *session.graphics_panes.write() = Some(Arc::clone(&link.graphics_panes));
+        *link.session.write() = Some(Arc::downgrade(&session));
+        let reply = [
+            "\x1b[Hseed",
+            "%graphics-begin",
+            "%gfx 5 0 0 1 1 AQIDBA==",
+            "%graphics-end",
+        ]
+        .map(str::to_string);
+        apply_resize_seed(&link, &reply, 2);
+        let Sink::Buffering(chunks) = &*link.sink.lock() else {
+            panic!("buffering sink");
+        };
+        let after_reset: Vec<_> = chunks
+            .iter()
+            .skip_while(|chunk| !chunk.data.starts_with("\x1bc"))
+            .filter_map(|chunk| chunk.event.as_deref())
+            .collect();
+        let [ServerMessage::InlineImage { image_id, pane, .. }] = after_reset[..] else {
+            panic!("one frame behind the reset, got {after_reset:?}");
+        };
+        assert_eq!(*image_id, SEED_GRAPHICS_ID_OFFSET + 5);
+        assert_eq!(pane.as_deref(), Some("pane-1"));
     }
 
     /// Either side may hold less history; a resize alone is then no difference.
