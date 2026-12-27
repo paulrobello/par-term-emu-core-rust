@@ -691,6 +691,49 @@ async fn a_viewer_that_stops_reading_is_dropped() {
     }
 }
 
+/// s3-01: a socket takes more only after much of its buffer has drained, so a
+/// slow viewer can leave it accepting nothing for longer than the limit while
+/// it reads all along.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_viewer_that_keeps_reading_stays() {
+    // A limit of 10 s.
+    let running = start(|c| c.keepalive_interval = 1);
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.set_recv_buffer_size(32 * 1024).expect("buffer");
+    let stream = socket
+        .connect(([127, 0, 0, 1], running.port).into())
+        .await
+        .expect("connect");
+    let url = format!("ws://127.0.0.1:{}/ws", running.port);
+    let (mut ws, _) = tokio_tungstenite::client_async(url, stream)
+        .await
+        .expect("upgrade");
+    settles_at(&running.server, 1, Duration::from_secs(5)).await;
+
+    let server = Arc::clone(&running.server);
+    let output = tokio::spawn(async move {
+        let data = noise(10_000);
+        loop {
+            server.broadcast(ServerMessage::output(data.clone()));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    // About 50 kB/s, past three limits.
+    let until = tokio::time::Instant::now() + Duration::from_secs(32);
+    while tokio::time::Instant::now() < until {
+        let mut read = 0;
+        while read < 10_000 {
+            let message = ws.next().await.expect("open").expect("no reset");
+            assert!(!message.is_close(), "closed: {message:?}");
+            read += message.len();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    output.abort();
+    assert_eq!(running.server.default_session().unwrap().client_count(), 1);
+}
+
 /// STREAMCONN-03: shutdown must not wait for the peer to read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_ends_a_viewer_that_stopped_reading() {

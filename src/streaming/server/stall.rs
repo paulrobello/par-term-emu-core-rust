@@ -1,5 +1,5 @@
-//! The bound on sends to a viewer: a send that makes no progress on the
-//! socket ends the connection. A viewer that is slow but still reading keeps
+//! The bound on sends to a viewer: a send during which the peer takes no more
+//! bytes ends the connection. A viewer that is slow but still reading keeps
 //! resetting it.
 
 use super::*;
@@ -39,6 +39,18 @@ pub(super) struct Progress(
 impl Progress {
     pub(super) fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
+    }
+
+    /// The bytes the peer has acknowledged: those the socket accepted, less
+    /// what the kernel still holds. A full socket accepts more only after much
+    /// of its buffer has drained, so the accepted count alone stands still
+    /// while a slow peer reads. Where the kernel is not asked, or refuses,
+    /// this is the accepted count.
+    fn taken(&self) -> u64 {
+        // Read first: a write in between then lowers the result, never raises it.
+        let accepted = self.get();
+        let held = self.3.get().and_then(|&socket| unsent(socket));
+        accepted.saturating_sub(held.unwrap_or(0))
     }
 
     /// Note the connection's socket, for [`Self::linger`].
@@ -207,6 +219,38 @@ type RawHandle = std::os::fd::RawFd;
 #[cfg(windows)]
 type RawHandle = std::os::windows::io::RawSocket;
 
+/// The bytes `socket` has accepted and its peer has not acknowledged. A stale
+/// descriptor gives a wrong number or `None`, nothing worse.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn unsent(socket: RawHandle) -> Option<u64> {
+    let mut held: libc::c_int = 0;
+    // SAFETY: TIOCOUTQ writes one int through the pointer, which is valid.
+    let done = unsafe { libc::ioctl(socket, libc::TIOCOUTQ as _, &mut held) };
+    (done == 0).then(|| u64::try_from(held).ok()).flatten()
+}
+
+#[cfg(target_vendor = "apple")]
+fn unsent(socket: RawHandle) -> Option<u64> {
+    let mut held: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the value and its size are valid for the call to write.
+    let done = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::SOL_SOCKET,
+            libc::SO_NWRITE,
+            std::ptr::addr_of_mut!(held).cast(),
+            &mut size,
+        )
+    };
+    (done == 0).then(|| u64::try_from(held).ok()).flatten()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn unsent(_: RawHandle) -> Option<u64> {
+    None
+}
+
 /// The longest a closed connection's input is read and discarded, in all. It
 /// is inside [`SHUTDOWN_DRAIN`].
 const CLOSE_DRAIN: Duration = Duration::from_secs(1);
@@ -248,8 +292,8 @@ pub(super) fn send_stall_limit(keepalive_deadline: Option<Duration>) -> Duration
     })
 }
 
-/// Drive `send` while the socket keeps accepting bytes. `None` once it has
-/// accepted none for `limit`, or [`SHUTDOWN_DRAIN`] after a shutdown.
+/// Drive `send` while the peer keeps taking bytes. `None` once it has taken
+/// no more for `limit`, or [`SHUTDOWN_DRAIN`] after a shutdown.
 pub(super) async fn while_progressing<F: Future>(
     send: F,
     progress: &Progress,
@@ -258,7 +302,7 @@ pub(super) async fn while_progressing<F: Future>(
 ) -> Option<F::Output> {
     tokio::pin!(send);
     let sample = (limit / 4).min(Duration::from_millis(250));
-    let mut seen = progress.get();
+    let mut most = progress.taken();
     let mut moved = Instant::now();
     let mut shut_down = None;
     loop {
@@ -267,9 +311,10 @@ pub(super) async fn while_progressing<F: Future>(
             output = &mut send => return Some(output),
             _ = tokio::time::sleep(sample) => {}
         }
-        let now = progress.get();
-        if now != seen {
-            seen = now;
+        // Only a new high counts: a write and the query of it can be apart.
+        let now = progress.taken();
+        if now > most {
+            most = now;
             moved = Instant::now();
         }
         if shutdown.borrow().is_some() {
