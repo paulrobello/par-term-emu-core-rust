@@ -63,6 +63,8 @@ impl Session {
             self.emulator.feed(UPDATE_END);
         }
         self.emulator.feed(ABORT);
+        // What the filter held never reached the host.
+        self.border_queries = Default::default();
         write_host(ABORT);
         if synchronized {
             write_host(UPDATE_END);

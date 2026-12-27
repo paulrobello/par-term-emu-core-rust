@@ -14,6 +14,7 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
+use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
 use interprocess::TryClone as _;
@@ -349,6 +350,8 @@ struct HostRestore {
     /// reach a terminal: it says whether the pane moved the tab stops.
     shadow: Option<Terminal>,
     tabs_moved: bool,
+    /// What keeps the daemon's queries from the terminal.
+    filter: HostFilter,
 }
 
 /// A terminal that only follows modes. A temp-file image is read, and then
@@ -365,6 +368,7 @@ impl HostRestore {
             wrote: false,
             shadow: None,
             tabs_moved: false,
+            filter: HostFilter::default(),
         }
     }
 
@@ -375,6 +379,19 @@ impl HostRestore {
         self.shadow = Some(shadow_terminal(size.0.max(1).into(), size.1.max(1).into()));
         out.write_all(&crate::mux::host_reset::passthrough_host_reset(0, false))?;
         out.write_all(b"\x1b[2J\x1b[H")
+    }
+
+    /// Write the pane's bytes to a terminal. A control stream has no list of
+    /// the daemon's features, and the daemon that serves it answers the cell
+    /// border query.
+    fn pass(&mut self, bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
+        let target = Target {
+            rows: None,
+            cell_borders: true,
+        };
+        let written = out.write_all(&self.filter.feed(bytes, target).bytes);
+        self.follow(bytes);
+        written
     }
 
     /// Follow bytes written to the terminal.
@@ -397,6 +414,7 @@ impl HostRestore {
         }
         out.write_all(&self.reset())?;
         out.write_all(b"\x1b[2J\x1b[H")?;
+        self.filter = HostFilter::default();
         if let Some(shadow) = self.shadow.as_mut() {
             let (cols, rows) = shadow.size();
             *shadow = shadow_terminal(cols, rows);
@@ -638,22 +656,19 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 if options.no_seed {
                     Ok(())
                 } else if terminal {
-                    let written = host
-                        .seed(size, &mut stdout)
-                        .and_then(|()| stdout.write_all(&seed));
-                    host.follow(&seed);
-                    written
+                    host.seed(size, &mut stdout)
+                        .and_then(|()| host.pass(&seed, &mut stdout))
                 } else {
                     stdout.write_all(&seed)
                 }
             }
-            StreamEvent::Output(bytes) => {
-                let written = host
-                    .enter(terminal, &mut stdout)
-                    .and_then(|()| stdout.write_all(&bytes));
-                host.follow(&bytes);
-                written
-            }
+            StreamEvent::Output(bytes) => host.enter(terminal, &mut stdout).and_then(|()| {
+                if terminal {
+                    host.pass(&bytes, &mut stdout)
+                } else {
+                    stdout.write_all(&bytes)
+                }
+            }),
             StreamEvent::Reply { ok: false, body } => {
                 eprintln!("par-mux: {}", body.join(" "));
                 if !seeded {
@@ -792,6 +807,19 @@ mod tests {
     use super::*;
 
     /// The terminal the bytes go to reads a temp-file image itself.
+    #[test]
+    fn a_terminal_gets_no_query_the_daemon_answers() {
+        let mut host = HostRestore::new();
+        let mut out = Vec::new();
+        host.seed((80, 24), &mut out).expect("a seed");
+        out.clear();
+        for part in [&b"a\x1b[c\x1b[6"[..], b"nb\x1b]11;?\x07\x1b[r\x1b[999;1H"] {
+            host.pass(part, &mut out).expect("a write");
+        }
+        // No row below the pane: regions and moves are the pane's own.
+        assert_eq!(out, b"ab\x1b[r\x1b[999;1H");
+    }
+
     #[test]
     fn following_the_stream_leaves_a_temp_file_image_alone() {
         use base64::Engine as _;

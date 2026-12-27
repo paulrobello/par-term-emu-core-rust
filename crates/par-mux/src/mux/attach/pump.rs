@@ -163,9 +163,14 @@ impl Session {
             screen = [without_history(&whole).to_string()];
             &screen[..]
         };
-        let mut replay = passthrough_replay(body, cols, shadow_rows, reset_tabs);
-        replay.extend_from_slice(&keys);
-        replay.extend_from_slice(&returned);
+        let mut replay = passthrough_replay(&[], cols, shadow_rows, reset_tabs);
+        let mut pane_bytes = body.join("\n").into_bytes();
+        pane_bytes.extend_from_slice(&keys);
+        pane_bytes.extend_from_slice(&returned);
+        // The replay can end inside a sequence the next output completes, so
+        // it goes through the filter that output will.
+        let target = self.filter_target();
+        replay.extend_from_slice(&self.border_queries.feed(&pane_bytes, target).bytes);
         write_host(&replay);
     }
 
@@ -452,6 +457,20 @@ impl Session {
         }
     }
 
+    /// Probe replies that missed the launch deadline.
+    fn report_late_host_replies(&mut self, filter: &mut super::input::BorderProbeInput) {
+        let (background, cell_pixels) = (filter.background.take(), filter.cell_pixels.take());
+        if background.is_none() && cell_pixels.is_none() {
+            return;
+        }
+        self.conn.report_host(background, cell_pixels);
+        // The cell size went with the host grid: the pane's own follows.
+        if cell_pixels.is_some() {
+            self.redraw_at_grid(conn::terminal_grid(), true);
+            self.draw_status();
+        }
+    }
+
     fn report_border_features(
         &mut self,
         features: Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
@@ -592,9 +611,12 @@ impl Session {
         // A respawn may have gone unseen while the connection was down.
         self.dead_reset = false;
         self.reporting.clear();
-        let Ok(conn) = conn::AttachConn::connect(&self.socket_path) else {
+        let Ok(mut conn) = conn::AttachConn::connect(&self.socket_path) else {
             return false;
         };
+        // The handshake told the daemon its defaults again.
+        let (background, cell_pixels) = self.conn.host_report();
+        conn.report_host(background, cell_pixels);
         self.conn = conn;
         let _replay = self.conn.drain_pending_events();
         // The exit state too: it may have changed while disconnected.
@@ -629,6 +651,7 @@ impl Session {
                         *features = Some(report);
                         self.report_border_features(*features);
                     }
+                    self.report_late_host_replies(filter);
                     if self.route_bytes(&bytes) {
                         return true;
                     }
@@ -642,64 +665,5 @@ impl Session {
                 Some(Err(_)) => return true,
             }
         }
-    }
-}
-
-/// The daemon owns capability replies. Never send the same query to the host.
-#[derive(Default)]
-pub(super) struct BorderQueryFilter {
-    matched: usize,
-}
-
-impl BorderQueryFilter {
-    pub(super) fn feed<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
-        let query = super::conn::CELL_BORDER_QUERY;
-        if self.matched == 0 && !bytes.contains(&query[0]) {
-            return std::borrow::Cow::Borrowed(bytes);
-        }
-        let mut out = Vec::with_capacity(bytes.len());
-        for &byte in bytes {
-            if byte == query[self.matched] {
-                self.matched += 1;
-                if self.matched == query.len() {
-                    self.matched = 0;
-                }
-                continue;
-            }
-            if self.matched != 0 {
-                // The ST's ESC can begin a new query after a mismatch.
-                if self.matched == query.len() - 1 && byte == query[1] {
-                    out.extend_from_slice(&query[..self.matched - 1]);
-                    self.matched = 2;
-                    continue;
-                }
-                out.extend_from_slice(&query[..self.matched]);
-                self.matched = 0;
-            }
-            if byte == query[0] {
-                self.matched = 1;
-            } else {
-                out.push(byte);
-            }
-        }
-        std::borrow::Cow::Owned(out)
-    }
-}
-
-#[test]
-fn passthrough_drops_only_the_border_query_at_every_chunk_split() {
-    let query = super::conn::CELL_BORDER_QUERY;
-    let before = b"before\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\";
-    let after = b"\x1b[cafter\x1bP1+bcell-border;qx\x1b\\";
-    let stream = [before.as_slice(), query, after.as_slice()].concat();
-    for split in 0..=stream.len() {
-        let mut filter = BorderQueryFilter::default();
-        let mut output = filter.feed(&stream[..split]).into_owned();
-        output.extend_from_slice(&filter.feed(&stream[split..]));
-        assert_eq!(
-            output,
-            [before.as_slice(), after.as_slice()].concat(),
-            "split at {split}"
-        );
     }
 }

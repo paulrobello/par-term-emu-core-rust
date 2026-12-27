@@ -392,6 +392,16 @@ and the daemon refuses `respawn-pane` of a running pane anyway). `C-b C-b` sends
 plain stdin bytes are dropped instead of forwarded — the daemon answers every `send-keys` to a dead pane with an error and the bytes would only echo into the pane's frozen screen — so the client stays quiet and the status cue explains why; prefix chords keep working. Every switch is daemon-side `select-*` followed by a `refresh-client` resync, so the redraw always shows the daemon's authoritative screen. The management chords (`%`,
 `"`, `x`, `c`, `W`, `C-w`) are settable per chord in the config file (see [Configuration file](#configuration-file)).
 
+#### Passthrough output
+
+Pane bytes go to the host terminal as they are, with these exceptions.
+
+The daemon's pane terminal answers queries, with or without a client attached, so the queries it answers are not passed to the host: `CSI c`, `? c`, `> c`; `CSI 5 n`, `6 n`, `? 5 n`, `? 6 n`; `CSI > q`; `CSI x`; `CSI * y`; `CSI $ p` and `? $ p`; `CSI ? u`; `CSI ? 4 m`; `CSI # R`; `CSI 11`, `13`, `14`, `16`, `18` and `19 t`; `OSC 10`, `11` and `12` with `?`; `DCS + q`; `DCS $ q`; and the cell border query. The host's background and cell size are read at attach and given to the daemon, so its answers are the host's. The foreground it reports is white. A program that sets DEC modes 1016, 2031 or 2048 only after `DECRQM` says the terminal has them gets the daemon's "not recognized"; one that sets them without asking is not affected.
+
+Queries the daemon does not answer reach the host, and get one reply from each attached passthrough client and none when no client is attached: `OSC 4;n;?`, `OSC 52;c;?`, `OSC 22;?`, `CSI = c`, `CSI ? 996 n` and other `DSR` numbers, `CSI ? ... S`, `CSI 20 t` and `21 t`. Kitty graphics commands reach the host, which draws them; its replies are dropped, since the daemon replies too.
+
+The raw `control-pane` and `observe-pane` streams drop the same queries when their output is a terminal. Redirected output is not filtered.
+
 #### Passthrough status line
 
 The bottom terminal row is reserved with DECSTBM (the scroll region shrinks to rows 1..N-1, so pane output scrolls above it), showing the workspace names in id order (the DISPLAYED session's workspace bracketed — the daemon's active one when the session carries none), session name, pane title, the pane's agent count, and, over a held-dead pane, an `(exited N — C-b r respawns)` cue naming the restart chord (spelled from the live prefix and `[client] respawn`).

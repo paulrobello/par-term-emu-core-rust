@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 mod client_config_and_io;
 mod handshake;
 mod help_and_sidebar;
+mod host_stream_session;
 mod management_chords;
 mod panels_and_reload;
 mod passthrough_keys;

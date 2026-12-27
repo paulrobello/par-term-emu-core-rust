@@ -331,14 +331,20 @@ fn run_inner(
         TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    let probe = if guard.entered() && chords.cell_borders != "off" {
+    // The pane's queries never reach the host, so the daemon answers them
+    // with what the host says here.
+    let probe = if guard.entered() {
         conn::probe_host_terminal(conn::ProbeQueries {
-            cell_borders: true,
+            frame: true,
+            cell_borders: chords.cell_borders != "off",
             ..Default::default()
         })
     } else {
         conn::HostProbe::default()
     };
+    let mut conn = conn;
+    // Ahead of the session, whose first size report is the pane's own.
+    conn.report_host(probe.background, probe.cell_pixels);
     let session = match Session::new(
         conn,
         &path,
@@ -479,7 +485,7 @@ struct Session {
     history_shown: std::collections::HashSet<String>,
     /// The `%pane-exited` of the shown pane already reset the host.
     dead_reset: bool,
-    border_queries: pump::BorderQueryFilter,
+    border_queries: crate::mux::host_stream::HostFilter,
     /// The detach prefix byte.
     prefix: u8,
     /// The prefix byte arrived; the next stdin byte is the command key.
@@ -648,17 +654,8 @@ impl Session {
                 }
                 self.emulator.feed(data);
                 self.note_host_tabs();
-                let filtered;
-                let data = if self
-                    .conn
-                    .has_command_feature("set-client-cell-borders", "features")
-                {
-                    filtered = self.border_queries.feed(data);
-                    filtered.as_ref()
-                } else {
-                    data
-                };
-                write_host(data);
+                let target = self.filter_target();
+                write_host(&self.border_queries.feed(data, target).bytes);
                 self.reporting.row.saw_output();
                 self.draw_owed_status();
                 // The startup repaint flood (the daemon's re-fit repaint
@@ -682,6 +679,7 @@ impl Session {
                 self.reset_dead_process();
                 self.emulator.feed(PANE_LOOKS_OFF);
                 self.reporting.shown = Default::default();
+                self.border_queries = Default::default();
                 self.dead_reset = true;
                 status_dirty.mark();
             }
@@ -736,6 +734,16 @@ impl Session {
             _ => {}
         }
         true
+    }
+
+    /// What the pane's output is filtered for.
+    fn filter_target(&self) -> crate::mux::host_stream::Target {
+        crate::mux::host_stream::Target {
+            rows: Some(self.emulator.terminal().size().1),
+            cell_borders: self
+                .conn
+                .has_command_feature("set-client-cell-borders", "features"),
+        }
     }
 
     /// Turn off on the host what the shown pane's finished process turned on.

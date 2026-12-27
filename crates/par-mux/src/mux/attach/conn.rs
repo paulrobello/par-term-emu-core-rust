@@ -44,6 +44,10 @@ pub struct AttachConn {
     /// When replies last arrived and how many of `unwaited` had then been
     /// answered; `None` while none are owed.
     owed_mark: Option<(Instant, usize)>,
+    /// What the host terminal reported: its background and its cell size in
+    /// pixels.
+    host_background: Option<(u8, u8, u8)>,
+    host_cell_pixels: Option<(u16, u16)>,
 }
 
 /// Handshake findings for the caller to surface, per the client contract.
@@ -78,6 +82,8 @@ impl AttachConn {
             warnings: HandshakeWarnings::default(),
             unwaited: 0,
             owed_mark: None,
+            host_background: None,
+            host_cell_pixels: None,
         };
         conn.run_handshake()?;
         Ok(conn)
@@ -170,6 +176,36 @@ impl AttachConn {
         let since = if answered > before { now } else { since };
         self.owed_mark = (owed > 0).then_some((since, answered));
         owed > 0 && now.saturating_duration_since(since) >= INTERACTIVE_TIMEOUT
+    }
+
+    /// Tell the daemon what the host terminal reported, so that the answers
+    /// it gives the panes are the host's. `None` leaves what was told before.
+    /// The cell size goes with the host grid, so a report for a pane's own
+    /// size follows this one.
+    pub(crate) fn report_host(
+        &mut self,
+        background: Option<(u8, u8, u8)>,
+        cell_pixels: Option<(u16, u16)>,
+    ) {
+        if let Some((r, g, b)) = background {
+            self.host_background = background;
+            let fg = host_colors().0;
+            let _ = self.send_checked(&format!(
+                "set-client-colors -f {fg} -b {r:02x}{g:02x}{b:02x}"
+            ));
+        }
+        if let Some((width, height)) = cell_pixels {
+            self.host_cell_pixels = cell_pixels;
+            let (cols, rows) = terminal_grid();
+            let _ = self.send_checked(&format!(
+                "refresh-client -C {cols}x{rows} -p {width}x{height}"
+            ));
+        }
+    }
+
+    /// What [`Self::report_host`] was last given, for a new connection.
+    pub(crate) fn host_report(&self) -> (Option<(u8, u8, u8)>, Option<(u16, u16)>) {
+        (self.host_background, self.host_cell_pixels)
     }
 
     /// The handshake's findings, for the caller to surface.
@@ -365,8 +401,7 @@ pub(crate) const KITTY_QUERY_ID: u32 = 31;
 #[cfg(unix)]
 pub(crate) const KITTY_QUERY_BODY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
-/// The cell border capability query, `DCS 1 + b cell-border;q ST`.
-pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
+pub(crate) use crate::mux::host_stream::CELL_BORDER_QUERY;
 
 /// Primary Device Attributes: the batch's sentinel. Every terminal
 /// answers it, and answers come in order, so a support query's reply
@@ -376,8 +411,8 @@ pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
 pub(crate) const DA1_QUERY: &[u8] = b"\x1b[c";
 
 /// The probe batch for `queries`: the frame queries, then the kitty and
-/// cell border support queries, then the one DA1 sentinel when either
-/// support query rides.
+/// cell border support queries, then the one DA1 sentinel. Its reply ends
+/// the batch's, so no later reply is waited for.
 #[cfg(unix)]
 pub(crate) fn probe_query(queries: ProbeQueries) -> Vec<u8> {
     let mut query = Vec::new();
@@ -390,7 +425,7 @@ pub(crate) fn probe_query(queries: ProbeQueries) -> Vec<u8> {
     if queries.cell_borders {
         query.extend_from_slice(CELL_BORDER_QUERY);
     }
-    if queries.kitty || queries.cell_borders {
+    if queries != ProbeQueries::default() {
         query.extend_from_slice(DA1_QUERY);
     }
     query
@@ -475,6 +510,7 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
     }
     let mut kitty_pending = queries.kitty;
     let mut borders_pending = queries.cell_borders;
+    let mut sentinel_pending = queries != ProbeQueries::default();
     let deadline = std::time::Instant::now() + Duration::from_millis(150);
     let mut probe = HostProbe::default();
     let mut acc: Vec<u8> = Vec::new();
@@ -529,13 +565,14 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
                     }
                     kitty_pending = false;
                     borders_pending = false;
+                    sentinel_pending = false;
                 }
             }
             acc = leftover;
         }
         let frame_done =
             !queries.frame || (probe.background.is_some() && probe.cell_pixels.is_some());
-        if frame_done && !kitty_pending && !borders_pending {
+        if frame_done && !sentinel_pending {
             break;
         }
         if acc.len() > 256 {
@@ -543,7 +580,7 @@ pub(crate) fn probe_host_terminal(queries: ProbeQueries) -> HostProbe {
         }
     }
     probe.primer = acc;
-    probe.awaiting_border_da1 = borders_pending;
+    probe.awaiting_border_da1 = sentinel_pending;
     probe
 }
 
@@ -1011,7 +1048,7 @@ mod tests {
                 frame: true,
                 ..ProbeQueries::default()
             }),
-            b"\x1b]11;?\x1b\\\x1b[16t"
+            b"\x1b]11;?\x1b\\\x1b[16t\x1b[c"
         );
         assert_eq!(
             probe_query(ProbeQueries {

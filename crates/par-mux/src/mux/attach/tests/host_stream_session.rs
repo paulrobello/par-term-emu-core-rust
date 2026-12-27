@@ -1,0 +1,208 @@
+//! What passthrough writes to the host for pane output that cannot go there
+//! verbatim, checked against a model of the host terminal.
+
+use super::*;
+use par_term_emu_core::terminal::Terminal;
+
+const PANE_ROWS: u16 = 23;
+
+fn session(tag: &str) -> Session {
+    let (_rx, mut session) = scripted_passthrough(tag, &[]);
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    session
+}
+
+fn send_to(session: &mut Session, pane: &str, data: &[u8]) {
+    let event = TmuxNotification::Output {
+        pane_id: pane.to_string(),
+        data: data.to_vec(),
+        generation: None,
+    };
+    assert!(session.handle_event(&event, &mut StatusDirty(false)));
+}
+
+fn send(session: &mut Session, data: &[u8]) {
+    send_to(session, "%0", data);
+}
+
+/// Queries the daemon answers for every client.
+const ANSWERED: &[&[u8]] = &[
+    b"\x1b[c",
+    b"\x1b[0c",
+    b"\x1b[?c",
+    b"\x1b[>c",
+    b"\x1b[5n",
+    b"\x1b[6n",
+    b"\x1b[?5n",
+    b"\x1b[?6n",
+    b"\x1b[>q",
+    b"\x1b[x",
+    b"\x1b[1x",
+    b"\x1b[1;1;1;1;2;2*y",
+    b"\x1b[4$p",
+    b"\x1b[?2004$p",
+    b"\x1b[?u",
+    b"\x1b[?4m",
+    b"\x1b[#R",
+    b"\x1b[11t",
+    b"\x1b[13;2t",
+    b"\x1b[14t",
+    b"\x1b[16t",
+    b"\x1b[18t",
+    b"\x1b[19t",
+    b"\x1b]10;?\x07",
+    b"\x1b]11;?\x1b\\",
+    b"\x1b]12; ?\x07",
+    b"\x1bP+q544e\x1b\\",
+    b"\x1bP$qm\x1b\\",
+];
+
+/// Queries the daemon leaves alone, and sequences that only look like the
+/// ones above.
+const KEPT: &[&[u8]] = &[
+    b"\x1b]4;1;?\x07",
+    b"\x1b]52;c;?\x07",
+    b"\x1b]22;?\x07",
+    b"\x1b]11;#102030\x07",
+    b"\x1b]112\x07",
+    b"\x1b[=c",
+    b"\x1b[?996n",
+    b"\x1b[?1;1;0S",
+    b"\x1b[20t",
+    b"\x1b[21t",
+    b"\x1b[8;30;100t",
+    b"\x1b[0$x",
+    b"\x1b[?25h",
+    b"\x1b[31;1mX\x1b[0m",
+    b"\x1b[3\n1m",
+    b"\x1b[5;3H",
+    b"\x1b[u",
+    b"\x1b[>4;1m",
+    b"\x1b[#P",
+    b"\x1bPq#0;2;100;0;0#0~~\x1b\\",
+    b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\",
+    b"\x1b_Ga=q,i=1,s=1,v=1,f=24;AAAA\x1b\\",
+    b"\x1b]0;a [6n title\x07",
+    b"\x1b(B\x1b7\x1b8",
+];
+
+fn assert_host_receives(sequence: &[u8], expected: &[u8]) {
+    let stream = [b"a".as_slice(), sequence, b"b"].concat();
+    let expected = [b"a".as_slice(), expected, b"b"].concat();
+    let mut session = session("hs-split");
+    for split in 0..=stream.len() {
+        send(&mut session, &stream[..split]);
+        send(&mut session, &stream[split..]);
+        assert_eq!(
+            HOST_BYTES.take().escape_ascii().to_string(),
+            expected.escape_ascii().to_string(),
+            "split at {split}"
+        );
+    }
+    for byte in &stream {
+        send(&mut session, std::slice::from_ref(byte));
+    }
+    assert_eq!(HOST_BYTES.take(), expected, "byte at a time: {sequence:?}");
+}
+
+#[test]
+fn a_query_the_daemon_answers_never_reaches_the_host() {
+    for query in ANSWERED {
+        assert_host_receives(query, b"");
+    }
+    // A control inside a dropped sequence still acts.
+    assert_host_receives(b"\x1b[6\nn", b"\n");
+}
+
+#[test]
+fn everything_else_passes_byte_for_byte() {
+    for sequence in KEPT {
+        assert_host_receives(sequence, sequence);
+    }
+}
+
+#[test]
+fn the_hosts_probe_and_graphics_replies_never_reach_the_pane() {
+    let replies: &[&[u8]] = &[
+        b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\",
+        b"\x1b]11;rgb:ff/ff/ff\x07",
+        b"\x1b[6;16;8t",
+        b"\x1b[?62;4c",
+    ];
+    let all = replies.concat();
+    for split in 0..=all.len() {
+        let mut filter = input::BorderProbeInput {
+            awaiting_da1: true,
+            ..Default::default()
+        };
+        let mut out = filter.feed(&all[..split]);
+        out.extend(filter.feed(&all[split..]));
+        out.extend(filter.feed(b"hi\x1b[6;5~"));
+        assert_eq!(out, b"hi\x1b[6;5~", "split at {split}");
+    }
+    // A graphics reply comes at any time. A split before the `G` passes: a
+    // lone Esc is never held.
+    let reply: &[u8] = b"\x1b_Gi=31;OK\x1b\\";
+    for split in [0].into_iter().chain(3..=reply.len()) {
+        let mut filter = input::BorderProbeInput::default();
+        let mut out = filter.feed(&reply[..split]);
+        out.extend(filter.feed(&reply[split..]));
+        out.extend(filter.feed(b"x"));
+        assert_eq!(out, b"x", "split at {split}");
+    }
+    let mut filter = input::BorderProbeInput::default();
+    for typed in [&b"\x1b"[..], b"\x1b_", b"\x1b_x"] {
+        assert_eq!(filter.feed(typed), typed, "{typed:?}");
+    }
+    // An opener whose terminator never comes is handed back.
+    assert!(filter.feed(b"\x1b_Gx").is_empty());
+    let later = std::time::Instant::now() + 2 * REPLY_WAIT;
+    assert_eq!(filter.expire(later), b"\x1b_Gx");
+    // Late probe replies still carry the host's answers.
+    let mut filter = input::BorderProbeInput {
+        awaiting_da1: true,
+        ..Default::default()
+    };
+    assert!(filter
+        .feed(b"\x1b]11;rgb:fafa/fbfb/fcfc\x07\x1b[6;18;9t")
+        .is_empty());
+    assert_eq!(filter.background, Some((0xfa, 0xfb, 0xfc)));
+    assert_eq!(filter.cell_pixels, Some((9, 18)));
+}
+
+/// The daemon answers the pane with what the last handshake or report said,
+/// so a new connection is told the host's values again.
+#[test]
+fn a_reconnect_reports_the_hosts_colors_again() {
+    let path = test_socket("hs-reconnect");
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(stream) = listener.accept() else {
+                return;
+            };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let (named, lines) = channel();
+                std::thread::spawn(move || {
+                    for (_, line) in lines {
+                        let _ = tx.send(line);
+                    }
+                });
+                serve_one(stream, named, "list-commands\n");
+            });
+        }
+    });
+    let conn = conn::AttachConn::connect(&path).expect("connect");
+    let mut session = passthrough_session(conn, "@0", "%0");
+    session.socket_path = path;
+    session.conn.report_host(Some((1, 2, 3)), Some((9, 18)));
+    assert!(session.reconnect());
+    let told: Vec<String> =
+        std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(1)).ok())
+            .filter(|line| line.contains("-b 010203") || line.contains("-p 9x18"))
+            .collect();
+    assert_eq!(told.len(), 4, "{told:?}");
+}
