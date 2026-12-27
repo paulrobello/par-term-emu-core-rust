@@ -208,7 +208,7 @@ fn escape_sequence_payload_round_trips_byte_identical() {
         .send(&format!("send-keys -t {pane} Enter"))
         .expect("press Enter");
 
-    let got = wait_for_output(&host, b"ATTACH-FIDELITY-MARKER", Duration::from_secs(15));
+    let got = wait_for_output(&host, PAYLOAD.as_bytes(), Duration::from_secs(15));
     let capture = client
         .send(&format!("capture-pane -t {pane}"))
         .expect("capture");

@@ -146,7 +146,8 @@ fn render_mode_without_target_refuses_when_several_sessions_exist() {
     // The PTY harness wires the client's stderr into the slave, so the
     // refusal text rides the OUTPUT stream (the `stderr` buffer is a
     // placeholder the harness never fills).
-    let got = wait_for_output(&host, b"multiple sessions exist", Duration::from_secs(10));
+    // The hint ends the refusal, so the roster is in by then.
+    let got = wait_for_output(&host, b"<server> -t <session>", Duration::from_secs(10));
     assert_eq!(
         child_exit(&mut host, Duration::from_secs(10)),
         Some(1),
@@ -1556,7 +1557,8 @@ fn render_mode_promote_asks_when_a_tab_already_shows_the_panes_name() {
     // pane's name, and nothing breaks.
     host.to_child.write_all(&[0x02, b'!']).expect("prefix !");
     host.to_child.flush().ok();
-    let shown = wait_for_output(&host, b" promote to tab ", Duration::from_secs(10));
+    // The prefill is painted after the prompt's title.
+    let shown = wait_for_output(&host, b"> build", Duration::from_secs(10));
     let (grid, _) = reconstructed_screen(&shown, 24, 80);
     assert!(
         grid.iter().any(|row| row.contains("> build")),
@@ -1709,11 +1711,11 @@ fn render_mode_attach_by_a_name_two_tabs_hold_refuses_with_both() {
     assert_eq!(twins.len(), 2, "two tabs hold the name: {twins:?}");
 
     let (mut host, _stderr) = spawn_attach_render(&fixture, &["-t", "twin"]);
-    let got = wait_for_output(
-        &host,
-        b"ambiguous window target: twin",
-        Duration::from_secs(10),
+    let expected = format!(
+        "ambiguous window target: twin (matching: {}, {})",
+        twins[0], twins[1]
     );
+    let got = wait_for_output(&host, expected.as_bytes(), Duration::from_secs(10));
     assert_eq!(
         child_exit(&mut host, Duration::from_secs(10)),
         Some(1),
@@ -1721,10 +1723,6 @@ fn render_mode_attach_by_a_name_two_tabs_hold_refuses_with_both() {
         String::from_utf8_lossy(&got)
     );
     let text = String::from_utf8_lossy(&got);
-    let expected = format!(
-        "ambiguous window target: twin (matching: {}, {})",
-        twins[0], twins[1]
-    );
     assert!(
         text.contains(&expected),
         "the refusal names both tabs: {text}"

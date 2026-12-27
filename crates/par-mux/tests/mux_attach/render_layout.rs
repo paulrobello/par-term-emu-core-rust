@@ -188,7 +188,7 @@ fn render_mode_zoom_rename_border_chords() {
     host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     host.to_child.write_all(&[0x02, b'B']).expect("prefix B");
     host.to_child.flush().ok();
-    let mut got = wait_for_output(&host, b"border style", Duration::from_secs(10));
+    let mut got = wait_for_output(&host, b"border style: double", Duration::from_secs(10));
     // Accumulate the burst's tail (the dividers repaint in the same
     // frame the flash paints).
     got.extend(wait_for_output(&host, b"", Duration::from_millis(700)));
@@ -291,7 +291,9 @@ fn render_mode_zoom_rename_border_chords() {
     // ` workspaces ` with one row per workspace; Escape dismisses.
     host.to_child.write_all(&[0x02, b'g']).expect("prefix g");
     host.to_child.flush().ok();
-    let got = wait_for_output(&host, b"workspaces", Duration::from_secs(10));
+    // Ends on the border glyph after the title: a needle ending in a space
+    // also matches the reconstructed screen before that space has arrived.
+    let got = wait_for_output(&host, " workspaces ─".as_bytes(), Duration::from_secs(10));
     assert!(
         plain_text(&got).contains(" workspaces "),
         "prefix g must open the workspace picker. stderr: {}",
