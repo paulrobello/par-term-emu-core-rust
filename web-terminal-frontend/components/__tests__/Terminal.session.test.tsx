@@ -51,6 +51,7 @@ vi.mock('@xterm/xterm', () => ({
       registerEscHandler: () => true,
     };
     unicode = { activeVersion: '' };
+    markers: { dispose(): void }[] = [];
     modes = { applicationCursorKeysMode: false };
     buffer = {
       onBufferChange: () => ({ dispose() {} }),

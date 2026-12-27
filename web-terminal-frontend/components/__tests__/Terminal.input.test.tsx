@@ -54,6 +54,7 @@ vi.mock('@xterm/xterm', () => ({
       registerEscHandler: (_id: unknown, fn: () => boolean) => { xterm.esc = fn; },
     };
     unicode = { activeVersion: '' };
+    markers: { dispose(): void }[] = [];
     get modes() { return { applicationCursorKeysMode: xterm.applicationCursor }; }
     buffer = {
       onBufferChange: () => ({ dispose() {} }),
@@ -227,7 +228,7 @@ describe('mouse and focus reporting', () => {
         callbacks[0].onModeChanged?.(mode, true);
       }
     });
-    expect(refresh()).toBe('\x1bcSCREEN\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h');
+    expect(refresh()).toBe('\x1b[?47l\x1bcSCREEN\x1b[?1000h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[?1h');
 
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', false); });
     expect(refresh()).not.toContain('?1000h');
@@ -236,7 +237,7 @@ describe('mouse and focus reporting', () => {
   it('forgets the modes on a terminal reset from the program', () => {
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', true); });
     act(() => { xterm.esc?.(); });
-    expect(refresh()).toBe('\x1bcSCREEN');
+    expect(refresh()).toBe('\x1b[?47l\x1bcSCREEN');
   });
 });
 
@@ -337,7 +338,7 @@ describe('recovery and tracking modes', () => {
       callbacks[0].onRefresh?.({ cols: 80, rows: 24 } as never);
       vi.advanceTimersByTime(20);
     });
-    expect(xterm.writes.join('')).toBe('\x1bc');
+    expect(xterm.writes.join('')).toBe('\x1b[?47l\x1bc');
   });
 
   it('still asks for the screen when the Connected frame is dropped', () => {
@@ -407,8 +408,8 @@ describe('refresh content that restores modes', () => {
 
   it('keeps the tracked modes through a reset inside the content', () => {
     act(() => { callbacks[0].onModeChanged?.('mouse_normal', true); });
-    expect(refresh('\x1bcSCREEN')).toBe('\x1bc\x1bcSCREEN\x1b[?1000h');
-    expect(refresh('SCREEN')).toBe('\x1bcSCREEN\x1b[?1000h');
+    expect(refresh('\x1bcSCREEN')).toBe('\x1b[?47l\x1bc\x1bcSCREEN\x1b[?1000h');
+    expect(refresh('SCREEN')).toBe('\x1b[?47l\x1bcSCREEN\x1b[?1000h');
   });
 
   // The mode's "off" message can arrive after a refresh that re-applied it.
@@ -425,7 +426,7 @@ describe('refresh content that restores modes', () => {
 
   it('accepts content of exactly 40 MiB and no more', () => {
     const limit = 40 * 1024 * 1024;
-    expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1bc'.length);
+    expect(refresh('a'.repeat(limit))).toHaveLength(limit + '\x1b[?47l\x1bc'.length);
     expect(refresh('a'.repeat(limit + 1))).toContain('snapshot too large');
   });
 });

@@ -271,3 +271,25 @@ describe('a mode name that Object.prototype has', () => {
     expect(lines()).toBe('AFTER');
   });
 });
+
+// xterm.js keeps an OSC 8 link for as long as a marker on its line lives.
+describe('a screen replacement', () => {
+  const links = () =>
+    (term() as unknown as { _core: { _oscLinkService: { _dataByLinkId: Map<number, unknown> } } })
+      ._core._oscLinkService._dataByLinkId.size;
+  const link = (n: number) => `\x1b]8;;http://host/${n}\x07link ${n}\x1b]8;;\x07\r\n`;
+
+  it.each([['normal', ''], ['alternate', '\x1b[?1049h']])(
+    'frees the links of the %s screen it replaces',
+    (_name, enter) => {
+      for (let i = 0; i < 20; i += 1) {
+        output(`${enter}${link(2 * i)}${link(2 * i + 1)}`);
+        run();
+        expect(links()).toBe(2);
+        refresh('ok');
+        run();
+        expect(links()).toBe(0);
+      }
+    },
+  );
+});

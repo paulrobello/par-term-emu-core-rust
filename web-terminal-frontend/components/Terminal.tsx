@@ -259,6 +259,9 @@ const MOUSE_TRACKING_MODES: readonly string[] = [
 // Private OSC bracketing a mode restore, so the focus report xterm.js sends on
 // seeing 1004 is not passed on: nothing about this viewer's focus changed.
 const MODE_RESTORE_OSC = 7717;
+// xterm.js lists only the active buffer's markers, so a reset of the page's own
+// leaves the alternate screen first: that clears its markers.
+const SCREEN_RESET = '\x1b[?47l\x1bc';
 const RESTORE_BEGIN = `\x1b]${MODE_RESTORE_OSC};1\x07`;
 // CAN first: content cut off inside a sequence must not swallow the marker.
 const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
@@ -362,8 +365,6 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     [],
   );
 
-  // Track hyperlinks: Map<row, {url, col, id}[]>
-  const hyperlinksRef = useRef<Map<number, Array<{url: string; col: number; id?: string}>>>(new Map());
   // Track user vars: Map<name, value>
   const userVarsRef = useRef<Map<string, string>>(new Map());
 
@@ -1086,6 +1087,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     term.parser.registerEscHandler({ final: 'c' }, () => {
       // A reset inside refresh content is part of the restore.
       if (!restoringModesRef.current) inputModesRef.current.clear();
+      // xterm.js drops both buffers on a reset without disposing their
+      // markers, so it keeps every OSC 8 link on them. A marker removes itself
+      // from the list, hence the copy.
+      for (const marker of [...term.markers]) marker.dispose();
       return false;
     });
 
@@ -1297,15 +1302,14 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // CAN ends a sequence that output cut off.
           writeQueueRef.current?.clear();
           forgetDropped();
-          writeTerm(term, `\x18${RESTORE_BEGIN}\x1bc${RESTORE_END}`);
+          writeTerm(term, `\x18${RESTORE_BEGIN}${SCREEN_RESET}${RESTORE_END}`);
           normalBordersRef.current?.clear();
           altBordersRef.current?.clear();
 
           // Reset mode tracking for new session
           inputModesRef.current = new Set();
           reappliedModesRef.current = new Set();
-          // Clear tracked hyperlinks and user vars for new session
-          hyperlinksRef.current.clear();
+          // Clear tracked user vars for new session
           userVarsRef.current.clear();
 
           // Send our size to server (desktop only), then request a fresh snapshot
@@ -1373,7 +1377,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // bracket as this page's own list (which older servers rely on).
           // The reset is part of the stream, so it lands after the output
           // already queued; CAN ends a sequence that output cut off.
-          queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}\x1bc` });
+          queueWrite({ kind: 'write', restore: true, data: `\x18${RESTORE_BEGIN}${SCREEN_RESET}` });
           if (refresh.screenContent && snapshotLength > 0) {
             const content = sharedDecoder.decode(refresh.screenContent);
             queueWrite({ kind: 'write', restore: true, data: content });
@@ -1452,10 +1456,6 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onHyperlinkAdded: (link) => {
           if (!xtermRef.current) return;
-          const entry = { url: link.url, col: link.col, id: link.id };
-          const rowLinks = hyperlinksRef.current.get(link.row) || [];
-          rowLinks.push(entry);
-          hyperlinksRef.current.set(link.row, rowLinks);
           propsRef.current.onHyperlinkAdded?.(link.url, link.row, link.col, link.id);
         },
         onUserVarChanged: (uv) => {

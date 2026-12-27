@@ -52,6 +52,7 @@ vi.mock('@xterm/xterm', () => {
     element: HTMLElement | null = null;
     parser = { registerCsiHandler: () => true, registerEscHandler: () => true, registerOscHandler: () => true, registerDcsHandler: () => true };
     unicode = { activeVersion: '' };
+    markers: { dispose(): void }[] = [];
     open(el: HTMLElement): void {
       this.element = el;
       state.hosts.push(el);
