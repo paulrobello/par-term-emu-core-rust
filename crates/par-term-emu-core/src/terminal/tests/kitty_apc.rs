@@ -1457,3 +1457,88 @@ fn iterm_base64_with_spare_bits_set_decodes() {
         "{events:?}"
     );
 }
+
+// --- a=q answers what the transmission would ---
+
+#[test]
+fn a_query_answers_the_error_its_transmission_would() {
+    for command in [
+        "i=9,a=q,t=s,s=1,v=1;/wAA/w==",
+        "i=9,a=q,s=10,v=10;/wAA/w==",
+        "i=9,a=q,f=100;bm90IGEgcG5n",
+        "i=9,a=q",
+    ] {
+        let reply = reply_to(command);
+        assert!(
+            reply.starts_with(b"\x1b_Gi=9;EINVAL:"),
+            "{command}: {reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_valid_query_stores_nothing_and_leaves_the_image_with_its_id() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=t,i=9,s=1,v=1,q=2;/wAA/w==\x1b\\");
+    term.process(b"\x1b_Ga=q,i=9,s=1,v=2;/wAA/wAA//8=\x1b\\");
+    assert_eq!(term.drain_responses(), b"\x1b_Gi=9;OK\x1b\\");
+    let image = term.graphics.graphics_store.get_kitty_image(9).unwrap();
+    assert_eq!((image.0, image.1), (1, 1));
+    assert_eq!(term.graphics_count(), 0);
+}
+
+#[test]
+fn a_file_query_without_full_file_access_says_nothing_about_files() {
+    let file = tempfile::Builder::new()
+        .prefix("tty-graphics-protocol-")
+        .tempfile()
+        .unwrap();
+    std::fs::write(file.path(), [255, 0, 0, 255]).unwrap();
+    let missing = file.path().with_file_name("tty-graphics-protocol-missing");
+    for medium in ["t", "f"] {
+        let answer = |path: &std::path::Path| {
+            let path = base64_of(path.to_str().unwrap().as_bytes());
+            reply_to(&format!("i=9,a=q,t={medium},s=1,v=1;{path}"))
+        };
+        let existing = answer(file.path());
+        assert!(existing.starts_with(b"\x1b_Gi=9;EINVAL:"), "{existing:?}");
+        assert_eq!(existing, answer(&missing), "t={medium}");
+    }
+    assert!(file.path().exists());
+}
+
+#[test]
+fn a_file_query_with_full_file_access_has_one_read_error() {
+    let file = tempfile::Builder::new()
+        .prefix("tty-graphics-protocol-")
+        .tempfile()
+        .unwrap();
+    std::fs::write(file.path(), [255, 0, 0, 255]).unwrap();
+    let answer = |medium: &str, path: &std::path::Path| {
+        let mut term = Terminal::new(80, 24);
+        term.set_allow_file_media(crate::graphics::kitty::FileMediaMode::All);
+        let path = base64_of(path.to_str().unwrap().as_bytes());
+        term.process(format!("\x1b_Gi=9,a=q,t={medium},s=1,v=1;{path}\x1b\\").as_bytes());
+        term.drain_responses()
+    };
+    for medium in ["t", "f"] {
+        assert_eq!(answer(medium, file.path()), b"\x1b_Gi=9;OK\x1b\\");
+        assert!(file.path().exists(), "a query deletes nothing");
+        let missing = answer(
+            medium,
+            &file.path().with_file_name("tty-graphics-protocol-no"),
+        );
+        let directory = answer(medium, file.path().parent().unwrap());
+        assert!(missing.starts_with(b"\x1b_Gi=9;EINVAL:"), "{missing:?}");
+        assert_eq!(missing, directory, "t={medium}");
+    }
+}
+
+#[test]
+fn queries_spend_the_decode_allowance() {
+    let mut term = Terminal::new(80, 24);
+    let gif = base64_of(&small_gif(5700, 5700, (1, 1)));
+    let command = format!("\x1b_Ga=q,i=1,f=100;{gif}\x1b\\").into_bytes();
+    assert!(decodes(&mut term, &command, 70) <= 3);
+    assert!(budget_events(&mut term) >= 1);
+}

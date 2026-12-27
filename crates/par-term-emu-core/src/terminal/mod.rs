@@ -1210,104 +1210,94 @@ impl Terminal {
                 // More chunks expected (m=1) — keep state, await next APC.
             }
             Ok(false) => {
-                // Final chunk: handle query (a=q) inline by emitting an
-                // APC OK reply on response_buffer; non-query actions go to
-                // build_graphic. See Kitty TGP spec, "Querying support".
-                if self.kitty_parser.action == crate::graphics::kitty::KittyAction::Query {
-                    if self.kitty_parser.quietness < 2 {
-                        let response = match self.kitty_parser.image_id {
-                            Some(id) => format!("\x1b_Gi={};OK\x1b\\", id),
-                            None => "\x1b_G;OK\x1b\\".to_string(),
-                        };
-                        self.response_buffer.extend_from_slice(response.as_bytes());
-                    }
-                    self.kitty_parser.reset();
-                } else {
-                    // Errors here are non-fatal: they become graphics
-                    // replies per the spec's q= matrix below.
-                    let position = (self.cursor.col, self.cursor.row);
-                    let mut failure: Option<crate::graphics::GraphicsError> = None;
-                    let dropped_before = self.graphics.graphics_store.dropped_count();
-                    if self.kitty_parser.action == crate::graphics::kitty::KittyAction::Delete {
-                        self.kitty_parser.abort_transmissions();
-                    }
-                    match self
-                        .kitty_parser
-                        .build_graphic(position, &mut self.graphics.graphics_store)
-                    {
-                        Ok(crate::graphics::kitty::KittyGraphicResult::Graphic(mut graphic)) => {
-                            let (cell_width, cell_height) = self.graphics.cell_dimensions;
-                            graphic.set_cell_dimensions(cell_width, cell_height);
-                            let span_rows = graphic.cell_span(cell_width, cell_height).1;
-                            let image_id = graphic.id;
-                            let row = graphic.position.1;
-                            // A relative placement never moves the cursor.
-                            let relative = graphic.parent_image_id.is_some();
-                            self.add_placement(graphic);
-                            // Graphic landed on screen: notify like the Sixel
-                            // (DCS) and iTerm2 inline paths do, so observers
-                            // and streaming graphics subscribers hear kitty
-                            // placements too. Row is the placement row,
-                            // captured before any cursor move.
-                            self.events
-                                .push(crate::terminal::TerminalEvent::GraphicsAdded {
-                                    image_id,
-                                    row,
-                                });
-                            if !relative && !self.kitty_parser.suppress_cursor_move {
-                                // Kitty TGP: a placement at the cursor moves it
-                                // to the first line below the image unless C=1
-                                // suppresses the move. Written through the
-                                // normal newline path so the scroll region and
-                                // scrollback promotion apply exactly as they
-                                // do for a multi-row text write. Virtual
-                                // placements (U=1) never move the cursor.
-                                self.advance_past_image(span_rows);
-                            }
-                        }
-                        Ok(
-                            crate::graphics::kitty::KittyGraphicResult::VirtualPlacement { .. }
-                            | crate::graphics::kitty::KittyGraphicResult::None,
-                        ) => {}
-                        Err(crate::graphics::GraphicsError::ImageTooLarge(pixels, max)) => {
-                            // A size/budget refusal: publish the unified
-                            // budget event (ENH-062) so an oversized
-                            // payload is visible alongside the per-store
-                            // diagnostics. The error carries the attempted
-                            // pixel count; the RGBA cost is 4 bytes/px.
-                            let bytes = pixels.saturating_mul(4);
-                            self.output_budget.report_exceeded(
-                                &mut self.events,
-                                crate::graphics::budget::BudgetStore::Graphics,
-                                bytes,
-                            );
-                            failure =
-                                Some(crate::graphics::GraphicsError::ImageTooLarge(pixels, max));
-                        }
-                        Err(err) => {
-                            crate::debug_log!("KITTY", "kitty command failed: {}", err);
-                            failure = Some(err);
+                // Final chunk. A query (a=q) is checked and stores nothing;
+                // other actions go to build_graphic. Errors here are
+                // non-fatal: they become graphics replies per the spec's q=
+                // matrix below.
+                let position = (self.cursor.col, self.cursor.row);
+                let mut failure: Option<crate::graphics::GraphicsError> = None;
+                let dropped_before = self.graphics.graphics_store.dropped_count();
+                if self.kitty_parser.action == crate::graphics::kitty::KittyAction::Delete {
+                    self.kitty_parser.abort_transmissions();
+                }
+                let result =
+                    if self.kitty_parser.action == crate::graphics::kitty::KittyAction::Query {
+                        self.kitty_parser
+                            .check_query(&self.graphics.graphics_store)
+                            .map(|()| crate::graphics::kitty::KittyGraphicResult::None)
+                    } else {
+                        self.kitty_parser
+                            .build_graphic(position, &mut self.graphics.graphics_store)
+                    };
+                match result {
+                    Ok(crate::graphics::kitty::KittyGraphicResult::Graphic(mut graphic)) => {
+                        let (cell_width, cell_height) = self.graphics.cell_dimensions;
+                        graphic.set_cell_dimensions(cell_width, cell_height);
+                        let span_rows = graphic.cell_span(cell_width, cell_height).1;
+                        let image_id = graphic.id;
+                        let row = graphic.position.1;
+                        // A relative placement never moves the cursor.
+                        let relative = graphic.parent_image_id.is_some();
+                        self.add_placement(graphic);
+                        // Graphic landed on screen: notify like the Sixel
+                        // (DCS) and iTerm2 inline paths do, so observers
+                        // and streaming graphics subscribers hear kitty
+                        // placements too. Row is the placement row,
+                        // captured before any cursor move.
+                        self.events
+                            .push(crate::terminal::TerminalEvent::GraphicsAdded { image_id, row });
+                        if !relative && !self.kitty_parser.suppress_cursor_move {
+                            // Kitty TGP: a placement at the cursor moves it
+                            // to the first line below the image unless C=1
+                            // suppresses the move. Written through the
+                            // normal newline path so the scroll region and
+                            // scrollback promotion apply exactly as they
+                            // do for a multi-row text write. Virtual
+                            // placements (U=1) never move the cursor.
+                            self.advance_past_image(span_rows);
                         }
                     }
-                    let dropped_after = self.graphics.graphics_store.dropped_count();
-                    if dropped_after > dropped_before {
+                    Ok(
+                        crate::graphics::kitty::KittyGraphicResult::VirtualPlacement { .. }
+                        | crate::graphics::kitty::KittyGraphicResult::None,
+                    ) => {}
+                    Err(crate::graphics::GraphicsError::ImageTooLarge(pixels, max)) => {
+                        // A size/budget refusal: publish the unified
+                        // budget event (ENH-062) so an oversized
+                        // payload is visible alongside the per-store
+                        // diagnostics. The error carries the attempted
+                        // pixel count; the RGBA cost is 4 bytes/px.
+                        let bytes = pixels.saturating_mul(4);
                         self.output_budget.report_exceeded(
                             &mut self.events,
                             crate::graphics::budget::BudgetStore::Graphics,
-                            0,
+                            bytes,
                         );
+                        failure = Some(crate::graphics::GraphicsError::ImageTooLarge(pixels, max));
                     }
-                    // Reply on the graphics channel per the spec's
-                    // quietness matrix: q=0 sends OK responses for
-                    // successful commands and error responses for
-                    // failures, q=1 suppresses the OK responses only,
-                    // q=2 suppresses all replies. Error codes are
-                    // ENOENT for unknown ids and EINVAL for malformed
-                    // commands; the response echoes the command's
-                    // i=/p= keys (see KittyParser::response_id_prefix).
-                    self.reply_to_kitty_command(failure.as_ref());
-                    self.kitty_parser.reset();
+                    Err(err) => {
+                        crate::debug_log!("KITTY", "kitty command failed: {}", err);
+                        failure = Some(err);
+                    }
                 }
+                let dropped_after = self.graphics.graphics_store.dropped_count();
+                if dropped_after > dropped_before {
+                    self.output_budget.report_exceeded(
+                        &mut self.events,
+                        crate::graphics::budget::BudgetStore::Graphics,
+                        0,
+                    );
+                }
+                // Reply on the graphics channel per the spec's
+                // quietness matrix: q=0 sends OK responses for
+                // successful commands and error responses for
+                // failures, q=1 suppresses the OK responses only,
+                // q=2 suppresses all replies. Error codes are
+                // ENOENT for unknown ids and EINVAL for malformed
+                // commands; the response echoes the command's
+                // i=/p= keys (see KittyParser::response_id_prefix).
+                self.reply_to_kitty_command(failure.as_ref());
+                self.kitty_parser.reset();
             }
             Err(err) => {
                 // Malformed chunk: EINVAL reply per the q= matrix (q=2
@@ -1319,11 +1309,13 @@ impl Terminal {
     }
 
     /// Answer the live kitty command as kitty does: only one that names an
-    /// image, and never an OK for a delete. An unwanted answer reaches the
-    /// program's input, where a shell shows it as typed text.
+    /// image (a successful query is answered without one), and never an OK
+    /// for a delete. An unwanted answer reaches the program's input, where a
+    /// shell shows it as typed text.
     fn reply_to_kitty_command(&mut self, failure: Option<&crate::graphics::GraphicsError>) {
         let parser = &self.kitty_parser;
-        if parser.image_id.is_none_or(|id| id == 0) {
+        let query = parser.action == crate::graphics::kitty::KittyAction::Query;
+        if parser.image_id.is_none_or(|id| id == 0) && !(query && failure.is_none()) {
             return;
         }
         let reply = match failure {
