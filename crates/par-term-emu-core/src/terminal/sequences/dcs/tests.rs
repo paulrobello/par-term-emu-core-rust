@@ -1027,3 +1027,106 @@ fn a_declared_but_undrawn_sixel_is_not_copied_pixel_by_pixel() {
         crate::sixel::LAST_BUILT_PIXELS.get()
     );
 }
+
+/// The image of one sixel sequence, as (width, height, RGBA pixels).
+fn sixel_image(p2: u8, body: &str) -> (usize, usize, Vec<u8>) {
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1bP0;{p2};0q{body}\x1b\\").as_bytes());
+    let image = term
+        .all_graphics()
+        .last()
+        .or_else(|| term.all_scrollback_graphics().last())
+        .expect("one image");
+    (image.width, image.height, image.pixels.to_vec())
+}
+
+fn rgba(image: &(usize, usize, Vec<u8>), x: usize, y: usize) -> [u8; 4] {
+    let at = (y * image.0 + x) * 4;
+    image.2[at..at + 4].try_into().unwrap()
+}
+
+/// g-08: a line break or space inside sixel data must not eat the command
+/// before it.
+#[test]
+fn sixel_commands_survive_wrapped_data() {
+    let plain = "\"1;1;8;6#1;2;100;0;0#2;2;0;100;0#1~~#2!3~#1~";
+    let wanted = sixel_image(0, plain);
+    assert_eq!(rgba(&wanted, 0, 0), [255, 0, 0, 255]);
+    let breaks = [
+        ("raster attributes", "8;6"),
+        ("palette entry", "#2;2;0;100;0"),
+        ("colour select", "~~#2"),
+        ("repeat count", "!3"),
+    ];
+    for gap in ["\n", "\r\n", " "] {
+        for (name, after) in breaks {
+            let wrapped = plain.replacen(after, &format!("{after}{gap}"), 1);
+            assert!(
+                sixel_image(0, &wrapped) == wanted,
+                "{gap:?} after the {name} changed the image"
+            );
+        }
+    }
+}
+
+/// g-19: a pixel nothing drew is transparent for every P2, left and right of
+/// the drawn ones; colour 0 itself still paints.
+#[test]
+fn undrawn_sixel_pixels_are_transparent() {
+    for p2 in [0, 1, 2] {
+        let image = sixel_image(p2, "#0;2;100;0;0#0??~??$-?????~");
+        assert_eq!(rgba(&image, 2, 0), [255, 0, 0, 255], "P2={p2} drawn");
+        for (x, y) in [(0, 0), (1, 5), (3, 0), (4, 5), (0, 6), (4, 11)] {
+            assert_eq!(rgba(&image, x, y)[3], 0, "P2={p2} undrawn ({x},{y})");
+        }
+    }
+}
+
+/// g-21: the raster declaration never cuts drawn pixels off.
+#[test]
+fn sixel_raster_size_keeps_the_drawn_pixels() {
+    let size = |body: &str| {
+        let image = sixel_image(0, body);
+        (image.0, image.1)
+    };
+    assert_eq!(size("\"1;1;0;0!6~"), (6, 6), "0x0 declared");
+    assert_eq!(size("\"1;1;2;6!6~-!6~"), (6, 12), "2x6 declared");
+    assert_eq!(size("!1024~"), (1024, 6), "as wide as the limit");
+    assert_eq!(size("\"1;1;100;20~????"), (100, 20), "empty lower band");
+    assert_eq!(
+        size("\"1;1;4;6~!9?"),
+        (4, 6),
+        "trailing blanks do not widen"
+    );
+    assert_eq!(
+        size("\"1;1;2000;6~"),
+        (1024, 6),
+        "declaration over the limit"
+    );
+    assert_eq!(size("\"1;1;0;0??"), (0, 0), "nothing declared or drawn");
+}
+
+/// g-20: the DEC colour circle starts at blue.
+#[test]
+fn sixel_hls_hue_starts_at_blue() {
+    for (hue, wanted) in [
+        (0, [0, 0, 255, 255]),
+        (120, [255, 0, 0, 255]),
+        (240, [0, 255, 0, 255]),
+        (360, [0, 0, 255, 255]),
+    ] {
+        let image = sixel_image(0, &format!("#1;1;{hue};50;100#1~"));
+        assert_eq!(rgba(&image, 0, 0), wanted, "hue {hue}");
+    }
+    let grey = sixel_image(0, "#1;1;120;50;0#1~");
+    assert_eq!(rgba(&grey, 0, 0), [127, 127, 127, 255]);
+}
+
+/// g-20: a percentage over 100 saturates instead of wrapping at 256.
+#[test]
+fn sixel_colour_percentages_saturate() {
+    let rgb = sixel_image(0, "#1;2;300;0;0#1~");
+    assert_eq!(rgba(&rgb, 0, 0), [255, 0, 0, 255]);
+    let hls = sixel_image(0, "#1;1;0;356;0#1~");
+    assert_eq!(rgba(&hls, 0, 0), [255, 255, 255, 255]);
+}

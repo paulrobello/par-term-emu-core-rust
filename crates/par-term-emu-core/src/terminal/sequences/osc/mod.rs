@@ -26,6 +26,7 @@ impl Terminal {
         // the over-cap payload bytes; drop the truncated dispatch whole.
         if self.security_state.osc_discard_dispatch {
             self.security_state.osc_discard_dispatch = false;
+            self.report_oversize_iterm_image(params);
             return;
         }
         if params.is_empty() {
@@ -42,6 +43,7 @@ impl Terminal {
                 total_len,
                 max
             );
+            self.report_oversize_iterm_image(params);
             return;
         }
 

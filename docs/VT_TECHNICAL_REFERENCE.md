@@ -992,7 +992,7 @@ OSC 133 ; D ; 0 ST       # Command finished with exit code 0
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `name` | No | Filename (base64-encoded) |
-| `size` | No | File size in bytes |
+| `size` | No | File size in bytes. A multipart transfer with `size=` completes when that many bytes have arrived; without it `FileEnd` completes it |
 | `width` | No | Display width (auto, Npx, N%, Ncells) |
 | `height` | No | Display height (auto, Npx, N%, Ncells) |
 | `preserveAspectRatio` | No | 0=stretch, 1=preserve (default=1) |
@@ -1005,15 +1005,19 @@ OSC 133 ; D ; 0 ST       # Command finished with exit code 0
 - Base64-encoded image data follows colon (`:`)
 
 **Width/Height Specifications:**
-- `auto` - Original dimensions
+- `auto` - Original dimensions (also `0`, and any value that is not above zero)
 - `Npx` - Exact pixels (e.g., `100px`)
 - `N%` - Percentage of terminal width/height (e.g., `50%`)
-- `Ncells` - Terminal cells (e.g., `10cells`)
+- `N` or `Ncells` - Terminal cells (e.g., `10` or `10cells`)
+
+The size is turned into whole cells (rounded up), stored as the placement's `columns` and `rows`, and sets how far the cursor moves. With one of `width`/`height`, the other follows the aspect ratio. With both, the image is fitted inside that box, or fills it when `preserveAspectRatio=0`. The pixel data is not resampled, and `requested_width`/`requested_height` keep the values as sent.
 
 **Example:**
 ```text
 OSC 1337 ; File=inline=1:iVBORw0KGgoAAAA... ST
 ```
+
+**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
 
 **Malformed input:** iTerm2 ends the parameter section at the *first* `:`
 (`VT100XtermParser.m` in the iTerm2 sources treats it as the header end for
@@ -1079,7 +1083,7 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 
 **Raster Attributes:**
 - `Pa` - Pixel aspect ratio
-- `Pb` - Background mode (1=leave current, 2=use background color)
+- `Pb` - Background mode (1=leave current, 2=use background color). Every value behaves the same here: a pixel nothing drew is transparent, so the terminal background shows through. No background fill is added, which would cost the declared image size. Pixels drawn with color 0 are opaque
 - `Ph` - Horizontal grid size
 
 **Placement:** `CSI ? 80 h/l` (DECSDM) selects the placement mode — set (display): the image paints at the home position and the cursor stays put; reset (scrolling, the default): the image paints at the cursor and the cursor advances below it. DECRQM reports mode 80.
@@ -1089,16 +1093,16 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 | Command | Syntax | Operation |
 |---------|--------|-----------|
 | Color select | `#Pc` | Select color Pc |
-| Color define | `#Pc ; Pu ; Px ; Py ; Pz` | Define color RGB or HSL |
-| Raster attributes | `" Pa ; Pb ; Ph ; Pv` | Set image dimensions |
+| Color define | `#Pc ; Pu ; Px ; Py ; Pz` | Define color RGB or HLS |
+| Raster attributes | `" Pa ; Pb ; Ph ; Pv` | Declare image dimensions; drawn pixels beyond them are kept, up to the size limits |
 | Repeat | `! Pn s` | Repeat sixel s count Pn times |
 | Graphics CR | `$` | Carriage return (column 0) |
 | Graphics LF | `-` | Line feed (next sixel row) |
 | Sixel data | `? - ~` | Draw sixels (6 pixels vertical) |
 
 **Color Definition Modes:**
-- `Pu = 1` - HSL color space
-- `Pu = 2` - RGB color space
+- `Pu = 1` - DEC HLS: hue in degrees with blue at 0 (red 120, green 240), then lightness and saturation in percent
+- `Pu = 2` - RGB color space, in percent (values over 100 count as 100)
 
 **Features:**
 - Up to 256 colors (palette indices 0-255)

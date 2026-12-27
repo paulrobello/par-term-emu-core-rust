@@ -209,10 +209,10 @@ impl ITermParser {
     /// Parse an iTerm2 dimension string (e.g., "100", "50px", "80%", "auto", "10")
     ///
     /// iTerm2 dimension format:
-    /// - N or Npx: N pixels
+    /// - N or Ncells: N terminal cells
+    /// - Npx: N pixels
     /// - N%: N percent of terminal
     /// - "auto": automatic sizing
-    /// - Plain number without suffix: cells
     fn parse_dimension(s: &str) -> ImageDimension {
         let s = s.trim();
 
@@ -233,7 +233,7 @@ impl ITermParser {
         }
 
         // Plain number = cells per iTerm2 spec
-        if let Ok(val) = s.parse::<f64>() {
+        if let Ok(val) = s.strip_suffix("cells").unwrap_or(s).parse::<f64>() {
             return ImageDimension::cells(val);
         }
 
