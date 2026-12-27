@@ -188,6 +188,36 @@ describe('paste', () => {
   });
 });
 
+describe('a paste over the server cap', () => {
+  const CAP = 256 * 1024;
+  const written = () => {
+    act(() => { vi.advanceTimersByTime(20); });
+    return xterm.writes.join('');
+  };
+
+  it('is measured in bytes, and gives a notice instead of a message', () => {
+    const event = paste('é'.repeat(CAP / 2 + 1));
+    expect(event.defaultPrevented).toBe(true);
+    expect(pastes()).toEqual([]);
+    expect(inputs()).toEqual([]);
+    expect(written()).toContain(`Paste not sent: ${CAP + 2} bytes, the limit is ${CAP}`);
+  });
+
+  it('is sent at exactly the cap', () => {
+    paste('x'.repeat(CAP));
+    expect(pastes()[0]).toHaveLength(CAP);
+    expect(written()).toBe('');
+  });
+
+  it('says nothing to a read-only viewer', () => {
+    act(() => { callbacks[0].onServerError?.('read only', 'read_only'); vi.advanceTimersByTime(20); });
+    xterm.writes.length = 0;
+    paste('x'.repeat(CAP + 1));
+    expect(pastes()).toEqual([]);
+    expect(written()).toBe('');
+  });
+});
+
 // RC-028: xterm.js sees the program's mode sequences and encodes mouse and
 // focus reports itself; a second encoder in the page doubles every event.
 describe('mouse and focus reporting', () => {

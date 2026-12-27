@@ -93,6 +93,9 @@ const sendsResizeOnFit = (): boolean => !isMobile();
 // A larger grid can run the browser out of memory.
 const MAX_SERVER_COLS = 1000;
 const MAX_SERVER_ROWS = 500;
+// MAX_PASTE_PAYLOAD_BYTES in src/streaming/server/mod.rs. The server answers a
+// paste over it, but one over the WebSocket message limit closes the socket.
+const MAX_PASTE_BYTES = 256 * 1024;
 
 // What the server lets this socket do. 'unknown' until Connected says: nothing
 // is written to the session then.
@@ -1151,7 +1154,17 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       e.preventDefault();
       e.stopPropagation();
       // Enter is CR; xterm normalizes pasted line endings the same way.
-      sendWrite(createPasteMessage(text.replace(/\r?\n/g, '\r')));
+      const content = text.replace(/\r?\n/g, '\r');
+      const bytes = new TextEncoder().encode(content).length;
+      if (bytes > MAX_PASTE_BYTES) {
+        // Not split: the server brackets each message, so the program would
+        // see several pastes and could run the lines between them.
+        if (accessRef.current === 'readwrite') {
+          queueNotice(`\r\n\x1b[1;31mPaste not sent: ${bytes} bytes, the limit is ${MAX_PASTE_BYTES}\x1b[0m\r\n`);
+        }
+        return;
+      }
+      sendWrite(createPasteMessage(content));
       term.scrollToBottom();
     };
     termElement?.addEventListener('paste', handlePaste, true);
@@ -1219,7 +1232,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [fitsPane, sendWrite, requestResync]);
+  }, [fitsPane, sendWrite, requestResync, queueNotice]);
 
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
