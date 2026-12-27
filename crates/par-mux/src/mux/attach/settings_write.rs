@@ -3,7 +3,9 @@
 //! other byte — comments, layout, unrelated keys — preserved. A file that
 //! does not parse is never overwritten.
 
+use crate::mux::theme::{normalize, Rgb, COLOR_KEYS};
 use std::path::Path;
+use toml_edit::{DocumentMut, Item, Key, Table, TableLike, Value};
 
 /// One `[client]` value the dialog writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,15 +106,16 @@ pub(crate) fn set_client_key(
     Ok(doc.to_string())
 }
 
-/// Set `[client] <key>` in the file at `path` (created when absent),
-/// through a sibling temp file and a rename.
+/// Set `[client] <key>` in the file at `path` (created when absent).
 pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> Result<(), String> {
-    let text = match crate::mux::config::read_config_text(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("{}: {err}", path.display())),
-    };
-    let updated = set_client_key(&text, key, value)?;
+    rewrite(path, |text| set_client_key(text, key, value))
+}
+
+/// Replace the file at `path` with `edit` of its text (empty when absent),
+/// through a sibling temp file and a rename. An `Err` writes nothing.
+fn rewrite(path: &Path, edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    let text = read_or_empty(path)?;
+    let updated = edit(&text)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
@@ -124,6 +127,242 @@ pub(crate) fn write_client_key(path: &Path, key: &str, value: &SettingValue) -> 
         let _ = std::fs::remove_file(&temp);
         format!("{}: {err}", path.display())
     })
+}
+
+fn read_or_empty(path: &Path) -> Result<String, String> {
+    match crate::mux::config::read_config_text(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(format!("{}: {err}", path.display())),
+    }
+}
+
+/// One custom theme as the editor saves it.
+pub(crate) struct ThemeSave<'a> {
+    /// The name it has in the file; `None` for a new theme.
+    pub original: Option<&'a str>,
+    pub name: &'a str,
+    pub base: &'a str,
+    /// In [`COLOR_KEYS`] order; `None` leaves the colour to the base.
+    pub colors: &'a [Option<Rgb>; 11],
+    /// The `[client]` key to point at the theme.
+    pub use_in: Option<&'a str>,
+}
+
+/// The `[client]` keys that name a theme.
+const THEME_KEYS: [&str; 3] = ["theme", "theme-dark", "theme-light"];
+
+fn parse_doc(text: &str) -> Result<DocumentMut, String> {
+    text.parse()
+        .map_err(|err| format!("config.toml does not parse: {err}"))
+}
+
+/// Whether the file has a `[themes.<name>]`, valid or not.
+pub(crate) fn theme_in_file(path: &Path, name: &str) -> bool {
+    read_or_empty(path)
+        .and_then(|text| parse_doc(&text))
+        .is_ok_and(|doc| {
+            doc.get("themes")
+                .and_then(Item::as_table_like)
+                .is_some_and(|themes| themes.contains_key(name))
+        })
+}
+
+fn table_like<'a>(item: &'a mut Item, name: &str) -> Result<&'a mut dyn TableLike, String> {
+    item.as_table_like_mut()
+        .ok_or_else(|| format!("config.toml's `{name}` is not a table"))
+}
+
+/// Rename `from` in place: the entry keeps its position and the comments
+/// around its key.
+fn rename_key(item: &mut Item, from: &str, to: &str) {
+    // Re-inserting every key from `from` on, in order, keeps the order.
+    macro_rules! rename {
+        ($table:expr) => {{
+            let keys: Vec<String> = $table
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .skip_while(|key| key != from)
+                .collect();
+            for name in keys {
+                let Some((key, value)) = $table.remove_entry(&name) else {
+                    continue;
+                };
+                let key = if name == from {
+                    Key::new(to).with_leaf_decor(key.leaf_decor().clone())
+                } else {
+                    key
+                };
+                $table.insert_formatted(&key, value);
+            }
+        }};
+    }
+    match item {
+        Item::Table(table) => rename!(table),
+        Item::Value(Value::InlineTable(table)) => rename!(table),
+        _ => {}
+    }
+}
+
+/// Set a string, keeping the entry's own decor.
+fn set_string(table: &mut dyn TableLike, key: &str, value: &str) {
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(existing) => {
+            let decor = existing.decor().clone();
+            *existing = value.into();
+            *existing.decor_mut() = decor;
+        }
+        None => {
+            table.insert(key, toml_edit::value(value));
+        }
+    }
+}
+
+/// Point every `[client]` theme key that names `from` at `to`.
+fn repoint(doc: &mut DocumentMut, from: &str, to: &str) -> Result<(), String> {
+    let Some(client) = doc.get_mut("client") else {
+        return Ok(());
+    };
+    let client = table_like(client, "client")?;
+    for key in THEME_KEYS {
+        let named = client.get(key).and_then(Item::as_str);
+        if named.is_some_and(|value| normalize(value) == from) {
+            set_string(client, key, to);
+        }
+    }
+    Ok(())
+}
+
+/// Write one custom theme, and every key a rename touches, in one edit.
+pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String> {
+    rewrite(path, |text| {
+        let mut doc = parse_doc(text)?;
+        if !doc.contains_key("themes") {
+            let mut parent = Table::new();
+            parent.set_implicit(true);
+            doc.insert("themes", Item::Table(parent));
+        }
+        let themes = table_like(&mut doc["themes"], "themes")?;
+        if save.original != Some(save.name) && themes.contains_key(save.name) {
+            return Err(format!("a theme named {} already exists", save.name));
+        }
+        let renamed_from = save.original.filter(|from| *from != save.name);
+        if let Some(from) = renamed_from {
+            rename_key(&mut doc["themes"], from, save.name);
+        }
+        let themes = table_like(&mut doc["themes"], "themes")?;
+        if !themes.contains_key(save.name) {
+            let mut table = Table::new();
+            table.insert("base", toml_edit::value(save.base));
+            themes.insert(save.name, Item::Table(table));
+        }
+        let theme = themes
+            .get_mut(save.name)
+            .ok_or_else(|| "the theme could not be added".to_string())?;
+        let mut removed = false;
+        let theme_table = table_like(theme, "themes entry")?;
+        for (key, color) in COLOR_KEYS.iter().zip(save.colors) {
+            let written = theme_table
+                .get(key)
+                .and_then(Item::as_str)
+                .and_then(crate::mux::config::parse_hex_color);
+            match *color {
+                Some(color) if written == Some(color) => {}
+                Some((r, g, b)) => set_string(theme_table, key, &format!("#{r:02x}{g:02x}{b:02x}")),
+                None => removed |= theme_table.remove(key).is_some(),
+            }
+        }
+        // The space before `}` belonged to the value that went.
+        if let Some(inline) = theme.as_inline_table_mut().filter(|_| removed) {
+            if let Some((_, last)) = inline.iter_mut().last() {
+                last.decor_mut().set_suffix(" ");
+            }
+        }
+        if let Some(from) = renamed_from {
+            repoint(&mut doc, from, save.name)?;
+        }
+        if let Some(key) = save.use_in {
+            if !doc.contains_key("client") {
+                doc.insert("client", toml_edit::table());
+            }
+            set_string(table_like(&mut doc["client"], "client")?, key, save.name);
+        }
+        Ok(doc.to_string())
+    })
+}
+
+/// Remove one custom theme; the keys that named it take its base.
+pub(crate) fn delete_theme(path: &Path, name: &str, base: &str) -> Result<(), String> {
+    rewrite(path, |text| {
+        let mut doc = parse_doc(text)?;
+        if let Some(themes) = doc.get_mut("themes") {
+            // Comments a blank line sets apart from the header are about
+            // the file, not the theme: they move to whatever follows.
+            let removed = themes
+                .as_table()
+                .and_then(|themes| themes.get(name))
+                .and_then(Item::as_table)
+                .and_then(|table| {
+                    let prefix = table.decor().prefix()?.as_str()?;
+                    let mut end = 0;
+                    let mut kept = 0;
+                    for line in prefix.split_inclusive('\n') {
+                        end += line.len();
+                        if line.trim().is_empty() {
+                            kept = end;
+                        }
+                    }
+                    let kept = prefix[..kept].to_string();
+                    Some((kept, table.position()?)).filter(|(kept, _)| kept.contains('#'))
+                });
+            table_like(themes, "themes")?.remove(name);
+            if let Some((kept, position)) = removed {
+                carry_comments(&mut doc, &kept, position);
+            }
+        }
+        repoint(&mut doc, name, base)?;
+        Ok(doc.to_string())
+    })
+}
+
+/// Put `kept` ahead of the first table after `position`, else at the end.
+fn carry_comments(doc: &mut DocumentMut, kept: &str, position: isize) {
+    fn positions(table: &Table, out: &mut Vec<isize>) {
+        for (_, item) in table.iter() {
+            if let Some(child) = item.as_table() {
+                out.extend(child.position().filter(|_| !child.is_implicit()));
+                positions(child, out);
+            }
+        }
+    }
+    fn prepend(table: &mut Table, at: isize, kept: &str) -> bool {
+        for (_, item) in table.iter_mut() {
+            let Some(child) = item.as_table_mut() else {
+                continue;
+            };
+            if child.position() == Some(at) && !child.is_implicit() {
+                let old = child
+                    .decor()
+                    .prefix()
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("");
+                let joined = format!("{kept}{}", old.trim_start_matches('\n'));
+                child.decor_mut().set_prefix(joined);
+                return true;
+            }
+            if prepend(child, at, kept) {
+                return true;
+            }
+        }
+        false
+    }
+    let mut all = Vec::new();
+    positions(doc.as_table(), &mut all);
+    let next = all.into_iter().filter(|at| *at > position).min();
+    if !next.is_some_and(|at| prepend(doc.as_table_mut(), at, kept)) {
+        let trailing = doc.trailing().as_str().unwrap_or("").to_string();
+        doc.set_trailing(format!("{trailing}\n{kept}"));
+    }
 }
 
 #[cfg(test)]

@@ -57,6 +57,7 @@ fn resolution_is_flags_over_env_over_file_over_defaults() {
 
     // File speaks.
     let file = ConfigFile {
+        themes: Default::default(),
         client: ClientSection {
             prefix: Some("C-a".into()),
             ..Default::default()
@@ -108,6 +109,7 @@ fn attach_mode_defaults_to_render_and_honors_file_then_flag() {
         "render"
     );
     let file = ConfigFile {
+        themes: Default::default(),
         client: ClientSection {
             mode: Some("passthrough".into()),
             ..Default::default()
@@ -127,6 +129,7 @@ fn attach_mode_defaults_to_render_and_honors_file_then_flag() {
 #[test]
 fn empty_env_socket_falls_through_to_the_file() {
     let file = ConfigFile {
+        themes: Default::default(),
         daemon: DaemonSection {
             socket: Some("/tmp/from-file.sock".into()),
             ..Default::default()

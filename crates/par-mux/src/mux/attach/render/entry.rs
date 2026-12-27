@@ -108,6 +108,7 @@ fn render_session_inner(
     session.settings_path = crate::mux::config::config_file_path();
     session.modals.socket = Some(path.clone());
     session.applied_client = client.file.client.clone();
+    session.applied_themes = client.file.themes.clone();
     // `sidebar-on-launch`: the panel width lands on the renderer BEFORE
     // the seed, so the seed's first `refresh-client -C` already reports
     // the reduced grid and the daemon's first division reserves it.

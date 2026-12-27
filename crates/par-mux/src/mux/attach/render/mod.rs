@@ -47,6 +47,7 @@ mod modal_picker;
 mod modal_prompt;
 mod modal_settings;
 mod modal_stack;
+mod modal_theme;
 mod navigate;
 mod notify;
 mod overlay;
@@ -424,6 +425,8 @@ struct WindowSession {
     /// `%config-changed` whose re-read file states the same section is
     /// a no-op — the client whose own reload caused the broadcast.
     applied_client: crate::mux::config::ClientSection,
+    /// The `[themes]` last applied, compared the same way.
+    applied_themes: std::collections::BTreeMap<String, crate::mux::theme::ThemeEntry>,
     /// When the roster was last re-queried for a missing project.
     project_poll: std::time::Instant,
     /// The divider drag in flight, if any.
@@ -829,6 +832,7 @@ impl WindowSession {
             settings_path: None,
             editor_lookup: scrollback_edit::env_editor_lookup,
             applied_client: crate::mux::config::ClientSection::default(),
+            applied_themes: Default::default(),
             drag: None,
             text_drag: None,
             render_opts: RenderOptions::default(),

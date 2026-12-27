@@ -66,6 +66,7 @@ impl WindowSession {
     }
     /// Re-compose the prompt overlay from the edit buffer.
     pub(super) fn refresh_prompt(&mut self) {
+        self.apply_theme();
         let Modal::Prompt(prompt) = &self.modals.current else {
             return;
         };
@@ -76,6 +77,9 @@ impl WindowSession {
             PromptTarget::PromotePane(_) => PROMPT_PROMOTE_PANE_OVERLAY_TITLE,
             PromptTarget::Workspace(_) => PROMPT_WORKSPACE_OVERLAY_TITLE,
             PromptTarget::NewWorkspace => PROMPT_NEW_WORKSPACE_OVERLAY_TITLE,
+            PromptTarget::Setting(edit) if edit.kind == SettingKind::ThemeName => {
+                super::modal_theme::name_title(edit)
+            }
             PromptTarget::Setting(_) => PROMPT_SETTING_OVERLAY_TITLE,
         };
         let footer = match prompt.target {
@@ -182,7 +186,11 @@ impl WindowSession {
             PromptTarget::Setting(edit)
                 if matches!(
                     edit.kind,
-                    SettingKind::Hex | SettingKind::Text | SettingKind::List | SettingKind::Popup(_)
+                    SettingKind::Hex
+                        | SettingKind::Text
+                        | SettingKind::List
+                        | SettingKind::Popup(_)
+                        | SettingKind::ThemeColor(_)
                 )
         );
         if text.is_empty() && !empty_clears {

@@ -32,6 +32,8 @@ pub(super) enum PaletteTarget {
     /// The focused pane's own border color, by pane id: kept colors go
     /// to the daemon.
     Pane(u32),
+    /// One colour of the edited theme, by slot.
+    ThemeColor { slot: usize, back: SettingsState },
 }
 
 /// The open palette: what it colors, the selected entry, and the color
@@ -62,7 +64,7 @@ fn row(text: String, accent: bool, footer: bool) -> HelpRow {
 }
 
 fn entry_count(target: &PaletteTarget) -> usize {
-    1 + colors::NAMED_COLORS.len() + usize::from(matches!(target, PaletteTarget::Setting { .. }))
+    1 + colors::NAMED_COLORS.len() + usize::from(!matches!(target, PaletteTarget::Pane(_)))
 }
 
 fn entry_at(target: &PaletteTarget, index: usize) -> Option<Entry> {
@@ -70,7 +72,7 @@ fn entry_at(target: &PaletteTarget, index: usize) -> Option<Entry> {
         0 => Some(Entry::Default),
         index if index <= colors::NAMED_COLORS.len() => Some(Entry::Named(index - 1)),
         index if index == colors::NAMED_COLORS.len() + 1 => {
-            matches!(target, PaletteTarget::Setting { .. }).then_some(Entry::Custom)
+            (!matches!(target, PaletteTarget::Pane(_))).then_some(Entry::Custom)
         }
         _ => None,
     }
@@ -99,14 +101,21 @@ fn compose_palette(state: &PaletteState) -> (Vec<HelpRow>, Vec<(usize, usize, us
     let heading = match &state.target {
         PaletteTarget::Setting { label, .. } => format!(" {label} "),
         PaletteTarget::Pane(pane) => format!(" pane %{pane} border "),
+        PaletteTarget::ThemeColor { slot, .. } => {
+            format!(" theme color {} ", crate::mux::theme::COLOR_KEYS[*slot])
+        }
     };
     let mut rows = vec![row(heading, true, false)];
     let count = entry_count(&state.target);
     for grid_row in 0..count.div_ceil(COLS) {
         let mut text = String::new();
         for col in 0..COLS {
+            let theme = matches!(state.target, PaletteTarget::ThemeColor { .. });
             let label = entry_at(&state.target, grid_row * COLS + col)
-                .map(entry_name)
+                .map(|entry| match entry {
+                    Entry::Default if theme => "base".to_string(),
+                    entry => entry_name(entry),
+                })
                 .unwrap_or_default();
             text.push_str(&format!(" {:<width$} ", label, width = CELL - 2));
         }
@@ -118,6 +127,23 @@ fn compose_palette(state: &PaletteState) -> (Vec<HelpRow>, Vec<(usize, usize, us
     let (grid_row, col) = (state.selected / COLS, state.selected % COLS);
     let highlight = (1 + grid_row, col * CELL, col * CELL + CELL);
     (rows, vec![highlight])
+}
+
+impl PaletteState {
+    /// The edited theme as the picker's selection would leave it: the
+    /// entry's colour, or for `custom\u{2026}` the one it had.
+    pub(super) fn previewed_theme(&self) -> Option<super::modal_theme::ThemeDraft> {
+        let PaletteTarget::ThemeColor { slot, back } = &self.target else {
+            return None;
+        };
+        let color = match entry_at(&self.target, self.selected)? {
+            Entry::Custom => self.before,
+            entry => entry_color(entry),
+        };
+        let mut draft = back.editor.clone()?;
+        draft.colors[*slot] = color.and_then(colors::channels_of);
+        Some(draft)
+    }
 }
 
 impl WindowSession {
@@ -152,10 +178,21 @@ impl WindowSession {
                 }
             }
             PaletteTarget::Pane(pane) => self.renderer.pane_color(*pane),
+            PaletteTarget::ThemeColor { slot, back } => back
+                .editor
+                .as_ref()
+                .and_then(|draft| draft.colors[*slot])
+                .map(crate::mux::theme::rt),
+        };
+        // A theme colour off the grid selects `custom\u{2026}`, so opening
+        // the picker does not preview a different colour.
+        let off_grid = match target {
+            PaletteTarget::ThemeColor { .. } if before.is_some() => colors::NAMED_COLORS.len() + 1,
+            _ => 0,
         };
         let selected = before
             .and_then(colors::named_index)
-            .map_or(0, |index| index + 1);
+            .map_or(off_grid, |index| index + 1);
         self.open_modal(Modal::Palette(PaletteState {
             target,
             selected,
@@ -166,6 +203,7 @@ impl WindowSession {
 
     /// Re-compose the overlay from the palette's state.
     pub(super) fn refresh_color_palette(&mut self) {
+        self.apply_theme();
         let Modal::Palette(state) = &self.modals.current else {
             return;
         };
@@ -204,6 +242,8 @@ impl WindowSession {
                 }
             }
             PaletteTarget::Pane(pane) => self.renderer.set_pane_color(*pane, color),
+            // Read from the picker's own state (`previewed_theme`).
+            PaletteTarget::ThemeColor { .. } => {}
         }
     }
 
@@ -253,6 +293,13 @@ impl WindowSession {
         let Some(entry) = entry_at(&state.target, state.selected) else {
             return;
         };
+        if let PaletteTarget::ThemeColor { slot, back } = &state.target {
+            let color = entry_color(entry).and_then(colors::channels_of);
+            let custom = entry == Entry::Custom;
+            self.close_palette();
+            self.theme_color_picked(*slot, back.clone(), color, custom);
+            return;
+        }
         if entry == Entry::Custom {
             let PaletteTarget::Setting {
                 key, label, back, ..
@@ -280,6 +327,7 @@ impl WindowSession {
         let name = entry_name(entry);
         let hex = entry_color(entry).and_then(colors::hex_of);
         match state.target {
+            PaletteTarget::ThemeColor { .. } => {}
             PaletteTarget::Setting { key, label, back } => {
                 let value = SettingValue::Str(hex.unwrap_or_default());
                 // The preview stays: a write that fails leaves the color
@@ -328,7 +376,9 @@ impl WindowSession {
         };
         self.preview_palette_color(&state.target, state.before);
         self.close_palette();
-        if let PaletteTarget::Setting { back, .. } = state.target {
+        if let PaletteTarget::Setting { back, .. } | PaletteTarget::ThemeColor { back, .. } =
+            state.target
+        {
             self.open_modal(Modal::Settings(back));
             self.refresh_settings();
         }
