@@ -30,6 +30,12 @@ const TYPED_AFTER: &str = r#"echo DELTA""-AFTER"#;
 #[cfg(windows)]
 const TYPED_AFTER: &str = "echo DELTA^-AFTER";
 
+/// Runs the next command whether or not the first succeeded.
+#[cfg(unix)]
+const THEN: &str = "; ";
+#[cfg(windows)]
+const THEN: &str = " & ";
+
 /// Bound on the graceful exit of [`daemon`]'s serving thread. Only a
 /// wedged `run()` exceeds it, and by then the test is over anyway.
 const SERVING_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3568,7 +3574,7 @@ fn a_bare_bell_in_a_pane_bells_only_that_panes_mirror() {
     while frames_b.try_recv().is_ok() {}
 
     // The bell rides paneA's OUTPUT (a bare BEL byte), not its input.
-    type_line(&session_a, r"printf '\a'; echo BELL-RANG");
+    type_line(&session_a, &format!(r"printf '\a'{THEN}echo BELL-RANG"));
     wait_mirror(&session_a, "BELL-RANG");
 
     wait("the Bell frame on paneA's session", || {
@@ -3647,7 +3653,10 @@ fn an_osc_terminated_by_bell_does_not_ring_the_mirror() {
 
     // OSC 0 title set, terminated by BEL: the terminator never reaches
     // the parser's bell handler.
-    type_line(&session, r"printf '\033]0;OSC-TITLE\007'; echo OSC-DONE");
+    type_line(
+        &session,
+        &format!(r"printf '\033]0;OSC-TITLE\007'{THEN}echo OSC-DONE"),
+    );
     wait_mirror(&session, "OSC-DONE");
 
     // Quiet window: no Bell frame while (and after) the OSC landed.
@@ -3658,7 +3667,7 @@ fn an_osc_terminated_by_bell_does_not_ring_the_mirror() {
     assert_eq!(bells, 0, "a BEL-terminated OSC must not ring the mirror");
 
     // Positive control: the same pane, a bare BEL, one frame.
-    type_line(&session, r"printf '\a'; echo BARE-BELL");
+    type_line(&session, &format!(r"printf '\a'{THEN}echo BARE-BELL"));
     wait_mirror(&session, "BARE-BELL");
     wait("the Bell frame after a bare BEL", || {
         loop {
