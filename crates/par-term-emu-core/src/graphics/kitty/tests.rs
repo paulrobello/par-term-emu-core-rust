@@ -3202,8 +3202,9 @@ fn test_stop_keeps_the_current_frame() {
 fn expire_frame(store: &mut GraphicsStore, image_id: u32) {
     let animation = store.get_animation_mut(image_id).unwrap();
     if animation.frame_start_time.is_some() {
-        animation.frame_start_time =
-            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3600));
+        // Not much further back: Windows cannot go before its boot.
+        let past = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        animation.frame_start_time = Some(past.expect("a second of uptime"));
     }
 }
 
