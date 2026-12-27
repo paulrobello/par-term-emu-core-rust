@@ -307,6 +307,49 @@ fn a_restart_with_an_unwritable_stderr_still_restarts() {
     }
 }
 
+/// m1-13: a pane endpoint is refused at once, naming the control socket.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_stop_or_restart_aimed_at_a_pane_endpoint_is_refused_at_once() {
+    let fixture = MuxFixture::new("end");
+    let mut daemon = started(&fixture, &["--pane-endpoints"]);
+    ok(&mut connect(&fixture), "new-session -s end");
+    let name = fixture.socket().file_name().unwrap().to_string_lossy();
+    let stem = name.strip_suffix(".sock").unwrap_or(&name);
+    let endpoint = fixture
+        .socket()
+        .with_file_name(format!("{stem}.pane-%0.sock"));
+    wait_listening(&endpoint);
+    for flag in ["--restart", "--stop"] {
+        let mut command = Command::new(BIN);
+        command
+            .arg(flag)
+            .env("PAR_MUX_CONFIG", "/dev/null")
+            .env("PAR_MUX_NO_APP_WRAPPER", "1")
+            .env("PAR_MUX_NO_LAUNCHD", "1")
+            .env("PAR_MUX_ENV", "1")
+            .env("PAR_MUX_PANE_ID", "%0")
+            .env("PAR_MUX_SOCKET", &endpoint)
+            .env_remove("PAR_MUX_CONTROL_SOCKET")
+            .stdin(Stdio::null());
+        if flag == "--stop" {
+            command.arg("--yes");
+        }
+        let began = Instant::now();
+        let out = output(&mut command);
+        let took = began.elapsed();
+        assert_eq!(out.status.code(), Some(1), "{flag}: {out:?}");
+        assert!(took < Duration::from_secs(1), "{flag} took {took:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("hook"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("--socket {}", fixture.socket().display())),
+            "{stderr}"
+        );
+    }
+    assert!(daemon.try_wait().expect("try_wait").is_none());
+}
+
 /// m1-11: a failed write of a report exits 2, and the work is done.
 #[cfg(target_os = "linux")]
 #[test]

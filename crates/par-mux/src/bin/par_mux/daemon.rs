@@ -20,6 +20,20 @@ const STOP_DEADLINE: std::time::Duration = par_mux::mux::client::REPLY_TIMEOUT;
 #[cfg(unix)]
 const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The control socket beside a `<stem>.pane-%N.sock` hook-only endpoint.
+fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let (stem, rest) = name.split_once(".pane-%")?;
+    rest.strip_suffix(".sock")?.parse::<u32>().ok()?;
+    let suffixed = path.with_file_name(format!("{stem}.sock"));
+    let bare = path.with_file_name(stem);
+    Some(if bare.exists() && !suffixed.exists() {
+        bare
+    } else {
+        suffixed
+    })
+}
+
 /// A daemon start refused because the saved state is unusable and could not be
 /// moved out of the way: serving would overwrite it.
 fn state_unmovable(from: &std::path::Path, reason: &str) -> std::io::Error {
@@ -452,6 +466,18 @@ pub(super) fn run_daemon(
     // agrees on the bare name.
     #[cfg(windows)]
     let path = par_mux::mux::ipc::strip_pipe_prefix(&path);
+    // Before anything asks the endpoint a question: it answers hook reports
+    // only and stays up, so a stop would wait for it in vain.
+    if cli.stop || cli.restart {
+        if let Some(control) = endpoint_control_socket(&path) {
+            return Err(std::io::Error::other(format!(
+                "{} is a pane's hook-only endpoint, which cannot stop or restart the daemon. \
+                 Nothing was stopped. Pass --socket {}",
+                path.display(),
+                control.display()
+            )));
+        }
+    }
     let mut launch = DaemonLaunch::new(cli, path);
     if launch.cli.stop || launch.cli.restart {
         // macOS: a launchd-managed daemon restarts through its job, not
