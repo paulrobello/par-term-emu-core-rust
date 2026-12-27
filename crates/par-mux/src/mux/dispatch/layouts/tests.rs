@@ -1,0 +1,241 @@
+//! `load-layout` against a factory that cannot start one of the panes.
+
+use super::*;
+use crate::mux::command::parse_command;
+use crate::mux::pane::{MuxPane, ShellPaneFactory, SpawnContext};
+use crate::mux::test_wait::{until, CEILING};
+use parking_lot::Mutex;
+use std::path::Path;
+
+/// One pane id that fails to spawn, and the error it fails with.
+type Refused = (PaneId, fn() -> MuxError);
+
+#[derive(Clone, Default)]
+struct Refusal(Arc<Mutex<Option<Refused>>>);
+
+struct RefusingFactory {
+    refusal: Refusal,
+    /// The pid file a replacement pane's program appends to.
+    pids: PathBuf,
+}
+
+impl PaneFactory for RefusingFactory {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        let refusal = *self.refusal.0.lock();
+        if let Some((refused, error)) = refusal {
+            if refused == id {
+                return Err(error());
+            }
+        }
+        let before = pids(&self.pids).len();
+        let pane = ShellPaneFactory::default().create_pane(id, cols, rows, command, context)?;
+        // A replacement must hold its trap before the load can give it up.
+        if refusal.is_some() && command.is_some_and(|c| c.starts_with("sh ")) {
+            until(
+                "the replacement's trap holds",
+                CEILING,
+                || (pids(&self.pids).len() > before).then_some(()),
+                || format!("{:?}", pids(&self.pids)),
+            );
+        }
+        Ok(pane)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        ShellPaneFactory::default().create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+fn pids(file: &Path) -> Vec<i32> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .split_inclusive('\n')
+        .filter_map(|line| line.strip_suffix('\n')?.parse().ok())
+        .collect()
+}
+
+fn alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Two live panes saved as layout `l`: pane 0 sleeps, pane 1 runs a shell
+/// whose child ignores SIGHUP.
+struct Fixture {
+    tree: Arc<Mutex<MuxTree>>,
+    clients: crate::mux::server::Clients,
+    dir: tempfile::TempDir,
+    refusal: Refusal,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let refusal = Refusal::default();
+        let factory = RefusingFactory {
+            refusal: refusal.clone(),
+            pids: dir.path().join("pids"),
+        };
+        std::fs::write(
+            dir.path().join("pane.sh"),
+            format!(
+                "(trap '' HUP; exec sh -c 'echo $$ >> {}; exec sleep 120'); true\n",
+                factory.pids.display()
+            ),
+        )
+        .expect("script");
+        let fixture = Self {
+            tree: Arc::new(Mutex::new(MuxTree::new(Box::new(factory)))),
+            clients: Arc::default(),
+            dir,
+            refusal,
+        };
+        fixture.ok("new-session -s s -- sleep 300");
+        fixture.ok(&format!(
+            "new-window -t s -- sh {}",
+            fixture.dir.path().join("pane.sh").display()
+        ));
+        until(
+            "the live pane's trap holds",
+            CEILING,
+            || (fixture.pids().len() == 1).then_some(()),
+            || format!("{:?}", fixture.pids()),
+        );
+        fixture.ok("save-layout l");
+        fixture
+    }
+
+    fn pids(&self) -> Vec<i32> {
+        pids(&self.dir.path().join("pids"))
+    }
+
+    fn run(&self, line: &str) -> String {
+        let output_epoch: crate::mux::server::OutputEpoch = Arc::default();
+        let ctx = Ctx {
+            layouts_dir: Some(self.dir.path()),
+            output_epoch: &output_epoch,
+            tree: &self.tree,
+            clients: &self.clients,
+            command_number: 1,
+            shutdown: None,
+            config: None,
+            client_id: None,
+            in_flight: None,
+            client_fd: None,
+        };
+        dispatch_command(parse_command(line).expect("parses"), &ctx, None, None)
+    }
+
+    fn ok(&self, line: &str) {
+        let reply = self.run(line);
+        assert!(!reply.contains("%error"), "{line}: {reply}");
+    }
+
+    /// `load-layout -f l` is refused, the live panes run on, and no program
+    /// of a replacement pane is left.
+    fn assert_load_refused(&self) {
+        let live = self.pids()[0];
+        let reply = self.run("load-layout -f l");
+        assert!(reply.contains("%error"), "{reply}");
+        assert!(reply.contains("could not be started"), "{reply}");
+        let running: Vec<bool> = {
+            let mut guard = self.tree.lock();
+            guard.panes.values_mut().map(|p| p.poll_running()).collect()
+        };
+        assert_eq!(running, [true, true], "the live panes run on");
+        assert!(alive(live), "the live pane's program runs on");
+        let replacements = self.pids().split_off(1);
+        assert!(!replacements.is_empty(), "a replacement ran");
+        let left = || replacements.iter().any(|&pid| alive(pid));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while left() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let survivors = left();
+        for &pid in &replacements {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!survivors, "a replaced pane's program outlived the refusal");
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for pane in self.tree.lock().panes.values_mut() {
+            let _ = pane.kill();
+        }
+    }
+}
+
+#[test]
+fn a_refused_load_kills_the_panes_it_started() {
+    let fixture = Fixture::new();
+    *fixture.refusal.0.lock() = Some((PaneId(0), || MuxError::FdReserveSpent));
+    fixture.assert_load_refused();
+}
+
+#[test]
+fn a_pane_that_fails_for_any_reason_refuses_the_load() {
+    let fixture = Fixture::new();
+    *fixture.refusal.0.lock() = Some((PaneId(0), || {
+        MuxError::Pty(par_term_emu_core::pty_error::PtyError::ProcessSpawnError(
+            "Argument list too long (os error 7)".to_string(),
+        ))
+    }));
+    fixture.assert_load_refused();
+}
+
+/// adv4 m1-15: the reaper can close a new window before the dispatcher
+/// announces it, so the announcement is followed by the close.
+#[test]
+fn an_add_for_a_window_already_gone_ends_with_its_close() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        ShellPaneFactory::default(),
+    ))));
+    let clients: crate::mux::server::Clients = Arc::default();
+    let (sink_tx, sink) = crate::mux::server::client_channel();
+    clients.lock().push((
+        u64::MAX,
+        sink_tx,
+        Arc::default(),
+        Arc::default(),
+        crate::mux::ipc::ConnectionAbort::none(),
+        true,
+    ));
+    let output_epoch: crate::mux::server::OutputEpoch = Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let outcome = Outcome::ok(&ctx, "").notifying(TmuxNotification::WindowAdd {
+        window_id: WindowId(9).to_string(),
+        window_layout: String::new(),
+        window_visible_layout: String::new(),
+        window_raw_flags: String::new(),
+    });
+    emit_outcome(&outcome, &ctx, None);
+    let lines: Vec<String> = sink.try_iter().collect();
+    let last = lines.last().expect("announced");
+    assert!(last.starts_with("%window-close @9"), "{lines:?}");
+}

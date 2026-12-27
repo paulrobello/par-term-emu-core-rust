@@ -2,8 +2,7 @@
 //! respawn, renames, the session environment, and the kill cascades.
 
 use super::{
-    kill_detached, MuxSession, MuxTree, MuxWindow, MuxWorkspace, RespawnSpawn, SessionSpawn,
-    WindowSpawn,
+    MuxSession, MuxTree, MuxWindow, MuxWorkspace, RespawnSpawn, SessionSpawn, WindowSpawn,
 };
 use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::layout::LayoutTree;
@@ -189,7 +188,7 @@ impl MuxTree {
                 };
                 for pane_id in window.panes() {
                     if let Some(pane) = self.panes.remove(&pane_id) {
-                        kill_detached(pane);
+                        self.kills.kill(pane);
                     }
                 }
                 killed.push(window_id);
@@ -475,7 +474,7 @@ impl MuxTree {
             insert_after,
         } = plan;
         if !self.sessions.contains_key(&session_id) {
-            kill_detached(pane);
+            self.kills.kill(pane);
             return Err(MuxError::NoSuchSession(session_id));
         }
         self.configure_pane_borders(&pane, Some(session_id));
@@ -673,7 +672,7 @@ impl MuxTree {
         pane: MuxPane,
     ) -> Result<PaneId, MuxError> {
         if self.window_of_pane(plan.pane_id) != Some(plan.window_id) {
-            kill_detached(pane);
+            self.kills.kill(pane);
             return Err(MuxError::NoSuchWindow(plan.window_id));
         }
         self.configure_pane_borders(&pane, self.session_of_window(plan.window_id));
@@ -682,7 +681,7 @@ impl MuxTree {
             .panes
             .insert(plan.pane_id, pane)
             .expect("begin_respawn resolved a live pane, and only complete_respawn removes it");
-        kill_detached(old);
+        self.kills.kill(old);
         if let Some(title) = user_title {
             if let Some(pane) = self.panes.get_mut(&plan.pane_id) {
                 pane.set_user_title(&title);
@@ -725,7 +724,7 @@ impl MuxTree {
             .panes
             .remove(&pane_id)
             .ok_or(MuxError::NoSuchPane(pane_id))?;
-        kill_detached(pane);
+        self.kills.kill(pane);
         let only_pane = self
             .windows
             .get(&affected_window)
@@ -777,7 +776,7 @@ impl MuxTree {
             .panes();
         for pane_id in pane_ids {
             if let Some(pane) = self.panes.remove(&pane_id) {
-                kill_detached(pane);
+                self.kills.kill(pane);
             }
         }
         Ok(self.drop_empty_window(window_id))
@@ -830,7 +829,7 @@ impl MuxTree {
             };
             for pane_id in window.panes() {
                 if let Some(pane) = self.panes.remove(&pane_id) {
-                    kill_detached(pane);
+                    self.kills.kill(pane);
                 }
             }
             killed.push(window_id);

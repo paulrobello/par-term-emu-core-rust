@@ -705,3 +705,66 @@ fn a_fifo_at_a_temp_name_does_not_block_the_write() {
     });
     assert!(target.is_file(), "the state file was written");
 }
+
+/// adv4 m1-12: a counter near the top of its range would wrap onto live ids.
+#[test]
+fn an_absurd_saved_counter_is_ignored_and_new_ids_stay_unused() {
+    let mut state = populated_tree().to_persist_state();
+    state.next_ids = (u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+    let mut tree =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).expect("loads");
+    for n in 0..4 {
+        let session = tree.new_session(&format!("n{n}"), 80, 24).expect("session");
+        tree.new_window(session, "w", 80, 24).expect("window");
+    }
+    let next = tree.ids.next_ids();
+    for counter in [next.0, next.1, next.2, next.3] {
+        assert!(
+            counter < 100,
+            "counters resumed from the ids in use: {next:?}"
+        );
+    }
+    let saved = tree.to_persist_state();
+    MuxTree::from_persist_state(&saved, Box::new(ShellPaneFactory::default()))
+        .expect("the tree survives a restart");
+}
+
+#[test]
+fn an_object_id_near_the_top_of_its_range_is_refused() {
+    let state = populated_tree().to_persist_state();
+    let too_high = u32::MAX;
+    let mut bad = [state.clone(), state.clone(), state.clone(), state];
+    bad[0].workspaces[0].id = too_high;
+    bad[1].sessions[0].id = too_high;
+    bad[1].workspaces[0].sessions[0] = too_high;
+    bad[2].sessions[0].windows[0].id = too_high;
+    let window = &mut bad[3].sessions[0].windows[0];
+    window.panes.truncate(1);
+    window.panes[0].id = too_high;
+    window.layout = crate::mux::layout::LayoutTree::leaf(crate::mux::ids::PaneId(too_high));
+    window.active_pane = too_high;
+    for (kind, state) in bad.iter().enumerate() {
+        let result = MuxTree::from_persist_state(state, Box::new(ShellPaneFactory::default()));
+        assert!(
+            matches!(result, Err(PersistError::CorruptTreeState { .. })),
+            "kind {kind} was accepted"
+        );
+    }
+}
+
+/// Ids handed out after the highest accepted counter still load.
+#[test]
+fn ids_allocated_from_the_highest_accepted_counter_survive_a_restart() {
+    let mut state = populated_tree().to_persist_state();
+    let high = 1 << 31;
+    state.next_ids = (high, high, high, high);
+    let mut tree =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).expect("loads");
+    for n in 0..2 {
+        let session = tree.new_session(&format!("n{n}"), 80, 24).expect("session");
+        tree.new_window(session, "w", 80, 24).expect("window");
+    }
+    let saved = tree.to_persist_state();
+    MuxTree::from_persist_state(&saved, Box::new(ShellPaneFactory::default()))
+        .expect("the tree survives a restart");
+}

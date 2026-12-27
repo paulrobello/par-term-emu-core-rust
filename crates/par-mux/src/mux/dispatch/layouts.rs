@@ -113,15 +113,17 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         Err(err) => return Outcome::err(ctx, &err.to_string()),
     };
     // The restore holds a pane it cannot spawn as a dead placeholder, the
-    // right thing at boot. Here the live panes would be killed for it, and
-    // both trees exist at once, so a shortage is likely: keep the live tree.
-    let unstarted = fresh.restore_shortages;
+    // right thing at boot. Here the live panes would be killed for it, so keep
+    // the live tree.
+    let unstarted = fresh.restore_failures;
     if unstarted > 0
         && crate::mux::tree::with_tree(ctx.tree, |tree| {
             tree.panes.values().any(|pane| !pane.dead())
         })
     {
-        std::thread::spawn(move || drop(fresh));
+        // The live tree's: a stop waits for its kills, not `fresh`'s.
+        let kills = crate::mux::tree::with_tree(ctx.tree, |tree| Arc::clone(&tree.kills));
+        kill_replaced(&kills, fresh);
         return Outcome::err(
             ctx,
             &format!(
@@ -162,14 +164,19 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         }
         std::mem::replace(&mut *guard, fresh)
     };
-    // The old tree's panes kill their children as they drop. Slow child
-    // death (a pane trapping SIGHUP) must not delay the reply past the
-    // client's reply timeout, so the drop runs on a detached thread that
-    // owns the tree; nothing on this thread references it afterwards.
-    std::thread::spawn(move || drop(old));
+    kill_replaced(&Arc::clone(&old.kills), old);
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
     Outcome::ok(ctx, &format!("layout loaded: {name}")).notifying(TmuxNotification::SessionsChanged)
+}
+
+/// Kill the panes of a tree the swap gave up, as `kill-pane` does: their
+/// drop alone would leave the rest of each pane's process group running.
+/// Off the reply's path, since a pane that traps SIGHUP is slow to die.
+fn kill_replaced(kills: &Arc<crate::mux::tree::Kills>, mut tree: MuxTree) {
+    for (_, pane) in tree.panes.drain() {
+        kills.kill(pane);
+    }
 }
 
 /// Lets the swap reuse the live tree's `Arc<dyn PaneFactory>` where
@@ -210,3 +217,6 @@ impl PaneFactory for SharedFactory {
         self.0.create_dead_pane(id, cols, rows, command, exit_code)
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;

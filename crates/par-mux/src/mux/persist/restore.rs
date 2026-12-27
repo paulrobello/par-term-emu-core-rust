@@ -112,8 +112,8 @@ impl MuxTree {
 
         check_unique_ids(state)?;
 
-        let mut panes = HashMap::new();
-        let mut shortages = 0;
+        let mut panes: HashMap<PaneId, crate::mux::pane::MuxPane> = HashMap::new();
+        let mut failures = 0;
         // Each session with its windows in order; linked into the tree
         // through `MuxTree::insert_window` below, which maintains the
         // reverse indexes (ARC-096).
@@ -215,7 +215,7 @@ impl MuxTree {
                          superseded by another pane; restored as a shell\r\n"
                             .to_string()
                     });
-                    let mut created = spawn_restored_pane(
+                    let created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
                         window.id,
@@ -225,9 +225,20 @@ impl MuxTree {
                         agent_append,
                         agent_resume_prompt,
                         &mut cwd_fallbacks,
-                    )?;
+                    );
+                    let mut created = match created {
+                        Ok(created) => created,
+                        Err(err) => {
+                            // Dropping a pane leaves the rest of its
+                            // process group running.
+                            for pane in panes.values_mut() {
+                                let _ = pane.kill();
+                            }
+                            return Err(err);
+                        }
+                    };
                     if let Some(error) = created.restore_error.take() {
-                        shortages += usize::from(is_resource_shortage(&error));
+                        failures += 1;
                         let error = error.to_string();
                         log::warn!(
                             "par-mux: pane %{} could not be restored ({error}); it is held \
@@ -292,15 +303,26 @@ impl MuxTree {
             .flat_map(|s| s.windows.iter().flat_map(|w| w.panes.iter().map(|p| p.id)))
             .max()
             .unwrap_or(0);
+        // A counter that use cannot reach is damage, and resuming from it
+        // would wrap onto live ids.
+        let resume = |kind: &str, saved: u32, highest: u32| {
+            let saved = if saved > MAX_SAVED_COUNTER {
+                log::warn!("par-mux: ignoring the saved {kind} id counter {saved}");
+                0
+            } else {
+                saved
+            };
+            saved.max(highest.saturating_add(1))
+        };
         let saved = state.next_ids;
         tree.ids = IdAllocator::resume((
-            saved.0.max(max_workspace_id.saturating_add(1)),
-            saved.1.max(max_session_id.saturating_add(1)),
-            saved.2.max(max_window_id.saturating_add(1)),
-            saved.3.max(max_pane_id.saturating_add(1)),
+            resume("workspace", saved.0, max_workspace_id),
+            resume("session", saved.1, max_session_id),
+            resume("window", saved.2, max_window_id),
+            resume("pane", saved.3, max_pane_id),
         ));
         tree.panes = panes;
-        tree.restore_shortages = shortages;
+        tree.restore_failures = failures;
         tree.buffers = state.buffers.clone();
         for (session, windows) in sessions {
             let session_id = session.id;
@@ -412,12 +434,31 @@ impl MuxTree {
     }
 }
 
+/// The highest saved id counter a restore resumes from.
+const MAX_SAVED_COUNTER: u32 = 1 << 31;
+
+/// The highest object id a restore accepts: far enough above
+/// [`MAX_SAVED_COUNTER`] that ids handed out after it stay loadable.
+const MAX_OBJECT_ID: u32 = MAX_SAVED_COUNTER + (1 << 30);
+
 /// Pane, window and session ids are unique across the file, and every
 /// session is in exactly one workspace. The restore keys its maps by these
 /// ids, so a repeat or an orphan builds a tree the daemon cannot serve.
 pub(super) fn check_unique_ids(state: &PersistState) -> Result<(), PersistError> {
     use std::collections::HashSet;
     let corrupt = |detail: String| Err(PersistError::CorruptTreeState { detail });
+    let windows_of = || state.sessions.iter().flat_map(|s| &s.windows);
+    let highest = state
+        .workspaces
+        .iter()
+        .map(|w| w.id)
+        .chain(state.sessions.iter().map(|s| s.id))
+        .chain(windows_of().map(|w| w.id))
+        .chain(windows_of().flat_map(|w| w.panes.iter().map(|p| p.id)))
+        .max();
+    if let Some(id) = highest.filter(|&id| id > MAX_OBJECT_ID) {
+        return corrupt(format!("id {id} is out of range"));
+    }
     let (mut sessions, mut windows, mut panes) = (HashSet::new(), HashSet::new(), HashSet::new());
     for session in &state.sessions {
         if !sessions.insert(session.id) {

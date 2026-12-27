@@ -1432,20 +1432,31 @@ fn run_cadence_loop(handles: &CadenceHandles) {
 /// Dropping the panes at exit cannot be relied on: a process that ignores
 /// SIGHUP outlived the daemon, and the next start ran a second copy.
 fn kill_panes(tree: &Mutex<MuxTree>) {
-    crate::mux::tree::with_tree_mut(tree, |guard| {
+    let kills = crate::mux::tree::with_tree_mut(tree, |guard| {
+        let mut unkilled = Vec::new();
         std::thread::scope(|scope| {
-            for pane in guard.panes.values_mut() {
+            for (&id, pane) in &mut guard.panes {
                 let spawned = std::thread::Builder::new()
                     .name("par-mux-pane-kill".into())
                     .spawn_scoped(scope, move || {
                         let _ = pane.kill();
                     });
                 if let Err(err) = spawned {
-                    log::warn!("par-mux: cannot spawn a pane kill thread ({err})");
+                    log::warn!("par-mux: cannot spawn a pane kill thread ({err}); killing inline");
+                    unkilled.push(id);
                 }
             }
         });
+        for id in unkilled {
+            if let Some(pane) = guard.panes.get_mut(&id) {
+                let _ = pane.kill();
+            }
+        }
+        Arc::clone(&guard.kills)
     });
+    // A pane killed just before the stop has left the tree with its kill
+    // still running.
+    kills.wait(std::time::Duration::from_secs(2));
 }
 
 /// Spawn the persist worker (ARC-003): the one thread that serializes and
