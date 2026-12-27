@@ -327,3 +327,59 @@ def test_friendly_key_names() -> None:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_tick_macro_returns_true_for_every_processed_event() -> None:
+    """A delay or screenshot tick reports True, like a key tick."""
+    term = PtyTerminal(80, 24)
+    term.spawn_shell()
+
+    macro = Macro("every_event")
+    macro.add_key("a")
+    macro.add_delay(1)
+    macro.add_key("b")
+    macro.add_screenshot("shot")  # last, so its tick also ends playback
+    term.load_macro("every_event", macro)
+    term.play_macro("every_event")
+
+    ticks: list[tuple[bool, int]] = []
+
+    def _advance() -> bool:
+        before = term.get_macro_progress()
+        assert before is not None
+        returned = term.tick_macro()
+        after = term.get_macro_progress()
+        moved = (4 if after is None else after[0]) - before[0]
+        if moved or returned:
+            ticks.append((returned, moved))
+        return not term.is_macro_playing()
+
+    assert wait_for(_advance)
+    assert ticks == [(True, 1)] * 4
+
+
+def test_tick_macro_returns_false_when_nothing_is_processed() -> None:
+    """False with no macro, while paused, before due, and on the clearing tick."""
+    term = PtyTerminal(80, 24)
+    term.spawn_shell()
+    assert term.tick_macro() is False
+
+    macro = Macro("one_key")
+    macro.add_key("a")
+    term.load_macro("one_key", macro)
+    term.play_macro("one_key")
+    term.pause_macro()
+    assert term.tick_macro() is False
+    term.resume_macro()
+    assert term.tick_macro() is True
+    # The finished playback stays until the next tick, which only clears it.
+    assert term.get_macro_progress() == (1, 1)
+    assert term.tick_macro() is False
+    assert term.get_macro_progress() is None
+
+    later = Macro("later")
+    later.add_delay(60_000)
+    term.load_macro("later", later)
+    term.play_macro("later")
+    assert term.tick_macro() is False
+    term.stop_macro()
