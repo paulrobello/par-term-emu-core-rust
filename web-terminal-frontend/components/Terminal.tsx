@@ -39,6 +39,7 @@ import { CsiCountClamp } from '@/lib/clamp-csi-counts';
 import {
   clamp,
   clampPan,
+  fitViewFontSize,
   fitWidthFontSize,
   pinchPan,
   surplusStrips,
@@ -384,6 +385,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     (): boolean => sendsResizeOnFit() && accessRef.current !== 'readonly',
     [],
   );
+
+  // A read-only desktop draws with a smaller font; a session this viewer can
+  // size gets the configured one back before the grid is fitted to it.
+  const restoreDesktopFont = (): void => {
+    const term = xtermRef.current;
+    if (!term || !sendsResizeOnFit()) return;
+    const size = fontSizeRef.current ?? getResponsiveFontSize();
+    if (term.options.fontSize !== size) term.options.fontSize = size;
+  };
 
   // Track user vars: Map<name, value>
   const userVarsRef = useRef<Map<string, string>>(new Map());
@@ -825,6 +835,28 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         host.style.height = '';
         host.style.transform = '';
         panRef.current = { x: 0, y: 0 };
+        // A read-only viewer cannot size the pane, so the font does the fitting.
+        if (accessRef.current === 'readonly') {
+          const font = term.options.fontSize ?? 14;
+          const content = { width: screen.offsetWidth, height: screen.offsetHeight };
+          const space = { width: viewSize.width - SCROLLBAR_RESERVE_PX, height: viewSize.height };
+          if (fitPending) {
+            fitPending = false;
+            fitChecks = 0;
+            const configured = fontSizeRef.current ?? getResponsiveFontSize();
+            const target = fitViewFontSize(space, content, font, configured);
+            if (Math.abs(target - font) > 0.01) {
+              term.options.fontSize = target;
+              return;
+            }
+          }
+          const over = Math.min(space.width / content.width, space.height / content.height);
+          if (over < 1 && font > MIN_ZOOM_FONT_SIZE && fitChecks < 6) {
+            fitChecks += 1;
+            term.options.fontSize = Math.max(MIN_ZOOM_FONT_SIZE, font * Math.min(0.97, over));
+            return;
+          }
+        }
       }
 
       const viewRect = view.getBoundingClientRect();
@@ -1351,7 +1383,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
-          if (fitsPane()) fitAddonRef.current?.fit();
+          if (fitsPane()) {
+            restoreDesktopFont();
+            fitAddonRef.current?.fit();
+          }
           // Note: resize and refresh are sent after receiving 'connected' message
         },
         onOutput: (data) => {
@@ -1430,6 +1465,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // Send our size to server (desktop only), then request a fresh snapshot
           if (connectionRef.current?.isOpen()) {
             if (fitsPane()) {
+              restoreDesktopFont();
+              fitAddonRef.current?.fit();
               const cols = term.cols;
               const rows = term.rows;
               debugLog(`Sending resize after connect: ${cols}x${rows}`);
@@ -1539,7 +1576,10 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         onServerError: (message, code) => {
           const term = xtermRef.current;
           if (!term) return;
-          if (code === 'read_only') setAccess('readonly');
+          if (code === 'read_only') {
+            setAccess('readonly');
+            scheduleLayoutRef.current();
+          }
           console.error('Server error:', message);
           queueNotice(`\r\n\x1b[1;31mError: ${message}\x1b[0m\r\n`);
         },
@@ -1668,6 +1708,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (fitsPane()) {
         fitAddon.fit();
         sendWrite(createResizeMessage(term.cols, term.rows));
+      } else {
+        scheduleLayoutRef.current(); // caps it at what fits
       }
     }
   }, [fontSize, fitsPane, sendWrite]);

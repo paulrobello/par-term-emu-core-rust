@@ -53,6 +53,22 @@ export function fitWidthFontSize(
 }
 
 /**
+ * Font size at which a grid measuring `content` at `font` is seen whole in
+ * `view`: `configured`, or smaller until both sides fit.
+ */
+export function fitViewFontSize(
+  view: Size,
+  content: Size,
+  font: number,
+  configured: number,
+  min = MIN_ZOOM_FONT_SIZE,
+): number {
+  if (!(view.width > 0 && view.height > 0 && content.width > 0 && content.height > 0)) return configured;
+  const fit = font * Math.min(view.width / content.width, view.height / content.height);
+  return Math.max(min, Math.min(configured, fit));
+}
+
+/**
  * Clamp a content offset so the content never leaves a gap it could cover.
  * Content no larger than the view on an axis is pinned to the origin on it.
  */

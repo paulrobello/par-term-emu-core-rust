@@ -1853,6 +1853,7 @@ The bundled web frontend handles the size policy per viewer; the pane itself kee
 | Phone smaller than the pane | The full grid is shown fit to the width by default. Pinch to zoom, drag to pan; when the grid does not overflow vertically, a vertical drag scrolls scrollback. Zoom is a font size, so selection, links, and mouse reports stay aligned with the cells. The font-size buttons are the zoom after connect. |
 | Phone resize sends | Only on a deliberate action: the Fit button on the keyboard bar, or opening the on-screen keyboard. Connecting, rotating, zooming, and window resizes never resize the pane. A phone detected by width under 640 px or a mobile user agent. |
 | Desktop | Fits the pane to its window on connect and on window resize, as before. |
+| Read-only desktop smaller than the pane | It cannot resize the pane, so the font shrinks until the whole grid fits, never above the chosen size. |
 | Any viewer | A server-sent `resize` is applied without being echoed back, so it cannot undo a newer resize from another client. |
 
 Phones apply the same deliberate-only rule to plain (non-mux) sessions: they open at the server's current size instead of resizing the PTY to the phone.

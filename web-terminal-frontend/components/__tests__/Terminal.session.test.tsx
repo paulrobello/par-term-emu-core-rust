@@ -30,6 +30,7 @@ vi.mock('@/lib/terminal-connection', () => ({
 }));
 
 const xterm = vi.hoisted(() => ({
+  font: (() => 14) as () => number,
   cols: 80,
   rows: 24,
   writes: [] as string[],
@@ -60,6 +61,13 @@ vi.mock('@xterm/xterm', () => ({
     };
     open(el: HTMLElement) {
       this.element = el;
+      // The grid, 0.6 by 1.2 of the font size per cell.
+      const screen = el.appendChild(document.createElement('div'));
+      screen.className = 'xterm-screen';
+      const font = () => (this.options.fontSize as number | undefined) ?? 14;
+      Object.defineProperty(screen, 'offsetWidth', { get: () => this.cols * font() * 0.6 });
+      Object.defineProperty(screen, 'offsetHeight', { get: () => this.rows * font() * 1.2 });
+      xterm.font = font;
       xterm.textarea = document.createElement('textarea');
       el.appendChild(xterm.textarea);
     }
@@ -406,5 +414,47 @@ describe('a color reply of xterm.js', () => {
     sent.length = 0;
     act(() => { xterm.data?.('\x1b]4;2;rgb:0000/c2c2/0000\x1b\\'); });
     expect(cases()).toEqual([]);
+  });
+});
+
+describe('a grid larger than a desktop window', () => {
+  const view = () => {
+    mount({ fontSize: 14 });
+    const shell = document.querySelector('.terminal-shell') as HTMLElement;
+    Object.defineProperty(shell, 'clientWidth', { configurable: true, value: 800 });
+    Object.defineProperty(shell, 'clientHeight', { configurable: true, value: 400 });
+  };
+  const join = (readonly: boolean) => {
+    greet({ cols: 200, rows: 24, readonly });
+    act(() => { vi.advanceTimersByTime(100); });
+  };
+  const fitted = (800 - 14) / (200 * 0.6);
+
+  it('is shrunk to fit for a read-only viewer', () => {
+    view();
+    join(true);
+    expect(xterm.font()).toBeCloseTo(fitted);
+  });
+
+  it('is shrunk once a write is refused as read-only', () => {
+    view();
+    join(false);
+    xterm.cols = 200; // another client's resize
+    act(() => { cb().onServerError?.('read only', 'read_only'); vi.advanceTimersByTime(100); });
+    expect(xterm.font()).toBeCloseTo(fitted);
+  });
+
+  it('keeps the font of a viewer that can resize it', () => {
+    view();
+    join(false);
+    expect(xterm.font()).toBe(14);
+  });
+
+  it('gives the configured font back to a later read-write connection', () => {
+    view();
+    join(true);
+    act(() => { cb().onStatus?.('connecting'); });
+    join(false);
+    expect(xterm.font()).toBe(14);
   });
 });
