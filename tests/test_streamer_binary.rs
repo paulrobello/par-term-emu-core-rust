@@ -21,25 +21,55 @@ impl Drop for Server {
 
 /// Start the server on an ephemeral port and read its address off the banner.
 fn serve(home: &std::path::Path, extra: &[&str]) -> Server {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
-        .args(["--host", "127.0.0.1", "--port", "0", "--shell", "/bin/sh"])
-        .args(extra)
-        .env("HOME", home)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the server");
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-    let url = lines
-        .by_ref()
-        .map_while(Result::ok)
-        .find_map(|line| {
-            line.split_once("WebSocket URL: ")
-                .map(|(_, u)| u.to_string())
-        })
-        .expect("the banner names the address");
-    std::thread::spawn(move || lines.map_while(Result::ok).for_each(drop));
-    Server(child, url)
+    let args = ["--host", "127.0.0.1", "--port", "0", "--shell", "/bin/sh"];
+    let mut server = Server(start(home, &[&args[..], extra].concat()), String::new());
+    let log = read_banner(&mut server, home, "WebSocket URL: ", Duration::MAX);
+    let url = log.rsplit_once("WebSocket URL: ").expect("marker").1;
+    server.1 = url.trim_end().to_string();
+    server
+}
+
+/// The server's stdout up to the line holding `marker`, waiting `patience` for
+/// each line. A thread goes on draining the rest.
+fn read_banner(
+    server: &mut Server,
+    home: &std::path::Path,
+    marker: &str,
+    patience: Duration,
+) -> String {
+    let stdout = server.0.stdout.take().expect("stdout");
+    let (sender, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = sender.send(line);
+        }
+    });
+    let mut log = String::new();
+    loop {
+        let Ok(line) = lines.recv_timeout(patience) else {
+            start_failed(server, home, &format!("no {marker:?} line"), &log);
+        };
+        log.push_str(&line);
+        log.push('\n');
+        if line.contains(marker) {
+            return log;
+        }
+    }
+}
+
+/// Fail with how the server ended and what it wrote.
+fn start_failed(server: &mut Server, home: &std::path::Path, what: &str, stdout: &str) -> ! {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match server.0.try_wait().expect("status") {
+            Some(status) => break status.to_string(),
+            None if std::time::Instant::now() >= deadline => break "still running".into(),
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let stderr = std::fs::read(home.join(STDERR)).expect("stderr file");
+    let stderr = String::from_utf8_lossy(&stderr);
+    panic!("{what}; server: {status}\n--- stdout ---\n{stdout}--- stderr ---\n{stderr}");
 }
 
 /// Connect a viewer and apply what it receives until `done`.
@@ -401,13 +431,17 @@ async fn a_restarted_preset_session_runs_its_preset_again() {
     assert!(restarted.is_ok(), "the preset did not return: {streamed:?}");
 }
 
-/// Start the server with exactly `args`, stdout piped.
+/// Where [`start`] puts the server's stderr, under its home.
+const STDERR: &str = "server-stderr.log";
+
+/// Start the server with exactly `args`, stdout piped. Stderr goes to a file,
+/// which never blocks the server.
 fn start(home: &std::path::Path, args: &[&str]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_par-term-streamer"))
         .args(args)
         .env("HOME", home)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(home.join(STDERR)).expect("stderr file"))
         .spawn()
         .expect("start the server")
 }
@@ -457,18 +491,9 @@ async fn https_listens_on_a_named_host() {
         ],
     );
     let mut server = Server(child, String::new());
-    let stdout = server.0.stdout.take().expect("stdout");
-    let (seen, banner) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(port) = banner_port(&line) {
-                let _ = seen.send(port);
-            }
-        }
-    });
-    let port = banner
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the banner");
+    let patience = Duration::from_secs(30);
+    let log = read_banner(&mut server, home.path(), "WebSocket URL: ", patience);
+    let port = log.lines().find_map(banner_port).expect("the port");
     let address = format!("localhost:{port}");
     let connected = tokio::time::timeout(Duration::from_secs(10), async {
         while tokio::net::TcpStream::connect(&address).await.is_err() {
@@ -476,7 +501,10 @@ async fn https_listens_on_a_named_host() {
         }
     })
     .await;
-    assert!(connected.is_ok(), "nothing listens on {address}");
+    if connected.is_err() {
+        let what = format!("nothing listens on {address}");
+        start_failed(&mut server, home.path(), &what, &log);
+    }
 }
 
 /// A macro file with these event lines.
@@ -740,21 +768,8 @@ async fn a_hash_shaped_clear_text_password_is_warned_about() {
             ],
         );
         let mut server = Server(child, String::new());
-        let stdout = server.0.stdout.take().expect("stdout");
-        let (sender, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let _ = sender.send(line);
-            }
-        });
-        let mut log = String::new();
-        while !log.contains("Press Ctrl+C") {
-            let line = lines
-                .recv_timeout(Duration::from_secs(30))
-                .expect("the banner");
-            log.push_str(&line);
-            log.push('\n');
-        }
+        let patience = Duration::from_secs(30);
+        let log = read_banner(&mut server, home.path(), "Press Ctrl+C", patience);
         assert!(
             log.lines()
                 .any(|l| l.contains("WARN") && l.contains("used as clear text")),
