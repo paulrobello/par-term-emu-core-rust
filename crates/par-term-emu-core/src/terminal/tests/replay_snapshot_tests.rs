@@ -287,3 +287,19 @@ fn rep_and_the_keyboard_stack_survive_a_snapshot() {
         assert_eq!(used.keyboard_flags(), live.keyboard_flags());
     }
 }
+
+#[test]
+fn a_snapshot_cut_through_a_wide_character_leaves_no_half() {
+    let mut term = crate::terminal::Terminal::with_scrollback(8, 2, 10);
+    term.process("abc\u{4e2d}d\r\n\r\n\r\n".as_bytes());
+    term.resize(4, 2);
+    let full = term.capture_snapshot();
+    let capped = term.try_capture_snapshot_capped(1000).unwrap();
+    for snap in [full, capped] {
+        let cells = &snap.grid.scrollback_cells;
+        assert_eq!(cells[0].c, 'a');
+        for row in cells.chunks(4) {
+            assert!(!row[3].flags.wide_char(), "{row:?}");
+        }
+    }
+}

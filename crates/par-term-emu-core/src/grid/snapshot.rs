@@ -8,6 +8,9 @@ use crate::cell::Cell;
 use crate::zone::Zone;
 
 /// Snapshot of a single Grid's state (primary or alternate screen).
+///
+/// Every row is `cols` wide. A scrollback line stored while the grid was
+/// wider is cut to `cols` in the snapshot.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GridSnapshot {
@@ -95,10 +98,7 @@ impl Grid {
             .zip(self.scrollback_wrapped.iter())
             .skip(skip)
         {
-            // Same fixed-width shaping as `flatten_scrollback`.
-            let start = scrollback_cells.len();
-            scrollback_cells.extend_from_slice(&row[..row.len().min(self.cols)]);
-            scrollback_cells.resize(start + self.cols, Cell::default());
+            Self::push_fixed_row(&mut scrollback_cells, row, self.cols);
             scrollback_wrapped.push(*wrapped);
         }
 
