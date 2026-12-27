@@ -178,6 +178,8 @@ pub struct ThemeSelection {
     /// The appearance of a configured `background-color`, which `auto`
     /// picks by ahead of anything the host says.
     pub configured: Option<Appearance>,
+    /// The config file's `[themes]`.
+    pub custom: CustomThemes,
 }
 
 impl Default for ThemeSelection {
@@ -189,29 +191,62 @@ impl Default for ThemeSelection {
             appearance: None,
             appearance_explicit: false,
             configured: None,
+            custom: CustomThemes::new(),
         }
     }
 }
 
 impl ThemeSelection {
-    /// The preset in force. `auto` picks `dark`/`light` by the host
+    /// The preset or custom theme a spelling names.
+    #[must_use]
+    pub fn lookup(&self, name: &str) -> Option<&str> {
+        canonical(name).or_else(|| {
+            self.custom
+                .get_key_value(&normalize(name))
+                .map(|(name, _)| name.as_str())
+        })
+    }
+
+    /// The theme in force. `auto` picks `dark`/`light` by the host
     /// appearance, and an unknown host (no probe answer) counts as dark.
     /// Unknown names, and `auto` named as a light/dark choice, are the
     /// built-in look.
     #[must_use]
-    pub fn effective(&self) -> &'static str {
-        let theme = canonical(&self.theme).unwrap_or(DEFAULT);
+    pub fn effective(&self) -> &str {
+        let theme = self.lookup(&self.theme).unwrap_or(DEFAULT);
         if theme != AUTO {
             return theme;
         }
-        let seen = self.configured.or(self.appearance);
-        let pick = match seen.unwrap_or(Appearance::Dark) {
-            Appearance::Dark => &self.dark,
-            Appearance::Light => &self.light,
-        };
-        match canonical(pick) {
+        match self.lookup(self.auto_pick()) {
             Some(AUTO) | None => DEFAULT,
             Some(name) => name,
+        }
+    }
+
+    /// `theme-dark` or `theme-light` as spelled: the one `auto` reads.
+    fn auto_pick(&self) -> &str {
+        match self.auto_key() {
+            "theme-dark" => &self.dark,
+            _ => &self.light,
+        }
+    }
+
+    /// The `[client]` key `auto` reads on this host.
+    #[must_use]
+    pub(crate) fn auto_key(&self) -> &'static str {
+        match self.configured.or(self.appearance) {
+            Some(Appearance::Light) => "theme-light",
+            _ => "theme-dark",
+        }
+    }
+
+    /// The colours of the theme in force; `None` is the built-in look.
+    #[must_use]
+    pub fn palette(&self) -> Option<Palette> {
+        let name = self.effective();
+        match self.custom.get(name) {
+            Some(theme) => Some(theme.palette()),
+            None => palette(name),
         }
     }
 
@@ -237,26 +272,219 @@ impl ThemeSelection {
     }
 }
 
+/// A custom theme's colour keys, in [`Palette`] slot order.
+pub const COLOR_KEYS: [&str; 11] = [
+    "bg",
+    "text",
+    "accent",
+    "panel-bg",
+    "active-row-bg",
+    "surface0",
+    "overlay0",
+    "green",
+    "yellow",
+    "red",
+    "teal",
+];
+
+/// The longest custom theme name: `auto (<name>)` still fits a dialog row.
+pub const MAX_THEME_NAME: usize = 24;
+/// The most custom themes a config file defines.
+pub const MAX_CUSTOM_THEMES: usize = 32;
+/// The preset a theme with no `base` starts from.
+pub const DEFAULT_BASE: &str = "catppuccin";
+
+impl Palette {
+    /// The colour in [`COLOR_KEYS`] slot `slot`.
+    pub(crate) fn slot_mut(&mut self, slot: usize) -> &mut Rgb {
+        match slot {
+            0 => &mut self.bg,
+            1 => &mut self.text,
+            2 => &mut self.accent,
+            3 => &mut self.panel_bg,
+            4 => &mut self.active_row_bg,
+            5 => &mut self.surface0,
+            6 => &mut self.overlay0,
+            7 => &mut self.green,
+            8 => &mut self.yellow,
+            9 => &mut self.red,
+            _ => &mut self.teal,
+        }
+    }
+}
+
+/// One `[themes.<name>]` table as written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ThemeEntry {
+    /// The preset the unnamed colours come from. Default `catppuccin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Pane background, `#rrggbb` like every colour here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    /// Main text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Focused borders, the active tab block, overlay rings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// The tab bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_bg: Option<String>,
+    /// The side panel's active-entry band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_row_bg: Option<String>,
+    /// Inactive tab blocks and the status row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface0: Option<String>,
+    /// Muted text and unfocused borders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay0: Option<String>,
+    /// Idle agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub green: Option<String>,
+    /// Working agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yellow: Option<String>,
+    /// Blocked agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red: Option<String>,
+    /// Done agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teal: Option<String>,
+}
+
+/// A validated custom theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CustomTheme {
+    /// The canonical preset name it starts from.
+    pub base: &'static str,
+    /// The colours it names, in [`COLOR_KEYS`] order.
+    pub colors: [Option<Rgb>; 11],
+}
+
+/// The custom themes by name.
+pub type CustomThemes = std::collections::BTreeMap<String, CustomTheme>;
+
+impl CustomTheme {
+    /// The base preset with this theme's colours over it.
+    #[must_use]
+    pub fn palette(&self) -> Palette {
+        let mut out = palette(self.base).unwrap_or(PRESETS[0].1);
+        for (slot, color) in self.colors.iter().enumerate() {
+            if let Some(color) = color {
+                *out.slot_mut(slot) = *color;
+            }
+        }
+        out
+    }
+}
+
+/// A theme name as it is looked up: lower case, spaces and underscores
+/// read as dashes.
+#[must_use]
+pub fn normalize(name: &str) -> String {
+    name.trim().to_lowercase().replace([' ', '_'], "-")
+}
+
+/// Text from the file or the keyboard, quoted, escaped and cut short for
+/// a message.
+pub(crate) fn quoted(text: &str) -> String {
+    let short: String = text.chars().take(40).collect();
+    format!("{short:?}")
+}
+
+/// Whether `name` may name a custom theme; `Err` says why not.
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if name.is_empty() || name.len() > MAX_THEME_NAME || !name.chars().all(plain) {
+        Err("use 1 to 24 of a-z, 0-9 and -")
+    } else if canonical(name).is_some() {
+        Err("is a built-in name")
+    } else {
+        Ok(())
+    }
+}
+
+impl ThemeEntry {
+    /// The written colours, in [`COLOR_KEYS`] order.
+    fn written(&self) -> [&Option<String>; 11] {
+        [
+            &self.bg,
+            &self.text,
+            &self.accent,
+            &self.panel_bg,
+            &self.active_row_bg,
+            &self.surface0,
+            &self.overlay0,
+            &self.green,
+            &self.yellow,
+            &self.red,
+            &self.teal,
+        ]
+    }
+
+    /// Validate the entry; `Err` says what is wrong with it.
+    pub fn resolve(&self) -> Result<CustomTheme, String> {
+        let base = self.base.as_deref().unwrap_or(DEFAULT_BASE);
+        let base = canonical(base)
+            .filter(|name| palette(name).is_some())
+            .ok_or_else(|| format!("base {} is not a preset", quoted(base)))?;
+        let mut colors = [None; 11];
+        for ((out, value), key) in colors.iter_mut().zip(self.written()).zip(COLOR_KEYS) {
+            if let Some(value) = value {
+                *out = Some(
+                    crate::mux::config::parse_hex_color(value)
+                        .ok_or_else(|| format!("{key} {} is not #rrggbb", quoted(value)))?,
+                );
+            }
+        }
+        Ok(CustomTheme { base, colors })
+    }
+}
+
+/// The valid themes of a parsed file.
+#[must_use]
+pub fn custom_themes(entries: &std::collections::BTreeMap<String, ThemeEntry>) -> CustomThemes {
+    entries
+        .iter()
+        .filter(|(name, _)| check_name(name).is_ok())
+        .filter_map(|(name, entry)| Some((name.clone(), entry.resolve().ok()?)))
+        .take(MAX_CUSTOM_THEMES)
+        .collect()
+}
+
 /// One warning per theme key that names no preset — what the launch
 /// prints and a reload flashes; the renderer uses `default` for it.
 #[must_use]
 pub fn theme_warnings(chords: &crate::mux::config::Chords) -> Vec<String> {
     let mut warnings = Vec::new();
-    if canonical(&chords.theme).is_none() {
+    let custom = |value: &str| chords.themes.contains_key(&normalize(value));
+    let valid = |names: &[&str]| {
+        let mut list = names.join(", ");
+        for name in chords.themes.keys() {
+            list.push_str(", ");
+            list.push_str(name);
+        }
+        list
+    };
+    if canonical(&chords.theme).is_none() && !custom(&chords.theme) {
         warnings.push(format!(
-            "[client] theme {:?} unknown — using default (valid: {})",
-            chords.theme,
-            THEME_NAMES.join(", ")
+            "[client] theme {} unknown — using default (valid: {})",
+            quoted(&chords.theme),
+            valid(THEME_NAMES)
         ));
     }
     for (key, value) in [
         ("theme-dark", &chords.theme_dark),
         ("theme-light", &chords.theme_light),
     ] {
-        if !matches!(canonical(value), Some(name) if name != AUTO) {
+        if !custom(value) && !matches!(canonical(value), Some(name) if name != AUTO) {
             warnings.push(format!(
-                "[client] {key} {value:?} unknown — using default (valid: {})",
-                PRESET_NAMES.join(", ")
+                "[client] {key} {} unknown — using default (valid: {})",
+                quoted(value),
+                valid(PRESET_NAMES)
             ));
         }
     }

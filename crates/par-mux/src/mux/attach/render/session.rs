@@ -396,6 +396,7 @@ impl WindowSession {
             .background
             .setting
             .map(crate::mux::theme::appearance_of);
+        self.theme.custom = chords.themes.clone();
         self.theme.theme = chords.theme.clone();
         self.theme.dark = chords.theme_dark.clone();
         self.theme.light = chords.theme_light.clone();
@@ -420,7 +421,7 @@ impl WindowSession {
     /// renderer, the tab strip, the status row. A change dirties the
     /// frame and repaints both chrome rows whole.
     pub(super) fn apply_theme(&mut self) {
-        let palette = crate::mux::theme::palette(self.theme.effective());
+        let palette = self.theme.palette();
         if self.renderer.palette() == palette && self.chrome.tab_strip.palette == palette {
             return;
         }

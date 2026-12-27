@@ -133,6 +133,8 @@ pub struct Chords {
     pub theme_dark: String,
     /// The `auto` theme's light-host preset (config `theme-light`).
     pub theme_light: String,
+    /// The custom themes (config `[themes.<name>]`).
+    pub themes: crate::mux::theme::CustomThemes,
     /// The validated popup command windows (config `[[client.popup]]`).
     pub popups: Vec<crate::mux::popup::Popup>,
 }
@@ -340,6 +342,7 @@ impl Chords {
             background_color: String::new(),
             theme_dark: crate::mux::theme::DEFAULT.to_string(),
             theme_light: crate::mux::theme::DEFAULT_LIGHT.to_string(),
+            themes: Default::default(),
             popups: Vec::new(),
         }
     }

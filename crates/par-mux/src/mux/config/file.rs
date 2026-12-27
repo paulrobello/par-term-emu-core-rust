@@ -6,6 +6,7 @@ use super::{
     spell_chord, AgentAppendFile, Chords, ClientSection, ConfigFile, DaemonSection,
     EffectiveConfig, MachineProfile,
 };
+use crate::mux::theme::{check_name, quoted, ThemeEntry, MAX_CUSTOM_THEMES};
 use serde::Deserialize as _;
 
 /// Environment override for the config file location (`PAR_MUX_CONFIG`),
@@ -95,6 +96,7 @@ fn parse_str(text: &str) -> Result<(ConfigFile, Vec<String>), String> {
             "daemon" => apply_section(&mut file.daemon, body, "daemon", &mut ignored),
             "client" => apply_section(&mut file.client, body, "client", &mut ignored),
             "machines" => apply_machines(&mut file.machines, body, &mut ignored),
+            "themes" => apply_themes(&mut file.themes, body, &mut ignored),
             other => ignored.push(format!("ignored: [{other}] is not a known section")),
         }
     }
@@ -185,6 +187,38 @@ fn apply_machines(
     }
     if let Ok(map2) = std::collections::BTreeMap::deserialize(toml::Value::Table(good)) {
         *map = map2;
+    }
+}
+
+/// The `[themes.<name>]` tables: a bad name, color or base, or one past
+/// the limit, warns and drops that theme alone.
+fn apply_themes(
+    map: &mut std::collections::BTreeMap<String, ThemeEntry>,
+    body: &toml::Value,
+    ignored: &mut Vec<String>,
+) {
+    let Some(entries) = body.as_table() else {
+        ignored.push("ignored: [themes] must be a table".to_string());
+        return;
+    };
+    for (name, body) in entries {
+        let checked = check_name(name)
+            .map_err(str::to_string)
+            .and_then(|()| {
+                ThemeEntry::deserialize(body.clone())
+                    .map_err(|_| "is not a table of base and colors".to_string())
+            })
+            .and_then(|entry| entry.resolve().map(|_| entry));
+        match checked {
+            Ok(entry) if map.len() < MAX_CUSTOM_THEMES => {
+                map.insert(name.clone(), entry);
+            }
+            Ok(_) => ignored.push(format!(
+                "ignored: theme {}: too many themes (limit {MAX_CUSTOM_THEMES})",
+                quoted(name)
+            )),
+            Err(why) => ignored.push(format!("ignored: theme {}: {why}", quoted(name))),
+        }
     }
 }
 
@@ -353,6 +387,7 @@ pub fn render(eff: &EffectiveConfig) -> String {
             },
         },
         machines: Default::default(),
+        themes: Default::default(),
     };
     let mut out = String::from(
         "# par-mux configuration.\n\
