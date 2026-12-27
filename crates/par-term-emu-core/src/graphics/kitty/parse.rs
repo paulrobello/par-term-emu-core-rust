@@ -92,35 +92,41 @@ impl KittyParser {
     /// After parsing a chunk, file the live transmission away if it still
     /// has chunks outstanding, leaving a fresh live parser for the next
     /// payload — so every open transmission is parked between its chunks
-    /// and none is privileged. A transmission is refused instead when the
-    /// list is full or already holds its image id (the id would then name
-    /// two streams); a refused one is reset, discarding its chunks, so its
-    /// later chunks restart and are refused again until a slot frees. A
-    /// transmission that completed or failed has already been reset and is
-    /// left alone.
+    /// and none is privileged. It replaces a parked one with its image id
+    /// (the id would otherwise name two streams), and at the cap the one fed
+    /// least recently is dropped. A transmission that completed or failed
+    /// has already been reset and is left alone.
     pub(crate) fn park_transmission(&mut self) {
         if !self.more_chunks {
             return;
         }
-        let mut parked = std::mem::take(&mut self.parked);
         // The live parser owns the list; the one being filed away must not
         // carry it, or the next lift would hand it a stale copy.
-        if parked.len() < MAX_OPEN_KITTY_TRANSMISSIONS
-            && !parked.iter().any(|p| p.image_id == self.image_id)
-        {
-            let open = std::mem::replace(
-                self,
-                Self {
-                    retain_temp_files: self.retain_temp_files,
-                    allow_file_media: self.allow_file_media,
-                    ..Self::default()
-                },
-            );
-            parked.push(open);
-        } else {
-            self.reset();
+        let mut parked = std::mem::take(&mut self.parked);
+        parked.retain(|p| p.image_id != self.image_id);
+        if parked.len() >= MAX_OPEN_KITTY_TRANSMISSIONS {
+            parked.remove(0);
         }
+        let open = std::mem::replace(
+            self,
+            Self {
+                retain_temp_files: self.retain_temp_files,
+                allow_file_media: self.allow_file_media,
+                ..Self::default()
+            },
+        );
+        parked.push(open);
         self.parked = parked;
+    }
+
+    /// Drop every parked transmission, as any delete command does.
+    pub(crate) fn abort_transmissions(&mut self) {
+        self.parked.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_transmissions(&self) -> usize {
+        self.parked.len()
     }
 
     /// Parse a Kitty graphics payload

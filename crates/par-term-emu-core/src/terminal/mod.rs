@@ -1228,6 +1228,9 @@ impl Terminal {
                     let position = (self.cursor.col, self.cursor.row);
                     let mut failure: Option<crate::graphics::GraphicsError> = None;
                     let dropped_before = self.graphics.graphics_store.dropped_count();
+                    if self.kitty_parser.action == crate::graphics::kitty::KittyAction::Delete {
+                        self.kitty_parser.abort_transmissions();
+                    }
                     match self
                         .kitty_parser
                         .build_graphic(position, &mut self.graphics.graphics_store)

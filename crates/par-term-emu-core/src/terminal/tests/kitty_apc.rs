@@ -325,11 +325,9 @@ fn chunked_by_id_single_frame_command_mid_transmission_leaves_stream_intact() {
 }
 
 /// At most `MAX_OPEN_KITTY_TRANSMISSIONS` (8) chunked transmissions stay
-/// open; a ninth is refused and never completes, while the eight admitted
-/// ones each complete with their own payload. Once they have completed,
-/// the refused image can be transmitted again.
+/// open; a ninth takes the slot of the one fed least recently.
 #[test]
-fn chunked_by_id_refuses_new_transmission_at_capacity() {
+fn chunked_by_id_drops_the_oldest_transmission_at_capacity() {
     let mut term = Terminal::new(80, 24);
     for id in 1..=9 {
         term.process(format!("\x1b_Ga=t,f=24,i={id},s=2,v=1,q=2,m=1;AQID\x1b\\").as_bytes());
@@ -339,23 +337,38 @@ fn chunked_by_id_refuses_new_transmission_at_capacity() {
     }
 
     let store = &term.graphics.graphics_store;
-    for id in 1..=8 {
+    for id in 2..=9 {
         let (_, _, pixels) = store
             .get_kitty_image(id)
-            .unwrap_or_else(|| panic!("admitted image {id} must complete"));
+            .unwrap_or_else(|| panic!("open image {id} must complete"));
         assert_eq!(pixels.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
     }
     assert!(
-        store.get_kitty_image(9).is_none(),
-        "ninth stream must be refused"
+        store.get_kitty_image(1).is_none(),
+        "the oldest stream was dropped"
     );
+}
 
-    term.process(b"\x1b_Ga=t,f=24,i=9,s=2,v=1,q=2,m=1;AQID\x1b\\");
-    term.process(b"\x1b_Gi=9,m=0;BAUG\x1b\\");
-    assert!(
-        term.graphics.graphics_store.get_kitty_image(9).is_some(),
-        "capacity must free up when streams complete"
-    );
+/// The protocol has any delete command abort a partial upload.
+#[test]
+fn a_delete_command_aborts_open_uploads() {
+    for delete in ["a=d", "a=d,d=A", "a=d,d=i,i=77"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b_Ga=t,f=24,i=1,s=2,v=1,q=2,m=1;AQID\x1b\\");
+        term.process(format!("\x1b_G{delete}\x1b\\").as_bytes());
+        assert_eq!(term.kitty_parser.open_transmissions(), 0, "{delete}");
+    }
+}
+
+/// A new header for an id that is open under another action replaces it.
+#[test]
+fn a_new_upload_replaces_an_abandoned_one_with_its_id() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,f=24,i=5,s=2,v=2,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Ga=t,f=24,i=5,s=2,v=1,q=2,m=1;AQID\x1b\\");
+    term.process(b"\x1b_Gi=5,m=0;BAUG\x1b\\");
+    let image = term.graphics.graphics_store.get_kitty_image(5);
+    assert_eq!(image.map(|(w, h, _)| (w, h)), Some((2, 1)));
 }
 
 /// SEC-116: the in-flight payload budget is one `MAX_KITTY_PAYLOAD_BYTES`
