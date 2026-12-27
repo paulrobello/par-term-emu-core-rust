@@ -3718,7 +3718,6 @@ fn spawn_reports_an_exec_that_cannot_succeed() {
         ("options", "#!/bin/sh -e\r\n"),
         ("bare", "echo hi\n"),
         ("unterminated", "#!/bin/sh"),
-        ("relative", "#!sh\n"),
     ] {
         let script = file(name, text, 0o755);
         let mut session = PtySession::new(80, 24, 100);
@@ -3940,4 +3939,77 @@ fn a_command_with_a_slash_is_a_path_not_a_path_lookup() {
         .spawn_with_env("bin/env", &[], Some(&env), Some(cwd))
         .expect_err("another program ran");
     assert!(error.to_string().contains("bin/env"), "{error}");
+}
+
+/// A relative interpreter is looked up in the directory the child starts in.
+/// What `exec` can run must not be refused.
+#[cfg(unix)]
+#[test]
+fn spawn_accepts_an_interpreter_that_exec_can_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().to_str().expect("utf-8");
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("mysh")).expect("symlink");
+    let relative = write_script(dir.path(), "relative", "#!mysh\necho RAN-$0\n");
+    let script = relative.to_str().expect("utf-8");
+    let mut session = new_test_session(200, 24, 100);
+    session
+        .spawn_with_env(script, &[], None, Some(cwd))
+        .expect("interpreter in cwd");
+    assert!(wait_for_text(&session, "RAN-").contains("RAN-"));
+    let home = HashMap::from([("HOME".to_string(), cwd.to_string())]);
+    let mut session = new_test_session(200, 24, 100);
+    session
+        .spawn_with_env(script, &[], Some(&home), None)
+        .expect("interpreter in HOME");
+    assert!(wait_for_text(&session, "RAN-").contains("RAN-"));
+    if cfg!(target_os = "linux") {
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh#x")).expect("symlink");
+        let hash = write_script(
+            dir.path(),
+            "hash",
+            &format!("#!{cwd}/sh#x\necho RAN-hash\n"),
+        );
+        let mut session = new_test_session(200, 24, 100);
+        session
+            .spawn(hash.to_str().expect("utf-8"), &[])
+            .expect("a name with #");
+        assert!(wait_for_text(&session, "RAN-hash").contains("RAN-hash"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_refuses_a_missing_relative_interpreter_and_a_special_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().to_str().expect("utf-8");
+    let fifo = dir.path().join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o755) }, 0);
+    let fifo = fifo.to_str().expect("utf-8").to_string();
+    let script = |name: &str, text: String| {
+        let path = write_script(dir.path(), name, &text);
+        path.to_str().expect("utf-8").to_string()
+    };
+    let mut refused = vec![
+        (script("bare", "#!python3\n".into()), "python3"),
+        (script("nested", "#!bin/nope\n".into()), "bin/nope"),
+        (fifo.clone(), "Permission denied"),
+        (
+            script("on_fifo", format!("#!{fifo}\n")),
+            "Permission denied",
+        ),
+    ];
+    if cfg!(target_os = "linux") {
+        refused.push((script("hash", "#!/bin/sh#x\n".into()), "/bin/sh#x"));
+    }
+    for (command, cause) in refused {
+        let mut session = new_test_session(80, 24, 100);
+        let error = session
+            .spawn_with_env(&command, &[], None, Some(cwd))
+            .expect_err(&command)
+            .to_string();
+        assert!(error.contains(cause), "{command}: {error}");
+    }
 }
