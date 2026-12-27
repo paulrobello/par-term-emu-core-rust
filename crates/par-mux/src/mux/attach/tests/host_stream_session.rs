@@ -412,3 +412,21 @@ fn a_redraw_is_not_printed_inside_the_panes_open_link() {
     assert_eq!(&row[..8], vec![None; 8].as_slice(), "the replay");
     assert_eq!(row[8].as_deref(), Some(URL), "the pane's next text");
 }
+
+#[test]
+fn a_query_split_between_the_replay_and_the_output_is_dropped() {
+    let (_rx, mut session) = scripted_passthrough(
+        "hs-replay-split",
+        &[("refresh-client -t %0", "replayed\x1b[6")],
+    );
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"nafter");
+    let written = HOST_BYTES.take();
+    assert!(
+        written.ends_with(b"replayedafter"),
+        "{:?}",
+        written.escape_ascii().to_string()
+    );
+}
