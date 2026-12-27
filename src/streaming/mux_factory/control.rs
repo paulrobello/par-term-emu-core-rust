@@ -22,6 +22,7 @@ pub(super) struct InputConn {
 
 impl InputConn {
     pub(super) fn open(socket: &std::path::Path) -> io::Result<Self> {
+        #[cfg(unix)]
         use interprocess::local_socket::traits::Stream as _;
         let mut writer = crate::mux::connect_local_stream(socket)?;
         let reader = writer.try_clone()?;
