@@ -2043,7 +2043,16 @@ fn the_handshake_claims_drop_cells_only_for_a_daemon_that_takes_them() {
             .map(|_| "still registered".to_string())
     });
 
-    let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+    // Windows holds the pipe name until the ended daemon's last instance
+    // handle closes, and its connection eviction keeps one for 450 ms.
+    let deadline = Instant::now() + CEILING;
+    let listener = loop {
+        match crate::mux::ipc::bind_local_listener(&socket) {
+            Ok(listener) => break listener,
+            Err(err) => assert!(Instant::now() < deadline, "bind: {err}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let older = std::thread::spawn(move || {
         let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
         let mut writer = stream.try_clone().expect("clone socket");
