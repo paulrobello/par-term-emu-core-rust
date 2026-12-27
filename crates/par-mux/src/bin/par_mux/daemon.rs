@@ -90,7 +90,7 @@ enum StopRead {
 /// The daemon's side of a stop's connection, read with a time bound.
 #[cfg(unix)]
 struct StopReader {
-    reader: std::io::BufReader<interprocess::local_socket::Stream>,
+    reader: std::io::BufReader<par_mux::mux::LocalStream>,
     line: String,
 }
 
@@ -100,7 +100,7 @@ impl StopReader {
     /// SO_RCVTIMEO with EINVAL once the peer has closed, which an at-capacity
     /// refusal does right after its line: the read then cannot block, so that
     /// error is not fatal and the buffered refusal is still read.
-    fn new(stream: interprocess::local_socket::Stream) -> std::io::Result<Self> {
+    fn new(stream: par_mux::mux::LocalStream) -> std::io::Result<Self> {
         use interprocess::local_socket::traits::Stream as _;
         match stream.set_recv_timeout(Some(STOP_READ_TICK)) {
             Ok(()) => {}
@@ -140,7 +140,7 @@ struct StopReader {
 
 #[cfg(not(unix))]
 impl StopReader {
-    fn new(stream: interprocess::local_socket::Stream) -> std::io::Result<Self> {
+    fn new(stream: par_mux::mux::LocalStream) -> std::io::Result<Self> {
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("mux-stop-reader".to_string())
@@ -188,7 +188,7 @@ impl StopReader {
 
 /// The rest of [`stop_daemon_within`] once its connection is open.
 fn stop_on_connection(
-    stream: interprocess::local_socket::Stream,
+    stream: par_mux::mux::LocalStream,
     path: &std::path::Path,
     deadline: std::time::Instant,
     deadline_in: std::time::Duration,

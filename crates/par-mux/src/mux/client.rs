@@ -287,6 +287,7 @@ impl MuxClient {
     }
 
     fn from_stream(stream: LocalStream) -> io::Result<Self> {
+        #[cfg(unix)]
         use interprocess::local_socket::traits::Stream as _;
 
         let writer = stream.try_clone()?;

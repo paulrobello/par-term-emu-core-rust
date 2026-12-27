@@ -983,6 +983,7 @@ impl MuxServer {
         // BSD/macOS accepted sockets inherit O_NONBLOCK from the
         // listening socket; the handler loop is written against
         // blocking reads, so flip the stream back.
+        #[cfg(unix)]
         use interprocess::local_socket::traits::Stream as _;
         let _ = stream.set_nonblocking(false);
         let tree = Arc::clone(&self.tree);

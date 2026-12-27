@@ -2274,6 +2274,7 @@ fn oversized_control_line_gets_error_and_close() {
 #[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
 #[test]
 fn an_unterminated_stream_over_budget_closes_the_connection() {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
     use std::io::{BufRead, Write as _};
 

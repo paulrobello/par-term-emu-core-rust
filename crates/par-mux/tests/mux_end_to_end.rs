@@ -30,8 +30,8 @@ fn spawn_server(path: &std::path::Path) -> std::thread::JoinHandle<()> {
 fn connect(
     path: &std::path::Path,
 ) -> (
-    interprocess::local_socket::Stream,
-    BufReader<interprocess::local_socket::Stream>,
+    par_mux::mux::LocalStream,
+    BufReader<par_mux::mux::LocalStream>,
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     let stream = loop {
@@ -50,7 +50,7 @@ fn connect(
 
 /// Read from `reader` until a complete `%begin`/`%end` block has arrived,
 /// failing on `%error`. Returns the body lines between the brackets.
-fn read_reply_block(reader: &mut BufReader<interprocess::local_socket::Stream>) -> Vec<String> {
+fn read_reply_block(reader: &mut BufReader<par_mux::mux::LocalStream>) -> Vec<String> {
     let mut saw_begin = false;
     let mut body = Vec::new();
     let mut line = String::new();
@@ -154,9 +154,7 @@ fn a_disconnecting_client_does_not_stop_the_server_or_touch_the_tree() {
 
 /// Read one reply block, capturing whether it closed with `%error` (the
 /// shared helper panics on `%error`; the UTF-8 test asserts on it).
-fn read_block_verdict(
-    reader: &mut BufReader<interprocess::local_socket::Stream>,
-) -> (bool, Vec<String>) {
+fn read_block_verdict(reader: &mut BufReader<par_mux::mux::LocalStream>) -> (bool, Vec<String>) {
     let mut saw_begin = false;
     let mut body = Vec::new();
     let mut line = String::new();

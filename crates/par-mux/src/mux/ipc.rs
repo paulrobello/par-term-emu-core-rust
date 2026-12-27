@@ -21,7 +21,102 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::Arc;
 
+#[cfg(unix)]
 pub use interprocess::local_socket::Stream as LocalStream;
+#[cfg(windows)]
+pub use windows_stream::LocalStream;
+
+/// interprocess gives a written pipe stream, when dropped, to one
+/// process-wide thread that calls `FlushFileBuffers` and only then closes it.
+/// The call returns when the peer has read everything, so one peer that stops
+/// reading holds every later close in the process, and those peers never see
+/// EOF. This stream closes its handle directly. Data already written stays
+/// readable by the peer.
+#[cfg(windows)]
+mod windows_stream {
+    use interprocess::local_socket::traits::{Stream as _, StreamCommon as _};
+    use interprocess::local_socket::{Name, PeerCreds, Stream};
+    use interprocess::TryClone;
+    use std::io::{self, IoSlice, Read, Write};
+    use std::os::windows::io::OwnedHandle;
+    use std::time::Duration;
+
+    /// A connected named-pipe stream.
+    #[derive(Debug)]
+    pub struct LocalStream(Option<Stream>);
+
+    impl LocalStream {
+        pub(super) fn wrap(stream: Stream) -> Self {
+            Self(Some(stream))
+        }
+
+        pub(super) fn connect(name: Name<'_>) -> io::Result<Self> {
+            Stream::connect(name).map(Self::wrap)
+        }
+
+        fn inner(&self) -> &Stream {
+            self.0.as_ref().expect("only Drop takes the stream")
+        }
+
+        fn inner_mut(&mut self) -> &mut Stream {
+            self.0.as_mut().expect("only Drop takes the stream")
+        }
+
+        /// The peer's credentials.
+        pub fn peer_creds(&self) -> io::Result<PeerCreds> {
+            self.inner().peer_creds()
+        }
+
+        /// Unsupported on a named pipe.
+        pub fn set_recv_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.inner().set_recv_timeout(timeout)
+        }
+
+        /// Unsupported on a named pipe.
+        pub fn set_send_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.inner().set_send_timeout(timeout)
+        }
+
+        /// See [`interprocess::local_socket::traits::Stream::set_nonblocking`].
+        pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+            self.inner().set_nonblocking(nonblocking)
+        }
+    }
+
+    impl Drop for LocalStream {
+        fn drop(&mut self) {
+            if let Some(Stream::NamedPipe(stream)) = self.0.take() {
+                drop(OwnedHandle::from(stream));
+            }
+        }
+    }
+
+    impl TryClone for LocalStream {
+        fn try_clone(&self) -> io::Result<Self> {
+            self.inner().try_clone().map(Self::wrap)
+        }
+    }
+
+    impl Read for LocalStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inner_mut().read(buf)
+        }
+    }
+
+    impl Write for LocalStream {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.inner_mut().write(buf)
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            self.inner_mut().write_vectored(bufs)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner_mut().flush()
+        }
+    }
+}
 
 // The parsers' only consumer is the attach client; the daemon formats.
 #[cfg_attr(not(feature = "attach"), allow(dead_code))]
@@ -216,6 +311,7 @@ fn euid_matches(peer: Option<u32>, me: u32) -> bool {
 /// refuses: unprovable is not same-user.
 #[cfg(windows)]
 fn peer_is_current_user(stream: &LocalStream) -> bool {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::StreamCommon as _;
 
     match stream.peer_creds() {
@@ -531,7 +627,9 @@ impl LocalListener {
         // handle blocks forever (observed on the Windows VM 2026-09-24).
         // This plain wrap is the same construction the generic listener's
         // own accept path performs.
-        let stream = LocalStream::from(NpStream::from(pipe_stream));
+        let stream = LocalStream::wrap(interprocess::local_socket::Stream::from(NpStream::from(
+            pipe_stream,
+        )));
         Ok((stream, ConnectionAbort::new(abort)))
     }
 
@@ -1915,5 +2013,136 @@ mod tests {
             let err = socket_dir_guard(&socket, &dir).expect_err("a loose dir is refused");
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
         }
+    }
+}
+
+/// A closed stream must not wait on a peer that reads nothing: interprocess
+/// hands a written pipe stream to one process-wide thread that flushes it
+/// before closing it.
+#[cfg(all(test, windows))]
+mod stuck_peer_tests {
+    use super::{
+        accept_connection, bind_local_listener, connect_local_stream, ConnectionAbort, LocalStream,
+    };
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+
+    struct Pair {
+        _dir: tempfile::TempDir,
+        server: LocalStream,
+        abort: ConnectionAbort,
+        client: LocalStream,
+    }
+
+    fn pair(tag: &str) -> Pair {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(format!("{tag}-{}", std::process::id()));
+        let listener = bind_local_listener(&path).expect("bind");
+        let accept = std::thread::spawn(move || accept_connection(&listener).expect("accept"));
+        let client = connect_local_stream(&path).expect("connect");
+        let (server, abort) = accept.join().expect("accept thread");
+        Pair {
+            _dir: dir,
+            server,
+            abort,
+            client,
+        }
+    }
+
+    /// Everything `stream` delivers up to EOF, or `None` when EOF does not
+    /// come within [`BOUND`].
+    fn read_to_eof(stream: LocalStream) -> Option<String> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            // A closed pipe reads as EOF or as a broken-pipe error.
+            let _ = BufReader::new(stream).read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+        rx.recv_timeout(BOUND).ok()
+    }
+
+    /// What the daemon sends before it closes, as its client reads it. The
+    /// abort handle is a second server handle, so it closes first.
+    fn daemon_close(tag: &str) -> Option<String> {
+        let healthy = pair(tag);
+        let mut server = healthy.server;
+        writeln!(server, "%exit").expect("write");
+        drop(healthy.abort);
+        drop(server);
+        read_to_eof(healthy.client)
+    }
+
+    /// What a client sends before it is dropped, as the daemon reads it.
+    fn client_drop(tag: &str) -> Option<String> {
+        let healthy = pair(tag);
+        let mut client = healthy.client;
+        writeln!(client, "last words").expect("write");
+        drop(client);
+        read_to_eof(healthy.server)
+    }
+
+    #[test]
+    fn a_dropped_client_of_a_silent_server_does_not_hold_up_other_closes() {
+        assert_eq!(client_drop("before").as_deref(), Some("last words\n"));
+        let stuck = pair("silent-server");
+        let mut to_stuck = stuck.client;
+        writeln!(to_stuck, "unread").expect("write");
+        drop(to_stuck);
+
+        let seen = client_drop("after");
+        // Unblock the pool before asserting: it is shared by the process.
+        let _ = BufReader::new(stuck.server).read_line(&mut String::new());
+        assert_eq!(seen.as_deref(), Some("last words\n"));
+    }
+
+    #[test]
+    fn an_evicted_stalled_client_does_not_hold_up_other_closes() {
+        assert_eq!(daemon_close("before").as_deref(), Some("%exit\n"));
+        let stuck = pair("stalled-client");
+        let mut to_stalled = stuck.server;
+        writeln!(to_stalled, "unread").expect("write");
+        // What eviction does, its re-cancels included: they run on the same
+        // file object as a pending flush.
+        stuck.abort.cancel_blocked_io();
+        drop(stuck.abort);
+        drop(to_stalled);
+        std::thread::sleep(Duration::from_secs(1));
+
+        let seen = daemon_close("after");
+        let _ = BufReader::new(stuck.client).read_line(&mut String::new());
+        assert_eq!(seen.as_deref(), Some("%exit\n"));
+    }
+
+    #[test]
+    fn a_stalled_client_closed_without_eviction_does_not_hold_up_other_closes() {
+        let stuck = pair("refused-client");
+        let mut to_stalled = stuck.server;
+        writeln!(to_stalled, "unread").expect("write");
+        drop(stuck.abort);
+        drop(to_stalled);
+
+        let seen = daemon_close("after-refusal");
+        let _ = BufReader::new(stuck.client).read_line(&mut String::new());
+        assert_eq!(seen.as_deref(), Some("%exit\n"));
+    }
+
+    /// The unflushed close loses nothing a slow peer has not read yet.
+    #[test]
+    fn a_slow_reader_gets_a_large_reply_and_the_exit_line_after_the_close() {
+        let healthy = pair("slow-reader");
+        let mut server = healthy.server;
+        let reply = "x".repeat(64 * 1024) + "\n%exit\n";
+        let text = reply.clone();
+        let writer = std::thread::spawn(move || {
+            server.write_all(text.as_bytes()).expect("write");
+            drop(healthy.abort);
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(read_to_eof(healthy.client), Some(reply));
+        writer.join().expect("writer");
     }
 }
