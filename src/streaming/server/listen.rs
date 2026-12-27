@@ -231,9 +231,7 @@ impl StreamingServer {
             }
             None => static_routes,
         };
-        let stall_limit = super::stall::send_stall_limit(
-            super::ws_session::Keepalive::new(self.config.keepalive_interval).deadline(),
-        );
+        let stall_limit = self.send_stall_limit();
         api_routes
             .merge(static_routes)
             .with_state(self.clone())
@@ -264,7 +262,9 @@ impl StreamingServer {
             .build_http_app()
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let server = self.http_server(pre_bound, handle.clone()).await?;
-        let serve = server.acceptor(stall::ProgressAcceptor).serve(service);
+        let serve = server
+            .acceptor(stall::ProgressAcceptor(self.send_stall_limit()))
+            .serve(service);
         self.serve_until_shutdown(handle, serve).await
     }
 
@@ -305,9 +305,16 @@ impl StreamingServer {
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let server = self.http_server(pre_bound, handle.clone()).await?;
         let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(rustls_config)
-            .acceptor(stall::ProgressAcceptor);
+            .acceptor(stall::ProgressAcceptor(self.send_stall_limit()));
         let serve = server.acceptor(acceptor).serve(service);
         self.serve_until_shutdown(handle, serve).await
+    }
+
+    #[cfg(feature = "streaming")]
+    fn send_stall_limit(&self) -> Duration {
+        super::stall::send_stall_limit(
+            super::ws_session::Keepalive::new(self.config.keepalive_interval).deadline(),
+        )
     }
 
     /// The HTTP(S) server on the bootstrap-bound listener (ST-023) when

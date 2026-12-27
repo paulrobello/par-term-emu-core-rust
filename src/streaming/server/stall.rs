@@ -28,11 +28,16 @@ const MAX_SOCKET_WRITE: usize = 64 * 1024;
 /// Bytes a connection's socket has accepted so far, and whether it refused
 /// the last write.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Progress(Arc<AtomicU64>, Arc<AtomicBool>);
+pub(super) struct Progress(Arc<AtomicU64>, Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Progress {
     pub(super) fn get(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
+    }
+
+    /// The connection became a WebSocket, whose sends [`Bounded`] bounds.
+    pub(super) fn upgraded(&self) {
+        self.2.store(true, Ordering::Relaxed);
     }
 
     /// Output is waiting for the peer to read what was sent before it.
@@ -53,6 +58,10 @@ impl Progress {
 pub(super) struct ProgressIo<S> {
     inner: S,
     progress: Progress,
+    /// Set on an HTTP connection, which has no other bound on its responses.
+    limit: Option<Duration>,
+    /// Runs while the socket refuses output.
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<S> ProgressIo<S> {
@@ -60,11 +69,36 @@ impl<S> ProgressIo<S> {
         Self {
             inner,
             progress: Progress::default(),
+            limit: None,
+            stalled: None,
         }
     }
 
     pub(super) fn progress(&self) -> Progress {
         self.progress.clone()
+    }
+
+    /// Fail a write once the socket has accepted nothing for the limit.
+    fn bound(
+        &mut self,
+        cx: &mut Context<'_>,
+        written: Poll<std::io::Result<usize>>,
+    ) -> Poll<std::io::Result<usize>> {
+        self.progress.add(&written);
+        let limit = self
+            .limit
+            .filter(|_| !self.progress.2.load(Ordering::Relaxed));
+        let (Some(limit), true) = (limit, written.is_pending()) else {
+            self.stalled = None;
+            return written;
+        };
+        let timer = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        timer
+            .as_mut()
+            .poll(cx)
+            .map(|()| Err(std::io::ErrorKind::TimedOut.into()))
     }
 }
 
@@ -86,8 +120,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ProgressIo<S> {
     ) -> Poll<std::io::Result<usize>> {
         let buf = &buf[..buf.len().min(MAX_SOCKET_WRITE)];
         let written = Pin::new(&mut self.inner).poll_write(cx, buf);
-        self.progress.add(&written);
-        written
+        self.bound(cx, written)
     }
 
     fn poll_write_vectored(
@@ -110,8 +143,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for ProgressIo<S> {
             return self.poll_write(cx, first);
         }
         let written = Pin::new(&mut self.inner).poll_write_vectored(cx, &bufs[..whole]);
-        self.progress.add(&written);
-        written
+        self.bound(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -248,10 +280,11 @@ pub(super) fn set_nodelay(stream: &TcpStream) {
     }
 }
 
-/// The HTTP and HTTPS acceptor: each accepted socket counts its writes. On
-/// HTTPS it runs before the TLS accept.
+/// The HTTP and HTTPS acceptor: each accepted socket counts its writes, and
+/// is closed once it has refused them for the given time, unless it was
+/// upgraded. On HTTPS it runs before the TLS accept.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct ProgressAcceptor;
+pub(super) struct ProgressAcceptor(pub(super) Duration);
 
 impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
     type Stream = ProgressIo<TcpStream>;
@@ -262,7 +295,8 @@ impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
         use tower::Layer;
         set_nodelay(&stream);
-        let io = ProgressIo::new(stream);
+        let mut io = ProgressIo::new(stream);
+        io.limit = Some(self.0);
         let service = axum::Extension(io.progress()).layer(service);
         let service = axum::Extension(Http2Activity::default()).layer(service);
         std::future::ready(Ok((io, service)))
@@ -273,6 +307,23 @@ impl<S> axum_server::accept::Accept<TcpStream, S> for ProgressAcceptor {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A refused write fails at the limit, but not on an upgraded connection.
+    #[tokio::test(start_paused = true)]
+    async fn only_an_unupgraded_socket_is_bounded() {
+        let limit = Duration::from_secs(10);
+        for upgraded in [false, true] {
+            let (_peer, server) = tokio::io::duplex(8);
+            let mut server = ProgressIo::new(server);
+            server.limit = Some(limit);
+            if upgraded {
+                server.progress().upgraded();
+            }
+            let write = server.write_all(&[0; 64]);
+            let ended = tokio::time::timeout(limit * 3, write).await;
+            assert_eq!(ended.is_ok(), !upgraded);
+        }
+    }
 
     /// STREAMCONN-03: the bound is on lack of progress, not on send time.
     #[tokio::test(start_paused = true)]
@@ -340,7 +391,10 @@ mod tests {
 
         let _client = TcpStream::connect(addr).await.expect("connect");
         let (stream, _) = listener.accept().await.expect("accept");
-        let (io, _) = ProgressAcceptor.accept(stream, ()).await.expect("acceptor");
+        let (io, _) = ProgressAcceptor(Duration::from_secs(10))
+            .accept(stream, ())
+            .await
+            .expect("acceptor");
         assert!(io.inner.nodelay().expect("nodelay"));
     }
 }
