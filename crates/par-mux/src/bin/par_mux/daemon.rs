@@ -141,6 +141,68 @@ fn endpoint_control_socket(path: &std::path::Path) -> Option<std::path::PathBuf>
     })
 }
 
+/// One command to the daemon on `path`, leaving this process single-threaded
+/// for the fork that follows.
+#[cfg(unix)]
+fn ask(path: &std::path::Path, command: &str) -> std::io::Result<par_mux::mux::Reply> {
+    let mut client = par_mux::mux::MuxClient::connect(path)?;
+    let reply = client.send_checked(command);
+    client.close_and_join();
+    reply
+}
+
+/// The environment of the daemon on `path`. A restart run in a pane would
+/// otherwise hand that pane's session variables to every pane.
+#[cfg(unix)]
+fn daemon_environment(path: &std::path::Path) -> Option<Environment> {
+    let reply = ask(path, "daemon-environment");
+    let env = reply
+        .as_ref()
+        .ok()
+        .filter(|reply| reply.ok)
+        .and_then(|reply| par_mux::mux::command::decode_environment(&reply.body.join("")));
+    if env.is_none() {
+        note!(
+            "par-mux: the running daemon did not give its environment; the fresh daemon \
+             keeps this pane's"
+        );
+    }
+    env
+}
+
+#[cfg(unix)]
+type Environment = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// Take on the old daemon's environment, keeping this process's `PAR_MUX_*`
+/// settings. The pane identity goes: a later auto-update restart would read
+/// it as a restart run in that pane. Only before any thread exists.
+#[cfg(unix)]
+// The process is single-threaded here, so no reader can race the change.
+#[allow(clippy::disallowed_methods)]
+fn adopt_environment(env: Option<Environment>) {
+    let own = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with("PAR_MUX_");
+    if let Some(env) = env {
+        for (name, _) in std::env::vars_os() {
+            if !own(&name) {
+                std::env::remove_var(name);
+            }
+        }
+        for (name, value) in env {
+            if !own(&name) {
+                std::env::set_var(name, value);
+            }
+        }
+    }
+    for name in [
+        "PAR_MUX_ENV",
+        "PAR_MUX_PANE_ID",
+        "PAR_MUX_SOCKET",
+        "PAR_MUX_CONTROL_SOCKET",
+    ] {
+        std::env::remove_var(name);
+    }
+}
+
 /// Ask the daemon on `path` to shut down (`kill-server`), then wait until
 /// the socket stops accepting. `Ok(false)` means nothing was running. The
 /// reply-read bound and the exit poll share one budget in tests; the
@@ -488,6 +550,9 @@ struct DaemonLaunch {
     eff: EffectiveConfig,
     state_dir_pinned: bool,
     state_path: std::path::PathBuf,
+    /// Where an unpinned daemon registers. Read with the state path, before a
+    /// restart run in a pane swaps the environment.
+    default_registry: std::path::PathBuf,
     /// This process already took an in-pane restart over: a failed launchd
     /// kickstart runs the stop phase again.
     #[cfg(unix)]
@@ -495,6 +560,9 @@ struct DaemonLaunch {
     /// The pane whose own command ran this restart: it comes back as a shell,
     /// or the restore would run the restart again, forever.
     restore_pane: Option<u32>,
+    /// The old daemon's environment, for a restart run in one of its panes.
+    #[cfg(unix)]
+    daemon_env: Option<Environment>,
 }
 
 /// A bound server and what its shutdown teardown needs.
@@ -636,6 +704,10 @@ pub(super) fn run_daemon(
             }
         }
     }
+    #[cfg(unix)]
+    if launch.handed_over {
+        adopt_environment(launch.daemon_env.take());
+    }
     // Before any thread exists, and only in the serving process: the attach
     // client keeps its own panic handling.
     install_daemon_panic_hook();
@@ -725,6 +797,9 @@ impl DaemonLaunch {
                 eff.state_dir = dir.to_string_lossy().into_owned();
             }
         }
+        // Now, from the caller's environment: a restart run in a pane swaps
+        // the environment before it serves.
+        eff.config_path = config::config_file_path();
         let state_dir_pinned = !eff.state_dir.is_empty();
         let state_path = match eff.state_dir.as_str() {
             "" => par_mux::mux::persist::state_file_path(&path),
@@ -736,9 +811,12 @@ impl DaemonLaunch {
             eff,
             state_dir_pinned,
             state_path,
+            default_registry: par_mux::mux::discovery::default_registry_base(),
             #[cfg(unix)]
             handed_over: false,
             restore_pane: None,
+            #[cfg(unix)]
+            daemon_env: None,
         }
     }
 
@@ -868,6 +946,7 @@ impl DaemonLaunch {
             Some(pane) => {
                 // Read before the stop and the fork: afterwards there is no
                 // daemon to ask and no chain of parents to walk.
+                self.daemon_env = daemon_environment(&self.path);
                 self.restore_pane = pane.filter(|_| runs_as_pane_command());
                 let log = daemon_log_path(&self.state_path, self.state_dir_pinned);
                 match hand_over(&log)? {
@@ -1310,6 +1389,7 @@ impl DaemonLaunch {
             eff,
             state_path,
             restore_pane,
+            default_registry,
             ..
         } = self;
         // Kanban 01a18d2606: install the OTLP meter provider before the tree
@@ -1477,8 +1557,6 @@ impl DaemonLaunch {
         // against this copy (restart-required vs unchanged, per setting).
         // The copy carries the file it was resolved from so the reload
         // re-reads THAT path, not whatever the env resolves to later.
-        let mut eff = eff;
-        eff.config_path = config::config_file_path();
         server.set_config(std::sync::Arc::new(parking_lot::Mutex::new(eff.clone())));
         log::info!("par-mux listening on {}", path.display());
 
@@ -1487,7 +1565,7 @@ impl DaemonLaunch {
         // both ends — a registry failure must not stop serving, and a failed
         // unregister must not fail a clean shutdown.
         let registry_base = match eff.state_dir.as_str() {
-            "" => par_mux::mux::discovery::default_registry_base(),
+            "" => default_registry,
             dir => std::path::PathBuf::from(dir),
         };
         if let Err(err) = par_mux::mux::discovery::register(&registry_base, &path) {
@@ -2397,9 +2475,12 @@ mod detached_start_tests {
             eff: config::resolve(&Default::default(), &Default::default()),
             state_dir_pinned: false,
             state_path: "/unused/pm-026.state.json".into(),
+            default_registry: "/unused".into(),
             #[cfg(unix)]
             handed_over: false,
             restore_pane: None,
+            #[cfg(unix)]
+            daemon_env: None,
         }
     }
 

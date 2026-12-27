@@ -477,6 +477,83 @@ fn a_stop_or_restart_aimed_at_a_pane_endpoint_is_refused_at_once() {
         );
     }
     assert!(daemon.try_wait().expect("try_wait").is_none());
+
+    // The daemon's environment is not served to a pane.
+    let mut stream = std::os::unix::net::UnixStream::connect(&endpoint).expect("endpoint");
+    writeln!(stream, "daemon-environment").expect("write");
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).expect("reply");
+    assert!(reply.contains("hook-only endpoint"), "{reply}");
+}
+
+/// m1-14: a restart typed in one session's pane gives no other session that
+/// session's variables, the second time either.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_from_a_pane_keeps_the_daemons_environment() {
+    let fixture = MuxFixture::new("env");
+    let mut command = foreground(&fixture, &[]);
+    command
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("DAEMON_MARK", "kept")
+        .env_remove("MY_TOKEN")
+        .env_remove("SHELL_EXPORT");
+    let mut first = spawn(command);
+    wait_listening(fixture.socket());
+    let _stop = StopOnDrop(&fixture);
+    {
+        let mut client = connect(&fixture);
+        ok(
+            &mut client,
+            "new-session -s work -e MY_TOKEN=tok123 -e PATH=/work/bin:/usr/bin:/bin",
+        );
+        ok(&mut client, "new-session -s other");
+        type_line(&mut client, "%0", "export SHELL_EXPORT=exp456");
+    }
+    let words = "[$MY_TOKEN][$SHELL_EXPORT][$DAEMON_MARK][${PATH%%:*}]";
+    let clean = "[][][kept][/usr/local/bin]";
+    assert_eq!(shell_echo(&fixture, "%1", words), clean);
+    let version = |fixture: &MuxFixture| {
+        MuxClient::connect(fixture.socket())
+            .and_then(|mut client| Ok(client.send_checked("list-sessions")?.body))
+            .is_ok_and(|body| body.iter().any(|line| line.contains("work")))
+    };
+    let mut log = fixture.state_path().into_os_string();
+    log.push(".log");
+    let log = PathBuf::from(log);
+    let listening = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .matches("par-mux listening on")
+            .count()
+    };
+    for round in 1..=2 {
+        // A restored pane keeps its session's variables, so exporting again
+        // is what the pane's shell lost.
+        let mut client = connect(&fixture);
+        type_line(&mut client, "%0", "export SHELL_EXPORT=exp456");
+        type_line(&mut client, "%0", &restart_line(&fixture));
+        drop(client);
+        wait_until_true("the successor serves", || {
+            listening() >= round && version(&fixture)
+        });
+        if round == 1 {
+            wait_until_true("the old daemon stops", || {
+                first.try_wait().expect("try_wait").is_some()
+            });
+        }
+        assert_eq!(
+            shell_echo(&fixture, "%1", words),
+            clean,
+            "round {round}: {}",
+            printed(&fixture)
+        );
+        ok(&mut connect(&fixture), "new-session -s fresh");
+        let panes = ok(&mut connect(&fixture), "list-panes -a -F '#{pane_id}'");
+        let newest = panes.last().expect("a pane").trim().to_string();
+        assert_eq!(shell_echo(&fixture, &newest, words), clean, "round {round}");
+        ok(&mut connect(&fixture), "kill-session -t fresh");
+    }
 }
 
 /// m1-11: a failed write of a report exits 2, and the work is done.
