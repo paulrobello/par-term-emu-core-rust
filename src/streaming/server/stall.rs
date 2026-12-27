@@ -12,9 +12,10 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
-/// cap: Seconds a send to a viewer may go without the socket accepting a byte.
-/// Longest a send may go without the socket accepting a byte. The keepalive
-/// deadline is used when it is shorter.
+/// cap: Seconds a send to a viewer may make no progress before it is dropped.
+/// Progress on a WebSocket is the peer acknowledging bytes on Linux and macOS,
+/// and the socket accepting them elsewhere; on an HTTP response it is always
+/// the socket accepting them. The keepalive deadline is used when it is shorter.
 const MAX_SEND_STALL_SECS: u64 = 60;
 /// The bound when keepalive is disabled.
 const SEND_STALL_WITHOUT_KEEPALIVE: Duration = Duration::from_secs(30);
