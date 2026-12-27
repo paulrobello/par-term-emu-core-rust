@@ -277,7 +277,7 @@ impl Renderer {
             }
             SixelRenderMode::HalfBlocks => {
                 for &(row, graphic, skip) in graphics {
-                    self.render_sixel_halfblocks(&mut image, graphic, row, skip)?;
+                    self.render_sixel_halfblocks(&mut image, graphic, row, skip);
                 }
             }
         }
@@ -1331,14 +1331,14 @@ impl Renderer {
 
     /// Render Sixel graphic using half-block characters (matches TUI appearance)
     fn render_sixel_halfblocks(
-        &mut self,
+        &self,
         image: &mut RgbaImage,
         graphic: &TerminalGraphic,
         base_row: i64,
         skip: usize,
-    ) -> ScreenshotResult<()> {
+    ) {
         let Some((src_x, src_y, src_w, src_h)) = graphic.source_rect() else {
-            return Ok(());
+            return;
         };
         // Calculate cell position from terminal position
         let base_col = graphic.position.0;
@@ -1396,44 +1396,34 @@ impl Renderer {
                     None
                 };
 
-                // Skip if both are transparent
-                if top_color.is_none() && bottom_color.is_none() {
-                    continue;
-                }
-
-                // Convert to RGB, using transparent black for missing pixels
-                let top_rgb = top_color.map(|(r, g, b, _)| (r, g, b)).unwrap_or((0, 0, 0));
-                let bottom_rgb = bottom_color
-                    .map(|(r, g, b, _)| (r, g, b))
-                    .unwrap_or((0, 0, 0));
-
-                // Render the half-block character '▀' (UPPER HALF BLOCK)
-                // Foreground = top pixel, Background = bottom pixel
+                // A half outside the image leaves the canvas as it is, and
+                // so do its transparent pixels.
                 let x = col as u32 * self.cell_width + self.config.padding_px;
                 let y = row as u32 * self.cell_height + self.config.padding_px;
-
-                // First render background (bottom color)
-                self.render_background(image, x, y, bottom_rgb);
-
-                // Then render the half-block character with foreground (top color)
-                self.render_char(
-                    image,
-                    '▀',
-                    GlyphDraw {
-                        x,
-                        y,
-                        fg: top_rgb,
-                        bold: false,
-                        clip_right: self.canvas_width,
-                        clip_bottom: self.canvas_height,
-                    },
-                    bottom_rgb,
-                    false,
-                )?;
+                let split = self.cell_height / 2;
+                for (color, rows) in [
+                    (top_color, 0..split),
+                    (bottom_color, split..self.cell_height),
+                ] {
+                    let Some((r, g, b, a)) = color else {
+                        continue;
+                    };
+                    for dy in rows {
+                        for dx in 0..self.cell_width {
+                            blend_rgba_pixel(
+                                image,
+                                x + dx,
+                                y + dy,
+                                (r, g, b),
+                                a,
+                                self.canvas_width,
+                                self.canvas_height,
+                            );
+                        }
+                    }
+                }
             }
         }
-
-        Ok(())
     }
 
     /// Render cursor at the given position

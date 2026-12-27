@@ -518,3 +518,6 @@ mod bounds_tests {
 
 #[cfg(test)]
 mod scrollback_tests;
+
+#[cfg(test)]
+mod picture_tests;
