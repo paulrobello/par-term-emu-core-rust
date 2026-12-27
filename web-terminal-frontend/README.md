@@ -24,8 +24,10 @@ server already forwards output bytes unchanged, so no streaming protocol change
 is required for these two formats.
 
 xterm.js ignores Kitty graphics (`APC G`). The page draws those images from the
-server's `inline_image` frames, and after a Kitty delete (`a=d`) it asks for the
-screen, which drops the deleted picture. Kitty virtual placements may still
+server's `inline_image` frames, and after each image command in the
+output (Sixel, iTerm2 or Kitty, deletes included) it asks for the screen, which
+brings the pane's rows and remaining images. Until that arrives, at most about a
+second, text after an image can sit on other rows than in the pane. Kitty virtual placements may still
 appear as placeholder cells.
 
 ### Keyboard protocols

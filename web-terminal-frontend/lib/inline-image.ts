@@ -97,13 +97,15 @@ const HEAD_CHARS = 4096;
 const SEQUENCE_STOP = /[\x07\x18\x1a\x1b]/g;
 
 /**
- * Finds the Kitty deletes that end in the output. xterm.js ignores them, so
- * after one the page shows a picture the pane no longer has.
+ * Finds the image commands that end in the output: Sixel, iTerm2 and Kitty.
+ * xterm.js moves the cursor by its own cell size for the ones it draws, and
+ * does nothing for a Kitty command, so after each the pane's screen differs.
  */
 class ImageCommands {
   private type = '';
   private head: string | null = null;
   private held = '';
+  private chunkedAction: string | null = null;
 
   /** Whether a command that changes the screen ends in `data`. */
   ended(data: string): boolean {
@@ -147,13 +149,23 @@ class ImageCommands {
   }
 
   private changesScreen(head: string): boolean {
-    return this.type === '_' && /^G(?:[^;]*,)?a=d(?:[,;]|$)/.test(head);
+    if (this.type === 'P') return /^[0-9;]*q/.test(head);
+    if (this.type === ']') return /^1337;(?:FileEnd|File=(?:[^:]*;)?inline=1[;:])/.test(head);
+    if (!head.startsWith('G')) return false;
+    const keys = head.slice(1).split(';', 1)[0];
+    // Later chunks of a transmission do not repeat its action.
+    const action = /(?:^|,)a=(\w)/.exec(keys)?.[1] ?? this.chunkedAction ?? 't';
+    const more = /(?:^|,)m=1(?:,|$)/.test(keys);
+    this.chunkedAction = more ? action : null;
+    // Queries and animation leave the cursor and the placements alone.
+    return !more && !'qfac'.includes(action);
   }
 
   /** A new session. A refresh keeps the state: the sequence may still end. */
   reset(): void {
     this.head = null;
     this.held = '';
+    this.chunkedAction = null;
   }
 }
 
