@@ -591,13 +591,14 @@ term.play_macro("git_check", speed=1.0)  # Normal speed
 
 # Tick to execute macro events
 while term.is_macro_playing():
-    if term.tick_macro():  # Returns True if event was processed
-        time.sleep(0.01)  # Small delay for visual effect
+    term.tick_macro()  # Returns True if an event was processed
 
     # Check for screenshot triggers
     triggers = term.get_macro_screenshot_triggers()
     for label in triggers:
         term.screenshot_to_file(label)
+
+    time.sleep(0.01)  # Sleep on every pass: nothing may be due yet
 
 # Convert a recording to a macro
 term.start_recording("test session")

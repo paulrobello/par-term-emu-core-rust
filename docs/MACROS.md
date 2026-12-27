@@ -664,6 +664,8 @@ The `Terminal` struct maintains a macro library for storing and playing macros b
 
 **Python API:**
 ```python
+import time
+
 import par_term_emu_core_rust as terminal_core
 
 # Macro library methods are on PtyTerminal in Python
@@ -681,16 +683,22 @@ print(f"Available macros: {macros}")
 # Play a macro by name (an optional speed multiplier is accepted: play_macro("demo", speed=2.0))
 term.play_macro("demo")
 
-# Drive playback: tick_macro() sends key bytes to the PTY and returns
-# True while an event was processed. Call it regularly (e.g. every 10ms).
-while term.tick_macro():
-    progress = term.get_macro_progress()
+# Drive playback: tick_macro() sends key bytes to the PTY and returns True
+# when it processed an event. False can mean that nothing is due yet, so loop
+# on is_macro_playing() and call it regularly (e.g. every 10ms).
+while term.is_macro_playing():
     name = term.get_current_macro_name()
-    print(f"Playing {name}: {progress[0]}/{progress[1]} events")
+    if term.tick_macro():
+        # None once a final delay or screenshot has ended playback
+        progress = term.get_macro_progress()
+        if progress:
+            print(f"Playing {name}: {progress[0]}/{progress[1]} events")
 
     # Screenshot triggers that fired during this tick
     for label in term.get_macro_screenshot_triggers():
         print(f"Screenshot trigger: {label}")
+
+    time.sleep(0.01)
 
 # Pause/resume control (call between ticks)
 term.pause_macro()

@@ -1559,18 +1559,23 @@ impl PyPtyTerminal {
     /// Returns:
     ///     True if an event was processed, False otherwise
     fn tick_macro(&self, py: pyo3::Python<'_>) -> PyResult<bool> {
-        let bytes = {
+        let (bytes, processed) = {
             let mut term = self.term_mut();
-            MacroEngine::tick_macro(&mut term)
+            let before = MacroEngine::get_macro_progress(&term);
+            let bytes = MacroEngine::tick_macro(&mut term);
+            // `i < n` excludes the tick that only clears a playback whose last
+            // key has already been sent.
+            let processed = before.is_some_and(|(i, n)| {
+                i < n && MacroEngine::get_macro_progress(&term).is_none_or(|(after, _)| after > i)
+            });
+            (bytes, processed)
         };
 
         if let Some(bytes) = bytes {
             let input = self.session().input_handle();
             write_pty(py, input, &[&bytes])?;
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        Ok(processed)
     }
 
     /// Get and clear screenshot triggers from macro playback
