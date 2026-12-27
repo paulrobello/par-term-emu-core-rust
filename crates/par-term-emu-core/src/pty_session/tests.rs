@@ -4013,3 +4013,33 @@ fn spawn_refuses_a_missing_relative_interpreter_and_a_special_file() {
         assert!(error.contains(cause), "{command}: {error}");
     }
 }
+
+/// The line that holds the cursor keeps its cells up to the cursor, so a
+/// prompt that ends in a space is found on the screen and with the history.
+#[test]
+fn a_search_finds_a_prompt_that_ends_in_a_space() {
+    let found = |cols: usize, output: &str, needle: &str| {
+        let mut term = crate::terminal::Terminal::with_scrollback(cols, 5, 20);
+        term.process(output.as_bytes());
+        let screen = HistorySearch::new(needle.to_string()).on_screen(&term);
+        let history = HistorySearch::new(needle.to_string()).found_in(&term);
+        assert_eq!(screen, history, "{output:?} {needle:?}");
+        screen
+    };
+    assert!(found(40, "login: ", "login: "));
+    assert!(found(40, "one\r\n$ ", "$ "));
+    assert!(found(40, "\x1b[?1049hlogin: ", "login: "));
+    assert!(found(40, "\u{65e5}: ", "\u{65e5}: "));
+    // The cursor sits right after the x, so no space is there to find.
+    assert!(!found(40, "x", "x "));
+    assert!(!found(40, "x \x1b[1D", "x "));
+    // A wrap is pending: the row is full and its last cell counts.
+    assert!(found(4, "ab: ", "ab: "));
+    // A wrapped prompt, and one whose space starts the next row.
+    assert!(found(6, "password: ", "password: "));
+    assert!(found(4, "abc: ", "abc: "));
+    // Text right of the cursor stays.
+    assert!(found(40, "a  b\r\x1b[2C", "a  b"));
+    // Other lines are still trimmed.
+    assert!(!found(40, "up: \r\ndown", "up: \n"));
+}

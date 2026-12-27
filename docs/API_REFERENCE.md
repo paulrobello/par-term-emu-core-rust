@@ -1200,7 +1200,7 @@ PtyTerminal(cols: int, rows: int, scrollback: int = 10000)
 - `update_generation() -> int`: Get current update generation counter
 - `has_updates_since(last_generation: int) -> bool`: Check if terminal updated since generation
 - `wait_for_update(since: int, timeout: float = 5.0) -> int | None`: Block until the generation advances past `since` (condvar-signalled by the reader thread; the GIL is released while blocking). Returns the new generation, or `None` on timeout or child exit with no new output A NaN `timeout` raises `ValueError`.
-- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`. History and screen are searched in printed order with wrapped lines joined
+- `wait_for_text(needle: str, timeout: float = 5.0, scrollback: bool = False) -> bool`: Block until `needle` appears in the visible content (or also scrollback with `scrollback=True`), re-checking after every applied update. The GIL is released while blocking, and Ctrl-C interrupts the wait (`wait_for_update()` too). A NaN `timeout` raises `ValueError`. History and screen are searched in printed order with wrapped lines joined. Trailing spaces are removed from every line except the one holding the cursor, which keeps them up to the cursor, so a prompt such as `login: ` is found; a needle ending in a space on a line above the cursor is not
 - `send_resize_pulse()`: Send SIGWINCH to child process after resize
 - `bell_count() -> int`: Get bell event count (increments on BEL/\\x07)
 
