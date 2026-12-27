@@ -184,9 +184,7 @@ impl WindowSession {
         let mut state = CopyModeState::new();
         state.enter(term.cursor().col, term.cursor().row, cols, rows, sb_len);
         // The frozen screen: the visible live rows at entry.
-        state.live_rows = (0..rows)
-            .map(|row| grid.row(row).map(RowText::from_cells).unwrap_or_default())
-            .collect();
+        state.live_rows = (0..rows).map(|row| RowText::screen(grid, row)).collect();
         self.open_modal(Modal::Copy(state));
         self.draw_status_row();
     }
@@ -208,11 +206,9 @@ impl WindowSession {
         };
         let renderer = &self.renderer;
         let grid_row = |grid_line: usize| -> Option<RowText> {
-            renderer.pane_terminal(pane).and_then(|term| {
-                term.active_grid()
-                    .scrollback_line(grid_line)
-                    .map(RowText::from_cells)
-            })
+            renderer
+                .pane_terminal(pane)
+                .and_then(|term| RowText::scrollback(term.active_grid(), grid_line))
         };
         state.line_row(grid_row, line)
     }

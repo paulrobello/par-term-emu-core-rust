@@ -3,10 +3,14 @@
 //! alike. A column is always a cell column, never a char or byte index.
 
 use par_term_emu_core::cell::Cell;
+use par_term_emu_core::grid::Grid;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RowText {
     glyphs: Vec<Glyph>,
+    /// Set on a soft-wrapped row: the column its text ends at, short of the
+    /// cell a wide character left free.
+    wrap_end: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +34,36 @@ impl RowText {
                 text: cell.get_grapheme(),
             })
             .collect();
-        Self { glyphs }
+        Self {
+            glyphs,
+            wrap_end: None,
+        }
+    }
+
+    /// Screen row `row` of `grid`; blank when there is none.
+    pub(crate) fn screen(grid: &Grid, row: usize) -> Self {
+        let mut text = grid.row(row).map(Self::from_cells).unwrap_or_default();
+        if grid.is_line_wrapped(row) {
+            text.wrap_end = grid.row_without_pad(row).map(<[Cell]>::len);
+        }
+        text
+    }
+
+    /// Scrollback line `index` of `grid`.
+    pub(crate) fn scrollback(grid: &Grid, index: usize) -> Option<Self> {
+        let mut text = Self::from_cells(grid.scrollback_line(index)?);
+        if grid.is_scrollback_wrapped(index) {
+            text.wrap_end = grid.scrollback_line_without_pad(index).map(<[Cell]>::len);
+        }
+        Some(text)
+    }
+
+    /// The untrimmed text from `left`, when this row continues on the next
+    /// one and a selection ending at `right` reaches its end.
+    pub(crate) fn wrapped_slice(&self, left: usize, right: usize) -> Option<String> {
+        let end = self.wrap_end?;
+        let last = self.glyphs.iter().rev().find(|g| g.col < end)?;
+        (right >= last.col).then(|| self.slice(left, right.min(end - 1)))
     }
 
     #[cfg(test)]
@@ -44,7 +77,10 @@ impl RowText {
                 text: c.to_string(),
             })
             .collect();
-        Self { glyphs }
+        Self {
+            glyphs,
+            wrap_end: None,
+        }
     }
 
     #[cfg(test)]

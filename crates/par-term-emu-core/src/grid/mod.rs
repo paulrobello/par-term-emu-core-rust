@@ -651,7 +651,7 @@ impl Grid {
     /// Screen row `row` without the column a wide character left free when it
     /// wrapped. A space the program printed there is part of the written part
     /// of the row and stays.
-    pub(crate) fn row_without_pad(&self, row: usize) -> Option<&[Cell]> {
+    pub fn row_without_pad(&self, row: usize) -> Option<&[Cell]> {
         let cells = self.row(row)?;
         // A coloured row is written to its end, whatever the program printed,
         // so a coloured space printed there reads as free too.
@@ -666,7 +666,7 @@ impl Grid {
 
     /// [`Grid::row_without_pad`] for a scrollback line, which keeps no written
     /// part: a space printed ahead of a wrapping wide character reads as free.
-    pub(crate) fn scrollback_line_without_pad(&self, index: usize) -> Option<&[Cell]> {
+    pub fn scrollback_line_without_pad(&self, index: usize) -> Option<&[Cell]> {
         let cells = self.scrollback_line(index)?;
         let pad = self.is_scrollback_wrapped(index)
             && self

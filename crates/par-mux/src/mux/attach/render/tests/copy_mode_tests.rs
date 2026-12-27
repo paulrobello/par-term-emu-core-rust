@@ -347,6 +347,73 @@ fn a_blank_selection_sends_no_clipboard_write() {
     assert!(session.renderer.selection.is_none());
 }
 
+/// A soft-wrapped line copies as one line by drag, `v` and `V`; a block over
+/// it keeps its rows.
+#[test]
+fn a_soft_wrapped_line_copies_as_one_line() {
+    let (cols, rows) = {
+        let (_rx, _conn, session) = two_pane_session("cm-size", FakeScript::default());
+        let grid = session
+            .renderer
+            .pane_terminal(1)
+            .expect("pane")
+            .active_grid();
+        (grid.cols(), grid.rows())
+    };
+    let url = format!("https://{}", "a".repeat(cols));
+    let spaced = format!("{} tail", "x".repeat(cols - 1));
+    let wide = format!("{}\u{6f22}\u{5b57}", "a".repeat(cols - 1));
+    for (text, scrolled) in [
+        (&url, false),
+        (&spaced, false),
+        (&wide, false),
+        (&url, true),
+    ] {
+        let mut output = text.clone();
+        if scrolled {
+            // Leaves the first row in scrollback and the rest on screen.
+            output.push_str(&"\r\n".repeat(rows - 1));
+        }
+        for (keys, end) in [(&b"gg0vj$y"[..], ""), (b"gg0Vjy", "\n")] {
+            let (_rx, mut conn, mut session) = copying("cm-wrap", &output);
+            let scrollback = session.renderer.pane_terminal(1).expect("pane");
+            assert_eq!(
+                scrollback.active_grid().scrollback_len(),
+                usize::from(scrolled)
+            );
+            session.route_plain(keys, &mut conn);
+            assert_eq!(yanked(&session), [format!("{text}{end}")], "{keys:?}");
+            let chars = text.chars().count() + end.len();
+            assert_eq!(
+                session.chrome.flash_text(),
+                Some(format!("{chars} chars yanked").as_str()),
+                "a wrapped line is one line"
+            );
+        }
+        let (_rx, _conn, mut session) = copying("cm-wrap-drag", &output);
+        session.renderer.set_selection(Some(Selection::Chars {
+            pane: 1,
+            anchor: (0, 0),
+            head: (1, cols - 1),
+        }));
+        assert_eq!(
+            session.renderer.selection_text().as_deref(),
+            Some(text.as_str())
+        );
+        session.copy_selection();
+        assert_eq!(session.chrome.flash_text(), Some("copied 1 lines"));
+        session.renderer.set_selection(Some(Selection::Block {
+            pane: 1,
+            top: 0,
+            bottom: 1,
+            left: 0,
+            right: cols - 1,
+        }));
+        let block = session.renderer.selection_text().expect("block");
+        assert_eq!(block.lines().count(), 2, "{block:?}");
+    }
+}
+
 /// The plain control bytes a legacy terminal sends run their motions.
 #[test]
 fn control_bytes_run_the_copy_mode_chords() {

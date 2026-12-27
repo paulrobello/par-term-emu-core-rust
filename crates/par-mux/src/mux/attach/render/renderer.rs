@@ -930,12 +930,10 @@ impl PaneRenderer {
         let len = grid.scrollback_len();
         Some(selection.text(|line| {
             if line < len {
-                grid.scrollback_line(line)
+                RowText::scrollback(grid, line).unwrap_or_default()
             } else {
-                grid.row(line - len)
+                RowText::screen(grid, line - len)
             }
-            .map(RowText::from_cells)
-            .unwrap_or_default()
         }))
     }
 

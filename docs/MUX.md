@@ -440,7 +440,7 @@ Drag and release forward the same path, gated by what the pane's mode asked for:
 
 #### What a copy contains
 
-A drag, copy mode `v` and block mode copy the selected rows joined by newlines, with no newline at the end, so a copied word pasted at a shell prompt does not run. A line selection (`V`, and `y` without a selection) ends every line with a newline. Each row is trimmed of trailing blanks. A selection over blank cells only is empty and writes nothing to the clipboard.
+A drag, copy mode `v` and block mode copy the selected rows joined by newlines, with no newline at the end, so a copied word pasted at a shell prompt does not run. A line selection (`V`, and `y` without a selection) ends every line with a newline. Each row is trimmed of trailing blanks. Outside block mode, a soft-wrapped row is joined to the next with nothing between and is not trimmed, so a wrapped URL or command copies as one line. A selection over blank cells within one row is empty and writes nothing to the clipboard.
 
 #### Wheel
 
