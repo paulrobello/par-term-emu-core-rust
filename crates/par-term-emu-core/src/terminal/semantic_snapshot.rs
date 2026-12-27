@@ -488,11 +488,18 @@ impl Terminal {
                 .saved_cursor
                 .filter(|at| (at.col, at.row) == (main.col, main.row));
             if let Some(at) = at_main {
-                self.push_saved_cursor(&mut out, primary, at, Some(&self.grid), "\x1b[?1049h");
+                self.push_saved_cursor(
+                    &mut out,
+                    primary,
+                    at,
+                    Some(&self.grid),
+                    "\x1b[?1049h",
+                    false,
+                );
                 out.push_str("\x1b[2J");
             } else {
                 if let Some(at) = primary.saved_cursor {
-                    self.push_saved_cursor(&mut out, primary, at, Some(&self.grid), "\x1b7");
+                    self.push_saved_cursor(&mut out, primary, at, Some(&self.grid), "\x1b7", false);
                 }
                 push_cup(&mut out, main.row, main.col);
                 out.push_str("\x1b[?47h\x1b[2J");
@@ -514,7 +521,14 @@ impl Terminal {
                 out.push_str("\x1b[?47h\x1b[2J");
                 out.push_str(&rows);
                 if let Some(at) = alternate.saved_cursor {
-                    self.push_saved_cursor(&mut out, alternate, at, Some(&self.alt_grid), "\x1b7");
+                    self.push_saved_cursor(
+                        &mut out,
+                        alternate,
+                        at,
+                        Some(&self.alt_grid),
+                        "\x1b7",
+                        false,
+                    );
                 }
                 push_cup(&mut out, self.alt_cursor.row, self.alt_cursor.col);
                 out.push_str("\x1b[?47l");
@@ -527,7 +541,7 @@ impl Terminal {
         // where its absolute position needs no translation.
         let origin_slot = slot.saved_dec.origin_mode;
         if let Some(at) = slot.saved_cursor.filter(|_| origin_slot) {
-            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7");
+            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7", false);
         }
 
         // Scroll region next: DECSTBM homes the cursor, and the content
@@ -577,7 +591,7 @@ impl Terminal {
         // Planted after DECSLRM, which a host without margins reads as a
         // cursor save.
         if let Some(at) = slot.saved_cursor.filter(|_| !origin_slot) {
-            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7");
+            self.push_saved_cursor(&mut out, slot, at, Some(self.active_grid()), "\x1b7", true);
         }
 
         // Cursor position is addressed absolutely while origin mode is off.
@@ -651,7 +665,8 @@ impl Terminal {
             } else {
                 (0, 0)
             };
-            self.push_pending_wrap(&mut out, self.active_grid(), self.cursor, origin);
+            let margin = self.replayed_right_margin(true);
+            self.push_pending_wrap(&mut out, self.active_grid(), self.cursor, origin, margin);
         }
 
         // Modes that change how text is written come after all of it.
@@ -707,6 +722,7 @@ impl Terminal {
         at: Cursor,
         grid: Option<&Grid>,
         save: &str,
+        margins_set: bool,
     ) {
         let dec = slot.saved_dec;
         if dec.origin_mode {
@@ -714,7 +730,8 @@ impl Terminal {
         }
         push_cup(out, at.row, at.col);
         if let Some(grid) = grid.filter(|_| dec.pending_wrap) {
-            self.push_pending_wrap(out, grid, at, (0, 0));
+            let margin = self.replayed_right_margin(margins_set);
+            self.push_pending_wrap(out, grid, at, (0, 0), margin);
         }
         let charsets = [
             (
@@ -744,9 +761,25 @@ impl Terminal {
         out.push_str("\x1b[0m");
     }
 
+    /// The right margin inside the screen that the replay target holds, when
+    /// the sequence has set the margins by now.
+    fn replayed_right_margin(&self, margins_set: bool) -> Option<usize> {
+        (margins_set && self.margins.use_lr_margins).then_some(self.margins.right_margin)
+    }
+
     /// Leave a wrap pending at `at` by printing its cell again. `origin` is
-    /// the offset the target's cursor addressing is relative to.
-    fn push_pending_wrap(&self, out: &mut String, grid: &Grid, at: Cursor, origin: (usize, usize)) {
+    /// the offset the target's cursor addressing is relative to, `margin` the
+    /// right margin the target holds. A wide character whose left half has
+    /// borders is repainted with cursor moves, which end the wrap again: the
+    /// borders are kept, the wrap is not.
+    fn push_pending_wrap(
+        &self,
+        out: &mut String,
+        grid: &Grid,
+        at: Cursor,
+        origin: (usize, usize),
+        margin: Option<usize>,
+    ) {
         // A zero-column screen has rows with no cell to print again.
         let Some(cells) = grid.row(at.row).filter(|cells| !cells.is_empty()) else {
             return;
@@ -760,10 +793,13 @@ impl Terminal {
             col.saturating_sub(origin.1),
         );
         push_cup(out, row, col_at);
-        let cell = grid.export_row_styled_with_borders_and_links(
-            &cells[col..=at.col.min(cells.len().saturating_sub(1))],
+        let last = at.col.min(cells.len().saturating_sub(1));
+        let cell = grid.export_wrap_cell(
+            &cells[col..=last],
             self.border_store(),
             &self.hyperlink_state.hyperlinks,
+            // Whether the print leaves the cursor on the cell's last column.
+            last + 1 == cells.len() || margin == Some(last),
         );
         // A default blank is not exported.
         out.push_str(if cell.is_empty() { " " } else { &cell });
