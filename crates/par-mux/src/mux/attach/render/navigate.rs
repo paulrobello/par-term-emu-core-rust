@@ -830,6 +830,7 @@ impl WindowSession {
             }
             Err(err) => self.chrome.flash(format!("reload failed: {err}")),
         }
+        self.report_colors(conn, self.overrides_colors());
         let _ = conn.send_forget("reload-config");
     }
 
@@ -915,6 +916,7 @@ impl WindowSession {
                 notify_states: self.notify.states.clone(),
                 sound: self.notify.sound.clone(),
                 theme: self.theme.theme.clone(),
+                background_color: String::new(),
                 theme_dark: self.theme.dark.clone(),
                 theme_light: self.theme.light.clone(),
                 popups: self.modals.popups.clone(),

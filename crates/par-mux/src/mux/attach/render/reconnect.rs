@@ -24,17 +24,11 @@ impl WindowSession {
         let Some(path) = self.modals.socket.clone() else {
             return false;
         };
-        let Ok(fresh) = AttachConn::connect(&path) else {
+        let Ok(mut fresh) = AttachConn::connect(&path) else {
             return false;
         };
+        self.report_colors(&mut fresh, false);
         *conn = fresh;
-        // The handshake declared the defaults; the probed host's values
-        // follow it again.
-        if let Some(ratatui::style::Color::Rgb(r, g, b)) = self.render_opts.bg {
-            let _ = conn.send_checked(&format!(
-                "set-client-colors -f ffffff -b {r:02x}{g:02x}{b:02x}"
-            ));
-        }
         let (cols, rows) = crate::mux::attach::conn::terminal_grid();
         let (cw, ch) = self.renderer.cell_px();
         let _ = conn.send_checked(&format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"));

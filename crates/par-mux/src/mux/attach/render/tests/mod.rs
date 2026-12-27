@@ -31,6 +31,7 @@ mod kitty;
 mod popup;
 mod replay_retry;
 mod scrollback_edit;
+mod session_background;
 mod session_display_options;
 mod session_dividers;
 mod session_focus_pane;

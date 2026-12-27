@@ -33,6 +33,14 @@ pub(super) fn map_color(color: CoreColor) -> RtColor {
     }
 }
 
+/// A pane cell's foreground: the default takes `text` when one is in force.
+pub(super) fn pane_fg(color: CoreColor, text: Option<RtColor>) -> RtColor {
+    match (color, text) {
+        (CoreColor::Named(NamedColor::White), Some(text)) => text,
+        _ => map_color(color),
+    }
+}
+
 pub(super) fn map_flags(flags: &CellFlags) -> RtStyle {
     let mut modifiers = RtModifier::empty();
     if flags.bold() {
@@ -160,7 +168,7 @@ impl PaneRenderer {
                 } else {
                     cell.set_char(core_cell.base_char());
                 }
-                cell.set_fg(map_color(core_cell.fg()));
+                cell.set_fg(pane_fg(core_cell.fg(), self.text));
                 // Blank-cell background semantics: the core grid marks
                 // unwritten cells bg-black. A blank carries the probed
                 // theme bg when the probe succeeded (the frame fill rule)
@@ -251,6 +259,9 @@ impl PaneRenderer {
         let mut style = RtStyle::default().add_modifier(ratatui::style::Modifier::DIM);
         if let Some(bg) = self.bg {
             style = style.bg(bg);
+        }
+        if let Some(text) = self.text {
+            style = style.fg(text);
         }
         for row in 0..content.height {
             for col in 0..content.width {

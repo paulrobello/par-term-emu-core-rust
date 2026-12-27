@@ -47,6 +47,7 @@ pub struct AttachConn {
     /// What the host terminal reported: its background and its cell size in
     /// pixels.
     host_background: Option<(u8, u8, u8)>,
+    host_foreground: Option<(u8, u8, u8)>,
     host_cell_pixels: Option<(u16, u16)>,
 }
 
@@ -83,6 +84,7 @@ impl AttachConn {
             unwaited: 0,
             owed_mark: None,
             host_background: None,
+            host_foreground: None,
             host_cell_pixels: None,
         };
         conn.run_handshake()?;
@@ -97,8 +99,7 @@ impl AttachConn {
     ///    the stamps match or only `+unknown` identities are comparable.
     /// 2. `list-commands` — capability discovery; an unknown-command error
     ///    means a pre-feature daemon (assume no features).
-    /// 3. `set-client-colors -f/-b` — host theme (dark default for now).
-    /// 4. `refresh-client -C WxH -p WxH` — renderer grid and cell pixels.
+    /// 3. `refresh-client -C WxH -p WxH` — renderer grid and cell pixels.
     ///    This target-less report declares no per-pane chrome: the
     ///    renderer's border/gap/gutter options resolve from the config
     ///    after connect, so the render session's `-t` reports (seed,
@@ -139,13 +140,7 @@ impl AttachConn {
             _ => self.warnings.pre_feature_daemon = true,
         }
 
-        // 3. Client theme colors (contract: send on attach and on theme
-        //    change; dark default when the host terminal is not probed yet).
-        let (fg, bg) = host_colors();
-        self.startup_read(&format!("set-client-colors -f {fg} -b {bg}"), deadline)
-            .ok();
-
-        // 4. Renderer size + cell pixels. Sent without -t: the daemon
+        // 3. Renderer size + cell pixels. Sent without -t: the daemon
         //    accepts the target-less form and registers this connection as
         //    a viewer (the pane-info handshake report names the target when
         //    there is one), sizing the shown pane to the renderer's grid.
@@ -187,12 +182,9 @@ impl AttachConn {
         background: Option<(u8, u8, u8)>,
         cell_pixels: Option<(u16, u16)>,
     ) {
-        if let Some((r, g, b)) = background {
-            self.host_background = background;
-            let fg = host_colors().0;
-            let _ = self.send_checked(&format!(
-                "set-client-colors -f {fg} -b {r:02x}{g:02x}{b:02x}"
-            ));
+        if let Some(background) = background {
+            let report = self.background_report(background);
+            let _ = self.send_checked(&report);
         }
         if let Some((width, height)) = cell_pixels {
             self.host_cell_pixels = cell_pixels;
@@ -203,8 +195,48 @@ impl AttachConn {
         }
     }
 
-    /// Report to this daemon what `old` was told, over the handshake's
-    /// defaults.
+    /// The command that tells the daemon the host's background, remembered
+    /// for a later connection. No background the host has not reported is
+    /// ever sent: the daemon gives it to every pane.
+    pub(crate) fn background_report(&mut self, bg: (u8, u8, u8)) -> String {
+        self.color_report(None, Some(bg), true).unwrap_or_default()
+    }
+
+    /// The report for the colours in force, or `None` when this connection
+    /// already holds them (`again` sends them anyway).
+    ///
+    /// The daemon keeps one pair for every client and has no command that
+    /// withdraws one. So a background goes with the daemon's own white when
+    /// no text colour is in force, which replaces what another client's
+    /// theme left, and a colour this connection told and no longer has goes
+    /// back to the daemon's built-in.
+    pub(crate) fn color_report(
+        &mut self,
+        fg: Option<(u8, u8, u8)>,
+        bg: Option<(u8, u8, u8)>,
+        again: bool,
+    ) -> Option<String> {
+        const BUILT_IN_FG: (u8, u8, u8) = (0xe5, 0xe5, 0xe5);
+        const BUILT_IN_BG: (u8, u8, u8) = (0, 0, 0);
+        let (told_fg, told_bg) = (self.host_foreground, self.host_background);
+        let fg = fg
+            .or_else(|| (bg.is_some() || told_fg.is_some()).then_some(BUILT_IN_FG))
+            .filter(|fg| again || told_fg != Some(*fg));
+        let bg = bg
+            .or_else(|| told_bg.map(|_| BUILT_IN_BG))
+            .filter(|bg| again || told_bg != Some(*bg));
+        let mut report = String::from("set-client-colors");
+        for (flag, color) in [("-f", fg), ("-b", bg)] {
+            if let Some((r, g, b)) = color {
+                report.push_str(&format!(" {flag} {r:02x}{g:02x}{b:02x}"));
+            }
+        }
+        self.host_foreground = fg.or(told_fg);
+        self.host_background = bg.or(told_bg);
+        (fg.is_some() || bg.is_some()).then_some(report)
+    }
+
+    /// Report to this daemon what `old` was told.
     pub(crate) fn report_host_as(&mut self, old: &Self) {
         self.report_host(old.host_background, old.host_cell_pixels);
     }
@@ -344,16 +376,6 @@ impl AttachConn {
     pub fn recv(&self) -> Option<AttachEvent> {
         self.client.notifications().recv().ok()
     }
-}
-
-/// The host terminal theme as `(fg, bg)` six-hex-digit strings, dark
-/// default per channel (contract: "dark default"). The renderer refines
-/// the background right after raw mode comes up — [`probe_host_terminal`]
-/// needs raw mode (a cooked tty line-buffers the replies away), so the
-/// handshake keeps the default and the session setup follows up with a
-/// corrected `set-client-colors`.
-fn host_colors() -> (&'static str, &'static str) {
-    ("ffffff", "000000")
 }
 
 /// What the host-terminal probe learned while raw mode was up and the

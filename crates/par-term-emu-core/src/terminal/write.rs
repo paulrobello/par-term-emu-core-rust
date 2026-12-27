@@ -173,14 +173,14 @@ impl Terminal {
         let (cols, rows) = self.size();
         self.modes.origin_mode = false;
         self.attrs.flags = CellFlags::default();
-        self.attrs.fg = self.theme.default_fg;
-        self.attrs.bg = self.theme.default_bg;
+        self.attrs.fg = self.theme.pen_fg();
+        self.attrs.bg = self.theme.pen_bg();
         self.attrs.underline_color = None;
         let cell = Cell {
             c: 'E',
             combining: None,
-            fg: PackedColor::pack(self.theme.default_fg),
-            bg: PackedColor::pack(self.theme.default_bg),
+            fg: PackedColor::pack(self.attrs.fg),
+            bg: PackedColor::pack(self.attrs.bg),
             underline_color: PackedOptionColor::pack(None),
             flags: Default::default(),
             width: 1,

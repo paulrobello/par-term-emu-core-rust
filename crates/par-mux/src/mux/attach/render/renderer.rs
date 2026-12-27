@@ -112,6 +112,7 @@ impl PaneRenderer {
             pane_colors: HashMap::new(),
             glyphs: options.glyphs,
             bg: options.bg,
+            text: None,
             drag_divider: None,
             overlay: None,
             overlay_anchor: None,
@@ -256,6 +257,15 @@ impl PaneRenderer {
     pub fn set_background(&mut self, bg: Option<RtColor>) {
         if self.bg != bg {
             self.bg = bg;
+            self.frames.dirty = true;
+        }
+    }
+
+    /// The colour default text takes; `None` = the host's. The core stores
+    /// SGR 37 and the default foreground as one value, so both follow it.
+    pub(crate) fn set_text(&mut self, text: Option<RtColor>) {
+        if self.text != text {
+            self.text = text;
             self.frames.dirty = true;
         }
     }

@@ -214,6 +214,7 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
         .theme
         .clone()
         .unwrap_or_else(|| current.theme.clone());
+    let background_color = client.background_color.clone().unwrap_or_default();
     let theme_dark = client
         .theme_dark
         .clone()
@@ -227,6 +228,7 @@ pub fn reload_client_chords(file: &ConfigFile, current: &Chords) -> Result<Chord
         None => current.popups.clone(),
     };
     Ok(Chords {
+        background_color,
         prefix,
         reload,
         management,

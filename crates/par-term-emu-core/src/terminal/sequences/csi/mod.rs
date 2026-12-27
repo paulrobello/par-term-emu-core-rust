@@ -286,13 +286,15 @@ impl Terminal {
                 // is unused and bare R is the CPR reply an application would
                 // echo, not something we act on.
                 let before = self.theme.cell_colors();
-                handle_csi_color_stack(
-                    &mut self.theme,
-                    &mut self.response_buffer,
-                    action,
-                    params,
-                    intermediates,
-                );
+                self.change_defaults(|term| {
+                    handle_csi_color_stack(
+                        &mut term.theme,
+                        &mut term.response_buffer,
+                        action,
+                        params,
+                        intermediates,
+                    );
+                });
                 if before != self.theme.cell_colors() {
                     self.invalidate_visible_screen();
                 }

@@ -15,7 +15,7 @@
 
 use super::cell_borders::BorderRef;
 use super::hyperlinks::LinkRef;
-use super::paint::{map_color, map_flags};
+use super::paint::{map_color, map_flags, pane_fg};
 use super::{PaneEmulator, PaneRenderer, WindowSession};
 use crate::mux::attach::conn::AttachConn;
 use crate::mux::pane_stream::StreamEvent;
@@ -261,7 +261,7 @@ impl PaneRenderer {
                     symbol.push(*comb);
                 }
                 cell.set_symbol(&symbol);
-                cell.set_fg(map_color(core.fg()));
+                cell.set_fg(pane_fg(core.fg(), self.text));
                 if !matches!(core.bg(), CoreColor::Named(NamedColor::Black)) {
                     cell.set_bg(map_color(core.bg()));
                 }

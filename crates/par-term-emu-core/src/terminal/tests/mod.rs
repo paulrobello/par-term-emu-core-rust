@@ -30,6 +30,7 @@ mod cursor;
 mod cursor_look;
 #[cfg(test)]
 mod damage_props;
+mod default_colors;
 #[cfg(test)]
 mod detection;
 #[cfg(test)]

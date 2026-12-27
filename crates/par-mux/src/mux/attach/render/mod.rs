@@ -61,6 +61,7 @@ mod row_text;
 mod scrollback_edit;
 mod selection;
 mod session;
+use session::Backgrounds;
 mod sidebar;
 mod sidebar_state;
 mod sink;
@@ -181,6 +182,8 @@ pub struct PaneRenderer {
     /// the theme; black only ever appears when the probe SUCCEEDED with
     /// black.
     bg: Option<RtColor>,
+    /// The colour default text is painted with ([`Self::set_text`]).
+    text: Option<RtColor>,
     /// The divider currently dragged (orientation + pane ids), drawn
     /// reversed so the edge being moved stands out.
     drag_divider: Option<(bool, u32, u32)>,
@@ -503,6 +506,9 @@ struct WindowSession {
     /// `theme`/`theme-dark`/`theme-light`; the OSC 11 background and
     /// mode-2031 reports feed the appearance).
     theme: crate::mux::theme::ThemeSelection,
+    /// The configured and the host's background; [`Self::theme`] and these
+    /// decide the one in force.
+    background: Backgrounds,
     /// A mouse path (the command menu's `detach` row) asked to end the
     /// view; the pump takes it after the mouse token and exits the same
     /// way prefix `d` does.
@@ -842,6 +848,7 @@ impl WindowSession {
             kitty: kitty::HostGraphics::default(),
             borders: cell_borders::HostBorders::default(),
             theme: crate::mux::theme::ThemeSelection::default(),
+            background: Backgrounds::default(),
             project_poll: std::time::Instant::now(),
             detach_requested: false,
             frame_hold_since: None,
@@ -1311,6 +1318,7 @@ impl WindowSession {
         // `grid_refit`, which the block below then performs this pass.
         if std::mem::take(&mut self.pending.config_changed) {
             self.on_config_changed();
+            self.report_colors(conn, self.overrides_colors());
         }
         if std::mem::take(&mut self.pending.grid_refit) {
             // The toggle that parked this moved the status bar or the

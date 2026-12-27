@@ -595,11 +595,11 @@ fn respawn_chord_resumes_forwarding_after_revival() {
     assert!(session.exited.is_none(), "a successful respawn clears it");
     // Forwarding resumed: the next plain byte is on the wire.
     assert!(!session.route_bytes(b"x"));
-    // Handshake lines first (version, list-commands, set-client-colors,
+    // Handshake lines first (version, list-commands,
     // refresh-client -C), then the chord and the forwarded byte: the replay
     // waits for `%pane-respawned`.
-    let lines = recorded(&daemon.received, 5);
-    assert_eq!(lines[4].0, "respawn-pane", "the chord respawned: {lines:?}");
+    let lines = recorded(&daemon.received, 4);
+    assert_eq!(lines[3].0, "respawn-pane", "the chord respawned: {lines:?}");
     // Status queries lie between; the line is there or this panics.
     wait_for_line(&daemon.received, "send-keys");
 }
