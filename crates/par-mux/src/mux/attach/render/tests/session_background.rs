@@ -95,7 +95,10 @@ fn the_default_config_reports_only_the_hosts_answer() {
         rig.paint("a", 1),
         vec![(RtColor::Indexed(7), RtColor::Reset)]
     );
-    assert_eq!(rig.host((1, 2, 3)), ["set-client-colors -b 010203"]);
+    assert_eq!(
+        rig.host((1, 2, 3)),
+        ["set-client-colors -f e5e5e5 -b 010203"]
+    );
     assert_eq!(rig.paint("a", 1), vec![(RtColor::Indexed(7), c(1, 2, 3))]);
 }
 
@@ -249,4 +252,72 @@ fn the_borders_tab_edits_and_clears_background_color() {
     let written = std::fs::read_to_string(&rig.path).unwrap();
     assert!(written.contains("background-color = \"\""), "{written}");
     assert_eq!(rig.fill(), RtColor::Reset);
+}
+
+/// Without an answer from the host, clearing a configured background still
+/// takes it back from the daemon.
+#[test]
+fn clearing_with_a_silent_host_returns_the_built_in_colors() {
+    let mut rig = Rig::new("bg-silent");
+    assert_eq!(
+        rig.reload("background-color = \"#fafafa\"\n"),
+        ["set-client-colors -f 000000 -b fafafa"]
+    );
+    assert_eq!(rig.reload(""), ["set-client-colors -f e5e5e5 -b 000000"]);
+    assert_eq!(rig.fill(), RtColor::Reset);
+}
+
+/// The daemon keeps one pair for every client: a client with no theme
+/// replaces the text colour a themed one left.
+#[test]
+fn a_plain_client_replaces_a_themed_clients_text_color() {
+    let mut themed = Rig::new("bg-first");
+    themed.reload("theme = \"gruvbox-light\"\n");
+    let mut plain = Rig::new("bg-second");
+    assert_eq!(
+        plain.host((1, 2, 3)),
+        ["set-client-colors -f e5e5e5 -b 010203"]
+    );
+    let (_rx, mut passthrough) = recording_conn("bg-passthrough");
+    assert_eq!(
+        passthrough.background_report((1, 2, 3)),
+        "set-client-colors -f e5e5e5 -b 010203"
+    );
+}
+
+#[test]
+fn a_reconnect_reports_the_setting() {
+    use std::io::{BufRead, BufReader, Write};
+    let path = std::env::temp_dir().join(format!("par-mux-bg-re-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        #[cfg(unix)]
+        use interprocess::local_socket::traits::Listener as _;
+        use interprocess::TryClone as _;
+        let Ok(stream) = listener.accept() else {
+            return;
+        };
+        let mut writer = stream.try_clone().expect("clone");
+        let mut lines = BufReader::new(stream).lines();
+        let mut number = 0;
+        while let Some(Ok(line)) = lines.next() {
+            number += 1;
+            let _ = tx.send(line);
+            let _ =
+                writer.write_all(format!("%begin 0 {number} 0\n%end 0 {number} 0\n").as_bytes());
+        }
+    });
+    let mut rig = Rig::new("bg-reconnect");
+    rig.reload("background-color = \"#102030\"\n");
+    rig.session.modals.socket = Some(path);
+    let mut sink = RecordingSink::default();
+    rig.session.reconnect(&mut rig.conn, &mut sink);
+    let told = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(5)).ok())
+        .find(|line| line.starts_with("set-client-colors"));
+    assert_eq!(
+        told.as_deref(),
+        Some("set-client-colors -f ffffff -b 102030")
+    );
 }

@@ -196,17 +196,20 @@ impl AttachConn {
     }
 
     /// The command that tells the daemon the host's background, remembered
-    /// for a later connection. No colour the host has not reported is ever
-    /// sent: the daemon gives it to every pane.
-    pub(crate) fn background_report(&mut self, (r, g, b): (u8, u8, u8)) -> String {
-        self.host_background = Some((r, g, b));
-        format!("set-client-colors -b {r:02x}{g:02x}{b:02x}")
+    /// for a later connection. No background the host has not reported is
+    /// ever sent: the daemon gives it to every pane.
+    pub(crate) fn background_report(&mut self, bg: (u8, u8, u8)) -> String {
+        self.color_report(None, Some(bg), true).unwrap_or_default()
     }
 
-    /// The report for the render client's colours in force, or `None` when
-    /// this connection already holds them (`again` sends them anyway). A
-    /// foreground no longer in force goes back to the daemon's own white,
-    /// since there is no command that withdraws one.
+    /// The report for the colours in force, or `None` when this connection
+    /// already holds them (`again` sends them anyway).
+    ///
+    /// The daemon keeps one pair for every client and has no command that
+    /// withdraws one. So a background goes with the daemon's own white when
+    /// no text colour is in force, which replaces what another client's
+    /// theme left, and a colour this connection told and no longer has goes
+    /// back to the daemon's built-in.
     pub(crate) fn color_report(
         &mut self,
         fg: Option<(u8, u8, u8)>,
@@ -214,19 +217,22 @@ impl AttachConn {
         again: bool,
     ) -> Option<String> {
         const BUILT_IN_FG: (u8, u8, u8) = (0xe5, 0xe5, 0xe5);
-        let told = self.host_foreground;
+        const BUILT_IN_BG: (u8, u8, u8) = (0, 0, 0);
+        let (told_fg, told_bg) = (self.host_foreground, self.host_background);
         let fg = fg
-            .or_else(|| told.map(|_| BUILT_IN_FG))
-            .filter(|fg| again || told != Some(*fg));
-        let bg = bg.filter(|bg| again || self.host_background != Some(*bg));
+            .or_else(|| (bg.is_some() || told_fg.is_some()).then_some(BUILT_IN_FG))
+            .filter(|fg| again || told_fg != Some(*fg));
+        let bg = bg
+            .or_else(|| told_bg.map(|_| BUILT_IN_BG))
+            .filter(|bg| again || told_bg != Some(*bg));
         let mut report = String::from("set-client-colors");
         for (flag, color) in [("-f", fg), ("-b", bg)] {
             if let Some((r, g, b)) = color {
                 report.push_str(&format!(" {flag} {r:02x}{g:02x}{b:02x}"));
             }
         }
-        self.host_foreground = fg.or(told);
-        self.host_background = bg.or(self.host_background);
+        self.host_foreground = fg.or(told_fg);
+        self.host_background = bg.or(told_bg);
         (fg.is_some() || bg.is_some()).then_some(report)
     }
 
