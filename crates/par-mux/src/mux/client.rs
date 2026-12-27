@@ -1607,8 +1607,6 @@ mod tests {
         }
     }
 
-    /// `read_daemon_line` strips `\n` and one preceding `\r` like `Lines`,
-    /// and reads an unterminated final line before EOF.
     /// A dropped handle leaves the daemon even when the daemon pushes
     /// nothing: the server reads EOF.
     #[test]
@@ -1643,6 +1641,8 @@ mod tests {
             .expect("the daemon never saw the dropped client leave");
     }
 
+    /// `read_daemon_line` strips `\n` and one preceding `\r` like `Lines`,
+    /// and reads an unterminated final line before EOF.
     #[test]
     fn read_daemon_line_strips_lf_and_crlf() {
         let open = std::sync::atomic::AtomicBool::new(false);
