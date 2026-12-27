@@ -2692,6 +2692,8 @@ fn reader_thread_failure_fails_spawn_and_rolls_back() {
         "error names the failed worker: {err}"
     );
     assert_rolled_back(&session, "reader");
+    assert!(matches!(session.wait(), Err(PtyError::NotStartedError)));
+    assert!(matches!(session.kill(), Err(PtyError::NotStartedError)));
     assert_respawn_works(&mut session);
 }
 
@@ -4080,4 +4082,14 @@ fn a_home_that_is_not_a_directory_is_named_in_the_error() {
     session
         .spawn_with_env("/bin/sh", &["-c", "exit 0"], Some(&env), Some("/"))
         .expect("an explicit cwd does not need HOME");
+}
+
+/// Searching the screen never cuts into the history text in front of it,
+/// here a wrapped history line that ends in spaces above a blank row.
+#[test]
+fn a_history_search_leaves_the_history_text_whole() {
+    let mut term = crate::terminal::Terminal::with_scrollback(10, 3, 20);
+    let text = format!("abc{}\r\nx\u{65e5}\u{672c}\r\nz", " ".repeat(12));
+    term.process(text.as_bytes());
+    assert!(!HistorySearch::new("absent".into()).found_in(&term));
 }

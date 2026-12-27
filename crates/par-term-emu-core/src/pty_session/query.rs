@@ -64,21 +64,18 @@ impl HistorySearch {
         if !std::ptr::eq(history, screen) && !text.is_empty() && !text.ends_with('\n') {
             end_line(&mut text, 0);
         }
-        self.screen_holds(&mut text, terminal, false)
-            || self.screen_holds(&mut text, terminal, true)
+        self.screen_holds(text.clone(), terminal, false) || self.screen_holds(text, terminal, true)
     }
 
     /// Whether the needle is on the active screen with the spaces in front of
     /// the cursor kept, as a prompt such as `login: ` prints them. Every other
     /// line is trimmed.
     pub fn on_screen(&self, terminal: &Terminal) -> bool {
-        self.screen_holds(&mut String::new(), terminal, true)
+        self.screen_holds(String::new(), terminal, true)
     }
 
-    /// Whether `text` followed by the active screen holds the needle. Leaves
-    /// `text` as it was.
-    fn screen_holds(&self, text: &mut String, terminal: &Terminal, keep_cursor: bool) -> bool {
-        let history_len = text.len();
+    /// Whether `text` followed by the active screen holds the needle.
+    fn screen_holds(&self, mut text: String, terminal: &Terminal, keep_cursor: bool) -> bool {
         let screen = terminal.active_grid();
         let cursor = terminal.cursor();
         // Bytes of `text` that no trim removes.
@@ -96,13 +93,11 @@ impl HistorySearch {
                 keep = start + crate::text_utils::cells_to_plain_text(before).len();
             }
             if row + 1 < screen.rows() && !screen.is_line_wrapped(row) {
-                end_line(text, keep);
+                end_line(&mut text, keep);
             }
         }
-        trim_line(text, keep.max(history_len));
-        let found = text.contains(&self.needle);
-        text.truncate(history_len);
-        found
+        trim_line(&mut text, keep);
+        text.contains(&self.needle)
     }
 }
 
