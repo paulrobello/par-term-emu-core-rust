@@ -20,7 +20,9 @@ fn apply(check: bool, force: bool, socket: &Path, preview: bool) -> Result<(), S
         force,
         preview,
     )?;
-    println!("{}", outcome.report);
+    use std::io::Write as _;
+    // Reported after the restart: a failed write must not skip it.
+    let reported = writeln!(std::io::stdout(), "{}", outcome.report);
     if outcome.installed {
         let args: Vec<_> = std::env::args_os().collect();
         let state_dir = args
@@ -36,7 +38,12 @@ fn apply(check: bool, force: bool, socket: &Path, preview: bool) -> Result<(), S
             });
         self_update::restart_mux(&exe, socket, state_dir.as_deref())?;
     }
-    Ok(())
+    match reported {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("write error: {err}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn run_self_update(check: bool, force: bool, socket: &Path) -> ExitCode {
@@ -47,7 +54,7 @@ fn report(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("par-mux: {err}");
+            note!("par-mux: {err}");
             ExitCode::from(2)
         }
     }

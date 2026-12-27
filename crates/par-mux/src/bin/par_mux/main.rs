@@ -894,25 +894,28 @@ fn arm_summary(removed_any: bool) -> String {
 }
 
 /// Print one `par-mux: <arm> …` line per (name, action) pair, stdout for
-/// successes and stderr for failures; FAILURE when any arm failed.
+/// successes and stderr for failures; FAILURE when any arm failed. The stdout
+/// lines print after the work, so a failed write stops no arm.
 fn run_arms(arms: &[(&str, Arm)]) -> std::process::ExitCode {
     let mut failed = false;
+    let mut out = String::new();
     for (name, action) in arms {
         match action() {
-            Ok(detail) => println!("par-mux: {name} hook: {detail}"),
+            Ok(detail) => out.push_str(&format!("par-mux: {name} hook: {detail}\n")),
             Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
-                println!("par-mux: {name} hook: skipped ({err})")
+                out.push_str(&format!("par-mux: {name} hook: skipped ({err})\n"))
             }
             Err(err) => {
                 failed = true;
-                eprintln!("par-mux: {name} hook failed: {err}")
+                note!("par-mux: {name} hook failed: {err}")
             }
         }
     }
+    let printed = runners::emit_stdout(&out);
     if failed {
         std::process::ExitCode::FAILURE
     } else {
-        std::process::ExitCode::SUCCESS
+        printed
     }
 }
 
@@ -998,22 +1001,24 @@ fn run_agent_extension_action(install: bool) -> std::process::ExitCode {
         ]
     };
     let mut failed = false;
+    let mut out = String::new();
     for (name, action) in arms {
         match action() {
-            Ok(detail) => println!("par-mux: {name} extension: {detail}"),
+            Ok(detail) => out.push_str(&format!("par-mux: {name} extension: {detail}\n")),
             Err(err) if par_mux::mux::integrations::is_install_skipped(&err) => {
-                println!("par-mux: {name} extension: skipped ({err})")
+                out.push_str(&format!("par-mux: {name} extension: skipped ({err})\n"))
             }
             Err(err) => {
                 failed = true;
-                eprintln!("par-mux: {name} extension failed: {err}")
+                note!("par-mux: {name} extension failed: {err}")
             }
         }
     }
+    let printed = runners::emit_stdout(&out);
     if failed {
         std::process::ExitCode::FAILURE
     } else {
-        std::process::ExitCode::SUCCESS
+        printed
     }
 }
 

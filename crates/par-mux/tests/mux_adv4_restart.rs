@@ -306,3 +306,48 @@ fn a_restart_with_an_unwritable_stderr_still_restarts() {
         wait_until_true("a daemon serves", || has_session(&fixture, "err"));
     }
 }
+
+/// m1-11: a failed write of a report exits 2, and the work is done.
+#[cfg(target_os = "linux")]
+#[test]
+fn installer_and_config_reports_report_a_failed_write() {
+    let fixture = MuxFixture::new("full");
+    let home = fixture.dir();
+    for dir in [".claude", ".codex", ".pi/agent", ".omp/agent"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let skills = home.join("skills");
+    let commands: [&[&str]; 7] = [
+        &["--gen-config"],
+        &["config", "--force"],
+        &["--install-skill", "--skills-dir"],
+        &["--install-agent-hooks"],
+        &["--uninstall-agent-hooks"],
+        &["--install-agent-extensions"],
+        &["--uninstall-agent-extensions"],
+    ];
+    for args in commands {
+        let mut command = par_mux(&fixture);
+        command
+            .args(args)
+            .env("PAR_MUX_CONFIG", home.join("made.toml"))
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .stdout(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .expect("/dev/full"),
+            )
+            .stderr(Stdio::piped());
+        if args.last() == Some(&"--skills-dir") {
+            command.arg(&skills);
+        }
+        let out = output(&mut command);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("write error"), "{args:?}: {stderr}");
+    }
+    assert!(home.join("made.toml").is_file());
+}

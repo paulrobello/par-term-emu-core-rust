@@ -666,8 +666,7 @@ pub(super) fn run_gen_config(cli: &Cli) -> std::process::ExitCode {
         eprintln!("par-mux: {err}");
         return std::process::ExitCode::FAILURE;
     }
-    println!("par-mux: wrote {}", path.display());
-    std::process::ExitCode::SUCCESS
+    emit_stdout(&format!("par-mux: wrote {}\n", path.display()))
 }
 
 /// --install-skill: write the embedded agent skill and exit — no
@@ -678,10 +677,10 @@ pub(super) fn run_install_skill(cli: &Cli) -> std::process::ExitCode {
         None => par_mux::mux::skill_installer::install_skill(),
     };
     match result {
-        Ok(path) => {
-            println!("par-mux: installed agent skill to {}", path.display());
-            std::process::ExitCode::SUCCESS
-        }
+        Ok(path) => emit_stdout(&format!(
+            "par-mux: installed agent skill to {}\n",
+            path.display()
+        )),
         Err(err) => {
             eprintln!("par-mux: {err}");
             std::process::ExitCode::FAILURE
