@@ -36,6 +36,20 @@ const THEN: &str = "; ";
 #[cfg(windows)]
 const THEN: &str = " & ";
 
+/// The shell command that writes a 2x2 kitty image to the pane's output.
+#[cfg(unix)]
+fn place_image(id: u32, payload: &str) -> String {
+    format!("printf '\\033_Ga=T,f=24,i={id},q=2,s=2,v=2;{payload}\\033\\\\'")
+}
+
+/// The shell command that writes a 2x2 image to the pane's output. ConPTY
+/// drops the APC a kitty image is sent in and passes OSC 1337.
+#[cfg(windows)]
+fn place_image(_id: u32, _payload: &str) -> String {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR42mNgYGD4D8UQBgAd9AP9IOBZJwAAAABJRU5ErkJggg==";
+    format!("printf '\\033]1337;File=inline=1:{PNG}\\007'")
+}
+
 /// Bound on the graceful exit of [`daemon`]'s serving thread. Only a
 /// wedged `run()` exceeds it, and by then the test is over anyway.
 const SERVING_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -740,9 +754,12 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
 
     // Pane 0 (the active workspace's pane) holds a graphic BEFORE the
     // mirror attaches, so its replayed frame carries the OLD pane's tag.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'; echo GFX1-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX1-PLACED\r",
+        place_image(77, "AAAAAAAAAAAAAAAA")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -778,9 +795,12 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
 
     // Pane 1 holds its own graphic; the desktop switches workspaces
     // and the mirror re-seeds IN PLACE.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=88,q=2,s=2,v=2;BBBBBBBBBBBBBBBB\\033\\\\'; echo GFX2-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX2-PLACED\r",
+        place_image(88, "BBBBBBBBBBBBBBBB")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -890,8 +910,9 @@ fn a_pane_graphic_streams_as_an_inline_image_frame() {
     // pane's shell runs (input queues in the pty until the shell reads
     // it, so one send executes exactly once whenever the shell is up).
     // RGB decodes to RGBA in the store: 4 pixels x 4 bytes.
-    let line = b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'\r";
+    let line = format!("{}\r", place_image(77, "AAAAAAAAAAAAAAAA"));
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -998,9 +1019,12 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     // reaching the pane capture proves the pane terminal processed
     // the image bytes above it, so the mirror below attaches AFTER
     // the placement deterministically.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'; echo GFX-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX-PLACED\r",
+        place_image(77, "AAAAAAAAAAAAAAAA")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -1062,8 +1086,9 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     // The live leg is untouched: a placement after attach still
     // arrives as the pane-tagged InlineImage frame.
     let mut updates = session.broadcast_tx.subscribe();
-    let line = b"printf '\\033_Ga=T,f=24,i=88,q=2,s=2,v=2;BBBBBBBBBBBBBBBB\\033\\\\'\r";
+    let line = format!("{}\r", place_image(88, "BBBBBBBBBBBBBBBB"));
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
