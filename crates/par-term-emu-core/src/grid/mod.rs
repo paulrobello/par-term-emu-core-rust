@@ -653,7 +653,8 @@ impl Grid {
     /// of the row and stays.
     pub(crate) fn row_without_pad(&self, row: usize) -> Option<&[Cell]> {
         let cells = self.row(row)?;
-        // A coloured row is written to its end, whatever the program printed.
+        // A coloured row is written to its end, whatever the program printed,
+        // so a coloured space printed there reads as free too.
         let pad = self.is_line_wrapped(row)
             && (self.row_used[row] < self.cols
                 || cells.last().is_some_and(|c| c.bg != Cell::default().bg))

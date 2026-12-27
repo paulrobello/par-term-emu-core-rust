@@ -191,3 +191,49 @@ fn a_coloured_wrap_pad_adds_no_space_to_the_text() {
     term.process(b"\r\n\n\n\n\n");
     assert_eq!(term.export_text().trim(), text);
 }
+
+/// A space printed there on a background reads like the free cell of a
+/// coloured row and leaves the text with it, as a width change drops it.
+#[test]
+fn a_coloured_space_ahead_of_a_wrapping_wide_character_reads_as_free() {
+    let mut term = Terminal::with_scrollback(8, 4, 20);
+    term.process("\x1b[44mabcdefg \u{4e16}".as_bytes());
+    assert_eq!(term.export_text().trim(), "abcdefg\u{4e16}");
+}
+
+/// Every insert-mode shift, the second one a cluster takes when it widens
+/// included, pushes half of the wide character at the right edge off the row.
+#[test]
+fn insert_mode_takes_the_current_background() {
+    for (before, typed) in [
+        ("abcdef\u{4e16}", "x"),
+        ("abcde\u{4e16}", "\u{754c}"),
+        ("abcde\u{4e16}", "\u{26a0}\u{fe0f}"),
+        ("abcde\u{4e16}", "\u{1f1fa}\u{1f1f8}"),
+        ("abcdef\u{4e16}", "\u{1f1fa}"),
+    ] {
+        let mut term = Terminal::new(8, 2);
+        term.process(format!("{before}\r\x1b[4h\x1b[44m{typed}").as_bytes());
+        let last = term.grid().get(7, 0).unwrap();
+        assert_eq!((last.c, last.bg()), (' ', BLUE), "{typed:?}");
+    }
+}
+
+#[test]
+fn coloured_blanks_survive_a_restore_replay() {
+    let mut term = Terminal::with_scrollback(8, 4, 20);
+    term.process(b"0123456789\x1b[44m\r\nab\x1b[49m\x1b[K\x1b[44m\n\n\n\n\n\x1b[49mz");
+    let mut joiner = Terminal::with_scrollback(8, 4, 20);
+    joiner.process(term.export_screen_restore_sequence().as_bytes());
+    let backgrounds = |term: &Terminal| {
+        let grid = term.grid();
+        let history = (0..grid.scrollback_len()).map(|i| grid.scrollback_line(i).unwrap());
+        let screen = (0..4).map(|row| grid.row(row).unwrap());
+        history
+            .chain(screen)
+            .map(|line| line.iter().map(Cell::bg).collect::<Vec<_>>())
+            .collect::<Vec<_>>()
+    };
+    assert!(backgrounds(&term).concat().contains(&BLUE));
+    assert_eq!(backgrounds(&joiner), backgrounds(&term));
+}

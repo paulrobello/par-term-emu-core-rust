@@ -4,7 +4,7 @@ BCE (Background Color Erase) Scroll Test
 
 Shows BCE behavior during scroll: when a line scrolls out and a new blank
 line appears at the bottom, it takes the CURRENT SGR background color, as in
-xterm and tmux. A program that wants a default line resets the background
+xterm.js and tmux. A program that wants a default line resets the background
 (SGR 49 or SGR 0) before the line feed.
 
 Usage:
