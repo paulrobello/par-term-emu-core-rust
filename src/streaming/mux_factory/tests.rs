@@ -3432,10 +3432,26 @@ fn streamed_damage_matches_dirty_rows_and_the_late_seed_carries_none() {
         "the late joiner gets a seeded Connected handshake"
     );
 
-    // Baseline on the mirror terminal (quiet: the seed has landed), then
-    // one typed line whose echo and output stream to the subscriber.
-    let baseline = session.terminal.read().damage_generation();
+    // Let the shell start and answer one line before the baseline: a frame
+    // flushed after the baseline may hold bytes the mirror applied before it
+    // (cmd.exe's banner).
     let mut rx = session.broadcast_tx.subscribe();
+    type_line(&session, TYPED_BEFORE);
+    wait_mirror(&session, "SEED-BEFORE");
+    let deadline = Instant::now() + CEILING;
+    let mut quiet_since = Instant::now();
+    while quiet_since.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "the stream never went quiet");
+        if rx.try_recv().is_ok() {
+            quiet_since = Instant::now();
+        } else {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    // Baseline on the mirror terminal, then one typed line whose echo and
+    // output stream to the subscriber.
+    let baseline = session.terminal.read().damage_generation();
     type_line(&session, TYPED_AFTER);
     wait_mirror(&session, "DELTA-AFTER");
 
