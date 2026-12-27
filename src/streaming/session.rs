@@ -10,6 +10,7 @@ use crate::cell_borders::CellBorderFeatures;
 use crate::mouse::{MouseEncoding, MouseMode};
 use crate::streaming::cell_borders::{holds_borders, snapshot, BorderStream};
 use crate::streaming::error::{Result, StreamingError};
+use crate::streaming::inline_image::event_messages_locked;
 use crate::streaming::inline_image_frame_struct;
 use crate::streaming::protocol::{
     CellBorderUpdate, DamageRange, InlineImageFrame, ServerMessage, ThemeInfo,
@@ -290,7 +291,6 @@ impl OutputChunk {
     }
 
     /// A pane event at this point in the output stream.
-    #[cfg_attr(not(feature = "mux"), allow(dead_code))]
     pub(crate) fn event(msg: ServerMessage) -> Self {
         Self {
             event: Some(Box::new(msg)),
@@ -456,6 +456,24 @@ impl OutputProducer {
         self.applied.fetch_add(text.len() as u64, Ordering::Release);
         permit.send(OutputChunk::plain(text));
         Ok(())
+    }
+
+    /// Queue the events `terminal` raised, behind the output that raised
+    /// them, then its size if that changed. Call with the terminal locked, so
+    /// that no later output gets between, then [`Self::pump`] unlocked.
+    pub fn queue_events(&self, terminal: &mut Terminal) {
+        let messages: Vec<ServerMessage> = terminal
+            .poll_events()
+            .into_iter()
+            .flat_map(|event| event_messages_locked(terminal, event, None))
+            // The size is announced from the terminal: an event's can be stale.
+            .filter(|msg| !matches!(msg, ServerMessage::Resize { .. }))
+            .collect();
+        self.state
+            .lock()
+            .queue
+            .extend(messages.into_iter().map(OutputChunk::event));
+        self.applied(&[], terminal.size());
     }
 
     /// Queue an announcement of `size` even though it did not change.
@@ -1811,6 +1829,12 @@ impl StreamSessionState {
         &self,
     ) -> Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<(u16, u16)>>> {
         Arc::clone(&self.resize_rx)
+    }
+
+    /// Every message broadcast to this session's clients from now on.
+    #[doc(hidden)]
+    pub fn subscribe(&self) -> broadcast::Receiver<ServerMessage> {
+        self.broadcast_tx.subscribe()
     }
 
     /// Broadcast a message to all clients in this session

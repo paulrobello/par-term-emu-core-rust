@@ -942,7 +942,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 #### Ordering and limits a viewer sees
 
 - A session's `shutdown` follows the output queued before it. The server waits at most 150 ms for output still on its way.
-- On mux-backed sessions, an `inline_image` follows the output that placed it, and `mode_changed`, `title`, `badge_changed`, `pointer_shape_changed` and `bell` follow their output batch.
+- On mux-backed and shell sessions, an `inline_image` follows the output that placed it, and `mode_changed`, `title`, `badge_changed`, `pointer_shape_changed` and `bell` follow their output batch.
 - On mux-backed sessions, output after a layout change waits for the pane's new size. If the reply is lost, it waits about 1 s, or less once 512 lines are held.
 - A mux mirror waits 5 ms for a chunk's damage report. A later report leaves the frame without damage fields, so the client has to scan the whole screen.
 - A screen frame (connect, resync or pane switch) that would be too large for the decoder loses its oldest history. The visible screen stays.

@@ -85,10 +85,19 @@ pub fn event_messages(
     event: TerminalEvent,
     pane_id: Option<u32>,
 ) -> Vec<ServerMessage> {
+    event_messages_locked(&term.read(), event, pane_id)
+}
+
+/// [`event_messages`] for a caller that already holds the terminal.
+pub(crate) fn event_messages_locked(
+    term: &Terminal,
+    event: TerminalEvent,
+    pane_id: Option<u32>,
+) -> Vec<ServerMessage> {
     match event {
         TerminalEvent::GraphicsAdded { image_id, row } => {
             let mut msgs = vec![ServerMessage::graphics_added(row as u16)];
-            if let Some(frame) = inline_image_frame(&term.read(), image_id, pane_id) {
+            if let Some(frame) = inline_image_frame(term, image_id, pane_id) {
                 msgs.push(frame);
             }
             msgs
