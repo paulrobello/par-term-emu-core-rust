@@ -70,6 +70,26 @@ __bp_history_text() {
     sed '1 s/^ *[0-9][0-9]*[* ] //' <<< "$1"
 }
 
+# The text of the command just entered, $1 being the newest entry. Call in $( )
+# only. Without cmdhist each line of a command is an entry of its own, so take
+# all that are newer than the one remembered at the prompt.
+__bp_history_command() {
+    export LC_ALL=C
+    if ! shopt -q cmdhist; then
+        local new="${1#"${1%%[0-9]*}"}" old="${__bp_last_history-}"
+        old="${old#"${old%%[0-9]*}"}"
+        new="${new%%[!0-9]*}"
+        old="${old%%[!0-9]*}"
+        # Nothing was in the history at the prompt
+        old="${old:-0}"
+        if [[ -n "$new" ]] && (( new - old > 1 && new - old <= 100 )); then
+            HISTTIMEFORMAT= builtin history "$(( new - old ))" | sed 's/^ *[0-9][0-9]*[* ] //'
+            return
+        fi
+    fi
+    __bp_history_text "$1"
+}
+
 __bp_history_can_skip() {
     [[ "${HISTCONTROL:-}" == *ignorespace* || "${HISTCONTROL:-}" == *ignoreboth* || -n "${HISTIGNORE:-}" ]]
 }
@@ -280,7 +300,7 @@ __bp_preexec_invoke_exec() {
     local entry="" this_command=""
     if [[ -o history ]]; then
         entry=$(__bp_history_entry)
-        this_command=$(__bp_history_text "$entry")
+        this_command=$(__bp_history_command "$entry")
     fi
 
     # HISTCONTROL and HISTIGNORE can keep a command out of the history, which
@@ -470,7 +490,7 @@ __par_term_emu_ps0() {
     local entry="" text=""
     if [[ -o history ]]; then
         entry=$(__bp_history_entry)
-        text=$(__bp_history_text "$entry")
+        text=$(__bp_history_command "$entry")
         # Not recorded, or recorded before: the DEBUG trap can compare the
         # command itself
         if [[ -n "$entry" && "$entry" == "${__bp_last_history:-}" ]] &&

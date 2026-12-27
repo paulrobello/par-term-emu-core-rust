@@ -339,3 +339,28 @@ def test_bash_preexec_loaded_after_the_integration(bash: str, tmp_path: Path) ->
 
     assert b"PE:echo one\r\n" in one and _marks(one, b"C") == [b"echo one"], one
     assert b"\x1b]133;D;6\x07" in failed, failed
+
+
+# f-11
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("control", ["", "HISTCONTROL=erasedups"])
+def test_bash_multiline_command_without_cmdhist(
+    bash: str, control: str, tmp_path: Path
+) -> None:
+    before = f'shopt -u cmdhist\n{control}\npreexec() {{ echo "PE:$1"; }}'
+    _, (_, ran, single, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["true", "echo 'one\ntwo'", "echo three"]
+    )
+
+    assert _marks(ran, b"C") == [b"echo 'one two'"], ran
+    assert _marks(single, b"C") == [b"echo three"], single
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_first_command_multiline_without_cmdhist(
+    bash: str, tmp_path: Path
+) -> None:
+    rc = _bash_rc("shopt -u cmdhist")
+    _, (ran, _) = _run(bash, tmp_path, rc, ["echo 'one\ntwo'"])
+
+    assert _marks(ran, b"C") == [b"echo 'one two'"], ran
