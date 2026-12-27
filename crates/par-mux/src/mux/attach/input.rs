@@ -799,6 +799,13 @@ fn csi_key(final_byte: u8, first: u32, modifier: u32) -> Option<TermKeyEvent> {
             None => char::from_u32(first).map(|c| TermKeyEvent::char_(c, mods)),
         };
     }
+    // Back-tab is Shift+Tab, on top of any modifier parameter (CSI 1;5 Z).
+    if final_byte == b'Z' {
+        return Some(TermKeyEvent::functional(
+            TermKey::Tab,
+            mods | modifiers::SHIFT,
+        ));
+    }
     let key = if final_byte == b'~' {
         lookup(CSI_TILDE, first)?
     } else {
@@ -913,10 +920,33 @@ mod tests {
         if let Token::Key(ev) = &tokens[0] {
             assert_eq!(ev.modifiers, modifiers::CTRL);
         }
-        // Shift+Tab is not a key this parser maps specially; BTab arrives
-        // as ESC[Z which maps to nothing and is consumed.
-        let tokens = feed_str(&mut p, "\x1b[Z");
-        assert!(matches!(tokens[0], Token::Bytes(_)));
+    }
+
+    #[test]
+    fn back_tab_decodes_to_shift_tab() {
+        let legacy = Terminal::new(80, 24);
+        let mut kitty = Terminal::new(80, 24);
+        kitty.process(b"\x1b[=1u");
+        for (host, mods) in [
+            ("\x1b[Z", modifiers::SHIFT),
+            ("\x1b[1;5Z", modifiers::SHIFT | modifiers::CTRL),
+        ] {
+            for split in 2..=host.len() {
+                let mut p = InputParser::default();
+                let mut tokens = feed_str(&mut p, &host[..split]);
+                tokens.extend(feed_str(&mut p, &host[split..]));
+                let [Token::Key(ev)] = tokens.as_slice() else {
+                    panic!("{host:?} at {split}: {tokens:?}")
+                };
+                assert_eq!((ev.key(), ev.modifiers), (TermKey::Tab, mods), "{host:?}");
+            }
+        }
+        let tokens = InputParser::default().feed(b"\x1b[Z");
+        let [Token::Key(ev)] = tokens.as_slice() else {
+            panic!("{tokens:?}")
+        };
+        assert_eq!(reencode_key(ev, &legacy), b"\x1b[Z");
+        assert_eq!(reencode_key(ev, &kitty), b"\x1b[9;2u");
     }
 
     /// CSI-u (kitty keyboard protocol level 1) — the form hosts send for
