@@ -9,6 +9,8 @@ mod attributes;
 #[cfg(test)]
 mod basic;
 #[cfg(test)]
+mod bce_scroll;
+#[cfg(test)]
 mod bookmarks;
 #[cfg(test)]
 mod border_reclaim;
@@ -69,7 +71,6 @@ mod replay_snapshot_tests;
 #[cfg(test)]
 mod resize_cursor;
 mod restore_round_trip;
-#[cfg(test)]
 mod review_grid;
 #[cfg(test)]
 mod scrolling;

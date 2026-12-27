@@ -10,6 +10,7 @@
 //! - Grapheme clusters (variation selectors, ZWJ, skin tone modifiers, regional indicators)
 
 use crate::cell::{Cell, CellFlags, PackedColor, PackedOptionColor};
+use crate::color::Color;
 use crate::debug;
 use crate::grapheme;
 use crate::terminal::{Charset, Terminal};
@@ -143,6 +144,11 @@ impl Terminal {
         Some(widen_with_spacer(cell, pair))
     }
 
+    /// The background insert mode blanks cells with, as ICH does.
+    fn insert_bg(&self) -> Color {
+        super::damage::blank_bg(self.attrs.bg, self.theme.default_bg)
+    }
+
     /// Insert mode shifts the text once more when a written cell grows its
     /// second column.
     fn make_room_for_spacer(&mut self, col: usize, row: usize) {
@@ -151,9 +157,9 @@ impl Terminal {
         }
         let cols = self.size().0;
         let end = self.margins.line_end(col - 1, cols);
-        let border_id = self.attrs.border_id;
+        let (bg, border_id) = (self.insert_bg(), self.attrs.border_id);
         self.active_grid_mut()
-            .insert_chars_before(col, row, 1, end, border_id);
+            .insert_chars_before(col, row, 1, end, bg, border_id);
     }
 
     /// DECALN (`ESC # 8`): fill the screen with default-attribute `E`s,
@@ -616,11 +622,13 @@ impl Terminal {
 
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
+            let blank = self.insert_bg();
             self.active_grid_mut().insert_chars_before(
                 cursor_col,
                 cursor_row,
                 char_width,
                 end,
+                blank,
                 pen_border_id,
             );
         }
@@ -994,8 +1002,9 @@ impl Terminal {
         let end = self.margins.line_end(start, cols);
         let (bg, border_id) = (first.bg, self.attrs.border_id);
         if self.modes.insert_mode {
+            let blank = self.insert_bg();
             self.active_grid_mut()
-                .insert_chars_before(start, row, 1, end, border_id);
+                .insert_chars_before(start, row, 1, end, blank, border_id);
         }
         self.active_grid_mut()
             .split_wide_chars_with_pen(row, start, start + 1, bg, border_id);
@@ -1038,11 +1047,13 @@ impl Terminal {
 
         // If insert mode (IRM) is enabled, insert space by shifting chars right
         if self.modes.insert_mode {
+            let blank = self.insert_bg();
             self.active_grid_mut().insert_chars_before(
                 cursor_col,
                 cursor_row,
                 1,
                 end,
+                blank,
                 pen_border_id,
             );
         }

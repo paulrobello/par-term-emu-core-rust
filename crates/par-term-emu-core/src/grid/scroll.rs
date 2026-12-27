@@ -1,7 +1,8 @@
 //! Scrolling and reflow logic for the terminal grid
 
-use crate::cell::Cell;
-
+use crate::cell::{Cell, PackedColor};
+use crate::color::Color;
+use crate::grid::erase::DEFAULT_BG;
 use crate::grid::Grid;
 
 impl Grid {
@@ -11,10 +12,12 @@ impl Grid {
     /// copied. When `to_scrollback` (an upward scroll of a region anchored
     /// at the top of the screen), the rows leaving the top move into the
     /// scrollback, oldest first, and the rows the scrollback evicts are
-    /// reused as the blank rows. A blank row takes the border pen
-    /// `border_id` (never a background colour): a bordered blank is content,
+    /// reused as the blank rows. A blank row takes the background `bg` and
+    /// the border pen `border_id`: a coloured or bordered blank is content,
     /// so such a row is whole its written part. Returns how many lines
     /// reached the scrollback.
+    // The region, its direction, its destination and the blank pen.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::grid) fn rotate_region(
         &mut self,
         n: usize,
@@ -22,6 +25,7 @@ impl Grid {
         bottom: usize,
         up: bool,
         to_scrollback: bool,
+        bg: Color,
         border_id: u32,
     ) -> usize {
         let n = n.min(bottom + 1 - top);
@@ -60,8 +64,9 @@ impl Grid {
             } else {
                 self.screen[row][..used].fill(Cell::default());
             }
-            if border_id != 0 {
+            if bg != DEFAULT_BG || border_id != 0 {
                 self.screen[row].fill(Cell {
+                    bg: PackedColor::pack(bg),
                     border_id,
                     ..Cell::default()
                 });
@@ -120,12 +125,12 @@ impl Grid {
 
     /// Scroll up by n lines
     pub fn scroll_up(&mut self, n: usize) {
-        self.scroll_up_with_pen(n, 0);
+        self.scroll_up_with_pen(n, DEFAULT_BG, 0);
     }
 
-    /// [`Grid::scroll_up`] with a border pen on the lines that enter at the
-    /// bottom.
-    pub(crate) fn scroll_up_with_pen(&mut self, n: usize, border_id: u32) {
+    /// [`Grid::scroll_up`] with a background and a border pen on the lines that
+    /// enter at the bottom.
+    pub(crate) fn scroll_up_with_pen(&mut self, n: usize, bg: Color, border_id: u32) {
         let n = n.min(self.rows);
         if n == 0 {
             return;
@@ -134,19 +139,19 @@ impl Grid {
         // clone), the rest shift up by pointer, and the n fresh blank rows
         // at the bottom take fresh content stamps (ENH-038).
         let bottom = self.rows - 1;
-        self.rotate_region(n, 0, bottom, true, true, border_id);
+        self.rotate_region(n, 0, bottom, true, true, bg, border_id);
         self.mark_rows_damage(0, bottom);
         self.record_scroll_op(0, bottom, n as i32);
     }
 
     /// Scroll down by n lines
     pub fn scroll_down(&mut self, n: usize) {
-        self.scroll_down_with_pen(n, 0);
+        self.scroll_down_with_pen(n, DEFAULT_BG, 0);
     }
 
-    /// [`Grid::scroll_down`] with a border pen on the lines that enter at
-    /// the top.
-    pub(crate) fn scroll_down_with_pen(&mut self, n: usize, border_id: u32) {
+    /// [`Grid::scroll_down`] with a background and a border pen on the lines that
+    /// enter at the top.
+    pub(crate) fn scroll_down_with_pen(&mut self, n: usize, bg: Color, border_id: u32) {
         let n = n.min(self.rows);
         if n == 0 {
             return;
@@ -154,23 +159,24 @@ impl Grid {
         // Rows move down by pointer; rows [0, n) land on stale bottom
         // content and are cleared.
         let bottom = self.rows - 1;
-        self.rotate_region(n, 0, bottom, false, false, border_id);
+        self.rotate_region(n, 0, bottom, false, false, bg, border_id);
         self.mark_rows_damage(0, bottom);
         self.record_scroll_op(0, bottom, -(n as i32));
     }
 
     /// Scroll up within a region. Returns `false` if parameters are invalid.
     pub fn scroll_region_up(&mut self, n: usize, top: usize, bottom: usize) -> bool {
-        self.scroll_region_up_with_pen(n, top, bottom, 0)
+        self.scroll_region_up_with_pen(n, top, bottom, DEFAULT_BG, 0)
     }
 
-    /// [`Grid::scroll_region_up`] with a border pen on the lines that enter
-    /// at the bottom of the region.
+    /// [`Grid::scroll_region_up`] with a background and a border pen on the lines
+    /// that enter at the bottom of the region.
     pub(crate) fn scroll_region_up_with_pen(
         &mut self,
         n: usize,
         top: usize,
         bottom: usize,
+        bg: Color,
         border_id: u32,
     ) -> bool {
         if top >= self.rows || bottom >= self.rows || top > bottom {
@@ -187,7 +193,7 @@ impl Grid {
         let whole_screen = top == 0 && bottom == self.rows - 1 && self.max_scrollback > 0;
         if whole_screen && n > 0 {
             // scroll_up marks every row damaged itself.
-            self.scroll_up_with_pen(n, border_id);
+            self.scroll_up_with_pen(n, bg, border_id);
             return true;
         }
         self.mark_rows_damage(top, bottom);
@@ -197,7 +203,7 @@ impl Grid {
 
         // A region anchored at the top of the screen (a status line below
         // it) still sends its departing lines to the scrollback.
-        self.rotate_region(n, top, bottom, true, top == 0, border_id);
+        self.rotate_region(n, top, bottom, true, top == 0, bg, border_id);
         if n > 0 {
             self.record_scroll_op(top, bottom, n as i32);
         }
@@ -206,16 +212,17 @@ impl Grid {
 
     /// Scroll down within a region. Returns `false` if parameters are invalid.
     pub fn scroll_region_down(&mut self, n: usize, top: usize, bottom: usize) -> bool {
-        self.scroll_region_down_with_pen(n, top, bottom, 0)
+        self.scroll_region_down_with_pen(n, top, bottom, DEFAULT_BG, 0)
     }
 
-    /// [`Grid::scroll_region_down`] with a border pen on the lines that
-    /// enter at the top of the region.
+    /// [`Grid::scroll_region_down`] with a background and a border pen on the lines
+    /// that enter at the top of the region.
     pub(crate) fn scroll_region_down_with_pen(
         &mut self,
         n: usize,
         top: usize,
         bottom: usize,
+        bg: Color,
         border_id: u32,
     ) -> bool {
         if top >= self.rows || bottom >= self.rows || top > bottom {
@@ -229,7 +236,7 @@ impl Grid {
 
         let n = n.min(bottom - top + 1);
         self.mark_rows_damage(top, bottom);
-        self.rotate_region(n, top, bottom, false, false, border_id);
+        self.rotate_region(n, top, bottom, false, false, bg, border_id);
         if n > 0 {
             self.record_scroll_op(top, bottom, -(n as i32));
         }

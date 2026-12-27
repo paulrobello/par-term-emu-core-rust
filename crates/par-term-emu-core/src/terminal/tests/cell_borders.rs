@@ -410,8 +410,8 @@ fn decsera_gives_erased_cells_the_pen() {
 
 // ─── Character and line edits, scrolling ───────────────────────────────────
 
-/// Give the pen a non-default background, then the outline: edits apply no
-/// background, so only the border id should reach the cells they blank.
+/// Give the pen a non-default background, then the outline: the cells edits
+/// and scrolls blank take both.
 fn red_pen(term: &mut Terminal) -> u32 {
     term.process(b"\x1b[41m");
     apply(term, pen_segments(BorderSegments::OUTLINE, 16));
@@ -430,7 +430,7 @@ fn edits_and_scrolls_give_new_cells_only_the_pen_and_move_the_rest_untouched() {
     expected.extend(ABCDEFGH[2..6].iter().copied());
     assert_row(&t, 0, &expected);
     assert_blank_with_pen(&t, 2, 0, p);
-    assert_eq!(cell(&t, 2, 0).bg(), Color::Named(NamedColor::Black));
+    assert_eq!(cell(&t, 2, 0).bg(), Color::Named(NamedColor::Red));
 
     // DCH 2 at (2, 0): `efgh` shifted left, two pen blanks at the end.
     let mut t = lettered();
@@ -449,7 +449,7 @@ fn edits_and_scrolls_give_new_cells_only_the_pen_and_move_the_rest_untouched() {
     assert_row(&t, 1, &blank_row(p, 8));
     assert_row(&t, 2, &blank_row(p, 8));
     assert_row(&t, 3, &IJKLMNOP);
-    assert_eq!(cell(&t, 0, 1).bg(), Color::Named(NamedColor::Black));
+    assert_eq!(cell(&t, 0, 1).bg(), Color::Named(NamedColor::Red));
 
     // DL 2 at row 1: the old row 3 moves up, two pen lines at the bottom.
     let mut t = lettered();

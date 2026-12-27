@@ -9,7 +9,7 @@ use crate::cell::{Cell, PackedColor};
 use crate::zone::Zone;
 
 mod edit;
-mod erase;
+pub(crate) mod erase;
 mod export;
 pub(crate) use export::pen_sequence;
 mod rect;
@@ -653,8 +653,10 @@ impl Grid {
     /// of the row and stays.
     pub(crate) fn row_without_pad(&self, row: usize) -> Option<&[Cell]> {
         let cells = self.row(row)?;
+        // A coloured row is written to its end, whatever the program printed.
         let pad = self.is_line_wrapped(row)
-            && self.row_used[row] < self.cols
+            && (self.row_used[row] < self.cols
+                || cells.last().is_some_and(|c| c.bg != Cell::default().bg))
             && self
                 .row(row + 1)
                 .is_some_and(|next| is_wrap_pad(cells, next));
@@ -858,8 +860,14 @@ impl Grid {
 /// Whether the wrapped row `cells` ends in a blank that `next`, the row it
 /// continues on, shows to be the room a wide character did not fit in.
 fn is_wrap_pad(cells: &[Cell], next: &[Cell]) -> bool {
-    cells.last().is_some_and(|cell| *cell == Cell::default())
-        && next.first().is_some_and(|cell| cell.flags.wide_char())
+    // Whatever its background: a scroll or an erase may have coloured it.
+    cells.last().is_some_and(|cell| {
+        *cell
+            == Cell {
+                bg: cell.bg,
+                ..Cell::default()
+            }
+    }) && next.first().is_some_and(|cell| cell.flags.wide_char())
 }
 
 /// How many leading cells of `cells` hold anything but `Cell::default()`.

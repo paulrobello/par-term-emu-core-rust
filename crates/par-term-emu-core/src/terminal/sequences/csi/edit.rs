@@ -15,7 +15,7 @@ pub(super) fn handle_csi_edit(
     let cursor_row = cursor.row;
     let scroll_top = margins.scroll_region_top;
     let scroll_bottom = margins.scroll_region_bottom;
-    let border_id = rows.border_id();
+    let (bg, border_id) = rows.blank_pen();
     // Line and character edits do nothing with the cursor outside the
     // left/right margins.
     if margins.excludes_col(cursor.col) {
@@ -60,6 +60,7 @@ pub(super) fn handle_csi_edit(
                 cursor_row,
                 count_param(params),
                 end,
+                bg,
                 border_id,
             );
         }
@@ -71,6 +72,7 @@ pub(super) fn handle_csi_edit(
                 cursor_row,
                 count_param(params),
                 end,
+                bg,
                 border_id,
             );
         }

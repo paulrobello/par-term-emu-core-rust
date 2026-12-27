@@ -4,13 +4,28 @@
 use super::graphics::{adjust_graphics_for_scroll_down, adjust_graphics_for_scroll_up};
 use super::trigger::TriggerScanCtx;
 use super::{Terminal, TriggerEngine};
+use crate::color::Color;
 use crate::graphics::GraphicsStore;
+use crate::grid::erase::DEFAULT_BG;
 use crate::grid::Grid;
+
+/// The background of the cells a scroll or an edit blanks while the pen has
+/// `current`. The host's default background, like the built-in one, leaves
+/// default cells.
+pub(super) fn blank_bg(current: Color, default_bg: Color) -> Color {
+    if current == default_bg {
+        DEFAULT_BG
+    } else {
+        current
+    }
+}
 
 pub(super) struct TrackedRows<'a> {
     pub(super) grid: &'a mut Grid,
     scan: TriggerScanCtx<'a>,
     graphics: &'a mut GraphicsStore,
+    /// The background and border pen of the cells a row operation blanks.
+    bg: Color,
     border_id: u32,
     /// Set when left/right margins confine row operations to some columns
     columns: Option<(usize, usize)>,
@@ -42,6 +57,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
         cursor,
         pending_wrap,
         margins,
+        theme,
         ..
     } = term;
     let active = if *alt_screen_active {
@@ -61,6 +77,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
                 badge: badge_state,
             },
             graphics: &mut graphics.graphics_store,
+            bg: blank_bg(attrs.bg, theme.default_bg),
             border_id: attrs.border_id,
             columns,
         },
@@ -83,7 +100,7 @@ impl ScrollCtx<'_> {
         self.rows.scan_departing_trigger_rows(false, n, top, bottom);
         self.rows
             .grid
-            .scroll_region_up_with_pen(n, top, bottom, self.rows.border_id);
+            .scroll_region_up_with_pen(n, top, bottom, self.rows.bg, self.rows.border_id);
         adjust_graphics_for_scroll_up(self.rows.grid, self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(false, n, top, bottom);
     }
@@ -106,9 +123,13 @@ impl ScrollCtx<'_> {
             return;
         }
         self.rows.scan_departing_trigger_rows(true, n, top, bottom);
-        self.rows
-            .grid
-            .scroll_region_down_with_pen(n, top, bottom, self.rows.border_id);
+        self.rows.grid.scroll_region_down_with_pen(
+            n,
+            top,
+            bottom,
+            self.rows.bg,
+            self.rows.border_id,
+        );
         adjust_graphics_for_scroll_down(self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(true, n, top, bottom);
     }
@@ -128,7 +149,7 @@ impl TrackedRows<'_> {
             self.scan_departing_trigger_rows(false, bottom - top + 1, top, bottom);
         }
         self.grid
-            .scroll_columns(n, (top, bottom), columns, up, self.border_id);
+            .scroll_columns(n, (top, bottom), columns, up, self.bg, self.border_id);
         true
     }
 
@@ -152,7 +173,7 @@ impl TrackedRows<'_> {
         }
         self.scan_departing_trigger_rows(true, n, row, bottom);
         self.grid
-            .insert_lines_with_pen(n, row, bottom, self.border_id);
+            .insert_lines_with_pen(n, row, bottom, self.bg, self.border_id);
         adjust_graphics_for_scroll_down(self.graphics, n, row, bottom);
         self.scan.triggers.shift_pending(true, n, row, bottom);
     }
@@ -163,14 +184,14 @@ impl TrackedRows<'_> {
         }
         self.scan_departing_trigger_rows(false, n, row, bottom);
         self.grid
-            .delete_lines_with_pen(n, row, bottom, self.border_id);
+            .delete_lines_with_pen(n, row, bottom, self.bg, self.border_id);
         // Deleted lines go nowhere, so their images enter no history.
         self.graphics.scroll_up(n, row, bottom, None);
         self.scan.triggers.shift_pending(false, n, row, bottom);
     }
 
-    pub(super) fn border_id(&self) -> u32 {
-        self.border_id
+    pub(super) fn blank_pen(&self) -> (Color, u32) {
+        (self.bg, self.border_id)
     }
 }
 
