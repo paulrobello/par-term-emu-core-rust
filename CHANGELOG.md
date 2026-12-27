@@ -106,6 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `status` and `show-options` report a failed state save.
 
 ### Fixed
+- par-mux on Windows: `pane-info` could hang for good, spinning a daemon
+  thread, when a pane's process reused the pid of one of the daemon's dead
+  ancestors.
 - par-mux on Windows: a control client that was dropped stayed attached to a
   quiet daemon and kept its size claim.
 - `par-term-streamer`: a burst of more than 256 input messages no longer loses

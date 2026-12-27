@@ -11,7 +11,7 @@
 //! takes it OFF the tree lock — the same discipline as the foreground
 //! command's `ProcessTable` snapshot.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -25,22 +25,57 @@ pub(crate) fn group_cpu_ms(root: u32) -> Option<u64> {
         Err(_) => return None,
     };
     system.refresh_processes(ProcessesToUpdate::All, true);
-    let processes = system.processes();
-    let root_pid = Pid::from_u32(root);
+    let table = system
+        .processes()
+        .iter()
+        .map(|(pid, process)| {
+            let entry = Entry {
+                parent: process.parent(),
+                start: process.start_time(),
+                cpu_ms: process.accumulated_cpu_time(),
+            };
+            (*pid, entry)
+        })
+        .collect();
+    subtree_cpu_ms(&table, Pid::from_u32(root))
+}
+
+/// The part of a process-table row that the walk reads.
+struct Entry {
+    parent: Option<Pid>,
+    /// Start time in seconds, 0 when the OS would not say.
+    start: u64,
+    cpu_ms: u64,
+}
+
+fn subtree_cpu_ms(processes: &HashMap<Pid, Entry>, root_pid: Pid) -> Option<u64> {
     if !processes.contains_key(&root_pid) {
         return None;
     }
+    // A parent link can name a pid that has since been reused (Windows never
+    // rewrites it), which can close the links into a cycle: hence `seen`, and
+    // the rule that a child is no older than its parent.
     let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
     for (pid, process) in processes {
-        if let Some(parent) = process.parent() {
+        let Some(parent) = process.parent else {
+            continue;
+        };
+        let older_than_child = processes.get(&parent).is_some_and(|parent| {
+            process.start == 0 || parent.start == 0 || process.start >= parent.start
+        });
+        if older_than_child {
             children.entry(parent).or_default().push(*pid);
         }
     }
     let mut total = 0u64;
     let mut stack = vec![root_pid];
+    let mut seen = HashSet::new();
     while let Some(pid) = stack.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
         if let Some(process) = processes.get(&pid) {
-            total = total.saturating_add(process.accumulated_cpu_time());
+            total = total.saturating_add(process.cpu_ms);
             if let Some(kids) = children.get(&pid) {
                 stack.extend_from_slice(kids);
             }
@@ -51,7 +86,58 @@ pub(crate) fn group_cpu_ms(root: u32) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::group_cpu_ms;
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use sysinfo::Pid;
+
+    use super::{group_cpu_ms, subtree_cpu_ms, Entry};
+
+    fn table(rows: &[(u32, u32, u64, u64)]) -> HashMap<Pid, Entry> {
+        rows.iter()
+            .map(|&(pid, parent, start, cpu_ms)| {
+                let parent = Some(Pid::from_u32(parent));
+                let entry = Entry {
+                    parent,
+                    start,
+                    cpu_ms,
+                };
+                (Pid::from_u32(pid), entry)
+            })
+            .collect()
+    }
+
+    fn walk(rows: &'static [(u32, u32, u64, u64)], root: u32) -> Option<u64> {
+        let (done, result) = mpsc::channel();
+        std::thread::spawn(move || done.send(subtree_cpu_ms(&table(rows), Pid::from_u32(root))));
+        result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the walk ends")
+    }
+
+    /// Windows keeps a dead parent's pid in its children, so a new process
+    /// that takes the pid becomes the apparent parent of its own ancestor.
+    #[test]
+    fn a_reused_ancestor_pid_neither_loops_nor_counts_the_ancestor() {
+        // (pid, parent, start, cpu): 10 is the new root; 20 was started by
+        // the dead previous owner of pid 10, and 30 descends from 20.
+        const ROWS: &[(u32, u32, u64, u64)] = &[
+            (10, 30, 9, 1),
+            (20, 10, 5, 100),
+            (30, 20, 6, 100),
+            (40, 10, 9, 2),
+        ];
+        assert_eq!(walk(ROWS, 10), Some(3));
+    }
+
+    /// Start times have one-second resolution (and read 0 for a process
+    /// that cannot be opened), so a cycle can survive the age rule.
+    #[test]
+    fn a_cycle_of_equal_start_times_ends_and_counts_each_process_once() {
+        const ROWS: &[(u32, u32, u64, u64)] = &[(10, 20, 0, 1), (20, 10, 0, 2)];
+        assert_eq!(walk(ROWS, 10), Some(3));
+    }
 
     /// The test process is in the OS table, and by the time a test runs
     /// the binary's runtime init has burned measurable CPU. Bounded poll:
