@@ -3171,33 +3171,44 @@ fn a_remote_osc7_report_arrives_marked_remote() {
     let session = mirror(&server, &pane);
     let mut updates = session.broadcast_tx.subscribe();
 
-    // Respawn the pane as `cat`: no shell prompt of its own, so no
-    // later OSC 7 overwrites the injected state, and the PTY echo (plus
-    // cat itself) carries the raw sequence to both terminals.
-    control
-        .send(&format!("respawn-pane -k -t {pane} cat"))
-        .expect("respawn-pane");
-    wait("the pane to respawn as cat", || {
-        match control
-            .send(&format!("pane-info -t {pane} -M"))
-            .expect("pane-info")
-            .join("")
-            .split_whitespace()
-            .find(|t| t.starts_with("cmd="))
-            .map(|t| t.trim_start_matches("cmd=").to_string())
-        {
-            Some(cmd) if cmd == "Y2F0" => None, // base64("cat")
-            state => Some(format!("{state:?}")),
-        }
-    });
+    #[cfg(unix)]
+    {
+        // Respawn the pane as `cat`: no shell prompt of its own, so no
+        // later OSC 7 overwrites the injected state, and the PTY echo (plus
+        // cat itself) carries the raw sequence to both terminals.
+        control
+            .send(&format!("respawn-pane -k -t {pane} cat"))
+            .expect("respawn-pane");
+        wait("the pane to respawn as cat", || {
+            match control
+                .send(&format!("pane-info -t {pane} -M"))
+                .expect("pane-info")
+                .join("")
+                .split_whitespace()
+                .find(|t| t.starts_with("cmd="))
+                .map(|t| t.trim_start_matches("cmd=").to_string())
+            {
+                Some(cmd) if cmd == "Y2F0" => None, // base64("cat")
+                state => Some(format!("{state:?}")),
+            }
+        });
 
-    // Feed the pane the OSC 7 sequence for a REMOTE host. The trailing
-    // newline flushes cat's line-buffered stdout.
-    let osc7 = "\x1b]7;file://remote.invalid/remote/path\x07\n";
-    let hex: Vec<String> = osc7.bytes().map(|b| format!("{b:02x}")).collect();
-    control
-        .send(&format!("send-keys -t {pane} -H {}", hex.join(" ")))
-        .expect("send-keys -H");
+        // Feed the pane the OSC 7 sequence for a REMOTE host. The trailing
+        // newline flushes cat's line-buffered stdout.
+        let osc7 = "\x1b]7;file://remote.invalid/remote/path\x07\n";
+        let hex: Vec<String> = osc7.bytes().map(|b| format!("{b:02x}")).collect();
+        control
+            .send(&format!("send-keys -t {pane} -H {}", hex.join(" ")))
+            .expect("send-keys -H");
+    }
+    // Windows names no foreground command to wait on, and ConPTY reads input
+    // as keystrokes: the pane's shell writes the sequence as output. cmd.exe
+    // reports no cwd of its own.
+    #[cfg(windows)]
+    type_line(
+        &session,
+        r"printf '\033]7;file://remote.invalid/remote/path\007'",
+    );
 
     wait("the mirror to forward the remote CwdChanged", || {
         while let Ok(msg) = updates.try_recv() {
