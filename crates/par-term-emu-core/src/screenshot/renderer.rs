@@ -60,6 +60,9 @@ pub struct Renderer {
     canvas_height: u32,
     /// Text shaper for handling multi-codepoint emoji (like flags)
     shaper: Option<TextShaper>,
+    /// An image lies between the backgrounds and the glyphs of this render,
+    /// so a glyph must not repaint its cell's background.
+    images_under_text: bool,
     /// The rendered terminal's default colours.
     defaults: Option<DefaultColors>,
 }
@@ -98,6 +101,7 @@ impl Renderer {
             canvas_width,
             canvas_height,
             shaper,
+            images_under_text: false,
             defaults: None,
         })
     }
@@ -195,7 +199,9 @@ impl Renderer {
     /// them.
     ///
     /// Each graphic is drawn with its top edge on the row given beside it,
-    /// without the rows it is to skip.
+    /// without the rows it is to skip. Graphics stack by z-index, equal ones
+    /// in the order given. One with a negative z-index is drawn between the
+    /// backgrounds and the glyphs, which takes the layered order too.
     pub(super) fn render_placed(
         &mut self,
         grid: &Grid,
@@ -214,7 +220,19 @@ impl Renderer {
 
         let cursor = self.cursor_to_draw(cursor, grid);
         let strokes = self.collect_borders(grid, borders);
-        let layered = strokes.iter().any(|layer| !layer.is_empty());
+        let bordered = strokes.iter().any(|layer| !layer.is_empty());
+
+        let mut stacked = match self.config.sixel_render_mode {
+            SixelRenderMode::Disabled => Vec::new(),
+            SixelRenderMode::Pixels | SixelRenderMode::HalfBlocks => graphics.to_vec(),
+        };
+        // A stable sort: equal z-indexes keep the order of arrival.
+        stacked.sort_by_key(|(_, graphic, _)| graphic.placement.z_index);
+        let under = stacked.partition_point(|(_, graphic, _)| graphic.placement.z_index < 0);
+        let (under, over) = stacked.split_at(under);
+        self.images_under_text = !under.is_empty();
+
+        let layered = bordered || !under.is_empty();
         if layered {
             self.render_backgrounds(&mut image, grid);
             self.paint_border_layer(
@@ -222,6 +240,7 @@ impl Renderer {
                 &strokes[BorderLayer::OutsideFill as usize],
                 default_fg,
             );
+            self.render_graphics(&mut image, under);
             self.paint_border_layer(
                 &mut image,
                 &strokes[BorderLayer::BelowText as usize],
@@ -250,7 +269,7 @@ impl Renderer {
             }
             // A block cursor blends over the text and the below-text strokes;
             // the above-text strokes draw over it below.
-            if let Some(cursor) = cursor.filter(|c| is_block(c.style)) {
+            if let Some(cursor) = cursor.filter(|c| bordered && is_block(c.style)) {
                 self.render_cursor(&mut image, cursor);
             }
             self.paint_border_layer(
@@ -276,28 +295,28 @@ impl Renderer {
             }
         }
 
-        // Render Sixel graphics based on mode
-        match self.config.sixel_render_mode {
-            SixelRenderMode::Disabled => {}
-            SixelRenderMode::Pixels => {
-                for &(row, graphic, skip) in graphics {
-                    self.render_sixel_pixels(&mut image, graphic, row, skip);
-                }
-            }
-            SixelRenderMode::HalfBlocks => {
-                for &(row, graphic, skip) in graphics {
-                    self.render_sixel_halfblocks(&mut image, graphic, row, skip);
-                }
-            }
-        }
+        self.render_graphics(&mut image, over);
 
         // The last layer: every cursor on a border-free screen, and every
         // shape but a block cursor on a bordered one, which drew above.
-        if let Some(cursor) = cursor.filter(|c| !layered || !is_block(c.style)) {
+        if let Some(cursor) = cursor.filter(|c| !bordered || !is_block(c.style)) {
             self.render_cursor(&mut image, cursor);
         }
 
         Ok(image)
+    }
+
+    /// Draw graphics in the order given, in the configured mode.
+    fn render_graphics(&self, image: &mut RgbaImage, graphics: &[PlacedGraphic]) {
+        for &(row, graphic, skip) in graphics {
+            match self.config.sixel_render_mode {
+                SixelRenderMode::Disabled => {}
+                SixelRenderMode::Pixels => self.render_sixel_pixels(image, graphic, row, skip),
+                SixelRenderMode::HalfBlocks => {
+                    self.render_sixel_halfblocks(image, graphic, row, skip)
+                }
+            }
+        }
     }
 
     /// The cursor to draw: rendering is enabled, it is visible and it lies
@@ -643,16 +662,21 @@ impl Renderer {
         let cell_w = self.cell_width;
         let cell_h = self.cell_height;
         let origin = (x, y);
+        let fill_bg = |image: &mut RgbaImage, cols, rows| {
+            if !self.images_under_text {
+                self.fill_block_rect(image, origin, cols, rows, bg);
+            }
+        };
 
         match c {
             // Upper half block: foreground on top, background on bottom
             '\u{2580}' => {
                 self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h / 2, fg);
-                self.fill_block_rect(image, origin, 0..cell_w, cell_h / 2..cell_h, bg);
+                fill_bg(image, 0..cell_w, cell_h / 2..cell_h);
             }
             // Lower half block: background on top, foreground on bottom
             '\u{2584}' => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h / 2, bg);
+                fill_bg(image, 0..cell_w, 0..cell_h / 2);
                 self.fill_block_rect(image, origin, 0..cell_w, cell_h / 2..cell_h, fg);
             }
             // Full block: all foreground
@@ -662,16 +686,16 @@ impl Renderer {
             // Left half block
             '\u{258C}' => {
                 self.fill_block_rect(image, origin, 0..cell_w / 2, 0..cell_h, fg);
-                self.fill_block_rect(image, origin, cell_w / 2..cell_w, 0..cell_h, bg);
+                fill_bg(image, cell_w / 2..cell_w, 0..cell_h);
             }
             // Right half block
             '\u{2590}' => {
-                self.fill_block_rect(image, origin, 0..cell_w / 2, 0..cell_h, bg);
+                fill_bg(image, 0..cell_w / 2, 0..cell_h);
                 self.fill_block_rect(image, origin, cell_w / 2..cell_w, 0..cell_h, fg);
             }
             // For other block elements, fall back to background rendering
             _ => {
-                self.fill_block_rect(image, origin, 0..cell_w, 0..cell_h, bg);
+                fill_bg(image, 0..cell_w, 0..cell_h);
             }
         }
 

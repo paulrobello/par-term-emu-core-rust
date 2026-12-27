@@ -280,3 +280,51 @@ fn svg_text_after_a_wide_character_starts_at_its_own_column() {
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert_eq!((texts[0].0, texts[0].1.trim_end()), (0.0, "  b"));
 }
+
+#[test]
+fn images_stack_by_z_index() {
+    for mode in MODES {
+        for red_first in [true, false] {
+            let mut term = Terminal::new(COLS, ROWS);
+            let mut images = [(RED, 5), (GREEN, 1)];
+            if !red_first {
+                images.reverse();
+            }
+            for (colour, z) in images {
+                add_image(&mut term, (0, 0), (2, 2), z, solid(colour));
+            }
+            let shot = Shot::take(&term, mode_config(mode));
+            assert_eq!(shot.top(0, 0), RED, "{mode:?} red first {red_first}");
+        }
+    }
+}
+
+#[test]
+fn an_image_with_a_negative_z_index_is_under_the_text() {
+    for mode in MODES {
+        // A full block, an upper half block, a blank with a blue background.
+        let mut term = term_with("\x1b[38;2;0;0;255m\u{2588}\u{2580}\x1b[0;48;2;0;0;255m ");
+        add_image(&mut term, (0, 0), (3, 1), -1, solid(RED));
+        let config = ScreenshotConfig {
+            minimum_contrast: 0.0,
+            iterm2_color_boost: false,
+            ..mode_config(mode)
+        };
+        let shot = Shot::take(&term, config);
+        assert_eq!(shot.top(0, 0), BLUE, "{mode:?} full block");
+        assert_eq!(shot.top(1, 0), BLUE, "{mode:?} upper half");
+        assert_eq!(shot.bottom(1, 0), RED, "{mode:?} below the upper half");
+        assert_eq!(shot.top(2, 0), RED, "{mode:?} cell background");
+    }
+}
+
+#[test]
+fn an_image_under_a_flag_row_stays_visible() {
+    for mode in MODES {
+        let mut term = term_with("\u{1F1FA}\u{1F1F8}");
+        add_image(&mut term, (4, 0), (2, 1), -1, solid(RED));
+        let shot = Shot::take(&term, mode_config(mode));
+        assert_eq!(shot.top(4, 0), RED, "{mode:?}");
+        assert_eq!(shot.bottom(5, 0), RED, "{mode:?}");
+    }
+}
