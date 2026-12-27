@@ -451,3 +451,23 @@ fn the_popup_mirror_takes_the_keyboard_state_the_seed_names() {
         (1, 2)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_paste_past_the_hold_cap_is_one_paste_in_a_popup() {
+    let (rx, mut conn, mut session) = popup_session("popup-big-paste");
+    chord(&mut session, &mut conn, b't');
+    settle(&mut session, &mut conn);
+    settle(&mut session, &mut conn);
+    fake_send(StreamEvent::Seed {
+        pane: "%9".to_string(),
+        size: (46, 9),
+        exited: None,
+        seed: b"\x1b[?2004h".to_vec(),
+    });
+    session.drain_popup(&mut conn);
+    drained(&rx);
+    let (payload, framed) = big_paste();
+    let got = paste_in_reads(&mut session, &mut conn, &rx, "%9", &payload, 5);
+    assert_same_bytes(&got, &framed);
+}

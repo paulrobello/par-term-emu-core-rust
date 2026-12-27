@@ -221,59 +221,13 @@ pub fn validate(entries: &[PopupEntry]) -> Result<Vec<Popup>, String> {
 /// already own — a popup on one of them never fires (popups match
 /// last), which [`shadow_warnings`] reports.
 fn bound_keys(chords: &crate::mux::config::Chords) -> Vec<u8> {
-    let m = &chords.management;
-    let mut keys = vec![
-        chords.reload,
-        chords.prefix,
-        b'd',
-        b'[',
-        b'n',
-        b'p',
-        b'(',
-        b')',
-        b'o',
-    ];
+    let mut keys = vec![chords.prefix];
+    keys.extend(b"d[enp()o");
     keys.extend(
-        [
-            m.split_right,
-            m.split_down,
-            m.kill_pane,
-            m.break_pane,
-            m.join_pane,
-            m.palette,
-            m.new_window,
-            m.resize,
-            m.swap_prev,
-            m.swap_next,
-            m.move_window_left,
-            m.move_window_right,
-            m.tab_strip_left,
-            m.tab_strip_right,
-            m.workspace_next,
-            m.workspace_prev,
-            m.help,
-            m.picker,
-            m.zoom,
-            m.rename_window,
-            m.rename_pane,
-            m.border_cycle,
-            m.border_color_cycle,
-            m.pane_color,
-            m.label_toggle,
-            m.workspace_picker,
-            m.sidebar,
-            m.status_bar,
-            m.respawn,
-            m.notify_jump,
-            m.layout_even_horizontal,
-            m.layout_even_vertical,
-            m.layout_main_horizontal,
-            m.layout_main_vertical,
-            m.layout_tiled,
-        ]
-        .into_iter()
-        .filter(|c| !c.alt)
-        .map(|c| c.key),
+        crate::mux::config::configurable_chords(chords)
+            .into_iter()
+            .filter(|(_, chord)| !chord.alt)
+            .map(|(_, chord)| chord.key),
     );
     keys
 }
@@ -523,11 +477,17 @@ mod tests {
                 command: "htop".to_string(),
                 ..PopupEntry::default()
             },
+            PopupEntry {
+                key: "e".to_string(),
+                command: "vi".to_string(),
+                ..PopupEntry::default()
+            },
         ])
         .expect("valid");
         let warnings = shadow_warnings(&chords);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("\"g\""), "{warnings:?}");
+        assert!(warnings[1].contains("\"e\""), "{warnings:?}");
     }
 
     /// herdr's geometry tests: percentages centered, 100% fills, a tiny

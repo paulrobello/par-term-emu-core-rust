@@ -104,6 +104,18 @@ impl Selection {
         }
     }
 
+    /// The first and last absolute line of the selection.
+    fn rows(&self) -> (usize, usize) {
+        match *self {
+            Selection::Lines { a, b, .. } => (a, b),
+            Selection::Chars { anchor, head, .. } => {
+                let (first, last) = normalize_span(anchor, head);
+                (first.0, last.0)
+            }
+            Selection::Block { top, bottom, .. } => (top, bottom),
+        }
+    }
+
     /// Whether the selection covers cell `(line, col)` of `pane` — the
     /// paint path's highlight test.
     pub(crate) fn covers(&self, pane: u32, line: usize, col: usize) -> bool {
@@ -114,22 +126,25 @@ impl Selection {
     }
 
     /// The selected text, the clipboard shape every copy shares: each
-    /// line's selected columns, right-trimmed and newline ended. `row`
-    /// reads an absolute line.
+    /// line's selected columns, right-trimmed. Character and block rows are
+    /// joined by newlines; a line selection ends every line with one. Outside
+    /// block mode a soft-wrapped row joins the next with nothing between.
+    /// `row` reads an absolute line.
     pub(crate) fn text(&self, row: impl Fn(usize) -> RowText) -> String {
-        let (top, bottom) = match *self {
-            Selection::Lines { a, b, .. } => (a, b),
-            Selection::Chars { anchor, head, .. } => {
-                let (first, last) = normalize_span(anchor, head);
-                (first.0, last.0)
-            }
-            Selection::Block { top, bottom, .. } => (top, bottom),
-        };
+        let (top, bottom) = self.rows();
         let mut text = String::new();
         for line in top..=bottom {
             if let Some((left, right)) = self.row_span(line) {
-                text.push_str(row(line).slice(left, right).trim_end());
-                text.push('\n');
+                let row = row(line);
+                let joins = line < bottom && !matches!(self, Selection::Block { .. });
+                if let Some(part) = joins.then(|| row.wrapped_slice(left, right)).flatten() {
+                    text.push_str(&part);
+                    continue;
+                }
+                text.push_str(row.slice(left, right).trim_end());
+                if matches!(self, Selection::Lines { .. }) || line < bottom {
+                    text.push('\n');
+                }
             }
         }
         text

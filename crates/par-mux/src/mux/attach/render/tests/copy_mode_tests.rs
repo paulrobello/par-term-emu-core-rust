@@ -288,8 +288,8 @@ fn search_lands_on_the_match_cell_for_non_ascii_text() {
 fn yank_clips_each_visual_mode_like_its_highlight() {
     const PANE: &str = "abcdefghij\r\nABCDEFGHIJ\r\n0123456789";
     for (keys, want) in [
-        (&b"v2j2ly"[..], "defghij\nABCDEFGHIJ\n012345\n"),
-        (b"\x162j2ly", "def\nDEF\n345\n"),
+        (&b"v2j2ly"[..], "defghij\nABCDEFGHIJ\n012345"),
+        (b"\x162j2ly", "def\nDEF\n345"),
         (b"V2j2ly", "abcdefghij\nABCDEFGHIJ\n0123456789\n"),
         (b"y", "abcdefghij\n"),
     ] {
@@ -297,6 +297,120 @@ fn yank_clips_each_visual_mode_like_its_highlight() {
         session.route_plain(b"gg03l", &mut conn);
         session.route_plain(keys, &mut conn);
         assert_eq!(yanked(&session), [want], "{keys:?}");
+    }
+}
+
+/// A copied word carries no newline, whole lines end with one, and the flash
+/// counts what was copied.
+#[test]
+fn a_copied_word_ends_without_a_newline() {
+    for (keys, want, flash) in [
+        (&b"ve"[..], "beta", "4 chars yanked"),
+        (b"V", "alpha beta gamma\n", "17 chars yanked"),
+    ] {
+        let (_rx, mut conn, mut session) = copying("cm-word", "alpha beta gamma");
+        session.modals.copy_mode_auto_exit = true;
+        session.route_plain(b"gg06l", &mut conn);
+        session.route_plain(keys, &mut conn);
+        session.route_plain(b"y", &mut conn);
+        assert_eq!(yanked(&session), [want], "{keys:?}");
+        assert_eq!(session.chrome.flash_text(), Some(flash), "{keys:?}");
+    }
+    let (_rx, _conn, mut session) = copying("cm-drag", "alpha beta gamma");
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (0, 6),
+        head: (0, 9),
+    }));
+    session.copy_selection();
+    assert_eq!(yanked(&session), ["beta"]);
+}
+
+/// A selection over blank cells leaves the clipboard alone, and still ends
+/// the highlight and copy mode.
+#[test]
+fn a_blank_selection_sends_no_clipboard_write() {
+    let (_rx, mut conn, mut session) = copying("cm-blank", "x");
+    session.modals.copy_mode_auto_exit = true;
+    session.route_plain(b"gg05lv3ly", &mut conn);
+    assert!(yanked(&session).is_empty(), "{:?}", yanked(&session));
+    assert!(!session.is_copy(), "copy mode is left");
+    assert!(session.renderer.selection.is_none());
+
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (0, 3),
+        head: (0, 9),
+    }));
+    session.copy_selection();
+    assert!(yanked(&session).is_empty(), "{:?}", yanked(&session));
+    assert!(session.renderer.selection.is_none());
+}
+
+/// A soft-wrapped line copies as one line by drag, `v` and `V`; a block over
+/// it keeps its rows.
+#[test]
+fn a_soft_wrapped_line_copies_as_one_line() {
+    let (cols, rows) = {
+        let (_rx, _conn, session) = two_pane_session("cm-size", FakeScript::default());
+        let grid = session
+            .renderer
+            .pane_terminal(1)
+            .expect("pane")
+            .active_grid();
+        (grid.cols(), grid.rows())
+    };
+    let url = format!("https://{}", "a".repeat(cols));
+    let spaced = format!("{} tail", "x".repeat(cols - 1));
+    let wide = format!("{}\u{6f22}\u{5b57}", "a".repeat(cols - 1));
+    for (text, scrolled) in [
+        (&url, false),
+        (&spaced, false),
+        (&wide, false),
+        (&url, true),
+    ] {
+        let mut output = text.clone();
+        if scrolled {
+            // Leaves the first row in scrollback and the rest on screen.
+            output.push_str(&"\r\n".repeat(rows - 1));
+        }
+        for (keys, end) in [(&b"gg0vj$y"[..], ""), (b"gg0Vjy", "\n")] {
+            let (_rx, mut conn, mut session) = copying("cm-wrap", &output);
+            let scrollback = session.renderer.pane_terminal(1).expect("pane");
+            assert_eq!(
+                scrollback.active_grid().scrollback_len(),
+                usize::from(scrolled)
+            );
+            session.route_plain(keys, &mut conn);
+            assert_eq!(yanked(&session), [format!("{text}{end}")], "{keys:?}");
+            let chars = text.chars().count() + end.len();
+            assert_eq!(
+                session.chrome.flash_text(),
+                Some(format!("{chars} chars yanked").as_str()),
+                "a wrapped line is one line"
+            );
+        }
+        let (_rx, _conn, mut session) = copying("cm-wrap-drag", &output);
+        session.renderer.set_selection(Some(Selection::Chars {
+            pane: 1,
+            anchor: (0, 0),
+            head: (1, cols - 1),
+        }));
+        assert_eq!(
+            session.renderer.selection_text().as_deref(),
+            Some(text.as_str())
+        );
+        session.copy_selection();
+        assert_eq!(session.chrome.flash_text(), Some("copied 1 lines"));
+        session.renderer.set_selection(Some(Selection::Block {
+            pane: 1,
+            top: 0,
+            bottom: 1,
+            left: 0,
+            right: cols - 1,
+        }));
+        let block = session.renderer.selection_text().expect("block");
+        assert_eq!(block.lines().count(), 2, "{block:?}");
     }
 }
 
@@ -335,7 +449,7 @@ fn scrollback_copies_wide_and_combined_text_intact() {
     }));
     assert_eq!(
         session.renderer.selection_text().as_deref(),
-        Some("\u{6f22}\u{5b57}\n")
+        Some("\u{6f22}\u{5b57}")
     );
     session.renderer.set_selection(None);
 

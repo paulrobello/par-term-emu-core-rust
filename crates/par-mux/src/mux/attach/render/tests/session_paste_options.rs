@@ -278,6 +278,15 @@ fn paste_cancels_a_pending_prefix() {
     assert_eq!(lines, vec![hex_wire("%1", b"xd")], "{lines:?}");
 }
 
+/// A dropped sequence (here the release of an arrow) leaves resize mode up.
+#[test]
+fn a_dropped_key_sequence_does_not_end_resize_mode() {
+    let (_rx, mut conn, mut session) = paste_session("release-resize");
+    session.modals.current = Modal::Resize;
+    session.route_stdin_bytes(&mut conn, b"\x1b[1;1:3A");
+    assert!(matches!(session.modals.current, Modal::Resize));
+}
+
 /// SEC-208 (c): an embedded terminator in a paste body is stripped
 /// before the re-frame, so pasted text cannot close the pane's paste
 /// early — including a terminator spliced together by the removal.
@@ -285,7 +294,7 @@ fn paste_cancels_a_pending_prefix() {
 fn embedded_paste_terminator_is_stripped() {
     let (rx, mut conn, mut session) = paste_session("paste-strip");
     session.renderer.feed_output(1, b"\x1b[?2004h");
-    session.route_paste(&mut conn, b"a\x1b[201~b\x1b[201\x1b[201~~c");
+    session.route_paste(&mut conn, b"a\x1b[201~b\x1b[201\x1b[201~~c", true);
     settle(&mut session, &mut conn);
     assert_eq!(drained(&rx), vec![hex_wire("%1", b"\x1b[200~abc\x1b[201~")]);
 }
@@ -486,4 +495,40 @@ fn pump_wait_wakes_on_stdin_off_the_poll_tick() {
         "the test's tick must still be pending"
     );
     unsafe { libc::close(write_fd) };
+}
+
+/// A paste past the parser's hold cap reaches the pane as one bracketed
+/// paste, wherever the hold cuts it.
+#[test]
+fn a_paste_past_the_hold_cap_is_one_bracketed_paste() {
+    let (rx, mut conn, mut session) = paste_session("paste-big");
+    session.renderer.feed_output(1, b"\x1b[?2004h");
+    let (payload, framed) = big_paste();
+    let got = paste_in_reads(&mut session, &mut conn, &rx, "%1", &payload, 3);
+    assert_same_bytes(&got, &framed);
+}
+
+/// The pane and its framing are fixed by the first chunk.
+#[test]
+fn a_focus_change_mid_paste_keeps_the_pane_and_the_end_marker() {
+    let (rx, mut conn, mut session) = paste_session("paste-refocus");
+    session.renderer.feed_output(1, b"\x1b[?2004h");
+    let body = vec![b'x'; (1 << 20) + 9];
+    session.route_stdin_bytes(&mut conn, b"\x1b[200~");
+    session.route_stdin_bytes(&mut conn, &body);
+    session.renderer.focus(2);
+    session.renderer.feed_output(1, b"\x1b[?2004l");
+    session.route_stdin_bytes(&mut conn, b"tail\x1b[201~");
+    drain_backlog(&mut session, &mut conn);
+    let lines = drained(&rx);
+    assert!(
+        lines.iter().all(|l| l.starts_with("send-keys -t %1 ")),
+        "one pane takes the whole paste"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|l| l.ends_with("1b 5b 32 30 31 7e")),
+        "the paste is closed"
+    );
 }

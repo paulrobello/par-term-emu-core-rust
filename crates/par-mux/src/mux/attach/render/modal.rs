@@ -184,9 +184,7 @@ impl WindowSession {
         let mut state = CopyModeState::new();
         state.enter(term.cursor().col, term.cursor().row, cols, rows, sb_len);
         // The frozen screen: the visible live rows at entry.
-        state.live_rows = (0..rows)
-            .map(|row| grid.row(row).map(RowText::from_cells).unwrap_or_default())
-            .collect();
+        state.live_rows = (0..rows).map(|row| RowText::screen(grid, row)).collect();
         self.open_modal(Modal::Copy(state));
         self.draw_status_row();
     }
@@ -208,11 +206,9 @@ impl WindowSession {
         };
         let renderer = &self.renderer;
         let grid_row = |grid_line: usize| -> Option<RowText> {
-            renderer.pane_terminal(pane).and_then(|term| {
-                term.active_grid()
-                    .scrollback_line(grid_line)
-                    .map(RowText::from_cells)
-            })
+            renderer
+                .pane_terminal(pane)
+                .and_then(|term| RowText::scrollback(term.active_grid(), grid_line))
         };
         state.line_row(grid_row, line)
     }
@@ -598,11 +594,14 @@ impl WindowSession {
     /// leave copy mode and flash the size; without, stay up with the
     /// visual cleared.
     fn yank_copy_selection(&mut self) {
-        let Some(text) = self.copy_yank_text() else {
+        let Some((text, whole_lines)) = self.copy_yank_text() else {
             return;
         };
-        self.send_osc52(&text);
-        let lines = text.lines().count();
+        // An empty OSC 52 payload clears the clipboard on some hosts.
+        if !text.is_empty() {
+            self.send_osc52(&text);
+        }
+        let lines = copied_lines(&text, whole_lines);
         let chars = text.chars().count();
         let auto_exit = self.modals.copy_mode_auto_exit;
         if auto_exit {
@@ -622,7 +621,7 @@ impl WindowSession {
 
     /// The yank payload: the highlighted selection, or the cursor line
     /// without one, read through the frozen-aware line accessor.
-    fn copy_yank_text(&mut self) -> Option<String> {
+    fn copy_yank_text(&mut self) -> Option<(String, bool)> {
         let pane = self.renderer.focused()?;
         let selection = self.modals.with_copy_state(|s| {
             let line = s.cursor_absolute_line;
@@ -632,7 +631,10 @@ impl WindowSession {
                 b: line,
             })
         })?;
-        Some(selection.text(|line| self.copy_line_row(line)))
+        Some((
+            selection.text(|line| self.copy_line_row(line)),
+            matches!(selection, Selection::Lines { .. }),
+        ))
     }
 
     /// `/` and `?`: the search line rides the status row's flash; typed
@@ -768,8 +770,11 @@ impl WindowSession {
         let Some(text) = self.renderer.selection_text() else {
             return;
         };
-        self.send_osc52(&text);
-        let lines = text.lines().count();
+        // Never a line selection: that shape is copy mode's alone.
+        let lines = copied_lines(&text, false);
+        if !text.is_empty() {
+            self.send_osc52(&text);
+        }
         self.renderer.set_selection(None);
         self.chrome.flash(format!("copied {lines} lines"));
         self.draw_status_row();
@@ -785,4 +790,10 @@ impl WindowSession {
             .outbox
             .extend_from_slice(format!("\x1b]52;c;{encoded}\x1b\\").as_bytes());
     }
+}
+
+/// How many lines a copied `text` holds: only a line selection ends its last
+/// one with a newline.
+fn copied_lines(text: &str, whole_lines: bool) -> usize {
+    text.matches('\n').count() + usize::from(!whole_lines)
 }

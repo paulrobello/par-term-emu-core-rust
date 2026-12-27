@@ -321,6 +321,10 @@ fn run_inner(
         eprintln!("{warning}");
     }
 
+    for warning in crate::mux::config::chord_warnings(chords) {
+        eprintln!("par-mux: {warning}");
+    }
+
     // Terminal setup/teardown guard: raw mode while attached, restored on
     // every exit path — including error/panic unwind. The chords were
     // resolved (and any malformed one reported) before this point.

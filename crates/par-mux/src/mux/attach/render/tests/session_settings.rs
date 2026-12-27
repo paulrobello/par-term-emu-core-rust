@@ -575,3 +575,52 @@ fn click_menu_row_after_reopen(
     session.enter_settings();
     assert!(matches!(session.modals.current, Modal::Settings(_)));
 }
+
+/// A colliding chord warns on the status row when it is typed into the
+/// settings dialog, and again when the file is reloaded.
+#[test]
+fn a_colliding_chord_warns_from_the_dialog_and_on_reload() {
+    use super::super::modal_settings::{SettingEdit, SettingKind};
+    let (_rx, mut conn, mut session) = command_menu_session("chordwarn");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[client]\n").unwrap();
+    session.settings_path = Some(path);
+    session.enter_settings();
+    let Modal::Settings(back) = session.modals.current.clone() else {
+        panic!("the dialog is up")
+    };
+    let edit = SettingEdit {
+        key: "split-right",
+        label: "split right",
+        kind: SettingKind::Chord,
+        back,
+    };
+    assert!(session.setting_prompt_commit(&mut conn, &edit, "d"));
+    settle(&mut session, &mut conn);
+    let warned = |s: &WindowSession| {
+        s.chrome
+            .flash_text()
+            .is_some_and(|t| t.contains("split-right takes d"))
+    };
+    assert!(warned(&session), "{:?}", session.chrome.flash_text());
+    session.chrome = ChromeRows::new(80);
+    session.reload_config(&mut conn);
+    settle(&mut session, &mut conn);
+    assert!(warned(&session), "{:?}", session.chrome.flash_text());
+}
+
+/// The launch warnings reach the status row, not just a painted-over stderr.
+#[test]
+fn a_launch_warning_is_flashed() {
+    let mut session = WindowSession::new(80, 25);
+    let mut chords = crate::mux::config::Chords::with_defaults();
+    super::super::entry::report_config_warnings(&mut session, &chords);
+    assert_eq!(session.chrome.flash_text(), None, "the defaults are quiet");
+    chords.management.split_down = chords.management.split_right;
+    super::super::entry::report_config_warnings(&mut session, &chords);
+    assert!(session
+        .chrome
+        .flash_text()
+        .is_some_and(|t| t.contains("split-down never runs")));
+}

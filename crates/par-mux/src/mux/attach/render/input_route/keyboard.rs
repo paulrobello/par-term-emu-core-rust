@@ -32,6 +32,15 @@ pub(in crate::mux::attach::render) struct InputRouteState {
     pub(in crate::mux::attach::render) literal: u8,
     /// The stdin tokenizer.
     pub(in crate::mux::attach::render) parser: InputParser,
+    /// The paste whose first chunk reached a pane and whose last has not.
+    pub(in crate::mux::attach::render) open_paste: Option<OpenPaste>,
+}
+
+/// Where the rest of a chunked paste goes and what closes it, fixed by its
+/// first chunk so a focus, popup or mode change cannot move either.
+pub(in crate::mux::attach::render) struct OpenPaste {
+    pane: String,
+    end: Vec<u8>,
 }
 
 impl InputRouteState {
@@ -45,6 +54,7 @@ impl InputRouteState {
             prefix_utf8: None,
             literal: chords.prefix,
             parser: InputParser::default(),
+            open_paste: None,
         }
     }
 }
@@ -95,6 +105,11 @@ impl WindowSession {
         bytes: &[u8],
         conn: &mut crate::mux::attach::conn::AttachConn,
     ) -> bool {
+        // A dropped sequence arrives as an empty run, which must not close
+        // resize mode.
+        if bytes.is_empty() {
+            return false;
+        }
         // The copy-mode search line owns the bytes while it is up —
         // before every other router (the pane must see nothing of the
         // query).
@@ -277,34 +292,90 @@ impl WindowSession {
     /// `ESC[200~`/`ESC[201~` when its emulator tracks DECSET 2004, after
     /// stripping any embedded terminator. A modal that owns the keyboard
     /// (the rename prompt, a menu, help, the picker) receives the body as
-    /// typed text instead; the scroll viewport consumes it.
+    /// typed text instead; the scroll viewport consumes it. `last` closes
+    /// the frame.
     pub(in crate::mux::attach::render) fn route_paste(
         &mut self,
         conn: &mut crate::mux::attach::conn::AttachConn,
         body: &[u8],
+        last: bool,
     ) {
         self.arm_prefix(false);
-        if self.feed_modal_run(body, conn) || matches!(self.modals.current, Modal::Copy(_)) {
+        if body.is_empty()
+            || self.feed_modal_run(body, conn)
+            || matches!(self.modals.current, Modal::Copy(_))
+        {
             return;
         }
         let Some(id) = self.renderer.focused() else {
             return;
         };
-        let body = crate::mux::attach::input::strip_paste_end(body);
-        let mut bytes = Vec::with_capacity(body.len() + 12);
-        if let Some(term) = self.renderer.pane_terminal(id) {
-            bytes.extend_from_slice(term.bracketed_paste_start());
-            bytes.extend_from_slice(&body);
-            bytes.extend_from_slice(term.bracketed_paste_end());
-        } else {
-            bytes.extend_from_slice(&body);
-        }
-        if bytes.is_empty() {
-            return;
-        }
+        let (start, end) = self
+            .renderer
+            .pane_terminal(id)
+            .map(|term| {
+                (
+                    term.bracketed_paste_start().to_vec(),
+                    term.bracketed_paste_end().to_vec(),
+                )
+            })
+            .unwrap_or_default();
         self.renderer.snap_to_live(id);
-        self.forward_keys(conn, self.focused_pane(), &bytes);
+        self.open_paste(conn, self.focused_pane(), &start, end, body, last);
         self.note_typed_input();
+    }
+
+    /// The first chunk of a paste bound for `pane`.
+    pub(in crate::mux::attach::render) fn open_paste(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        pane: String,
+        start: &[u8],
+        end: Vec<u8>,
+        body: &[u8],
+        last: bool,
+    ) {
+        let mut bytes = start.to_vec();
+        bytes.extend(crate::mux::attach::input::strip_paste_end(body));
+        self.chords.input_route.open_paste = Some(OpenPaste { pane, end });
+        self.send_paste_chunk(conn, bytes, last);
+    }
+
+    /// A later chunk of the open paste. False when none is open.
+    pub(in crate::mux::attach::render) fn continue_paste(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        body: &[u8],
+        last: bool,
+    ) -> bool {
+        if self.chords.input_route.open_paste.is_none() {
+            return false;
+        }
+        self.arm_prefix(false);
+        let bytes = crate::mux::attach::input::strip_paste_end(body);
+        self.send_paste_chunk(conn, bytes, last);
+        true
+    }
+
+    fn send_paste_chunk(
+        &mut self,
+        conn: &mut crate::mux::attach::conn::AttachConn,
+        mut bytes: Vec<u8>,
+        last: bool,
+    ) {
+        let Some(open) = self.chords.input_route.open_paste.take() else {
+            return;
+        };
+        if last {
+            bytes.extend_from_slice(&open.end);
+        }
+        let pane = open.pane.clone();
+        if !last {
+            self.chords.input_route.open_paste = Some(open);
+        }
+        if !bytes.is_empty() {
+            self.forward_keys(conn, pane, &bytes);
+        }
     }
 
     /// Hand a plain run to the modal that owns the keyboard, if one is

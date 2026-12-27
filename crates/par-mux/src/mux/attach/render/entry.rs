@@ -120,9 +120,7 @@ fn render_session_inner(
             chords.border_lines
         );
     }
-    for warning in crate::mux::config::display_option_warnings(chords) {
-        eprintln!("par-mux: {warning}");
-    }
+    report_config_warnings(&mut session, chords);
 
     // The host probe: OSC 11 background + XTWINOPS CSI 16 t cell pixels,
     // run with raw mode up and before the pump's stdin reader starts, so
@@ -254,6 +252,21 @@ impl Drop for RenderScreenGuard {
         if self.active && !crate::mux::attach::lifecycle::suspended() {
             Self::write_exit();
         }
+    }
+}
+
+/// Print the launch's config warnings, and flash the first: the alternate
+/// screen paints over what was printed.
+pub(super) fn report_config_warnings(
+    session: &mut super::WindowSession,
+    chords: &crate::mux::config::Chords,
+) {
+    let warnings = crate::mux::config::display_option_warnings(chords);
+    for warning in &warnings {
+        eprintln!("par-mux: {warning}");
+    }
+    if let Some(first) = warnings.into_iter().next() {
+        session.chrome.flash(first);
     }
 }
 

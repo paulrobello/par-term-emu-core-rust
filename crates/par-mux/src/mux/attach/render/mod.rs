@@ -1756,6 +1756,15 @@ impl WindowSession {
             self.on_host_report(conn, report);
         }
         for token in tokens {
+            // A paste already under way keeps its pane, whatever owns the
+            // input now.
+            if let Token::Paste { body, first, last } = &token {
+                if *first {
+                    self.chords.input_route.open_paste = None;
+                } else if self.continue_paste(conn, body, *last) {
+                    continue;
+                }
+            }
             // An open popup owns every input (herdr's session-modal
             // popup); its own router handles the prefix chords.
             if self.modals.popup_active() {
@@ -1766,7 +1775,7 @@ impl WindowSession {
                         }
                     }
                     Token::Key(ev) => self.popup_route_key(conn, &ev),
-                    Token::Paste(body) => self.popup_route_paste(conn, &body),
+                    Token::Paste { body, last, .. } => self.popup_route_paste(conn, &body, last),
                     Token::Mouse(_) => {}
                     // An overlay owns the pointer: a drop moves nothing
                     // (the route_mouse-style consumers get nothing).
@@ -1787,7 +1796,7 @@ impl WindowSession {
                         return true;
                     }
                 }
-                Token::Paste(body) => self.route_paste(conn, &body),
+                Token::Paste { body, last, .. } => self.route_paste(conn, &body, last),
                 Token::Drop { col, row } => self.pane_drop_report(conn, col, row),
             }
         }
