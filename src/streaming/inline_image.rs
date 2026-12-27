@@ -143,6 +143,8 @@ pub fn apply_inline_image(term: &mut Terminal, message: &ServerMessage) -> Optio
         col,
         row,
         data,
+        cols,
+        rows,
         ..
     } = message
     else {
@@ -171,6 +173,10 @@ pub fn apply_inline_image(term: &mut Terminal, message: &ServerMessage) -> Optio
         data.clone(),
     );
     graphic.set_cell_dimensions(term.cell_dimensions().0, term.cell_dimensions().1);
+    // The frame's pixels fill these cells, so scrolling cuts them in the same
+    // proportion as the sender does.
+    graphic.placement.columns = *cols;
+    graphic.placement.rows = *rows;
     // The store takes the buffer as given: only the terminal's own placements
     // are stamped with the screen in use.
     if term.is_alt_screen_active() {

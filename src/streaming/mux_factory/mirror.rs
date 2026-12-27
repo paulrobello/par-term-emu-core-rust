@@ -550,6 +550,9 @@ pub(super) struct SeedGraphicFrame {
     width: u32,
     height: u32,
     data: Vec<u8>,
+    /// `(cols, rows)` of a placement with a display size, from its
+    /// `%gfxcells` line.
+    cells: Option<(u32, u32)>,
 }
 
 /// Daemon placement ids plus this offset keep seed graphics out of the
@@ -580,10 +583,16 @@ pub(super) fn split_graphics_seed(lines: &[String]) -> (String, Vec<SeedGraphicF
         return (lines.join("\n"), Vec::new());
     };
     let screen = lines[..begin].join("\n");
-    let frames = lines[begin + 1..begin + 1 + span]
+    let section = &lines[begin + 1..begin + 1 + span];
+    let mut frames: Vec<SeedGraphicFrame> = section
         .iter()
         .filter_map(|line| parse_seed_graphic(line))
         .collect();
+    for (id, cells) in section.iter().filter_map(|line| parse_seed_cells(line)) {
+        if let Some(frame) = frames.iter_mut().find(|frame| frame.id == id) {
+            frame.cells = Some(cells);
+        }
+    }
     (screen, frames)
 }
 
@@ -610,7 +619,17 @@ fn parse_seed_graphic(line: &str) -> Option<SeedGraphicFrame> {
         width,
         height,
         data,
+        cells: None,
     })
+}
+
+/// Parse one `%gfxcells <id> <cols> <rows>` line.
+fn parse_seed_cells(line: &str) -> Option<(u64, (u32, u32))> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let ["%gfxcells", id, cols, rows] = fields[..] else {
+        return None;
+    };
+    Some((id.parse().ok()?, (cols.parse().ok()?, rows.parse().ok()?)))
 }
 
 /// Ingest the seed's placements into the mirror store so
@@ -636,17 +655,19 @@ pub(super) fn ingest_graphics_seed(
             );
             continue;
         }
-        let message = ServerMessage::inline_image(
-            SEED_GRAPHICS_ID_OFFSET + frame.id,
-            None,
-            "rgba".to_string(),
-            frame.width,
-            frame.height,
-            frame.data.clone(),
-            frame.col,
-            frame.row,
-            None,
-        );
+        let message = ServerMessage::from(InlineImageFrame {
+            image_id: SEED_GRAPHICS_ID_OFFSET + frame.id,
+            pane_id: None,
+            format: "rgba".to_string(),
+            width: frame.width,
+            height: frame.height,
+            data: frame.data.clone(),
+            col: frame.col,
+            row: frame.row,
+            pane: None,
+            cols: frame.cells.map(|(cols, _)| cols),
+            rows: frame.cells.map(|(_, rows)| rows),
+        });
         let _ = apply_inline_image(terminal, &message);
         ingested.push(SEED_GRAPHICS_ID_OFFSET + frame.id);
     }
@@ -1034,14 +1055,10 @@ fn missing_images(
     let new: Vec<SeedGraphicFrame> = seed
         .iter()
         .filter(|frame| {
-            // The seed carries the visible part, not the stored pixels.
             !term.all_graphics().iter().any(|shown| {
                 shown.position.0 == frame.col as usize
-                    && inline_image_frame_struct(term, shown.id, None).is_some_and(|mine| {
-                        (mine.col, mine.row, mine.width, mine.height)
-                            == (frame.col, frame.row, frame.width, frame.height)
-                            && mine.data == frame.data
-                    })
+                    && inline_image_frame_struct(term, shown.id, None)
+                        .is_some_and(|mine| shows(&mine, frame))
             })
         })
         .cloned()
@@ -1059,6 +1076,25 @@ fn missing_images(
             frame
         })
         .collect()
+}
+
+/// Whether the mirror's image `mine` is the one the seed carries. Both hold
+/// the visible part, not the stored pixels. The two sides of a sized image may
+/// cut its scrolled rows a few pixel rows apart, less than one cell row: one
+/// buffer is then the end of the other.
+fn shows(mine: &InlineImageFrame, seed: &SeedGraphicFrame) -> bool {
+    if (mine.col, mine.row, mine.width) != (seed.col, seed.row, seed.width) {
+        return false;
+    }
+    if mine.height == seed.height && mine.data == seed.data {
+        return true;
+    }
+    let (Some(cols), Some(rows), Some(cells)) = (mine.cols, mine.rows, seed.cells) else {
+        return false;
+    };
+    (cols, rows) == cells
+        && mine.height.abs_diff(seed.height) <= mine.height.max(seed.height).div_ceil(rows.max(1))
+        && (mine.data.ends_with(&seed.data) || seed.data.ends_with(&mine.data))
 }
 
 /// Replace the mirror's screen with the pane's after a resize, when they
@@ -1793,6 +1829,7 @@ mod retarget_tests {
             width: shown.width,
             height: shown.height,
             data: shown.data.clone(),
+            cells: None,
         };
         let same = missing_images(&link, &mut term, &[seeded(shown.col)], 1, "pane-1");
         assert!(same.is_empty(), "{same:?}");
@@ -1800,6 +1837,103 @@ mod retarget_tests {
         let other = missing_images(&link, &mut term, &[seeded(shown.col + 4)], 1, "pane-1");
         assert_eq!(other.len(), 1);
         assert_eq!(term.all_graphics().len(), 2);
+    }
+
+    /// The pane's seed of its images, as the daemon writes it.
+    fn seed_of(pane: &Terminal) -> Vec<String> {
+        use base64::Engine as _;
+        let mut lines = vec!["\x1b[H".to_string(), GRAPHICS_SEED_BEGIN.to_string()];
+        for graphic in pane.all_graphics() {
+            let frame = inline_image_frame_struct(pane, graphic.id, None).expect("a frame");
+            let data = base64::engine::general_purpose::STANDARD.encode(&frame.data);
+            let (id, col, row) = (graphic.id, frame.col, frame.row);
+            let (width, height) = (frame.width, frame.height);
+            lines.push(format!("%gfx {id} {col} {row} {width} {height} {data}"));
+            if let (Some(cols), Some(rows)) = (frame.cols, frame.rows) {
+                lines.push(format!("%gfxcells {id} {cols} {rows}"));
+            }
+        }
+        lines.push(GRAPHICS_SEED_END.to_string());
+        lines
+    }
+
+    fn terminal_showing(keys: &str) -> Terminal {
+        use base64::Engine as _;
+        let mut term = Terminal::new(20, 12);
+        term.set_cell_dimensions(10, 20);
+        // Every pixel row has its own shade, so a wrong cut shows.
+        let pixels: Vec<u8> = (0..30u8).flat_map(|y| [y; 120]).collect();
+        let data = base64::engine::general_purpose::STANDARD.encode(pixels);
+        term.process(format!("\x1b_Ga=T,f=32,s=30,v=30{keys};{data}\x1b\\").as_bytes());
+        term
+    }
+
+    fn scroll(term: &mut Terminal, rows: usize) {
+        term.process(format!("\x1b[12;1H{}", "\n".repeat(rows)).as_bytes());
+    }
+
+    /// s3-03: the mirror keeps a seeded sized image for the rows the pane
+    /// does, and a later seed finds it there.
+    #[test]
+    fn a_seeded_sized_image_keeps_its_cells_while_both_scroll() {
+        // The keys, then the rows scrolled before the first seed and after it.
+        for (keys, before, after) in [
+            (",c=10,r=8", 0, 3),
+            (",c=10", 0, 2),
+            (",c=10,r=8", 3, 2),
+            (",r=7", 2, 3),
+        ] {
+            let link = buffering_link();
+            let mut pane = terminal_showing(keys);
+            scroll(&mut pane, before);
+            let mut mirror = Terminal::new(20, 12);
+            mirror.set_cell_dimensions(10, 20);
+            let (_, seed) = split_graphics_seed(&seed_of(&pane));
+            assert_eq!(
+                missing_images(&link, &mut mirror, &seed, 1, "pane-1").len(),
+                1
+            );
+
+            scroll(&mut pane, after);
+            scroll(&mut mirror, after);
+            let shown = |term: &Terminal| {
+                let id = term.all_graphics()[0].id;
+                inline_image_frame_struct(term, id, None).expect("a frame")
+            };
+            let (theirs, ours) = (shown(&pane), shown(&mirror));
+            let at = |f: &InlineImageFrame| (f.col, f.row, f.cols, f.rows);
+            assert_eq!(at(&ours), at(&theirs), "{keys} {before} {after}");
+
+            let (_, seed) = split_graphics_seed(&seed_of(&pane));
+            let again = missing_images(&link, &mut mirror, &seed, 1, "pane-1");
+            assert!(again.is_empty(), "{keys} {before} {after}: {again:?}");
+        }
+    }
+
+    /// s3-03: a daemon that sends no span gets the image at its pixel size,
+    /// and does not have a sized image of the mirror's own added twice.
+    #[test]
+    fn a_seed_without_cell_lines_still_ingests() {
+        let link = buffering_link();
+        let pane = terminal_showing(",c=10,r=8");
+        let mut lines = seed_of(&pane);
+        lines.retain(|line| !line.starts_with("%gfxcells "));
+        let (_, seed) = split_graphics_seed(&lines);
+        let mut mirror = Terminal::new(20, 12);
+        let frames = missing_images(&link, &mut mirror, &seed, 1, "pane-1");
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].cols, frames[0].rows), (None, None));
+        assert_eq!((frames[0].width, frames[0].height), (30, 30));
+
+        let mut own = terminal_showing(",c=10,r=8");
+        assert!(missing_images(&link, &mut own, &seed, 1, "pane-1").is_empty());
+    }
+
+    /// The daemon's span lines are invisible to a streamer that takes only
+    /// seven-field `%gfx` lines.
+    #[test]
+    fn a_cell_line_is_not_a_graphic_line() {
+        assert!(parse_seed_graphic("%gfxcells 5 10 8").is_none());
     }
 
     /// Either side may hold less history; a resize alone is then no difference.
