@@ -171,6 +171,10 @@ pub(super) struct MirrorLink {
     /// unfenced re-seed) feeds as always. Every re-seed re-arms it from
     /// the new seed reply, exactly the attach pump's resync shape.
     pub(super) output_fence: Mutex<Option<u64>>,
+    /// A width change reflowed around images. A viewer's terminal holds
+    /// none after a reset, so its lines moved differently from the mirror's,
+    /// and only a replay corrects it.
+    pub(super) reflowed_images: AtomicBool,
     /// Cumulative output text this mirror has handed to the sink. The drain
     /// advances it under the terminal's write lock, in the same step that
     /// applies the chunk, and the session shares it so a joining viewer's
@@ -1029,7 +1033,8 @@ pub(super) fn apply_resize_seed(link: &Arc<MirrorLink>, reply: &[String], genera
         // The daemon owes this connection what the replay does not show, and
         // sends it ahead of the first chunk past the stamp.
         *link.output_fence.lock() = Some(generation);
-        if term.unfinished_sequence().is_empty()
+        if !link.reflowed_images.swap(false, Ordering::Relaxed)
+            && term.unfinished_sequence().is_empty()
             && term.unfinished_character().is_empty()
             && !term.synchronized_updates()
             && link.pending_utf8.lock().is_empty()

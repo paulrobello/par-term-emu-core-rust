@@ -394,6 +394,7 @@ impl SessionFactory for MuxSessionFactory {
             session: RwLock::new(None),
             output_fence: Mutex::new(seed.1),
             output_applied: Arc::new(AtomicU64::new(0)),
+            reflowed_images: AtomicBool::new(false),
         });
         spawn_drain(
             Arc::clone(&link),

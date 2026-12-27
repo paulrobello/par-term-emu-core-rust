@@ -723,6 +723,13 @@ impl Drain {
                 }
             }
             (term.size() != (cols, rows)).then(|| {
+                // The alternate screen hides the main screen's images, so
+                // there any image the mirror has seen counts.
+                let images = term.graphics_count() > 0
+                    || (term.is_alt_screen_active() && !self.link.graphics_panes.lock().is_empty());
+                if images && term.size().0 != cols {
+                    self.link.reflowed_images.store(true, Ordering::Relaxed);
+                }
                 // Counted under the lock, for a joiner's cut.
                 self.link
                     .output_applied
@@ -1092,6 +1099,7 @@ pub(super) mod tests {
             session: RwLock::new(None),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            reflowed_images: AtomicBool::new(false),
         })
     }
 
@@ -1266,6 +1274,7 @@ pub(super) mod tests {
             graphics_panes: Arc::new(Mutex::new(HashMap::new())),
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
+            reflowed_images: AtomicBool::new(false),
             session: RwLock::new(None),
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
@@ -2082,6 +2091,27 @@ pub(super) mod tests {
             h.wait_for("the replay", |h| h.chunks().len() == 3);
             assert_eq!(screen(&h.link.terminal.read()), screen(&pane), "mirror");
             assert_eq!(screen(&viewer_of(&h, seed)), screen(&pane), "viewer");
+            h.run(&[]);
+        }
+
+        /// s3-10: rows an image covers are content to a reflow, so a viewer
+        /// without the image moves its lines differently from the pane, while
+        /// the mirror, which holds it, agrees with the pane.
+        #[test]
+        fn a_width_change_under_an_image_sends_viewers_a_replay() {
+            let text = format!("{}\r\n", "A".repeat(70)).repeat(3);
+            let image = "\x1b_Ga=T,f=24,s=1,v=1,c=1,r=20,C=1,q=2;/wAA\x1b\\";
+            let (mut h, mut pane) = resize_rig(&(text.clone() + image));
+            pane.resize(40, 24);
+            h.resize_pane(40, 24);
+            h.reseed_request(Duration::from_secs(10))
+                .expect("a re-seed");
+            // A replayed screen keeps no wrap marks, so the rows are compared.
+            let rows = |term: &Terminal| term.export_screen_restore_sequence();
+            assert_ne!(rows(&viewer_of(&h, &text)), rows(&pane));
+            h.reply_seed(&pane, 2);
+            h.wait_for("the replay", |h| h.chunks().len() == 2);
+            assert_eq!(rows(&viewer_of(&h, &text)), rows(&pane));
             h.run(&[]);
         }
 
