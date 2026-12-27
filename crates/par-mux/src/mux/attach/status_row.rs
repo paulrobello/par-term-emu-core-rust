@@ -145,8 +145,8 @@ impl Session {
         }
         // A reload (or its failure) leads the line: it is the freshest
         // fact and the one the user is waiting to see.
-        if let Some(flash) = self.flash.as_deref() {
-            line = format!(" {flash} |{line}");
+        if let Some(flash) = &self.flash {
+            line = format!(" {} |{line}", flash.text);
         }
         line
     }

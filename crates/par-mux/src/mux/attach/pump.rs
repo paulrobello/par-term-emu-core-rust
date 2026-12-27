@@ -475,9 +475,6 @@ impl Session {
         features: &mut Option<par_term_emu_core::cell_borders::CellBorderFeatures>,
     ) -> PumpOutcome {
         let mut status_dirty = StatusDirty::dirty();
-        // The flash cue's lifetime in loop polls (~1 s at POLL = 16 ms).
-        const FLASH_POLLS: u32 = 60;
-        let mut flash_polls = 0u32;
         // Periodic status redraw (~0.5 s): a full-screen pane app can wipe
         // the reserved bottom row or reset the host's scroll margins (the
         // manual-pass htop report) — one small absolute-CUP run restores
@@ -560,13 +557,7 @@ impl Session {
                 status_dirty.mark();
             }
             if status_dirty.needs_redraw() || self.size_changed() || self.flash.is_some() {
-                if self.flash.is_some() {
-                    flash_polls += 1;
-                    if flash_polls > FLASH_POLLS {
-                        self.flash = None;
-                        flash_polls = 0;
-                    }
-                }
+                self.age_flash();
                 status_dirty.clear();
                 status_polls = 0;
                 if self.refresh_status() {

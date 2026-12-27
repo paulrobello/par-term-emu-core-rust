@@ -387,14 +387,24 @@ fn passthrough_non_ascii_chord_key_is_swallowed_whole_or_folded() {
     assert!(!session.route_bytes(&[0x02, kanji[0]]));
     assert!(!session.route_bytes(&kanji[1..]));
     assert!(!session.prefix_pending, "the character ends the chord");
+    let shown = session.flash.as_ref().map(|f| f.text.clone());
     assert!(
-        session
-            .flash
-            .as_deref()
-            .is_some_and(|f| f.contains("ASCII")),
-        "the hint names the fix: {:?}",
-        session.flash
+        shown.as_deref().is_some_and(|f| f.contains("ASCII")),
+        "the hint names the fix: {shown:?}"
     );
+    // A second hint late in the first one's life gets its own lifetime,
+    // and still clears.
+    for _ in 0..super::super::Flash::POLLS {
+        session.age_flash();
+    }
+    assert!(!session.route_bytes(&[0x02]));
+    assert!(!session.route_bytes("中".as_bytes()));
+    for _ in 0..super::super::Flash::POLLS {
+        session.age_flash();
+    }
+    assert!(session.flash.is_some(), "the second hint is still up");
+    session.age_flash();
+    assert!(session.flash.is_none(), "and then clears");
     assert!(!session.route_bytes("日本".as_bytes()));
     // Fullwidth ｄ (U+FF44) after the prefix is prefix d: detach.
     let mut chord = vec![0x02];
