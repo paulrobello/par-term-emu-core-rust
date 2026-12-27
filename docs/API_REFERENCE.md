@@ -1237,7 +1237,7 @@ Automate terminal interactions with recorded macros:
 Run external processes alongside the terminal session, optionally feeding terminal output to their stdin.
 
 - `start_coprocess(config: CoprocessConfig) -> int`: Start a coprocess and return its ID. At most 1 MiB of terminal output waits for a coprocess that reads slower than the terminal prints; past that, chunks are dropped and the drop is logged.
-- `stop_coprocess(coprocess_id: int)`: Stop a coprocess by ID. Raises `ValueError` if not found.
+- `stop_coprocess(coprocess_id: int)`: Stop a coprocess by ID. Raises `ValueError` if not found. On Unix each coprocess runs in its own process group and a stop (or dropping the terminal) kills the whole group, so the rest of a pipeline ends too. A coprocess that already exited leaves its group alone, as does a descendant that started its own session. Ctrl-C typed at the host's terminal does not reach coprocesses. On Windows only the direct child is ended.
 - `write_to_coprocess(coprocess_id: int, data: bytes)`: Queue data for the coprocess's stdin without blocking. Raises `ValueError` if the id is unknown, and fails when data is already queued and the new data would take it past 1 MiB.
 - `read_from_coprocess(coprocess_id: int) -> list[str]`: Read buffered output lines from coprocess. Raises `ValueError` if not found.
 - `list_coprocesses() -> list[int]`: List active coprocess IDs. A finished coprocess stays listed until its output has been read.
