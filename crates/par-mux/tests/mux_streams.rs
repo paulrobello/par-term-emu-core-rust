@@ -75,8 +75,18 @@ impl Conn {
     /// echoed word can arrive split over several `%output` lines, so no
     /// single line need ever hold it.
     fn until_output(&mut self, pane: &str, needle: &str) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut text = String::new();
+        self.until_output_after(Vec::new(), pane, needle)
+    }
+
+    /// [`Self::until_output`] counting the payloads already in `lines`: what
+    /// this connection's own command caused can be read ahead of its reply.
+    fn until_output_after(
+        &mut self,
+        mut lines: Vec<String>,
+        pane: &str,
+        needle: &str,
+    ) -> Vec<String> {
+        let mut text: String = lines.iter().filter_map(|l| payload(l, pane)).collect();
         let deadline = Instant::now() + common::CEILING;
         while !text.contains(needle) {
             assert!(Instant::now() < deadline, "never saw {needle}: {lines:?}");
@@ -534,7 +544,12 @@ fn a_controller_writes_input_and_its_size_report_is_withdrawn_on_disconnect() {
         .collect();
     let sent = controller.command(&format!("send-keys -t {a} -H {}", hex.join(" ")));
     assert!(sent.last().is_some_and(|l| l.starts_with("%end")));
-    let lines = controller.until(|l| l.contains("CTLMARK"), "the controller's echo");
+    // The echo can be on either side of that reply.
+    let reply_at = sent
+        .iter()
+        .position(|l| l.starts_with("%begin"))
+        .expect("a reply block");
+    let lines = controller.until_output_after(sent[..reply_at].to_vec(), &a, "CTLMARK");
     // Pane streams carry the adjacent `%pane-damage` line too (docs/MUX.md
     // "Notifications"); every other line must be pane output.
     assert!(lines

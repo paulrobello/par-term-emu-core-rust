@@ -21,7 +21,7 @@ pub use error::MuxError;
 #[cfg(test)]
 pub(crate) use lifecycle::test_support;
 pub use lifecycle::{
-    AgentPaneFactory, PaneFactory, ScrollbackBudget, ShellPaneFactory, SpawnContext,
+    AgentPaneFactory, PaneFactory, ScrollbackBudget, ShellPaneFactory, SpawnContext, TerminalSeed,
     DEFAULT_SCROLLBACK, DEFAULT_SCROLLBACK_BUDGET_CELLS,
 };
 pub use output::OutputSink;

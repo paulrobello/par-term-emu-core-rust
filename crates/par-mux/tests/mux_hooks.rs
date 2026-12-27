@@ -43,8 +43,9 @@ impl Control {
         Control(stream, reader)
     }
 
-    /// Run one command and drain its `%begin`…`%end` block, collecting any
-    /// interleaved `%output` pushes as body noise on the way past.
+    /// Run one command and return its `%begin`…`%end` block. The daemon
+    /// queues a reply block as one write, so pushes (`%output`,
+    /// `%pane-damage`, …) can only arrive ahead of it; they are dropped.
     fn command(&mut self, line: &str) -> Vec<String> {
         writeln!(self.0, "{line}").expect("write command");
         self.0.flush().expect("flush");
@@ -55,6 +56,9 @@ impl Control {
             match self.1.read_line(&mut buf) {
                 Ok(0) => panic!("server closed while answering {line:?}"),
                 Ok(_) => {
+                    if out.is_empty() && !buf.starts_with("%begin") {
+                        continue;
+                    }
                     let done = buf.starts_with("%end") || buf.starts_with("%error");
                     out.push(buf);
                     if done {
@@ -408,6 +412,39 @@ fn session_report_with_resume(pane: &str, session_path: &str, seq: u64) -> Strin
     format!(
         r#"{{"id":"probe-{seq}","method":"pane.report_agent_session","params":{{"pane_id":"{pane}","agent":"pi","seq":{seq},"source":"par-mux:test","session_start_source":"startup","agent_session_path":"{session_path}","session_resume_argv":["pi","--session","{session_path}"]}}}}"#
     )
+}
+
+/// The daemon pushes `%output` and `%pane-damage` to a control client at any
+/// time between its replies, so one already queued when a command is written
+/// must not count as part of that command's reply.
+#[test]
+fn a_command_reply_excludes_pushes_queued_before_it() {
+    let mut stage = stage("queued-push");
+
+    // Another client makes the pane draw, so the push reaches this one with
+    // no reply of its own in front of it.
+    let mut other = Control::connect(&stage.path);
+    other.command(&format!("send-keys -t {} -l x", stage.pane));
+    let deadline = Instant::now() + common::CEILING;
+    loop {
+        match stage.control.1.fill_buf() {
+            Ok(queued) if !queued.is_empty() => break,
+            Ok(_) => panic!("server closed before any push"),
+            Err(err) if timed_out(&err) => {}
+            Err(err) => panic!("read error: {err}"),
+        }
+        assert!(Instant::now() < deadline, "no push was ever queued");
+    }
+
+    let reply = stage.control.command("list-agents");
+    assert!(
+        reply.len() == 2 && reply[0].starts_with("%begin"),
+        "an empty roster is its two frame lines alone: {reply:?}"
+    );
+
+    drop(other.0.shutdown(Shutdown::Both));
+    drop(stage.control.0.shutdown(Shutdown::Both));
+    sigterm_clean(&mut stage.daemon);
 }
 
 /// PM-039: a UTF-8 BOM before the frame still answers in JSON — verbatim,
@@ -1108,56 +1145,35 @@ fn a_pane_endpoint_refuses_control_commands_and_leaves_the_daemon_unchanged() {
     let endpoint = pane_endpoint_of(&mut stage, &pane);
 
     // The pane's visible content — non-blank lines, reply framing
-    // (%begin/%end with per-reply counters) stripped. Blank rows churn as
-    // the shell's line editor redraws, so only content is compared.
-    fn content(text: &str) -> Vec<String> {
-        text.lines()
-            .filter(|l| {
-                !l.starts_with("%begin")
-                    && !l.starts_with("%end")
-                    && !l.starts_with("%error")
-                    && !l.starts_with("%output")
-                    && !l.trim().is_empty()
-            })
+    // (%begin/%end with per-reply counters) stripped.
+    fn content(control: &mut Control, pane: &str) -> Vec<String> {
+        control
+            .command(&format!("capture-pane -t {pane}"))
+            .join("")
+            .lines()
+            .filter(|l| !l.starts_with('%') && !l.trim().is_empty())
             .map(str::to_string)
             .collect()
     }
-    // A trailing bare prompt line is redraw timing, not content: zsh draws
-    // the next prompt some time AFTER the previous output lands, and under
-    // load that draw can pass the settle window (two equal captures) and
-    // land during the refusal round instead. Trim trailing prompt-only
-    // lines at the comparison — a refused `send-keys … x` would surface as
-    // `❯ x`, which is content and never trimmed.
-    fn without_trailing_prompt(mut lines: Vec<String>) -> Vec<String> {
-        while lines.last().is_some_and(|last| last.trim() == "❯") {
-            lines.pop();
+    // Hand the pane to `cat`, which draws nothing of its own, so no late
+    // shell prompt can change the screen between the two captures. A `x`
+    // that did arrive would still show through the terminal's echo.
+    stage.control.command(&format!(
+        "send-keys -t {pane} -l 'echo QUIET-PANE; exec cat'"
+    ));
+    stage.control.command(&format!("send-keys -t {pane} Enter"));
+    let deadline = Instant::now() + common::CEILING;
+    let before = loop {
+        let screen = content(&mut stage.control, &pane);
+        if screen.iter().any(|line| line.trim_end() == "QUIET-PANE") {
+            break screen;
         }
-        lines
-    }
-    // The pre-refusal content, once the pane is SETTLED: zsh draws the next
-    // prompt some time after the echo's output lands, so capture until two
-    // consecutive content snapshots agree.
-    let mut before = content(
-        &stage
-            .control
-            .command(&format!("capture-pane -t {pane}"))
-            .join(""),
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let next = content(
-            &stage
-                .control
-                .command(&format!("capture-pane -t {pane}"))
-                .join(""),
+        assert!(
+            Instant::now() < deadline,
+            "the pane never turned quiet: {screen:?}"
         );
-        let settled = next == before;
-        before = next;
-        if settled || Instant::now() >= deadline {
-            break;
-        }
-    }
+        std::thread::sleep(Duration::from_millis(50));
+    };
 
     for refused in [
         format!("capture-pane -t {pane}"),
@@ -1189,15 +1205,9 @@ fn a_pane_endpoint_refuses_control_commands_and_leaves_the_daemon_unchanged() {
 
     // No `x` typed (the content lists are equal and `before` has none) and
     // the daemon still serves list-panes (kill-server was refused).
-    let after = content(
-        &stage
-            .control
-            .command(&format!("capture-pane -t {pane}"))
-            .join(""),
-    );
+    let after = content(&mut stage.control, &pane);
     assert_eq!(
-        without_trailing_prompt(before),
-        without_trailing_prompt(after),
+        before, after,
         "the pane's visible content is untouched by the refused commands"
     );
     assert!(

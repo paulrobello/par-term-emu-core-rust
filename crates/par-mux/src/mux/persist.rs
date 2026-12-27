@@ -4,9 +4,9 @@
 //! lets a future format change migrate old files rather than refuse them,
 //! and each window's pane list rides beside its
 //! [`LayoutTree`](crate::mux::layout::LayoutTree) so restore
-//! can spawn every pane's replacement process before re-hanging content
-//! (D3.5: spawn first, restore second — startup bytes must not overwrite a
-//! restored screen).
+//! can give every pane a replacement process, re-hanging its content before
+//! that process starts (D3.5: startup bytes must not overwrite a restored
+//! screen).
 //!
 //! Layout: `format` holds the serde schema (its field order is the
 //! on-disk format), `save` the capture and atomic write, `restore` the
