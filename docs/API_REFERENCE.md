@@ -526,7 +526,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 
 - `add_bookmark(row: int, label: str | None = None) -> int`: Add bookmark at row with optional label and return its id
 - `remove_bookmark(id: int)`: Remove bookmark by ID (returns `True` if found)
-- `get_bookmarks() -> list[Bookmark]`: Get all bookmarks
+- `get_bookmarks() -> list[Bookmark]`: Get all bookmarks. A bookmark moves with its line: its row goes negative when the line scrolls into the scrollback, and it is removed when a scroll or line edit discards the line. A resize and scrolls inside left/right margins do not move it.
 - `clear_bookmarks()`: Remove all bookmarks
 
 ### Triggers & Automation
@@ -549,7 +549,7 @@ Register regex patterns to automatically match terminal output and execute actio
 
 #### Trigger Highlights
 
-- `get_trigger_highlights() -> list[tuple]`: Get active highlight overlays as `(row, col_start, col_end, fg, bg)` tuples. Expired highlights are filtered.
+- `get_trigger_highlights() -> list[tuple]`: Get active highlight overlays as `(row, col_start, col_end, fg, bg)` tuples. Expired highlights are filtered. `row` is a screen row that moves with its line; the highlight is dropped when the line leaves the screen.
 - `clear_trigger_highlights()`: Remove all trigger highlight overlays.
 
 #### Action Types
@@ -1959,7 +1959,7 @@ A trigger match result from scanning terminal output.
 
 **Properties:**
 - `trigger_id: int`: ID of the trigger that matched
-- `row: int`: Visible row the matched text occupied when it was scanned. A row scanned as it scrolled off the screen reports the row it occupied just before leaving, and a `mark_line` bookmark or `highlight` for that match points at that pre-scroll row
+- `row: int`: Visible row the matched text occupied when it was scanned. A row scanned as it scrolled off the screen reports the row it occupied just before leaving. This value does not change afterwards, while a `mark_line` bookmark or `highlight` made from the match moves with the line
 - `col: int`: Grid column start of the match (accounts for wide and combining characters)
 - `end_col: int`: Grid column end of the match (exclusive; accounts for wide and combining characters)
 - `text: str`: Matched text

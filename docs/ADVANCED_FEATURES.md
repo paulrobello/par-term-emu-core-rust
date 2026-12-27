@@ -1027,7 +1027,7 @@ results = term.poll_action_results()
 
 ### Highlighting
 
-Highlights are overlay regions that persist even if the text moves (scrolling). You can query active highlights for rendering:
+Highlights are overlay regions that move with their text when the screen or a scroll region scrolls, and are dropped when the line leaves the screen. Bookmarks added by `mark_line` (or by hand) move too, and follow their line into the scrollback with a negative row. A resize and scrolls inside left/right margins move neither. You can query active highlights for rendering:
 
 ```python
 highlights = term.get_trigger_highlights()

@@ -192,7 +192,7 @@ pub struct Bookmark {
 /// the list is bounded by evicting the oldest (QA-197).
 ///
 /// cap: Bookmark entries retained for one terminal session.
-const MAX_BOOKMARKS: usize = 1000;
+pub(super) const MAX_BOOKMARKS: usize = 1000;
 
 /// Type of change in a diff
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -918,7 +918,11 @@ impl Terminal {
     /// Returns the bookmark ID. The list is capped at MAX_BOOKMARKS (1000)
     /// entries; adding beyond the cap evicts the oldest bookmark.
     pub fn add_bookmark(&mut self, row: isize, label: Option<String>) -> usize {
-        self.bookmarks_state.add_bookmark(row, label)
+        let id = self.bookmarks_state.add_bookmark(row, label);
+        if self.alt_screen_active {
+            self.triggers.note_alt_bookmark(id, &self.bookmarks_state);
+        }
+        id
     }
 
     /// Get all bookmarks
