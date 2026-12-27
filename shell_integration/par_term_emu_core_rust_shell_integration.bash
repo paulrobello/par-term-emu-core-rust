@@ -484,6 +484,10 @@ __par_term_emu_ps0() {
     __par_term_emu_mark_executed "$text"
 }
 __par_term_emu_ps0_prefix='$(__par_term_emu_ps0)${__par_term_emu_empty:$((__par_term_emu_ps0_status=$?,0)):0}'
+# $( ) in the prefix leaves $? at the helper's status. This piece puts the old
+# one back for the user's PS0.
+__par_term_emu_ps0_restore='$(__par_term_emu_return "${__bp_last_ret_value-0}")'
+__par_term_emu_return() { return "$1"; }
 __par_term_emu_empty=""
 __par_term_emu_ps0_status=""
 __par_term_emu_prompted=""
@@ -540,9 +544,10 @@ function __par_term_emu_prompt_command () {
     if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
         local ps0="${PS0-}"
         ps0=${ps0//"$__par_term_emu_ps0_prefix"/}
+        ps0=${ps0//"$__par_term_emu_ps0_restore"/}
         # Without promptvars the prefix would be printed as text
         if shopt -q promptvars; then
-            PS0="$__par_term_emu_ps0_prefix$ps0"
+            PS0="$__par_term_emu_ps0_prefix${ps0:+$__par_term_emu_ps0_restore$ps0}"
         else
             PS0="$ps0"
         fi

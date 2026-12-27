@@ -286,3 +286,18 @@ def test_bash_late_compound_prompt_command_is_not_a_command(
     assert b"133;C" not in start and b"PE:" not in start + empty, start + empty
     assert b"PE:echo one\r\n" in one, one
     assert _marks(one, b"C") == [b"echo one"], one
+
+
+# f-05
+@pytest.mark.parametrize("bash", PS0_BASHES)
+@pytest.mark.parametrize("opts", ["", "set -eu"])
+def test_bash_user_ps0_sees_the_status(bash: str, opts: str, tmp_path: Path) -> None:
+    before = f"{opts}\ntrap 'echo ERR' ERR\nPS0='ps0:$?|'"
+    _, (_, ran, again, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["(exit 7) && :", "true", "true"]
+    )
+
+    assert b"ps0:7|" in ran, ran
+    assert b"ps0:0|" in again and again.count(b"ps0:") == 1, again
+    assert b"ERR" not in ran + again, ran + again
+    assert _marks(ran, b"C") == [b"true"], ran
