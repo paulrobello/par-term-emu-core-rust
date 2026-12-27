@@ -490,3 +490,149 @@ fn v207_semantic_items_are_the_same_at_every_width() {
         );
     }
 }
+
+/// v2-08: regex and plain search see a wrapped line as one line.
+#[test]
+fn v208_search_is_the_same_at_every_width() {
+    let line = "see needle-hay ok Needle-HAY end";
+    for cols in 3..=40 {
+        let mut t = term(cols, 16, line);
+        let flat = |row: usize, col: usize| row * cols + col;
+        for case_insensitive in [false, true] {
+            let options = RegexSearchOptions {
+                case_insensitive,
+                ..Default::default()
+            };
+            let found: Vec<_> = t
+                .regex_search("needle-hay", options)
+                .unwrap()
+                .into_iter()
+                .map(|m| (flat(m.row, m.col), m.end_row, m.end_col, m.length))
+                .collect();
+            let starts: &[usize] = if case_insensitive { &[4, 18] } else { &[4] };
+            let expected: Vec<_> = starts
+                .iter()
+                .map(|&s| (s, (s + 9) / cols, (s + 9) % cols + 1, 10))
+                .collect();
+            assert_eq!(found, expected, "{cols} columns");
+
+            let found: Vec<_> = t
+                .search_text("needle-hay", !case_insensitive)
+                .into_iter()
+                .map(|m| (flat(m.row as usize, m.col), m.text))
+                .collect();
+            let expected: Vec<_> = starts
+                .iter()
+                .map(|&s| (s, line[s..s + 10].to_string()))
+                .collect();
+            assert_eq!(found, expected, "{cols} columns");
+        }
+        for anchored in ["^see", "end"] {
+            let found = t
+                .regex_search(anchored, RegexSearchOptions::default())
+                .unwrap();
+            assert_eq!(found.len(), 1, "{anchored} at {cols} columns");
+        }
+        let starts = t.regex_search("^", RegexSearchOptions::default()).unwrap();
+        assert_eq!(
+            (starts.len(), starts[0].row),
+            (1 + 16 - line.len().div_ceil(cols), 0)
+        );
+    }
+}
+
+/// v2-08: across the history border each match is reported once, at the row
+/// of its first character.
+#[test]
+fn v208_search_across_the_history_border() {
+    for cols in 3..=20 {
+        let mut t = Terminal::with_scrollback(cols, 2, 1000);
+        t.process(b"xx needle-hay yy\r\naaaaaaaaaaa\r\nneedle-hay");
+        let history = t.grid().scrollback_len() as isize;
+        for (needle, count) in [("needle-hay", 2), ("aa", 5)] {
+            let mut plain: Vec<(isize, usize)> = t
+                .search_scrollback(needle, true, None)
+                .iter()
+                .chain(&t.search_text(needle, true))
+                .map(|m| (m.row, m.col))
+                .collect();
+            plain.sort_unstable();
+            let regex: Vec<(isize, usize)> = t
+                .regex_search(needle, RegexSearchOptions::default())
+                .unwrap()
+                .iter()
+                .map(|m| (m.row as isize, m.col))
+                .collect();
+            assert_eq!(regex.len(), count, "{needle} at {cols} columns");
+            assert_eq!(plain, regex, "{needle} at {cols} columns");
+            assert!(regex.iter().all(|&(row, _)| row >= -history));
+
+            let screen_only = RegexSearchOptions {
+                include_scrollback: false,
+                ..Default::default()
+            };
+            let screen = t.regex_search(needle, screen_only).unwrap();
+            assert_eq!(
+                screen.len(),
+                regex.iter().filter(|m| m.0 >= 0).count(),
+                "{needle} at {cols} columns"
+            );
+        }
+    }
+}
+
+/// v2-08: order, `reverse`, `max_matches` and `max_lines` go by the start row.
+#[test]
+fn v208_order_and_limits_go_by_the_start_row() {
+    let mut t = Terminal::with_scrollback(4, 1, 100);
+    t.process(b"a1a2a3a4a5\r\nz");
+    // History rows -3 "a1a2", -2 "a3a4", -1 "a5"; the screen is "z".
+    let rows = |m: Vec<crate::terminal::SearchMatch>| -> Vec<(isize, usize)> {
+        m.iter().map(|m| (m.row, m.col)).collect()
+    };
+    assert_eq!(
+        rows(t.search_scrollback("a", true, None)),
+        [(-1, 0), (-2, 0), (-2, 2), (-3, 0), (-3, 2)]
+    );
+    assert_eq!(
+        rows(t.search_scrollback("a", true, Some(2))),
+        [(-1, 0), (-2, 0), (-2, 2)]
+    );
+    // Starts in row -2, ends in row -1.
+    assert_eq!(rows(t.search_scrollback("a4a5", true, Some(1))), []);
+    assert_eq!(rows(t.search_scrollback("a4a5", true, Some(2))), [(-2, 2)]);
+    let options = RegexSearchOptions {
+        reverse: true,
+        max_matches: 3,
+        ..Default::default()
+    };
+    let found: Vec<String> = t
+        .regex_search(r"a\d", options)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(found, ["a5", "a4", "a3"]);
+}
+
+/// v2-08: a wide character that did not fit does not split the text.
+#[test]
+fn v208_search_with_a_wide_character_at_the_wrap() {
+    let mut t = term(4, 4, "abc漢字def");
+    let m = &t
+        .regex_search("abc漢", RegexSearchOptions::default())
+        .unwrap()[0];
+    assert_eq!((m.row, m.col, m.end_row, m.end_col), (0, 0, 1, 2));
+    assert_eq!(t.search_text("ABC漢字d", false)[0].text, "abc漢字d");
+}
+
+/// v2-08: the alternate screen never continues the primary history.
+#[test]
+fn v208_alternate_screen_does_not_join_the_history() {
+    let mut t = Terminal::with_scrollback(4, 2, 100);
+    t.process(b"abcdefghij\x1b[?1049h\x1b[Hklmn");
+    assert_eq!(t.search_text("klmn", true)[0].row, 0);
+    assert!(t.search_text("dklmn", true).is_empty());
+    assert!(t.search_scrollback("dklmn", true, None).is_empty());
+    assert_eq!(t.search_scrollback("cdef", true, None)[0].row, -1);
+}

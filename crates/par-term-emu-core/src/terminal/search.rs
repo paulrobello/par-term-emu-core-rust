@@ -59,9 +59,10 @@ pub struct RegexMatch {
     pub row: usize,
     /// Column where match starts
     pub col: usize,
-    /// Row where match ends
+    /// Row where match ends, stored like `row`. It is below `row` when the
+    /// match crosses a soft wrap.
     pub end_row: usize,
-    /// Column where match ends
+    /// Column just past the match, in `end_row`
     pub end_col: usize,
     /// Length of match in characters
     pub length: usize,
@@ -76,7 +77,8 @@ pub struct RegexMatch {
 pub struct RegexSearchOptions {
     /// Case insensitive search
     pub case_insensitive: bool,
-    /// Multiline mode (^ and $ match line boundaries)
+    /// Multiline mode (^ and $ match line boundaries). A soft-wrapped line
+    /// is one line.
     pub multiline: bool,
     /// Include scrollback in search
     pub include_scrollback: bool,
@@ -98,6 +100,7 @@ impl Default for RegexSearchOptions {
     }
 }
 
+use crate::cell::Cell;
 use crate::grid::Grid;
 use crate::terminal::Terminal;
 use crate::text_utils::{cols_text, fold_case, RowText};
@@ -106,24 +109,48 @@ use crate::text_utils::{cols_text, fold_case, RowText};
 /// line can fill the scrollback, and detectors run on every pointer move.
 const DETECT_LOOKBACK: usize = 256;
 
-struct LineRow {
+struct LineRow<'a> {
     /// Byte offset of this row's text in the logical line.
     start: usize,
     /// Screen row; negative in the scrollback.
     row: isize,
+    cells: &'a [Cell],
     text: RowText,
 }
 
 /// The rows of one soft-wrapped line, joined.
-struct LogicalLine {
+struct LogicalLine<'a> {
     text: String,
-    rows: Vec<LineRow>,
+    rows: Vec<LineRow<'a>>,
 }
 
-impl LogicalLine {
-    fn row_of(&self, byte: usize) -> &LineRow {
+impl LogicalLine<'_> {
+    /// The cells' text at bytes `start..end`, unfolded and without pads.
+    fn cells_text(&self, start: usize, end: usize) -> String {
+        let (first_row, first_col) = self.start_of(start);
+        let (last_row, last_col) = self.end_of(end);
+        // Only the matched rows: one line can hold thousands of rows and matches.
+        self.rows[self.index_of(start)..=self.index_of(end.saturating_sub(1))]
+            .iter()
+            .map(|r| {
+                let from = if r.row == first_row { first_col } else { 0 };
+                let to = if r.row == last_row {
+                    last_col
+                } else {
+                    r.cells.len()
+                };
+                cols_text(r.cells, from, to)
+            })
+            .collect()
+    }
+
+    fn index_of(&self, byte: usize) -> usize {
         let after = self.rows.partition_point(|r| r.start <= byte);
-        &self.rows[after.saturating_sub(1)]
+        after.saturating_sub(1)
+    }
+
+    fn row_of(&self, byte: usize) -> &LineRow<'_> {
+        &self.rows[self.index_of(byte)]
     }
 
     /// `(row, column)` of the cell that holds the byte at `byte`.
@@ -157,7 +184,7 @@ fn logical_lines(
     from: isize,
     lookback: usize,
     fold: bool,
-) -> impl Iterator<Item = LogicalLine> + '_ {
+) -> impl Iterator<Item = LogicalLine<'_>> {
     let history = grid.scrollback_len() as isize;
     let end = grid.rows() as isize;
     let wraps = move |row: isize| match usize::try_from(row) {
@@ -195,7 +222,12 @@ fn logical_lines(
             };
             let start = line.text.len();
             line.text.push_str(&text.text);
-            line.rows.push(LineRow { start, row, text });
+            line.rows.push(LineRow {
+                start,
+                row,
+                cells,
+                text,
+            });
             if !wraps(row) || next >= end {
                 break;
             }
@@ -208,6 +240,10 @@ impl Terminal {
     // === Feature 15: Regex Search in Scrollback ===
 
     /// Search for a regex pattern in terminal content
+    ///
+    /// The pattern runs on whole logical lines, so a match can cross a soft
+    /// wrap. A match belongs to the row it starts in, which decides its place
+    /// in the order and whether `include_scrollback` admits it.
     ///
     /// Returns a list of matches with their positions and captured groups.
     pub fn search(
@@ -223,60 +259,56 @@ impl Terminal {
         self.search.current_regex_pattern = Some(pattern.to_string());
 
         let grid = self.active_grid();
-
-        let start_row = if options.include_scrollback {
+        let max = options.max_matches;
+        let first_row = if options.include_scrollback {
             -(grid.scrollback_len() as isize)
         } else {
             0
         };
-        // Walk in result order so `max_matches` keeps the right end.
-        let mut rows: Vec<isize> = (start_row..grid.rows() as isize).collect();
-        if options.reverse {
-            rows.reverse();
-        }
 
         let mut matches = Vec::new();
-        for row in rows {
-            let cells = match usize::try_from(row) {
-                Ok(screen_row) => grid.row(screen_row),
-                // Row -1 is the newest scrollback line.
-                Err(_) => grid.scrollback_line(grid.scrollback_len() - row.unsigned_abs()),
-            };
-            let line = RowText::new(cells.unwrap_or(&[]));
-            let mut row_matches = Vec::new();
+        for line in logical_lines(grid, first_row, usize::MAX, false) {
             for caps in re.captures_iter(&line.text) {
-                if let Some(m) = caps.get(0) {
-                    let captures = (0..caps.len())
-                        .map(|i| {
-                            caps.get(i)
-                                .map(|c| c.as_str().to_string())
-                                .unwrap_or_default()
-                        })
-                        .collect();
-                    let col = line.col_at(m.start());
-                    row_matches.push(RegexMatch {
-                        row: row as usize,
-                        col,
-                        end_row: row as usize,
-                        end_col: if m.is_empty() {
-                            col
-                        } else {
-                            line.end_col_at(m.end())
-                        },
-                        length: m.as_str().chars().count(),
-                        text: m.as_str().to_string(),
-                        captures,
-                    });
+                let Some(m) = caps.get(0) else { continue };
+                let (row, col) = line.start_of(m.start());
+                if row < first_row {
+                    continue;
                 }
+                let (end_row, end_col) = if m.is_empty() {
+                    (row, col)
+                } else {
+                    line.end_of(m.end())
+                };
+                let captures = (0..caps.len())
+                    .map(|i| {
+                        caps.get(i)
+                            .map(|c| c.as_str().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                matches.push(RegexMatch {
+                    row: row as usize,
+                    col,
+                    end_row: end_row as usize,
+                    end_col,
+                    length: m.as_str().chars().count(),
+                    text: m.as_str().to_string(),
+                    captures,
+                });
             }
-            if options.reverse {
-                row_matches.reverse();
+            if max > 0 && matches.len() >= max {
+                if !options.reverse {
+                    break;
+                }
+                // Only the newest `max` can still be returned.
+                matches.drain(..matches.len() - max);
             }
-            matches.append(&mut row_matches);
-            if options.max_matches > 0 && matches.len() >= options.max_matches {
-                matches.truncate(options.max_matches);
-                break;
-            }
+        }
+        if options.reverse {
+            matches.reverse();
+        }
+        if max > 0 {
+            matches.truncate(max);
         }
 
         self.search.regex_matches = matches.clone();
@@ -340,61 +372,65 @@ impl Terminal {
 
     // === Search Methods ===
 
-    /// Non-overlapping occurrences of `query` in one row. `col` is the
-    /// screen column of the match and `length` its length in characters.
-    fn matches_in_row(
-        line: &[crate::cell::Cell],
-        row: isize,
+    /// Non-overlapping occurrences of `query` in the logical lines of `grid`
+    /// that reach `rows`, keeping those that start in `rows`.
+    fn matches_in_rows(
+        grid: &Grid,
+        rows: std::ops::Range<isize>,
         query: &str,
         case_sensitive: bool,
-        out: &mut Vec<SearchMatch>,
-    ) {
-        let (haystack, needle) = if case_sensitive {
-            (RowText::new(line), query.to_string())
+    ) -> Vec<SearchMatch> {
+        let needle = if case_sensitive {
+            query.to_string()
         } else {
-            (RowText::folded(line), fold_case(query))
+            fold_case(query)
         };
         let length = query.chars().count();
-        for (start, found) in haystack.text.match_indices(&needle) {
-            let col = haystack.col_at(start);
-            let end_col = haystack.end_col_at(start + found.len());
-            out.push(SearchMatch {
-                row,
-                col,
-                length,
-                text: cols_text(line, col, end_col),
-            });
+        let mut matches = Vec::new();
+        for line in logical_lines(grid, rows.start, usize::MAX, !case_sensitive) {
+            if line.rows.first().is_some_and(|r| r.row >= rows.end) {
+                break;
+            }
+            for (start, found) in line.text.match_indices(&needle) {
+                let (row, col) = line.start_of(start);
+                if rows.contains(&row) {
+                    matches.push(SearchMatch {
+                        row,
+                        col,
+                        length,
+                        text: line.cells_text(start, start + found.len()),
+                    });
+                }
+            }
         }
+        matches
     }
 
     /// Search for text in the visible screen area
     ///
     /// Returns a vector of SearchMatch results containing position and matched text.
     /// Row indices are 0-based, with 0 being the top row of the visible screen.
+    /// A match can cross a soft wrap; `row` and `col` are where it starts, so
+    /// `col + length` can pass the end of the row.
     ///
     /// # Arguments
     /// * `query` - The text to search for
     /// * `case_sensitive` - Whether the search should be case-sensitive
     pub fn search_text(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
-        let mut matches = Vec::new();
         if query.is_empty() {
-            return matches;
+            return Vec::new();
         }
 
         let grid = self.active_grid();
-        for row in 0..grid.rows() {
-            if let Some(line) = grid.row(row) {
-                Self::matches_in_row(line, row as isize, query, case_sensitive, &mut matches);
-            }
-        }
-
-        matches
+        Self::matches_in_rows(grid, 0..grid.rows() as isize, query, case_sensitive)
     }
 
     /// Search for text in the scrollback buffer
     ///
     /// Returns matches with negative row indices (e.g., -1 is the most recent scrollback line).
     /// Row -1 is the line just above the visible screen.
+    /// A match that starts in the scrollback and wraps onto the screen is
+    /// returned here and not by [`Terminal::search_text`].
     ///
     /// # Arguments
     /// * `query` - The text to search for
@@ -406,22 +442,16 @@ impl Terminal {
         case_sensitive: bool,
         max_lines: Option<usize>,
     ) -> Vec<SearchMatch> {
-        let mut matches = Vec::new();
-        if query.is_empty() {
-            return matches;
+        let grid = self.grid();
+        let scrollback_len = grid.scrollback_len();
+        let lines = max_lines.unwrap_or(scrollback_len).min(scrollback_len);
+        if query.is_empty() || lines == 0 {
+            return Vec::new();
         }
 
-        let scrollback_len = self.grid().scrollback_len();
-        let lines_to_search = max_lines.unwrap_or(scrollback_len).min(scrollback_len);
-
-        // Newest first: scrollback index `len - 1` is row -1.
-        for i in 0..lines_to_search {
-            if let Some(line) = self.grid().scrollback_line(scrollback_len - 1 - i) {
-                let row = -((i + 1) as isize);
-                Self::matches_in_row(line, row, query, case_sensitive, &mut matches);
-            }
-        }
-
+        let mut matches = Self::matches_in_rows(grid, -(lines as isize)..0, query, case_sensitive);
+        // Newest row first; the stable sort keeps the columns ascending.
+        matches.sort_by_key(|m| std::cmp::Reverse(m.row));
         matches
     }
 
