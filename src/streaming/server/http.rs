@@ -1088,9 +1088,10 @@ pub(super) async fn serve_web_root_file(
     if !meta.is_file() {
         return not_found();
     }
-    let Ok(bytes) = std::fs::read(&canonical) else {
+    let Ok(bytes) = server.web_files.read(&canonical, &meta) else {
         return not_found();
     };
+    let length = bytes.len();
     let mime = canonical
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1119,11 +1120,75 @@ pub(super) async fn serve_web_root_file(
     // The nonce path in `add_security_headers` reads a literal
     // Content-Length; without it an HTML file would fall back to the
     // baseline CSP.
-    response.headers_mut().insert(
-        header::CONTENT_LENGTH,
-        header::HeaderValue::from(meta.len()),
-    );
     response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, header::HeaderValue::from(length));
+    response
+}
+
+/// The bytes of the web-root files now being sent, one copy per file version.
+///
+/// A client that opens no flow-control window keeps every response body it
+/// asked for, and HTTP/2 lets one connection ask for hundreds, so a copy per
+/// response lets a few kilobytes of requests hold gigabytes. The entries are
+/// weak: a file is freed with its last response, and the map holds at most one
+/// small entry per path served.
+#[cfg(feature = "streaming")]
+#[derive(Default)]
+pub(super) struct WebFileCache(Mutex<HashMap<std::path::PathBuf, WebFileVersion>>);
+
+#[cfg(feature = "streaming")]
+struct WebFileVersion {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+    bytes: std::sync::Weak<Vec<u8>>,
+}
+
+#[cfg(feature = "streaming")]
+struct SharedFile(Arc<Vec<u8>>);
+
+#[cfg(feature = "streaming")]
+impl AsRef<[u8]> for SharedFile {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[cfg(feature = "streaming")]
+impl WebFileCache {
+    fn read(
+        &self,
+        path: &std::path::Path,
+        meta: &std::fs::Metadata,
+    ) -> std::io::Result<axum::body::Bytes> {
+        let (length, modified) = (meta.len(), meta.modified().ok());
+        let held = |files: &HashMap<std::path::PathBuf, WebFileVersion>| {
+            files
+                .get(path)
+                .filter(|file| file.length == length && file.modified == modified)
+                .and_then(|file| file.bytes.upgrade())
+        };
+        let shared = held(&self.0.lock());
+        let shared = match shared {
+            Some(shared) => shared,
+            None => {
+                // Read with the lock free, then look again: a concurrent
+                // request may have stored its copy first.
+                let read = Arc::new(std::fs::read(path)?);
+                let mut files = self.0.lock();
+                held(&files).unwrap_or_else(|| {
+                    let version = WebFileVersion {
+                        length,
+                        modified,
+                        bytes: Arc::downgrade(&read),
+                    };
+                    files.insert(path.to_path_buf(), version);
+                    read
+                })
+            }
+        };
+        Ok(axum::body::Bytes::from_owner(SharedFile(shared)))
+    }
 }
 
 /// Largest HTML document buffered for nonce rewriting (SEC-004). Next.js

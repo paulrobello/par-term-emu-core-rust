@@ -401,6 +401,60 @@ async fn a_mapped_loopback_bind_holds_both_routes_to_the_host_guard() {
     }
 }
 
+/// s-02: a client that opens no window holds its response bodies, so
+/// concurrent responses for one file share one copy of it.
+#[tokio::test]
+async fn concurrent_responses_for_one_file_share_its_bytes() {
+    use tower::ServiceExt;
+    let root = tempfile::tempdir().expect("web root");
+    let file = root.path().join("a.js");
+    std::fs::write(&file, vec![b'1'; 4096]).expect("file");
+    let app = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:8099".to_string(),
+        StreamingConfig {
+            enable_http: true,
+            web_root: root.path().to_string_lossy().into_owned(),
+            ..StreamingConfig::default()
+        },
+    ))
+    .build_http_app();
+    let fetch = || async {
+        let request = axum::http::Request::builder()
+            .uri("/a.js")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 200);
+        let length = response.headers()["content-length"].clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(length.to_str().expect("text"), body.len().to_string());
+        body
+    };
+    let first = fetch().await;
+    let second = fetch().await;
+    assert_eq!(first.as_ptr(), second.as_ptr(), "a copy per response");
+
+    // Another length, so the change shows however coarse the mtime is.
+    std::fs::write(&file, vec![b'2'; 5000]).expect("rewrite");
+    let changed = fetch().await;
+    assert_eq!(&changed[..], &vec![b'2'; 5000][..]);
+    assert_eq!(&first[..], &vec![b'1'; 4096][..]);
+
+    // The same length, told apart by the mtime alone.
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::write(&file, vec![b'3'; 5000]).expect("rewrite");
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|file| file.set_modified(later))
+        .expect("mtime");
+    assert_eq!(&fetch().await[..], &vec![b'3'; 5000][..]);
+    assert_eq!(&changed[..], &vec![b'2'; 5000][..]);
+}
+
 /// sa-07
 #[test]
 fn a_malformed_authority_is_not_loopback() {
