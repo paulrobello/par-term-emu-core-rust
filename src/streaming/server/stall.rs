@@ -250,12 +250,21 @@ impl<T: WsTransport> Bounded<T> {
         self.inner.take_heard()
     }
 
+    pub(super) fn take_pong(&mut self) -> Option<Vec<u8>> {
+        self.inner.take_pong()
+    }
+
+    /// The bytes the socket has accepted so far.
+    pub(super) fn accepted(&self) -> u64 {
+        self.progress.get()
+    }
+
     pub(super) async fn send(&mut self, msg: ServerMessage) -> Result<()> {
         bounded!(self, self.inner.send(msg))
     }
 
-    pub(super) async fn ping(&mut self) -> Result<()> {
-        bounded!(self, self.inner.ping())
+    pub(super) async fn ping(&mut self, payload: [u8; 8]) -> Result<()> {
+        bounded!(self, self.inner.ping(payload))
     }
 
     pub(super) async fn close(self, code: Option<(u16, &'static str)>) -> Result<()> {

@@ -442,8 +442,10 @@ trait WsTransport: Send {
     /// Whether any frame arrived since the last call. `recv` returns only
     /// client messages, so this is where the answer to a ping shows.
     fn take_heard(&mut self) -> bool;
-    /// Send a keepalive ping.
-    fn ping(&mut self) -> impl std::future::Future<Output = Result<()>> + Send;
+    /// The payload of the newest pong since the last call.
+    fn take_pong(&mut self) -> Option<Vec<u8>>;
+    /// Send a keepalive ping carrying `payload`.
+    fn ping(&mut self, payload: [u8; 8]) -> impl std::future::Future<Output = Result<()>> + Send;
     /// Complete the closing handshake (best effort). `code` names the
     /// RFC 6455 §7.4.1 status when the server initiates the close (ST-018:
     /// protocol failures carry 1002/1007/1009 instead of an empty close);
@@ -476,8 +478,12 @@ where
         Client::take_heard(self)
     }
 
-    fn ping(&mut self) -> impl std::future::Future<Output = Result<()>> + Send {
-        Client::ping(self)
+    fn take_pong(&mut self) -> Option<Vec<u8>> {
+        Client::take_pong(self)
+    }
+
+    fn ping(&mut self, payload: [u8; 8]) -> impl std::future::Future<Output = Result<()>> + Send {
+        Client::ping_with(self, payload.to_vec())
     }
 
     fn close(
@@ -494,6 +500,8 @@ struct AxumTransport {
     socket: axum::extract::ws::WebSocket,
     /// A frame of any kind arrived since `take_heard` last asked.
     heard: bool,
+    /// The newest pong's payload, until `take_pong` asks for it.
+    pong: Option<Vec<u8>>,
 }
 
 impl WsTransport for AxumTransport {
@@ -525,7 +533,8 @@ impl WsTransport for AxumTransport {
                         "Text messages not supported, use binary protocol"
                     );
                 }
-                Some(Ok(AxumMessage::Ping(_) | AxumMessage::Pong(_))) => {}
+                Some(Ok(AxumMessage::Ping(_))) => {}
+                Some(Ok(AxumMessage::Pong(data))) => self.pong = Some(data.to_vec()),
                 Some(Ok(AxumMessage::Close(_))) | None => return Ok(None),
                 Some(Err(e)) => return Err(StreamingError::WebSocketError(e.to_string())),
             }
@@ -547,9 +556,13 @@ impl WsTransport for AxumTransport {
         std::mem::take(&mut self.heard)
     }
 
-    async fn ping(&mut self) -> Result<()> {
+    fn take_pong(&mut self) -> Option<Vec<u8>> {
+        self.pong.take()
+    }
+
+    async fn ping(&mut self, payload: [u8; 8]) -> Result<()> {
         self.socket
-            .send(axum::extract::ws::Message::Ping(vec![].into()))
+            .send(axum::extract::ws::Message::Ping(payload.to_vec().into()))
             .await
             .map_err(|e| StreamingError::WebSocketError(e.to_string()))
     }

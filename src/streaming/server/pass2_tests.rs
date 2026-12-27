@@ -1592,3 +1592,79 @@ async fn a_slow_http1_download_is_complete() {
     assert!(started.elapsed() > Duration::from_secs(12), "not slow");
     assert!(got > H1_SIZE, "cut at {got}");
 }
+
+/// Read `stream` at about 100 KB/s until `until`, answering every ping.
+async fn read_slowly_and_pong(stream: &mut TcpStream, until: Duration) -> usize {
+    let started = std::time::Instant::now();
+    let (mut pending, mut chunk, mut total) = (Vec::new(), vec![0u8; 10 * 1024], 0);
+    while started.elapsed() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let read = tokio::time::timeout(Duration::from_millis(100), stream.read(&mut chunk));
+        let Ok(read) = read.await else { continue };
+        let n = read.expect("read");
+        assert!(
+            n > 0,
+            "closed after {total} bytes and {:?}",
+            started.elapsed()
+        );
+        total += n;
+        pending.extend_from_slice(&chunk[..n]);
+        // Server frames are unmasked: opcode, length, payload.
+        while pending.len() >= 2 {
+            let (header, len) = match pending[1] {
+                126 if pending.len() >= 4 => {
+                    (4, u16::from_be_bytes([pending[2], pending[3]]) as usize)
+                }
+                127 if pending.len() >= 10 => {
+                    let len = pending[2..10].try_into().expect("8 bytes");
+                    (10, u64::from_be_bytes(len) as usize)
+                }
+                len @ 0..=125 => (2, usize::from(len)),
+                _ => break,
+            };
+            if pending.len() < header + len {
+                break;
+            }
+            if pending[0] & 0x0f == 9 {
+                // A masked pong; an all-zero mask leaves the payload as it is.
+                let mut pong = vec![0x8a, 0x80 | len as u8, 0, 0, 0, 0];
+                pong.extend_from_slice(&pending[header..header + len]);
+                stream.write_all(&pong).await.expect("pong");
+            }
+            pending.drain(..header + len);
+        }
+    }
+    total
+}
+
+/// A viewer still reading what the kernel holds for it has its ping behind
+/// all of that, and is not dropped at the plain keepalive deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_viewer_behind_a_large_backlog_is_kept() {
+    for enable_http in [false, true] {
+        // The whole frame goes into the kernel at once. Linux grows its
+        // buffer that far by itself and caps an explicit one much lower.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        if !cfg!(target_os = "linux") {
+            socket
+                .set_send_buffer_size(4 * 1024 * 1024)
+                .expect("buffer");
+        }
+        socket
+            .bind(([127, 0, 0, 1], 0).into())
+            .expect("bind to loopback");
+        let listener = socket.listen(16).expect("listen").into_std();
+        let running = start_on(listener.expect("listener"), |c| {
+            c.enable_http = enable_http;
+            c.keepalive_interval = 1; // a 10 s deadline
+        });
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        running
+            .server
+            .broadcast(ServerMessage::output(noise(2 * 1024 * 1024)));
+        let total = read_slowly_and_pong(&mut stream, Duration::from_secs(22)).await;
+        assert!(total > 1024 * 1024, "http={enable_http}: read {total}");
+        assert_eq!(running.server.client_count(), 1, "http={enable_http}");
+    }
+}

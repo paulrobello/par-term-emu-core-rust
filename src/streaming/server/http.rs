@@ -1566,7 +1566,7 @@ pub(super) async fn handle_stats_websocket(
                 }
             }
             _ = keepalive.tick() => {
-                if !keepalive.ping_due() {
+                if !keepalive.ping_due(0) {
                     break;
                 }
                 let send = sender.send(AxumMessage::Ping(Default::default()));
