@@ -1090,7 +1090,7 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 |---------|--------|-----------|
 | Color select | `#Pc` | Select color Pc |
 | Color define | `#Pc ; Pu ; Px ; Py ; Pz` | Define color RGB or HSL |
-| Raster attributes | `" Pa ; Pb ; Ph ; Pv` | Set image dimensions |
+| Raster attributes | `" Pa ; Pb ; Ph ; Pv` | Declare image dimensions; drawn pixels beyond them are kept, up to the size limits |
 | Repeat | `! Pn s` | Repeat sixel s count Pn times |
 | Graphics CR | `$` | Carriage return (column 0) |
 | Graphics LF | `-` | Line feed (next sixel row) |

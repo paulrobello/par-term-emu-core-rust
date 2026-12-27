@@ -1081,3 +1081,27 @@ fn undrawn_sixel_pixels_are_transparent() {
         }
     }
 }
+
+/// g-21: the raster declaration never cuts drawn pixels off.
+#[test]
+fn sixel_raster_size_keeps_the_drawn_pixels() {
+    let size = |body: &str| {
+        let image = sixel_image(0, body);
+        (image.0, image.1)
+    };
+    assert_eq!(size("\"1;1;0;0!6~"), (6, 6), "0x0 declared");
+    assert_eq!(size("\"1;1;2;6!6~-!6~"), (6, 12), "2x6 declared");
+    assert_eq!(size("!1024~"), (1024, 6), "as wide as the limit");
+    assert_eq!(size("\"1;1;100;20~????"), (100, 20), "empty lower band");
+    assert_eq!(
+        size("\"1;1;4;6~!9?"),
+        (4, 6),
+        "trailing blanks do not widen"
+    );
+    assert_eq!(
+        size("\"1;1;2000;6~"),
+        (1024, 6),
+        "declaration over the limit"
+    );
+    assert_eq!(size("\"1;1;0;0??"), (0, 0), "nothing declared or drawn");
+}

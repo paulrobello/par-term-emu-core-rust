@@ -13,7 +13,12 @@ fn term() -> Terminal {
 }
 
 fn sixel(height: usize) -> Vec<u8> {
-    let bands = "#0!10~-".repeat(height.div_ceil(6));
+    // Draws exactly the declared height: drawn pixels beyond it would count.
+    let mut bands = "#0!10~-".repeat(height / 6);
+    if height % 6 != 0 {
+        let rest = char::from(0x3F + (1u8 << (height % 6)) - 1);
+        bands.push_str(&format!("#0!10{rest}"));
+    }
     format!("\x1bPq\"1;1;10;{height}#0;2;0;100;0{bands}\x1b\\").into_bytes()
 }
 

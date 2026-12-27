@@ -381,7 +381,7 @@ impl SixelParser {
 
         // Move cursor right
         self.cursor.0 += 1;
-        if self.cursor.0 < self.limits.max_width {
+        if self.cursor.0 <= self.limits.max_width {
             self.max_width = self.max_width.max(self.cursor.0);
         }
     }
@@ -439,8 +439,20 @@ impl SixelParser {
         let height = self.image_data.len();
         let width = self.max_width.max(1);
 
-        // Use raster size if provided, otherwise use calculated size
-        let (mut final_width, mut final_height) = self.raster_size.unwrap_or((width, height));
+        // A raster declaration does not limit the image (VT340 manual): each
+        // axis holds the larger of the declared and the drawn size.
+        let (mut final_width, mut final_height) = match self.raster_size {
+            Some((declared_width, declared_height)) => {
+                let drawn_width = self.image_data.iter().map(Vec::len).max().unwrap_or(0);
+                // The parser starts with one empty row.
+                let drawn_height = if drawn_width == 0 { 0 } else { height };
+                (
+                    declared_width.max(drawn_width),
+                    declared_height.max(drawn_height),
+                )
+            }
+            None => (width, height),
+        };
 
         // Enforce limits on final graphic size as a last line of defense.
         final_width = final_width.min(self.limits.max_width);
