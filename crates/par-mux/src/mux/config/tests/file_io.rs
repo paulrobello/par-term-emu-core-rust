@@ -250,6 +250,41 @@ fn load_file_survives_hostile_files() {
     );
 }
 
+/// The generated file shows a custom theme in comments: the defaults stay
+/// the defaults, and the commented lines uncomment into a theme.
+#[test]
+fn default_render_documents_a_custom_theme() {
+    let text = render(&EffectiveConfig::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let load = |text: &str| {
+        std::fs::write(&path, text).expect("write");
+        load_file_reporting(&path)
+            .expect("parses")
+            .expect("present")
+    };
+    let (file, ignored) = load(&text);
+    assert_eq!(ignored, Vec::<String>::new());
+    assert!(file.themes.is_empty());
+    let keys = crate::mux::theme::COLOR_KEYS.join(", ");
+    assert!(
+        text.contains(&format!("#   {keys}\n")),
+        "a comment lists every color key: {text}"
+    );
+    assert!(text.contains("new theme"), "names the dialog row: {text}");
+
+    let (head, example) = text
+        .split_once("# [themes.")
+        .unwrap_or_else(|| panic!("no commented theme example: {text}"));
+    let example: String = format!("# [themes.{example}")
+        .lines()
+        .map(|line| format!("{}\n", line.strip_prefix("# ").unwrap_or(line)))
+        .collect();
+    let (file, ignored) = load(&format!("{head}{example}"));
+    assert_eq!(ignored, Vec::<String>::new());
+    assert!(file.themes.contains_key("dusk"), "{example}");
+}
+
 /// gen-config output round-trips: write_file → load_file → resolve
 /// reproduces the effective config it was generated from, for both
 /// the defaults and a mutated prefix.

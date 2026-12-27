@@ -6,7 +6,7 @@ use super::{
     spell_chord, AgentAppendFile, Chords, ClientSection, ConfigFile, DaemonSection,
     EffectiveConfig, MachineProfile,
 };
-use crate::mux::theme::{check_name, quoted, ThemeEntry, MAX_CUSTOM_THEMES};
+use crate::mux::theme::{check_name, quoted, ThemeEntry, COLOR_KEYS, MAX_CUSTOM_THEMES};
 use serde::Deserialize as _;
 
 /// Environment override for the config file location (`PAR_MUX_CONFIG`),
@@ -396,7 +396,25 @@ pub fn render(eff: &EffectiveConfig) -> String {
     );
     let body = toml::to_string_pretty(&file).unwrap_or_default();
     out.push_str(&body);
+    out.push_str(&theme_example());
     out
+}
+
+/// The commented `[themes.<name>]` example that ends the generated file.
+/// It follows the last table so that uncommenting it stays valid TOML.
+fn theme_example() -> String {
+    format!(
+        "\n# Custom themes: a [themes.<name>] table is a `base` preset plus any of\n\
+         # these colors, each \"#rrggbb\":\n\
+         #   {}\n\
+         # Name it in [client] theme, theme-dark or theme-light. The settings\n\
+         # dialog can make one too (borders tab, \"new theme…\").\n\
+         # Uncomment to define one:\n\
+         # [themes.dusk]\n\
+         # base = \"tokyo-night\"\n\
+         # accent = \"#ff8800\"\n",
+        COLOR_KEYS.join(", ")
+    )
 }
 
 /// Write `eff` as the config file at `path`, refusing to overwrite an

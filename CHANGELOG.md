@@ -120,7 +120,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: custom themes, `[themes.<name>]` in `config.toml` (a `base` preset
   plus any of 11 colors), usable in `theme`, `theme-dark` and `theme-light`. The
   settings dialog creates, edits with a live preview, renames and deletes them.
-  (`027409d6`, `7ca7ef53`, `25d1b132`)
+  `--gen-config` ends with a commented example.
+  (`027409d6`, `7ca7ef53`, `25d1b132`, `d4f8d3ce`)
 - Web terminal: drop or paste a file to upload it. (`ee8efc63`)
 - Rust: `streaming::server::is_loopback_ip`, `Grid::row_without_pad` and
   `Grid::scrollback_line_without_pad`. (`047e4c21`, `9ba8e5bc`)

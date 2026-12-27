@@ -422,6 +422,42 @@ mod tests {
         );
     }
 
+    /// A save into a freshly generated file keeps its commented theme
+    /// example, and the file still loads without a warning.
+    #[test]
+    fn saving_into_a_generated_file_keeps_the_theme_example() {
+        use crate::mux::config::{load_file_reporting, render, EffectiveConfig};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let generated = render(&EffectiveConfig::default());
+        let example = &generated[generated.find("\n# Custom themes").unwrap()..];
+        std::fs::write(&path, &generated).unwrap();
+
+        let mut colors = [None; 11];
+        colors[0] = Some((1, 2, 3));
+        save_theme(
+            &path,
+            &ThemeSave {
+                original: None,
+                name: "mine",
+                base: "nord",
+                colors: &colors,
+                use_in: Some("theme"),
+            },
+        )
+        .unwrap();
+        write_client_key(&path, "border-lines", &SettingValue::Str("heavy".into())).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(example), "{text}");
+        let (file, ignored) = load_file_reporting(&path).unwrap().unwrap();
+        assert_eq!(ignored, Vec::<String>::new());
+        assert!(file.themes.contains_key("mine"), "{text}");
+        assert_eq!(file.client.theme.as_deref(), Some("mine"));
+        assert_eq!(file.client.border_lines.as_deref(), Some("heavy"));
+    }
+
     /// A FIFO at the config path has no writer: a plain read would hang
     /// the dialog.
     #[cfg(unix)]
