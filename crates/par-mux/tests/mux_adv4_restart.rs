@@ -582,7 +582,12 @@ fn a_restart_from_a_pane_keeps_the_daemons_environment() {
         );
         ok(&mut connect(&fixture), "new-session -s fresh");
         let panes = ok(&mut connect(&fixture), "list-panes -a -F '#{pane_id}'");
-        let newest = panes.last().expect("a pane").trim().to_string();
+        // Listing order is not creation order; ids only grow.
+        let id = |line: &str| line.trim().trim_start_matches('%').parse::<u32>().ok();
+        let newest = format!(
+            "%{}",
+            panes.iter().filter_map(|l| id(l)).max().expect("a pane")
+        );
         assert_eq!(shell_echo(&fixture, &newest, words), clean, "round {round}");
         ok(&mut connect(&fixture), "kill-session -t fresh");
     }
