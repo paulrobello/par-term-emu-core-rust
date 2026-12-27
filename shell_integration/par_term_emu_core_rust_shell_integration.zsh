@@ -157,7 +157,8 @@ if [[ -o interactive ]]; then
             $PS1 != *'$(par_term_emu_prompt_mark)'* ]]; then
         PREFIX="$open$(par_term_emu_prompt_mark)$close"
       fi
-      if [[ $PS1 != *'$(par_term_emu_prompt_end)'* ]]; then
+      if [[ $PS1 != *"$(par_term_emu_prompt_end)"* &&
+            $PS1 != *'$(par_term_emu_prompt_end)'* ]]; then
         SUFFIX="$open$(par_term_emu_prompt_end)$close"
       fi
 

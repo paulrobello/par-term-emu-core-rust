@@ -364,3 +364,18 @@ def test_bash_first_command_multiline_without_cmdhist(
     _, (ran, _) = _run(bash, tmp_path, rc, ["echo 'one\ntwo'"])
 
     assert _marks(ran, b"C") == [b"echo 'one two'"], ran
+
+
+# f-07
+@pytest.mark.parametrize("shell", ALL_BASHES + ([ZSH] if ZSH else []))
+def test_edited_prompt_collects_no_marks(shell: str, tmp_path: Path) -> None:
+    hook = 'h() { PS1="$((++n))|${PS1#*|}"; }'
+    if shell.endswith("zsh"):
+        rc = _zsh_rc("PS1='0|> '", f"{hook}\nprecmd_functions+=(h)")
+    else:
+        rc = _bash_rc(f"{hook}\nPROMPT_COMMAND=h\nPS1='0|> '")
+    start, outs = _run(shell, tmp_path, rc, ["", "", "true", "", ""])
+    seen = start + b"".join(outs)
+
+    # zsh: the first prompt belongs to the hook added later.
+    _one_of_each_per_prompt(seen)
