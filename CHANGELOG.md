@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PTY: `spawn` fails for a missing or non-executable `#!` interpreter (on Linux
   also one further down a chain of `#!` scripts) and for oversized arguments,
   where it used to report success. Handle the error from `spawn`.
+- Scrolls, inserted lines and characters, and deleted lines and characters fill
+  the new blank cells with the current SGR background, as tmux does, where they
+  used the default background. This covers LF, IND, NEL and autowrap scrolling
+  at the bottom margin, RI, SU, SD, IL, DL, ICH, DCH and insert mode, with or
+  without left/right margins, and reverses the 0.42.3 choice that BCE does not
+  apply to scroll. Embedders that read cells see different background values.
+  Only the background is taken, and after `SGR 0` or `SGR 49` the new cells are
+  default cells. Unlike tmux, a row an autowrap scrolls in takes the background
+  too.
 - The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
   lines joined. It was newest first.
 - RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
@@ -134,7 +143,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   damage again.
 - Rectangle operations read an empty or zero bottom or right bound as the last
   line or column. `133;C` keeps any number of semicolons, decodes `cmdline_url=`
-  and `cmdline=`, and empty text clears the command. tmux control mode is
+  and `cmdline=`, and empty text clears the command. A finished command no
+  longer names later prompt, command and output marks. tmux control mode is
   detected however reads are split.
 - Images: Sixel and iTerm2 images advance the cursor as Kitty placements do.
   Images are dropped with lines lost to scroll-down, a resize or an absent
@@ -172,10 +182,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or full.
 - C: `terminal_core.h` compiles as strict C++.
 - PTY: `wait_for_text` keeps its timeout under continuous output and finds
-  wrapped or multi-line text in history. Ctrl-C interrupts a blocked `write`,
-  a respawn no longer continues an unfinished escape sequence, and `get_line`
+  wrapped or multi-line text in history. Ctrl-C interrupts a blocked `write`, a
+  respawn no longer continues an unfinished escape sequence, and `get_line`
   reads the alternate screen while it is shown. With SIGCHLD ignored, `wait`,
-  `try_wait` and `kill` succeed, with exit code 0.
+  `try_wait` and `kill` succeed, with exit code 0. Stopping a coprocess that
+  something else already reaped no longer signals its process id.
+- PTY on macOS: opening a terminal could fail with error -6 when several were
+  opened at the same moment. It is now tried up to 10 times, and any other error
+  is still reported at once.
 - PTY: `read_coprocess_errors` reports dropped output, a coprocess thread that
   cannot start is an error, a manual flush wakes waiters, and recordings include
   the automatic release of a synchronized update.
