@@ -3835,3 +3835,52 @@ fn a_screenshot_copies_history_only_when_it_draws_it() {
     assert_eq!(copied, session.terminal().read().grid().scrollback_len());
     assert!(full_height > screen_height * 5);
 }
+
+/// The retry over the macOS `openpty` race.
+mod openpty_retry {
+    use crate::pty_session::lifecycle::openpty_retrying;
+
+    /// What portable-pty reports for `errno`.
+    fn failure(errno: i32) -> String {
+        let error = std::io::Error::from_raw_os_error(errno);
+        format!("failed to openpty: {error:?}")
+    }
+
+    /// Open with `errors` ahead of a success; the result and the calls made.
+    fn open(errors: &[i32]) -> (Result<(), String>, usize) {
+        let mut calls = 0;
+        let result = openpty_retrying(|| {
+            calls += 1;
+            match errors.get(calls - 1) {
+                Some(errno) => Err(failure(*errno)),
+                None => Ok(()),
+            }
+        });
+        (result, calls)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_race_is_retried_until_it_passes() {
+        assert_eq!(open(&[-6, -6]), (Ok(()), 3));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_race_error_is_returned_after_the_last_try() {
+        assert_eq!(open(&[-6; 20]), (Err(failure(-6)), 10));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn nothing_is_retried_off_macos() {
+        assert_eq!(open(&[-6]), (Err(failure(-6)), 1));
+    }
+
+    #[test]
+    fn another_error_is_returned_at_once() {
+        for errno in [6, -60, 24] {
+            assert_eq!(open(&[errno, errno]), (Err(failure(errno)), 1));
+        }
+    }
+}
