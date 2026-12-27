@@ -166,11 +166,13 @@ impl Session {
         let mut replay = passthrough_replay(&[], cols, shadow_rows, reset_tabs);
         let mut pane_bytes = body.join("\n").into_bytes();
         pane_bytes.extend_from_slice(&keys);
-        pane_bytes.extend_from_slice(&returned);
         // The replay can end inside a sequence the next output completes, so
         // it goes through the filter that output will.
         let target = self.filter_target();
         replay.extend_from_slice(&self.border_queries.feed(&pane_bytes, target).bytes);
+        // The client's own, not the pane's: it can restore the host's title,
+        // which the filter would drop.
+        replay.extend_from_slice(&returned);
         // A redraw of the same pane comes inside the link its program has
         // open, which neither the replay nor the reset before it closes.
         if let Some(link) = super::status_row::open_link(old.terminal()) {
@@ -454,6 +456,7 @@ impl Session {
         // process has none, and its shadow still names it.
         let title = match self.reporting.shown.title() {
             Some(title) => title.to_vec(),
+            None if self.reporting.shown.untitled => Vec::new(),
             None => shadow.terminal().title().as_bytes().to_vec(),
         };
         let modes = std::mem::take(&mut self.reporting.shown);
@@ -627,9 +630,7 @@ impl Session {
         let Ok(mut conn) = conn::AttachConn::connect(&self.socket_path) else {
             return false;
         };
-        // The handshake told the daemon its defaults again.
-        let (background, cell_pixels) = self.conn.host_report();
-        conn.report_host(background, cell_pixels);
+        conn.report_host_as(&self.conn);
         self.conn = conn;
         let _replay = self.conn.drain_pending_events();
         // The exit state too: it may have changed while disconnected.

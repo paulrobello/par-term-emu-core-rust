@@ -430,3 +430,15 @@ fn a_query_split_between_the_replay_and_the_output_is_dropped() {
         written.escape_ascii().to_string()
     );
 }
+
+#[test]
+fn a_return_to_a_pane_that_restored_no_title_gives_back_the_hosts() {
+    let mut session = session("hs-title-none");
+    let mut host = host();
+    send(&mut session, b"\x1b[22t\x1b]2;EDITOR\x07\x1b[23t");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%1", b"\x1b]2;OTHER\x07");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "OUTER");
+}

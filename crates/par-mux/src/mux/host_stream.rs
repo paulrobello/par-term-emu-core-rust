@@ -97,32 +97,23 @@ enum Opener {
 /// `held` starts at the ESC.
 fn color_query(held: &[u8]) -> Opener {
     let body = &held[2..];
-    for (at, &byte) in body.iter().enumerate() {
-        let fits = match at {
-            0 => byte == b'1',
-            1 => matches!(byte, b'0'..=b'2'),
-            2 => byte == b';',
-            _ => {
-                if byte == b' ' {
-                    true
-                } else if byte == b'?' && !body[3..at].contains(&b'?') {
-                    true
-                } else if body[3..at].contains(&b'?') {
-                    return if matches!(byte, 0x07 | 0x1b | b';') {
-                        Opener::Query
-                    } else {
-                        Opener::Other
-                    };
-                } else {
-                    false
-                }
-            }
-        };
-        if !fits {
-            return Opener::Other;
-        }
+    let named = body
+        .iter()
+        .zip([&b"1"[..], b"012", b";"])
+        .all(|(byte, fits)| fits.contains(byte));
+    if !named {
+        return Opener::Other;
     }
-    Opener::Undecided
+    let mut value = body.iter().skip(3).skip_while(|&&b| b == b' ');
+    match value.next() {
+        None => Opener::Undecided,
+        Some(b'?') => match value.find(|&&b| b != b' ') {
+            None => Opener::Undecided,
+            Some(0x07 | 0x1b | b';') => Opener::Query,
+            Some(_) => Opener::Other,
+        },
+        Some(_) => Opener::Other,
+    }
 }
 
 /// A complete CSI without its `ESC [` and final byte.

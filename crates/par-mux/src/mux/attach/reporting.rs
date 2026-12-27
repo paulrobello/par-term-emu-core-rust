@@ -27,10 +27,10 @@ pub(super) struct HostModes {
     /// The last `CSI 23 t` found a saved title.
     popped: bool,
     /// A pop went back to before the pane set any title.
-    untitled: bool,
+    pub(super) untitled: bool,
 }
 
-/// cap: Titles one pane can have saved; the oldest is dropped.
+/// Titles one pane can have saved, as in xterm; the oldest is dropped.
 const MAX_SAVED_TITLES: usize = 10;
 
 /// cap: Bytes of one OSC the record reads; a longer one is skipped.

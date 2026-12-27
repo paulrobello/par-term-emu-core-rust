@@ -203,9 +203,10 @@ impl AttachConn {
         }
     }
 
-    /// What [`Self::report_host`] was last given, for a new connection.
-    pub(crate) fn host_report(&self) -> (Option<(u8, u8, u8)>, Option<(u16, u16)>) {
-        (self.host_background, self.host_cell_pixels)
+    /// Report to this daemon what `old` was told, over the handshake's
+    /// defaults.
+    pub(crate) fn report_host_as(&mut self, old: &Self) {
+        self.report_host(old.host_background, old.host_cell_pixels);
     }
 
     /// The handshake's findings, for the caller to surface.
