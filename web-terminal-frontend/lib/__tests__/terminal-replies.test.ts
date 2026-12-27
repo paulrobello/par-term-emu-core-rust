@@ -4,7 +4,12 @@
  */
 import { describe, it, expect } from 'vitest';
 import { Terminal } from '@xterm/xterm';
-import { isColorReply, suppressTerminalReplies } from '@/lib/terminal-replies';
+import {
+  ignoreServerIgnored,
+  isColorReply,
+  suppressTerminalReplies,
+  watchServerOnly,
+} from '@/lib/terminal-replies';
 
 const write = (term: Terminal, data: string) => new Promise<void>((done) => term.write(data, done));
 
@@ -72,5 +77,43 @@ describe('color replies of a mixed sequence', () => {
     for (const typed of ['a', '\x1b]', '\x1b[A', '\x1bOP', 'ls\r']) expect(isColorReply(typed)).toBe(false);
     term.dispose();
     host.remove();
+  });
+});
+
+// The server's terminal ignores these, so the page must too.
+describe('what the server ignores', () => {
+  const screenAfter = async (data: string) => {
+    const term = new Terminal({ cols: 20, rows: 3, allowProposedApi: true });
+    ignoreServerIgnored(term.parser);
+    await write(term, data);
+    const text = [0, 1, 2].map((i) => term.buffer.active.getLine(i)?.translateToString(true) ?? '');
+    term.dispose();
+    return text;
+  };
+
+  it.each([
+    ['DECIC', "\x1b['}"],
+    ['DECDC', "\x1b['~"],
+  ])('leaves the screen alone on %s', async (_name, sequence) => {
+    expect(await screenAfter(`abcdef\r\nghij\x1b[1;2H${sequence}`)).toEqual(['abcdef', 'ghij', '']);
+  });
+});
+
+describe('what only the server runs', () => {
+  const seenFor = async (data: string) => {
+    const term = new Terminal({ allowProposedApi: true });
+    let seen = 0;
+    watchServerOnly(term.parser, () => { seen += 1; });
+    await write(term, data);
+    term.dispose();
+    return seen;
+  };
+
+  it.each(['$v', '$x', '$z', '${', '$r', '$t'])('reports CSI %s', async (tail) => {
+    expect(await seenFor(`\x1b[1;1;2;2${tail}`)).toBe(1);
+  });
+
+  it('reports DECLRMM among other modes, and no other mode', async () => {
+    expect(await seenFor('\x1b[?69h\x1b[?25;69l\x1b[?25h\x1b[?1049l\x1b[$p')).toBe(2);
   });
 });

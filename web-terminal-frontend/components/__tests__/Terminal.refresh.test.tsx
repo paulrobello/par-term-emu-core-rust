@@ -315,4 +315,25 @@ describe('output the page asks the screen for', () => {
   it('does not ask for repeats cut to one screen', () => {
     expect(refreshesAfter(() => output('a\x1b[2147483647b'))).toBe(0);
   });
+
+  it('asks once for rectangle commands and margins', () => {
+    expect(refreshesAfter(() => output('\x1b[?69h\x1b[65;1;1;5;5$x\x1b[1;1;2;2$z'))).toBe(1);
+  });
+
+  it('asks within 250 ms, then at most once a second', () => {
+    settle();
+    sent.length = 0;
+    output('\x1b[1;1;2;2$z');
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(sent).toEqual(['refresh']);
+    output('\x1b[1;1;2;2$z');
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(sent).toEqual(['refresh']);
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(sent).toEqual(['refresh', 'refresh']);
+  });
+
+  it('does not ask for what refresh content carries', () => {
+    expect(refreshesAfter(() => refresh('\x1b[?69h\x1b[1;1;2;2$z'))).toBe(0);
+  });
 });

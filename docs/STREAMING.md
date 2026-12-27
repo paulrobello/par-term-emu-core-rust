@@ -1857,6 +1857,8 @@ The bundled web frontend handles the size policy per viewer; the pane itself kee
 
 Phones apply the same deliberate-only rule to plain (non-mux) sessions: they open at the server's current size instead of resizing the PTY to the phone.
 
+**What the page cannot draw itself.** xterm.js has no left/right margins (DECLRMM, DECSLRM) and no rectangle commands (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA). When the output contains one, the page asks the server for the screen, at most once a second. It does the same when it cuts a `CSI b` repeat shorter than the server's terminal does. A program that keeps margins on and goes on scrolling is shown wrongly until the next refresh. A refresh moves a viewer who scrolled up back to the bottom.
+
 #### Pane process lifecycle
 
 A mirrored pane's process lifecycle is explicit protocol state, never an inference from output silence, the agent roster, or a re-seed. It is carried by two surfaces that state the same fact one way:

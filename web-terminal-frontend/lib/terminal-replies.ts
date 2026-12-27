@@ -38,3 +38,32 @@ const COLOR_REPLY = /^\x1b\](?:4;\d{1,3}|1[012]);rgb:[0-9a-f]{2,4}(?:\/[0-9a-f]{
 export function isColorReply(data: string): boolean {
   return COLOR_REPLY.test(data);
 }
+
+/** Ignore what xterm.js runs and the server's terminal does not. */
+export function ignoreServerIgnored(parser: IParser): void {
+  const swallow = (): boolean => true;
+  // DECIC, DECDC
+  parser.registerCsiHandler({ intermediates: "'", final: '}' }, swallow);
+  parser.registerCsiHandler({ intermediates: "'", final: '~' }, swallow);
+}
+
+/**
+ * Call `onSeen` for what the server's terminal runs and xterm.js does not, so
+ * the page can ask for the screen: the rectangle commands (DECCRA, DECFRA,
+ * DECERA, DECSERA, DECCARA, DECRARA) and left/right margins (DECLRMM).
+ */
+export function watchServerOnly(parser: IParser, onSeen: () => void): void {
+  const seen = (): boolean => {
+    onSeen();
+    return false;
+  };
+  for (const final of ['v', 'x', 'z', '{', 'r', 't']) {
+    parser.registerCsiHandler({ intermediates: '$', final }, seen);
+  }
+  for (const final of ['h', 'l']) {
+    parser.registerCsiHandler({ prefix: '?', final }, (params) => {
+      if (params.includes(69)) onSeen();
+      return false;
+    });
+  }
+}

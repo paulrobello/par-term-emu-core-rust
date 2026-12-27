@@ -24,7 +24,12 @@ import { UploadSurface } from '@/components/UploadSurface';
 import { cursorForPointerShape } from '@/lib/pointer-shape';
 import { inlineImageSequence, LiveImages } from '@/lib/inline-image';
 import { applyArmedModifiers } from '@/lib/armed-modifiers';
-import { isColorReply, suppressTerminalReplies } from '@/lib/terminal-replies';
+import {
+  ignoreServerIgnored,
+  isColorReply,
+  suppressTerminalReplies,
+  watchServerOnly,
+} from '@/lib/terminal-replies';
 import type { InlineImage } from '@/lib/proto/terminal_pb';
 import type { IMarker } from '@xterm/xterm';
 import { BorderGrid } from '@/lib/cell-border-grid';
@@ -634,6 +639,11 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       term.loadAddon(unicode11Addon);
       term.loadAddon(imageAddon);
       suppressTerminalReplies(term.parser);
+      ignoreServerIgnored(term.parser);
+      // Not from refresh content: a screen taken with margins on turns them on.
+      watchServerOnly(term.parser, () => {
+        if (!restoringModesRef.current) requestResync();
+      });
       term.unicode.activeVersion = '11';
 
       // Wait for fonts to load before opening terminal
@@ -1206,7 +1216,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [fitsPane, sendWrite]);
+  }, [fitsPane, sendWrite, requestResync]);
 
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
