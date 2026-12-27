@@ -171,6 +171,14 @@ impl Session {
         // it goes through the filter that output will.
         let target = self.filter_target();
         replay.extend_from_slice(&self.border_queries.feed(&pane_bytes, target).bytes);
+        // A redraw of the same pane comes inside the link its program has
+        // open, which neither the replay nor the reset before it closes.
+        if let Some(link) = super::status_row::open_link(old.terminal()) {
+            const CLOSE: &[u8] = b"\x1b]8;;\x1b\\";
+            replay.splice(0..0, CLOSE.iter().copied());
+            replay.extend_from_slice(link.as_bytes());
+            self.emulator.feed(link.as_bytes());
+        }
         write_host(&replay);
     }
 

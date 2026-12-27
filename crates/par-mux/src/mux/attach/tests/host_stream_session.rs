@@ -358,3 +358,57 @@ fn a_return_to_a_pane_shows_the_title_it_restored() {
     host.process(&HOST_BYTES.take());
     assert_eq!(host.title(), "SHELL");
 }
+
+/// The link of each cell of `row` in `host`.
+fn links(host: &Terminal, row: usize) -> Vec<Option<String>> {
+    host.active_grid()
+        .row(row)
+        .expect("a row")
+        .iter()
+        .map(|cell| {
+            cell.flags()
+                .hyperlink_id
+                .and_then(|id| host.get_hyperlink_url(id.get()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_status_row_is_outside_the_panes_open_link() {
+    const URL: &str = "http://pane.example/";
+    let open = format!("\x1b]8;;{URL}\x1b\\");
+    for (tag, text) in [("hs-link", "ab"), ("hs-link-wrap", &"x".repeat(80))] {
+        let mut session = session(tag);
+        let mut host = host();
+        send(&mut session, format!("{open}{text}").as_bytes());
+        host.process(&HOST_BYTES.take());
+        host.process(&session.status_draw_bytes(PANE_ROWS + 1, 80));
+        let row = links(&host, usize::from(PANE_ROWS));
+        assert!(row.iter().all(Option::is_none), "{tag}: {row:?}");
+        send(&mut session, b"cd");
+        host.process(&HOST_BYTES.take());
+        let cursor = (host.cursor().row, host.cursor().col);
+        assert_eq!(
+            links(&host, cursor.0)[cursor.1 - 1].as_deref(),
+            Some(URL),
+            "{tag}: the pane's text lost its link"
+        );
+    }
+}
+
+#[test]
+fn a_redraw_is_not_printed_inside_the_panes_open_link() {
+    const URL: &str = "http://pane.example/";
+    let (_rx, mut session) =
+        scripted_passthrough("hs-link-redraw", &[("refresh-client -t %0", "replayed")]);
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    let mut host = host();
+    send(&mut session, format!("\x1b]8;;{URL}\x1b\\ab").as_bytes());
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"cd");
+    host.process(&HOST_BYTES.take());
+    let row = links(&host, 0);
+    assert_eq!(&row[..8], vec![None; 8].as_slice(), "the replay");
+    assert_eq!(row[8].as_deref(), Some(URL), "the pane's next text");
+}
