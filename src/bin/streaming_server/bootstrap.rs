@@ -1163,12 +1163,7 @@ pub fn is_loopback_host(host: &str) -> bool {
     let literal = literal.split('%').next().unwrap_or(literal);
     literal
         .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| match ip {
-            std::net::IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-            }
-            std::net::IpAddr::V4(v4) => v4.is_loopback(),
-        })
+        .is_ok_and(par_term_emu_core_rust::streaming::server::is_loopback_ip)
 }
 
 /// Render text safely for terminal/log output (ST-027): control characters

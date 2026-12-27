@@ -351,10 +351,108 @@ async fn a_server_stall_does_not_drop_an_answering_viewer() {
 /// sa-07: the guard stays on for every spelling of a loopback bind.
 #[test]
 fn a_loopback_bind_keeps_the_host_guard() {
-    for addr in ["127.0.0.1:80", "localhost:0", "[::1]:80", "::1:80"] {
+    for addr in [
+        "127.0.0.1:80",
+        "localhost:0",
+        "[::1]:80",
+        "::1:80",
+        "[::ffff:127.0.0.1]:80",
+    ] {
         let guard = http::StaticHostGuard::from_bind_addr(addr);
         assert!(guard.is_enabled(), "{addr}");
     }
+}
+
+/// s-01: an IPv4-mapped loopback bind skips auth, so both guarded routes must
+/// refuse a foreign Host and admit every spelling of the bind's own.
+#[tokio::test]
+async fn a_mapped_loopback_bind_holds_both_routes_to_the_host_guard() {
+    use tower::ServiceExt;
+    let root = tempfile::tempdir().expect("web root");
+    std::fs::write(root.path().join("a.js"), "1").expect("file");
+    let app = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "[::ffff:127.0.0.1]:8099".to_string(),
+        StreamingConfig {
+            enable_http: true,
+            web_root: root.path().to_string_lossy().into_owned(),
+            ..StreamingConfig::default()
+        },
+    ))
+    .build_http_app();
+    for path in ["/sessions", "/a.js"] {
+        for (host, expected) in [
+            ("evil.test:8099", 403),
+            ("[::ffff:192.168.1.5]:8099", 403),
+            ("127.0.0.1:8099", 200),
+            ("localhost:8099", 200),
+            ("[::ffff:127.0.0.1]:8099", 200),
+            ("[::ffff:7f00:1]:8099", 200),
+            ("[0:0:0:0:0:0:0:1]:8099", 200),
+        ] {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(axum::body::Body::empty())
+                .expect("request");
+            let response = app.clone().oneshot(request).await.expect("infallible");
+            assert_eq!(response.status().as_u16(), expected, "{host} {path}");
+        }
+    }
+}
+
+/// s-02: a client that opens no window holds its response bodies, so
+/// concurrent responses for one file share one copy of it.
+#[tokio::test]
+async fn concurrent_responses_for_one_file_share_its_bytes() {
+    use tower::ServiceExt;
+    let root = tempfile::tempdir().expect("web root");
+    let file = root.path().join("a.js");
+    std::fs::write(&file, vec![b'1'; 4096]).expect("file");
+    let app = Arc::new(StreamingServer::with_config(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:8099".to_string(),
+        StreamingConfig {
+            enable_http: true,
+            web_root: root.path().to_string_lossy().into_owned(),
+            ..StreamingConfig::default()
+        },
+    ))
+    .build_http_app();
+    let fetch = || async {
+        let request = axum::http::Request::builder()
+            .uri("/a.js")
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(request).await.expect("infallible");
+        assert_eq!(response.status().as_u16(), 200);
+        let length = response.headers()["content-length"].clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(length.to_str().expect("text"), body.len().to_string());
+        body
+    };
+    let first = fetch().await;
+    let second = fetch().await;
+    assert_eq!(first.as_ptr(), second.as_ptr(), "a copy per response");
+
+    // Another length, so the change shows however coarse the mtime is.
+    std::fs::write(&file, vec![b'2'; 5000]).expect("rewrite");
+    let changed = fetch().await;
+    assert_eq!(&changed[..], &vec![b'2'; 5000][..]);
+    assert_eq!(&first[..], &vec![b'1'; 4096][..]);
+
+    // The same length, told apart by the mtime alone.
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::write(&file, vec![b'3'; 5000]).expect("rewrite");
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|file| file.set_modified(later))
+        .expect("mtime");
+    assert_eq!(&fetch().await[..], &vec![b'3'; 5000][..]);
+    assert_eq!(&changed[..], &vec![b'2'; 5000][..]);
 }
 
 /// sa-07

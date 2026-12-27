@@ -85,7 +85,7 @@ use stall::{Bounded, Progress, ProgressIo};
 
 mod http;
 use http::*;
-pub use http::{normalize_origin, validate_csp_connect_origin};
+pub use http::{is_loopback_ip, normalize_origin, validate_csp_connect_origin};
 
 /// Request/response types for the tungstenite WS handshake header callback,
 /// aliased for readability (the `Callback` trait fixes these exactly).
@@ -625,6 +625,9 @@ pub struct StreamingServer {
     /// Cookie sessions for the web page's WebSocket (RC-031)
     #[cfg(feature = "streaming")]
     page_sessions: page_session::PageSessions,
+    /// Web-root file bytes shared between the responses now sending them
+    #[cfg(feature = "streaming")]
+    web_files: http::WebFileCache,
     /// par-mux roster watcher; when set, every client receives the roster on connect
     #[cfg(feature = "mux")]
     roster: std::sync::OnceLock<Arc<crate::streaming::RosterWatcher>>,
@@ -680,6 +683,8 @@ impl StreamingServer {
             sessions,
             session_lifecycle: Mutex::new(()),
             busy_ids: Arc::default(),
+            #[cfg(feature = "streaming")]
+            web_files: Default::default(),
             session_factory: None,
             theme: None,
             pending_handshakes: Mutex::default(),
@@ -709,6 +714,8 @@ impl StreamingServer {
             sessions,
             session_lifecycle: Mutex::new(()),
             busy_ids: Arc::default(),
+            #[cfg(feature = "streaming")]
+            web_files: Default::default(),
             session_factory: Some(factory),
             theme: None,
             pending_handshakes: Mutex::default(),
