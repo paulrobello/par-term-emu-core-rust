@@ -556,6 +556,83 @@ fn a_restart_from_a_pane_keeps_the_daemons_environment() {
     }
 }
 
+/// m1-06: a pane command that runs the restart through a job-control shell,
+/// `setsid` or `timeout` restarts once and comes back as a shell.
+#[cfg(target_os = "linux")]
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_wrapped_pane_command_restarts_once() {
+    for (tag, wrap) in [
+        ("bic", "bash -ic \"{r}; true\""),
+        ("sid", "setsid -w sh -c \"{r}\""),
+        ("tmo", "sh -c \"timeout 60 sh -c '{r}'; true\""),
+        ("bare", "setsid sh -c \"sleep 0.3; {r}\"; sleep 30"),
+    ] {
+        let fixture = MuxFixture::new(tag);
+        let mut daemon = started(&fixture, &[]);
+        let script = fixture.dir().join("r.sh");
+        std::fs::write(&script, restart_line(&fixture)).unwrap();
+        let line = wrap.replace("{r}", &format!("sh {}", script.display()));
+        let _stop = StopOnDrop(&fixture);
+        {
+            let mut client = connect(&fixture);
+            ok(&mut client, "new-session -s work");
+            let _ = client.send_checked(&format!("split-window -t %0 -- {line}"));
+        }
+        wait_until_true("the old daemon stops", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        wait_until_true("a fresh daemon serves", || has_session(&fixture, "work"));
+        assert_eq!(shell_echo(&fixture, "%1", "shell"), "shell", "{tag}");
+        // An observation window: a looping restart takes under 0.5 s a turn.
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(successor_exits(&fixture), 0, "{tag}: {}", printed(&fixture));
+    }
+}
+
+/// m1-06: a pane an agent is reported in keeps its command.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_keeps_the_command_of_a_pane_with_an_agent() {
+    let fixture = MuxFixture::new("agent");
+    let mut daemon = started(&fixture, &["--pane-endpoints"]);
+    let go = fixture.dir().join("go");
+    let line = format!(
+        "while [ ! -e {go} ]; do sleep 0.05; done; rm {go}; {}; true",
+        restart_line(&fixture),
+        go = go.display()
+    );
+    let _stop = StopOnDrop(&fixture);
+    {
+        let mut client = connect(&fixture);
+        ok(&mut client, "new-session -s work");
+        ok(&mut client, &format!("split-window -t %0 -- {line}"));
+    }
+    let name = fixture.socket().file_name().unwrap().to_string_lossy();
+    let stem = name.strip_suffix(".sock").unwrap_or(&name);
+    let endpoint = fixture
+        .socket()
+        .with_file_name(format!("{stem}.pane-%1.sock"));
+    wait_listening(&endpoint);
+    let mut stream = std::os::unix::net::UnixStream::connect(&endpoint).expect("endpoint");
+    writeln!(
+        stream,
+        r#"{{"id":1,"method":"pane.report_agent","params":{{"agent":"sh","seq":1,"state":"working","source":"t"}}}}"#
+    )
+    .expect("report");
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).expect("reply");
+    assert!(reply.contains("result"), "{reply}");
+    std::fs::write(&go, "").unwrap();
+    wait_until_true("the old daemon stops", || {
+        daemon.try_wait().expect("try_wait").is_some()
+    });
+    wait_until_true("a fresh daemon serves", || has_session(&fixture, "work"));
+    let stop = output(par_mux(&fixture).arg("--stop"));
+    assert!(stop.status.success(), "{stop:?} {}", printed(&fixture));
+    assert!(state_holds(&fixture, "--restart"), "{}", printed(&fixture));
+}
+
 /// m1-11: a failed write of a report exits 2, and the work is done.
 #[cfg(target_os = "linux")]
 #[test]

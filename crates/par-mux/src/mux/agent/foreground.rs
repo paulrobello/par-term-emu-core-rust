@@ -393,6 +393,86 @@ fn is_shell_c_flag(arg: &str) -> bool {
     arg.len() >= 2 && arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')
 }
 
+/// Whether this process was started from a shell that reads commands, below
+/// the process `daemon`: something was typed. A broken chain of parents, or
+/// one holding only shells that run a command or a script, means not.
+pub fn started_at_a_shell(daemon: u32) -> bool {
+    ProcessTable::snapshot().is_some_and(|table| {
+        // `read_argv` leads with the executable path on macOS.
+        table.shell_above(
+            std::process::id() as i32,
+            daemon as i32,
+            usize::from(cfg!(target_os = "macos")),
+        )
+    })
+}
+
+impl ProcessTable {
+    fn shell_above(&self, pid: i32, daemon: i32, skip: usize) -> bool {
+        let parents: std::collections::HashMap<i32, i32> =
+            self.metas.iter().map(|m| (m.pid, m.ppid)).collect();
+        let mut visited = std::collections::HashSet::new();
+        let mut typed = false;
+        let mut current = pid;
+        while let Some(&parent) = parents.get(&current) {
+            if parent == daemon {
+                return typed;
+            }
+            if parent <= 1 || !visited.insert(parent) {
+                break;
+            }
+            typed |= self
+                .argv_of(parent)
+                .is_some_and(|argv| reads_commands(argv.get(skip..).unwrap_or_default()));
+            current = parent;
+        }
+        false
+    }
+}
+
+/// Whether `argv` is a shell reading commands from its terminal or stdin: no
+/// `-c` and no script operand.
+fn reads_commands(argv: &[String]) -> bool {
+    let Some((program, args)) = argv.split_first() else {
+        return false;
+    };
+    let name = program.rsplit('/').next().unwrap_or(program);
+    // A login shell is spelled `-bash`.
+    let name = name.trim_start_matches('-');
+    if ![
+        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "nu",
+    ]
+    .contains(&name)
+    {
+        return false;
+    }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-" => return true,
+            "--" => return args.next().is_none(),
+            "--rcfile" | "--init-file" | "-o" | "+o" | "-O" | "+O" => {
+                args.next();
+            }
+            long if long.starts_with("--") => {
+                if long.starts_with("--command") {
+                    return false;
+                }
+            }
+            flags if flags.starts_with('-') || flags.starts_with('+') => {
+                if is_shell_c_flag(flags) {
+                    return false;
+                }
+                if flags.contains('s') {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 // ---- Linux: /proc ----
 
 #[cfg(target_os = "linux")]
@@ -777,6 +857,50 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Option<Vec<String>> {
         Some(parts.iter().map(|p| p.to_string()).collect())
+    }
+
+    #[test]
+    fn only_a_shell_with_nothing_to_run_reads_commands() {
+        let reads = |words: &[&str]| super::reads_commands(&argv(words).unwrap());
+        for typed in [
+            &["sh"][..],
+            &["/bin/sh", "-i"],
+            &["-bash"],
+            &["/usr/bin/zsh", "-l", "-i"],
+            &["bash", "--rcfile", "/tmp/rc"],
+            &["bash", "-o", "vi"],
+            &["sh", "-s", "arg"],
+        ] {
+            assert!(reads(typed), "{typed:?}");
+        }
+        for run in [
+            &["bash", "-ic", "x"][..],
+            &["sh", "-c", "x"],
+            &["bash", "script.sh"],
+            &["sh", "--", "script.sh"],
+            &["fish", "--command=x"],
+            &["timeout", "60", "sh"],
+            &["setsid", "-w", "sh"],
+        ] {
+            assert!(!reads(run), "{run:?}");
+        }
+    }
+
+    #[test]
+    fn a_shell_above_counts_only_on_an_unbroken_chain() {
+        // Both argv shapes: with and without the macOS executable path.
+        for (skip, shell) in [(0, &["sh", "-i"][..]), (1, &["/bin/sh", "sh", "-i"])] {
+            let table = super::ProcessTable::with_fixed_argv(&[
+                (10, 1, argv(&["par-mux"])),
+                (20, 10, argv(shell)),
+                (30, 20, argv(&["par-mux"])),
+                (40, 1, argv(shell)),
+                (50, 40, argv(&["par-mux"])),
+            ]);
+            assert!(table.shell_above(30, 10, skip));
+            assert!(!table.shell_above(20, 10, skip), "the pane's own child");
+            assert!(!table.shell_above(50, 10, skip), "reparented away");
+        }
     }
 
     #[test]

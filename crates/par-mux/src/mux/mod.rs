@@ -31,6 +31,7 @@ pub mod events;
 pub(crate) mod fd_reserve;
 #[path = "agent/foreground.rs"]
 pub(crate) mod foreground;
+pub use foreground::started_at_a_shell;
 #[path = "agent/git_status.rs"]
 pub(crate) mod git_status;
 pub mod handshake;

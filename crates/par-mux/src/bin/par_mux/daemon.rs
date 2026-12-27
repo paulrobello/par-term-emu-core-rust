@@ -947,7 +947,10 @@ impl DaemonLaunch {
                 // Read before the stop and the fork: afterwards there is no
                 // daemon to ask and no chain of parents to walk.
                 self.daemon_env = daemon_environment(&self.path);
-                self.restore_pane = pane.filter(|_| runs_as_pane_command());
+                self.restore_pane = pane.filter(|&pane| {
+                    !at_capacity().is_some_and(par_mux::mux::started_at_a_shell)
+                        && !has_agent(&self.path, pane)
+                });
                 let log = daemon_log_path(&self.state_path, self.state_dir_pinned);
                 match hand_over(&log)? {
                     Handover::Caller(code) => return Ok(Some(code)),
@@ -1730,16 +1733,13 @@ fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
     }
 }
 
-/// Whether this process is the pane's own command rather than a job typed at
-/// its shell: a job-control shell gives each job its own process group.
+/// Whether the roster names an agent in `pane`: restarting the daemon must not
+/// cost an agent its pane.
 #[cfg(unix)]
-fn runs_as_pane_command() -> bool {
-    use std::os::fd::AsRawFd as _;
-    let Ok(tty) = std::fs::File::open("/dev/tty") else {
-        return false;
-    };
-    // SAFETY: `tty` is open, and getpgrp cannot fail.
-    unsafe { libc::tcgetsid(tty.as_raw_fd()) == libc::getpgrp() }
+fn has_agent(path: &std::path::Path, pane: u32) -> bool {
+    let row = format!("%{pane} ");
+    ask(path, "list-agents")
+        .is_ok_and(|reply| reply.ok && reply.body.iter().any(|line| line.starts_with(&row)))
 }
 
 /// Make the loaded `pane` come back as a plain shell. A pane an agent runs in
