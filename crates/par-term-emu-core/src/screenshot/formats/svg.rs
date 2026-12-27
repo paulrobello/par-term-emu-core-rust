@@ -116,8 +116,19 @@ pub fn encode(
                 }
             };
 
-            // Skip empty cells (spaces with default colors)
-            if cell.c == ' ' && is_default_color(&colors(cell, None, background).0) {
+            // Skip empty cells (spaces with default colors) and the second
+            // cell of a wide character, whose text the first one carries. A
+            // blank right after a wide character separates it from what
+            // follows, so it starts the next run.
+            let after_wide = col > 0
+                && grid
+                    .get(col - 1, row)
+                    .is_some_and(|c| c.flags.wide_char_spacer());
+            if cell.flags.wide_char_spacer()
+                || (!after_wide
+                    && cell.c == ' '
+                    && is_default_color(&colors(cell, None, background).0))
+            {
                 col += 1;
                 continue;
             }
@@ -160,6 +171,22 @@ pub fn encode(
                     }
                 }
                 col += 1;
+
+                // A viewer's glyph is not exactly two cells wide, so what
+                // follows a wide character gets an element at its own column.
+                // Concealed text is spaces, one per cell, and runs on.
+                if current.flags.wide_char() {
+                    if !current.flags.hidden() {
+                        break;
+                    }
+                    if grid
+                        .get(col, row)
+                        .is_some_and(|c| c.flags.wide_char_spacer())
+                    {
+                        run_text.push(' ');
+                        col += 1;
+                    }
+                }
             }
 
             // Skip if all spaces

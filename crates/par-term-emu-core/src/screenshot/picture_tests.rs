@@ -236,3 +236,47 @@ fn default_text_uses_the_default_foreground_and_reverse_swaps() {
         "{svg}"
     );
 }
+
+/// The `x` and the content of every text element.
+fn svg_texts(svg: &str) -> Vec<(f32, String)> {
+    svg.lines()
+        .filter_map(|line| line.strip_prefix(r#"<text x=""#))
+        .map(|line| {
+            let x = line.split('"').next().unwrap().parse().unwrap();
+            let text = &line[line.find('>').unwrap() + 1..line.rfind("</text>").unwrap()];
+            (x, text.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn svg_text_of_wide_characters_reads_like_the_screen() {
+    for line in [
+        "\u{4F60}\u{597D}",
+        "a\u{4F60}b",
+        "\u{1F600}x",
+        "a\u{4F60} b",
+        "e\u{301}\u{4F60}e\u{301}",
+    ] {
+        let term = term_with(line);
+        let texts = svg_texts(&svg_of(&term, ScreenshotConfig::default()));
+        let joined: String = texts.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(joined.trim_end(), line, "{texts:?}");
+    }
+}
+
+#[test]
+fn svg_text_after_a_wide_character_starts_at_its_own_column() {
+    let term = term_with("a\x1b[4m\u{4F60}\x1b[24mb");
+    let svg = svg_of(&term, ScreenshotConfig::default());
+    let char_width = 14.0f32 * 0.6;
+    let b = svg_texts(&svg)
+        .into_iter()
+        .find(|(_, t)| t.trim_end() == "b");
+    assert_eq!(b.map(|(x, _)| x), Some(3.0 * char_width), "{svg}");
+    assert!(svg.contains("class=\"underline\">\u{4F60}</text>"), "{svg}");
+    let hidden = term_with("\x1b[8m\u{4F60}\x1b[28mb");
+    let texts = svg_texts(&svg_of(&hidden, ScreenshotConfig::default()));
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!((texts[0].0, texts[0].1.trim_end()), (0.0, "  b"));
+}
