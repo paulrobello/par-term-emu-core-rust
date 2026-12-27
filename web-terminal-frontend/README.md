@@ -29,6 +29,10 @@ placements require a future overlay transport because xterm.js has no official
 Kitty image addon.
 
 
+### Keyboard protocols
+
+The page sends legacy key bytes whatever kitty keyboard flags or `modifyOtherKeys` a program has set, although the server's terminal answers the query for them. Keys such as Tab and Ctrl+I therefore arrive the same.
+
 ## Getting Started
 
 ### Prerequisites

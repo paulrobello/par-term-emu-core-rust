@@ -1858,6 +1858,8 @@ The bundled web frontend handles the size policy per viewer; the pane itself kee
 
 Phones apply the same deliberate-only rule to plain (non-mux) sessions: they open at the server's current size instead of resizing the PTY to the phone.
 
+**Keys.** The page sends legacy key bytes whatever kitty keyboard flags or `modifyOtherKeys` a program has set, although the server's terminal answers the query for them. Programs that use these protocols accept the legacy bytes, so what is lost is the difference between keys such as Tab and Ctrl+I.
+
 **Files.** A file dropped on the terminal, or pasted where the clipboard holds no text, is uploaded to the pane as the Upload button does (mux-backed sessions). One file is taken at a time. A file dropped elsewhere on the page does nothing.
 
 **Pastes.** The page does not send a paste over 256 KiB, the server's limit; it shows a notice with the size.
