@@ -372,6 +372,22 @@ fn render_mode_forward_delete_reaches_the_pane() {
     client
         .send(&format!("send-keys -t {pane} C-c"))
         .expect("stop cat");
+    // Input sent before the shell has the terminal back can be lost. Its
+    // prompt, whatever it says, follows the echoed ^C.
+    common::wait_daemon(
+        fixture.socket(),
+        &format!("capture-pane -t {pane}"),
+        |screen: &str| {
+            // The reply's `%end` line is framing, not pane output.
+            screen.rsplit_once("^C").is_some_and(|(_, after)| {
+                after
+                    .lines()
+                    .any(|line| !line.starts_with("%end ") && !line.trim().is_empty())
+            })
+        },
+        Duration::from_secs(10),
+        "the shell prompts again after ^C",
+    );
     client
         .send(&format!(
             "send-keys -t {pane} -l 'printf \"\\033[2J\\033[H\\033[>1uKITTY%sON\\n\" -; cat -v'"
