@@ -633,10 +633,12 @@ impl Grid {
     }
 
     /// Whether `col` of screen row `row` is directly after what was printed
-    /// there: its written part, or its last cell that is not blank.
+    /// there: its written part, its last cell that is not blank, or its last
+    /// character, with only coloured blanks behind it.
     fn follows_written_text(&self, col: usize, row: usize) -> bool {
-        self.row(row)
-            .is_some_and(|cells| col == self.row_used[row] || col == super::used_len(cells))
+        self.row(row).is_some_and(|cells| {
+            col == self.row_used[row] || col == super::used_len(cells) || col == text_end(cells)
+        })
     }
 
     /// The logical line screen row `row` is part of, by its index among the
@@ -787,6 +789,19 @@ fn place_in_line(line: &Line, width: usize, logical_col: usize) -> (usize, usize
         col += char_width;
     }
     (row, col + logical_col.saturating_sub(columns))
+}
+
+/// The column behind the last character of a screen row, by the rule of
+/// [`text_len`].
+fn text_end(cells: &[Cell]) -> usize {
+    cells
+        .iter()
+        .enumerate()
+        .rfind(|(_, cell)| {
+            !cell.flags.wide_char_spacer()
+                && (cell.c != ' ' || !cell.is_empty() || cell.has_combining_chars())
+        })
+        .map_or(0, |(col, cell)| col + cell.width())
 }
 
 /// How many leading cells of `line` are its text. The rest are blanks that

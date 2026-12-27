@@ -264,3 +264,41 @@ fn a_cursor_saved_on_the_alternate_screen_stays_where_it_was_saved() {
     term.process(b"\x1b8Z");
     assert_eq!(screen(term.active_grid()), ["xy", "", "", "", "   Z"]);
 }
+
+/// v2-04: blanks that carry only a colour are not what was written.
+#[test]
+fn an_exact_fit_on_a_coloured_row_keeps_the_last_character() {
+    let coloured = "\x1b[42m\x1b[2K";
+    for text in ["abcdefghij", "abcdefgh\u{4e16}"] {
+        for save in ["", "\x1b7\r\n\x1b8"] {
+            for cols in 8..=14 {
+                let run = |pre: &str| {
+                    let mut term = Terminal::with_scrollback(20, 5, 100);
+                    term.process(format!("{pre}{text}{save}").as_bytes());
+                    term.resize(cols, 5);
+                    if !save.is_empty() {
+                        term.process(b"\x1b8");
+                    }
+                    term.process(b"Q");
+                    term.grid().export_text_buffer().trim_end().to_string()
+                };
+                assert_eq!(
+                    run(coloured),
+                    run(""),
+                    "{text:?} {cols} columns, save {save:?}"
+                );
+            }
+        }
+    }
+}
+
+/// v2-04: a cursor moved past the text of a coloured row waits for no wrap.
+#[test]
+fn a_cursor_right_of_the_text_on_a_coloured_row_gets_no_pending_wrap() {
+    let mut term = Terminal::with_scrollback(20, 5, 100);
+    term.process(b"\x1b[42m\x1b[2Kabcdefgh\x1b[11G");
+    term.resize(11, 5);
+    assert!(!term.pending_wrap);
+    term.process(b"Q");
+    assert_eq!(screen(term.grid())[0], "abcdefgh  Q");
+}
