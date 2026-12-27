@@ -1243,3 +1243,85 @@ fn deep_png_and_tiff_images_stay_inside_the_decoder_bound() {
         }
     }
 }
+
+// --- frame edits cost their rectangle ---
+
+/// A terminal showing a `side`x`side` opaque black image with id 1.
+fn terminal_with_image(side: usize) -> Terminal {
+    let mut term = Terminal::new(80, 24);
+    let data = base64_of(&[0, 0, 0, 255].repeat(side * side));
+    term.process(format!("\x1b_Ga=T,i=1,q=2,C=1,s={side},v={side};{data}\x1b\\").as_bytes());
+    term
+}
+
+fn one_pixel_edit(x: usize) -> Vec<u8> {
+    format!("\x1b_Ga=f,i=1,r=1,x={x},s=1,v=1,q=2;/wAA/w==\x1b\\").into_bytes()
+}
+
+fn image_pixels(term: &Terminal) -> std::sync::Arc<Vec<u8>> {
+    term.graphics
+        .graphics_store
+        .get_kitty_image(1)
+        .expect("image 1")
+        .2
+}
+
+fn drain_decode_allowance(term: &Terminal) {
+    let budget = &term.output_budget.budget;
+    for bit in (0..40).rev() {
+        while budget.spend_pixels(1 << bit).is_ok() {}
+    }
+}
+
+#[test]
+fn frame_edits_keep_the_pixel_buffer() {
+    let mut term = terminal_with_image(64);
+    let data = image_pixels(&term).as_ptr();
+    for x in 0..400 {
+        term.process(&one_pixel_edit(x % 64));
+    }
+    let pixels = image_pixels(&term);
+    assert_eq!(pixels.as_ptr(), data);
+    assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+    let placed = &term.graphics.graphics_store.all_graphics()[0];
+    assert!(std::sync::Arc::ptr_eq(&placed.pixels, &pixels));
+}
+
+#[test]
+fn a_held_snapshot_keeps_its_pixels_over_an_edit() {
+    let mut term = terminal_with_image(4);
+    let snapshot = image_pixels(&term);
+    term.process(&one_pixel_edit(0));
+    assert_eq!(&snapshot[..4], &[0, 0, 0, 255]);
+    assert_eq!(&image_pixels(&term)[..4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn edits_after_scroll_off_copy_the_canvas_once() {
+    let mut term = terminal_with_image(1000);
+    term.process(&b"\r\n".repeat(600));
+    assert_eq!(term.graphics.graphics_store.scrollback_count(), 1);
+    drain_decode_allowance(&term);
+    term.process(&b"x\r\n".repeat(1000));
+    for x in 0..400 {
+        term.process(&one_pixel_edit(x));
+    }
+    assert_eq!(&image_pixels(&term)[399 * 4..400 * 4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn appended_canvases_spend_the_decode_allowance() {
+    let mut term = terminal_with_image(1000);
+    drain_decode_allowance(&term);
+    term.poll_events();
+    for _ in 0..10 {
+        term.process(b"\x1b_Ga=f,i=1,s=1,v=1;/wAA/w==\x1b\\");
+    }
+    let frames = term
+        .graphics
+        .graphics_store
+        .get_animation(1)
+        .map_or(1, |animation| animation.frame_count());
+    assert_eq!(frames, 1);
+    assert!(budget_events(&mut term) >= 1);
+}

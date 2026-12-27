@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use super::{AnimationFrame, GraphicsError, GraphicsStore};
+use super::{
+    spend_decode_allowance, AnimationFrame, GraphicsError, GraphicsStore, MAX_ANIMATION_FRAMES,
+};
 
 /// One `a=f` command: a rectangle of RGBA pixels for a frame of an image.
 #[derive(Debug)]
@@ -60,60 +62,71 @@ impl GraphicsStore {
                 )))
             }
         };
+        let appends = number > count;
         let whole = edit.x == 0 && edit.y == 0 && edit.width == width && edit.height == height;
-        let pixels = if whole && edit.replace {
-            edit.pixels
-        } else {
-            // An explicit c= that references no existing frame is an error
-            // (kitty replies EINVAL — its ENOENTs are reserved for missing
-            // image ids and a=c compose frames); without c= a new frame
-            // starts from the background-color canvas.
-            let start = if number <= count {
-                self.kitty_frame_pixels(image_id, number, &root)
-            } else {
-                match edit.base.filter(|base| *base >= 1 && *base <= count) {
-                    Some(base) => self.kitty_frame_pixels(image_id, base, &root),
-                    None if edit.base.is_some() => {
-                        return Err(GraphicsError::KittyError(format!(
-                            "Base frame {:?} does not exist",
-                            edit.base
-                        )))
-                    }
-                    None => None,
-                }
-            };
-            let mut canvas = match start {
-                Some(pixels) => pixels.as_ref().clone(),
-                None => edit.background.to_be_bytes().repeat(width * height),
-            };
-            compose(&mut canvas, width, height, &edit);
-            canvas
-        };
-        let pixels = Arc::new(pixels);
+        let replaces_frame = whole && edit.replace;
+        // An explicit c= that references no existing frame is an error
+        // (kitty replies EINVAL — its ENOENTs are reserved for missing
+        // image ids and a=c compose frames); without c= a new frame
+        // starts from the background-color canvas.
+        let base = edit.base.filter(|base| *base >= 1 && *base <= count);
+        if appends && !replaces_frame && base.is_none() && edit.base.is_some() {
+            return Err(GraphicsError::KittyError(format!(
+                "Base frame {:?} does not exist",
+                edit.base
+            )));
+        }
+        // A new frame the store would refuse is refused before it is built.
+        if appends && !self.admits_new_frame(image_id, width * height * 4) {
+            return Ok(());
+        }
 
-        if number == 1 {
-            self.shared_images
-                .insert(image_id, (width, height, pixels.clone()));
-            if let Some(frame) = self
-                .animations
-                .get_mut(&image_id)
-                .and_then(|animation| animation.frames.get_mut(&1))
-            {
-                frame.pixels = pixels.clone();
-            }
-            self.resync_kitty_entry(image_id);
-            self.sync_shared_budget();
+        // The pixels the image shows after the edit, when it is the current frame.
+        let pixels = if replaces_frame {
+            Some(Arc::new(edit.pixels))
+        } else if appends {
+            spend_decode_allowance(self.shared_budget().as_deref(), width * height)?;
+            let mut canvas =
+                match base.and_then(|base| self.kitty_frame_pixels(image_id, base, &root)) {
+                    Some(pixels) => pixels.as_ref().clone(),
+                    None => edit.background.to_be_bytes().repeat(width * height),
+                };
+            compose(&mut canvas, width, height, &edit);
+            Some(Arc::new(canvas))
         } else {
-            if !self.animations.contains_key(&image_id) {
-                // The root frame joins the animation, sharing the image's buffer (already
-                // counted against the store budget).
-                self.get_or_create_animation(image_id, 40)
-                    .add_frame(AnimationFrame::new_shared(1, root, width, height));
+            drop(root);
+            self.compose_in_place(image_id, number, width, height, &edit)?;
+            None
+        };
+
+        if let Some(pixels) = &pixels {
+            if number == 1 {
+                self.shared_images
+                    .insert(image_id, (width, height, pixels.clone()));
+                if let Some(frame) = self
+                    .animations
+                    .get_mut(&image_id)
+                    .and_then(|animation| animation.frames.get_mut(&1))
+                {
+                    frame.pixels = pixels.clone();
+                }
+                self.resync_kitty_entry(image_id);
+                self.sync_shared_budget();
+            } else {
+                if !self.animations.contains_key(&image_id) {
+                    // The root frame joins the animation, sharing the image's buffer
+                    // (already counted against the store budget).
+                    let Some((_, _, root)) = self.shared_images.get(&image_id).cloned() else {
+                        return Ok(());
+                    };
+                    self.get_or_create_animation(image_id, 40)
+                        .add_frame(AnimationFrame::new_shared(1, root, width, height));
+                }
+                self.add_animation_frame(
+                    image_id,
+                    AnimationFrame::new_shared(number, pixels.clone(), width, height),
+                );
             }
-            self.add_animation_frame(
-                image_id,
-                AnimationFrame::new_shared(number, pixels.clone(), width, height),
-            );
         }
         if let Some(gap) = edit.gap_ms.filter(|gap| *gap != 0) {
             self.set_kitty_frame_gap(image_id, number, gap.max(0) as u32);
@@ -123,8 +136,122 @@ impl GraphicsStore {
             .get(&image_id)
             .map_or(1, |animation| animation.current_frame);
         if current == number {
-            self.show_kitty_pixels(image_id, &pixels);
+            let shown = pixels.or_else(|| {
+                let (_, _, root) = self.shared_images.get(&image_id)?;
+                self.kitty_frame_pixels(image_id, number, root)
+            });
+            if let Some(shown) = shown {
+                self.show_kitty_pixels(image_id, &shown);
+            }
         }
+        Ok(())
+    }
+
+    /// Whether the frame cap and the store budget leave room for one more frame of
+    /// `bytes`, making the room. A refusal counts as a drop.
+    fn admits_new_frame(&mut self, image_id: u32, bytes: usize) -> bool {
+        let full = self
+            .animations
+            .get(&image_id)
+            .is_some_and(|animation| animation.frames.len() >= MAX_ANIMATION_FRAMES);
+        if !full && self.make_kitty_room(image_id, bytes) {
+            return true;
+        }
+        self.sync_shared_budget();
+        self.dropped_count += 1;
+        false
+    }
+
+    /// Compose an edit onto an existing frame's own buffer. Its holders in the store
+    /// (the image, the frame and the live placements) let go of it for the write, so
+    /// the canvas is copied only for a scrollback copy or a snapshot outside the
+    /// store, which keep the old pixels. Only the former is charged: a renderer that
+    /// holds a snapshot must not get a normal small-delta animation refused.
+    fn compose_in_place(
+        &mut self,
+        image_id: u32,
+        number: u32,
+        width: usize,
+        height: usize,
+        edit: &FrameEdit,
+    ) -> Result<(), GraphicsError> {
+        let Some(mut buffer) = self
+            .shared_images
+            .get(&image_id)
+            .and_then(|(_, _, root)| self.kitty_frame_pixels(image_id, number, root))
+        else {
+            return Ok(());
+        };
+        if self
+            .scrollback
+            .iter()
+            .any(|graphic| Arc::ptr_eq(&graphic.pixels, &buffer))
+        {
+            spend_decode_allowance(self.shared_budget().as_deref(), width * height)?;
+        }
+
+        self.settle_ledger();
+        let empty = Arc::new(Vec::new());
+        let ledger = &mut self.ledger;
+        let mut placed = Vec::new();
+        for (index, graphic) in self.placements.recorded().iter_mut().enumerate() {
+            if Arc::ptr_eq(&graphic.pixels, &buffer) {
+                ledger.unplace(&graphic.pixels);
+                graphic.pixels = empty.clone();
+                placed.push(index);
+            }
+        }
+        let mut is_image = false;
+        if let Some((_, _, pixels)) = self.shared_images.recorded().get_mut(&image_id) {
+            if Arc::ptr_eq(pixels, &buffer) {
+                ledger.release(pixels);
+                *pixels = empty.clone();
+                is_image = true;
+            }
+        }
+        let mut is_frame = false;
+        if let Some(frame) = self
+            .animations
+            .recorded()
+            .get_mut(&image_id)
+            .and_then(|animation| animation.frames.get_mut(&number))
+        {
+            if Arc::ptr_eq(&frame.pixels, &buffer) {
+                ledger.release(&frame.pixels);
+                frame.pixels = empty.clone();
+                is_frame = true;
+            }
+        }
+
+        compose(
+            Arc::make_mut(&mut buffer).as_mut_slice(),
+            width,
+            height,
+            edit,
+        );
+
+        for index in placed {
+            ledger.place(&buffer);
+            self.placements.recorded()[index].pixels = buffer.clone();
+        }
+        if is_image {
+            if let Some((_, _, pixels)) = self.shared_images.recorded().get_mut(&image_id) {
+                ledger.keep(&buffer);
+                *pixels = buffer.clone();
+            }
+        }
+        if is_frame {
+            if let Some(frame) = self
+                .animations
+                .recorded()
+                .get_mut(&image_id)
+                .and_then(|animation| animation.frames.get_mut(&number))
+            {
+                ledger.keep(&buffer);
+                frame.pixels = buffer;
+            }
+        }
+        self.sync_shared_budget();
         Ok(())
     }
 
