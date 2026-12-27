@@ -443,7 +443,14 @@ impl Terminal {
 
         let mut text = String::new();
         for row in start_row..=end_row {
-            let Some(line) = grid.row(row) else {
+            // A soft wrap is no line break, except in a block selection. The
+            // column a wide character left free there is no space.
+            let joins = sel.mode != SelectionMode::Block && grid.is_line_wrapped(row);
+            let line = match sel.mode {
+                SelectionMode::Block => grid.row(row),
+                _ => grid.row_without_pad(row),
+            };
+            let Some(line) = line else {
                 continue;
             };
             match sel.mode {
@@ -462,7 +469,7 @@ impl Terminal {
                     text.push_str(&crate::text_utils::cols_text(line, start_col, end_col));
                 }
             }
-            if row < end_row {
+            if row < end_row && !joins {
                 text.push('\n');
             }
         }

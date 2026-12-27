@@ -349,3 +349,36 @@ fn a_wide_character_at_the_wrap_adds_no_space_to_joined_text() {
     t.process("abcde\u{4e2d}f".as_bytes());
     assert_eq!(t.get_logical_lines()[0], "abcde\u{4e2d}f");
 }
+
+#[test]
+fn a_selection_over_a_soft_wrap_is_one_line() {
+    use crate::terminal::SelectionMode::{Block, Character, Line};
+    let select = |t: &mut Terminal, start, end, mode| {
+        t.set_selection(start, end, mode);
+        t.get_selected_text().unwrap()
+    };
+    let mut t = Terminal::new(10, 4);
+    t.process(b"https://example.org/a\r\nnext");
+    assert_eq!(
+        select(&mut t, (0, 0), (1, 2), Character),
+        "https://example.org/a"
+    );
+    assert_eq!(select(&mut t, (8, 0), (4, 1), Character), "exampl");
+    assert_eq!(
+        select(&mut t, (0, 2), (4, 3), Character),
+        "a         \nnext"
+    );
+    assert_eq!(
+        select(&mut t, (0, 0), (10, 2), Line),
+        "https://example.org/a         "
+    );
+    assert_eq!(select(&mut t, (0, 0), (3, 1), Block), "htt\namp");
+
+    // A space printed at the wrap stays; the room a wide character left does not.
+    let mut t = Terminal::new(6, 4);
+    t.process(b"hello world");
+    assert_eq!(select(&mut t, (0, 0), (5, 1), Character), "hello world");
+    let mut t = Terminal::new(6, 4);
+    t.process("abcde\u{4e2d}f".as_bytes());
+    assert_eq!(select(&mut t, (0, 0), (3, 1), Character), "abcde\u{4e2d}f");
+}

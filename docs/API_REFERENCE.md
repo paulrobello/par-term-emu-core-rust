@@ -1021,7 +1021,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 #### Selection Management
 - `set_selection(start: tuple[int, int], end: tuple[int, int], mode: str)`: Set text selection. `start`/`end` are `(col, row)` tuples. Mode: "character", "line", or "block" (required — no default)
 - `get_selection() -> Selection | None`: Get current selection
-- `get_selected_text() -> str | None`: Get text content of current selection
+- `get_selected_text() -> str | None`: Get text content of current selection. Character and line selections put no line break inside a soft-wrapped line; a block selection has one line per row
 - `clear_selection()`: Clear current selection
 - `select_word_at(col: int, row: int)`: Select word at position
 - `select_line(row: int)`: Select entire line
