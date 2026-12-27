@@ -72,7 +72,7 @@ if [[ -o interactive ]]; then
     par_term_emu_set_user_var() {
       local REPLY
       par_term_emu_strip_controls "$1"
-      printf "\033]1337;SetUserVar=%s=%s\007" "$REPLY" $(printf "%s" "$2" | base64 | tr -d '\n')
+      printf "\033]1337;SetUserVar=%s=%s\007" "$REPLY" "$(printf "%s" "$2" | base64 | tr -d '\n')"
     }
 
     # Users can write their own version of this function

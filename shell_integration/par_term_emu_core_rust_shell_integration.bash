@@ -351,7 +351,7 @@ fi
 function par_term_emu_set_user_var() {
   local __par_term_emu_clean
   __par_term_emu_strip_controls "$1" 2>/dev/null
-  printf '\033]1337;SetUserVar=%s=%s\007' "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
+  printf '\033]1337;SetUserVar=%s=%s\007' "$__par_term_emu_clean" "$(printf "%s" "$2" | base64 | tr -d '\n')"
 }
 
 # OSC 133 ; A - Mark prompt start

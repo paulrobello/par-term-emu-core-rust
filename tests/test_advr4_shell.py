@@ -73,3 +73,15 @@ def test_bash_marks_are_whole_under_xtrace(bash: str, tmp_path: Path) -> None:
 
     assert {b"1", b"5"} <= set(_marks(seen, b"D")), seen
     assert b"\x1b]1337;SetUserVar=k=dg==\x07" in seen, seen
+
+
+# f-09
+@pytest.mark.parametrize("shell", ALL_BASHES + ([ZSH] if ZSH else []))
+def test_user_var_is_not_split_on_ifs(shell: str, tmp_path: Path) -> None:
+    if shell.endswith("zsh"):
+        rc = _zsh_rc("setopt shwordsplit")
+    else:
+        rc = _bash_rc()
+    _, outs = _run(shell, tmp_path, rc, ["IFS=':='; par_term_emu_set_user_var k abcd"])
+
+    assert b"\x1b]1337;SetUserVar=k=YWJjZA==\x07" in outs[0], outs[0]
