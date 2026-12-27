@@ -507,7 +507,7 @@ See [ScreenshotConfig](#screenshotconfig) for the full list of constructor field
 
 ### Advanced Search and Regex
 
-- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern.
+- `regex_search(pattern: str, case_insensitive: bool = False, multiline: bool = True, include_scrollback: bool = True, max_matches: int = 0, reverse: bool = False) -> list[RegexMatch]`: Search terminal content using regex pattern. `max_matches=0` means unlimited. Raises `ValueError` for an invalid regex pattern. The pattern runs on whole logical lines, so a match can cross a soft wrap, and `^` and `$` mean the ends of a logical line, not of each row. A match belongs to the row it starts in: that row decides its order and whether `include_scrollback` admits it.
 - `get_regex_matches() -> list[RegexMatch]`: Get current regex matches
 - `clear_regex_matches()`: Clear regex match highlighting
 - `next_regex_match(from_row: int, from_col: int)`: Find the next regex match from a position
@@ -998,6 +998,9 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 - `detect_urls() -> list[DetectedItem]`: Detect URLs in the visible screen
 - `detect_file_paths() -> list[DetectedItem]`: Detect file paths in the visible screen
 - `detect_semantic_items() -> list[DetectedItem]`: Detect semantic items (URLs, paths, emails) in the visible screen
+
+The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one line. `row` and `col` are where an item starts, and `text` can be longer than the rest of that row, so `col + len(text)` is not a column on it. An item that starts in the scrollback and reaches the screen has its whole text at row 0, column 0. A line is followed at most 256 rows back into the scrollback. A line that a program breaks itself (tmux, editors) is not soft-wrapped and stays split.
+
 - `get_all_hyperlinks() -> list[str]`: Get all OSC 8 hyperlinks in terminal
 - `generate_color_palette(r: int, g: int, b: int, mode: str) -> ColorPalette`: Generate a color palette from a base color (e.g. `generate_color_palette(255, 0, 0, "complementary")`)
 - `color_distance(r1: int, g1: int, b1: int, r2: int, g2: int, b2: int) -> float`: Calculate color distance (Euclidean RGB; 0.0 = identical, ~441.7 = black vs. white)
@@ -1015,7 +1018,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 
 #### Text Extraction Utilities
 - `get_word_at(col: int, row: int, word_chars: str | None = None) -> str | None`: Extract word at cursor (default word_chars: "/-+\\~_.")
-- `get_url_at(col: int, row: int) -> str | None`: Detect and extract URL at cursor
+- `get_url_at(col: int, row: int) -> str | None`: Detect and extract URL at cursor. A wrapped URL is returned whole from any of its rows. `get_word_at` and `select_word` still stop at the end of the row.
 - `get_line_unwrapped(row: int) -> str | None`: Get full logical line following wrapping
 - `find_matching_bracket(col: int, row: int) -> tuple[int, int] | None`: Find matching bracket/parenthesis (supports (), [], {}, <>)
 - `select_semantic_region(col: int, row: int, delimiters: str) -> str | None`: Extract content between delimiters
@@ -1037,6 +1040,7 @@ The `user_var_changed` event dict contains: `name`, `value`, and `old_value` (`N
 ### Content Search
 
 - `search(query: str, case_sensitive: bool = False) -> list[SearchMatch]`: Search terminal content. `query` is a regular expression — escape metacharacters such as `.` or `(` to match them literally; an invalid pattern raises `RuntimeError`. **Note:** `search()` defaults to case-**insensitive** (`case_sensitive=False`), unlike `find_text()` which defaults to case-**sensitive** (`case_sensitive=True`).
+- Searches (`search`, `find_text`, `find_next`, `search_scrollback`) find text that crosses a soft wrap. Each match is reported once, at the row and column where it starts, so `col + length` can pass the end of the row. A match that starts in the scrollback and wraps onto the screen comes from `search_scrollback`, not from the screen searches.
 - `find_text(pattern: str, case_sensitive: bool = True) -> list[tuple[int, int]]`: Find all occurrences in visible screen
 - `find_next(pattern: str, from_col: int, from_row: int, case_sensitive: bool = True) -> tuple[int, int] | None`: Find next occurrence from position
 - `search_scrollback(query: str, case_sensitive: bool = False, max_lines: int | None = None) -> list[SearchMatch]`: Search the scrollback buffer. Returns `SearchMatch` objects with negative `row` indices for scrollback lines (-1 is the newest, just above the screen). `max_lines` searches the newest lines.
@@ -1654,9 +1658,9 @@ Detected semantic item (URL, file path, etc.).
 
 **Properties:**
 - `item_type: str`: Type of item ("url", "file_path", "email", etc.)
-- `text: str`: The detected value
-- `row: int`: Row position
-- `col: int`: Column position
+- `text: str`: The detected value, whole even when it wraps over several rows
+- `row: int`: Row where the item starts
+- `col: int`: Column where the item starts
 - `line_number: int | None`: Line number (if applicable)
 
 ### EscapeSequenceProfile
@@ -1871,8 +1875,8 @@ Regular expression match result.
 **Properties:**
 - `row: int`: Match start row. Negative for a scrollback match (-1 is just above the screen)
 - `col: int`: Match start screen column
-- `end_row: int`: Match end row, signed like `row`
-- `end_col: int`: Match end screen column
+- `end_row: int`: Match end row, signed like `row`. Greater than `row` when the match crosses a soft wrap
+- `end_col: int`: Screen column just past the match, on `end_row`. It can be smaller than `col` when the match wraps
 - `text: str`: Matched text
 - `captures: list[str]`: Regex capture groups
 
@@ -2110,7 +2114,7 @@ Text search match result.
 **Properties:**
 - `row: int`: Row index (negative for scrollback, 0+ for the visible screen)
 - `col: int`: Match start column
-- `length: int`: Length of the match
+- `length: int`: Length of the match in characters; `col + length` can pass the end of the row when the match wraps
 - `text: str`: Matched text
 
 ## Enumerations

@@ -389,3 +389,294 @@ fn rc102_typed_key_names_stay_text() {
         .collect();
     assert_eq!(replayed, b"enter|up|ctrl+c|word");
 }
+
+const URL: &str = "https://example.org/a/b?c=d";
+
+/// Position of the cell `offset` columns into unwrapped text.
+fn at(offset: usize, cols: usize) -> (usize, usize) {
+    (offset % cols, offset / cols)
+}
+
+/// v2-07: a URL reads the same at every width and from each of its cells.
+#[test]
+fn v207_wrapped_url_is_whole_at_every_width_and_cell() {
+    for cols in 5..=40 {
+        let t = term(cols, 12, &format!("see {URL} ok"));
+        for offset in 4..4 + URL.len() {
+            let (col, row) = at(offset, cols);
+            assert_eq!(
+                t.get_url_at(col, row).as_deref(),
+                Some(URL),
+                "{cols} columns, offset {offset}"
+            );
+        }
+        for offset in [3, 4 + URL.len()] {
+            let (col, row) = at(offset, cols);
+            assert_eq!(t.get_url_at(col, row), None, "{cols} columns");
+        }
+        let (col, row) = at(4, cols);
+        assert_eq!(
+            t.detect_urls(),
+            [DetectedItem::Url(URL.into(), col, row)],
+            "{cols} columns"
+        );
+    }
+}
+
+/// v2-07: a URL that begins in the history is read whole from the screen.
+#[test]
+fn v207_url_that_begins_in_the_history() {
+    let mut t = Terminal::with_scrollback(10, 3, 100);
+    t.process(format!("{URL}\r\n").as_bytes());
+    assert_eq!(t.get_url_at(0, 0).as_deref(), Some(URL));
+    assert_eq!(t.get_url_at(6, 1).as_deref(), Some(URL));
+    assert_eq!(t.detect_urls(), [DetectedItem::Url(URL.into(), 0, 0)]);
+    t.process(b"\r\n\r\n");
+    assert_eq!(t.detect_urls(), []);
+    assert_eq!(t.get_url_at(0, 0), None);
+}
+
+/// v2-07: the column a wide character left free at the wrap is not a space.
+#[test]
+fn v207_url_with_a_wide_character_at_the_wrap() {
+    let t = term(10, 4, "http://ab漢字 ok");
+    for (col, row) in [(0, 0), (9, 0), (0, 1), (3, 1)] {
+        assert_eq!(
+            t.get_url_at(col, row).as_deref(),
+            Some("http://ab漢字"),
+            "({col}, {row})"
+        );
+    }
+}
+
+/// `(kind, text, cells from the top left)` of each detected item.
+fn detected(t: &Terminal, cols: usize) -> Vec<(&'static str, String, usize)> {
+    let mut found: Vec<_> = t
+        .detect_semantic_items()
+        .into_iter()
+        .map(|item| match item {
+            DetectedItem::Url(s, c, r) => ("url", s, r * cols + c),
+            DetectedItem::FilePath(s, c, r, n) => ("path", format!("{s} {n:?}"), r * cols + c),
+            DetectedItem::GitHash(s, c, r) => ("hash", s, r * cols + c),
+            DetectedItem::IpAddress(s, c, r) => ("ip", s, r * cols + c),
+            DetectedItem::Email(s, c, r) => ("email", s, r * cols + c),
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// v2-07: paths, hashes, addresses and e-mails join wrapped rows too.
+#[test]
+fn v207_semantic_items_are_the_same_at_every_width() {
+    let line = "at /usr/lib/x.rs:12 10.0.0.1 me@host.example \
+                0123456789abcdef0123456789abcdef01234567 10.0.0.1";
+    let wide = detected(&term(200, 2, line), 200);
+    for (kind, text) in [
+        ("path", "/usr/lib/x.rs Some(12)"),
+        ("ip", "10.0.0.1"),
+        ("email", "me@host.example"),
+        ("hash", "0123456789abcdef0123456789abcdef01234567"),
+    ] {
+        assert!(wide.iter().any(|i| i.0 == kind && i.1 == text), "{wide:?}");
+    }
+    let ips: Vec<usize> = wide.iter().filter(|i| i.0 == "ip").map(|i| i.2).collect();
+    assert_eq!(ips, [20, line.rfind("10.").unwrap()]);
+    for cols in 5..=60 {
+        assert_eq!(
+            detected(&term(cols, 40, line), cols),
+            wide,
+            "{cols} columns"
+        );
+    }
+}
+
+/// v2-08: regex and plain search see a wrapped line as one line.
+#[test]
+fn v208_search_is_the_same_at_every_width() {
+    let line = "see needle-hay ok Needle-HAY end";
+    for cols in 3..=40 {
+        let mut t = term(cols, 16, line);
+        let flat = |row: usize, col: usize| row * cols + col;
+        for case_insensitive in [false, true] {
+            let options = RegexSearchOptions {
+                case_insensitive,
+                ..Default::default()
+            };
+            let found: Vec<_> = t
+                .regex_search("needle-hay", options)
+                .unwrap()
+                .into_iter()
+                .map(|m| (flat(m.row, m.col), m.end_row, m.end_col, m.length))
+                .collect();
+            let starts: &[usize] = if case_insensitive { &[4, 18] } else { &[4] };
+            let expected: Vec<_> = starts
+                .iter()
+                .map(|&s| (s, (s + 9) / cols, (s + 9) % cols + 1, 10))
+                .collect();
+            assert_eq!(found, expected, "{cols} columns");
+
+            let found: Vec<_> = t
+                .search_text("needle-hay", !case_insensitive)
+                .into_iter()
+                .map(|m| (flat(m.row as usize, m.col), m.text))
+                .collect();
+            let expected: Vec<_> = starts
+                .iter()
+                .map(|&s| (s, line[s..s + 10].to_string()))
+                .collect();
+            assert_eq!(found, expected, "{cols} columns");
+        }
+        for anchored in ["^see", "end"] {
+            let found = t
+                .regex_search(anchored, RegexSearchOptions::default())
+                .unwrap();
+            assert_eq!(found.len(), 1, "{anchored} at {cols} columns");
+        }
+        let starts = t.regex_search("^", RegexSearchOptions::default()).unwrap();
+        assert_eq!(
+            (starts.len(), starts[0].row),
+            (1 + 16 - line.len().div_ceil(cols), 0)
+        );
+    }
+}
+
+/// v2-08: across the history border each match is reported once, at the row
+/// of its first character.
+#[test]
+fn v208_search_across_the_history_border() {
+    for cols in 3..=20 {
+        let mut t = Terminal::with_scrollback(cols, 2, 1000);
+        t.process(b"xx needle-hay yy\r\naaaaaaaaaaa\r\nneedle-hay");
+        let history = t.grid().scrollback_len() as isize;
+        for (needle, count) in [("needle-hay", 2), ("aa", 5)] {
+            let mut plain: Vec<(isize, usize)> = t
+                .search_scrollback(needle, true, None)
+                .iter()
+                .chain(&t.search_text(needle, true))
+                .map(|m| (m.row, m.col))
+                .collect();
+            plain.sort_unstable();
+            let regex: Vec<(isize, usize)> = t
+                .regex_search(needle, RegexSearchOptions::default())
+                .unwrap()
+                .iter()
+                .map(|m| (m.row as isize, m.col))
+                .collect();
+            assert_eq!(regex.len(), count, "{needle} at {cols} columns");
+            assert_eq!(plain, regex, "{needle} at {cols} columns");
+            assert!(regex.iter().all(|&(row, _)| row >= -history));
+
+            let screen_only = RegexSearchOptions {
+                include_scrollback: false,
+                ..Default::default()
+            };
+            let screen = t.regex_search(needle, screen_only).unwrap();
+            assert_eq!(
+                screen.len(),
+                regex.iter().filter(|m| m.0 >= 0).count(),
+                "{needle} at {cols} columns"
+            );
+        }
+    }
+}
+
+/// v2-08: order, `reverse`, `max_matches` and `max_lines` go by the start row.
+#[test]
+fn v208_order_and_limits_go_by_the_start_row() {
+    let mut t = Terminal::with_scrollback(4, 1, 100);
+    t.process(b"a1a2a3a4a5\r\nz");
+    // History rows -3 "a1a2", -2 "a3a4", -1 "a5"; the screen is "z".
+    let rows = |m: Vec<crate::terminal::SearchMatch>| -> Vec<(isize, usize)> {
+        m.iter().map(|m| (m.row, m.col)).collect()
+    };
+    assert_eq!(
+        rows(t.search_scrollback("a", true, None)),
+        [(-1, 0), (-2, 0), (-2, 2), (-3, 0), (-3, 2)]
+    );
+    assert_eq!(
+        rows(t.search_scrollback("a", true, Some(2))),
+        [(-1, 0), (-2, 0), (-2, 2)]
+    );
+    // Starts in row -2, ends in row -1.
+    assert_eq!(rows(t.search_scrollback("a4a5", true, Some(1))), []);
+    assert_eq!(rows(t.search_scrollback("a4a5", true, Some(2))), [(-2, 2)]);
+    let options = RegexSearchOptions {
+        reverse: true,
+        max_matches: 3,
+        ..Default::default()
+    };
+    let found: Vec<String> = t
+        .regex_search(r"a\d", options)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(found, ["a5", "a4", "a3"]);
+}
+
+/// v2-08: a wide character that did not fit does not split the text.
+#[test]
+fn v208_search_with_a_wide_character_at_the_wrap() {
+    let mut t = term(4, 4, "abc漢字def");
+    let m = &t
+        .regex_search("abc漢", RegexSearchOptions::default())
+        .unwrap()[0];
+    assert_eq!((m.row, m.col, m.end_row, m.end_col), (0, 0, 1, 2));
+    assert_eq!(t.search_text("ABC漢字d", false)[0].text, "abc漢字d");
+}
+
+/// v2-08: the alternate screen never continues the primary history.
+#[test]
+fn v208_alternate_screen_does_not_join_the_history() {
+    let mut t = Terminal::with_scrollback(4, 2, 100);
+    t.process(b"abcdefghij\x1b[?1049h\x1b[Hklmn");
+    assert_eq!(t.search_text("klmn", true)[0].row, 0);
+    assert!(t.search_text("dklmn", true).is_empty());
+    assert!(t.search_scrollback("dklmn", true, None).is_empty());
+    assert_eq!(t.search_scrollback("cdef", true, None)[0].row, -1);
+}
+
+/// v2-11: a character that arrived in two writes stays one character.
+#[test]
+fn v211_split_characters_reach_the_macro_whole() {
+    use crate::macros::MacroEvent;
+    use crate::terminal::macros::MacroEngine;
+    let emoji = "😀".as_bytes();
+    let convert = |chunks: &[(u64, bool, &[u8])]| {
+        let mut t = Terminal::new(80, 24);
+        t.start_recording(None);
+        for &(_, input, data) in chunks {
+            if input {
+                t.record_input(data);
+            } else {
+                t.record_output(data);
+            }
+        }
+        let mut session = t.stop_recording().unwrap();
+        for (event, &(timestamp, ..)) in session.events.iter_mut().zip(chunks) {
+            event.timestamp = timestamp;
+        }
+        MacroEngine::recording_to_macro(&t, &session, "m".to_string())
+    };
+    let shape = |m: &crate::macros::Macro| -> Vec<String> {
+        m.events
+            .iter()
+            .map(|e| match e {
+                MacroEvent::KeyPress { key, .. } => key.clone(),
+                MacroEvent::Delay { duration, .. } => format!("+{duration}"),
+                MacroEvent::Screenshot { .. } => "shot".into(),
+            })
+            .collect()
+    };
+    for split in 1..emoji.len() {
+        let m = convert(&[
+            (10, true, &emoji[..split]),
+            (20, false, b"echo"),
+            (30, true, &emoji[split..]),
+        ]);
+        assert_eq!(shape(&m), ["+30", "😀"], "split at {split}");
+    }
+    let m = convert(&[(10, true, b"a\xf0\x9f"), (40, false, b"x")]);
+    assert_eq!(shape(&m), ["+10", "a", "\u{fffd}"]);
+}

@@ -312,8 +312,10 @@ pub struct MacroPlayback {
     macro_data: Macro,
     /// Current event index
     current_index: usize,
-    /// Playback start time, on the monotonic clock
+    /// When playback started or the speed last changed, on the monotonic clock
     start_time: Instant,
+    /// Macro time in milliseconds played before `start_time`
+    played_ms: f64,
     /// Speed multiplier (1.0 = normal, 2.0 = double speed, 0.5 = half speed)
     speed: f64,
     /// Whether playback is paused
@@ -331,6 +333,7 @@ impl MacroPlayback {
             macro_data,
             current_index: 0,
             start_time: Instant::now(),
+            played_ms: 0.0,
             speed: 1.0,
             paused: false,
             paused_time: Duration::ZERO,
@@ -347,17 +350,17 @@ impl MacroPlayback {
 
     /// Get the next event that should be executed now, if any
     pub fn next_event(&mut self) -> Option<MacroEvent> {
+        self.next_event_at(Instant::now())
+    }
+
+    fn next_event_at(&mut self, now: Instant) -> Option<MacroEvent> {
         if self.paused || self.current_index >= self.macro_data.events.len() {
             return None;
         }
 
-        let elapsed = self
-            .start_time
-            .elapsed()
-            .saturating_sub(self.paused_time)
-            .as_millis() as u64;
+        let elapsed = self.running_time(now).as_millis() as u64;
         let event = &self.macro_data.events[self.current_index];
-        let event_time = (event.timestamp() as f64 / self.speed) as u64;
+        let event_time = ((event.timestamp() as f64 - self.played_ms) / self.speed) as u64;
 
         if elapsed >= event_time {
             let event = event.clone();
@@ -368,19 +371,33 @@ impl MacroPlayback {
         }
     }
 
+    /// Time since `start_time`, less the finished pauses.
+    fn running_time(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.start_time)
+            .saturating_sub(self.paused_time)
+    }
+
     /// Pause playback
     pub fn pause(&mut self) {
+        self.pause_at(Instant::now());
+    }
+
+    fn pause_at(&mut self, now: Instant) {
         if !self.paused {
             self.paused = true;
-            self.pause_start = Some(Instant::now());
+            self.pause_start = Some(now);
         }
     }
 
     /// Resume playback
     pub fn resume(&mut self) {
+        self.resume_at(Instant::now());
+    }
+
+    fn resume_at(&mut self, now: Instant) {
         if self.paused {
             if let Some(pause_start) = self.pause_start {
-                self.paused_time += pause_start.elapsed();
+                self.paused_time += now.saturating_duration_since(pause_start);
             }
             self.paused = false;
             self.pause_start = None;
@@ -388,10 +405,25 @@ impl MacroPlayback {
     }
 
     /// Set playback speed, clamped to 0.1x-10x. NaN keeps the current speed.
+    /// The new speed applies to what is left to play.
     pub fn set_speed(&mut self, speed: f64) {
-        if !speed.is_nan() {
-            self.speed = speed.clamp(0.1, 10.0);
+        self.set_speed_at(speed, Instant::now());
+    }
+
+    fn set_speed_at(&mut self, speed: f64, now: Instant) {
+        if speed.is_nan() || speed.clamp(0.1, 10.0) == self.speed {
+            return;
         }
+        // A running pause is not in `paused_time` yet: stop counting where it began.
+        let until = self.pause_start.unwrap_or(now);
+        let played = self.running_time(until).as_secs_f64() * 1000.0 * self.speed;
+        // `with_speed` does not clamp, so the product can be NaN or negative.
+        if played > 0.0 {
+            self.played_ms += played;
+        }
+        self.start_time = until;
+        self.paused_time = Duration::ZERO;
+        self.speed = speed.clamp(0.1, 10.0);
     }
 
     /// Check if playback is finished
@@ -424,6 +456,78 @@ mod tests {
         let mut playback = MacroPlayback::with_speed(Macro::new("m"), 2.0);
         playback.set_speed(f64::NAN);
         assert_eq!(playback.speed, 2.0);
+    }
+
+    /// Keys due at 100 ms, 200 ms, ... 3000 ms of macro time.
+    fn paced() -> Macro {
+        let mut m = Macro::new("paced");
+        for _ in 0..30 {
+            m.add_delay(100).add_key("a");
+        }
+        m
+    }
+
+    /// Keys typed so far, after taking every event due `ms` after `start`.
+    fn keys_at(playback: &mut MacroPlayback, start: Instant, ms: u64) -> usize {
+        while playback
+            .next_event_at(start + Duration::from_millis(ms))
+            .is_some()
+        {}
+        playback.macro_data.events[..playback.current_index]
+            .iter()
+            .filter(|e| matches!(e, MacroEvent::KeyPress { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_faster_speed_applies_from_the_change() {
+        let mut p = MacroPlayback::new(paced());
+        let t0 = p.start_time;
+        assert_eq!(keys_at(&mut p, t0, 1000), 10);
+        p.set_speed_at(10.0, t0 + Duration::from_millis(1000));
+        assert_eq!(keys_at(&mut p, t0, 1000), 10);
+        assert_eq!(keys_at(&mut p, t0, 1050), 15);
+    }
+
+    #[test]
+    fn a_slower_speed_applies_from_the_change() {
+        let mut p = MacroPlayback::new(paced());
+        let t0 = p.start_time;
+        assert_eq!(keys_at(&mut p, t0, 1000), 10);
+        p.set_speed_at(0.5, t0 + Duration::from_millis(1000));
+        assert_eq!(keys_at(&mut p, t0, 1200), 11);
+    }
+
+    #[test]
+    fn two_speed_changes_keep_the_time_played() {
+        let mut p = MacroPlayback::new(paced());
+        let t0 = p.start_time;
+        p.set_speed_at(10.0, t0 + Duration::from_millis(1000));
+        p.set_speed_at(1.0, t0 + Duration::from_millis(1100));
+        assert_eq!(keys_at(&mut p, t0, 1100), 20);
+        assert_eq!(keys_at(&mut p, t0, 1200), 21);
+    }
+
+    #[test]
+    fn a_speed_change_while_paused_plays_no_paused_time() {
+        let mut p = MacroPlayback::new(paced());
+        let t0 = p.start_time;
+        p.pause_at(t0 + Duration::from_millis(1000));
+        p.set_speed_at(10.0, t0 + Duration::from_millis(5000));
+        p.resume_at(t0 + Duration::from_millis(6000));
+        assert_eq!(keys_at(&mut p, t0, 6000), 10);
+        assert_eq!(keys_at(&mut p, t0, 6050), 15);
+    }
+
+    #[test]
+    fn setting_the_same_speed_changes_nothing() {
+        let mut p = MacroPlayback::with_speed(paced(), 3.0);
+        let t0 = p.start_time;
+        for ms in [1, 34, 67] {
+            p.set_speed_at(3.0, t0 + Duration::from_millis(ms));
+        }
+        assert_eq!(keys_at(&mut p, t0, 99), 2);
+        assert_eq!(keys_at(&mut p, t0, 100), 3);
     }
 
     #[test]
