@@ -1422,15 +1422,15 @@ A relative placement moves with its parent and is deleted with it, and placing i
 
 **Unicode Placeholders:**
 - Virtual placements (`U=1`) create template images stored but not displayed
-- Terminal automatically inserts U+10EEEE placeholder characters into grid
+- The program prints the U+10EEEE placeholder cells itself; the terminal inserts none
 - Metadata encoded in cell colors and combining characters:
   - Foreground RGB: image_id (lower 24 bits)
   - Underline RGB: placement_id (full 24 bits)
   - Diacritics (combining characters): row/column position and MSB of image_id
-    - First diacritic: row (0-63)
-    - Second diacritic: column (0-63)
-    - Third diacritic: MSB of image_id (0-63, optional)
-- Diacritics use special Unicode combining marks (64 different marks for values 0-63)
+    - First diacritic: row (0-296)
+    - Second diacritic: column (0-296)
+    - Third diacritic: MSB of image_id (0-255, optional)
+- Diacritics use special Unicode combining marks (297 different marks for values 0-296)
 - Enables inline image display in text flow with inheritance optimization
 - Frontend looks up virtual placement using encoded IDs
 - See `crates/par-term-emu-core/src/graphics/placeholder.rs` for encoding/decoding implementation

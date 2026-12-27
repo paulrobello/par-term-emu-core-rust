@@ -445,7 +445,7 @@ Multi-protocol graphics support: Sixel (DCS), iTerm2 Inline Images (OSC 1337), a
 - **Kitty** (APC G): Advanced graphics protocol with image reuse, animation, zlib compression (`o=z`), and Unicode placeholders
 
 **Unicode Placeholders** (Kitty Protocol):
-- Virtual placements (`U=1`) insert U+10EEEE placeholder characters in grid
+- The program prints U+10EEEE placeholder cells for a virtual placement (`U=1`); the terminal inserts none
 - Metadata encoded in cell colors (image_id in foreground, placement_id in underline)
 - Frontend detects placeholders and renders corresponding virtual placement
 - Enables inline image display within text flow

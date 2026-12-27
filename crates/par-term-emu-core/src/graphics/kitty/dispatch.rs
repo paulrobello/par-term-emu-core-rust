@@ -258,7 +258,7 @@ impl KittyParser {
             graphic.is_virtual = true;
             store.add_virtual_placement(graphic);
 
-            // Return virtual placement info for placeholder insertion
+            // Nothing is written to the grid: the program prints the cells
             return Ok(KittyGraphicResult::VirtualPlacement {
                 image_id,
                 placement_id,
@@ -360,7 +360,7 @@ impl KittyParser {
                 graphic.was_compressed = compressed;
                 store.add_virtual_placement(graphic);
 
-                // Return virtual placement info for placeholder insertion
+                // Nothing is written to the grid: the program prints the cells
                 Ok(KittyGraphicResult::VirtualPlacement {
                     image_id,
                     placement_id,

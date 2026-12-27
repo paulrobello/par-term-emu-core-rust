@@ -235,7 +235,7 @@ pub enum KittyDeleteTarget {
 pub enum KittyGraphicResult {
     /// A regular graphic that should be displayed
     Graphic(TerminalGraphic),
-    /// A virtual placement - insert Unicode placeholders into grid
+    /// A virtual placement; the program prints its placeholder cells itself
     VirtualPlacement {
         /// Kitty image id.
         image_id: u32,

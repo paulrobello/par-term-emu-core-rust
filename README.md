@@ -173,7 +173,7 @@ Every other release is documented in [CHANGELOG.md](CHANGELOG.md).
 - **Sixel Graphics** - DEC VT340 compatible bitmap graphics with half-block rendering
 - **iTerm2 Inline Images** - OSC 1337 protocol for PNG, JPEG, GIF images
 - **Kitty Graphics Protocol** - APC G protocol with image reuse, animations, zlib compression (`o=z`), and advanced placement; the `t=f`/`t=t` file media is security-gated (`set_allow_file_media`, default allows only spec-named `*tty-graphics-protocol*` temp files, deleted only after decoding)
-- **Unicode Placeholders** - Virtual placements insert U+10EEEE characters for inline image display
+- **Unicode Placeholders** - The program prints U+10EEEE cells that show a virtual (`U=1`) placement inside the text
 - **Unified Graphics Store** - Protocol-agnostic storage with scrollback support
 - **Animation Support** - Frame-based animations with timing and composition control
 - **Resource Management** - Configurable memory limits and graphics dropped tracking
