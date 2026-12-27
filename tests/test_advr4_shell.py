@@ -222,3 +222,42 @@ def test_bash_printing_debug_trap_under_functrace(
     assert ran.count(b"DBG:") == 1 and b"DBG:echo hi\r\n" in ran, ran
     for osc in re.findall(rb"\x1b\][^\x07]*\x07", start + b"".join(outs)):
         assert b"DBG:" not in osc, osc
+
+
+# f-15
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("opts", ["", "set -T"])
+def test_bash_debug_trap_skips_the_integration(
+    bash: str, opts: str, tmp_path: Path
+) -> None:
+    hook = (
+        "mine() { :; }\nPROMPT_COMMAND=mine\n"
+        'hook() { printf "%s|%s|%s\\n" "$1" "$2" "$BASH_COMMAND" >>"$HOME/log"; }\n'
+        f'{opts}\ntrap \'hook "$?" "$_"\' DEBUG'
+    )
+    _run(bash, tmp_path, _bash_rc(hook), [": >$HOME/log", "false", ": x", "true"])
+
+    log = (tmp_path / "log").read_text().splitlines()
+    commands = [line.split("|", 2)[2] for line in log]
+    ours = [c for c in commands if re.match(r"(__bp_|__par_term_emu_|par_term_)", c)]
+    assert not ours, log
+    assert any(line.endswith("|true") and "|x|" in line for line in log), log
+    assert "mine" in commands, log
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_debug_trap_sees_status_and_last_argument(
+    bash: str, tmp_path: Path
+) -> None:
+    hook = 'trap \'printf "%s|%s|%s\\n" "$?" "$_" "$BASH_COMMAND" >>"$HOME/log"\' DEBUG'
+    _, outs = _run(
+        bash,
+        tmp_path,
+        _bash_rc(hook),
+        [": a-arg; false", ': last-arg; echo "U=$_"'],
+    )
+
+    log = (tmp_path / "log").read_text().splitlines()
+    assert "0|a-arg|false" in log, log
+    assert any(x.endswith('|last-arg|echo "U=$_"') for x in log), log
+    assert b"U=last-arg\r\n" in outs[1], outs[1]

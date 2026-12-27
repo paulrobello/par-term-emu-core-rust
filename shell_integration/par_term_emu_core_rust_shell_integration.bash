@@ -292,9 +292,9 @@ __bp_preexec_invoke_exec() {
     done
 }
 
-# Restores the $? and $_ a chained DEBUG trap would have seen on its own
+# Restores the $? a chained DEBUG trap would have seen on its own. The caller
+# passes $_ last, which restores that too.
 __bp_trap_enter() {
-    __bp_trap_last_arg="$2"
     return "$1"
 }
 
@@ -311,8 +311,16 @@ __bp_install_trap() {
     [[ "${__bp_saved_trap-}" == "trap -- "* ]] || __bp_saved_trap=""
     eval "set -- $__bp_saved_trap"
     if [[ -n "${3-}" && "${3-}" != - ]]; then
-        # `&& :` keeps a failed status from firing the ERR trap or errexit
-        ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
+        # The user's trap is for their commands, not for ours. Plain globs:
+        # @( ) needs extglob on 3.2. `&& :` keeps a failed status from firing
+        # the ERR trap or errexit.
+        local gate='' prefix
+        for prefix in __bp_ __par_term_emu_ par_term_emu_; do
+            gate+=" && \"\${FUNCNAME[0]-}\" != $prefix* && \"\$BASH_COMMAND\" != $prefix*"
+        done
+        ours='__bp_trap_status="$?" __bp_trap_arg="$_"'$'\n'"if [[ ${gate# && } ]]; then"$'\n'
+        ours+='__bp_trap_enter "$__bp_trap_status" "$__bp_trap_arg" && : "$__bp_trap_arg"'$'\n'"$3"$'\n'
+        ours+='fi'$'\n''__bp_preexec_invoke_exec "$__bp_trap_arg"'
     fi
     unset __bp_saved_trap
     __bp_trap_installed="yes"
