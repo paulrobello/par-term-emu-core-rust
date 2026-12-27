@@ -858,6 +858,32 @@ impl ColorThemeState {
     }
 }
 
+impl ColorThemeState {
+    /// The colour a pen takes for "the default foreground" (SGR 0, 39,
+    /// DECALN). While the default is the host's, this is the marker an
+    /// unstyled cell carries, so the pen and what it writes follow a later
+    /// change. A program's own OSC 10 value is stored as itself: embedders
+    /// that configure no default read it from the cell.
+    pub(crate) fn pen_fg(&self) -> Color {
+        let marker = Color::Named(NamedColor::White);
+        if self.default_fg == self.configured_fg.unwrap_or(marker) {
+            marker
+        } else {
+            self.default_fg
+        }
+    }
+
+    /// [`Self::pen_fg`] for the background (SGR 0, 49, DECALN; OSC 11).
+    pub(crate) fn pen_bg(&self) -> Color {
+        let marker = Color::Named(NamedColor::Black);
+        if self.default_bg == self.configured_bg.unwrap_or(marker) {
+            marker
+        } else {
+            self.default_bg
+        }
+    }
+}
+
 impl Default for ColorThemeState {
     fn default() -> Self {
         Self {

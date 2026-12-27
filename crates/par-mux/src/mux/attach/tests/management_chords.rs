@@ -10,14 +10,13 @@ use super::*;
 fn split_right_chord_sends_split_window_and_lands_on_the_new_pane() {
     let (rx, mut session) = management_session("split-h");
     assert!(!session.route_bytes(&[0x02, b'%']));
-    let lines = recorded(&rx, 6);
+    let lines = recorded(&rx, 5);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
         vec![
             "version",
             "list-commands",
-            "set-client-colors",
             "refresh-client",
             "split-window",
             "select-pane",
@@ -25,11 +24,11 @@ fn split_right_chord_sends_split_window_and_lands_on_the_new_pane() {
         "the chord then the landing: {lines:?}"
     );
     assert_eq!(
-        lines[4].1, "split-window -t %0 -h",
+        lines[3].1, "split-window -t %0 -h",
         "the split targets the FOCUSED pane with -h: {lines:?}"
     );
     assert_eq!(
-        lines[5].1, "select-pane -t %1",
+        lines[4].1, "select-pane -t %1",
         "the pump followed the new pane from the reply: {lines:?}"
     );
     // Forwarding follows the landing: the switch contract's resync
@@ -49,12 +48,12 @@ fn split_right_chord_sends_split_window_and_lands_on_the_new_pane() {
 fn split_down_chord_sends_the_vertical_split_spelling() {
     let (rx, mut session) = management_session("split-v");
     assert!(!session.route_bytes(&[0x02, b'"']));
-    let lines = recorded(&rx, 6);
+    let lines = recorded(&rx, 5);
     assert_eq!(
-        lines[4].1, "split-window -t %0",
+        lines[3].1, "split-window -t %0",
         "the default direction rides bare (below): {lines:?}"
     );
-    assert_eq!(lines[5].1, "select-pane -t %1", "lands on the new pane");
+    assert_eq!(lines[4].1, "select-pane -t %1", "lands on the new pane");
 }
 
 /// prefix x: `kill-pane -t %0` rides the wire and the pump follows
@@ -63,14 +62,13 @@ fn split_down_chord_sends_the_vertical_split_spelling() {
 fn kill_chord_sends_kill_pane_and_lands_on_the_survivor() {
     let (rx, mut session) = management_session("kill");
     assert!(!session.route_bytes(&[0x02, b'x']));
-    let lines = recorded(&rx, 7);
+    let lines = recorded(&rx, 6);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
         vec![
             "version",
             "list-commands",
-            "set-client-colors",
             "refresh-client",
             "kill-pane",
             "list-panes",
@@ -78,13 +76,13 @@ fn kill_chord_sends_kill_pane_and_lands_on_the_survivor() {
         ],
         "kill, survivor lookup, landing: {lines:?}"
     );
-    assert_eq!(lines[4].1, "kill-pane -t %0");
+    assert_eq!(lines[3].1, "kill-pane -t %0");
     assert_eq!(
-        lines[5].1, "list-panes -t @0",
+        lines[4].1, "list-panes -t @0",
         "the survivor query targets the focused pane's window: {lines:?}"
     );
     assert_eq!(
-        lines[6].1, "select-pane -t %1",
+        lines[5].1, "select-pane -t %1",
         "the *-marked survivor wins the landing: {lines:?}"
     );
 }
@@ -202,14 +200,13 @@ fn kill_of_the_last_pane_engages_the_dead_guard() {
 fn new_window_chord_follows_the_new_windows_active_pane() {
     let (rx, mut session) = management_session("newwin");
     assert!(!session.route_bytes(&[0x02, b'c']));
-    let lines = recorded(&rx, 7);
+    let lines = recorded(&rx, 6);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
         vec![
             "version",
             "list-commands",
-            "set-client-colors",
             "refresh-client",
             "new-window",
             "switch-client",
@@ -217,16 +214,16 @@ fn new_window_chord_follows_the_new_windows_active_pane() {
         ],
         "new-window, landing, active-pane lookup: {lines:?}"
     );
-    assert_eq!(lines[4].1, "new-window -t $0");
+    assert_eq!(lines[3].1, "new-window -t $0");
     assert_eq!(
-        lines[5].1, "switch-client -t @1",
+        lines[4].1, "switch-client -t @1",
         "the fresh window: {lines:?}"
     );
     // The active-pane lookup ran against the NEW window (its marked
     // pane %1 from the scripted table), and the Session's window
     // tracks it — the next switch_window list-windows query targets
     // @1 through session_id.
-    assert_eq!(lines[6].1, "list-panes -t @1");
+    assert_eq!(lines[5].1, "list-panes -t @1");
     assert_eq!(session.window, "@1");
     // And the pump landed on the new window's active pane.
     assert_eq!(session.pane, "%1");

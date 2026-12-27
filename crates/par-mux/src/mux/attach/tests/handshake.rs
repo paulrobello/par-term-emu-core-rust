@@ -3,38 +3,30 @@
 use super::*;
 
 /// The daemon answers version and list-commands; the handshake must
-/// send version, then list-commands, then set-client-colors, then
-/// refresh-client with -C and -p — in that order.
+/// send version, then list-commands, then
+/// refresh-client with -C and -p — in that order, and no colour.
 #[test]
-fn handshake_sends_version_list_commands_colors_refresh_in_order() {
+fn handshake_sends_version_list_commands_refresh_in_order() {
     let (daemon, path) = FakeDaemon::bind("order");
     {
         let conn = conn::AttachConn::connect(&path).expect("connect");
         assert_eq!(conn.daemon_stamp(), Some("9.9.9+deadbeef"));
         assert!(conn.has_feature("replay-held-state"));
     }
-    let lines = recorded(&daemon.received, 4);
+    let lines = recorded(&daemon.received, 3);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        vec![
-            "version",
-            "list-commands",
-            "set-client-colors",
-            "refresh-client"
-        ],
+        vec!["version", "list-commands", "refresh-client"],
         "handshake order: {lines:?}"
     );
-    let colors = &lines[2].1;
-    assert!(colors.starts_with("set-client-colors -f "), "got: {colors}");
-    assert!(colors.contains(" -b "), "got: {colors}");
-    let refresh = &lines[3].1;
+    let refresh = &lines[2].1;
     assert!(refresh.contains(" -C "), "got: {refresh}");
     assert!(refresh.contains(" -p "), "got: {refresh}");
 }
 
 /// A pre-feature daemon rejects list-commands; the handshake proceeds
-/// with no features and still completes steps 3-4.
+/// with no features and still completes the size report.
 #[test]
 fn pre_feature_daemon_leads_to_empty_features_and_completed_handshake() {
     let path = test_socket("prefeature");
@@ -49,17 +41,9 @@ fn pre_feature_daemon_leads_to_empty_features_and_completed_handshake() {
     let conn = conn::AttachConn::connect(&path).expect("connect");
     assert!(conn.daemon_features().is_empty());
     assert!(!conn.has_feature("replay-held-state"));
-    let lines = recorded(&rx, 4);
+    let lines = recorded(&rx, 3);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(
-        names,
-        vec![
-            "version",
-            "list-commands",
-            "set-client-colors",
-            "refresh-client"
-        ]
-    );
+    assert_eq!(names, vec!["version", "list-commands", "refresh-client"]);
 }
 
 /// A daemon from before `list-commands`: %error on it, everything else
@@ -90,7 +74,7 @@ fn serve_pre_feature(
             "version" => "9.9.9+deadbeef".to_string(),
             _ => String::new(),
         };
-        let ok = name == "version" || name == "set-client-colors" || name == "refresh-client";
+        let ok = name == "version" || name == "refresh-client";
         writer
             .write_all(emit_block(number, &reply, ok).as_bytes())
             .ok();

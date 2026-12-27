@@ -247,6 +247,34 @@ fn a_reconnect_reports_the_hosts_colors_again() {
     assert_eq!(told.len(), 4, "{told:?}");
 }
 
+/// A colour the host never reported is not guessed, at the handshake or on
+/// a reconnect: the daemon would give it to every pane.
+#[test]
+fn a_reconnect_reports_no_color_the_host_never_gave() {
+    let path = test_socket("hs-unknown");
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(stream) = listener.accept() else {
+                return;
+            };
+            let tx = tx.clone();
+            std::thread::spawn(move || serve_one(stream, tx, "list-commands\n"));
+        }
+    });
+    let conn = conn::AttachConn::connect(&path).expect("connect");
+    let mut session = passthrough_session(conn, "@0", "%0");
+    session.socket_path = path;
+    assert!(session.reconnect());
+    let told: Vec<String> =
+        std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(1)).ok())
+            .filter(|(name, _)| name == "set-client-colors")
+            .map(|(_, line)| line)
+            .collect();
+    assert_eq!(told, Vec::<String>::new());
+}
+
 #[test]
 fn a_region_reset_keeps_the_status_row_out_of_the_region() {
     for (tag, head) in [

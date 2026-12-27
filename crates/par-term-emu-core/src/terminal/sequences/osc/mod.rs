@@ -116,13 +116,15 @@ impl Terminal {
                 }
                 "4" | "104" | "10" | "11" | "12" | "110" | "111" | "112" => {
                     let before = self.theme.cell_colors();
-                    color::handle_osc_color(
-                        &mut self.theme,
-                        &mut self.response_buffer,
-                        self.security_state.disable_insecure_sequences,
-                        command,
-                        params,
-                    );
+                    self.change_defaults(|term| {
+                        color::handle_osc_color(
+                            &mut term.theme,
+                            &mut term.response_buffer,
+                            term.security_state.disable_insecure_sequences,
+                            command,
+                            params,
+                        );
+                    });
                     // Every cell naming a changed colour reads back differently.
                     if before != self.theme.cell_colors() {
                         self.invalidate_visible_screen();

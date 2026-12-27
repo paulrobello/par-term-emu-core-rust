@@ -90,7 +90,7 @@ fn passthrough_status_refresh_uses_client_snapshot_when_advertised() {
     let (daemon, path) = scripted_daemon("snap", script);
     let conn = conn::AttachConn::connect(&path).expect("connect");
     let mut session = passthrough_session(conn, "@0", "%1");
-    recorded(&daemon.received, 4); // handshake
+    recorded(&daemon.received, 3); // handshake
 
     session.refresh_status();
     let lines = recorded(&daemon.received, 1);
@@ -131,7 +131,7 @@ fn passthrough_status_refresh_keeps_the_legacy_round_without_the_feature() {
     let (daemon, path) = scripted_daemon("snaplegacy", script);
     let conn = conn::AttachConn::connect(&path).expect("connect");
     let mut session = passthrough_session(conn, "@0", "%1");
-    recorded(&daemon.received, 4);
+    recorded(&daemon.received, 3);
 
     session.refresh_status();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -172,7 +172,7 @@ fn passthrough_status_snapshot_refusal_falls_back_to_legacy() {
     let (daemon, path) = scripted_daemon("snaprefused", script);
     let conn = conn::AttachConn::connect(&path).expect("connect");
     let mut session = passthrough_session(conn, "@9", "%1");
-    recorded(&daemon.received, 4);
+    recorded(&daemon.received, 3);
 
     session.refresh_status();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -472,16 +472,11 @@ fn legacy_daemon_without_version_degrades_instead_of_failing() {
         .as_deref()
         .expect("the skew is reported once");
     assert!(note.contains("compatibility mode"), "got: {note}");
-    let lines = recorded(&rx, 4);
+    let lines = recorded(&rx, 3);
     let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        vec![
-            "version",
-            "list-commands",
-            "set-client-colors",
-            "refresh-client"
-        ],
+        vec!["version", "list-commands", "refresh-client"],
         "the handshake continues past the refused verbs: {lines:?}"
     );
 }

@@ -67,20 +67,20 @@ fn default_target_is_the_only_sessions_active_pane() {
         let pane = resolve_target(&mut conn, None).expect("resolve");
         assert_eq!(pane, "%0");
         // The fake saw list-sessions, list-windows -t $0, and
-        // list-panes -t @0 after the handshake's four lines — and no
+        // list-panes -t @0 after the handshake's three lines — and no
         // new-workspace, because a session already existed.
-        let lines = recorded(&daemon.received, 7);
+        let lines = recorded(&daemon.received, 6);
         let names: Vec<&str> = lines.iter().map(|(n, _)| n.as_str()).collect();
         assert!(
             !names.contains(&"new-workspace"),
             "one existing session must attach without a create: {lines:?}"
         );
-        let windows_line = &lines[5].1;
+        let windows_line = &lines[4].1;
         assert_eq!(
             windows_line, "list-windows -t $0",
             "the session narrows through its active window: {lines:?}"
         );
-        let panes_line = &lines[6].1;
+        let panes_line = &lines[5].1;
         assert_eq!(
             panes_line, "list-panes -t @0",
             "the window narrows to its marked pane: {lines:?}"

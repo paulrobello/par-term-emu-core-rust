@@ -441,9 +441,8 @@ impl WindowSession {
         match report {
             HostReport::Background((r, g, b)) => {
                 self.observe_host_background((r, g, b));
-                let _ = conn.send_forget(&format!(
-                    "set-client-colors -f ffffff -b {r:02x}{g:02x}{b:02x}"
-                ));
+                let report = conn.background_report((r, g, b));
+                let _ = conn.send_forget(&report);
             }
             HostReport::Appearance(appearance) => {
                 self.observe_host_appearance(appearance);
