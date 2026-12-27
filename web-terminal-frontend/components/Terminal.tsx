@@ -291,12 +291,20 @@ const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
 const modeResetSequence = (mode: string): string =>
   mode === 'application_keypad' ? '\x1b>' : INPUT_MODE_SEQUENCES[mode].replace(/h$/, 'l');
 
-// A frame drawn on its row, no taller than the screen has room for.
+// A frame drawn at its cell, cut to the screen's right and bottom edges.
 const frameSequence = (term: XTerm, frame: InlineImage): string | null => {
-  const height = term.element?.querySelector('.xterm-screen')?.clientHeight;
-  const cell = height ? height / term.rows : 0;
+  const screen = term.element?.querySelector('.xterm-screen');
   const rows = term.rows - frame.row;
-  return inlineImageSequence(frame, cell ? Math.floor(rows * cell) : undefined, rows);
+  const cols = term.cols - frame.col;
+  const pixels = (size: number | undefined, cells: number, left: number) =>
+    size ? Math.floor((left * size) / cells) : undefined;
+  return inlineImageSequence(
+    frame,
+    pixels(screen?.clientHeight, term.rows, rows),
+    rows,
+    pixels(screen?.clientWidth, term.cols, cols),
+    cols,
+  );
 };
 
 export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onZoomStep, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
