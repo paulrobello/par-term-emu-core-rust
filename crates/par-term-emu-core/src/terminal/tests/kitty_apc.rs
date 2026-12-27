@@ -1477,6 +1477,12 @@ fn a_query_answers_the_error_its_transmission_would() {
 }
 
 #[test]
+fn a_failing_query_without_an_id_is_answered() {
+    let reply = reply_to("a=q,s=9,v=9;/wAA/w==");
+    assert!(reply.starts_with(b"\x1b_G;EINVAL:"), "{reply:?}");
+}
+
+#[test]
 fn a_valid_query_stores_nothing_and_leaves_the_image_with_its_id() {
     let mut term = Terminal::new(80, 24);
     term.process(b"\x1b_Ga=t,i=9,s=1,v=1,q=2;/wAA/w==\x1b\\");

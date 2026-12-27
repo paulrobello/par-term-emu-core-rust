@@ -1309,13 +1309,13 @@ impl Terminal {
     }
 
     /// Answer the live kitty command as kitty does: only one that names an
-    /// image (a successful query is answered without one), and never an OK
+    /// image (a query is answered without one), and never an OK
     /// for a delete. An unwanted answer reaches the program's input, where a
     /// shell shows it as typed text.
     fn reply_to_kitty_command(&mut self, failure: Option<&crate::graphics::GraphicsError>) {
         let parser = &self.kitty_parser;
         let query = parser.action == crate::graphics::kitty::KittyAction::Query;
-        if parser.image_id.is_none_or(|id| id == 0) && !(query && failure.is_none()) {
+        if parser.image_id.is_none_or(|id| id == 0) && !query {
             return;
         }
         let reply = match failure {
