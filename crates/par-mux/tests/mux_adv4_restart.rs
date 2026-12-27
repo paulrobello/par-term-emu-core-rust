@@ -263,3 +263,46 @@ fn a_restart_serves_while_detached_children_hold_the_terminals() {
         assert!(took < Duration::from_secs(5), "round {round}: {took:?}");
     }
 }
+
+/// A stderr nobody can write to.
+fn closed_pipe() -> Stdio {
+    let (read, write) = std::io::pipe().expect("pipe");
+    drop(read);
+    write.into()
+}
+
+/// m1-09: a message that cannot be written does not end the restart.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_with_an_unwritable_stderr_still_restarts() {
+    let mut sinks: Vec<fn() -> Stdio> = vec![closed_pipe];
+    if cfg!(target_os = "linux") {
+        sinks.push(|| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("/dev/full")
+                .into()
+        });
+    }
+    for sink in sinks {
+        let fixture = MuxFixture::new("err");
+        let mut command = foreground(&fixture, &[]);
+        command.stderr(sink());
+        let mut daemon = spawn(command);
+        wait_listening(fixture.socket());
+        ok(&mut connect(&fixture), "new-session -s err -- sleep 300");
+        let _stop = StopOnDrop(&fixture);
+        let status = restart(&fixture)
+            .stdout(Stdio::null())
+            .stderr(sink())
+            .status()
+            .expect("runs");
+        assert_eq!(status.code(), Some(0));
+        wait_until_true("the old daemon stops", || {
+            daemon.try_wait().expect("try_wait").is_some()
+        });
+        assert!(daemon.wait().expect("waited").success());
+        wait_until_true("a daemon serves", || has_session(&fixture, "err"));
+    }
+}

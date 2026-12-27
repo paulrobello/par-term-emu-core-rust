@@ -321,7 +321,7 @@ fn stop_by_signal(
             path.display()
         )));
     };
-    eprintln!(
+    note!(
         "par-mux: the daemon on {} is at max-active-readers; stopping it by signal \
          (pid {pid})",
         path.display()
@@ -478,7 +478,7 @@ pub(super) fn run_daemon(
         let autostart =
             launch.cli.name.is_none() && launch.cli.foreground && !std::io::stdin().is_terminal();
         if autostart {
-            eprintln!("par-mux: {err}");
+            note!("par-mux: {err}");
             return Ok(std::process::ExitCode::SUCCESS);
         }
         return Err(err);
@@ -586,7 +586,7 @@ pub(super) fn run_daemon(
                 && launch.cli.foreground
                 && !std::io::stdin().is_terminal();
             if autostart_noop && par_mux::mux::connect_local_stream(&launch.path).is_ok() {
-                eprintln!(
+                note!(
                     "par-mux: a daemon is already serving on {}; nothing to start",
                     launch.path.display()
                 );
@@ -657,7 +657,7 @@ impl DaemonLaunch {
             return Ok(());
         };
         let dir = self.resolve_running_state_dir(dir)?;
-        eprintln!("par-mux: keeping the running daemon's state directory {dir}");
+        note!("par-mux: keeping the running daemon's state directory {dir}");
         self.state_path =
             par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), &self.path);
         self.eff.state_dir = dir;
@@ -793,16 +793,16 @@ impl DaemonLaunch {
             // same contract `--cmd` already honors — not a success with a
             // consolation message.
             if stopped {
-                eprintln!("par-mux: stopped the daemon on {}", self.path.display());
+                note!("par-mux: stopped the daemon on {}", self.path.display());
                 return Ok(Some(std::process::ExitCode::SUCCESS));
             }
-            eprintln!("par-mux: no daemon running on {}", self.path.display());
+            note!("par-mux: no daemon running on {}", self.path.display());
             return Ok(Some(std::process::ExitCode::FAILURE));
         }
         if stopped {
-            eprintln!("par-mux: stopped the daemon on {}", self.path.display());
+            note!("par-mux: stopped the daemon on {}", self.path.display());
         } else {
-            eprintln!("par-mux: no daemon running on {}", self.path.display());
+            note!("par-mux: no daemon running on {}", self.path.display());
         }
         // Pre-fork, on the still-open terminal: what the detached fresh
         // daemon will restore. After the fork its stderr leaves the
@@ -811,7 +811,7 @@ impl DaemonLaunch {
         // included) without mutating anything.
         match par_mux::mux::persist::peek_state(&self.state_path) {
             par_mux::mux::persist::StatePeek::Populated => {}
-            par_mux::mux::persist::StatePeek::Empty => eprintln!(
+            par_mux::mux::persist::StatePeek::Empty => note!(
                 "par-mux: previous daemon saved an empty tree at {} — the fresh daemon will \
                  restore nothing{}",
                 self.state_path.display(),
@@ -821,7 +821,7 @@ impl DaemonLaunch {
                     " and wait (--keep-alive)"
                 }
             ),
-            par_mux::mux::persist::StatePeek::Missing => eprintln!(
+            par_mux::mux::persist::StatePeek::Missing => note!(
                 "par-mux: no saved state at {} — the fresh daemon will start empty{}",
                 self.state_path.display(),
                 if self.eff.exit_empty {
@@ -830,7 +830,7 @@ impl DaemonLaunch {
                     " and wait (--keep-alive)"
                 }
             ),
-            par_mux::mux::persist::StatePeek::Unreadable => eprintln!(
+            par_mux::mux::persist::StatePeek::Unreadable => note!(
                 "par-mux: saved state {} is unreadable — the fresh daemon will quarantine it \
                  and start fresh (details: {})",
                 self.state_path.display(),
@@ -1098,14 +1098,14 @@ impl DaemonLaunch {
         if let Some(code) = self.stop_phase()? {
             return Ok(Some(code));
         }
-        eprintln!("par-mux: restarting the launchd-managed daemon via job {job}");
+        note!("par-mux: restarting the launchd-managed daemon via job {job}");
         let started = std::process::Command::new("launchctl")
             .args(["kickstart", "-k", job.as_str()])
             .status();
         match started {
             Ok(status) if status.success() => {}
             other => {
-                eprintln!(
+                note!(
                     "par-mux: launchd kickstart for {job} failed ({other:?}); \
                  falling back to the bare restart"
                 );
@@ -1126,7 +1126,7 @@ impl DaemonLaunch {
             // The --restart fire-and-forget contract (the bare-fork restart's
             // shape): a serve failure after the handoff is the daemon log's
             // news, not a failed client run.
-            eprintln!(
+            note!(
                 "par-mux: the daemon did not become ready on {} within 10s; see {}",
                 self.path.display(),
                 daemon_log_path(&self.state_path, self.state_dir_pinned).display()
@@ -1468,7 +1468,7 @@ fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
 
     // Close-on-exec, so a successor that execs the app launcher lets go.
     let (read, write) = std::io::pipe()?;
-    eprintln!(
+    note!(
         "par-mux: restarting from inside a pane; the restart continues in the background, \
          logging to {}",
         log.display()
@@ -1490,7 +1490,7 @@ fn hand_over(log: &std::path::Path) -> std::io::Result<Handover> {
             if outcome == HANDOVER_STOPPED {
                 return Ok(Handover::Caller(std::process::ExitCode::SUCCESS));
             }
-            eprintln!("par-mux: restart failed: {outcome}; see {}", log.display());
+            note!("par-mux: restart failed: {outcome}; see {}", log.display());
             Ok(Handover::Caller(std::process::ExitCode::FAILURE))
         }
     }
@@ -1972,7 +1972,7 @@ fn run_detached_parent(
             daemon_log_path(state_path, state_dir_pinned).display()
         );
         if cli.restart {
-            eprintln!("par-mux: {note}");
+            note!("par-mux: {note}");
             return Ok(std::process::ExitCode::SUCCESS);
         }
         return Err(std::io::Error::other(note));
@@ -1985,7 +1985,7 @@ fn attach_to_ready_daemon(
     cli: &Cli,
     path: &std::path::Path,
 ) -> std::io::Result<std::process::ExitCode> {
-    eprintln!("par-mux: daemon running on {}", path.display());
+    note!("par-mux: daemon running on {}", path.display());
     if cli.no_attach {
         return Ok(std::process::ExitCode::SUCCESS);
     }
@@ -2009,12 +2009,12 @@ fn attach_to_ready_daemon(
     }
     #[cfg(all(unix, not(feature = "attach")))]
     {
-        eprintln!("par-mux: {}", crate::dispatch::attach_unavailable_message());
+        note!("par-mux: {}", crate::dispatch::attach_unavailable_message());
         Ok(std::process::ExitCode::from(2))
     }
     #[cfg(not(unix))]
     {
-        eprintln!(
+        note!(
             "par-mux: daemon running on {} (auto-attach unavailable here)",
             path.display()
         );

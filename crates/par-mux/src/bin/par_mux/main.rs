@@ -6,6 +6,17 @@
 // QA-201: every production `unsafe` block states its invariant.
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
+/// `eprintln!` that ignores a failed write: it panics when stderr is a closed
+/// pipe or a full device, between a restart's stop and its start too.
+macro_rules! note {
+    ($($arg:tt)*) => {{
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("{}\n", format_args!($($arg)*)),
+        );
+    }};
+}
+
 use clap::Parser;
 
 use par_mux::mux::config::{load_canonical, resolve, EffectiveConfig, Overrides};
@@ -1125,7 +1136,7 @@ fn main() -> std::process::ExitCode {
             use std::io::Write as _;
             if let Err(failed) = err.print().and_then(|()| std::io::stdout().flush()) {
                 if !err.use_stderr() && failed.kind() != std::io::ErrorKind::BrokenPipe {
-                    eprintln!("par-mux: write error: {failed}");
+                    note!("par-mux: write error: {failed}");
                     return std::process::ExitCode::from(2);
                 }
             }
@@ -1142,7 +1153,7 @@ fn main() -> std::process::ExitCode {
             if daemon_start {
                 if let Some(name) = name_form {
                     if let Some(hint) = verb_typo_hint(&name, code) {
-                        eprintln!("{hint}");
+                        note!("{hint}");
                     }
                 }
             }
@@ -1277,7 +1288,7 @@ impl log::Log for StderrLog {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("{}: {}", record.level(), record.args());
+            note!("{}: {}", record.level(), record.args());
         }
     }
 

@@ -289,7 +289,7 @@ pub(super) fn emit_stdout(text: &str) -> std::process::ExitCode {
     match write_text(&mut std::io::stdout().lock(), text) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("par-mux: {message}");
+            note!("par-mux: {message}");
             std::process::ExitCode::from(2)
         }
     }
