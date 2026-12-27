@@ -156,3 +156,29 @@ fn a_virtual_placement_cannot_be_relative() {
         assert_eq!(term.graphics_store().all_virtual_placements().len(), 0);
     }
 }
+
+/// A child placed while its parent is in history, or left behind by it, goes
+/// beside the parent as soon as that is placed again.
+#[test]
+fn a_parent_placed_again_takes_its_children_back() {
+    let mut term = with_parent();
+    command(&mut term, "a=p,i=2,p=1,P=1,Q=1,H=2,V=2,q=2");
+    command(&mut term, "a=p,i=2,p=2,P=2,Q=1,H=1,V=1,q=2");
+    term.process(b"\x1b[1S");
+    assert_eq!(placed(&term), [(2, 1, 2, 1), (2, 2, 3, 2)]);
+
+    term.process(b"\x1b[3;1H");
+    command(&mut term, "a=p,i=1,p=1,q=2,C=1");
+    assert_eq!(placed(&term), [(2, 1, 2, 4), (2, 2, 3, 5), (1, 1, 0, 2)]);
+}
+
+#[test]
+fn adding_children_settles_nothing() {
+    let mut term = with_parent();
+    let before = term.graphics_store().relative_passes();
+    for placement in 1..=900 {
+        command(&mut term, &format!("a=p,i=2,p={placement},P=1,Q=1,H=1,q=2"));
+    }
+    assert_eq!(term.graphics_count(), 901);
+    assert_eq!(term.graphics_store().relative_passes(), before);
+}

@@ -85,6 +85,38 @@ impl GraphicsStore {
         Ok(())
     }
 
+    /// Settle after placement `id` was added, when a child on its screen now
+    /// takes it for its parent. Not part of [`Self::add_graphic`]: an import
+    /// adds a child before its parent.
+    pub(crate) fn settle_children_of(&mut self, id: u64) {
+        let Some(new) = self.placements.iter().find(|g| g.id == id) else {
+            return;
+        };
+        let Some(image) = new.kitty_image_id else {
+            return;
+        };
+        let buffer = new.placement.buffer;
+        let placement = new.kitty_placement_id.filter(|&p| p != 0);
+        // Whether `id` is the first of its screen under a name a child gives.
+        let answers = |placement: Option<u32>| {
+            self.placements
+                .iter()
+                .find(|g| g.placement.buffer == buffer && named(g, image, placement))
+                .is_some_and(|first| first.id == id)
+        };
+        let any = answers(None);
+        let exact = placement.filter(|&p| answers(Some(p)));
+        let wanted = self.placements.iter().any(|child| {
+            child.placement.buffer == buffer
+                && parent_key(child).is_some_and(|(parent, pid)| {
+                    parent == image && ((pid == 0 && any) || Some(pid) == exact)
+                })
+        });
+        if wanted {
+            self.settle_relatives();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn relative_passes(&self) -> usize {
         self.relative_passes

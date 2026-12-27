@@ -163,7 +163,9 @@ impl Terminal {
     /// can never be left at its default.
     pub(crate) fn add_placement(&mut self, mut graphic: TerminalGraphic) {
         graphic.placement.buffer = self.placement_buffer();
+        let id = graphic.id;
         self.graphics.graphics_store.add_graphic(graphic);
+        self.graphics.graphics_store.settle_children_of(id);
     }
 
     /// Get immutable access to graphics store
