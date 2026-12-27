@@ -625,7 +625,13 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
             [[ "$__par_term_emu_tail" == *"$__bp_install_string"* ]] || continue
             __par_term_emu_head="${__par_term_emu_tail%%"$__bp_install_string"*}"
             __par_term_emu_tail="${__par_term_emu_tail#"$__par_term_emu_head"}"
-            PROMPT_COMMAND[__par_term_emu_i]="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"$__par_term_emu_tail"
+            __par_term_emu_tail="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"$__par_term_emu_tail"
+            # An indexed assignment would turn a scalar into an array
+            if (( __par_term_emu_i == 0 )); then
+                PROMPT_COMMAND="$__par_term_emu_tail"
+            else
+                PROMPT_COMMAND[__par_term_emu_i]="$__par_term_emu_tail"
+            fi
             __par_term_emu_placed="yes"
             break
         done

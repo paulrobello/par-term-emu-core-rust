@@ -328,6 +328,26 @@ def test_bash_first_command_beside_bash_preexec(
 
 @pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
 @pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_scalar_prompt_command_stays_scalar(bash: str, tmp_path: Path) -> None:
+    before = f'PROMPT_COMMAND=true\nsource "{BASH_PREEXEC}"'
+    probe = 'declare -p PROMPT_COMMAND >"$HOME/attr"'
+    _run(bash, tmp_path, _bash_rc(before, probe), [])
+    with_it = (tmp_path / "attr").read_text().split()[1]
+    # From 5.1 bash-preexec makes it an array itself: compare with that.
+    subprocess.run(
+        [bash, "--norc", "-i", "-c", f"{before}\n{probe}"],
+        env={"HOME": str(tmp_path), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+
+    assert with_it == (tmp_path / "attr").read_text().split()[1], bash
+
+
+@pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
+@pytest.mark.parametrize("bash", ALL_BASHES)
 def test_bash_preexec_loaded_after_the_integration(bash: str, tmp_path: Path) -> None:
     after = f'source "{BASH_PREEXEC}"\npreexec() {{ echo "PE:$1"; }}'
     _, (one, failed, _) = _run(
