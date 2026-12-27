@@ -590,7 +590,8 @@ impl StreamingServer {
         // A close the peer started has nothing left to wait for.
         let linger = client.linger().filter(|_| !peer_closed);
         let closed = client.close(close_code).await;
-        if let Some(linger) = linger {
+        // Nor after a close that failed, a stalled one included.
+        if let Some(linger) = linger.filter(|_| closed.is_ok()) {
             linger.finish().await;
         }
         if let Err(e) = closed {
