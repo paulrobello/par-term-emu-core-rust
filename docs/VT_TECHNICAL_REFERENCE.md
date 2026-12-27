@@ -143,8 +143,8 @@ CSI (Control Sequence Introducer) sequences follow the pattern: `ESC [ params in
 
 | Sequence | Name | VT Level | Notes |
 |----------|------|----------|-------|
-| `CSI n L` | IL (Insert Lines) | VT220 | Param 0→1, respects scroll region |
-| `CSI n M` | DL (Delete Lines) | VT220 | Param 0→1, respects scroll region |
+| `CSI n L` | IL (Insert Lines) | VT220 | Param 0→1, respects scroll region, cursor moves to line start |
+| `CSI n M` | DL (Delete Lines) | VT220 | Param 0→1, respects scroll region, cursor moves to line start |
 | `CSI n @` | ICH (Insert Characters) | VT220 | Param 0→1, shifts line right |
 | `CSI n P` | DCH (Delete Characters) | VT220 | Param 0→1, shifts line left (see note) |
 
