@@ -114,9 +114,8 @@ impl ITermParser {
         }
 
         // Decode base64
-        let decoded =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &self.data)
-                .map_err(|e| GraphicsError::Base64Error(e.to_string()))?;
+        let decoded = base64::Engine::decode(&crate::graphics::IMAGE_BASE64, &self.data)
+            .map_err(|e| GraphicsError::Base64Error(e.to_string()))?;
 
         // Header-probed, allocation-capped decode: a decompression bomb
         // (small input, huge declared output) is refused before any pixel

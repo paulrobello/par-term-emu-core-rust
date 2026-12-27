@@ -1395,3 +1395,65 @@ fn later_chunks_of_a_quiet_failed_upload_are_silent() {
     term.process(b"\x1b_Gm=1;/wAA/w==\x1b\\\x1b_Gm=0;/wAA/w==\x1b\\");
     assert_eq!(term.drain_responses(), b"");
 }
+
+// --- image base64 ignores the spare bits ---
+
+/// `APP=` has bits set past its last byte, where the canonical form is `APM=`;
+/// chafa sends it.
+#[test]
+fn kitty_base64_with_spare_bits_set_decodes() {
+    for (last, blue) in [("AP8=", 255), ("APM=", 243), ("APP=", 243), ("APP", 243)] {
+        let mut term = Terminal::new(80, 24);
+        term.process(b"\x1b_Ga=t,i=1,f=32,s=1,v=2,m=1;/wAA////\x1b\\");
+        term.process(format!("\x1b_Gm=0;{last}\x1b\\").as_bytes());
+        let image = term.graphics.graphics_store.get_kitty_image(1);
+        let pixels = image.expect(last).2;
+        assert_eq!(
+            pixels.as_slice(),
+            [255, 0, 0, 255, 255, 255, 0, blue],
+            "{last}"
+        );
+    }
+}
+
+/// The base64 of `data` with its last character's spare bits set.
+fn with_spare_bits(data: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = base64_of(data).into_bytes();
+    let at = encoded.iter().rposition(|&c| c != b'=').unwrap();
+    assert!(at + 1 < encoded.len(), "needs padding to have spare bits");
+    let value = ALPHABET.iter().position(|&c| c == encoded[at]).unwrap();
+    encoded[at] = ALPHABET[value | 1];
+    String::from_utf8(encoded).unwrap()
+}
+
+#[test]
+fn iterm_base64_with_spare_bits_set_decodes() {
+    let mut png = flat_image(2, 2, image::ImageFormat::Png);
+    while png.len() % 3 == 0 {
+        png.push(0);
+    }
+    let data = with_spare_bits(&png);
+    let name = with_spare_bits(b"a.png");
+    let size = png.len();
+
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1b]1337;File=inline=1:{data}\x07").as_bytes());
+    assert_eq!(term.graphics_count(), 1, "File=");
+
+    term.process(format!("\x1b]1337;MultipartFile=inline=1;size={size}\x07").as_bytes());
+    term.process(format!("\x1b]1337;FilePart={data}\x07\x1b]1337;FileEnd\x07").as_bytes());
+    assert_eq!(term.graphics_count(), 2, "FilePart=");
+
+    term.poll_events();
+    term.process(format!("\x1b]1337;File=name={name};inline=0:{data}\x07").as_bytes());
+    let events = term.poll_events();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::terminal::TerminalEvent::FileTransferStarted { filename, .. }
+                if filename.as_deref() == Some("a.png")
+        )),
+        "{events:?}"
+    );
+}

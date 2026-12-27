@@ -146,6 +146,15 @@ pub(crate) fn decode_bounded_rgba(
     Ok(img.to_rgba8())
 }
 
+/// Base64 as image protocols accept it: padded or not, and whatever the bits
+/// past the last byte hold (chafa sets them), as kitty does.
+pub(crate) const IMAGE_BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
+
 /// Spend `pixels` of decoded image from the budget's allowance, or refuse.
 pub(crate) fn spend_decode_allowance(
     budget: Option<&OutputMemoryBudget>,

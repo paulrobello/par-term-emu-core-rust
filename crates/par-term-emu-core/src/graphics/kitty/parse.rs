@@ -312,12 +312,7 @@ impl KittyParser {
     /// charging it to the one [`MAX_KITTY_PAYLOAD_BYTES`] budget every open
     /// transmission shares.
     fn accumulate_data(&mut self, data_str: &str) -> Result<(), GraphicsError> {
-        // Try STANDARD first (with padding), then NO_PAD if that fails
-        // This handles both padded and unpadded base64 (Kitty allows both)
-        let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data_str)
-            .or_else(|_| {
-                base64::Engine::decode(&base64::engine::general_purpose::STANDARD_NO_PAD, data_str)
-            })
+        let decoded = base64::Engine::decode(&crate::graphics::IMAGE_BASE64, data_str)
             .map_err(|e| GraphicsError::Base64Error(e.to_string()))?;
         let parked_bytes: usize = self.parked.iter().map(|p| p.data_bytes).sum();
         if parked_bytes + self.data_bytes + decoded.len() > MAX_KITTY_PAYLOAD_BYTES {

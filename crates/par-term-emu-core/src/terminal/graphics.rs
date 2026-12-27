@@ -233,11 +233,7 @@ impl Terminal {
         params
             .get("name")
             .and_then(|encoded| {
-                base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    encoded.as_bytes(),
-                )
-                .ok()
+                base64::Engine::decode(&crate::graphics::IMAGE_BASE64, encoded.as_bytes()).ok()
             })
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .unwrap_or_default()
@@ -401,36 +397,34 @@ impl Terminal {
         };
 
         // Decode the chunk
-        let decoded = match base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            base64_chunk.as_bytes(),
-        ) {
-            Ok(d) => d,
-            Err(e) => {
-                crate::debug_log!("ITERM", "FilePart base64 decode failed: {}", e);
-                // If this is a file transfer, emit failure event
-                if state.is_file_transfer {
-                    if let Some(transfer_id) = state.transfer_id {
-                        let _ = self
-                            .graphics
-                            .file_transfer_manager
-                            .fail_transfer(transfer_id, format!("base64 decode error: {}", e));
+        let decoded =
+            match base64::Engine::decode(&crate::graphics::IMAGE_BASE64, base64_chunk.as_bytes()) {
+                Ok(d) => d,
+                Err(e) => {
+                    crate::debug_log!("ITERM", "FilePart base64 decode failed: {}", e);
+                    // If this is a file transfer, emit failure event
+                    if state.is_file_transfer {
+                        if let Some(transfer_id) = state.transfer_id {
+                            let _ = self
+                                .graphics
+                                .file_transfer_manager
+                                .fail_transfer(transfer_id, format!("base64 decode error: {}", e));
+                            self.events
+                                .push(crate::terminal::TerminalEvent::FileTransferFailed {
+                                    id: transfer_id,
+                                    reason: format!("base64 decode error: {}", e),
+                                });
+                        }
+                    } else {
                         self.events
-                            .push(crate::terminal::TerminalEvent::FileTransferFailed {
-                                id: transfer_id,
-                                reason: format!("base64 decode error: {}", e),
+                            .push(crate::terminal::TerminalEvent::InlineImageDropped {
+                                reason: format!("FilePart base64 decode failed: {}", e),
                             });
                     }
-                } else {
-                    self.events
-                        .push(crate::terminal::TerminalEvent::InlineImageDropped {
-                            reason: format!("FilePart base64 decode failed: {}", e),
-                        });
+                    self.clear_multipart_buffer();
+                    return;
                 }
-                self.clear_multipart_buffer();
-                return;
-            }
-        };
+            };
         let decoded_size = decoded.len();
 
         // Aggregate gate (ENH-062): refuse chunks that would push the
@@ -761,7 +755,7 @@ impl Terminal {
             // ===== File download path =====
             // Decode the base64 data
             let decoded = match base64::Engine::decode(
-                &base64::engine::general_purpose::STANDARD,
+                &crate::graphics::IMAGE_BASE64,
                 image_data.as_bytes(),
             ) {
                 Ok(d) => d,

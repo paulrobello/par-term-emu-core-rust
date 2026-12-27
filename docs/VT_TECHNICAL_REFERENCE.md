@@ -1028,7 +1028,7 @@ is distinguishable from a sequence never sent.
 - Automatic image format detection (PNG, JPEG, GIF)
 - Dimension specification in multiple units
 - Aspect ratio preservation
-- Base64 decoding with padding tolerance
+- Base64 decoding with padding tolerance; bits past the last byte are ignored (Kitty image data too)
 
 **Security:** Can be blocked via `disable_insecure_sequences`
 
