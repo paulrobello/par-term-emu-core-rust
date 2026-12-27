@@ -11,7 +11,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { TerminalConnection } from '@/lib/terminal-connection';
-import { encodeClientMessage, createPingMessage, createResizeMessage } from '@/lib/protocol';
+import {
+  encodeClientMessage,
+  createPingMessage,
+  createResizeMessage,
+  createInputBytesMessage,
+} from '@/lib/protocol';
 import {
   ClientMessageSchema,
   ServerMessageSchema,
@@ -64,6 +69,7 @@ class MockWebSocket {
   binaryType = 'blob';
   closeCalls = 0;
   sent: ArrayBuffer[] = [];
+  bufferedAmount = 0;
 
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
@@ -82,6 +88,7 @@ class MockWebSocket {
 
   send(data: ArrayBuffer): void {
     this.sent.push(data);
+    this.bufferedAmount += data.byteLength;
   }
 
   close(): void {
@@ -394,6 +401,63 @@ describe('heartbeat', () => {
     // Heartbeat is stopped with the socket: nothing further is sent.
     vi.advanceTimersByTime(120_000);
     expect(ws.sent).toHaveLength(1);
+  });
+
+  // A tick of a background tab: the clock has moved a minute, one timer runs.
+  const throttledTick = () => {
+    vi.setSystemTime(Date.now() + 60_000 - HEARTBEAT_INTERVAL_MS);
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+  };
+
+  it('keeps a connection whose pings are answered while ticks are 60s apart', () => {
+    const { ws } = openConnection();
+
+    for (let i = 0; i < 5; i += 1) {
+      throttledTick();
+      ws.simulateMessage(pongFrame());
+    }
+
+    expect(ws.closeCalls).toBe(0);
+    expect(ws.sent).toHaveLength(5);
+  });
+
+  it('closes on the tick after an unanswered ping', () => {
+    const { ws } = openConnection();
+
+    throttledTick();
+    expect(ws.sent).toHaveLength(1);
+    expect(ws.closeCalls).toBe(0);
+    throttledTick();
+    expect(ws.closeCalls).toBe(1);
+  });
+
+  it('takes any frame as the answer, not only a pong', () => {
+    const { ws } = openConnection();
+
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    ws.simulateMessage(outputFrame('busy'));
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+
+    expect(ws.closeCalls).toBe(0);
+    expect(ws.sent).toHaveLength(2);
+  });
+
+  it('waits while the send buffer drains, and closes once it stops', () => {
+    const { conn, ws } = openConnection();
+    // Random bytes: the frame must not compress away.
+    const data = Uint8Array.from({ length: 400 * 1024 }, () => Math.floor(Math.random() * 256));
+    conn.send(createInputBytesMessage(data));
+
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS); // ping, behind the data
+    expect(ws.sent).toHaveLength(2);
+    ws.bufferedAmount -= 100 * 1024;
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(ws.closeCalls).toBe(0);
+    expect(ws.sent).toHaveLength(2); // no second ping
+
+    ws.bufferedAmount -= 1024; // too little to count
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    expect(ws.closeCalls).toBe(1);
   });
 });
 
