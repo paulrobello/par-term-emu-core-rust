@@ -264,7 +264,7 @@ impl GraphicsStore {
             // Without an animation the root frame is the only one, and it shows.
             return;
         };
-        if animation.current_frame == number || !animation.frames.contains_key(&number) {
+        if !animation.frames.contains_key(&number) {
             return;
         }
         animation.current_frame = number;

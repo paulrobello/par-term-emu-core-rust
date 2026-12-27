@@ -254,10 +254,10 @@ impl Animation {
         self.state = AnimationState::Paused;
     }
 
-    /// Stop animation and reset to first frame
+    /// Stop the animation and reset the loop counter. The current frame
+    /// stays, as it is what the placements show.
     pub fn stop(&mut self) {
         self.state = AnimationState::Stopped;
-        self.current_frame = 1;
         self.loops_completed = 0;
         self.frame_start_time = None;
     }
@@ -351,6 +351,7 @@ impl Animation {
                     "image_id={} completed all loops, stopping",
                     self.image_id
                 );
+                self.current_frame = old_frame;
                 self.stop();
                 return false;
             }
@@ -560,17 +561,14 @@ mod tests {
     }
 
     #[test]
-    fn test_animation_stop_resets_current_frame_field() {
+    fn test_animation_stop_keeps_the_current_frame() {
         let mut anim = Animation::new(1, 100);
         anim.add_frame(AnimationFrame::new(1, vec![0u8; 4], 1, 1));
         anim.add_frame(AnimationFrame::new(2, vec![0u8; 4], 1, 1));
         anim.play();
         anim.current_frame = 2;
         anim.stop();
-        assert_eq!(
-            anim.current_frame, 1,
-            "stop should reset current_frame field to 1"
-        );
+        assert_eq!(anim.current_frame, 2, "stop leaves the shown frame current");
         assert_eq!(anim.state, AnimationState::Stopped);
     }
 

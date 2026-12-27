@@ -3167,3 +3167,50 @@ fn test_delete_by_position_takes_every_placement_that_covers_it() {
         }
     }
 }
+
+/// g-16: s=1 only stops. The shown and the recorded frame stay the same one,
+/// and c= shows the frame it names.
+#[test]
+fn test_stop_keeps_the_current_frame() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 2);
+    let shown = |store: &GraphicsStore| store.all_graphics()[0].pixels.clone();
+    let first = shown(&store);
+    kitty_command(&mut store, "a=a,i=2,c=2;").unwrap();
+    let second = shown(&store);
+    assert_ne!(first, second);
+
+    kitty_command(&mut store, "a=a,i=2,s=1;").unwrap();
+    assert_eq!(store.get_animation(2).unwrap().current_frame, 2);
+    assert_eq!(shown(&store), second);
+    kitty_command(&mut store, "a=a,i=2,c=1;").unwrap();
+    assert_eq!(shown(&store), first);
+
+    // A finite run ends on its last frame, recorded and shown.
+    kitty_command(&mut store, "a=a,i=2,v=2,s=3;").unwrap();
+    for _ in 0..8 {
+        expire_frame(&mut store, 2);
+        store.update_animations();
+    }
+    let animation = store.get_animation(2).unwrap();
+    assert_eq!(animation.state, crate::graphics::AnimationState::Stopped);
+    assert_eq!(animation.current_frame, 2);
+    assert_eq!(shown(&store), second);
+}
+
+/// Make the current frame's gap run out, without waiting for it.
+fn expire_frame(store: &mut GraphicsStore, image_id: u32) {
+    let animation = store.get_animation_mut(image_id).unwrap();
+    if animation.frame_start_time.is_some() {
+        animation.frame_start_time =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3600));
+    }
+}
+
+/// Image `id`, red, with a green second frame and one placement.
+fn two_colors(store: &mut GraphicsStore, id: u32) {
+    let red = rgba_b64(&[[255, 0, 0, 255]]);
+    let green = rgba_b64(&[[0, 255, 0, 255]]);
+    kitty_command(store, &format!("a=T,f=32,s=1,v=1,i={id};{red}")).unwrap();
+    kitty_command(store, &format!("a=f,f=32,s=1,v=1,i={id};{green}")).unwrap();
+}
