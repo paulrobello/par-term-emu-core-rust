@@ -42,10 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
   finished its request head in 10 s, idle keep-alive connections included. They
-  also close an HTTP/2 connection with no request in flight for 10 s. Any HTTP/2
-  connection is also closed, whole, when the client stops taking a response for
-  the send-stall limit (at most 60 s). A WSS dial over the client cap is refused
-  inside TLS.
+  also close an HTTP/2 connection with no request in flight for 10 s. Any HTTP
+  or HTTPS connection, HTTP/1.1 or HTTP/2, is also closed, whole, when the
+  client stops taking a response for the send-stall limit (at most 60 s). A WSS
+  dial over the client cap is refused inside TLS.
 - Streaming: the loopback `Host` guard also applies to HTTP/2 requests, invalid
   `pane-` and `workspace-` session ids are refused instead of resolving to a
   default, and `--allowed-origins` entries are normalised. The page is now
