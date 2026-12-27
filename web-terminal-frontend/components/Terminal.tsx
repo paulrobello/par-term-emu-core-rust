@@ -20,7 +20,7 @@ import {
 import { TerminalConnection } from '@/lib/terminal-connection';
 import { PaneUploader } from '@/lib/pane-upload';
 import type { UploadUiState } from '@/lib/pane-upload';
-import { UploadSurface } from '@/components/UploadSurface';
+import { toUploadFile, UploadSurface } from '@/components/UploadSurface';
 import { cursorForPointerShape } from '@/lib/pointer-shape';
 import { inlineImageSequence, LiveImages } from '@/lib/inline-image';
 import { applyArmedModifiers } from '@/lib/armed-modifiers';
@@ -566,6 +566,19 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // new callback instance.
     propsRef.current.onThemeChange?.(bgHex);
   };
+
+  // Lazily build the upload controller; its `send` always targets the live
+  // connection (a no-op while the socket is closed).
+  const getUploader = useCallback((): PaneUploader => {
+    if (!uploaderRef.current) {
+      uploaderRef.current = new PaneUploader({
+        send: sendWrite,
+        onState: setUploadState,
+        bufferedAmount: () => connectionRef.current?.bufferedAmount() ?? 0,
+      });
+    }
+    return uploaderRef.current;
+  }, [sendWrite]);
 
   useEffect(() => {
     if (!terminalRef.current) return;
@@ -1148,9 +1161,21 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     // strips the characters that could end the bracket early. Capture phase,
     // because xterm's textarea handler stops the event and sends the text
     // itself, unsanitized.
+    // Without the access and the socket the uploader would wait for ever.
+    const uploadFile = (file: File): void => {
+      if (accessRef.current !== 'readwrite' || !connectionRef.current?.isOpen()) return;
+      getUploader().start(toUploadFile(file));
+    };
     const handlePaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData('text');
-      if (!text) return;
+      if (!text) {
+        const file = e.clipboardData?.files?.[0];
+        if (!file) return;
+        e.preventDefault();
+        e.stopPropagation();
+        uploadFile(file);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       // Enter is CR; xterm normalizes pasted line endings the same way.
@@ -1169,6 +1194,22 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     };
     termElement?.addEventListener('paste', handlePaste, true);
 
+    // A file dropped anywhere on the page would otherwise replace the session
+    // with the file; one dropped on the terminal is uploaded.
+    const shell = containerRef.current;
+    const hasFiles = (e: DragEvent): boolean => e.dataTransfer?.types.includes('Files') ?? false;
+    const handleDragOver = (e: DragEvent) => {
+      if (hasFiles(e)) e.preventDefault();
+    };
+    const handleDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const file = e.dataTransfer?.files[0];
+      if (file && shell?.contains(e.target as Node)) uploadFile(file);
+    };
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', handleDrop);
+
     // Cleanup function
     // Note: In StrictMode, React unmounts then immediately remounts.
     // We preserve the terminal to restore it on remount, then dispose after a delay if not restored.
@@ -1180,6 +1221,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       window.removeEventListener('orientationchange', handleOrientationChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       termElement?.removeEventListener('paste', handlePaste, true);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', handleDrop);
       onDataDisposable.dispose();
       onBinaryDisposable.dispose();
       onResizeDisposable.dispose();
@@ -1232,7 +1275,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [fitsPane, sendWrite, requestResync, queueNotice]);
+  }, [fitsPane, sendWrite, requestResync, queueNotice, getUploader]);
 
   const connect = useCallback(() => {
     if (!xtermRef.current) return;
@@ -1585,19 +1628,6 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     connectionRef.current?.dispose();
     connectionRef.current = null;
   }, []);
-
-  // Lazily build the upload controller; its `send` always targets the live
-  // connection (a no-op while the socket is closed).
-  const getUploader = useCallback((): PaneUploader => {
-    if (!uploaderRef.current) {
-      uploaderRef.current = new PaneUploader({
-        send: sendWrite,
-        onState: setUploadState,
-        bufferedAmount: () => connectionRef.current?.bufferedAmount() ?? 0,
-      });
-    }
-    return uploaderRef.current;
-  }, [sendWrite]);
 
   // Expose control functions to parent
   useEffect(() => {

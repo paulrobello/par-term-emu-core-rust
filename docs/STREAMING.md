@@ -1857,6 +1857,10 @@ The bundled web frontend handles the size policy per viewer; the pane itself kee
 
 Phones apply the same deliberate-only rule to plain (non-mux) sessions: they open at the server's current size instead of resizing the PTY to the phone.
 
+**Files.** A file dropped on the terminal, or pasted where the clipboard holds no text, is uploaded to the pane as the Upload button does (mux-backed sessions). One file is taken at a time. A file dropped elsewhere on the page does nothing.
+
+**Pastes.** The page does not send a paste over 256 KiB, the server's limit; it shows a notice with the size.
+
 **What the page cannot draw itself.** xterm.js has no left/right margins (DECLRMM, DECSLRM) and no rectangle commands (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA). When the output contains one, the page asks the server for the screen, at most once a second. It does the same when it cuts a `CSI b` repeat shorter than the server's terminal does. A program that keeps margins on and goes on scrolling is shown wrongly until the next refresh. A refresh moves a viewer who scrolled up back to the bottom.
 
 #### Pane process lifecycle

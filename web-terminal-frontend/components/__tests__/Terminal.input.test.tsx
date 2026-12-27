@@ -218,6 +218,51 @@ describe('a paste over the server cap', () => {
   });
 });
 
+describe('a dropped or pasted file', () => {
+  const file = new File(['hello'], 'notes.txt');
+  function drag(target: Element, type: string, types: string[] = ['Files']) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files: types.includes('Files') ? [file] : [] } });
+    act(() => { target.dispatchEvent(event); });
+    return event;
+  }
+  const begins = () => sent.filter((m) => m.message.case === 'uploadBegin');
+  const shell = () => document.querySelector('.terminal-shell') as Element;
+  const readOnly = () => act(() => { callbacks[0].onServerError?.('read only', 'read_only'); });
+
+  it('uploads a file dropped on the terminal', () => {
+    expect(drag(shell(), 'dragover').defaultPrevented).toBe(true);
+    expect(drag(shell(), 'drop').defaultPrevented).toBe(true);
+    expect(begins()).toHaveLength(1);
+    expect((begins()[0].message.value as { filename: string }).filename).toBe('notes.txt');
+  });
+
+  it('uploads a pasted file', () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => '', files: [file] } });
+    act(() => { xterm.textarea?.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(begins()).toHaveLength(1);
+  });
+
+  it('keeps the page on a drop outside the terminal, and sends nothing', () => {
+    expect(drag(document.body, 'dragover').defaultPrevented).toBe(true);
+    expect(drag(document.body, 'drop').defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it('leaves a text drag to the browser', () => {
+    expect(drag(shell(), 'dragover', ['text/plain']).defaultPrevented).toBe(false);
+    expect(drag(shell(), 'drop', ['text/plain']).defaultPrevented).toBe(false);
+  });
+
+  it('sends nothing for a read-only viewer', () => {
+    readOnly();
+    expect(drag(shell(), 'drop').defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+  });
+});
+
 // RC-028: xterm.js sees the program's mode sequences and encodes mouse and
 // focus reports itself; a second encoder in the page doubles every event.
 describe('mouse and focus reporting', () => {
