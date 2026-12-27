@@ -97,7 +97,8 @@ impl SixelColor {
         Self { r, g, b }
     }
 
-    /// Create a color from HLS values (h in degrees 0-360, l/s 0-255).
+    /// Create a color from DEC HLS values: hue in degrees with blue at 0,
+    /// lightness and saturation in percent.
     pub fn from_hls(h: u16, l: u8, s: u8) -> Self {
         // Convert HLS to RGB
         // H: 0-360 degrees
@@ -106,7 +107,8 @@ impl SixelColor {
 
         let l = l as f32 / 100.0;
         let s = s as f32 / 100.0;
-        let h = (h % 360) as f32;
+        // DEC's colour circle starts at blue; the conversion below at red.
+        let h = ((u32::from(h) + 240) % 360) as f32;
 
         if s == 0.0 {
             // Achromatic (gray)
@@ -412,12 +414,13 @@ impl SixelParser {
 
     /// Define color (#Pc;Pu;Px;Py;Pz)
     pub fn define_color(&mut self, index: usize, color_system: u8, x: u16, y: u16, z: u16) {
+        let percent = |value: u16| value.min(100) as u8;
         let color = if color_system == 1 {
             // HLS
-            SixelColor::from_hls(x, y as u8, z as u8)
+            SixelColor::from_hls(x, percent(y), percent(z))
         } else if color_system == 2 {
             // RGB (0-100 percent)
-            SixelColor::from_rgb_percent(x as u8, y as u8, z as u8)
+            SixelColor::from_rgb_percent(percent(x), percent(y), percent(z))
         } else {
             return;
         };

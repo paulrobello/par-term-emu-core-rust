@@ -1105,3 +1105,28 @@ fn sixel_raster_size_keeps_the_drawn_pixels() {
     );
     assert_eq!(size("\"1;1;0;0??"), (0, 0), "nothing declared or drawn");
 }
+
+/// g-20: the DEC colour circle starts at blue.
+#[test]
+fn sixel_hls_hue_starts_at_blue() {
+    for (hue, wanted) in [
+        (0, [0, 0, 255, 255]),
+        (120, [255, 0, 0, 255]),
+        (240, [0, 255, 0, 255]),
+        (360, [0, 0, 255, 255]),
+    ] {
+        let image = sixel_image(0, &format!("#1;1;{hue};50;100#1~"));
+        assert_eq!(rgba(&image, 0, 0), wanted, "hue {hue}");
+    }
+    let grey = sixel_image(0, "#1;1;120;50;0#1~");
+    assert_eq!(rgba(&grey, 0, 0), [127, 127, 127, 255]);
+}
+
+/// g-20: a percentage over 100 saturates instead of wrapping at 256.
+#[test]
+fn sixel_colour_percentages_saturate() {
+    let rgb = sixel_image(0, "#1;2;300;0;0#1~");
+    assert_eq!(rgba(&rgb, 0, 0), [255, 0, 0, 255]);
+    let hls = sixel_image(0, "#1;1;0;356;0#1~");
+    assert_eq!(rgba(&hls, 0, 0), [255, 255, 255, 255]);
+}

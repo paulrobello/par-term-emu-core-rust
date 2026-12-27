@@ -1089,7 +1089,7 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 | Command | Syntax | Operation |
 |---------|--------|-----------|
 | Color select | `#Pc` | Select color Pc |
-| Color define | `#Pc ; Pu ; Px ; Py ; Pz` | Define color RGB or HSL |
+| Color define | `#Pc ; Pu ; Px ; Py ; Pz` | Define color RGB or HLS |
 | Raster attributes | `" Pa ; Pb ; Ph ; Pv` | Declare image dimensions; drawn pixels beyond them are kept, up to the size limits |
 | Repeat | `! Pn s` | Repeat sixel s count Pn times |
 | Graphics CR | `$` | Carriage return (column 0) |
@@ -1097,8 +1097,8 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 | Sixel data | `? - ~` | Draw sixels (6 pixels vertical) |
 
 **Color Definition Modes:**
-- `Pu = 1` - HSL color space
-- `Pu = 2` - RGB color space
+- `Pu = 1` - DEC HLS: hue in degrees with blue at 0 (red 120, green 240), then lightness and saturation in percent
+- `Pu = 2` - RGB color space, in percent (values over 100 count as 100)
 
 **Features:**
 - Up to 256 colors (palette indices 0-255)
