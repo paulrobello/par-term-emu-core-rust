@@ -5,7 +5,7 @@
 
 use crate::mux::theme::{normalize, Rgb, COLOR_KEYS};
 use std::path::Path;
-use toml_edit::{DocumentMut, Item, Table, TableLike};
+use toml_edit::{DocumentMut, Item, Key, Table, TableLike, Value};
 
 /// One `[client]` value the dialog writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +173,37 @@ fn table_like<'a>(item: &'a mut Item, name: &str) -> Result<&'a mut dyn TableLik
         .ok_or_else(|| format!("config.toml's `{name}` is not a table"))
 }
 
+/// Rename `from` in place: the entry keeps its position and the comments
+/// around its key.
+fn rename_key(item: &mut Item, from: &str, to: &str) {
+    // Re-inserting every key from `from` on, in order, keeps the order.
+    macro_rules! rename {
+        ($table:expr) => {{
+            let keys: Vec<String> = $table
+                .iter()
+                .map(|(key, _)| key.to_string())
+                .skip_while(|key| key != from)
+                .collect();
+            for name in keys {
+                let Some((key, value)) = $table.remove_entry(&name) else {
+                    continue;
+                };
+                let key = if name == from {
+                    Key::new(to).with_leaf_decor(key.leaf_decor().clone())
+                } else {
+                    key
+                };
+                $table.insert_formatted(&key, value);
+            }
+        }};
+    }
+    match item {
+        Item::Table(table) => rename!(table),
+        Item::Value(Value::InlineTable(table)) => rename!(table),
+        _ => {}
+    }
+}
+
 /// Set a string, keeping the entry's own decor.
 fn set_string(table: &mut dyn TableLike, key: &str, value: &str) {
     match table.get_mut(key).and_then(Item::as_value_mut) {
@@ -216,13 +247,10 @@ pub(crate) fn save_theme(path: &Path, save: &ThemeSave<'_>) -> Result<(), String
             return Err(format!("a theme named {} already exists", save.name));
         }
         let renamed_from = save.original.filter(|from| *from != save.name);
-        if let Some((_, item)) = renamed_from.and_then(|from| {
-            let item = themes.get(from).cloned()?;
-            themes.remove(from);
-            Some((from, item))
-        }) {
-            themes.insert(save.name, item);
+        if let Some(from) = renamed_from {
+            rename_key(&mut doc["themes"], from, save.name);
         }
+        let themes = table_like(&mut doc["themes"], "themes")?;
         if !themes.contains_key(save.name) {
             let mut table = Table::new();
             table.insert("base", toml_edit::value(save.base));

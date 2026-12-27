@@ -550,3 +550,39 @@ fn delete_keeps_the_file_header_of_a_crlf_file() {
     assert!(rig.file().contains("# file head"), "{:?}", rig.file());
     assert!(!rig.file().contains("themes"), "{:?}", rig.file());
 }
+
+#[test]
+fn renaming_an_inline_theme_keeps_its_comments_and_place() {
+    let config = "[themes]\n# about mine\nmine = { base = \"nord\" } # k\n\
+                  other = { base = \"nord\" }\n[client]\ntheme = \"mine\"\n";
+    let mut rig = Rig::new("th-rename-inline", config);
+    rig.borders_tab();
+    rig.go("edit theme");
+    rig.keys(b"\r");
+    rig.go("rename");
+    rig.keys(b"\r");
+    rig.answer("dusk");
+    rig.go("save");
+    rig.keys(b"\r");
+    let want = config
+        .replace("mine = {", "dusk = {")
+        .replace("theme = \"mine\"", "theme = \"dusk\"");
+    assert_eq!(rig.file(), want);
+}
+
+#[test]
+fn an_unknown_theme_with_control_characters_stays_off_the_screen() {
+    let mut rig = Rig::new("th-ctrl", "[client]\ntheme = \"a\\u001b[31mb\"\n");
+    assert!(
+        !rig.flash().chars().any(char::is_control),
+        "{:?}",
+        rig.flash()
+    );
+    rig.borders_tab();
+    rig.go("theme");
+    assert!(
+        !rig.screen().replace('\n', "").chars().any(char::is_control),
+        "{:?}",
+        rig.screen()
+    );
+}
