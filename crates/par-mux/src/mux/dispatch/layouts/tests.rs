@@ -195,3 +195,45 @@ fn a_pane_that_fails_for_any_reason_refuses_the_load() {
     }));
     fixture.assert_load_refused();
 }
+
+/// adv4 m1-15: the reaper can close a new window before the dispatcher
+/// announces it, so the announcement is followed by the close.
+#[test]
+fn an_add_for_a_window_already_gone_ends_with_its_close() {
+    let tree = Arc::new(Mutex::new(MuxTree::new(Box::new(
+        ShellPaneFactory::default(),
+    ))));
+    let clients: crate::mux::server::Clients = Arc::default();
+    let (sink_tx, sink) = crate::mux::server::client_channel();
+    clients.lock().push((
+        u64::MAX,
+        sink_tx,
+        Arc::default(),
+        Arc::default(),
+        crate::mux::ipc::ConnectionAbort::none(),
+        true,
+    ));
+    let output_epoch: crate::mux::server::OutputEpoch = Arc::default();
+    let ctx = Ctx {
+        layouts_dir: None,
+        output_epoch: &output_epoch,
+        tree: &tree,
+        clients: &clients,
+        command_number: 1,
+        shutdown: None,
+        config: None,
+        client_id: None,
+        in_flight: None,
+        client_fd: None,
+    };
+    let outcome = Outcome::ok(&ctx, "").notifying(TmuxNotification::WindowAdd {
+        window_id: WindowId(9).to_string(),
+        window_layout: String::new(),
+        window_visible_layout: String::new(),
+        window_raw_flags: String::new(),
+    });
+    emit_outcome(&outcome, &ctx, None);
+    let lines: Vec<String> = sink.try_iter().collect();
+    let last = lines.last().expect("announced");
+    assert!(last.starts_with("%window-close @9"), "{lines:?}");
+}
