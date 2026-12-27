@@ -1634,6 +1634,9 @@ mod tests {
         });
         let mut client = MuxClient::connect(&socket).expect("connect");
         client.send_checked("version").expect("a reply");
+        // A drop that beats the reader to its next read ends it without a
+        // wake; nothing reports that the read has begun.
+        std::thread::sleep(std::time::Duration::from_millis(300));
         drop(client);
         ended
             .recv_timeout(std::time::Duration::from_secs(20))
