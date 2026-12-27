@@ -1325,3 +1325,24 @@ fn appended_canvases_spend_the_decode_allowance() {
     assert_eq!(frames, 1);
     assert!(budget_events(&mut term) >= 1);
 }
+
+// --- m= defaults to 0 ---
+
+const RED_PIXEL: &str = "/wAA/w==";
+
+#[test]
+fn an_interrupted_chunked_upload_does_not_swallow_later_images() {
+    for id in ["", ",i=5"] {
+        let mut term = Terminal::new(80, 24);
+        term.process(format!("\x1b_Ga=T{id},s=2,v=2,m=1;{RED_PIXEL}\x1b\\").as_bytes());
+        let complete = format!("\x1b_Ga=T{id},s=1,v=1;{RED_PIXEL}\x1b\\");
+        // The first retry ends the cut transmission, as in kitty.
+        term.process(complete.as_bytes());
+        term.drain_responses();
+        term.process(complete.as_bytes());
+        assert_eq!(term.graphics_count(), 1, "{id:?}");
+        if !id.is_empty() {
+            assert_eq!(term.drain_responses(), b"\x1b_Gi=5;OK\x1b\\");
+        }
+    }
+}

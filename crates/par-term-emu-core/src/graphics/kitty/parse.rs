@@ -130,6 +130,9 @@ impl KittyParser {
         // Split into params and data
         let (params_str, data_str) = payload.split_once(';').unwrap_or((payload, ""));
 
+        // m= defaults to 0: a command without it ends its transmission.
+        self.more_chunks = false;
+
         // Parse key=value pairs
         for pair in params_str.split(',') {
             if let Some((key, value)) = pair.split_once('=') {
