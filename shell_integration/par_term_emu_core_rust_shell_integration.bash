@@ -308,7 +308,8 @@ __bp_install_trap() {
     local ours='__bp_preexec_invoke_exec "$_"'
     # $__bp_saved_trap is `trap -- 'command' DEBUG`. In posix mode an unset
     # trap is listed too, with - as its command.
-    eval "set -- ${__bp_saved_trap:-}"
+    [[ "${__bp_saved_trap-}" == "trap -- "* ]] || __bp_saved_trap=""
+    eval "set -- $__bp_saved_trap"
     if [[ -n "${3-}" && "${3-}" != - ]]; then
         # `&& :` keeps a failed status from firing the ERR trap or errexit
         ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
@@ -331,7 +332,7 @@ __bp_install() {
     __bp_arrange_prompt_command
 
     # Once: it stays in a PROMPT_COMMAND made readonly before the first prompt
-    __bp_trap_installer='__bp_trap_done || { __bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap; }'
+    __bp_trap_installer='__bp_trap_done || { __bp_functrace="${-//[!T]/}"; set +T; __bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; [[ -z "$__bp_functrace" ]] || set -T; __bp_install_trap; }'
     if __bp_runs_array; then
         PROMPT_COMMAND=("$__bp_first_line" "$__bp_trap_installer" "${PROMPT_COMMAND[@]:1}")
     else
@@ -392,6 +393,7 @@ __par_term_emu_strip_controls() {
 
 function par_term_emu_print_state_data() {
   local _hostname=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
+  _hostname="${_hostname##*$'\n'}"
   _hostname="${_hostname:-${HOSTNAME-}}"
 
   # Send current directory (OSC 7)
@@ -409,7 +411,7 @@ function par_term_emu_print_state_data() {
 #   function par_term_emu_print_user_vars() {
 #     par_term_emu_set_user_var "git_branch" "$(git branch --show-current 2>/dev/null)"
 #   }
-if [ -z "$(type -t par_term_emu_print_user_vars)" ] || [ "$(type -t par_term_emu_print_user_vars)" != function ]; then
+if ! declare -F par_term_emu_print_user_vars > /dev/null; then
   function par_term_emu_print_user_vars() {
     true
   }
@@ -540,7 +542,7 @@ function __par_term_emu_prompt_command () {
     fi
 
     # Allow dynamic PS1 generation
-    if [ -n "$(type -t par_term_emu_generate_ps1)" ] && [ "$(type -t par_term_emu_generate_ps1)" = function ]; then
+    if declare -F par_term_emu_generate_ps1 > /dev/null; then
       par_term_emu_generate_ps1
     fi
 
@@ -567,7 +569,7 @@ function __par_term_emu_prompt_command () {
 preexec_functions+=(__par_term_emu_preexec)
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
 # prompt function to it, ahead of __bp_interactive_mode.
-if [[ "$(type -t __bp_arrange_prompt_command)" != function ]]; then
+if ! declare -F __bp_arrange_prompt_command > /dev/null; then
     __par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
     if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
         __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"

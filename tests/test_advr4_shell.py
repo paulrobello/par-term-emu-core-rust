@@ -203,3 +203,22 @@ def test_bash_readonly_prompt_command_is_not_installed(
 
     assert b"Shell Integration not installed" in seen, seen
     assert b"\x1b]133;" not in seen and b"trap --" not in seen, seen
+
+
+# f-01
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_bash_printing_debug_trap_under_functrace(
+    bash: str, where: str, tmp_path: Path
+) -> None:
+    hook = "set -T\ntrap 'echo \"DBG:$BASH_COMMAND\"' DEBUG"
+    before, after = (hook, "") if where == "before" else ("", hook)
+    start, outs = _run(bash, tmp_path, _bash_rc(before, after), ["(exit 7)", "echo hi"])
+    failed, ran = outs[0], outs[1]
+
+    assert b"command not found" not in start + b"".join(outs), start + failed
+    assert b"\x1b]133;D;7\x07" in failed, failed
+    # What a shell without the integration prints for this line.
+    assert ran.count(b"DBG:") == 1 and b"DBG:echo hi\r\n" in ran, ran
+    for osc in re.findall(rb"\x1b\][^\x07]*\x07", start + b"".join(outs)):
+        assert b"DBG:" not in osc, osc
