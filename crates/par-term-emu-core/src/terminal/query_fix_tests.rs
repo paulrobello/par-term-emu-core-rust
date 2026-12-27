@@ -389,3 +389,104 @@ fn rc102_typed_key_names_stay_text() {
         .collect();
     assert_eq!(replayed, b"enter|up|ctrl+c|word");
 }
+
+const URL: &str = "https://example.org/a/b?c=d";
+
+/// Position of the cell `offset` columns into unwrapped text.
+fn at(offset: usize, cols: usize) -> (usize, usize) {
+    (offset % cols, offset / cols)
+}
+
+/// v2-07: a URL reads the same at every width and from each of its cells.
+#[test]
+fn v207_wrapped_url_is_whole_at_every_width_and_cell() {
+    for cols in 5..=40 {
+        let t = term(cols, 12, &format!("see {URL} ok"));
+        for offset in 4..4 + URL.len() {
+            let (col, row) = at(offset, cols);
+            assert_eq!(
+                t.get_url_at(col, row).as_deref(),
+                Some(URL),
+                "{cols} columns, offset {offset}"
+            );
+        }
+        for offset in [3, 4 + URL.len()] {
+            let (col, row) = at(offset, cols);
+            assert_eq!(t.get_url_at(col, row), None, "{cols} columns");
+        }
+        let (col, row) = at(4, cols);
+        assert_eq!(
+            t.detect_urls(),
+            [DetectedItem::Url(URL.into(), col, row)],
+            "{cols} columns"
+        );
+    }
+}
+
+/// v2-07: a URL that begins in the history is read whole from the screen.
+#[test]
+fn v207_url_that_begins_in_the_history() {
+    let mut t = Terminal::with_scrollback(10, 3, 100);
+    t.process(format!("{URL}\r\n").as_bytes());
+    assert_eq!(t.get_url_at(0, 0).as_deref(), Some(URL));
+    assert_eq!(t.get_url_at(6, 1).as_deref(), Some(URL));
+    assert_eq!(t.detect_urls(), [DetectedItem::Url(URL.into(), 0, 0)]);
+    t.process(b"\r\n\r\n");
+    assert_eq!(t.detect_urls(), []);
+    assert_eq!(t.get_url_at(0, 0), None);
+}
+
+/// v2-07: the column a wide character left free at the wrap is not a space.
+#[test]
+fn v207_url_with_a_wide_character_at_the_wrap() {
+    let t = term(10, 4, "http://ab漢字 ok");
+    for (col, row) in [(0, 0), (9, 0), (0, 1), (3, 1)] {
+        assert_eq!(
+            t.get_url_at(col, row).as_deref(),
+            Some("http://ab漢字"),
+            "({col}, {row})"
+        );
+    }
+}
+
+/// `(kind, text, cells from the top left)` of each detected item.
+fn detected(t: &Terminal, cols: usize) -> Vec<(&'static str, String, usize)> {
+    let mut found: Vec<_> = t
+        .detect_semantic_items()
+        .into_iter()
+        .map(|item| match item {
+            DetectedItem::Url(s, c, r) => ("url", s, r * cols + c),
+            DetectedItem::FilePath(s, c, r, n) => ("path", format!("{s} {n:?}"), r * cols + c),
+            DetectedItem::GitHash(s, c, r) => ("hash", s, r * cols + c),
+            DetectedItem::IpAddress(s, c, r) => ("ip", s, r * cols + c),
+            DetectedItem::Email(s, c, r) => ("email", s, r * cols + c),
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// v2-07: paths, hashes, addresses and e-mails join wrapped rows too.
+#[test]
+fn v207_semantic_items_are_the_same_at_every_width() {
+    let line = "at /usr/lib/x.rs:12 10.0.0.1 me@host.example \
+                0123456789abcdef0123456789abcdef01234567 10.0.0.1";
+    let wide = detected(&term(200, 2, line), 200);
+    for (kind, text) in [
+        ("path", "/usr/lib/x.rs Some(12)"),
+        ("ip", "10.0.0.1"),
+        ("email", "me@host.example"),
+        ("hash", "0123456789abcdef0123456789abcdef01234567"),
+    ] {
+        assert!(wide.iter().any(|i| i.0 == kind && i.1 == text), "{wide:?}");
+    }
+    let ips: Vec<usize> = wide.iter().filter(|i| i.0 == "ip").map(|i| i.2).collect();
+    assert_eq!(ips, [20, line.rfind("10.").unwrap()]);
+    for cols in 5..=60 {
+        assert_eq!(
+            detected(&term(cols, 40, line), cols),
+            wide,
+            "{cols} columns"
+        );
+    }
+}

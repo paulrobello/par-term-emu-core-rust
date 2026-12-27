@@ -2,6 +2,16 @@
 //!
 //! Provides types for search matches, hyperlink information, and regex search.
 
+/// A URL found on screen.
+struct UrlSpan {
+    url: String,
+    /// `(column, row)` to report.
+    at: (usize, usize),
+    /// `(row, column)` of the first cell and just past the last.
+    start: (isize, usize),
+    end: (isize, usize),
+}
+
 /// Hyperlink information with all its locations
 #[derive(Debug, Clone)]
 pub struct HyperlinkInfo {
@@ -88,8 +98,111 @@ impl Default for RegexSearchOptions {
     }
 }
 
+use crate::grid::Grid;
 use crate::terminal::Terminal;
 use crate::text_utils::{cols_text, fold_case, RowText};
+
+/// History rows a detector follows a wrapped line back through. One logical
+/// line can fill the scrollback, and detectors run on every pointer move.
+const DETECT_LOOKBACK: usize = 256;
+
+struct LineRow {
+    /// Byte offset of this row's text in the logical line.
+    start: usize,
+    /// Screen row; negative in the scrollback.
+    row: isize,
+    text: RowText,
+}
+
+/// The rows of one soft-wrapped line, joined.
+struct LogicalLine {
+    text: String,
+    rows: Vec<LineRow>,
+}
+
+impl LogicalLine {
+    fn row_of(&self, byte: usize) -> &LineRow {
+        let after = self.rows.partition_point(|r| r.start <= byte);
+        &self.rows[after.saturating_sub(1)]
+    }
+
+    /// `(row, column)` of the cell that holds the byte at `byte`.
+    fn start_of(&self, byte: usize) -> (isize, usize) {
+        let row = self.row_of(byte);
+        (row.row, row.text.col_at(byte - row.start))
+    }
+
+    /// `(row, column)` just past the text that ends (exclusive) at byte `end`.
+    fn end_of(&self, end: usize) -> (isize, usize) {
+        let row = self.row_of(end.saturating_sub(1));
+        (row.row, row.text.end_col_at(end - row.start))
+    }
+
+    /// `(column, row)` to report for an item at bytes `start..end`: `None` if
+    /// it ends above the screen, the top left if it only begins there.
+    fn on_screen(&self, start: usize, end: usize) -> Option<(usize, usize)> {
+        if self.end_of(end).0 < 0 {
+            return None;
+        }
+        let (row, col) = self.start_of(start);
+        Some(usize::try_from(row).map_or((0, 0), |row| (col, row)))
+    }
+}
+
+/// The logical lines of `grid` in reading order, from the one that holds row
+/// `from` (negative: scrollback), followed back at most `lookback` rows. The
+/// alternate grid has no scrollback, so it never joins the primary's.
+fn logical_lines(
+    grid: &Grid,
+    from: isize,
+    lookback: usize,
+    fold: bool,
+) -> impl Iterator<Item = LogicalLine> + '_ {
+    let history = grid.scrollback_len() as isize;
+    let end = grid.rows() as isize;
+    let wraps = move |row: isize| match usize::try_from(row) {
+        Ok(row) => grid.is_line_wrapped(row),
+        Err(_) => grid.is_scrollback_wrapped((history + row) as usize),
+    };
+
+    let mut next = from;
+    let mut back = 0;
+    while next > -history && back < lookback && wraps(next - 1) {
+        next -= 1;
+        back += 1;
+    }
+
+    std::iter::from_fn(move || {
+        if next >= end {
+            return None;
+        }
+        let mut line = LogicalLine {
+            text: String::new(),
+            rows: Vec::new(),
+        };
+        loop {
+            let row = next;
+            next += 1;
+            let cells = match usize::try_from(row) {
+                Ok(row) => grid.row_without_pad(row),
+                Err(_) => grid.scrollback_line_without_pad((history + row) as usize),
+            }
+            .unwrap_or(&[]);
+            let text = if fold {
+                RowText::folded(cells)
+            } else {
+                RowText::new(cells)
+            };
+            let start = line.text.len();
+            line.text.push_str(&text.text);
+            line.rows.push(LineRow { start, row, text });
+            if !wraps(row) || next >= end {
+                break;
+            }
+        }
+        Some(line)
+    })
+}
 
 impl Terminal {
     // === Feature 15: Regex Search in Scrollback ===
@@ -316,45 +429,45 @@ impl Terminal {
 
     /// Detect URLs in the visible screen
     ///
-    /// Returns a vector of detected URLs with their positions.
+    /// A URL that wraps over several rows is returned whole, at the position
+    /// where it starts. One that starts in the scrollback is reported at
+    /// column 0 of row 0.
     pub fn detect_urls(&self) -> Vec<DetectedItem> {
         self.url_spans()
             .into_iter()
-            .map(|(url, col, _, row)| DetectedItem::Url(url, col, row))
+            .map(|span| DetectedItem::Url(span.url, span.at.0, span.at.1))
             .collect()
     }
 
-    /// `(url, start column, end column, row)` of each URL on screen.
-    fn url_spans(&self) -> Vec<(String, usize, usize, usize)> {
+    /// Each URL that reaches the screen.
+    fn url_spans(&self) -> Vec<UrlSpan> {
         let mut spans = Vec::new();
-        let grid = self.active_grid();
 
         // Simple URL pattern: looks for http://, https://, ftp://, etc.
         let url_prefixes = ["http://", "https://", "ftp://", "ftps://"];
 
-        for row in 0..grid.rows() {
-            if let Some(line) = grid.row(row) {
-                let line = RowText::new(line);
-                // ASCII folding keeps every byte offset of the original.
-                let lower = line.text.to_ascii_lowercase();
+        for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
+            // ASCII folding keeps every byte offset of the original.
+            let lower = line.text.to_ascii_lowercase();
 
-                for prefix in &url_prefixes {
-                    let mut from = 0;
-                    while let Some(pos) = lower[from..].find(prefix) {
-                        let start = from + pos;
-                        // Find end of URL (space, newline, or end of line)
-                        let end = line.text[start..]
-                            .find(|c: char| c.is_whitespace())
-                            .map_or(line.text.len(), |p| start + p);
+            for prefix in &url_prefixes {
+                let mut from = 0;
+                while let Some(pos) = lower[from..].find(prefix) {
+                    let start = from + pos;
+                    // Find end of URL (space, newline, or end of line)
+                    let end = line.text[start..]
+                        .find(|c: char| c.is_whitespace())
+                        .map_or(line.text.len(), |p| start + p);
 
-                        spans.push((
-                            line.text[start..end].to_string(),
-                            line.col_at(start),
-                            line.end_col_at(end),
-                            row,
-                        ));
-                        from = end;
+                    if let Some(at) = line.on_screen(start, end) {
+                        spans.push(UrlSpan {
+                            url: line.text[start..end].to_string(),
+                            at,
+                            start: line.start_of(start),
+                            end: line.end_of(end),
+                        });
                     }
+                    from = end;
                 }
             }
         }
@@ -368,55 +481,48 @@ impl Terminal {
     /// Optionally includes line numbers if detected (e.g., "file.txt:123").
     pub fn detect_file_paths(&self) -> Vec<DetectedItem> {
         let mut items = Vec::new();
-        let grid = self.active_grid();
 
-        for row in 0..grid.rows() {
-            if let Some(line) = grid.row(row) {
-                let line = RowText::new(line);
-                let line_text = &line.text;
+        for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
+            let line_text = &line.text;
 
-                // Simple detection: paths starting with / or ./ or ../
-                let path_patterns = ["/", "./", "../"];
+            // Simple detection: paths starting with / or ./ or ../
+            let path_patterns = ["/", "./", "../"];
 
-                for pattern in &path_patterns {
-                    let mut start_col = 0;
-                    while let Some(pos) = line_text[start_col..].find(pattern) {
-                        let col = start_col + pos;
-                        // Find end of path (whitespace or common delimiters)
-                        let end = line_text[col..]
-                            .find(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ')')
-                            .map(|p| col + p)
-                            .unwrap_or(line_text.len());
+            for pattern in &path_patterns {
+                let mut start_col = 0;
+                while let Some(pos) = line_text[start_col..].find(pattern) {
+                    let col = start_col + pos;
+                    // Find end of path (whitespace or common delimiters)
+                    let end = line_text[col..]
+                        .find(|c: char| c.is_whitespace() || c == ':' || c == ',' || c == ')')
+                        .map(|p| col + p)
+                        .unwrap_or(line_text.len());
 
-                        if end > col {
-                            let path_str = line_text[col..end].to_string();
+                    if end > col {
+                        let path_str = line_text[col..end].to_string();
 
-                            // Check for line number suffix (e.g., ":123")
-                            let line_num = if line_text[end..].starts_with(':') {
-                                let num_start = end + 1;
-                                let num_end = line_text[num_start..]
-                                    .find(|c: char| !c.is_numeric())
-                                    .map(|p| num_start + p)
-                                    .unwrap_or(line_text.len());
+                        // Check for line number suffix (e.g., ":123")
+                        let line_num = if line_text[end..].starts_with(':') {
+                            let num_start = end + 1;
+                            let num_end = line_text[num_start..]
+                                .find(|c: char| !c.is_numeric())
+                                .map(|p| num_start + p)
+                                .unwrap_or(line_text.len());
 
-                                if num_end > num_start {
-                                    line_text[num_start..num_end].parse().ok()
-                                } else {
-                                    None
-                                }
+                            if num_end > num_start {
+                                line_text[num_start..num_end].parse().ok()
                             } else {
                                 None
-                            };
+                            }
+                        } else {
+                            None
+                        };
 
-                            items.push(DetectedItem::FilePath(
-                                path_str,
-                                line.col_at(col),
-                                row,
-                                line_num,
-                            ));
+                        if let Some((col, row)) = line.on_screen(col, end) {
+                            items.push(DetectedItem::FilePath(path_str, col, row, line_num));
                         }
-                        start_col = end.max(col + 1);
                     }
+                    start_col = end.max(col + 1);
                 }
             }
         }
@@ -426,59 +532,68 @@ impl Terminal {
 
     /// Detect semantic items (URLs, file paths, git hashes, IPs, emails)
     ///
-    /// Returns all detected items in the visible screen.
+    /// Returns all detected items in the visible screen, placed like those of
+    /// [`Terminal::detect_urls`]. At most one e-mail address is reported for
+    /// each row: the one holding the row's first `@`.
     pub fn detect_semantic_items(&self) -> Vec<DetectedItem> {
         let mut items = Vec::new();
-        let grid = self.active_grid();
 
-        for row in 0..grid.rows() {
-            if let Some(line) = grid.row(row) {
-                let line = RowText::new(line);
-                let line_text = &line.text;
+        for line in logical_lines(self.active_grid(), 0, DETECT_LOOKBACK, false) {
+            let line_text = &line.text;
 
-                // Git hash pattern (40 hex chars)
-                for (i, window) in line_text.as_bytes().windows(40).enumerate() {
-                    if window.iter().all(|&b| b.is_ascii_hexdigit()) {
-                        let hash = String::from_utf8_lossy(window).to_string();
-                        items.push(DetectedItem::GitHash(hash, line.col_at(i), row));
+            // Git hash pattern (40 hex chars)
+            for (i, window) in line_text.as_bytes().windows(40).enumerate() {
+                if window.iter().all(|&b| b.is_ascii_hexdigit()) {
+                    let hash = String::from_utf8_lossy(window).to_string();
+                    if let Some((col, row)) = line.on_screen(i, i + 40) {
+                        items.push(DetectedItem::GitHash(hash, col, row));
                     }
                 }
+            }
 
-                // IP address pattern (simple v4)
-                let ip_parts: Vec<&str> = line_text
-                    .split(|c: char| !c.is_numeric() && c != '.')
-                    .collect();
-                for part in ip_parts.iter() {
-                    let nums: Vec<&str> = part.split('.').collect();
-                    if nums.len() == 4 && nums.iter().all(|n| n.parse::<u8>().is_ok()) {
-                        if let Some(col) = line_text.find(part) {
-                            let col = line.col_at(col);
-                            items.push(DetectedItem::IpAddress(part.to_string(), col, row));
-                        }
+            // IP address pattern (simple v4)
+            for part in line_text.split(|c: char| !c.is_numeric() && c != '.') {
+                let nums: Vec<&str> = part.split('.').collect();
+                if nums.len() == 4 && nums.iter().all(|n| n.parse::<u8>().is_ok()) {
+                    let start = part.as_ptr() as usize - line_text.as_ptr() as usize;
+                    if let Some((col, row)) = line.on_screen(start, start + part.len()) {
+                        items.push(DetectedItem::IpAddress(part.to_string(), col, row));
                     }
                 }
+            }
 
-                // Email pattern (simple)
-                if let Some(at_pos) = line_text.find('@') {
-                    // Find start of email
-                    let start = line_text[..at_pos]
-                        .char_indices()
-                        .rfind(|(_, c)| c.is_whitespace())
-                        .map_or(0, |(p, c)| p + c.len_utf8());
+            // Email pattern (simple)
+            let mut last_end = 0;
+            for (index, row) in line.rows.iter().enumerate() {
+                let next = line.rows.get(index + 1);
+                let row_end = next.map_or(line_text.len(), |r| r.start);
+                let from = row.start.max(last_end);
+                if from >= row_end {
+                    continue;
+                }
+                let Some(at_pos) = line_text[from..row_end].find('@').map(|p| from + p) else {
+                    continue;
+                };
 
-                    // Find end of email
-                    let end = line_text[at_pos..]
-                        .find(|c: char| c.is_whitespace())
-                        .map(|p| at_pos + p)
-                        .unwrap_or(line_text.len());
+                // Find start of email
+                let start = line_text[..at_pos]
+                    .char_indices()
+                    .rfind(|(_, c)| c.is_whitespace())
+                    .map_or(0, |(p, c)| p + c.len_utf8());
 
-                    if end > start && line_text[start..end].contains('@') {
-                        items.push(DetectedItem::Email(
-                            line_text[start..end].to_string(),
-                            line.col_at(start),
-                            row,
-                        ));
-                    }
+                // Find end of email
+                let end = line_text[at_pos..]
+                    .find(|c: char| c.is_whitespace())
+                    .map(|p| at_pos + p)
+                    .unwrap_or(line_text.len());
+
+                last_end = end;
+                if let Some((col, row)) = line.on_screen(start, end) {
+                    items.push(DetectedItem::Email(
+                        line_text[start..end].to_string(),
+                        col,
+                        row,
+                    ));
                 }
             }
         }
@@ -490,12 +605,16 @@ impl Terminal {
         items
     }
 
-    /// Get the URL at the given position
+    /// Get the URL at the given position, from any of the rows it wraps over
     pub fn get_url_at(&self, col: usize, row: usize) -> Option<String> {
+        if col >= self.active_grid().cols() {
+            return None;
+        }
+        let at = (isize::try_from(row).ok()?, col);
         self.url_spans()
             .into_iter()
-            .find(|(_, start, end, r)| *r == row && col >= *start && col < *end)
-            .map(|(url, ..)| url)
+            .find(|span| span.start <= at && at < span.end)
+            .map(|span| span.url)
     }
 
     /// Find text in the visible buffer
