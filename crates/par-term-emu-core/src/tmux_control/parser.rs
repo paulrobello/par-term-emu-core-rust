@@ -6,6 +6,11 @@ use super::TmuxNotification;
 const DCS_OPENER: &[u8] = b"\x1bP1000p";
 const BEGIN: &[u8] = b"%begin";
 
+/// A line that arrives whole in one call is not held, so it has no limit.
+///
+/// cap: Bytes of an unended control mode line kept between reads; a longer line is dropped.
+const MAX_UNENDED_LINE: usize = 16 * 1024 * 1024;
+
 /// Where auto-detection stands after looking at the unconsumed bytes.
 enum Opener {
     /// The control protocol starts at `control`; terminal output ends at
@@ -23,6 +28,10 @@ enum Opener {
 pub struct TmuxControlParser {
     /// Buffer for accumulating incomplete lines
     line_buffer: Vec<u8>,
+    /// How much of `line_buffer` is known to hold no newline.
+    searched: usize,
+    /// Whether the rest of an over-long line is being thrown away.
+    skipping: bool,
     /// Whether we're currently in control mode
     control_mode: bool,
     /// Whether to auto-detect control mode when we see %begin
@@ -40,6 +49,8 @@ impl TmuxControlParser {
     pub fn new(control_mode: bool) -> Self {
         Self {
             line_buffer: Vec::new(),
+            searched: 0,
+            skipping: false,
             control_mode,
             auto_detect: false,
             held: Vec::new(),
@@ -191,27 +202,42 @@ impl TmuxControlParser {
     fn parse_control_data(&mut self, data: &[u8]) -> Vec<TmuxNotification> {
         let mut notifications = Vec::new();
 
+        let mut data = data;
+        if self.skipping {
+            let Some(newline) = data.iter().position(|&b| b == b'\n') else {
+                return notifications;
+            };
+            data = &data[newline + 1..];
+            self.skipping = false;
+        }
+
         // Append new data to the line buffer
         self.line_buffer.extend_from_slice(data);
 
         // Process complete lines
-        while let Some(newline_pos) = self.line_buffer.iter().position(|&b| b == b'\n') {
-            // Extract the line (without the newline)
-            let line_bytes = self.line_buffer.drain(..=newline_pos).collect::<Vec<u8>>();
-
-            // Strip trailing \n and also \r if present (tmux sends \r\n line endings)
-            let mut end = line_bytes.len() - 1; // Skip \n
-            if end > 0 && line_bytes[end - 1] == b'\r' {
-                end -= 1; // Also skip \r
-            }
-            let line = &line_bytes[..end];
+        let mut start = 0;
+        let mut from = self.searched;
+        while let Some(found) = self.line_buffer[from..].iter().position(|&b| b == b'\n') {
+            let newline = from + found;
+            // Without the newline, and without the \r tmux sends before it
+            let line = &self.line_buffer[start..newline];
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
             let line = line.strip_prefix(DCS_OPENER).unwrap_or(line);
-            let line = String::from_utf8_lossy(line).to_string();
 
             // Parse the line
-            if let Some(notification) = super::line::parse_line(&line) {
+            if let Some(notification) = super::line::parse_line(&String::from_utf8_lossy(line)) {
                 notifications.push(notification);
             }
+            start = newline + 1;
+            from = start;
+        }
+        self.line_buffer.drain(..start);
+        self.searched = self.line_buffer.len();
+
+        if self.line_buffer.len() > MAX_UNENDED_LINE {
+            self.line_buffer = Vec::new();
+            self.searched = 0;
+            self.skipping = true;
         }
 
         notifications
@@ -226,6 +252,8 @@ impl TmuxControlParser {
     /// Clear the internal line buffer
     pub fn clear_buffer(&mut self) {
         self.line_buffer.clear();
+        self.searched = 0;
+        self.skipping = false;
         self.held.clear();
     }
 
