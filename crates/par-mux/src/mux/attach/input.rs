@@ -54,8 +54,14 @@ pub enum Token {
     Mouse(SgrMouse),
     /// A bracketed-paste body: forwarded to the focused pane opaque, never
     /// scanned for chords. The `ESC[200~`/`ESC[201~` markers are not part
-    /// of it.
-    Paste(Vec<u8>),
+    /// of it. A paste longer than the hold cap arrives as several of these,
+    /// cut at any byte: `first` opens it, `last` closes it (and may then be
+    /// empty).
+    Paste {
+        body: Vec<u8>,
+        first: bool,
+        last: bool,
+    },
     /// A drop-target report from the host (`CSI ? 2032 ; col ; row n`,
     /// the DECSET 2032 the render client enables on entry): a file
     /// dropped onto the window at the 1-based pane-grid cell. A state
@@ -189,6 +195,8 @@ pub struct InputParser {
     pending: Vec<u8>,
     /// Inside a bracketed paste: everything until `PASTE_END` is opaque.
     paste: bool,
+    /// Part of the open paste was already emitted.
+    paste_flushed: bool,
     /// Host terminal reports consumed from the stream (never forwarded to
     /// a pane), drained by [`Self::take_host_reports`].
     host_reports: Vec<HostReport>,
@@ -269,9 +277,16 @@ impl InputParser {
                 // or flushes as output at the cap — never both.
                 match find_subslice(&data[i..], PASTE_END) {
                     Some(rel) => {
-                        if rel > 0 {
-                            tokens.push(Token::Paste(data[i..i + rel].to_vec()));
+                        // A flushed paste needs its closing token even
+                        // with nothing left to carry.
+                        if rel > 0 || self.paste_flushed {
+                            tokens.push(Token::Paste {
+                                body: data[i..i + rel].to_vec(),
+                                first: !self.paste_flushed,
+                                last: true,
+                            });
                         }
+                        self.paste_flushed = false;
                         i += rel + PASTE_END.len();
                         self.paste = false;
                     }
@@ -283,7 +298,12 @@ impl InputParser {
                             // so a terminator split across this flush is
                             // still recognized.
                             let flush_end = data.len() - (PASTE_END.len() - 1);
-                            tokens.push(Token::Paste(data[i..flush_end].to_vec()));
+                            tokens.push(Token::Paste {
+                                body: data[i..flush_end].to_vec(),
+                                first: !self.paste_flushed,
+                                last: false,
+                            });
+                            self.paste_flushed = true;
                             self.pending = data[flush_end..].to_vec();
                         } else {
                             self.pending = data[i..].to_vec();
@@ -1639,7 +1659,7 @@ mod tests {
     fn bytes_of(tokens: &[Token]) -> Vec<u8> {
         let mut out = Vec::new();
         for token in tokens {
-            if let Token::Bytes(b) | Token::Paste(b) = token {
+            if let Token::Bytes(b) | Token::Paste { body: b, .. } = token {
                 out.extend_from_slice(b);
             }
         }
@@ -1670,7 +1690,7 @@ mod tests {
         let pastes: Vec<&Vec<u8>> = tokens
             .iter()
             .filter_map(|t| match t {
-                Token::Paste(b) => Some(b),
+                Token::Paste { body: b, .. } => Some(b),
                 _ => None,
             })
             .collect();
@@ -1722,7 +1742,7 @@ mod tests {
         for chunk in stream.chunks(3) {
             for token in parser.feed(chunk) {
                 match token {
-                    Token::Paste(b) => reassembled.extend_from_slice(&b),
+                    Token::Paste { body: b, .. } => reassembled.extend_from_slice(&b),
                     Token::Bytes(b) => assert!(b.is_empty(), "paste byte leaked as plain"),
                     other => panic!("unexpected token inside a paste: {other:?}"),
                 }
@@ -1840,7 +1860,7 @@ mod tests {
         let mut pasted = Vec::new();
         for token in &tokens {
             match token {
-                Token::Paste(b) => pasted.extend_from_slice(b),
+                Token::Paste { body: b, .. } => pasted.extend_from_slice(b),
                 Token::Bytes(b) => assert!(b.is_empty(), "paste bytes leaked as plain"),
                 other => panic!("non-paste token inside a paste: {other:?}"),
             }
@@ -1848,6 +1868,39 @@ mod tests {
         assert_eq!(pasted, body, "every body byte arrives as Paste, in order");
         // The terminator ended the paste: the parser is healthy.
         resync_health_check(&parser.feed(b"x"));
+    }
+
+    /// Wherever the terminator is split around the flush, the paste opens
+    /// once, closes once and keeps its bytes.
+    #[test]
+    fn a_flushed_paste_closes_once_however_its_terminator_splits() {
+        let body = vec![b'x'; PASTE_HELD_CAP + 7];
+        for split in 0..=PASTE_END.len() {
+            let mut parser = InputParser::default();
+            let mut head = PASTE_START.to_vec();
+            head.extend_from_slice(&body);
+            head.extend_from_slice(&PASTE_END[..split]);
+            let mut tokens = parser.feed(&head);
+            tokens.extend(parser.feed(&PASTE_END[split..]));
+            let mut got = Vec::new();
+            let mut marks = Vec::new();
+            for token in &tokens {
+                if let Token::Paste { body, first, last } = token {
+                    got.extend_from_slice(body);
+                    marks.push((*first, *last));
+                }
+            }
+            assert_eq!(got, body, "split {split}");
+            assert!(
+                marks[0].0 && marks.last().unwrap().1,
+                "split {split}: {marks:?}"
+            );
+            assert_eq!(marks.iter().filter(|m| m.0).count(), 1, "split {split}");
+            assert_eq!(marks.iter().filter(|m| m.1).count(), 1, "split {split}");
+        }
+        let mut parser = InputParser::default();
+        let empty = [PASTE_START, PASTE_END].concat();
+        assert_eq!(parser.feed(&empty), vec![Token::Bytes(Vec::new())]);
     }
 
     /// An unterminated paste stops holding at the cap — the held body
@@ -1865,7 +1918,7 @@ mod tests {
         // tail) as Paste and stays in paste mode.
         let tokens = parser.feed(&chunk);
         assert!(
-            matches!(tokens.as_slice(), [Token::Paste(_)]),
+            matches!(tokens.as_slice(), [Token::Paste { last: false, .. }]),
             "{}",
             tokens.len()
         );
@@ -1879,7 +1932,7 @@ mod tests {
         // The terminator ends it; the tail arrives as Paste.
         let tokens = parser.feed(PASTE_END);
         assert_eq!(bytes_of(&tokens), b"xxxxx\x02");
-        assert!(tokens.iter().all(|t| matches!(t, Token::Paste(_))));
+        assert!(tokens.iter().all(|t| matches!(t, Token::Paste { .. })));
         resync_health_check(&parser.feed(b"x"));
     }
 }

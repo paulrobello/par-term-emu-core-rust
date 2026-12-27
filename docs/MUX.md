@@ -663,7 +663,7 @@ The popups are editable in the settings dialog's `general` tab: one `popup` row 
 A host in bracketed-paste mode (`ESC[200~` … `ESC[201~` around every paste) has its paste bodies treated as an opaque byte run in render mode: the body never meets the prefix scan or the chord table (a pending prefix is cancelled), and it forwards to the focused pane — embedded prefix bytes and escape fragments included, since it is text the user meant to insert, not keystrokes to decode.
 The host's markers are consumed; when the focused pane has bracketed paste on (DECSET 2004), the body is re-framed with the pane's own `ESC[200~`/`ESC[201~` after any embedded terminator is stripped.
 A modal that owns the keyboard (rename prompt, menu, help, picker) receives the body as typed text, and the scroll viewport consumes it.
-A paste longer than 1 MiB streams out in chunks and stays in paste mode until its terminator, so no byte of it reaches the chord scanner.
+A paste longer than 1 MiB streams out in chunks and stays in paste mode until its terminator, so no byte of it reaches the chord scanner. The pane still receives one bracketed paste: the start marker is written with the first chunk and the end marker with the last, to the pane the first chunk went to.
 Passthrough mode tracks the paste markers and skips the prefix scan inside a paste; the bytes themselves flow through untouched.
 
 #### Input methods (IME / CJK)

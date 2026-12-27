@@ -2563,3 +2563,66 @@ fn received_within_300ms(rx: &std::sync::mpsc::Receiver<(String, String)>) -> Ve
     }
     lines
 }
+
+/// Feed `payload` as one bracketed paste in 1000-byte host reads, the
+/// terminator split `split` bytes in, and return the bytes `pane` was sent.
+fn paste_in_reads(
+    session: &mut WindowSession,
+    conn: &mut crate::mux::attach::conn::AttachConn,
+    rx: &std::sync::mpsc::Receiver<(String, String)>,
+    pane: &str,
+    payload: &[u8],
+    split: usize,
+) -> Vec<u8> {
+    let head = [&b"\x1b[200~"[..], payload, &b"\x1b[201~"[..split]].concat();
+    for read in head.chunks(1000) {
+        session.route_stdin_bytes(conn, read);
+    }
+    session.route_stdin_bytes(conn, &b"\x1b[201~"[split..]);
+    drain_backlog(session, conn);
+    let prefix = format!("send-keys -t {pane} -H ");
+    drained(rx)
+        .iter()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .flat_map(|hex| hex.split(' '))
+        .map(|byte| u8::from_str_radix(byte, 16).expect("hex"))
+        .collect()
+}
+
+/// A 3 MiB payload of three-byte characters, past several 1 MiB holds, and
+/// the one framed paste it must arrive as.
+fn big_paste() -> (Vec<u8>, Vec<u8>) {
+    let payload = "\u{6f22}".repeat(1_050_000).into_bytes();
+    let framed = [&b"\x1b[200~"[..], &payload[..], &b"\x1b[201~"[..]].concat();
+    (payload, framed)
+}
+
+fn assert_same_bytes(got: &[u8], want: &[u8]) {
+    let ends = |b: &[u8]| {
+        b.windows(6)
+            .filter(|w| *w == b"\x1b[200~" || *w == b"\x1b[201~")
+            .count()
+    };
+    assert_eq!(
+        (got.len(), ends(got)),
+        (want.len(), ends(want)),
+        "length and paste markers"
+    );
+    assert!(got == want, "the pasted bytes changed");
+}
+
+/// Send every parked input byte and wait for the daemon to answer.
+fn drain_backlog(session: &mut WindowSession, conn: &mut crate::mux::attach::conn::AttachConn) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        settle(session, conn);
+        if session.stdin_backlog.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the backlog never drained"
+        );
+        session.flush_stdin_backlog(conn);
+    }
+}
