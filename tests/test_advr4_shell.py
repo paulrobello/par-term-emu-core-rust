@@ -261,3 +261,28 @@ def test_bash_debug_trap_sees_status_and_last_argument(
     assert "0|a-arg|false" in log, log
     assert any(x.endswith('|last-arg|echo "U=$_"') for x in log), log
     assert b"U=last-arg\r\n" in outs[1], outs[1]
+
+
+# f-22
+@pytest.mark.parametrize("bash", PS0_BASHES)
+@pytest.mark.parametrize(
+    "after",
+    [
+        "PROMPT_COMMAND+=$'\\n''echo x | cat >/dev/null'",
+        "PROMPT_COMMAND+=('echo x | cat >/dev/null')",
+        "PROMPT_COMMAND+=('true && true')",
+    ],
+    ids=["string-pipe", "array-pipe", "array-and"],
+)
+def test_bash_late_compound_prompt_command_is_not_a_command(
+    bash: str, after: str, tmp_path: Path
+) -> None:
+    (tmp_path / "history").write_text("rm -rf old-session-command\n")
+    before = 'preexec() { echo "PE:$1"; }'
+    start, (empty, one, _) = _run(
+        bash, tmp_path, _bash_rc(before, after), ["", "echo one"]
+    )
+
+    assert b"133;C" not in start and b"PE:" not in start + empty, start + empty
+    assert b"PE:echo one\r\n" in one, one
+    assert _marks(one, b"C") == [b"echo one"], one

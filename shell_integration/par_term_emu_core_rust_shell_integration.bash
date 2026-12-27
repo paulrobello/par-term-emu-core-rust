@@ -253,7 +253,20 @@ __bp_preexec_invoke_exec() {
         fi
     fi
 
-    # An entry added since the last prompt: not the user's command
+    # Nothing was entered: PROMPT_COMMAND is starting again
+    if [[ "${BASH_COMMAND:-}" == __bp_precmd_invoke_cmd ]]; then
+        __bp_preexec_interactive_mode=""
+        return
+    fi
+
+    # An entry added since the last prompt: not the user's command. PS0 runs
+    # for every command entered, so until it has, none was. That covers the
+    # pipes and lists the line match below cannot.
+    if (( ${#__bp_trailing[@]} > 0 )) && [[ -z "${__par_term_emu_ps0_status-}" &&
+        "${PS0-}" == *"$__par_term_emu_ps0_prefix"* ]]; then
+        __bp_preexec_interactive_mode="on"
+        return
+    fi
     local i
     for i in "${!__bp_trailing[@]}"; do
         if [[ "${__bp_trailing[i]}" == "${BASH_COMMAND:-}" ]]; then
@@ -262,12 +275,6 @@ __bp_preexec_invoke_exec() {
             return
         fi
     done
-
-    # Nothing was entered: PROMPT_COMMAND is starting again
-    if [[ "${BASH_COMMAND:-}" == __bp_precmd_invoke_cmd ]]; then
-        __bp_preexec_interactive_mode=""
-        return
-    fi
 
     # Empty without a history: after `set +o history` the last entry is stale
     local entry="" this_command=""
