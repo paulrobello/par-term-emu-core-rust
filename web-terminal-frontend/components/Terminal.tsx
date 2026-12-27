@@ -1189,9 +1189,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
             greetedRef.current = false;
             droppedWarningRef.current = '';
           }
-          if (newStatus === 'disconnected' || newStatus === 'error') {
-            uploaderRef.current?.connectionLost();
-          }
+          // 'connecting' too: replacing a socket reports no close of the old one.
+          if (newStatus !== 'connected') uploaderRef.current?.connectionLost();
         },
         onRetryingChange,
         onConnectionClosed: () => {

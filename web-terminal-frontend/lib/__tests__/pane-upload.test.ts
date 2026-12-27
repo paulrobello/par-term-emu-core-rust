@@ -307,6 +307,58 @@ describe('PaneUploader', () => {
     expect(chunkSizes(sent)).toEqual([]);
   });
 
+  // Abort one upload, start the next, then deliver the server's replies.
+  const restart = () => {
+    const made = makeUploader();
+    made.uploader.start(makeFile('old.bin', 10 * KIB));
+    made.uploader.abort();
+    made.uploader.start(makeFile('new.bin', 10 * KIB));
+    return made;
+  };
+  const aborted = (uploadId: bigint) => ({ uploadId, error: 'aborted' });
+
+  it.each([
+    ['aborted, then the new start', (u: PaneUploader) => {
+      u.handleFinished(aborted(7n));
+      u.handleStarted(8n);
+    }],
+    ['the old start, its abort, the new start', (u: PaneUploader) => {
+      u.handleStarted(7n);
+      u.handleFinished(aborted(7n));
+      u.handleStarted(8n);
+    }],
+    ['a commit that beat the abort, its refusal, the new start', (u: PaneUploader) => {
+      u.handleFinished({ uploadId: 7n, path: '/tmp/old.bin' });
+      u.handleFinished(aborted(0n));
+      u.handleStarted(8n);
+    }],
+  ])('the replies of an aborted upload do not settle the next one: %s', async (_name, replies) => {
+    const { uploader, states } = restart();
+    replies(uploader);
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'settling', filename: 'new.bin' });
+    uploader.handleFinished({ uploadId: 8n, path: '/tmp/new.bin' });
+    expect(states.at(-1)).toMatchObject({ phase: 'done', path: '/tmp/new.bin' });
+  });
+
+  it('a finished frame with an id is not the refusal of a begin', () => {
+    const { uploader, states } = makeUploader();
+    uploader.start(makeFile('new.bin', 10 * KIB));
+    uploader.handleFinished(aborted(7n));
+    expect(states.at(-1)).toMatchObject({ phase: 'starting' });
+  });
+
+  it('a lost connection forgets the abort it was waiting on', async () => {
+    const { uploader, states } = makeUploader();
+    uploader.start(makeFile('old.bin', 10 * KIB));
+    uploader.abort();
+    uploader.connectionLost();
+    uploader.start(makeFile('new.bin', 10 * KIB));
+    uploader.handleStarted(1n);
+    await flush();
+    expect(states.at(-1)).toMatchObject({ phase: 'settling', filename: 'new.bin' });
+  });
+
   it('dismiss returns a settled state to idle', () => {
     const { uploader, states } = makeUploader();
     uploader.start(makeFile('ok.bin', 1024));

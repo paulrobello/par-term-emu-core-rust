@@ -106,6 +106,10 @@ export class PaneUploader {
   private startAcked = false;
   // Counts starts, so a loop asleep since an earlier one can tell.
   private generation = 0;
+  // Aborts the server has not answered. It handles one connection's messages
+  // in order and answers each abort with one upload_finished without a path,
+  // so until then every reply belongs to an earlier upload.
+  private abortsPending = 0;
 
   constructor(private readonly callbacks: PaneUploaderCallbacks) {}
 
@@ -163,7 +167,7 @@ export class PaneUploader {
 
   /** Staging opened: remember the daemon id, stream once bytes are in hand. */
   handleStarted(uploadId: bigint): void {
-    if (!this.active) return;
+    if (!this.active || this.abortsPending > 0) return;
     this.uploadId = uploadId;
     this.startAcked = true;
     if (this.staged) {
@@ -175,10 +179,14 @@ export class PaneUploader {
 
   /** An upload settled: committed (path set) or failed/aborted (error set). */
   handleFinished(finished: UploadSettlement): void {
+    if (this.abortsPending > 0) {
+      if (finished.path === undefined) this.abortsPending -= 1;
+      return;
+    }
     if (!this.active) return;
     // A refusal of the begin (id 0) can arrive before any upload_started;
-    // afterwards, only the finished frame matching our id settles us.
-    if (this.uploadId !== null && finished.uploadId !== this.uploadId) return;
+    // otherwise only the finished frame matching our id settles us.
+    if (finished.uploadId !== (this.uploadId ?? 0n)) return;
     this.active = false;
     this.staged = null;
     this.startAcked = false;
@@ -199,14 +207,13 @@ export class PaneUploader {
 
   /**
    * Cancel the in-progress upload: the abort frame goes out and the upload
-   * ends locally at once (the daemon's matching upload_finished is then a
-   * stray and is ignored). Nothing further is streamed after an abort.
+   * ends locally at once. Nothing further is streamed after an abort.
    */
   abort(): void {
     if (!this.active) return;
     this.active = false;
     this.staged = null;
-    this.callbacks.send(createUploadAbortMessage());
+    this.sendAbort();
     this.callbacks.onState({
       phase: 'failed',
       filename: this.filename,
@@ -220,6 +227,7 @@ export class PaneUploader {
    * the staging slot.
    */
   connectionLost(): void {
+    this.abortsPending = 0; // those replies will not come
     if (!this.active) return;
     this.active = false;
     this.staged = null;
@@ -228,6 +236,11 @@ export class PaneUploader {
       filename: this.filename,
       message: 'connection closed during upload',
     });
+  }
+
+  private sendAbort(): void {
+    this.abortsPending += 1;
+    this.callbacks.send(createUploadAbortMessage());
   }
 
   private stale(generation: number): boolean {
@@ -247,7 +260,7 @@ export class PaneUploader {
     if (this.stale(generation)) return;
     // The begin already went out, so the daemon may hold a staging slot;
     // abort it rather than let it sit out the idle timeout.
-    this.callbacks.send(createUploadAbortMessage());
+    this.sendAbort();
     this.active = false;
     this.staged = null;
     this.callbacks.onState({
