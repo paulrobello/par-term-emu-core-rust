@@ -917,7 +917,7 @@ The protocol is defined in `proto/terminal.proto`. Messages use Protocol Buffers
 | `file_transfer_completed` | `id: uint64`, `filename?: string`, `size: uint64` | File transfer completed successfully |
 | `file_transfer_failed` | `id: uint64`, `reason: string` | File transfer failed |
 | `upload_requested` | `format: string` | Upload requested by terminal application |
-| `error` | `message: string`, `code?: string` | Error occurred. Not always fatal: after `input_dropped` or `read_only` the connection stays open |
+| `error` | `message: string`, `code?: string` | Error occurred. Not always fatal: after `input_dropped`, `payload_too_large` or `read_only` the connection stays open |
 | `shutdown` | `reason: string` | Server shutting down |
 | `pong` | (none) | Keepalive response |
 | `screen_cleared` | `include_scrollback: bool` | Screen cleared (ED 2J or ED 3J) |
