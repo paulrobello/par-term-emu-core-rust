@@ -751,3 +751,20 @@ fn an_object_id_near_the_top_of_its_range_is_refused() {
         );
     }
 }
+
+/// Ids handed out after the highest accepted counter still load.
+#[test]
+fn ids_allocated_from_the_highest_accepted_counter_survive_a_restart() {
+    let mut state = populated_tree().to_persist_state();
+    let high = 1 << 31;
+    state.next_ids = (high, high, high, high);
+    let mut tree =
+        MuxTree::from_persist_state(&state, Box::new(ShellPaneFactory::default())).expect("loads");
+    for n in 0..2 {
+        let session = tree.new_session(&format!("n{n}"), 80, 24).expect("session");
+        tree.new_window(session, "w", 80, 24).expect("window");
+    }
+    let saved = tree.to_persist_state();
+    MuxTree::from_persist_state(&saved, Box::new(ShellPaneFactory::default()))
+        .expect("the tree survives a restart");
+}
