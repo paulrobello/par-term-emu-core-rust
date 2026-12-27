@@ -1,15 +1,30 @@
 /** The header's URL box and the API key: the key is dialed, never shown. */
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { useEffect } from 'react';
 import { render, cleanup, act, fireEvent } from '@testing-library/react';
 
 const dialed: { wsUrl: string; apiKey?: string }[] = [];
+const zoomSteps: number[] = [];
 
 vi.mock('next/dynamic', () => ({
-  default: () => (props: { wsUrl: string; apiKey?: string }) => {
-    dialed.push({ wsUrl: props.wsUrl, apiKey: props.apiKey });
-    return null;
-  },
+  default: () =>
+    function TerminalStub(props: {
+      wsUrl: string;
+      apiKey?: string;
+      onZoomStep?: (step: (delta: number) => number) => void;
+    }) {
+      dialed.push({ wsUrl: props.wsUrl, apiKey: props.apiKey });
+      // Registered once, as the terminal does on mount.
+      useEffect(() => {
+        props.onZoomStep?.((delta) => {
+          zoomSteps.push(delta);
+          return 7.4 + delta;
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      return null;
+    },
 }));
 
 const { default: Home } = await import('@/app/page');
@@ -100,5 +115,23 @@ describe('a browser that refuses localStorage', () => {
     open('');
     expect(last()?.wsUrl).toBe(`ws://${host()}/ws`);
     expect(box().value).toBe(`ws://${host()}/ws`);
+  });
+});
+
+describe('the font size buttons on a phone', () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number) => Object.defineProperty(window, 'innerWidth', { configurable: true, value });
+  afterEach(() => setWidth(width));
+  const button = (name: string) => document.querySelector(`[aria-label="${name}"], [title="${name}"]`) as Element;
+
+  it('step the zoom from the size on screen and store nothing', () => {
+    setWidth(390);
+    zoomSteps.length = 0;
+    localStorage.setItem('par-term-show-keyboard', 'true');
+    open('');
+    act(() => { fireEvent.click(button('Decrease font size')); });
+    expect(zoomSteps).toEqual([-1]);
+    expect(document.body.textContent).toContain('6px');
+    expect(localStorage.getItem('par-term-font-size')).toBe('14');
   });
 });

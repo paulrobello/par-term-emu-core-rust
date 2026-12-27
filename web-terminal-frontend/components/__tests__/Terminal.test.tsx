@@ -68,6 +68,20 @@ vi.mock('@/lib/terminal-connection', () => {
   return { TerminalConnection: MockTerminalConnection };
 });
 
+// Every xterm the component built, so a test can read and set its options.
+const terms: { options: { fontSize?: number } }[] = [];
+vi.mock('@xterm/xterm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xterm/xterm')>();
+  return {
+    Terminal: class extends actual.Terminal {
+      constructor(options: ConstructorParameters<typeof actual.Terminal>[0]) {
+        super(options);
+        terms.push(this);
+      }
+    },
+  };
+});
+
 // The listener Terminal.tsx gave the WebGL renderer, and its disposals.
 const webgl = vi.hoisted(() => ({ onLoss: undefined as (() => void) | undefined, disposed: 0 }));
 vi.mock('@xterm/addon-webgl', () => ({
@@ -318,5 +332,22 @@ describe('a lost WebGL context', () => {
     } finally {
       delete (document as { fonts?: unknown }).fonts;
     }
+  });
+});
+
+describe('a zoom step on a phone', () => {
+  const width = window.innerWidth;
+  afterEach(() => Object.defineProperty(window, 'innerWidth', { configurable: true, value: width }));
+
+  it('starts from the size on screen, not from the stored one', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term' }).unmount();
+    act(() => { vi.advanceTimersByTime(150); });
+    let step: (delta: number) => number = () => 0;
+    renderAndConnect({ wsUrl: 'ws://localhost:9999/term', fontSize: 14, onZoomStep: (fn) => { step = fn; } });
+    // What the fit to the pane's width leaves on the terminal.
+    (terms.at(-1) as (typeof terms)[number]).options.fontSize = 7.4;
+    expect(step(-1)).toBeCloseTo(6.4);
+    expect(step(-1)).toBeCloseTo(5.4);
   });
 });

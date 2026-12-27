@@ -59,6 +59,8 @@ interface TerminalProps {
   // resize the shared pane on that deliberate request (see `sendsResizeOnFit`).
   onRefit?: (refitFn: (opts?: { resizePane?: boolean }) => void) => void;
   onFocus?: (focusFn: () => void) => void;
+  // A phone's zoom step, from the size on screen; returns the new size.
+  onZoomStep?: (stepFn: (delta: number) => number) => void;
   onRetryingChange?: (isRetrying: boolean) => void;
   onConnectControl?: (control: { connect: () => void; disconnect: () => void; cancelRetry: () => void }) => void;
   onSendInput?: (sendFn: (data: string) => void) => void;
@@ -286,7 +288,7 @@ const RESTORE_END = `\x18\x1b]${MODE_RESTORE_OSC};0\x07`;
 const modeResetSequence = (mode: string): string =>
   mode === 'application_keypad' ? '\x1b>' : INPUT_MODE_SEQUENCES[mode].replace(/h$/, 'l');
 
-export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
+export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onZoomStep, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -396,6 +398,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   // would be silently ignored until the next full remount.
   const propsRef = useRef({
     onFocus,
+    onZoomStep,
     onRefit,
     onSendInput,
     onThemeChange,
@@ -409,6 +412,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
   useEffect(() => {
     propsRef.current = {
       onFocus,
+      onZoomStep,
       onRefit,
       onSendInput,
       onThemeChange,
@@ -1057,6 +1061,15 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         }, 50);
       });
     }
+
+    propsRef.current.onZoomStep?.((delta) => {
+      // zoomFontRef is ahead of the rendered size between two quick taps.
+      const size = zoomFontRef.current ?? term.options.fontSize ?? 14;
+      const next = clamp(size + delta, MIN_ZOOM_FONT_SIZE, MAX_ZOOM_FONT_SIZE);
+      zoomFontRef.current = next;
+      scheduleLayout(true);
+      return next;
+    });
 
     // Expose focus function to parent
     if (propsRef.current.onFocus) {
