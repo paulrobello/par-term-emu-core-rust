@@ -127,6 +127,36 @@ impl Grid {
         self.zones = remaining;
     }
 
+    /// Move the zones' screen rows through a reflow: old screen row `i` now
+    /// starts at row `first[i]` and ends at row `last[i]` of the reflowed
+    /// buffer, whose row 0 is the old screen top. `rows` of it are kept.
+    pub(in crate::grid) fn reflow_zones(&mut self, first: &[isize], last: &[isize], rows: usize) {
+        let top = self.screen_top_row();
+        let moved = |abs: usize, map: &[isize]| {
+            let Some(index) = abs.checked_sub(top) else {
+                return abs;
+            };
+            let row = map.get(index).map_or(rows, |&row| row.max(0) as usize);
+            top + row.min(rows.saturating_sub(1))
+        };
+        for zone in &mut self.zones {
+            zone.abs_row_start = moved(zone.abs_row_start, first);
+            zone.abs_row_end = moved(zone.abs_row_end, last).max(zone.abs_row_start);
+        }
+        self.forget_zone_order();
+    }
+
+    /// The top `count` rows of the screen left a grid that keeps no history,
+    /// which does not count them as scrolled: the rows below move up.
+    pub(in crate::grid) fn drop_zone_rows(&mut self, count: usize) {
+        self.evict_zones(self.screen_top_row() + count);
+        for zone in &mut self.zones {
+            zone.abs_row_start = zone.abs_row_start.saturating_sub(count);
+            zone.abs_row_end = zone.abs_row_end.saturating_sub(count);
+        }
+        self.forget_zone_order();
+    }
+
     /// Clear all zones
     pub fn clear_zones(&mut self) {
         self.zones.clear();

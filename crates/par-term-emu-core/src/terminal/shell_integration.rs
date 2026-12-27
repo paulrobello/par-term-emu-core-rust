@@ -80,6 +80,25 @@ impl CommandHistoryState {
         }
     }
 
+    /// Move the output rows through a resize: `first` says where a row's
+    /// first cell went, `None` when it is gone, and `last` where its last did.
+    pub(crate) fn move_output_rows(
+        &mut self,
+        first: impl Fn(usize) -> Option<usize>,
+        last: impl Fn(usize) -> Option<usize>,
+    ) {
+        self.map_output_rows(|start, end| {
+            let new_start = first(start)?;
+            let new_end = match end {
+                // Printed nothing: the end stays above the start.
+                Some(end) if start > end => Some(new_start.checked_sub(1)?),
+                Some(end) => Some(last(end)?),
+                None => None,
+            };
+            Some((new_start, new_end))
+        });
+    }
+
     /// Forget the output of every command.
     pub(crate) fn forget_output_rows(&mut self) {
         self.map_output_rows(|_, _| None);

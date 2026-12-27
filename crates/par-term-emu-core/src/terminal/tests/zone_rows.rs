@@ -235,3 +235,75 @@ fn an_xterm_resize_drops_the_zones_trimmed_whole() {
     t.resize(4, 3);
     assert_eq!(zone_texts(&t), ["efghijklmnopqr", "dddd"]);
 }
+
+/// What each command and zone reads as, wrapped rows joined.
+fn rows_text(t: &Terminal) -> (Vec<String>, Vec<String>) {
+    let outputs = t
+        .get_command_outputs()
+        .into_iter()
+        .map(|o| o.output)
+        .collect();
+    (outputs, zone_texts(t))
+}
+
+fn resized(history: usize, xterm: bool) -> Terminal {
+    let mut t = Terminal::with_scrollback(40, 12, history);
+    t.set_xterm_resize(xterm);
+    t.process(("x".repeat(38) + "\r\n").as_bytes());
+    cycle(&mut t, 1);
+    cycle(&mut t, 2);
+    // An output line that wraps at the narrower width.
+    t.start_command_execution("long".to_string());
+    t.process(b"\x1b]133;A\x07$ \x1b]133;B\x07long\r\n\x1b]133;C;long\x07");
+    t.process(("y".repeat(30) + "\r\n\x1b]133;D;0\x07").as_bytes());
+    t.end_command_execution(Some(0));
+    t
+}
+
+#[test]
+fn zones_and_outputs_follow_a_width_change() {
+    for xterm in [false, true] {
+        for history in [100, 3] {
+            let mut t = resized(history, xterm);
+            let before = rows_text(&t);
+            assert_eq!(before.0[0], "y".repeat(30));
+            for cols in [20, 40] {
+                t.resize(cols, 12);
+                assert_eq!(
+                    rows_text(&t),
+                    before,
+                    "xterm {xterm} history {history} cols {cols}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zones_and_outputs_follow_a_width_change_without_a_scrollback() {
+    let mut t = resized(0, false);
+    let before = rows_text(&t);
+    t.resize(20, 12);
+    assert_eq!(rows_text(&t), before);
+    // What the reflow pushes off the screen is gone, not misnumbered.
+    t.resize(20, 3);
+    t.resize(10, 3);
+    for o in t.get_command_outputs() {
+        assert!(
+            o.output.is_empty() || "y".repeat(30).ends_with(&o.output),
+            "{o:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_that_printed_nothing_still_has_after_a_width_change() {
+    for xterm in [false, true] {
+        let mut t = resized(100, xterm);
+        t.start_command_execution("true".to_string());
+        t.process(b"\x1b]133;C;true\x07\x1b]133;D;0\x07");
+        t.end_command_execution(Some(0));
+        t.resize(20, 12);
+        assert_eq!(output(&t, 0).as_deref(), Some(""), "xterm {xterm}");
+    }
+}
