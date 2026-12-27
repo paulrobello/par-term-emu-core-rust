@@ -333,7 +333,9 @@ impl PyPtyTerminal {
     ///     env: Optional dictionary of environment variables to set for the shell.
     ///          These are passed directly to the child process without modifying
     ///          the parent process environment (safe for multi-threaded apps).
-    ///     cwd: Optional working directory path for the shell.
+    ///     cwd: Optional working directory path for the shell. Without it the shell
+    ///          starts in the ``HOME`` of its environment (``USERPROFILE`` on Windows), not
+    ///          in the directory of this process.
     #[pyo3(signature = (env=None, cwd=None))]
     fn spawn_shell(
         &self,
@@ -366,7 +368,10 @@ impl PyPtyTerminal {
     ///     command: The command to execute
     ///     args: Optional list of command-line arguments
     ///     env: Optional dictionary of environment variables
-    ///     cwd: Optional working directory path
+    ///     cwd: Optional working directory path. Without it the program starts
+    ///          in the ``HOME`` of its environment (``USERPROFILE`` on
+    ///          Windows), not in the directory of this process, and on Unix a
+    ///          relative command such as ``"sub/tool"`` is looked up there
     ///
     /// Example:
     ///     ```python
@@ -724,7 +729,9 @@ impl PyPtyTerminal {
     ///     scrollback: Also search scrollback history (default ``False`` —
     ///         only the visible screen is searched). History and screen are
     ///         searched in printed order with wrapped lines joined, as
-    ///         ``export_text()`` returns them
+    ///         ``export_text()`` returns them. Trailing spaces are removed
+    ///         from every line but the cursor's, which keeps the spaces up to
+    ///         the cursor, so a prompt such as ``"login: "`` is found
     ///
     /// Returns:
     ///     ``True`` if the text appeared within the timeout.
@@ -756,7 +763,9 @@ impl PyPtyTerminal {
             if whole {
                 history.restart();
             }
-            t.content().contains(&needle) || (scrollback && history.found_in(&t))
+            t.content().contains(&needle)
+                || history.on_screen(&t)
+                || (scrollback && history.found_in(&t))
         };
         loop {
             if py.detach(|| found(false)) {
@@ -1822,6 +1831,27 @@ mod gil_tests {
             assert!(found("VISIBLE", false));
             assert!(found("HISTORY", true), "history not searched");
             assert!(found("VISIBLE", true), "screen not searched");
+            term.call_method0(py, "kill").expect("kill");
+        });
+    }
+
+    /// A prompt that ends in a space is found in both modes.
+    #[cfg(unix)]
+    #[test]
+    fn wait_for_text_finds_a_prompt_that_ends_in_a_space() {
+        Python::attach(|py| {
+            let term =
+                Py::new(py, PyPtyTerminal::new(80, 4, 100).expect("terminal")).expect("object");
+            let script = "printf 'login: '; sleep 20";
+            term.call_method1(py, "spawn", ("/bin/sh", ["-c", script]))
+                .expect("spawn");
+            for scrollback in [false, true] {
+                let found: bool = term
+                    .call_method1(py, "wait_for_text", ("login: ", 5.0, scrollback))
+                    .and_then(|found| found.extract(py))
+                    .expect("wait_for_text");
+                assert!(found, "scrollback={scrollback}");
+            }
             term.call_method0(py, "kill").expect("kill");
         });
     }

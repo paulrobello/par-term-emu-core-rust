@@ -68,6 +68,7 @@ mod repeat_limits;
 #[cfg(test)]
 mod replay_hyperlinks;
 mod replay_snapshot_tests;
+mod reset_replies;
 #[cfg(test)]
 mod resize_cursor;
 mod restore_round_trip;

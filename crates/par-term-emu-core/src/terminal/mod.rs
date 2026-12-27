@@ -1839,11 +1839,13 @@ impl Terminal {
 
     /// RIS met in the byte stream. The OSC guard and the APC pre-filter have
     /// already read past it, and what they and the parser track is still in
-    /// flight; only a reset the host calls drops it.
+    /// flight, as are the replies not yet drained; only a reset the host calls
+    /// drops them.
     pub(in crate::terminal) fn reset_from_stream(&mut self) {
         let parser = std::mem::replace(&mut self.parser, vte::Parser::new());
         let parse_buffers = std::mem::take(&mut self.parse_buffers);
         let apc = std::mem::take(&mut self.apc);
+        let replies = std::mem::take(&mut self.response_buffer);
         let security = &self.security_state;
         let osc = (
             security.osc_seen_esc,
@@ -1857,6 +1859,7 @@ impl Terminal {
         self.parser = parser;
         self.parse_buffers = parse_buffers;
         self.apc = apc;
+        self.response_buffer = replies;
         let security = &mut self.security_state;
         (
             security.osc_seen_esc,

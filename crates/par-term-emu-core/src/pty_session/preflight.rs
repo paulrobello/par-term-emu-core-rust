@@ -3,8 +3,9 @@
 //! terminal and `spawn()` would report success.
 //!
 //! When in doubt the spawn goes ahead. Left open: a failure inside the
-//! ELF loader, a binary for another machine, and limits the kernel applies
-//! beyond the ones below.
+//! ELF loader, a binary for another machine, limits the kernel applies
+//! beyond the ones below, and a relative `#!` interpreter where the child's
+//! start directory is not known here (no cwd and no `HOME`).
 
 use portable_pty::CommandBuilder;
 use std::ffi::CString;
@@ -28,13 +29,26 @@ pub(super) fn exec_error(cmd: &CommandBuilder) -> Option<String> {
     }
     // portable-pty reports a program that cannot be executed at all.
     let program = resolve(cmd).filter(|program| executable(program))?;
+    if special_file(&program) {
+        return Some(format!(
+            "{}: {}",
+            program.display(),
+            std::io::Error::from_raw_os_error(libc::EACCES)
+        ));
+    }
     let mut script = program.clone();
     for _ in 0..INTERPRETER_DEPTH {
-        let interpreter = interpreter_of(&script)?;
+        let mut interpreter = interpreter_of(&script)?;
+        // The kernel resolves a relative one against the child's directory.
+        if interpreter.is_relative() {
+            interpreter = start_dir(cmd)?.join(interpreter);
+        }
         let code = match std::fs::metadata(&interpreter) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => libc::ENOENT,
             Err(_) => return None,
-            Ok(found) if found.is_dir() || found.permissions().mode() & 0o111 == 0 => libc::EACCES,
+            Ok(found) if !found.is_file() || found.permissions().mode() & 0o111 == 0 => {
+                libc::EACCES
+            }
             Ok(_) => {
                 script = interpreter;
                 continue;
@@ -47,6 +61,21 @@ pub(super) fn exec_error(cmd: &CommandBuilder) -> Option<String> {
         ));
     }
     None
+}
+
+/// A FIFO, device or socket: `access` allows it and `exec` does not.
+/// Never opened, which could block.
+fn special_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|found| !found.is_file() && !found.is_dir())
+}
+
+/// The directory the child starts in, where it is certain: the cwd, or else
+/// `HOME`. Without either, portable-pty asks the password database.
+fn start_dir(cmd: &CommandBuilder) -> Option<PathBuf> {
+    match cmd.get_cwd() {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => cmd.get_env("HOME")?.to_str().map(PathBuf::from),
+    }
 }
 
 /// Arguments and environment over the kernel's limit. Counted without the
@@ -104,10 +133,7 @@ fn resolve(cmd: &CommandBuilder) -> Option<PathBuf> {
     if program.is_absolute() {
         return Some(program.to_path_buf());
     }
-    let dir = match cmd.get_cwd() {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(cmd.get_env("HOME")?),
-    };
+    let dir = start_dir(cmd)?;
     let text = program.as_os_str().as_bytes();
     if text.starts_with(b"./") || text.starts_with(b"../") {
         return Some(dir.join(program));
@@ -117,7 +143,7 @@ fn resolve(cmd: &CommandBuilder) -> Option<PathBuf> {
         .find(|path| !path.is_dir() && executable(path))
 }
 
-/// The interpreter a `#!` script names by an absolute path.
+/// The interpreter a `#!` script names, as written.
 fn interpreter_of(program: &Path) -> Option<PathBuf> {
     // Opening a FIFO would block.
     if !std::fs::metadata(program).ok()?.is_file() {
@@ -136,10 +162,9 @@ fn interpreter_of(program: &Path) -> Option<PathBuf> {
     let name = line
         .split(|&b| matches!(b, b' ' | b'\t' | 0))
         .find(|word| !word.is_empty())?;
-    // XNU also ends the line at `#`.
-    if name.contains(&b'#') {
+    // XNU also ends the line at `#`; Linux does not.
+    if !cfg!(target_os = "linux") && name.contains(&b'#') {
         return None;
     }
-    let path = Path::new(std::ffi::OsStr::from_bytes(name));
-    path.is_absolute().then(|| path.to_path_buf())
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(name)))
 }

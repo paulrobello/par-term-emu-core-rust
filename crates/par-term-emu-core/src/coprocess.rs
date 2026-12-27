@@ -377,12 +377,30 @@ fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), 
         .map_err(|e| format!("Failed to spawn coprocess: {e}"))
 }
 
-/// End a child whose start failed part way.
+/// End a child, and on Unix the rest of its process group, then reap it.
+///
+/// Nothing is signalled unless the child is seen unreaped: a reaped PID, and
+/// the group of that number, may belong to another process (SEC-125). So a
+/// child that already exited keeps its group members running, and so does a
+/// descendant that made a session of its own.
 fn discard_child(child: &mut Child) {
-    if matches!(child.try_wait(), Ok(None)) {
+    if matches!(child.try_wait(), Ok(None)) && !kill_group(child) {
         let _ = child.kill();
     }
     let _ = child.wait();
+}
+
+/// SIGKILL to the group `child` leads; false if that was not sent. The caller
+/// has seen `child` unreaped.
+#[cfg(unix)]
+fn kill_group(child: &Child) -> bool {
+    // SAFETY: `kill(2)` has no memory-safety preconditions.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) == 0 }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_child: &Child) -> bool {
+    false
 }
 
 /// Spawn one child with its stdin writer and output reader threads.
@@ -406,6 +424,9 @@ fn spawn_run(
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    // A group of its own, so a stop reaches what the program starts.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
 
     let mut child = {
         let _spawning = SPAWN_LOCK.lock();
@@ -577,7 +598,8 @@ impl CoprocessManager {
             .ok_or_else(|| format!("Coprocess {} not found", id))
     }
 
-    /// Stop a coprocess by ID
+    /// Stop a coprocess by ID. On Unix this kills its process group, unless
+    /// the coprocess itself has already exited.
     pub fn stop(&mut self, id: CoprocessId) -> Result<(), String> {
         let Some(coproc) = self.coprocesses.remove(&id) else {
             return Err(format!("Coprocess {} not found", id));
@@ -1214,6 +1236,33 @@ mod tests {
             let joined = buffer.lock().drain().concat();
             assert!(!joined.contains('\u{fffd}'), "{character} was split");
             assert_eq!(joined.as_bytes(), &input[..input.len() - 1]);
+        }
+    }
+
+    /// Stopping or dropping ends the whole pipeline, not only its shell. The
+    /// pipes reach end of file only once no process holds them.
+    #[cfg(unix)]
+    #[test]
+    fn stop_and_drop_end_every_process_of_a_pipeline() {
+        for by_drop in [false, true] {
+            let mut mgr = CoprocessManager::new();
+            let script = "(echo up; exec sleep 300) | cat";
+            let id = mgr.start(script_child(script, "")).expect("start");
+            let mut lines = Vec::new();
+            assert!(poll_until(30_000, || {
+                lines.extend(mgr.read(id).expect("read"));
+                lines.iter().any(|l| l == "up")
+            }));
+            let open = Arc::clone(&mgr.coprocesses[&id].shared.state.lock().run.open_pipes);
+            if by_drop {
+                drop(mgr);
+            } else {
+                mgr.stop(id).expect("stop");
+            }
+            assert!(
+                poll_until(10_000, || open.load(Ordering::SeqCst) == 0),
+                "by_drop={by_drop}: a process still holds the output pipes"
+            );
         }
     }
 }

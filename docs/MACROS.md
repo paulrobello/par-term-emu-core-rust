@@ -668,6 +668,7 @@ import par_term_emu_core_rust as terminal_core
 
 # Macro library methods are on PtyTerminal in Python
 term = terminal_core.PtyTerminal(80, 24)
+term.spawn_shell()  # playback sends its keys to a running child
 
 # Load a macro into the library
 macro = terminal_core.Macro.load_yaml("demo.yaml")

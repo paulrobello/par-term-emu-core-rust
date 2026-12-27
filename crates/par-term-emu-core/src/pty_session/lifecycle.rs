@@ -429,6 +429,20 @@ fn kill_child(child: &mut (dyn Child + Send + Sync), _owner: u32) -> std::io::Re
     child.kill()
 }
 
+/// `command` as portable-pty must be given it. On Unix a relative name with a
+/// slash is a pathname (`execvp`), but portable-pty searches `PATH` for any
+/// that does not start with `./` or `../`.
+fn program_argument(command: &str) -> std::borrow::Cow<'_, str> {
+    let pathname = cfg!(unix)
+        && command.contains('/')
+        && !["/", "./", "../"].iter().any(|p| command.starts_with(p));
+    if pathname {
+        format!("./{command}").into()
+    } else {
+        command.into()
+    }
+}
+
 /// Kill and reap a child whose session never finished starting, so a failed
 /// `spawn()` leaves no orphan. Best effort: the child may already be gone.
 fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
@@ -507,6 +521,8 @@ impl PtySession {
     ///
     /// On Unix: Uses $SHELL or defaults to /bin/bash
     /// On Windows: Uses %COMSPEC% or defaults to cmd.exe
+    ///
+    /// The directory is the one [`Self::spawn`] uses.
     pub fn spawn_shell(&mut self) -> Result<(), PtyError> {
         self.spawn_shell_with_env(None, None)
     }
@@ -739,6 +755,11 @@ impl PtySession {
     /// # Arguments
     /// * `command` - The command to execute
     /// * `args` - Command-line arguments
+    ///
+    /// Without [`Self::set_cwd`] the program starts in the `HOME` of the
+    /// child's environment (on Windows `USERPROFILE`), not in the directory
+    /// of this process. On Unix a relative command with a slash is found
+    /// from that directory.
     pub fn spawn(&mut self, command: &str, args: &[&str]) -> Result<(), PtyError> {
         self.spawn_internal(command, args, None, None)
     }
@@ -832,7 +853,7 @@ impl PtySession {
         );
 
         // Build the command
-        let mut cmd = CommandBuilder::new(command);
+        let mut cmd = CommandBuilder::new(program_argument(command).as_ref());
         for arg in args {
             cmd.arg(arg);
         }
@@ -929,7 +950,25 @@ impl PtySession {
 
         // Set working directory
         if let Some(ref cwd) = effective_cwd {
-            cmd.cwd(cwd);
+            // portable-pty joins a relative program to the cwd and then runs
+            // it from inside that directory, so a relative cwd counts twice.
+            match std::path::absolute(cwd) {
+                Ok(absolute) if cfg!(unix) => cmd.cwd(absolute),
+                _ => cmd.cwd(cwd),
+            }
+        }
+
+        // Without a cwd portable-pty enters the child's `HOME`, and reports a
+        // `HOME` that cannot be entered without its name.
+        if cfg!(unix) && effective_cwd.is_none() {
+            if let Some(home) = cmd.get_env("HOME").and_then(|home| home.to_str()) {
+                if !Path::new(home).is_dir() {
+                    return Err(PtyError::ProcessSpawnError(format!(
+                        "HOME, the working directory when no cwd is given, \
+                         is not a directory: {home:?}"
+                    )));
+                }
+            }
         }
 
         // Spawn the child process using the slave side. Off macOS, drop our handle
@@ -1032,6 +1071,8 @@ impl PtySession {
             // and reaps the child, leaving the never-started shape.
             self.running.store(false, Ordering::SeqCst);
             self.cleanup_previous_session();
+            // That recorded the killed child, which never started a session.
+            self.reaped = Arc::new(Mutex::new(None));
             return Err(PtyError::ProcessSpawnError(format!(
                 "failed to start pty-reader: {e}"
             )));
@@ -1195,7 +1236,9 @@ impl PtySession {
     ) -> Result<Option<i32>, PtyError> {
         let owner = self.owner_pid;
         let Some(child) = self.child.as_mut() else {
-            return Err(PtyError::NotStartedError);
+            // A spawn that failed took the last child; its status stays.
+            let code = *self.reaped.lock();
+            return code.map(Some).ok_or(PtyError::NotStartedError);
         };
         let mut record = self.reaped.lock();
         let code = match *record {
@@ -1283,6 +1326,8 @@ impl PtySession {
                 queue.abort();
             }
             self.notify_exit();
+            Ok(())
+        } else if self.reaped.lock().is_some() {
             Ok(())
         } else {
             Err(PtyError::NotStartedError)

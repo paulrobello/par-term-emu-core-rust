@@ -2692,6 +2692,8 @@ fn reader_thread_failure_fails_spawn_and_rolls_back() {
         "error names the failed worker: {err}"
     );
     assert_rolled_back(&session, "reader");
+    assert!(matches!(session.wait(), Err(PtyError::NotStartedError)));
+    assert!(matches!(session.kill(), Err(PtyError::NotStartedError)));
     assert_respawn_works(&mut session);
 }
 
@@ -3718,7 +3720,6 @@ fn spawn_reports_an_exec_that_cannot_succeed() {
         ("options", "#!/bin/sh -e\r\n"),
         ("bare", "echo hi\n"),
         ("unterminated", "#!/bin/sh"),
-        ("relative", "#!sh\n"),
     ] {
         let script = file(name, text, 0o755);
         let mut session = PtySession::new(80, 24, 100);
@@ -3883,4 +3884,212 @@ mod openpty_retry {
             assert_eq!(open(&[errno, errno]), (Err(failure(errno)), 1));
         }
     }
+}
+
+/// A script at `dir/name` that prints `marker`.
+#[cfg(unix)]
+fn write_script(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&path, text).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// A relative command with a slash is a pathname, as for `execvp`: it is
+/// found from the child's directory and never searched in `PATH`.
+#[cfg(unix)]
+#[test]
+fn a_command_with_a_slash_is_a_path_not_a_path_lookup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = "#!/bin/sh\necho RAN-$1\n";
+    write_script(dir.path(), "sub/tool", script);
+    write_script(dir.path(), ".hidden/tool", script);
+    write_script(dir.path(), "plain", script);
+    let cwd = dir.path().to_str().expect("utf-8");
+    let env = HashMap::from([("PATH".to_string(), format!("{cwd}:/usr"))]);
+    for command in ["sub/tool", ".hidden/tool", "plain"] {
+        let mut session = new_test_session(80, 24, 100);
+        session
+            .spawn_with_env(command, &["ok"], Some(&env), Some(cwd))
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(wait_for_text(&session, "RAN-ok").contains("RAN-ok"));
+    }
+    // Without a cwd the child starts in its HOME.
+    let home = HashMap::from([("HOME".to_string(), cwd.to_string())]);
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn_with_env("sub/tool", &["home"], Some(&home), None)
+        .expect("from HOME");
+    assert!(wait_for_text(&session, "RAN-home").contains("RAN-home"));
+    // A relative cwd is relative to this process's directory, once.
+    let here = std::env::current_dir().expect("cwd");
+    let under = tempfile::tempdir_in(&here).expect("tempdir");
+    write_script(under.path(), "sub/tool", script);
+    let relative = under.path().strip_prefix(&here).unwrap_or(under.path());
+    for command in ["sub/tool", "./sub/tool"] {
+        let mut session = new_test_session(80, 24, 100);
+        session
+            .spawn_with_env(command, &["rel"], None, relative.to_str())
+            .unwrap_or_else(|e| panic!("{command} in {relative:?}: {e}"));
+        assert!(wait_for_text(&session, "RAN-rel").contains("RAN-rel"));
+    }
+    // /usr/bin/env exists and ./bin/env does not.
+    let mut session = new_test_session(80, 24, 100);
+    let error = session
+        .spawn_with_env("bin/env", &[], Some(&env), Some(cwd))
+        .expect_err("another program ran");
+    assert!(error.to_string().contains("bin/env"), "{error}");
+}
+
+/// A relative interpreter is looked up in the directory the child starts in.
+/// What `exec` can run must not be refused.
+#[cfg(unix)]
+#[test]
+fn spawn_accepts_an_interpreter_that_exec_can_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().to_str().expect("utf-8");
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("mysh")).expect("symlink");
+    let relative = write_script(dir.path(), "relative", "#!mysh\necho RAN-$0\n");
+    let script = relative.to_str().expect("utf-8");
+    let mut session = new_test_session(200, 24, 100);
+    session
+        .spawn_with_env(script, &[], None, Some(cwd))
+        .expect("interpreter in cwd");
+    assert!(wait_for_text(&session, "RAN-").contains("RAN-"));
+    let home = HashMap::from([("HOME".to_string(), cwd.to_string())]);
+    let mut session = new_test_session(200, 24, 100);
+    session
+        .spawn_with_env(script, &[], Some(&home), None)
+        .expect("interpreter in HOME");
+    assert!(wait_for_text(&session, "RAN-").contains("RAN-"));
+    if cfg!(target_os = "linux") {
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh#x")).expect("symlink");
+        let hash = write_script(
+            dir.path(),
+            "hash",
+            &format!("#!{cwd}/sh#x\necho RAN-hash\n"),
+        );
+        let mut session = new_test_session(200, 24, 100);
+        session
+            .spawn(hash.to_str().expect("utf-8"), &[])
+            .expect("a name with #");
+        assert!(wait_for_text(&session, "RAN-hash").contains("RAN-hash"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_refuses_a_missing_relative_interpreter_and_a_special_file() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path().to_str().expect("utf-8");
+    let fifo = dir.path().join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o755) }, 0);
+    let fifo = fifo.to_str().expect("utf-8").to_string();
+    let script = |name: &str, text: String| {
+        let path = write_script(dir.path(), name, &text);
+        path.to_str().expect("utf-8").to_string()
+    };
+    let mut refused = vec![
+        (script("bare", "#!python3\n".into()), "python3"),
+        (script("nested", "#!bin/nope\n".into()), "bin/nope"),
+        (fifo.clone(), "Permission denied"),
+        (
+            script("on_fifo", format!("#!{fifo}\n")),
+            "Permission denied",
+        ),
+    ];
+    if cfg!(target_os = "linux") {
+        refused.push((script("hash", "#!/bin/sh#x\n".into()), "/bin/sh#x"));
+    }
+    for (command, cause) in refused {
+        let mut session = new_test_session(80, 24, 100);
+        let error = session
+            .spawn_with_env(&command, &[], None, Some(cwd))
+            .expect_err(&command)
+            .to_string();
+        assert!(error.contains(cause), "{command}: {error}");
+    }
+}
+
+/// The line that holds the cursor keeps its cells up to the cursor, so a
+/// prompt that ends in a space is found on the screen and with the history.
+#[test]
+fn a_search_finds_a_prompt_that_ends_in_a_space() {
+    let found = |cols: usize, output: &str, needle: &str| {
+        let mut term = crate::terminal::Terminal::with_scrollback(cols, 5, 20);
+        term.process(output.as_bytes());
+        let screen = HistorySearch::new(needle.to_string()).on_screen(&term);
+        let history = HistorySearch::new(needle.to_string()).found_in(&term);
+        assert_eq!(screen, history, "{output:?} {needle:?}");
+        screen
+    };
+    assert!(found(40, "login: ", "login: "));
+    assert!(found(40, "one\r\n$ ", "$ "));
+    assert!(found(40, "\x1b[?1049hlogin: ", "login: "));
+    assert!(found(40, "\u{65e5}: ", "\u{65e5}: "));
+    // The cursor sits right after the x, so no space is there to find.
+    assert!(!found(40, "x", "x "));
+    assert!(!found(40, "x \x1b[1D", "x "));
+    // A wrap is pending: the row is full and its last cell counts.
+    assert!(found(4, "ab: ", "ab: "));
+    // A wrapped prompt, and one whose space starts the next row.
+    assert!(found(6, "password: ", "password: "));
+    assert!(found(4, "abc: ", "abc: "));
+    // Text right of the cursor stays.
+    assert!(found(40, "a  b\r\x1b[2C", "a  b"));
+    // Other lines are still trimmed.
+    assert!(!found(40, "up: \r\ndown", "up: \n"));
+}
+
+/// A spawn that fails leaves the status of the last child readable.
+#[cfg(unix)]
+#[test]
+fn a_failed_respawn_keeps_the_last_exit_status() {
+    let script_dir = tempfile::tempdir().expect("tempdir");
+    let bad = write_script(script_dir.path(), "bad", "#!/nonexistent/interpreter\n");
+    for command in ["/nope", bad.to_str().expect("utf-8")] {
+        let mut session = spawn_and_reap_exit_3();
+        session.spawn(command, &[]).expect_err(command);
+        assert_eq!(session.try_wait().expect("try_wait"), Some(3), "{command}");
+        assert_eq!(session.wait().expect("wait"), 3);
+        session.kill().expect("kill");
+        assert_eq!(session.child_pid(), None);
+        assert!(session.write(b"x").is_err());
+    }
+    let mut session = new_test_session(80, 24, 100);
+    session.spawn("/nope", &[]).expect_err("no program");
+    assert!(matches!(session.wait(), Err(PtyError::NotStartedError)));
+    assert!(matches!(session.kill(), Err(PtyError::NotStartedError)));
+}
+
+/// Without a cwd the child starts in its `HOME`. One that is not a directory
+/// cannot be entered, and the error names it.
+#[cfg(unix)]
+#[test]
+fn a_home_that_is_not_a_directory_is_named_in_the_error() {
+    let env = HashMap::from([("HOME".to_string(), "/nonexistent/home".to_string())]);
+    let mut session = new_test_session(80, 24, 100);
+    let error = session
+        .spawn_with_env("/bin/sh", &["-c", "exit 0"], Some(&env), None)
+        .expect_err("no such directory")
+        .to_string();
+    assert!(error.contains("/nonexistent/home"), "{error}");
+    session
+        .spawn_with_env("/bin/sh", &["-c", "exit 0"], Some(&env), Some("/"))
+        .expect("an explicit cwd does not need HOME");
+}
+
+/// Searching the screen never cuts into the history text in front of it,
+/// here a wrapped history line that ends in spaces above a blank row.
+#[test]
+fn a_history_search_leaves_the_history_text_whole() {
+    let mut term = crate::terminal::Terminal::with_scrollback(10, 3, 20);
+    let text = format!("abc{}\r\nx\u{65e5}\u{672c}\r\nz", " ".repeat(12));
+    term.process(text.as_bytes());
+    assert!(!HistorySearch::new("absent".into()).found_in(&term));
 }

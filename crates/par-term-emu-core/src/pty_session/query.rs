@@ -5,7 +5,8 @@ use super::*;
 
 /// The search `wait_for_text(scrollback=True)` repeats after each update: the
 /// history and the screen in printed order with wrapped lines joined, as
-/// `export_text()` gives them. A search after the first reads only the screen
+/// `export_text()` gives them, except that the spaces in front of the cursor
+/// are searched too. A search after the first reads only the screen
 /// and the history added since, so its cost does not grow with the history.
 #[doc(hidden)]
 pub struct HistorySearch {
@@ -56,23 +57,46 @@ impl HistorySearch {
             };
             text.push_str(&crate::text_utils::cells_to_plain_text(cells));
             if !history.is_scrollback_wrapped(index) {
-                end_line(&mut text);
+                end_line(&mut text, 0);
             }
         }
         // The alternate screen does not continue the history's last line.
         if !std::ptr::eq(history, screen) && !text.is_empty() && !text.ends_with('\n') {
-            end_line(&mut text);
+            end_line(&mut text, 0);
         }
+        self.screen_holds(text.clone(), terminal, false) || self.screen_holds(text, terminal, true)
+    }
+
+    /// Whether the needle is on the active screen with the spaces in front of
+    /// the cursor kept, as a prompt such as `login: ` prints them. Every other
+    /// line is trimmed.
+    pub fn on_screen(&self, terminal: &Terminal) -> bool {
+        self.screen_holds(String::new(), terminal, true)
+    }
+
+    /// Whether `text` followed by the active screen holds the needle.
+    fn screen_holds(&self, mut text: String, terminal: &Terminal, keep_cursor: bool) -> bool {
+        let screen = terminal.active_grid();
+        let cursor = terminal.cursor();
+        // Bytes of `text` that no trim removes.
+        let mut keep = 0;
         for row in 0..screen.rows() {
             let Some(cells) = screen.row_without_pad(row) else {
                 continue;
             };
+            let start = text.len();
             text.push_str(&crate::text_utils::cells_to_plain_text(cells));
+            if keep_cursor && row == cursor.row {
+                // With a wrap pending the cursor's own cell is written too.
+                let column = cursor.col + usize::from(terminal.pending_wrap);
+                let before = &cells[..column.min(cells.len())];
+                keep = start + crate::text_utils::cells_to_plain_text(before).len();
+            }
             if row + 1 < screen.rows() && !screen.is_line_wrapped(row) {
-                end_line(&mut text);
+                end_line(&mut text, keep);
             }
         }
-        text.truncate(text.trim_end_matches(is_pad).len());
+        trim_line(&mut text, keep);
         text.contains(&self.needle)
     }
 }
@@ -81,9 +105,14 @@ fn is_pad(c: char) -> bool {
     c.is_whitespace() && c != '\n'
 }
 
-/// Trim the line's trailing whitespace, then end it.
-fn end_line(text: &mut String) {
-    text.truncate(text.trim_end_matches(is_pad).len());
+/// Trim the line's trailing whitespace, never below `keep` bytes.
+fn trim_line(text: &mut String, keep: usize) {
+    text.truncate(text.trim_end_matches(is_pad).len().max(keep));
+}
+
+/// [`trim_line`], then end the line.
+fn end_line(text: &mut String, keep: usize) {
+    trim_line(text, keep);
     text.push('\n');
 }
 
