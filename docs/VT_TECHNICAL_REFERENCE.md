@@ -1017,7 +1017,7 @@ The size is turned into whole cells (rounded up), stored as the placement's `col
 OSC 1337 ; File=inline=1:iVBORw0KGgoAAAA... ST
 ```
 
-**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
+**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. A `FileEnd` that arrives before the declared `size=` fails the transfer (`FileTransferFailed` for a download, `InlineImageDropped` for an image) with a reason that names both byte counts. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
 
 **Malformed input:** iTerm2 ends the parameter section at the *first* `:`
 (`VT100XtermParser.m` in the iTerm2 sources treats it as the header end for
