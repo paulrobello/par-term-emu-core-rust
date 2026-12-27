@@ -227,6 +227,26 @@ async fn a_refresh_cuts_frames_waiting_in_the_receiver_and_keeps_the_rest() {
     );
 }
 
+/// The page resets on a refresh, so the reply must bring the pictures back.
+#[tokio::test]
+async fn a_refresh_carries_the_images_oldest_first() {
+    let shell = Shell::new();
+    let viewer = Viewer::join(&shell.session);
+    shell.print("\x1b_Ga=T,f=24,s=1,v=1,i=1;/wD/\x1b\\");
+    shell.print("\r\n\x1b_Ga=T,f=24,s=1,v=1,i=2;/wD/\x1b\\");
+    let (replies, _) = StreamingServer::refresh_replies(&shell.session, false, &viewer.rx);
+    let ids: Vec<u64> = replies
+        .iter()
+        .filter_map(|msg| match msg {
+            ServerMessage::InlineImage { image_id, .. } => Some(*image_id),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(replies[0], ServerMessage::Refresh { .. }));
+    assert_eq!(ids.len(), 2, "{replies:?}");
+    assert!(ids[0] < ids[1], "oldest first: {ids:?}");
+}
+
 /// The first refresh's cut is still unused when the second arrives.
 #[tokio::test]
 async fn a_second_refresh_replaces_the_first_cut() {
@@ -365,6 +385,77 @@ async fn socket_refresh(enable_http: bool) {
     assert_eq!(text(&screen), text(&terminal), "http={enable_http}");
     server.shutdown("done".to_string());
     serve.abort();
+}
+
+/// A refresh sends its images only to a viewer that takes graphics events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refresh_sends_no_image_to_a_viewer_without_graphics() {
+    use crate::streaming::proto::{decode_server_message, encode_client_message};
+    use crate::streaming::protocol::EventType;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    for (events, images) in [
+        (vec![EventType::Output], 0),
+        (vec![EventType::Output, EventType::Graphics], 1),
+    ] {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("port")
+            .port();
+        let terminal = Arc::new(RwLock::new(Terminal::new(80, 24)));
+        terminal
+            .write()
+            .process(b"\x1b_Ga=T,f=24,s=1,v=1,i=1;/wD/\x1b\\");
+        let server = Arc::new(StreamingServer::with_config(
+            terminal,
+            format!("127.0.0.1:{port}"),
+            StreamingConfig::default(),
+        ));
+        let serve = tokio::spawn(Arc::clone(&server).start());
+        let url = format!("ws://127.0.0.1:{port}");
+        let mut socket = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match tokio_tungstenite::connect_async(&url).await {
+                    Ok((socket, _)) => break socket,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .expect("connect");
+        for request in [
+            ClientMessage::Subscribe { events },
+            ClientMessage::RequestRefresh,
+            ClientMessage::Ping,
+        ] {
+            let data = encode_client_message(&request).expect("encode");
+            socket
+                .send(Message::Binary(data.into()))
+                .await
+                .expect("send");
+        }
+        // The pong follows every reply of the refresh.
+        let mut seen = 0;
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
+                .await
+                .expect("frame in time")
+                .expect("open")
+                .expect("frame");
+            let Message::Binary(data) = frame else {
+                continue;
+            };
+            match decode_server_message(&data).expect("decode") {
+                ServerMessage::InlineImage { .. } => seen += 1,
+                ServerMessage::Pong => break,
+                _ => {}
+            }
+        }
+        assert_eq!(seen, images);
+        server.shutdown("done".to_string());
+        serve.abort();
+    }
 }
 
 /// A session and how its output reaches it: applied to the terminal, then

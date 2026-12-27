@@ -43,7 +43,9 @@ impl StreamingServer {
         replies
     }
 
-    /// Answer `RequestRefresh`: the reply frames and the viewer's new cut.
+    /// Answer `RequestRefresh`: the reply frames (screen, borders, stored
+    /// images) and the viewer's new cut. The caller applies the viewer's
+    /// subscription filter.
     /// `output` is the connection's own broadcast receiver.
     pub(crate) fn refresh_replies(
         session: &StreamSessionState,
@@ -51,7 +53,12 @@ impl StreamingServer {
         output: &broadcast::Receiver<ServerMessage>,
     ) -> (Vec<ServerMessage>, OutputCut) {
         session.resnapshot(output, |terminal| {
-            Self::build_refresh_replies(terminal, with_borders)
+            let mut replies = Self::build_refresh_replies(terminal, with_borders);
+            // The client resets on a refresh, which drops its images. Sent
+            // oldest first, so a later image is drawn over an earlier one.
+            let graphics = session.graphics_replay(terminal, usize::MAX);
+            replies.extend(graphics.into_iter().rev().map(ServerMessage::from));
+            replies
         })
     }
 
