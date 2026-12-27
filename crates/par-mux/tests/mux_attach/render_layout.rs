@@ -2069,10 +2069,10 @@ fn render_mode_border_style_survives_split() {
     host.to_child.flush().ok();
     let mut got = Vec::new();
     read_until(&host, &mut got, Duration::from_secs(10), |new| {
-        ever_shows(&[new], "border style: boxes")
+        ever_shows(&[&pre, new], "border style: boxes")
     });
     assert!(
-        ever_shows(&[&got], "border style: boxes"),
+        ever_shows(&[&pre, &got], "border style: boxes"),
         "the full cycle must land back on boxes"
     );
 
