@@ -125,9 +125,9 @@ fn render_session_inner(
     // The host probe: OSC 11 background + XTWINOPS CSI 16 t cell pixels,
     // run with raw mode up and before the pump's stdin reader starts, so
     // the probe is briefly the tty's only reader. The probed bg fills
-    // every frame cell; a probe FAILURE leaves the fill terminal-default
-    // (no assumed color). A set-client-colors rides the probe
-    // so the daemon's theme record follows the host, and probed cell
+    // every frame cell unless `background-color` overrides it; a probe
+    // FAILURE leaves the fill terminal-default (no assumed color). The
+    // colour in force is reported after the probe, and probed cell
     // pixels follow as their own `refresh-client -C … -p …` — the
     // handshake already reported the 10x20 construction default and the
     // daemon's client cell-size record is latest-report-wins.
@@ -151,9 +151,8 @@ fn render_session_inner(
     }
     if let Some((r, g, b)) = probe.background {
         session.observe_host_background((r, g, b));
-        let report = conn.background_report((r, g, b));
-        let _ = conn.send_checked(&report);
     }
+    session.report_colors(&mut conn);
     if let Some((cw, ch)) = probe.cell_pixels {
         let (cols, rows) = crate::mux::attach::conn::terminal_grid();
         let _ = conn.send_checked(&format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"));

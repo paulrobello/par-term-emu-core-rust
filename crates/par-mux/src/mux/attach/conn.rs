@@ -201,6 +201,18 @@ impl AttachConn {
         format!("set-client-colors -b {r:02x}{g:02x}{b:02x}")
     }
 
+    /// The report for the render client's background in force, or `None`
+    /// when this connection already holds it or there is none to give.
+    pub(crate) fn color_report(&mut self, bg: Option<(u8, u8, u8)>) -> Option<String> {
+        bg.filter(|bg| self.host_background != Some(*bg))
+            .map(|bg| self.background_report(bg))
+    }
+
+    /// Let the next [`Self::color_report`] send what the daemon already has.
+    pub(crate) fn forget_color_report(&mut self) {
+        self.host_background = None;
+    }
+
     /// Report to this daemon what `old` was told.
     pub(crate) fn report_host_as(&mut self, old: &Self) {
         self.report_host(old.host_background, old.host_cell_pixels);

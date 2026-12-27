@@ -72,6 +72,7 @@ fn render_round_trips_through_the_parser() {
         border_active_color: "#00ff00".into(),
         border_color: "#202020".into(),
         scrollbar_thumb_color: "#ff7f00".into(),
+        background_color: "#001122".into(),
         git_status: true,
         git_poll_secs: 30,
         split_start_dir: "previous-pane-dir".into(),

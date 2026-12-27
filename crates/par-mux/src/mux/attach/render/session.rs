@@ -133,6 +133,15 @@ pub(super) fn marked_pane_of(
         .ok_or_else(|| format!("no panes under {window}"))
 }
 
+/// Where a render client's background can come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Backgrounds {
+    /// Config `background-color`.
+    pub(super) setting: Option<(u8, u8, u8)>,
+    /// The host's last OSC 11 reply, kept while something overrides it.
+    pub(super) host: Option<(u8, u8, u8)>,
+}
+
 impl WindowSession {
     /// The display options a renderer built NOW paints with: the
     /// configured [`RenderOptions`], the side-panel width zeroed while
@@ -382,10 +391,16 @@ impl WindowSession {
             crate::mux::config::parse_hex_color(&eff.scrollbar_thumb_color)
                 .map(|(r, g, b)| RtColor::Rgb(r, g, b)),
         );
+        self.background.setting = crate::mux::config::parse_hex_color(&chords.background_color);
+        self.theme.configured = self
+            .background
+            .setting
+            .map(crate::mux::theme::appearance_of);
         self.theme.theme = chords.theme.clone();
         self.theme.dark = chords.theme_dark.clone();
         self.theme.light = chords.theme_light.clone();
         self.apply_theme();
+        self.apply_background();
         // The tab strip's width bounds: a change re-lays-out per frame,
         // but only a fresh paint flushes it — invalidate alone waits for
         // the next periodic status repaint before the change shows.
@@ -419,13 +434,35 @@ impl WindowSession {
         self.draw_strips();
     }
 
+    /// The background in force: `background-color`, then the host's answer.
+    /// `None` leaves the terminal's own.
+    fn background_in_force(&self) -> Option<(u8, u8, u8)> {
+        self.background.setting.or(self.background.host)
+    }
+
+    /// Paint the background in force.
+    fn apply_background(&mut self) {
+        let bg = self.background_in_force();
+        self.set_background(bg.map(|(r, g, b)| RtColor::Rgb(r, g, b)));
+    }
+
+    /// Tell the daemon the colour in force, when it differs from what this
+    /// connection was told.
+    pub(super) fn report_colors(&mut self, conn: &mut crate::mux::attach::conn::AttachConn) {
+        if let Some(report) = conn.color_report(self.background_in_force()) {
+            let _ = conn.send_forget(&report);
+        }
+    }
+
     /// A host background report (the launch probe, or a later OSC 11
-    /// reply): the fill follows it and an `auto` theme re-picks.
-    pub(super) fn observe_host_background(&mut self, (r, g, b): (u8, u8, u8)) {
-        self.set_background(Some(RtColor::Rgb(r, g, b)));
-        if self.theme.observe_background((r, g, b)) {
+    /// reply): remembered whatever overrides it, and an `auto` theme
+    /// re-picks.
+    pub(super) fn observe_host_background(&mut self, bg: (u8, u8, u8)) {
+        self.background.host = Some(bg);
+        if self.theme.observe_background(bg) {
             self.apply_theme();
         }
+        self.apply_background();
     }
 
     /// A host report the stdin parser consumed. A late background reply
@@ -441,11 +478,11 @@ impl WindowSession {
         match report {
             HostReport::Background((r, g, b)) => {
                 self.observe_host_background((r, g, b));
-                let report = conn.background_report((r, g, b));
-                let _ = conn.send_forget(&report);
+                self.report_colors(conn);
             }
             HostReport::Appearance(appearance) => {
                 self.observe_host_appearance(appearance);
+                self.report_colors(conn);
                 // DA1 after it says when the reply is in.
                 self.notify
                     .outbox

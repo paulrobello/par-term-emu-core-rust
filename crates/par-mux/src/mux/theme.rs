@@ -173,6 +173,9 @@ pub struct ThemeSelection {
     pub appearance: Option<Appearance>,
     /// Whether `appearance` came from an explicit mode-2031 report.
     pub appearance_explicit: bool,
+    /// The appearance of a configured `background-color`, which `auto`
+    /// picks by ahead of anything the host says.
+    pub configured: Option<Appearance>,
 }
 
 impl Default for ThemeSelection {
@@ -183,6 +186,7 @@ impl Default for ThemeSelection {
             light: DEFAULT_LIGHT.to_string(),
             appearance: None,
             appearance_explicit: false,
+            configured: None,
         }
     }
 }
@@ -198,7 +202,8 @@ impl ThemeSelection {
         if theme != AUTO {
             return theme;
         }
-        let pick = match self.appearance.unwrap_or(Appearance::Dark) {
+        let seen = self.configured.or(self.appearance);
+        let pick = match seen.unwrap_or(Appearance::Dark) {
             Appearance::Dark => &self.dark,
             Appearance::Light => &self.light,
         };

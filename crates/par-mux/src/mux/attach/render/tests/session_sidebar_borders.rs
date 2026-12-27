@@ -758,9 +758,7 @@ fn sidebar_thumb_paints_in_the_accent_over_the_dim_divider() {
 fn sidebar_thumb_color_follows_the_config_file() {
     let (_, _conn, mut session, _) = overflowing_sidebar("sidebar-thumb-color");
     let orange = RtColor::Rgb(255, 127, 0);
-    session
-        .renderer
-        .set_background(Some(RtColor::Rgb(10, 10, 10)));
+    session.observe_host_background((10, 10, 10));
     let apply = |session: &mut WindowSession, text: &str| {
         let file: crate::mux::config::ConfigFile = toml::from_str(text).expect("parses");
         let chords = crate::mux::config::reload_client_chords(

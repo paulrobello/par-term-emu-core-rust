@@ -330,6 +330,14 @@ const BORDERS_ROWS: &[SettingSpec] = &[
         SettingKind::Choice(crate::mux::theme::PRESET_NAMES),
         |v, _| FieldVal::Text(theme_spelling(&v.theme.light)),
     ),
+    // Typed hex, no palette: its named colors are accents for thin rules,
+    // and its preview paints only those.
+    SettingSpec::new(
+        "background-color",
+        "background",
+        SettingKind::Hex,
+        |v, _| FieldVal::Text(v.background_color.clone()),
+    ),
 ];
 
 /// The general section's rows (the popups follow as trailing rows).
@@ -692,6 +700,8 @@ pub(super) struct SettingsValues {
     /// The scrollbar thumb color in force (config `scrollbar-thumb-color`),
     /// `#rrggbb`; empty = the accent at reduced intensity (dim).
     pub scrollbar_thumb_color: String,
+    /// Config `background-color` as in force; empty = the host's.
+    pub background_color: String,
     pub theme: crate::mux::theme::ThemeSelection,
     pub scrollbar_gutter: bool,
     pub copy_mode_auto_exit: bool,
@@ -1029,6 +1039,11 @@ impl WindowSession {
             border_active_color: hex(self.render_opts.border_active),
             border_color: hex(self.render_opts.border_plain),
             scrollbar_thumb_color: hex(self.render_opts.scrollbar_thumb),
+            background_color: self
+                .background
+                .setting
+                .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+                .unwrap_or_default(),
             theme: self.theme.clone(),
             scrollbar_gutter: self.render_opts.scrollbar_gutter,
             copy_mode_auto_exit: self.modals.copy_mode_auto_exit,
@@ -1529,6 +1544,7 @@ mod tests {
             border_active_color: String::new(),
             border_color: "#00ffff".to_string(),
             scrollbar_thumb_color: String::new(),
+            background_color: String::new(),
             theme: crate::mux::theme::ThemeSelection {
                 theme: "Tokyo_Night".to_string(),
                 ..crate::mux::theme::ThemeSelection::default()
@@ -1785,15 +1801,16 @@ mod tests {
             .iter()
             .map(|spec| spec.key)
             .collect();
+        let first = keys.len() - 4;
         assert_eq!(
-            &keys[keys.len() - 3..],
-            ["theme", "theme-dark", "theme-light"]
+            &keys[first..],
+            ["theme", "theme-dark", "theme-light", "background-color"]
         );
-        for spec in &SettingsSection::Borders.rows()[keys.len() - 3..] {
+        for spec in &SettingsSection::Borders.rows()[first..first + 3] {
             assert!(matches!(spec.kind, SettingKind::Choice(_)), "{}", spec.key);
         }
         let mut st = state(SettingsSection::Borders);
-        st.selected = keys.len() - 3;
+        st.selected = first;
         st.top = keys.len() - BODY_ROWS;
         let composed = compose_settings(&st, &values());
         let rows: Vec<&str> = composed.rows[5..5 + BODY_ROWS]

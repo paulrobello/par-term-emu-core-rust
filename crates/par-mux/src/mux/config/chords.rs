@@ -126,6 +126,9 @@ pub struct Chords {
     /// The color theme (config `theme`): `default`, `auto`, or a preset
     /// name, kept as spelled (an unknown one warns and uses `default`).
     pub theme: String,
+    /// The render-mode background as spelled (config `background-color`);
+    /// empty = the host's.
+    pub background_color: String,
     /// The `auto` theme's dark-host preset (config `theme-dark`).
     pub theme_dark: String,
     /// The `auto` theme's light-host preset (config `theme-light`).
@@ -264,6 +267,12 @@ pub fn display_option_warnings(chords: &Chords) -> Vec<String> {
             ));
         }
     }
+    let background = &chords.background_color;
+    if !background.is_empty() && crate::mux::config::parse_hex_color(background).is_none() {
+        warnings.push(format!(
+            "[client] background-color {background:?} is not #rrggbb — ignored"
+        ));
+    }
     warnings.extend(crate::mux::theme::theme_warnings(chords));
     warnings.extend(crate::mux::popup::shadow_warnings(chords));
     warnings
@@ -328,6 +337,7 @@ impl Chords {
             notify_states: vec!["blocked".to_string(), "done".to_string()],
             sound: SoundSettings::default(),
             theme: crate::mux::theme::DEFAULT.to_string(),
+            background_color: String::new(),
             theme_dark: crate::mux::theme::DEFAULT.to_string(),
             theme_light: crate::mux::theme::DEFAULT_LIGHT.to_string(),
             popups: Vec::new(),

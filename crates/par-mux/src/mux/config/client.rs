@@ -557,6 +557,15 @@ pub struct ClientSection {
         skip_serializing_if = "Option::is_none"
     )]
     pub scrollbar_thumb_color: Option<String>,
+    /// The render-mode background, `#rrggbb` hex: fills every blank cell and
+    /// is what panes' OSC 11 queries are answered with, whatever the host
+    /// terminal reports. Empty = ask the host.
+    #[serde(
+        default,
+        rename = "background-color",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub background_color: Option<String>,
     /// The render-mode color theme (herdr's presets): `default` (the
     /// built-in look), `auto` (follow the host's light/dark appearance
     /// through `theme-dark` / `theme-light`), or a preset name — see

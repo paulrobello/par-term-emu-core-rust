@@ -70,6 +70,9 @@ pub struct EffectiveConfig {
     /// shade apart from the border. File-only: no attach
     /// flag sets it.
     pub scrollbar_thumb_color: String,
+    /// The render-mode background (`[client] background-color`); empty =
+    /// the host's. File-only: no attach flag sets it.
+    pub background_color: String,
     /// The sidebar git badge (`[client] git-status`); file-only, no
     /// attach flag sets it. The daemon-side gate for the snapshot's
     /// `git` row.
@@ -135,6 +138,7 @@ impl Default for EffectiveConfig {
             border_active_color: String::new(),
             border_color: String::new(),
             scrollbar_thumb_color: String::new(),
+            background_color: String::new(),
             git_status: true,
             git_poll_secs: 10,
             split_start_dir: "home-dir".to_string(),
@@ -311,6 +315,9 @@ pub fn resolve(file: &ConfigFile, o: &Overrides) -> EffectiveConfig {
     }
     if let Some(v) = file.client.scrollbar_thumb_color.as_ref() {
         eff.scrollbar_thumb_color = v.clone();
+    }
+    if let Some(v) = file.client.background_color.as_ref() {
+        eff.background_color = v.clone();
     }
     if file.client.git_status == Some(false) {
         eff.git_status = false;

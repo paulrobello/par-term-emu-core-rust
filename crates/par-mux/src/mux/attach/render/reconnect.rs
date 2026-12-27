@@ -27,7 +27,7 @@ impl WindowSession {
         let Ok(mut fresh) = AttachConn::connect(&path) else {
             return false;
         };
-        fresh.report_host_as(conn);
+        self.report_colors(&mut fresh);
         *conn = fresh;
         let (cols, rows) = crate::mux::attach::conn::terminal_grid();
         let (cw, ch) = self.renderer.cell_px();
