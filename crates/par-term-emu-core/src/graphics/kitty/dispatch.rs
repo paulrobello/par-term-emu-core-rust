@@ -48,6 +48,8 @@ impl KittyParser {
     /// also deleted"). Deleting is idempotent: a target naming an id that
     /// does not exist is a no-op, not an error. `n`/`N` (newest image by
     /// number) is not implemented because the parser has no `I=` key.
+    /// Virtual placements have no place on the screen, so only the id forms
+    /// delete them, and one that stays holds its image's data.
     pub(super) fn apply_delete_command(
         &self,
         position: (usize, usize),
@@ -65,7 +67,6 @@ impl KittyParser {
                 ));
             }
             store.clear_buffer(store.active_buffer());
-            store.virtual_placements.clear();
             return Ok(KittyGraphicResult::None);
         };
         let free_data = self.delete_frees_data;
@@ -87,7 +88,6 @@ impl KittyParser {
                 affected.extend(store.shared_images.keys().copied());
                 affected.extend(store.animations.keys().copied());
                 store.clear_buffer(screen);
-                store.virtual_placements.clear();
             }
             KittyDeleteTarget::AtCursor => {
                 delete_on_screen(store, &mut affected, |g| {
@@ -186,6 +186,7 @@ impl KittyParser {
                         .placements
                         .iter()
                         .any(|g| g.kitty_image_id == Some(*id))
+                        && !store.virtual_placements.keys().any(|(iid, _)| iid == id)
                 })
                 .collect();
             store.free_kitty_data(orphans);

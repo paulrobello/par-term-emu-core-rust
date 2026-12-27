@@ -3291,3 +3291,40 @@ fn test_a_finite_run_stops_before_trailing_gapless_frames() {
     assert_eq!(animation.current_frame, 2);
     assert_eq!(store.all_graphics()[0].pixels.as_slice(), [0, 255, 0, 255]);
 }
+
+/// Virtual placements are deleted only by the id, id-range and number forms,
+/// and they hold their image's data against the uppercase forms.
+#[test]
+fn deletes_by_screen_position_keep_virtual_placements_and_their_data() {
+    let b64 = rgba_b64(&[[255, 0, 0, 255]]);
+    for delete in ["a=d;", "a=d,d=a;", "a=d,d=A;", "a=d,d=C;", "a=d,d=Z,z=0;"] {
+        let mut store = GraphicsStore::new();
+        kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=7;{b64}")).unwrap();
+        let mut put = KittyParser::new();
+        let _ = put.parse_chunk("a=p,U=1,i=7,p=1,c=2,r=1;");
+        put.build_graphic((0, 0), &mut store).unwrap();
+        transmit_and_add(&mut store, 8, None, (0, 0));
+        // A real placement of the same image, for the delete to take.
+        place_only(&mut store, 7, 2, (0, 0));
+
+        kitty_command(&mut store, delete).unwrap();
+
+        assert!(store.all_graphics().is_empty(), "{delete}");
+        assert!(store.get_virtual_placement(7, 1).is_some(), "{delete}");
+        assert!(store.get_kitty_image(7).is_some(), "{delete}");
+    }
+
+    // The id forms still take them, and then the data is free to go.
+    for delete in ["a=d,d=I,i=7;", "a=d,d=R,x=7,y=7;"] {
+        let mut store = GraphicsStore::new();
+        kitty_command(&mut store, &format!("a=t,f=32,s=1,v=1,i=7;{b64}")).unwrap();
+        let mut put = KittyParser::new();
+        let _ = put.parse_chunk("a=p,U=1,i=7,p=1,c=2,r=1;");
+        put.build_graphic((0, 0), &mut store).unwrap();
+
+        kitty_command(&mut store, delete).unwrap();
+
+        assert!(store.get_virtual_placement(7, 1).is_none(), "{delete}");
+        assert!(store.get_kitty_image(7).is_none(), "{delete}");
+    }
+}

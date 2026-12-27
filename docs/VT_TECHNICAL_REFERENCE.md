@@ -1391,7 +1391,7 @@ A relative placement moves with its parent and is deleted with it, and placing i
 - `m=0` - Last chunk (default)
 
 **Other:**
-- `d=<letter>` - What `a=d` deletes
+- `d=<letter>` - What `a=d` deletes. Virtual placements go only with `i`, `I`, `r` and `R`, and one that stays keeps its image's data through an uppercase delete
 - `q=<level>` - Reply suppression (`1` suppresses `OK`, `2` suppresses all replies)
 - `U=1` - Virtual placement (Unicode placeholder mode)
 - `o=z` - Compression (z=zlib)
