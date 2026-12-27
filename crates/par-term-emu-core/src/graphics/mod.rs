@@ -840,6 +840,13 @@ pub struct GraphicsStore {
     /// the only ones scrolling and erasing touch
     active_buffer: PlacementBuffer,
 
+    /// Per placement, the index of the ancestor it follows. Built when a
+    /// scroll finds the placements reshaped; empty when none is relative.
+    roots: Vec<Option<usize>>,
+
+    /// Kept allocation for [`Self::take_root_rows`].
+    root_rows: Vec<Option<usize>>,
+
     /// Virtual placements - prototypes for Unicode placeholder images
     /// Key is (image_id, placement_id)
     virtual_placements: HashMap<(u32, u32), TerminalGraphic>,
@@ -869,6 +876,10 @@ pub struct GraphicsStore {
     /// How often the relative placements were gone through
     #[cfg(test)]
     relative_passes: usize,
+
+    /// How often the families were indexed
+    #[cfg(test)]
+    link_builds: usize,
 
     /// Pixel bytes retained by `shared_images` plus `animations`, counted
     /// once per buffer (a frame sharing its image's `Arc` is not re-counted)
@@ -1023,7 +1034,8 @@ impl GraphicsStore {
     fn retain_placements(&mut self, mut keep: impl FnMut(&mut TerminalGraphic) -> bool) {
         self.settle_ledger();
         let ledger = &mut self.ledger;
-        let placements = self.placements.recorded();
+        // `keep` may move a placement but not rename it.
+        let placements = self.placements.moved();
         let before = placements.len();
         placements.retain_mut(|g| {
             let kept = keep(g);
@@ -1033,6 +1045,7 @@ impl GraphicsStore {
             kept
         });
         if placements.len() < before {
+            self.placements.reshaped = true;
             self.sync_shared_budget();
             self.settle_relatives();
         }
@@ -1953,12 +1966,14 @@ impl GraphicsStore {
     ) {
         let mut to_scrollback = Vec::new();
         let mut removed = false;
-        let mut moved = false;
-        let roots = self.follower_roots(only, top, bottom);
+        let roots = self.take_root_rows();
+        let mut at = 0;
 
         self.settle_ledger();
         let ledger = &mut self.ledger;
-        self.placements.recorded().retain_mut(|g| {
+        self.placements.moved().retain_mut(|g| {
+            let follows = roots.get(at).copied().flatten();
+            at += 1;
             if g.placement.buffer != only {
                 return true;
             }
@@ -1967,11 +1982,9 @@ impl GraphicsStore {
             let graphic_bottom = graphic_row + graphic_height_in_rows;
 
             let within = |row: usize| row >= top && row <= bottom;
-            let follows = roots.get(&g.id).copied();
             // Check if the graphic, or the parent it follows, is within the
             // scroll region
             if follows.map_or(graphic_bottom > top && within(graphic_row), within) {
-                moved = true;
                 // Rows move up to the region's top margin, then the image
                 // is cut from its top, as its text leaves there.
                 // A child keeps its offset from a parent that leaves.
@@ -2017,10 +2030,11 @@ impl GraphicsStore {
             self.ledger.place(&g.pixels);
             self.scrollback.recorded().push(g);
         }
+        self.root_rows = roots;
         if removed {
+            self.placements.reshaped = true;
             self.sync_shared_budget();
-        }
-        if moved {
+            // Only a removal can part a family: the rest moved together.
             self.settle_relatives();
         }
     }
@@ -2029,25 +2043,33 @@ impl GraphicsStore {
     /// passes the bottom margin is dropped with it.
     pub fn adjust_for_scroll_down(&mut self, lines: usize, top: usize, bottom: usize) {
         let screen = self.active_buffer;
-        // A child stays for its parent to take along.
-        let roots = self.follower_roots(screen, top, bottom);
-        let mut moved = false;
+        let roots = self.take_root_rows();
+        let within = |row: usize| row >= top && row <= bottom;
+        let mut at = 0;
         self.retain_placements(|g| {
+            let follows = roots.get(at).copied().flatten();
+            at += 1;
             let row = g.position.1;
-            if g.placement.buffer != screen
-                || row < top
-                || row > bottom
-                || roots.contains_key(&g.id)
-            {
+            if g.placement.buffer != screen {
                 return true;
             }
-            moved = true;
+            if let Some(root) = follows {
+                // With its parent, so it gives back cut rows first. One
+                // whose parent leaves stays, for the settle to judge.
+                if within(root) && root.saturating_add(lines) <= bottom {
+                    let uncut = g.scroll_offset_rows.min(lines);
+                    g.scroll_offset_rows -= uncut;
+                    g.position.1 = row.saturating_add(lines - uncut);
+                }
+                return true;
+            }
+            if !within(row) {
+                return true;
+            }
             g.position.1 = row.saturating_add(lines);
             g.position.1 <= bottom
         });
-        if moved {
-            self.settle_relatives();
-        }
+        self.root_rows = roots;
     }
 
     // --- Scrollback ---
