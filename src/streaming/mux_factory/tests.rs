@@ -445,7 +445,9 @@ fn cell_border_discovery_is_optional_on_an_older_daemon() {
         let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
         let mut writer = stream.try_clone().expect("clone socket");
         for (i, line) in BufReader::new(stream).lines().enumerate() {
-            let line = line.expect("read command");
+            // The mirror closes with a reply unread, which Linux reports here
+            // as a reset. The real daemon takes any read error as a close.
+            let Ok(line) = line else { break };
             let (body, ok) = match line.as_str() {
                 "version" => ("0.80.0", true),
                 "list-commands" => ("unknown command: list-commands", false),
