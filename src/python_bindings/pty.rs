@@ -333,7 +333,10 @@ impl PyPtyTerminal {
     ///     env: Optional dictionary of environment variables to set for the shell.
     ///          These are passed directly to the child process without modifying
     ///          the parent process environment (safe for multi-threaded apps).
-    ///     cwd: Optional working directory path for the shell.
+    ///     cwd: Optional working directory path for the shell. Without it (and
+    ///          without an earlier directory setting) the shell starts in the
+    ///          ``HOME`` of its environment (``USERPROFILE`` on Windows), not
+    ///          in the directory of this process.
     #[pyo3(signature = (env=None, cwd=None))]
     fn spawn_shell(
         &self,
@@ -366,7 +369,10 @@ impl PyPtyTerminal {
     ///     command: The command to execute
     ///     args: Optional list of command-line arguments
     ///     env: Optional dictionary of environment variables
-    ///     cwd: Optional working directory path
+    ///     cwd: Optional working directory path. Without it the program starts
+    ///          in the ``HOME`` of its environment (``USERPROFILE`` on
+    ///          Windows), not in the directory of this process, and on Unix a
+    ///          relative command such as ``"sub/tool"`` is looked up there
     ///
     /// Example:
     ///     ```python

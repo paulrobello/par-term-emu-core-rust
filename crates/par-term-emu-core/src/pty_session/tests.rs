@@ -4064,3 +4064,20 @@ fn a_failed_respawn_keeps_the_last_exit_status() {
     assert!(matches!(session.wait(), Err(PtyError::NotStartedError)));
     assert!(matches!(session.kill(), Err(PtyError::NotStartedError)));
 }
+
+/// Without a cwd the child starts in its `HOME`. One that is not a directory
+/// cannot be entered, and the error names it.
+#[cfg(unix)]
+#[test]
+fn a_home_that_is_not_a_directory_is_named_in_the_error() {
+    let env = HashMap::from([("HOME".to_string(), "/nonexistent/home".to_string())]);
+    let mut session = new_test_session(80, 24, 100);
+    let error = session
+        .spawn_with_env("/bin/sh", &["-c", "exit 0"], Some(&env), None)
+        .expect_err("no such directory")
+        .to_string();
+    assert!(error.contains("/nonexistent/home"), "{error}");
+    session
+        .spawn_with_env("/bin/sh", &["-c", "exit 0"], Some(&env), Some("/"))
+        .expect("an explicit cwd does not need HOME");
+}

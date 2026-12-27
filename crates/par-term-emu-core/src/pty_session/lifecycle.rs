@@ -521,6 +521,8 @@ impl PtySession {
     ///
     /// On Unix: Uses $SHELL or defaults to /bin/bash
     /// On Windows: Uses %COMSPEC% or defaults to cmd.exe
+    ///
+    /// The directory is the one [`Self::spawn`] uses.
     pub fn spawn_shell(&mut self) -> Result<(), PtyError> {
         self.spawn_shell_with_env(None, None)
     }
@@ -753,6 +755,11 @@ impl PtySession {
     /// # Arguments
     /// * `command` - The command to execute
     /// * `args` - Command-line arguments
+    ///
+    /// Without [`Self::set_cwd`] the program starts in the `HOME` of the
+    /// child's environment (on Windows `USERPROFILE`), not in the directory
+    /// of this process. On Unix a relative command with a slash is found
+    /// from that directory.
     pub fn spawn(&mut self, command: &str, args: &[&str]) -> Result<(), PtyError> {
         self.spawn_internal(command, args, None, None)
     }
@@ -948,6 +955,19 @@ impl PtySession {
             match std::path::absolute(cwd) {
                 Ok(absolute) if cfg!(unix) => cmd.cwd(absolute),
                 _ => cmd.cwd(cwd),
+            }
+        }
+
+        // Without a cwd portable-pty enters the child's `HOME`, and reports a
+        // `HOME` that cannot be entered without its name.
+        if cfg!(unix) && effective_cwd.is_none() {
+            if let Some(home) = cmd.get_env("HOME").and_then(|home| home.to_str()) {
+                if !Path::new(home).is_dir() {
+                    return Err(PtyError::ProcessSpawnError(format!(
+                        "HOME, the working directory when no cwd is given, \
+                         is not a directory: {home:?}"
+                    )));
+                }
             }
         }
 
