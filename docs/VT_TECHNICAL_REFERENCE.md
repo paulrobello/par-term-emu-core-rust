@@ -1534,10 +1534,11 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 
 **Zero Width Joiner (ZWJ) Sequences:**
 - U+200D combines multiple emoji into single glyphs
+- In text such as Sinhala, Hindi, Bengali and Persian the joiner adds no column, and it joins no following emoji to a letter
 - Examples:
   - 👨‍👩‍👧‍👦 = MAN + ZWJ + WOMAN + ZWJ + GIRL + ZWJ + BOY
   - 🏳️‍🌈 = WHITE FLAG + VS16 + ZWJ + RAINBOW
-- Always rendered as wide (2 cells)
+- Joined emoji are always rendered as wide (2 cells)
 
 **Skin Tone Modifiers (Fitzpatrick):**
 - U+1F3FB through U+1F3FF (5 skin tone levels)
@@ -1561,7 +1562,7 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 
 **Grapheme Width Determination:**
 - Regional indicator pairs: always 2 cells
-- ZWJ sequences: always 2 cells
+- ZWJ sequences on an emoji base (U+2600-U+27BF, U+1F000-U+1FFFF): always 2 cells
 - Emoji with skin tone modifiers: always 2 cells
 - Emoji with variation selector U+FE0F: typically 2 cells
 - Fallback to `unicode-width` crate for other cases

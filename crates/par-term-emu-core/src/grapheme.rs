@@ -93,6 +93,12 @@ pub fn is_conjoining_jamo(c: char) -> bool {
     matches!(code, 0x1160..=0x11FF | 0xD7B0..=0xD7FF)
 }
 
+/// Whether `c` is in the ranges whose characters a zero width joiner joins
+/// into one emoji.
+pub(crate) fn is_emoji_base(c: char) -> bool {
+    matches!(c as u32, 0x2600..=0x27BF | 0x1F000..=0x1FFFF)
+}
+
 /// Check if a grapheme cluster should be rendered with width 2 (wide character)
 ///
 /// Wide emoji include:
@@ -118,8 +124,9 @@ pub fn is_wide_grapheme(grapheme: &str) -> bool {
         return true;
     }
 
-    // ZWJ sequences are wide
-    if grapheme.contains('\u{200D}') {
+    // Emoji ZWJ sequences are wide. Indic and Arabic text uses the joiner
+    // too, where it adds no column.
+    if grapheme.contains('\u{200D}') && grapheme.chars().next().is_some_and(is_emoji_base) {
         return true;
     }
 
