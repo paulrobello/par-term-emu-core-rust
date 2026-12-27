@@ -231,7 +231,15 @@ describe('decodeServerMessage', () => {
       message: { case: 'connected', value: create(ConnectedSchema, { initialScreen: encoder.encode(screen) }) },
     });
 
-    expect(decodeServerMessage(frameServerMessage(msg, true))).toEqual(msg);
+    const { message } = decodeServerMessage(frameServerMessage(msg, true));
+    if (message.case !== 'connected' || msg.message.case !== 'connected') {
+      throw new Error(`decoded a ${message.case} message`);
+    }
+    // toEqual walks a screen this size byte by byte, which outlasts the test
+    // timeout, even when both sides are one array.
+    const got = Buffer.from(message.value.initialScreen ?? []);
+    expect(got.equals(encoder.encode(screen))).toBe(true);
+    expect({ ...message.value, initialScreen: undefined }).toEqual({ ...msg.message.value, initialScreen: undefined });
   });
 
   it('rejects uncompressed payloads over the output limit', () => {

@@ -7,6 +7,238 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- Zone, zone-event and command output rows count lines since the start. Once
+  history has been dropped they are no longer buffer indexes, so do not index the
+  grid or scrollback with them directly. Python does not expose the number of
+  lines dropped. (`54cf60b6`)
+- iTerm2 `width=` and `height=` are honoured: they set the placement's columns
+  and rows, so an image draws at the size asked for instead of its native size,
+  and the cursor moves to match. A host that draws iTerm2 images must scale to
+  the placement. (`4a37d09b`)
+- A Kitty animation that is stopped (`a=a,s=1`) or runs to its end keeps its
+  current frame. A host that reads `current_frame` no longer sees frame 1 there.
+  (`3ea7b0ef`)
+- Rust struct literals: `AnimationFrame` and `SerializableAnimationFrame` gain
+  `gapless`, `TerminalSnapshot` gains `rep_char` and `keyboard_stack`, and
+  `InlineImageFrame` and `ServerMessage::InlineImage` gain `cols` and `rows`.
+  Set the new fields: `false`, `None` or an empty vector keeps the old
+  behaviour. `SerializableAnimationFrame` and `TerminalSnapshot` data saved by
+  an earlier version still loads. (`49035c73`, `75197615`, `fc82d3ce`)
+- Rust, par-mux: `SpawnContext` gains `seed` (`TerminalSeed`) and is no longer
+  `Send` or `Sync`. Build it with `..Default::default()`, and have a
+  `PaneFactory` that owns its `PtySession` apply the seed before the spawn.
+  (`1ce596d1`)
+- Rust, par-mux: `ConfigFile` gains `themes`; `Chords` gains `themes` and
+  `background_color`; `ClientSection` and `EffectiveConfig` gain
+  `background_color`; `ThemeSelection` gains `custom` and `configured`, and
+  `ThemeSelection::effective()` returns `&str` instead of `&'static str`;
+  `Palette` gains `bg`; `MuxCommand` gains `DaemonEnvironment`. Update struct
+  literals and exhaustive matches. (`027409d6`, `1b943627`, `59d15f3d`,
+  `400ccedb`)
+- URL, path, hash, IP and e-mail detection, `get_url_at` and the text and regex
+  searches work across soft wraps, so a match can end on a later row than it
+  starts: `RegexMatch.end_row` can be greater than `row`, and `end_col` smaller
+  than `col`. `col + length` can run past the row, so use `end_row` and
+  `end_col` to highlight a match. `^`, `$` and `.*` apply to whole lines, a
+  match that starts in history comes only from `search_scrollback`, and a
+  detected item that starts in history is reported at row 0, column 0.
+  (`411644c6`, `d955969b`)
+- `get_selected_text` puts no newline inside a soft-wrapped line. A frontend
+  that mirrors this function must do the same. (`b18ca919`)
+- Unix: a coprocess runs in its own process group, and stopping it kills the
+  whole group. Ctrl-C at the host's terminal no longer reaches coprocesses, so
+  stop them before the host exits; one that does not read stdin can outlive a
+  host killed that way. (`74ee1433`)
+- Streaming: the reply to `refresh` is followed by `inline_image` frames for a
+  viewer subscribed to Graphics, at most 24 frames and 8 MiB. A client must
+  accept them there, and replace its images instead of adding to them.
+  (`17af58d7`)
+- par-mux: the `refresh-client -G` pane seed gains a `%gfxcells <id> <cols>
+  <rows>` line for each image drawn at a set size. A client that parses the seed
+  must use or skip it. (`3d213991`, `fc82d3ce`)
+- Streaming: an `Input` over 64 KiB or a `Paste` over 256 KiB is still dropped,
+  and the viewer now gets an `error` with code `payload_too_large`, at most once
+  a second for the two together. The connection stays open, so do not treat this
+  error as fatal. (`f70b6108`)
+- par-mux: `%window-close` may be repeated for a window that closed while it was
+  being announced. Ignore a close for a window you do not know. (`730da9a1`)
+- The default ANSI black (palette entry 0) is `#000000` instead of `#14191e`. A
+  terminal with no theme answers OSC 11 with `rgb:0000/0000/0000`, and palette
+  reads, resolved cell colors and HTML export follow. Set palette entry 0 to
+  keep the old color. (`ce55bf62`)
+- After `set_default_fg` or `set_default_bg`, default cells hold a marker, not
+  your RGB value: raw `cell.fg()` and `cell.bg()`, snapshots and
+  `html_export::export_html` on a bare grid give `Named(White)` or
+  `Named(Black)`, or their palette color. SGR 37 and SGR 40 use the same markers,
+  so they follow the theme too. Resolve colors through the terminal; see
+  `docs/RUST_USAGE.md`. (`0f65eae6`, `85d10b7c`)
+- A Kitty query (`a=q`) for a file medium (`t=f`, `t=t`) answers an error unless
+  `allow_file_media` is `all`, so `kitten icat` streams the data instead. This
+  departs from the protocol. With `allow_file_media` set to `all` the file is
+  read and checked, and a good one is answered OK. (`f5598c37`)
+- Web page consumers must take the new
+  `web-terminal-frontend/lib/proto/terminal_pb.ts`: `InlineImage` has the
+  optional `cols` and `rows` fields. (`fc82d3ce`)
+
+### Security
+- par-mux: the new control command `daemon-environment` returns the daemon's
+  whole environment, secrets included, to any client of the control socket. The
+  reply is not logged and pane endpoints do not serve it. `--restart` run in a
+  pane uses it so the new daemon keeps the old daemon's environment rather than
+  the pane's. A control client could already open a pane that inherits that
+  environment. (`400ccedb`)
+- Kitty graphics: the pixels a program can make the terminal decode are limited
+  by an allowance earned from its input, frame edits happen in place, abandoned
+  uploads no longer block new ones, a query checks the image instead of always
+  answering OK, and relative placements no longer slow scrolling down.
+  (`db9f922d`, `f5d57537`, `080deca5`, `f5598c37`, `5411444e`, `5efe802d`)
+- iTerm2: a multipart transfer ends on `FileEnd`, and an image dropped by the
+  OSC length limit is reported. (`8b3782b0`, `9235bc1d`)
+- A tmux control line with no end is dropped at 16 MiB, and line feeds and
+  scrolls between left and right margins cost much less. (`f241530d`,
+  `e5f3e237`)
+- SVG screenshots replace characters XML cannot hold with U+FFFD. (`542a72f7`)
+- Shell integration: bash no longer evaluates the output of a `DEBUG` trap.
+  (`1fc4c6f7`)
+- par-mux attach: passthrough mode and raw pane streams drop queries the daemon
+  answers without leaving a string open, and the passthrough status row is drawn
+  outside a pane's open hyperlink. (`aeb85853`, `22216905`, `1f71080d`)
+- par-mux: out-of-range ids and counters in a saved state can no longer wrap
+  onto live ones. (`ac87d9d4`)
+- Streaming: an IPv4-mapped (`::ffff:127.0.0.1`) or zoned (`::1%lo`) loopback
+  bind keeps the DNS-rebinding `Host` guard, and concurrent responses for one
+  web-root file share one copy of it, so unread HTTP/2 responses no longer
+  multiply memory. (`047e4c21`, `afc30d36`)
+- Web terminal: the repeats of one write are bounded, and a paste over the
+  server's cap is refused with a notice. (`f6343b5d`, `35977555`)
+
+### Added
+- par-mux: `[client] background-color` overrides the host's background, in the
+  settings dialog's `borders` tab. It applies on reload and decides light or
+  dark for `theme = "auto"`. (`1b943627`, `9c04c898`)
+- par-mux: custom themes, `[themes.<name>]` in `config.toml` (a `base` preset
+  plus any of 11 colors), usable in `theme`, `theme-dark` and `theme-light`. The
+  settings dialog creates, edits with a live preview, renames and deletes them.
+  (`027409d6`, `7ca7ef53`, `25d1b132`)
+- Web terminal: drop or paste a file to upload it. (`ee8efc63`)
+- Rust: `streaming::server::is_loopback_ip`, `Grid::row_without_pad` and
+  `Grid::scrollback_line_without_pad`. (`047e4c21`, `9ba8e5bc`)
+
+### Changed
+- par-mux: theme presets set the pane background and default text color, and a
+  client with no theme answers OSC 10 in a pane with `e5e5e5`, not `ffffff`.
+  (`59d15f3d`, `0f65eae6`)
+- par-mux attach: a soft-wrapped line copies as one line, copied words and
+  blocks have no trailing newline, and a chord that takes the detach key or
+  another chord's key is warned about. (`9ba8e5bc`, `6c7e1a00`, `25592c3d`)
+- par-mux attach: passthrough mode and raw pane streams no longer forward the
+  queries the daemon answers, or a pane's title saves and restores.
+  (`aeb85853`, `9f0d18db`, `ad7f31a8`)
+- par-mux: `--stop` and `--restart` refuse a pane endpoint, and
+  `load-layout -f` is refused if any stored pane cannot start. (`db3b2db4`,
+  `67acaf2a`)
+- Kitty graphics: a command without an image id gets no reply (`a=q` excepted),
+  `a=d` gets no OK, a missing `m=` means 0, spare base64 bits are ignored, and
+  with `q=1` a successful query is silent. (`78198676`, `f31c706c`, `4730d123`,
+  `f5598c37`)
+- Screenshots draw default cells in the background override or the terminal's
+  default colors, and stack images by z-index, negative ones under the text.
+  (`651fcbbe`, `cdb3cbfe`)
+- `spawn` and `spawn_shell` run a relative command that holds a slash as a path,
+  and refuse a missing relative `#!` interpreter and a special file.
+  (`98ac809a`, `4ca4f2b0`)
+- Python `PtyTerminal.tick_macro()` returns `True` for delay and screenshot
+  events, not only keys, so the documented playback loops run to the end.
+  (`157f672b`)
+- Web terminal: a read-only viewer's font shrinks to fit a larger pane.
+  (`733030c5`)
+
+### Fixed
+- par-mux attach: no more black bands on a host whose background is not black.
+  Attach sends no guessed background, and default cells follow a later change.
+  Cells already stored black stay so until redrawn. (`0f65eae6`)
+- par-mux attach, render mode: Shift+Tab is delivered, an unknown key sequence
+  no longer types its tail, and a paste over 1 MiB arrives as one bracketed
+  paste. (`16589f2f`, `70dfc03c`, `a6b77237`)
+- par-mux attach, passthrough: region resets and cursor moves stay off the
+  status row, and the host's title comes back. (`5e31863e`, `6afe9f33`,
+  `25dd26fe`)
+- par-mux: output and modes from a restored pane's process are no longer lost
+  when it prints before the restore finishes. (`1ce596d1`)
+- par-mux: `--restart` no longer leaves nothing serving after a failed save, a
+  slow stop, an overlapping restart or an unwritable stderr, restarts once from
+  a wrapped pane command, and exits at once when detached children hold pane
+  terminals. A failed write of the config, skill and installer lines exits 2.
+  (`e3524d4a`, `c8b3b7d8`, `857e9dbf`, `628ec741`, `2cff4bb3`, `6d3b4333`)
+- par-mux: a kill at the thread limit keeps the tree whole, stopping the daemon
+  waits for kills in progress, `load-layout` kills the replaced panes' process
+  groups, concurrent layout saves no longer tear the file, and a window that
+  exits at once is not left announced. (`0752d433`, `8b2b5777`, `486aba70`,
+  `39a7896a`, `730da9a1`)
+- Streaming: images drawn on the alternate screen reach viewers and survive pane
+  switches, respawns and resizes; a viewer who joins during a full-screen
+  program gets the main screen's images when it ends; and a refresh keeps
+  pictures on the web page. (`163f292c`, `d05f9c52`, `59731d1a`, `66392b05`,
+  `20aaf27e`, `17af58d7`)
+- Streaming: shell sessions send image, title, mode and bell messages after
+  their output, and a slow WebSocket viewer on Linux and macOS that is still
+  reading is not dropped. (`440f9f38`, `594b406d`)
+- Images with a display size (Kitty `c=`/`r=`, iTerm2 `width=`/`height=`) are
+  drawn at that size on the web page, cut at the right edge if wider, and mirrors
+  keep them as long as the pane does. (`fc82d3ce`, `3d213991`, `26bf22f2`)
+- Web terminal: deleted Kitty images are removed, and text after an image stays
+  on the pane's rows. (`38d0d7ec`, `709f7fc5`)
+- Web terminal: false heartbeat disconnects, upload stalls and stale upload
+  replies, lost WebGL contexts, a hyperlink leak, C1 and charset handling,
+  margin and rectangle commands, selection rows, phone zoom, macro delays and
+  Ctrl+Space. (`b5e57dc2`, `8d5f13b0`, `850870bf`, `62015bff`, `d2a964d2`,
+  `839aa3d0`, `f0811b9e`, `d24d0861`, `6a090b6a`, `38a9a9e4`, `1b064219`,
+  `363a3082`)
+- Kitty: a relative placement follows its parent when the parent is placed
+  again, deletes by cell, cursor, column or row take every placement covering
+  it, a new placement shows the current frame, gapless frames are not
+  displayed, replacing a whole frame keeps its gap, a `FileEnd` short of the
+  declared `size=` fails the transfer, and `a=d`, `d=a` and `d=A` keep virtual
+  placements. (`2e4faa24`, `5639d1c8`, `670519db`, `49035c73`, `b9400d8d`,
+  `0850aba8`)
+- Sixel: wrapped data keeps its colors, undrawn pixels are transparent, HLS hue
+  0 is blue, and pixels drawn outside the raster size are kept. (`9ad4b0a9`,
+  `c78829f0`, `115c302f`, `29c28d97`)
+- Zones and command output: erases, resizes and a full history no longer give
+  commands wrong or missing output, and with no scrollback zone rows follow
+  scrolls. Joined text keeps the spaces at soft wraps. (`99b58446`, `1fc39851`,
+  `64c9577f`, `14e589e2`, `fe8e663a`)
+- Resize: an xterm-style resize keeps the cursor on its text, a narrowing keeps
+  the last character of a colored row, screen replay keeps borders on a wide
+  character with a pending wrap, and a restored pane no longer overwrites a full
+  last line. (`c4ee21ad`, `c9c0816d`, `a02601dc`, `81cf6455`, `9e13e76e`)
+- IL and DL move the cursor to the line start. (`f51c8cc4`)
+- Trigger highlights and bookmarks move with their line, a zero width joiner
+  widens only emoji, mode 1049 no longer moves the cursor, DECCARA and DECRARA
+  underlines are drawn, private markers keep their place in action bytes, and
+  snapshots keep the REP character and keyboard stack and no longer leave half a
+  wide character. (`fea407f8`, `6654101e`, `512b0aaf`, `efe1c8af`, `d8522d74`,
+  `75197615`, `cccde8ba`)
+- Mode 1005 mouse reports are UTF-8 up to position 2015. (`9c79bf99`)
+- A macro speed change applies only from that moment, `recording_to_macro` keeps
+  split characters whole, a clock set back no longer gives huge durations or
+  panics, and a repeated IP address on one line reports its own column.
+  (`878e8623`, `0e79f1cb`, `096d5fe3`, `d955969b`)
+- Screenshots: half-block mode keeps image transparency, and SVG text gains no
+  space after wide characters. (`37313997`, `9196731f`)
+- PTY: `wait_for_text` finds a prompt that ends in a space, the exit status
+  survives a failed respawn, RIS keeps replies already owed, and a `HOME` that
+  cannot be entered is named. (`8aa7fc46`, `d184bbf8`, `07e4a766`, `ab18caed`,
+  `b7517f28`)
+- Shell integration: bash keeps array `PROMPT_COMMAND` entries separate, runs
+  the `ERR` trap once, keeps `DEBUG` traps off its own commands, and is not
+  installed when `PROMPT_COMMAND` is readonly. Fixes exit codes, command text
+  and duplicate marks in bash, zsh and fish. (`1dc295ac`, `1f0e7d90`,
+  `4a6bba5a`, `c212891b`, `f4c39aa4`, `e6ec4710`, `a95719a2`, `c8005908`,
+  `f41cbb59`, `51568518`, `e5e03b2e`, `278ea4cd`, `a639ca14`, `78d6ba89`,
+  `969f8741`, `8c568e51`)
+
 ## [0.104.0] - 2026-12-27
 
 ### Breaking

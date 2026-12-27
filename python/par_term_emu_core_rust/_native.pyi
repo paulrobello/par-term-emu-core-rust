@@ -1351,6 +1351,9 @@ class PtyTerminal:
     ) -> Any:
         """Find next occurrence of text from given position
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+
         Args:
             pattern: Text to search for
             from_col: Starting column position
@@ -1362,6 +1365,9 @@ class PtyTerminal:
         """
     def find_text(self, pattern: Any, case_sensitive: Any = True) -> Any:
         """Find all occurrences of text in the visible screen
+
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
 
         Args:
             pattern: Text to search for
@@ -1711,6 +1717,9 @@ class PtyTerminal:
 
         Returns:
             URL at position or None if not on a URL
+
+        Reads a soft-wrapped line as one line, so every row a URL wraps
+        over finds it.
         """
     def get_word_at(self, col: Any, row: Any, word_chars: Any = None) -> Any:
         """Get word at cursor position
@@ -2832,7 +2841,10 @@ class PtyTerminal:
             command: The command to execute
             args: Optional list of command-line arguments
             env: Optional dictionary of environment variables
-            cwd: Optional working directory path
+            cwd: Optional working directory path. Without it the program starts
+                 in the ``HOME`` of its environment (``USERPROFILE`` on
+                 Windows), not in the directory of this process, and on Unix a
+                 relative command such as ``"sub/tool"`` is looked up there
 
         Example:
             ```python
@@ -2851,7 +2863,9 @@ class PtyTerminal:
             env: Optional dictionary of environment variables to set for the shell.
                  These are passed directly to the child process without modifying
                  the parent process environment (safe for multi-threaded apps).
-            cwd: Optional working directory path for the shell.
+            cwd: Optional working directory path for the shell. Without it the shell
+                 starts in the ``HOME`` of its environment (``USERPROFILE`` on Windows), not
+                 in the directory of this process.
         """
     def start_coprocess(self, config: Any) -> int:
         """Start a new coprocess
@@ -3053,7 +3067,9 @@ class PtyTerminal:
             scrollback: Also search scrollback history (default ``False`` —
                 only the visible screen is searched). History and screen are
                 searched in printed order with wrapped lines joined, as
-                ``export_text()`` returns them
+                ``export_text()`` returns them. Trailing spaces are removed
+                from every line but the cursor's, which keeps the spaces up to
+                the cursor, so a prompt such as ``"login: "`` is found
 
         Returns:
             ``True`` if the text appeared within the timeout.
@@ -3231,10 +3247,12 @@ class RegexMatch:
         """Column where the match starts (0-indexed)"""
     @property
     def end_col(self) -> Any:
-        """Column just past the end of the match"""
+        """Column just past the end of the match, on `end_row`"""
     @property
     def end_row(self) -> Any:
-        """Row where the match ends (0-indexed; negative in scrollback)"""
+        """Row where the match ends (0-indexed; negative in scrollback).
+        A match can cross a soft wrap, so this can be greater than `row`
+        """
     @property
     def row(self) -> Any:
         """Row where the match starts (0-indexed; negative in scrollback,
@@ -5227,6 +5245,10 @@ class Terminal:
     def detect_file_paths(self) -> Any:
         """Detect file paths in the visible screen
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+        One that starts in the scrollback is reported at column 0 of row 0.
+
         Returns:
             List of DetectedItem objects for file paths
 
@@ -5242,6 +5264,10 @@ class Terminal:
     def detect_semantic_items(self) -> Any:
         """Detect semantic items (URLs, file paths, git hashes, IPs, emails)
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+        One that starts in the scrollback is reported at column 0 of row 0.
+
         Returns:
             List of all detected semantic items
 
@@ -5256,6 +5282,10 @@ class Terminal:
         """
     def detect_urls(self) -> Any:
         """Detect URLs in the visible screen
+
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+        One that starts in the scrollback is reported at column 0 of row 0.
 
         Returns:
             List of DetectedItem objects for URLs
@@ -5575,6 +5605,9 @@ class Terminal:
     ) -> Any:
         """Find next occurrence of text from given position
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+
         Args:
             pattern: Text to search for
             from_col: Starting column position
@@ -5586,6 +5619,9 @@ class Terminal:
         """
     def find_text(self, pattern: Any, case_sensitive: Any = True) -> Any:
         """Find all occurrences of text in the visible screen
+
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
 
         Args:
             pattern: Text to search for
@@ -6667,6 +6703,9 @@ class Terminal:
 
         Returns:
             URL at position or None if not on a URL
+
+        Reads a soft-wrapped line as one line, so every row a URL wraps
+        over finds it.
         """
     def get_user_var(self, name: Any) -> Any:
         """Get a user variable value by name
@@ -6717,16 +6756,16 @@ class Terminal:
         """Get the semantic zone containing the given absolute row
 
         Args:
-            abs_row: Absolute row number (scrollback_len + visible_row)
+            abs_row: Absolute row: lines since the start, as in get_zones()
 
         Returns:
             Zone dictionary or None if no zone contains this row
 
         Example:
             ```python
-            zone = term.get_zone_at(term.scrollback_len() + 0)
-            if zone:
-                print(f"Row 0 is in a {zone['zone_type']} zone")
+            for z in term.get_zones():
+                zone = term.get_zone_at(z["abs_row_start"])
+                print(f"Row {z['abs_row_start']} is in a {zone['zone_type']} zone")
             ```
         """
     def get_zone_text(self, abs_row: Any) -> Any:
@@ -6736,7 +6775,7 @@ class Terminal:
         trimming trailing whitespace. Returns None if no zone contains this row.
 
         Args:
-            abs_row: Absolute row number (scrollback_len + visible_row)
+            abs_row: Absolute row: lines since the start, as in get_zones()
 
         Returns:
             Zone text content as a string, or None
@@ -7564,6 +7603,9 @@ class Terminal:
     ) -> list[RegexMatch]:
         """Perform regex search on terminal content
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+
         Args:
             pattern: Regex pattern to search for
             case_insensitive: Match without regard to case (default False)
@@ -7994,6 +8036,9 @@ class Terminal:
     def search(self, query: Any, case_sensitive: Any = False) -> Any:
         """Search for text in the visible screen
 
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
+
         Args:
             query: Regular expression to search for (escape metacharacters
                 such as ``.`` or ``(`` to match them literally)
@@ -8042,6 +8087,9 @@ class Terminal:
         self, query: Any, case_sensitive: Any = False, max_lines: Any = None
     ) -> Any:
         """Search for text in the scrollback buffer
+
+        Reads a soft-wrapped line as one line; row and col are where the item
+        starts.
 
         Args:
             query: Text to search for

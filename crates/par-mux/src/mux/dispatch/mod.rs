@@ -380,9 +380,9 @@ fn emit_outcome(outcome: &Outcome, ctx: &Ctx<'_>, issuer: Option<&Issuer<'_>>) {
         // the tree lock cannot be held across the broadcast: say the close
         // again, so the last line a client reads is right.
         if let TmuxNotification::WindowAdd { window_id, .. } = notification {
-            let gone = window_id
-                .parse()
-                .is_ok_and(|id| !ctx.tree.lock().windows.contains_key(&id));
+            let gone = window_id.parse().is_ok_and(|id| {
+                !crate::mux::tree::with_tree(ctx.tree, |t| t.windows.contains_key(&id))
+            });
             if gone {
                 record_and_broadcast(
                     ctx.tree,
