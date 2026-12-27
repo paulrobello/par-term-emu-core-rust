@@ -381,9 +381,9 @@ impl HostRestore {
         out.write_all(b"\x1b[2J\x1b[H")
     }
 
-    /// Write the pane's bytes to a terminal. A control stream has no list of
-    /// the daemon's features, and the daemon that serves it answers the cell
-    /// border query.
+    /// Write the pane's bytes to a terminal. A control stream reads no list
+    /// of the daemon's features, so the cell border query is dropped for one
+    /// that does not answer it too.
     fn pass(&mut self, bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
         let target = Target {
             rows: None,

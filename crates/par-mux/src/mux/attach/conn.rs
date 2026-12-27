@@ -402,6 +402,7 @@ pub(crate) const KITTY_QUERY_ID: u32 = 31;
 #[cfg(unix)]
 pub(crate) const KITTY_QUERY_BODY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 
+#[cfg(unix)]
 pub(crate) use crate::mux::host_stream::CELL_BORDER_QUERY;
 
 /// Primary Device Attributes: the batch's sentinel. Every terminal

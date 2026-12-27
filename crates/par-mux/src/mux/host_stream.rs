@@ -84,6 +84,9 @@ enum State {
 pub(crate) struct HostFilter {
     state: State,
     held: Vec<u8>,
+    /// The held escape also ends a passed string: what the host still needs
+    /// to close it, should the escape be dropped.
+    closes: Option<&'static [u8]>,
 }
 
 /// What an OSC's opening bytes say about it.
@@ -201,7 +204,16 @@ impl HostFilter {
         out.push(byte);
     }
 
+    /// The held sequence goes no further.
+    fn discard(&mut self, out: &mut Vec<u8>) {
+        self.held.clear();
+        if let Some(end) = self.closes.take() {
+            out.extend_from_slice(end);
+        }
+    }
+
     fn escape(&mut self) {
+        self.closes = None;
         self.held.clear();
         self.held.push(0x1b);
         self.state = State::Escape;
@@ -233,6 +245,16 @@ impl HostFilter {
                     self.state = State::Ground;
                     return None;
                 }
+                // A second ESC: the first goes to the host if the string did.
+                if byte == 0x1b {
+                    if !text.dropped {
+                        out.push(0x1b);
+                    }
+                    self.escape();
+                    self.closes = (!text.dropped).then_some(b"\\".as_slice());
+                    return None;
+                }
+                self.closes = (!text.dropped).then_some(b"\x1b\\".as_slice());
                 self.state = State::Escape;
             }
             (_, 0x18 | 0x1a) => {
@@ -274,7 +296,7 @@ impl HostFilter {
                 if CELL_BORDER_QUERY.get(self.held.len()) == Some(&byte) {
                     self.held.push(byte);
                     if self.held == CELL_BORDER_QUERY {
-                        self.held.clear();
+                        self.discard(out);
                         self.state = State::Ground;
                     }
                 } else {
@@ -349,7 +371,13 @@ impl HostFilter {
                 set_region(target, out);
             }
             // A control runs and the escape goes on.
-            0x00..=0x1f => self.held.push(byte),
+            0x00..=0x1f => {
+                self.held.push(byte);
+                if self.held.len() >= MAX_HELD {
+                    out.append(&mut self.held);
+                    self.state = State::Ground;
+                }
+            }
             _ => {
                 self.release(byte, out);
                 self.state = State::Ground;
@@ -368,16 +396,19 @@ impl HostFilter {
                     held[1..].iter().partition(|&&b| b < 0x20);
                 let csi = Csi::parse(&body[1..]);
                 if csi.answered(byte) {
+                    self.discard(out);
                     out.extend_from_slice(&controls);
                     return None;
                 }
                 // The host's title stack holds the client's entry alone.
                 match (byte, csi.param(0)) {
                     (b't', 22) if csi.marks.is_empty() => {
+                        self.discard(out);
                         out.extend_from_slice(&controls);
                         return None;
                     }
                     (b't', 23) if csi.marks.is_empty() => {
+                        self.discard(out);
                         out.extend_from_slice(&controls);
                         return Some(Step::TitlePop);
                     }
@@ -436,7 +467,7 @@ impl HostFilter {
                     bel_ends: true,
                     dropped: true,
                 };
-                self.held.clear();
+                self.discard(out);
                 self.state = match byte {
                     0x07 => State::Ground,
                     0x1b => {
@@ -490,7 +521,7 @@ impl HostFilter {
             return;
         }
         if dropped {
-            self.held.clear();
+            self.discard(out);
         }
         out.append(&mut self.held);
         self.state = State::Text(Text {
@@ -557,5 +588,40 @@ mod tests {
         let output = filter.feed(&stream, Target::default());
         assert_eq!(&*output.bytes, stream.as_slice());
         assert!(filter.held.is_empty());
+
+        // Controls inside an escape are held with it, up to the same bound.
+        let mut stream = vec![0x1b];
+        stream.extend_from_slice(&[b'\n'; 1000]);
+        let output = filter.feed(&stream, Target::default());
+        assert_eq!(&*output.bytes, stream.as_slice());
+        assert!(filter.held.is_empty());
+    }
+
+    /// The escape that ends a passed string is often the next sequence's own.
+    #[test]
+    fn a_drop_leaves_no_string_open_on_the_host() {
+        let cases: [(&[u8], &[u8]); 4] = [
+            (b"\x1b]0;t\x1b[cb", b"\x1b]0;t\x1b\\b"),
+            (b"\x1b]0;t\x1b\x1b[cb", b"\x1b]0;t\x1b\\b"),
+            (b"\x1b]11;?\x1b\x1b[cb", b"b"),
+            (
+                b"\x1bPtmux;\x1b\x1b]0;x\x07\x1b\\",
+                b"\x1bPtmux;\x1b\x1b]0;x\x07\x1b\\",
+            ),
+        ];
+        for (stream, expected) in cases {
+            for split in 0..=stream.len() {
+                let mut filter = HostFilter::default();
+                let target = Target::default();
+                let mut output = filter.feed(&stream[..split], target).bytes.into_owned();
+                output.extend_from_slice(&filter.feed(&stream[split..], target).bytes);
+                assert_eq!(
+                    output.escape_ascii().to_string(),
+                    expected.escape_ascii().to_string(),
+                    "split {split} of {}",
+                    stream.escape_ascii()
+                );
+            }
+        }
     }
 }
