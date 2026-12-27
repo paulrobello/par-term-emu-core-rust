@@ -259,31 +259,17 @@ fn render_mode_zoom_rename_border_chords() {
     );
     all.extend_from_slice(&got);
     flash_cleared(&host, &mut all, "labels off");
-    // Press and poll, re-pressing up to twice: on the macos runner the
-    // second press has three times produced NO flash in a 10 s window
-    // (byte-identical captures), so a single press is not a stable
-    // observable there. `l` toggles, so from labels-off an odd number of
-    // processed presses ends on labels on and its flash names it; the
-    // assert below accepts the flash from any press.
+    host.to_child
+        .write_all(&[0x02, b'l'])
+        .expect("prefix l again");
+    host.to_child.flush().ok();
     let mut got = Vec::new();
-    let mut presses = 0;
-    while presses < 3 {
-        host.to_child
-            .write_all(&[0x02, b'l'])
-            .expect("prefix l again");
-        host.to_child.flush().ok();
-        presses += 1;
-        read_until(&host, &mut got, Duration::from_secs(4), |new| {
-            ever_shows(&[&all, new], "labels on")
-        });
-        if ever_shows(&[&all, &got], "labels on") {
-            break;
-        }
-    }
-    let saw_on_raw = got.windows("labels on".len()).any(|w| w == b"labels on");
+    read_until(&host, &mut got, Duration::from_secs(10), |new| {
+        ever_shows(&[&all, new], "labels on")
+    });
     assert!(
         ever_shows(&[&all, &got], "labels on"),
-        "prefix l again must flash labels on (presses: {presses}, raw needle seen: {saw_on_raw}). stderr: {} bytes: {:?}",
+        "prefix l again must flash labels on. stderr: {} bytes: {:?}",
         stderr.lock().unwrap(),
         String::from_utf8_lossy(&got)
     );
@@ -2803,8 +2789,7 @@ fn read_until(
     }
 }
 
-/// Read into `all` until the status row no longer shows `flash`. A flash
-/// raised over a live one keeps its deadline and can clear unpainted.
+/// Read into `all` until the status row no longer shows `flash`.
 #[cfg(unix)]
 fn flash_cleared(host: &AttachHost, all: &mut Vec<u8>, flash: &str) {
     let gone = |bytes: &[u8]| !reconstructed_screen(bytes, 24, 80).0[23].contains(flash);
