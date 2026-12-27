@@ -132,6 +132,13 @@ if begin; status --is-interactive; and \
     end
   end
 
+  # Add the end mark unless the prompt function already has it
+  function par_term_emu_mark_prompt_end
+    if not functions par_term_emu_fish_prompt | string match -q "*par_term_emu_prompt_end*"
+      par_term_emu_prompt_end
+    end
+  end
+
   # Print each argument on its own line, with no newline after the last
   function par_term_emu_print_lines
     printf "%s" $argv[1]
@@ -164,7 +171,7 @@ if begin; status --is-interactive; and \
       par_term_emu_print_lines (par_term_emu_fish_prompt $argv)
 
       # Mark end of prompt
-      par_term_emu_prompt_end
+      par_term_emu_mark_prompt_end
     end
   else
     # fish_mode_prompt is empty or unset
@@ -178,7 +185,7 @@ if begin; status --is-interactive; and \
       par_term_emu_print_lines $out
 
       # Mark end of prompt
-      par_term_emu_prompt_end
+      par_term_emu_mark_prompt_end
     end
   end
 

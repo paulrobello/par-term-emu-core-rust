@@ -593,15 +593,21 @@ function __par_term_emu_prompt_command () {
 
     # Add prompt mark unless PS1 already contains it
     local mark=""
-    if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_mark)'* ]]; then
+    if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_mark)'* &&
+          $PAR_TERM_EMU_ORIG_PS1 != *"$(par_term_emu_prompt_mark)"* ]]; then
       mark="$(par_term_emu_prompt_mark)"
+    fi
+    local suffix=""
+    if [[ $PAR_TERM_EMU_ORIG_PS1 != *'$(par_term_emu_prompt_suffix)'* &&
+          $PAR_TERM_EMU_ORIG_PS1 != *"$(par_term_emu_prompt_suffix)"* ]]; then
+      suffix="$(par_term_emu_prompt_suffix)"
     fi
 
     # Send state data (directory, etc.)
     par_term_emu_print_state_data
 
     # Build PS1 with markers
-    PS1="\[$mark\]$PAR_TERM_EMU_ORIG_PS1\[$(par_term_emu_prompt_suffix)\]"
+    PS1="\[$mark\]$PAR_TERM_EMU_ORIG_PS1\[$suffix\]"
     PAR_TERM_EMU_PREV_PS1="$PS1"
 }
 

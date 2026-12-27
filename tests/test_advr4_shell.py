@@ -450,3 +450,36 @@ def test_fish_empty_prompt(tmp_path: Path) -> None:
     )
 
     assert PROMPT_END in out, out
+
+
+def _readme_block(language: str) -> str:
+    section = (SI / "README.md").read_text().split("### Embedding Markers")[1]
+    found = re.search(rf"```{language}\n(.*?)```", section, re.DOTALL)
+    assert found
+    return found.group(1)
+
+
+# f-12
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_readme_prompt_example(bash: str, tmp_path: Path) -> None:
+    example = _readme_block("bash")
+    rc = _bash_rc(after=example)
+    start, outs = _run(bash, tmp_path, rc, ["true", "", "true"])
+
+    assert "\\[$(par_term_emu_prompt_mark)\\]" in example, example
+    assert "\\[$(par_term_emu_prompt_suffix)\\]" in example, example
+    # The first prompt is drawn from the embedded marks alone.
+    _one_of_each_per_prompt(start + b"".join(outs))
+
+
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.parametrize("mode", ["end", "echo -n M; end"])
+def test_fish_readme_prompt_example(mode: str, tmp_path: Path) -> None:
+    out = _fish(
+        tmp_path,
+        f"function fish_mode_prompt; {mode}; {_readme_block('fish')}; "
+        f"source '{SCRIPTS['fish']}'; fish_mode_prompt; fish_prompt",
+    )
+
+    assert out.count(b"\x1b]133;B\x07") == 1, out
+    assert out.count(b"\x1b]133;A\x07") == 1, out

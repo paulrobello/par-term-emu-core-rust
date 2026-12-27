@@ -171,7 +171,7 @@ If you have a custom prompt theme that doesn't work well with automatic injectio
 
 ```bash
 # In your PS1:
-PS1='$(par_term_emu_prompt_mark)\u@\h:\w$(par_term_emu_prompt_suffix)$ '
+PS1='\[$(par_term_emu_prompt_mark)\]\u@\h:\w\[$(par_term_emu_prompt_suffix)\]$ '
 ```
 
 #### Zsh
