@@ -159,3 +159,79 @@ fn a_restore_forgets_the_output_rows_and_ed3_restarts_the_count() {
     assert_eq!(t.grid().total_lines_scrolled(), 0);
     assert!(t.get_command_outputs().is_empty());
 }
+
+/// The text of every zone, without the line breaks a wrap adds nothing to.
+fn zone_texts(t: &Terminal) -> Vec<String> {
+    t.get_zones()
+        .iter()
+        .map(|z| {
+            let text = t.get_zone_text(z.abs_row_start).unwrap_or_default();
+            text.trim_end().to_string()
+        })
+        .collect()
+}
+
+const PROMPT: &[u8] =
+    b"\x1b]133;A\x07user@host:~/dir$ \x1b]133;B\x07ls\r\n\x1b]133;C;ls\x07file\r\n\x1b]133;D;0\x07";
+
+#[test]
+fn an_xterm_resize_keeps_the_last_row_of_a_zone() {
+    for history in [100, 2] {
+        let mut t = Terminal::with_scrollback(20, 6, history);
+        t.set_xterm_resize(true);
+        t.process(PROMPT);
+        let before = zone_texts(&t);
+        t.resize(10, 6);
+        assert_eq!(zone_texts(&t), before, "narrowed, history {history}");
+        t.resize(20, 6);
+        assert_eq!(zone_texts(&t), before, "widened again, history {history}");
+    }
+}
+
+#[test]
+fn an_xterm_resize_trims_a_zone_with_the_lines_it_trims() {
+    let mut t = Terminal::with_scrollback(20, 3, 1);
+    t.set_xterm_resize(true);
+    t.process(PROMPT);
+    t.resize(4, 3);
+    for z in t.get_zones() {
+        let text = t.get_zone_text(z.abs_row_start).unwrap();
+        assert!(
+            z.abs_row_end >= z.abs_row_start && !text.trim().is_empty(),
+            "{z:?}"
+        );
+    }
+    let last = t.get_zones().last().unwrap();
+    assert_eq!(
+        t.get_zone_text(last.abs_row_start).unwrap().trim_end(),
+        "file"
+    );
+}
+
+#[test]
+fn an_xterm_resize_keeps_a_prompt_and_command_of_one_wrapped_line_apart() {
+    let mut t = Terminal::with_scrollback(10, 6, 100);
+    t.set_xterm_resize(true);
+    // The command starts on the wrapped line's second row.
+    t.process(b"\x1b]133;A\x07prompt----- \x1b]133;B\x07command\r\n\x1b]133;C;c\x07");
+    t.resize(5, 6);
+    let zones = t.get_zones();
+    assert!(zones[0].abs_row_end < zones[1].abs_row_start, "{zones:?}");
+    assert_eq!(
+        zones[1].abs_row_end + 1,
+        zones[2].abs_row_start,
+        "{zones:?}"
+    );
+}
+
+#[test]
+fn an_xterm_resize_drops_the_zones_trimmed_whole() {
+    let mut t = Terminal::with_scrollback(20, 3, 3);
+    t.set_xterm_resize(true);
+    // One zone a line: the long one is cut inside its wrapped rows.
+    for name in ["aaaa", "bbbb", "abcdefghijklmnopqr", "dddd"] {
+        t.process(format!("\x1b]133;C;c\x07{name}\x1b]133;D;0\x07\r\n").as_bytes());
+    }
+    t.resize(4, 3);
+    assert_eq!(zone_texts(&t), ["efghijklmnopqr", "dddd"]);
+}

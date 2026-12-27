@@ -82,6 +82,60 @@ impl BufferReflow {
         let end = old.min(self.lines.len().checked_sub(1)?);
         self.lines[..=end].iter().rev().find_map(|line| *line)
     }
+
+    /// The last buffer line old line `old` reaches after the resize: the rows
+    /// from [`Self::follow`] on that belong to the same logical line
+    /// (`wraps_next` says whether a new line continues below) and come before
+    /// the next old line that is still there. `None` when the line was trimmed
+    /// off the top whole.
+    fn follow_end(&self, old: usize, wraps_next: impl Fn(usize) -> bool) -> Option<usize> {
+        let next = self.lines.iter().skip(old + 1).find_map(|line| *line);
+        let mut end = match self.follow(old) {
+            Some(line) => line,
+            // Its head was trimmed. Only the last trimmed line before a
+            // survivor can have a tail left in front of that survivor.
+            None => match self.lines.get(old + 1) {
+                Some(after) => after.filter(|after| *after > 0).map(|_| 0)?,
+                None => 0,
+            },
+        };
+        while wraps_next(end) && next.is_none_or(|next| end + 1 < next) {
+            end += 1;
+        }
+        Some(end)
+    }
+
+    /// Where absolute row `abs`, the first row of something, is after the
+    /// resize. `floor` was the oldest stored row before it, and the buffer has
+    /// `new_len` lines now. A row that was trimmed gives the oldest row.
+    pub(crate) fn start_row(&self, floor: usize, new_len: usize, abs: usize) -> usize {
+        let first = floor + self.trimmed;
+        match abs.checked_sub(floor) {
+            Some(index) if index < self.lines.len() => {
+                self.follow(index).map_or(first, |line| first + line)
+            }
+            Some(index) => first + new_len + (index - self.lines.len()),
+            None => abs,
+        }
+    }
+
+    /// [`Self::start_row`] for an inclusive last row. A row that was trimmed
+    /// gives a row above the oldest one.
+    pub(crate) fn end_row(
+        &self,
+        floor: usize,
+        new_len: usize,
+        abs: usize,
+        wraps_next: impl Fn(usize) -> bool,
+    ) -> usize {
+        let first = floor + self.trimmed;
+        match abs.checked_sub(floor) {
+            Some(index) if index < self.lines.len() => self
+                .follow_end(index, wraps_next)
+                .map_or(first.saturating_sub(1), |line| first + line),
+            _ => self.start_row(floor, new_len, abs),
+        }
+    }
 }
 
 impl Grid {
@@ -214,19 +268,14 @@ impl Grid {
         // Zones follow their lines.
         let new_len = ybase + rows;
         let first = floor + trimmed;
-        let follow = |abs: usize| -> usize {
-            match abs.checked_sub(floor) {
-                Some(index) if index < old_len => {
-                    reflow.follow(index).map_or(first, |line| first + line)
-                }
-                Some(index) => first + new_len + (index - old_len),
-                None => abs,
-            }
-        };
+        let wraps = |line: usize| wraps_next.get(line).copied().unwrap_or(false);
         self.forget_zone_order();
         for zone in &mut self.zones {
-            zone.abs_row_start = follow(zone.abs_row_start);
-            zone.abs_row_end = follow(zone.abs_row_end).max(zone.abs_row_start);
+            let start = reflow.start_row(floor, new_len, zone.abs_row_start);
+            let end = reflow.end_row(floor, new_len, zone.abs_row_end, wraps);
+            zone.abs_row_start = start;
+            // A zone trimmed whole ends above `first` and is evicted.
+            zone.abs_row_end = if end < first { end } else { end.max(start) };
         }
         self.evict_zones(first);
 
