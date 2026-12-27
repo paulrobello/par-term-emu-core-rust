@@ -280,7 +280,7 @@ impl Grid {
                                 cell.flags.set_bold(false);
                                 cell.flags.set_dim(false);
                                 cell.flags.set_italic(false);
-                                cell.flags.set_underline(false);
+                                cell.flags.set_straight_underline(false);
                                 cell.flags.set_blink(false);
                                 cell.flags.set_reverse(false);
                                 cell.flags.set_hidden(false);
@@ -289,7 +289,7 @@ impl Grid {
                             1 => cell.flags.set_bold(true),
                             2 => cell.flags.set_dim(true),
                             3 => cell.flags.set_italic(true),
-                            4 => cell.flags.set_underline(true),
+                            4 => cell.flags.set_straight_underline(true),
                             5 => cell.flags.set_blink(true),
                             7 => cell.flags.set_reverse(true),
                             8 => cell.flags.set_hidden(true),
@@ -327,12 +327,12 @@ impl Grid {
                         match attr {
                             0 => {
                                 cell.flags.set_bold(!cell.flags.bold());
-                                cell.flags.set_underline(!cell.flags.underline());
+                                cell.flags.set_straight_underline(!cell.flags.underline());
                                 cell.flags.set_blink(!cell.flags.blink());
                                 cell.flags.set_reverse(!cell.flags.reverse());
                             }
                             1 => cell.flags.set_bold(!cell.flags.bold()),
-                            4 => cell.flags.set_underline(!cell.flags.underline()),
+                            4 => cell.flags.set_straight_underline(!cell.flags.underline()),
                             5 => cell.flags.set_blink(!cell.flags.blink()),
                             7 => cell.flags.set_reverse(!cell.flags.reverse()),
                             8 => cell.flags.set_hidden(!cell.flags.hidden()),

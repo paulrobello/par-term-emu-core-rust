@@ -172,6 +172,18 @@ impl CellFlags {
         self.bits.set(CellBitflags::ITALIC, value);
     }
 
+    /// Turn a straight underline on, or any underline off, keeping the
+    /// attribute bit and the style that renderers read in step.
+    #[inline]
+    pub fn set_straight_underline(&mut self, on: bool) {
+        self.set_underline(on);
+        self.underline_style = if on {
+            UnderlineStyle::Straight
+        } else {
+            UnderlineStyle::None
+        };
+    }
+
     /// Set or clear the underline attribute.
     #[inline]
     pub fn set_underline(&mut self, value: bool) {
