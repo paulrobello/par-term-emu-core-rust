@@ -569,9 +569,19 @@ impl Drop for MuxClient {
         // dead channel. Flag it instead: with a recv timeout set (Unix), the
         // reader wakes within [`CLIENT_READER_POLL`], drops the stream, and
         // the daemon sees EOF. Named pipes (Windows) reject recv timeouts,
-        // so there the close still waits for the next push — the flag makes
-        // that push terminal rather than ignored.
+        // so there a command is sent to make the daemon answer: without it a
+        // quiet daemon keeps this dropped client attached, with its size claim.
         self.closed.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        {
+            if let Ok(mut wake) = self.writer.try_clone() {
+                // Off this thread: a write to a hung daemon can block.
+                std::thread::spawn(move || {
+                    let _ = writeln!(wake, "version");
+                    let _ = wake.flush();
+                });
+            }
+        }
     }
 }
 
@@ -1595,6 +1605,40 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// A dropped handle leaves the daemon even when the daemon pushes
+    /// nothing: the server reads EOF.
+    #[test]
+    fn a_dropped_client_disconnects_from_a_quiet_daemon() {
+        use interprocess::TryClone as _;
+        use std::io::Write as _;
+        let (_dir, socket) = temp_socket("drop.sock");
+        let listener = bind_local_listener(&socket).expect("bind");
+        let (ended_tx, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stream = listener.accept().expect("accept");
+            let mut writer = stream.try_clone().expect("clone");
+            for (i, line) in std::io::BufReader::new(stream).lines().enumerate() {
+                if line.is_err() {
+                    break;
+                }
+                let reply = crate::mux::emit_block(i as u32, "ok", true);
+                if writer.write_all(reply.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = ended_tx.send(());
+        });
+        let mut client = MuxClient::connect(&socket).expect("connect");
+        client.send_checked("version").expect("a reply");
+        // A drop that beats the reader to its next read ends it without a
+        // wake; nothing reports that the read has begun.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(client);
+        ended
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the daemon never saw the dropped client leave");
     }
 
     /// `read_daemon_line` strips `\n` and one preceding `\r` like `Lines`,

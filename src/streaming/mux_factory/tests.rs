@@ -30,6 +30,26 @@ const TYPED_AFTER: &str = r#"echo DELTA""-AFTER"#;
 #[cfg(windows)]
 const TYPED_AFTER: &str = "echo DELTA^-AFTER";
 
+/// Runs the next command whether or not the first succeeded.
+#[cfg(unix)]
+const THEN: &str = "; ";
+#[cfg(windows)]
+const THEN: &str = " & ";
+
+/// The shell command that writes a 2x2 kitty image to the pane's output.
+#[cfg(unix)]
+fn place_image(id: u32, payload: &str) -> String {
+    format!("printf '\\033_Ga=T,f=24,i={id},q=2,s=2,v=2;{payload}\\033\\\\'")
+}
+
+/// The shell command that writes a 2x2 image to the pane's output. ConPTY
+/// drops the APC a kitty image is sent in and passes OSC 1337.
+#[cfg(windows)]
+fn place_image(_id: u32, _payload: &str) -> String {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR42mNgYGD4D8UQBgAd9AP9IOBZJwAAAABJRU5ErkJggg==";
+    format!("printf '\\033]1337;File=inline=1:{PNG}\\007'")
+}
+
 /// Bound on the graceful exit of [`daemon`]'s serving thread. Only a
 /// wedged `run()` exceeds it, and by then the test is over anyway.
 const SERVING_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -734,9 +754,12 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
 
     // Pane 0 (the active workspace's pane) holds a graphic BEFORE the
     // mirror attaches, so its replayed frame carries the OLD pane's tag.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'; echo GFX1-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX1-PLACED\r",
+        place_image(77, "AAAAAAAAAAAAAAAA")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -772,9 +795,12 @@ fn a_workspace_reseed_tags_frames_with_the_new_pane() {
 
     // Pane 1 holds its own graphic; the desktop switches workspaces
     // and the mirror re-seeds IN PLACE.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=88,q=2,s=2,v=2;BBBBBBBBBBBBBBBB\\033\\\\'; echo GFX2-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX2-PLACED\r",
+        place_image(88, "BBBBBBBBBBBBBBBB")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -884,8 +910,9 @@ fn a_pane_graphic_streams_as_an_inline_image_frame() {
     // pane's shell runs (input queues in the pty until the shell reads
     // it, so one send executes exactly once whenever the shell is up).
     // RGB decodes to RGBA in the store: 4 pixels x 4 bytes.
-    let line = b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'\r";
+    let line = format!("{}\r", place_image(77, "AAAAAAAAAAAAAAAA"));
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -992,9 +1019,12 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     // reaching the pane capture proves the pane terminal processed
     // the image bytes above it, so the mirror below attaches AFTER
     // the placement deterministically.
-    let line =
-        b"printf '\\033_Ga=T,f=24,i=77,q=2,s=2,v=2;AAAAAAAAAAAAAAAA\\033\\\\'; echo GFX-PLACED\r";
+    let line = format!(
+        "{}{THEN}echo GFX-PLACED\r",
+        place_image(77, "AAAAAAAAAAAAAAAA")
+    );
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -1056,8 +1086,9 @@ fn a_graphic_placed_before_attach_replays_in_connected_graphics() {
     // The live leg is untouched: a placement after attach still
     // arrives as the pane-tagged InlineImage frame.
     let mut updates = session.broadcast_tx.subscribe();
-    let line = b"printf '\\033_Ga=T,f=24,i=88,q=2,s=2,v=2;BBBBBBBBBBBBBBBB\\033\\\\'\r";
+    let line = format!("{}\r", place_image(88, "BBBBBBBBBBBBBBBB"));
     let hex: String = line
+        .as_bytes()
         .iter()
         .map(|b| format!("{b:02x} "))
         .collect::<String>()
@@ -1771,22 +1802,10 @@ fn phone_send(
     });
 }
 
-/// The daemon staging directory the in-process daemon writes spool files
-/// into (the per-UID temp dir rule, MUX.md "Client uploads").
 fn staging_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return dirs;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("par-mux-") {
-            let uploads = entry.path().join("par-mux-uploads");
-            if uploads.is_dir() {
-                dirs.push(uploads);
-            }
-        }
-    }
-    dirs
+    // The daemon under test runs in this process, so its directory is ours.
+    let dir = crate::mux::uploads::staging_dir();
+    dir.is_dir().then_some(dir).into_iter().collect()
 }
 
 /// Every staged file whose name ends with `suffix`, across all staging
@@ -2024,7 +2043,16 @@ fn the_handshake_claims_drop_cells_only_for_a_daemon_that_takes_them() {
             .map(|_| "still registered".to_string())
     });
 
-    let listener = crate::mux::ipc::bind_local_listener(&socket).expect("bind");
+    // Windows holds the pipe name until the ended daemon's last instance
+    // handle closes, and its connection eviction keeps one for 450 ms.
+    let deadline = Instant::now() + CEILING;
+    let listener = loop {
+        match crate::mux::ipc::bind_local_listener(&socket) {
+            Ok(listener) => break listener,
+            Err(err) => assert!(Instant::now() < deadline, "bind: {err}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let older = std::thread::spawn(move || {
         let (stream, _) = crate::mux::ipc::accept_connection(&listener).expect("accept");
         let mut writer = stream.try_clone().expect("clone socket");
@@ -3143,33 +3171,47 @@ fn a_remote_osc7_report_arrives_marked_remote() {
     let session = mirror(&server, &pane);
     let mut updates = session.broadcast_tx.subscribe();
 
-    // Respawn the pane as `cat`: no shell prompt of its own, so no
-    // later OSC 7 overwrites the injected state, and the PTY echo (plus
-    // cat itself) carries the raw sequence to both terminals.
-    control
-        .send(&format!("respawn-pane -k -t {pane} cat"))
-        .expect("respawn-pane");
-    wait("the pane to respawn as cat", || {
-        match control
-            .send(&format!("pane-info -t {pane} -M"))
-            .expect("pane-info")
-            .join("")
-            .split_whitespace()
-            .find(|t| t.starts_with("cmd="))
-            .map(|t| t.trim_start_matches("cmd=").to_string())
-        {
-            Some(cmd) if cmd == "Y2F0" => None, // base64("cat")
-            state => Some(format!("{state:?}")),
-        }
-    });
+    #[cfg(unix)]
+    {
+        // Respawn the pane as `cat`: no shell prompt of its own, so no
+        // later OSC 7 overwrites the injected state, and the PTY echo (plus
+        // cat itself) carries the raw sequence to both terminals.
+        control
+            .send(&format!("respawn-pane -k -t {pane} cat"))
+            .expect("respawn-pane");
+        wait("the pane to respawn as cat", || {
+            match control
+                .send(&format!("pane-info -t {pane} -M"))
+                .expect("pane-info")
+                .join("")
+                .split_whitespace()
+                .find(|t| t.starts_with("cmd="))
+                .map(|t| t.trim_start_matches("cmd=").to_string())
+            {
+                Some(cmd) if cmd == "Y2F0" => None, // base64("cat")
+                state => Some(format!("{state:?}")),
+            }
+        });
 
-    // Feed the pane the OSC 7 sequence for a REMOTE host. The trailing
-    // newline flushes cat's line-buffered stdout.
-    let osc7 = "\x1b]7;file://remote.invalid/remote/path\x07\n";
-    let hex: Vec<String> = osc7.bytes().map(|b| format!("{b:02x}")).collect();
-    control
-        .send(&format!("send-keys -t {pane} -H {}", hex.join(" ")))
-        .expect("send-keys -H");
+        // Feed the pane the OSC 7 sequence for a REMOTE host. The trailing
+        // newline flushes cat's line-buffered stdout.
+        let osc7 = "\x1b]7;file://remote.invalid/remote/path\x07\n";
+        let hex: Vec<String> = osc7.bytes().map(|b| format!("{b:02x}")).collect();
+        control
+            .send(&format!("send-keys -t {pane} -H {}", hex.join(" ")))
+            .expect("send-keys -H");
+    }
+    // Windows names no foreground command to wait on, and ConPTY reads input
+    // as keystrokes: the pane's shell writes the sequence as output. cmd.exe
+    // reports no cwd of its own.
+    #[cfg(windows)]
+    {
+        let _ = &mut control;
+        type_line(
+            &session,
+            r"printf '\033]7;file://remote.invalid/remote/path\007'",
+        );
+    }
 
     wait("the mirror to forward the remote CwdChanged", || {
         while let Ok(msg) = updates.try_recv() {
@@ -3393,10 +3435,26 @@ fn streamed_damage_matches_dirty_rows_and_the_late_seed_carries_none() {
         "the late joiner gets a seeded Connected handshake"
     );
 
-    // Baseline on the mirror terminal (quiet: the seed has landed), then
-    // one typed line whose echo and output stream to the subscriber.
-    let baseline = session.terminal.read().damage_generation();
+    // Let the shell start and answer one line before the baseline: a frame
+    // flushed after the baseline may hold bytes the mirror applied before it
+    // (cmd.exe's banner).
     let mut rx = session.broadcast_tx.subscribe();
+    type_line(&session, TYPED_BEFORE);
+    wait_mirror(&session, "SEED-BEFORE");
+    let deadline = Instant::now() + CEILING;
+    let mut quiet_since = Instant::now();
+    while quiet_since.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "the stream never went quiet");
+        if rx.try_recv().is_ok() {
+            quiet_since = Instant::now();
+        } else {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    // Baseline on the mirror terminal, then one typed line whose echo and
+    // output stream to the subscriber.
+    let baseline = session.terminal.read().damage_generation();
     type_line(&session, TYPED_AFTER);
     wait_mirror(&session, "DELTA-AFTER");
 
@@ -3568,7 +3626,7 @@ fn a_bare_bell_in_a_pane_bells_only_that_panes_mirror() {
     while frames_b.try_recv().is_ok() {}
 
     // The bell rides paneA's OUTPUT (a bare BEL byte), not its input.
-    type_line(&session_a, r"printf '\a'; echo BELL-RANG");
+    type_line(&session_a, &format!(r"printf '\a'{THEN}echo BELL-RANG"));
     wait_mirror(&session_a, "BELL-RANG");
 
     wait("the Bell frame on paneA's session", || {
@@ -3647,7 +3705,10 @@ fn an_osc_terminated_by_bell_does_not_ring_the_mirror() {
 
     // OSC 0 title set, terminated by BEL: the terminator never reaches
     // the parser's bell handler.
-    type_line(&session, r"printf '\033]0;OSC-TITLE\007'; echo OSC-DONE");
+    type_line(
+        &session,
+        &format!(r"printf '\033]0;OSC-TITLE\007'{THEN}echo OSC-DONE"),
+    );
     wait_mirror(&session, "OSC-DONE");
 
     // Quiet window: no Bell frame while (and after) the OSC landed.
@@ -3658,7 +3719,7 @@ fn an_osc_terminated_by_bell_does_not_ring_the_mirror() {
     assert_eq!(bells, 0, "a BEL-terminated OSC must not ring the mirror");
 
     // Positive control: the same pane, a bare BEL, one frame.
-    type_line(&session, r"printf '\a'; echo BARE-BELL");
+    type_line(&session, &format!(r"printf '\a'{THEN}echo BARE-BELL"));
     wait_mirror(&session, "BARE-BELL");
     wait("the Bell frame after a bare BEL", || {
         loop {
