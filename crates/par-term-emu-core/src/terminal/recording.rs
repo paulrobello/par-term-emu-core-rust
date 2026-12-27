@@ -353,7 +353,7 @@ fn cast_events(events: &[RecordingEvent]) -> Vec<(u64, &'static str, String)> {
 }
 
 /// Decode `tail` plus `data`, leaving an incomplete final character in `tail`.
-fn decode_chunk(tail: &mut Vec<u8>, data: &[u8]) -> String {
+pub(super) fn decode_chunk(tail: &mut Vec<u8>, data: &[u8]) -> String {
     tail.extend_from_slice(data);
     let mut text = String::new();
     let mut used = 0;

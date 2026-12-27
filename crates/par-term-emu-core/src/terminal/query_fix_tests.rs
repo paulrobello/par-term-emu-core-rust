@@ -636,3 +636,47 @@ fn v208_alternate_screen_does_not_join_the_history() {
     assert!(t.search_scrollback("dklmn", true, None).is_empty());
     assert_eq!(t.search_scrollback("cdef", true, None)[0].row, -1);
 }
+
+/// v2-11: a character that arrived in two writes stays one character.
+#[test]
+fn v211_split_characters_reach_the_macro_whole() {
+    use crate::macros::MacroEvent;
+    use crate::terminal::macros::MacroEngine;
+    let emoji = "😀".as_bytes();
+    let convert = |chunks: &[(u64, bool, &[u8])]| {
+        let mut t = Terminal::new(80, 24);
+        t.start_recording(None);
+        for &(_, input, data) in chunks {
+            if input {
+                t.record_input(data);
+            } else {
+                t.record_output(data);
+            }
+        }
+        let mut session = t.stop_recording().unwrap();
+        for (event, &(timestamp, ..)) in session.events.iter_mut().zip(chunks) {
+            event.timestamp = timestamp;
+        }
+        MacroEngine::recording_to_macro(&t, &session, "m".to_string())
+    };
+    let shape = |m: &crate::macros::Macro| -> Vec<String> {
+        m.events
+            .iter()
+            .map(|e| match e {
+                MacroEvent::KeyPress { key, .. } => key.clone(),
+                MacroEvent::Delay { duration, .. } => format!("+{duration}"),
+                MacroEvent::Screenshot { .. } => "shot".into(),
+            })
+            .collect()
+    };
+    for split in 1..emoji.len() {
+        let m = convert(&[
+            (10, true, &emoji[..split]),
+            (20, false, b"echo"),
+            (30, true, &emoji[split..]),
+        ]);
+        assert_eq!(shape(&m), ["+30", "😀"], "split at {split}");
+    }
+    let m = convert(&[(10, true, b"a\xf0\x9f"), (40, false, b"x")]);
+    assert_eq!(shape(&m), ["+10", "a", "\u{fffd}"]);
+}

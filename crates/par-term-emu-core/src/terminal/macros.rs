@@ -6,6 +6,7 @@
 //! binding macros, .pyi, API_REFERENCE). The service below owns that logic,
 //! operating on a borrowed `Terminal`.
 
+use crate::terminal::recording::decode_chunk;
 use crate::terminal::Terminal;
 use std::collections::HashMap;
 
@@ -181,35 +182,54 @@ impl MacroEngine {
             macro_data = macro_data.add_env(k.clone(), v.clone());
         }
 
-        // Convert input events to key presses
+        // Convert input events to key presses. A character split between two
+        // writes belongs to the write that completes it.
         let mut last_timestamp = 0u64;
+        let mut input_end = 0u64;
+        let mut tail = Vec::new();
         for event in &session.events {
             if event.event_type == crate::terminal::RecordingEventType::Input {
-                // Add delay if there's a gap
-                if event.timestamp > last_timestamp {
-                    let delay = event.timestamp - last_timestamp;
-                    macro_data.add_delay(delay);
+                input_end = event.timestamp;
+                let text = decode_chunk(&mut tail, &event.data);
+                if !text.is_empty() {
+                    add_typed(&mut macro_data, &mut last_timestamp, event.timestamp, text);
                 }
-
-                // Playback reads a key string as a key name when it can. Text
-                // that would replay as other bytes ("enter", "ctrl+c") goes
-                // one character at a time, which names nothing.
-                let text = String::from_utf8_lossy(&event.data);
-                if crate::macros::KeyParser::parse_key(&text) == text.as_bytes() {
-                    macro_data.add_key(text.into_owned());
-                } else {
-                    for c in text.chars() {
-                        macro_data.add_key(c.to_string());
-                    }
-                }
-
-                last_timestamp = event.timestamp;
             }
+        }
+        // A recording that ends inside a character keeps its replacement mark.
+        if !tail.is_empty() {
+            let text = String::from_utf8_lossy(&tail).into_owned();
+            add_typed(&mut macro_data, &mut last_timestamp, input_end, text);
         }
 
         macro_data.duration = session.duration;
         macro_data
     }
+}
+
+/// Add the text typed at `timestamp`, after a delay for the gap before it.
+fn add_typed(
+    macro_data: &mut crate::macros::Macro,
+    last_timestamp: &mut u64,
+    timestamp: u64,
+    text: String,
+) {
+    if timestamp > *last_timestamp {
+        macro_data.add_delay(timestamp - *last_timestamp);
+    }
+
+    // Playback reads a key string as a key name when it can. Text that would
+    // replay as other bytes ("enter", "ctrl+c") goes one character at a time,
+    // which names nothing.
+    if crate::macros::KeyParser::parse_key(&text) == text.as_bytes() {
+        macro_data.add_key(text);
+    } else {
+        for c in text.chars() {
+            macro_data.add_key(c.to_string());
+        }
+    }
+
+    *last_timestamp = timestamp;
 }
 
 #[cfg(test)]
