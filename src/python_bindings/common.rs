@@ -1703,6 +1703,9 @@ macro_rules! impl_terminal_cell_line_queries {
             ///
             /// Returns:
             ///     URL at position or None if not on a URL
+            ///
+            /// Reads a soft-wrapped line as one line, so every row a URL wraps
+            /// over finds it.
             fn get_url_at(
                 &self,
                 col: $crate::python_bindings::conversions::Pos,
@@ -1893,6 +1896,9 @@ macro_rules! impl_terminal_search_select {
         impl $ty {
             /// Find all occurrences of text in the visible screen
             ///
+            /// Reads a soft-wrapped line as one line; row and col are where the item
+            /// starts.
+            ///
             /// Args:
             ///     pattern: Text to search for
             ///     case_sensitive: Whether search is case-sensitive (default: True)
@@ -1913,6 +1919,9 @@ macro_rules! impl_terminal_search_select {
             }
 
             /// Find next occurrence of text from given position
+            ///
+            /// Reads a soft-wrapped line as one line; row and col are where the item
+            /// starts.
             ///
             /// Args:
             ///     pattern: Text to search for

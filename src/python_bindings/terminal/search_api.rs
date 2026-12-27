@@ -14,6 +14,9 @@ impl PyTerminal {
 
     /// Search for text in the visible screen
     ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
+    ///
     /// Args:
     ///     query: Regular expression to search for (escape metacharacters
     ///         such as ``.`` or ``(`` to match them literally)
@@ -61,6 +64,9 @@ impl PyTerminal {
 
     /// Search for text in the scrollback buffer
     ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
+    ///
     /// Args:
     ///     query: Text to search for
     ///     case_sensitive: Whether the search should be case-sensitive
@@ -101,6 +107,10 @@ impl PyTerminal {
 
     /// Detect URLs in the visible screen
     ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
+    /// One that starts in the scrollback is reported at column 0 of row 0.
+    ///
     /// Returns:
     ///     List of DetectedItem objects for URLs
     ///
@@ -132,6 +142,10 @@ impl PyTerminal {
     }
 
     /// Detect file paths in the visible screen
+    ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
+    /// One that starts in the scrollback is reported at column 0 of row 0.
     ///
     /// Returns:
     ///     List of DetectedItem objects for file paths
@@ -165,6 +179,10 @@ impl PyTerminal {
     }
 
     /// Detect semantic items (URLs, file paths, git hashes, IPs, emails)
+    ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
+    /// One that starts in the scrollback is reported at column 0 of row 0.
     ///
     /// Returns:
     ///     List of all detected semantic items
@@ -237,6 +255,9 @@ impl PyTerminal {
     // === Feature 15: Regex Search ===
 
     /// Perform regex search on terminal content
+    ///
+    /// Reads a soft-wrapped line as one line; row and col are where the item
+    /// starts.
     ///
     /// Args:
     ///     pattern: Regex pattern to search for
