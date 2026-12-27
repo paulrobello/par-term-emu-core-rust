@@ -107,7 +107,7 @@ impl Terminal {
         self.recording_state
             .is_recording
             .store(true, Ordering::SeqCst);
-        self.recording_state.recording_start_time = crate::text_utils::unix_millis();
+        self.recording_state.recording_start = std::time::Instant::now();
     }
 
     /// Stop recording terminal session
@@ -116,8 +116,7 @@ impl Terminal {
             .is_recording
             .store(false, Ordering::SeqCst);
         let mut session = self.recording_state.recording_session.take()?;
-        session.duration =
-            crate::text_utils::unix_millis() - self.recording_state.recording_start_time;
+        session.duration = self.recording_state.recording_start.elapsed().as_millis() as u64;
         Some(session)
     }
 
@@ -128,8 +127,7 @@ impl Terminal {
         }
 
         if let Some(ref mut session) = self.recording_state.recording_session {
-            let timestamp =
-                crate::text_utils::unix_millis() - self.recording_state.recording_start_time;
+            let timestamp = self.recording_state.recording_start.elapsed().as_millis() as u64;
             session.events.push(RecordingEvent {
                 timestamp,
                 event_type,
@@ -299,8 +297,7 @@ impl Terminal {
         }
 
         if let Some(ref mut session) = self.recording_state.recording_session {
-            let timestamp =
-                crate::text_utils::unix_millis() - self.recording_state.recording_start_time;
+            let timestamp = self.recording_state.recording_start.elapsed().as_millis() as u64;
             session.events.push(RecordingEvent {
                 timestamp,
                 event_type: RecordingEventType::Resize,
@@ -420,7 +417,7 @@ mod tests {
         let mut term = Terminal::new(80, 24);
         term.start_recording(None);
 
-        let start_time = term.recording_state.recording_start_time;
+        let start = term.recording_state.recording_start;
 
         // Record events with small delays
         term.record_input(b"echo hello");
@@ -436,11 +433,20 @@ mod tests {
         assert!(ts2 > ts1, "Second timestamp should be later than first");
 
         // Timestamps are milliseconds since recording start
-        let now = crate::text_utils::unix_millis();
         assert!(
-            ts1 < (now - start_time) + 1_000,
+            ts1 < start.elapsed().as_millis() as u64 + 1_000,
             "Timestamp should be reasonable"
         );
+    }
+
+    #[test]
+    fn a_start_ahead_of_now_gives_no_huge_times() {
+        let mut term = Terminal::new(80, 24);
+        term.start_recording(None);
+        term.recording_state.recording_start += std::time::Duration::from_secs(5);
+        term.record_output(b"b");
+        let session = term.stop_recording().unwrap();
+        assert!(session.duration < 5_000, "{}", session.duration);
     }
 
     #[test]

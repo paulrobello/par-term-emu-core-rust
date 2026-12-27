@@ -230,13 +230,14 @@ impl Terminal {
             return;
         }
         let now = crate::text_utils::unix_millis();
-        if now - self.notifications_state.last_activity_time
+        // Wall-clock times: the clock can be set back under them.
+        if now.saturating_sub(self.notifications_state.last_activity_time)
             > self
                 .notifications_state
                 .notification_config
                 .silence_threshold
                 * 1000
-            && now - self.notifications_state.last_silence_check
+            && now.saturating_sub(self.notifications_state.last_silence_check)
                 > self
                     .notifications_state
                     .notification_config
@@ -321,6 +322,17 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v2-12: the wall clock can be set back under the silence timers.
+    #[test]
+    fn a_silence_check_survives_a_clock_set_back() {
+        let mut term = Terminal::new(10, 3);
+        term.notifications_state.notification_config.silence_enabled = true;
+        term.notifications_state.last_activity_time = crate::text_utils::unix_millis() + 60_000;
+        term.notifications_state.last_silence_check = crate::text_utils::unix_millis() + 60_000;
+        term.check_silence();
+        assert!(term.get_notification_events().is_empty());
+    }
 
     #[test]
     fn test_check_activity_disabled_never_fires() {
