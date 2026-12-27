@@ -299,6 +299,7 @@ pub(super) fn serve_pane_connection(
     // pane's death. The recv timeout turns each blocking read into a
     // two-second cycle of wakes, and the wake checks the pane: gone means
     // the connection closes, and with it the thread and descriptors.
+    #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
     let _ = stream.set_recv_timeout(Some(std::time::Duration::from_secs(2)));
     // A pane connection is never in the broadcast set, so nothing ever

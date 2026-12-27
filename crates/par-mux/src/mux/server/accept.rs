@@ -202,6 +202,7 @@ impl AcceptFeed {
 /// Connect to the listener at `path` and stay connected until the server
 /// closes the connection, or this long passes.
 fn hold_a_connection(path: &Path) {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
 
     let Ok(mut stream) = crate::mux::ipc::connect_local_stream(path) else {

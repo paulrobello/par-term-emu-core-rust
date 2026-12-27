@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+- par-mux on Windows: `mux::LocalStream` is now a par-mux type, not a
+  re-export of `interprocess::local_socket::Stream`. It keeps the same read,
+  write, clone, timeout and peer-credential methods.
 - Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
   `SpawnFailed`, which breaks exhaustive matches. Add an arm or a wildcard.
 - PTY: `spawn` fails for a missing or non-executable `#!` interpreter (on Linux
@@ -112,6 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - par-mux: `status` and `show-options` report a failed state save.
 
 ### Fixed
+- par-mux on Windows: one peer that stopped reading could keep every later
+  closed connection open, so their other ends never saw end of file. A
+  connection now closes at once, and what it already sent stays readable.
+- par-mux on Windows: `pane-info` could hang for good, spinning a daemon
+  thread, when a pane's process reused the pid of one of the daemon's dead
+  ancestors.
 - par-mux on Windows: a control client that was dropped stayed attached to a
   quiet daemon and kept its size claim.
 - `par-term-streamer`: a burst of more than 256 input messages no longer loses

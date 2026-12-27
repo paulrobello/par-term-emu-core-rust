@@ -141,6 +141,7 @@ pub(super) struct PeerAttribution {
 /// the transport refuses creds — attribution is best-effort and never
 /// gates the connection.
 pub(super) fn peer_attribution(stream: &LocalStream) -> Option<PeerAttribution> {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::StreamCommon as _;
     let creds = stream.peer_creds().ok()?;
     // Windows named-pipe transports expose only the pid, as u32; xucred
@@ -206,6 +207,7 @@ pub(super) fn handle_client(
     layouts_dir: Option<PathBuf>,
     in_flight: Option<Arc<AtomicUsize>>,
 ) {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
 
     let client_id = CLIENT_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -400,6 +402,7 @@ fn spawn_writer(
     owner: (Clients, u64),
     replies: Arc<ReplyLedger>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
 
     let mut writer = stream.try_clone().or_else(|err| {
