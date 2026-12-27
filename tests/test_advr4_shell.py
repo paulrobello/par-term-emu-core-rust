@@ -379,3 +379,18 @@ def test_edited_prompt_collects_no_marks(shell: str, tmp_path: Path) -> None:
 
     # zsh: the first prompt belongs to the hook added later.
     _one_of_each_per_prompt(seen)
+
+
+# f-23
+@pytest.mark.skipif(ZSH is None, reason="needs zsh")
+@pytest.mark.parametrize(
+    "trap",
+    ["TRAPDEBUG() { print -r -- DBG; }", "trap 'print -r -- DBG' DEBUG"],
+    ids=["function", "trap"],
+)
+def test_zsh_debug_trap_does_not_flood(trap: str, tmp_path: Path) -> None:
+    assert ZSH
+    _, (first, second, _) = _run(ZSH, tmp_path, _zsh_rc(after=trap), ["true", "true"])
+
+    for ran in (first, second):
+        assert 1 <= ran.count(b"DBG") <= 11, ran

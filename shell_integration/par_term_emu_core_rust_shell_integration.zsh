@@ -175,6 +175,9 @@ if [[ -o interactive ]]; then
     # Called before each prompt display
     par_term_emu_precmd() {
       local STATUS="$?"
+      # A DEBUG trap of the user's is for their commands, not for these
+      setopt localoptions localtraps
+      trap - DEBUG
 
       # A new shell has run no command: a mark here would finish the one that
       # started it
@@ -205,6 +208,8 @@ if [[ -o interactive ]]; then
     # Called before each command execution (not run if you press ^C)
     # $1: the full command line (provided by zsh's preexec hook)
     par_term_emu_preexec() {
+      setopt localoptions localtraps
+      trap - DEBUG
       # Restore PS1 to its raw value before command execution
       typeset -g PS1="$PAR_TERM_EMU_PRECMD_PS1"
       typeset -g PAR_TERM_EMU_SHOULD_DECORATE_PROMPT="1"
