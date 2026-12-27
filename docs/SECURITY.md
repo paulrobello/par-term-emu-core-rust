@@ -1704,7 +1704,7 @@ sections; the numbers live here.
 | `MAX_USER_VARS` | 256 | `crates/par-term-emu-core/src/terminal/state.rs:1519` | Distinct user variables (OSC 1337 SetUserVar) kept. |
 | `MAX_USER_VAR_BYTES` | 1 MiB | `crates/par-term-emu-core/src/terminal/state.rs:1522` | Total bytes of user variable names and values. |
 | `MAX_UNFINISHED_SEQUENCE_BYTES` | 64 KiB | `crates/par-term-emu-core/src/terminal/unfinished.rs:10` | Bytes of one unfinished escape sequence kept for a snapshot. |
-| `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:93` | Combining characters kept in one cell; further ones are dropped. |
+| `MAX_COMBINING_MARKS` | 32 | `crates/par-term-emu-core/src/terminal/write.rs:94` | Combining characters kept in one cell; further ones are dropped. |
 | `MAX_ARCHIVE_BYTES` | 50 MiB | `src/bin/streaming_server/frontend_download.rs:35` | Bytes accepted from a downloaded web-frontend archive response. |
 | `MAX_SIDECAR_BYTES` | 1 KiB | `src/bin/streaming_server/frontend_download.rs:72` | Bytes accepted from a `.sha256` checksum sidecar response (SEC-203). |
 | `MAX_SIGNATURE_BYTES` | 4 KiB | `src/bin/streaming_server/frontend_download.rs:167` | Bytes accepted from a `.minisig` detached-signature sidecar (SEC-001). |
