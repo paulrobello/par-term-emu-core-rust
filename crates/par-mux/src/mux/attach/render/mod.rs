@@ -47,6 +47,7 @@ mod modal_picker;
 mod modal_prompt;
 mod modal_settings;
 mod modal_stack;
+mod modal_theme;
 mod navigate;
 mod notify;
 mod overlay;

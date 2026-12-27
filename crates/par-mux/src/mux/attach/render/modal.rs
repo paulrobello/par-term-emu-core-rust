@@ -49,6 +49,7 @@ impl WindowSession {
             self.exit_copy_state();
         }
         self.modals.open(modal);
+        self.apply_theme();
     }
 
     /// Enter the sticky resize mode (the `resize` chord): arrows adjust

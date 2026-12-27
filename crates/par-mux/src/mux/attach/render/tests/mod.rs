@@ -52,6 +52,7 @@ mod session_small_sizes;
 mod session_stalled_daemon;
 mod session_status_snapshot;
 mod session_strip;
+mod session_themes;
 
 /// The daemon's actual render output for a 50/50 vertical split of an
 /// 80x24 window (LayoutTree::render's collapsed N-ary form), matching

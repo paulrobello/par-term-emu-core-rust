@@ -50,6 +50,7 @@ impl WindowSession {
             self.leave_copy_mode();
         }
         self.modals.close();
+        self.apply_theme();
         // The popup's window is not killed: a restarted daemon may have
         // given its id to another window.
         self.modals.popup = None;

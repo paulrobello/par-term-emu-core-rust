@@ -93,6 +93,13 @@ pub(super) fn hex_of(color: RtColor) -> Option<String> {
     }
 }
 
+pub(super) fn channels_of(color: RtColor) -> Option<(u8, u8, u8)> {
+    match color {
+        RtColor::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
+
 /// The palette index of the named color equal to `color`, if it is one
 /// (the palette's own index is one more: `default` comes first).
 pub(super) fn named_index(color: RtColor) -> Option<usize> {

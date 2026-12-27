@@ -12,6 +12,7 @@ use crate::mux::attach::targets::{
     active_window_row, cascade_landing, initial_attach_session, window_named, wire_target,
 };
 use crate::mux::attach::{layout, status};
+use crate::mux::theme::Palette;
 use par_term_emu_core::cursor::CursorStyle;
 use par_term_emu_core::tmux_control::TmuxNotification;
 use ratatui::buffer::Cell as RtCell;
@@ -421,7 +422,7 @@ impl WindowSession {
     /// renderer, the tab strip, the status row. A change dirties the
     /// frame and repaints both chrome rows whole.
     pub(super) fn apply_theme(&mut self) {
-        let palette = self.theme.palette();
+        let palette = self.theme_preview().or_else(|| self.theme.palette());
         if self.renderer.palette() == palette && self.chrome.tab_strip.palette == palette {
             return;
         }
@@ -438,19 +439,18 @@ impl WindowSession {
 
     /// The background in force: `background-color`, then the theme's, then
     /// the host's answer. `None` leaves the terminal's own.
-    fn background_in_force(&self) -> Option<(u8, u8, u8)> {
+    fn background_in_force(&self, palette: Option<Palette>) -> Option<(u8, u8, u8)> {
         self.background
             .setting
-            .or_else(|| self.renderer.palette().map(|p| p.bg))
+            .or_else(|| palette.map(|p| p.bg))
             .or(self.background.host)
     }
 
     /// The default text colour in force: the theme's while its background,
     /// or one of the same brightness, is painted; black or white on any
     /// other `background-color`. `None` leaves the terminal's own.
-    fn text_in_force(&self) -> Option<(u8, u8, u8)> {
+    fn text_in_force(&self, palette: Option<Palette>) -> Option<(u8, u8, u8)> {
         use crate::mux::theme::{appearance_of, Appearance};
-        let palette = self.renderer.palette();
         let Some(bg) = self.background.setting else {
             return palette.map(|p| p.text);
         };
@@ -464,16 +464,17 @@ impl WindowSession {
     /// Paint the colours in force.
     fn apply_colors(&mut self) {
         let rt = |(r, g, b)| RtColor::Rgb(r, g, b);
-        let bg = self.background_in_force();
+        let painted = self.renderer.palette();
+        let bg = self.background_in_force(painted);
         self.set_background(bg.map(rt));
-        let text = self.text_in_force();
+        let text = self.text_in_force(painted);
         self.renderer.set_text(text.map(rt));
     }
 
     /// Whether the config, not the host, decides a colour: a reload then
     /// reports it again, since another client's report may have replaced it.
     pub(super) fn overrides_colors(&self) -> bool {
-        self.background.setting.is_some() || self.renderer.palette().is_some()
+        self.background.setting.is_some() || self.theme.palette().is_some()
     }
 
     /// Tell the daemon the colours in force, when they differ from what this
@@ -483,7 +484,9 @@ impl WindowSession {
         conn: &mut crate::mux::attach::conn::AttachConn,
         again: bool,
     ) {
-        let (fg, bg) = (self.text_in_force(), self.background_in_force());
+        // The saved theme's colours, never an editor's preview.
+        let saved = self.theme.palette();
+        let (fg, bg) = (self.text_in_force(saved), self.background_in_force(saved));
         if let Some(report) = conn.color_report(fg, bg, again) {
             let _ = conn.send_forget(&report);
         }
