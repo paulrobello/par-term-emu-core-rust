@@ -3214,3 +3214,20 @@ fn two_colors(store: &mut GraphicsStore, id: u32) {
     kitty_command(store, &format!("a=T,f=32,s=1,v=1,i={id};{red}")).unwrap();
     kitty_command(store, &format!("a=f,f=32,s=1,v=1,i={id};{green}")).unwrap();
 }
+
+/// g-17: an image has one current frame, so a new placement shows it too.
+#[test]
+fn test_a_new_placement_shows_the_current_frame() {
+    let mut store = GraphicsStore::new();
+    two_colors(&mut store, 4);
+    kitty_command(&mut store, "a=a,i=4,c=2;").unwrap();
+    kitty_command(&mut store, "a=p,i=4;").unwrap();
+    let placed = store.all_graphics();
+    assert_eq!(placed[1].pixels.as_slice(), [0, 255, 0, 255]);
+    assert!(Arc::ptr_eq(&placed[0].pixels, &placed[1].pixels));
+
+    kitty_command(&mut store, "a=a,i=4,c=1;").unwrap();
+    for g in store.all_graphics() {
+        assert_eq!(g.pixels.as_slice(), [255, 0, 0, 255]);
+    }
+}

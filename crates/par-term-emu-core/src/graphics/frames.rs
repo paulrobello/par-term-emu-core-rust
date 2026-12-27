@@ -304,6 +304,20 @@ impl GraphicsStore {
         }
     }
 
+    /// The stored image as its placements show it: the current frame of its
+    /// animation, else the root frame.
+    pub(crate) fn shown_kitty_image(&self, image_id: u32) -> Option<(usize, usize, Arc<Vec<u8>>)> {
+        let (width, height, root) = self.shared_images.get(&image_id)?;
+        let current = self
+            .animations
+            .get(&image_id)
+            .map_or(1, |animation| animation.current_frame);
+        let pixels = self
+            .kitty_frame_pixels(image_id, current, root)
+            .unwrap_or_else(|| root.clone());
+        Some((*width, *height, pixels))
+    }
+
     /// Frames of a stored image, the root frame included.
     fn kitty_frame_count(&self, image_id: u32) -> u32 {
         let extra = self.animations.get(&image_id).map_or(0, |animation| {

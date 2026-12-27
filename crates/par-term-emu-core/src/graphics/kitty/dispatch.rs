@@ -269,7 +269,7 @@ impl KittyParser {
         }
 
         // Regular placement
-        if let Some((width, height, pixels)) = store.get_kitty_image(image_id) {
+        if let Some((width, height, pixels)) = store.shown_kitty_image(image_id) {
             let mut graphic = TerminalGraphic::with_shared_pixels(
                 next_graphic_id(),
                 GraphicProtocol::Kitty,
