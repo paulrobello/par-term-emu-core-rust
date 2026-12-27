@@ -106,6 +106,9 @@ const MAX_PIECED_CHARS = 45_000_000;
 // Each xterm's clamp follows its parser state, so it lives and dies with it.
 const clamps = new WeakMap<XTerm, CsiCountClamp>();
 
+// xterm.js runs a C1 control; the server's terminal ignores all of them.
+const C1_CONTROLS = /[\x80-\x9f]/g;
+
 // The only way into xterm.js. True when a count was cut further than the
 // server's terminal cuts it, so the screen should be asked for again.
 const writeTerm = (term: XTerm, data: string, done?: () => void): boolean => {
@@ -114,7 +117,7 @@ const writeTerm = (term: XTerm, data: string, done?: () => void): boolean => {
     clamp = new CsiCountClamp();
     clamps.set(term, clamp);
   }
-  const safe = clamp.filter(data, term.cols, term.rows);
+  const safe = clamp.filter(data.replace(C1_CONTROLS, ''), term.cols, term.rows);
   // xterm.js yields between writes, not inside one. All pieces are handed
   // over at once, so no other write can land between them.
   let from = 0;

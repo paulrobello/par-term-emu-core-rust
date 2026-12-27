@@ -39,12 +39,23 @@ export function isColorReply(data: string): boolean {
   return COLOR_REPLY.test(data);
 }
 
+// The character sets xterm.js designates and the server's terminal does not:
+// it has line drawing (0) and ASCII (B) only.
+const UNSUPPORTED_CHARSETS = ['A', '4', 'C', '5', 'R', 'Q', 'K', 'Y', 'E', '6', 'Z', 'H', '7', '='];
+
 /** Ignore what xterm.js runs and the server's terminal does not. */
 export function ignoreServerIgnored(parser: IParser): void {
   const swallow = (): boolean => true;
   // DECIC, DECDC
   parser.registerCsiHandler({ intermediates: "'", final: '}' }, swallow);
   parser.registerCsiHandler({ intermediates: "'", final: '~' }, swallow);
+  // SL, SR
+  parser.registerCsiHandler({ intermediates: ' ', final: '@' }, swallow);
+  parser.registerCsiHandler({ intermediates: ' ', final: 'A' }, swallow);
+  for (const final of UNSUPPORTED_CHARSETS) {
+    parser.registerEscHandler({ intermediates: '(', final }, swallow);
+    parser.registerEscHandler({ intermediates: ')', final }, swallow);
+  }
 }
 
 /**

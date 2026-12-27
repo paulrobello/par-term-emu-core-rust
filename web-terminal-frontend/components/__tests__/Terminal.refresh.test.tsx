@@ -150,7 +150,7 @@ describe('counts that xterm.js would loop over', () => {
     run();
     output('83647b');
     run();
-    refresh(`a\x9b${HUGE}b`);
+    refresh(`a\x1b[${HUGE}b`);
     run();
 
     expect(seen).toEqual([80 * 24, 80 * 24, 80 * 24]);
@@ -335,5 +335,11 @@ describe('output the page asks the screen for', () => {
 
   it('does not ask for what refresh content carries', () => {
     expect(refreshesAfter(() => refresh('\x1b[?69h\x1b[1;1;2;2$z'))).toBe(0);
+  });
+
+  it('ignores C1 controls', () => {
+    output('a\x9b2Jb\x85c\x90d');
+    run();
+    expect(lines()).toBe('a2Jbcd');
   });
 });

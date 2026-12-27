@@ -94,8 +94,21 @@ describe('what the server ignores', () => {
   it.each([
     ['DECIC', "\x1b['}"],
     ['DECDC', "\x1b['~"],
+    ['SL', '\x1b[ @'],
+    ['SR', '\x1b[ A'],
   ])('leaves the screen alone on %s', async (_name, sequence) => {
     expect(await screenAfter(`abcdef\r\nghij\x1b[1;2H${sequence}`)).toEqual(['abcdef', 'ghij', '']);
+  });
+
+  it.each(['A', '4', 'C', '5', 'R', 'Q', 'K', 'Y', 'E', '6', 'Z', 'H', '7', '='])(
+    'keeps ASCII after designating the set %s',
+    async (final) => {
+      expect((await screenAfter(`\x1b(${final}#@[\\]{|}~\x1b)${final}\x0e#@[`))[0]).toBe('#@[\\]{|}~#@[');
+    },
+  );
+
+  it('keeps line drawing', async () => {
+    expect((await screenAfter('\x1b(0qqq\x1b(Bq'))[0]).toBe('───q');
   });
 });
 
