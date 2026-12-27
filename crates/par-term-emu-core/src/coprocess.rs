@@ -810,6 +810,9 @@ mod tests {
     /// by `read_errors`, after the coprocess has exited too.
     #[test]
     fn dropped_output_is_reported_by_read_errors() {
+        // Overflowing a queue logs, which the capture test counts. Held past
+        // the manager, whose drop logs too.
+        let _facade = crate::debug::test_support::lock_facade();
         let mut mgr = CoprocessManager::new();
         let id = mgr
             .start(script_child("sleep 30", "ping -n 30 127.0.0.1 >NUL"))
@@ -1107,6 +1110,9 @@ mod tests {
 
         #[test]
         fn a_coprocess_that_ignores_stdin_does_not_block_the_feeder() {
+            // Overflowing a queue logs, which the capture test counts. Held past
+            // the manager, whose drop logs too.
+            let _facade = crate::debug::test_support::lock_facade();
             let mut mgr = CoprocessManager::new();
             let id = mgr.start(sh("exec sleep 5")).unwrap();
             let chunk = [b'x'; 16 * 1024];
