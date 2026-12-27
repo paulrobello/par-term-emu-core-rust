@@ -7,9 +7,11 @@ use crate::mux::test_wait::{until, CEILING};
 use parking_lot::Mutex;
 use std::path::Path;
 
-/// The one pane id that fails to spawn, and the error it fails with.
+/// One pane id that fails to spawn, and the error it fails with.
+type Refused = (PaneId, fn() -> MuxError);
+
 #[derive(Clone, Default)]
-struct Refusal(Arc<Mutex<Option<(PaneId, fn() -> MuxError)>>>);
+struct Refusal(Arc<Mutex<Option<Refused>>>);
 
 struct RefusingFactory {
     refusal: Refusal,
