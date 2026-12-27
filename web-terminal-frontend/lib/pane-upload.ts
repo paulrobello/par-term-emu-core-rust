@@ -31,6 +31,11 @@ export const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
 /** The largest file an upload may claim; the daemon's staging cap. */
 export const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
 
+// Chunks wait while the socket still holds more than this: the heartbeat ping
+// and the keystrokes queue behind whatever it holds.
+export const UPLOAD_BUFFER_LIMIT_BYTES = 256 * 1024;
+const BUFFER_POLL_MS = 50;
+
 /**
  * The file-shaped surface PaneUploader needs; a browser File satisfies it
  * via `{ name, size, bytes: () => file.arrayBuffer().then(b => new Uint8Array(b)) }`.
@@ -71,10 +76,19 @@ export interface PaneUploaderCallbacks {
    * to a macrotask. Tests pass an immediately-resolved promise.
    */
   yieldControl?(): Promise<void>;
+  /** Bytes the live socket has accepted and not yet sent; 0 when unknown. */
+  bufferedAmount?(): number;
+  /** The pause between two looks at a full buffer; tests replace it. */
+  wait?(ms: number): Promise<void>;
 }
 
 /** Default inter-chunk yield: one macrotask, so the UI paints progress. */
 const defaultYield = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const defaultWait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A hidden tab's timers run once a second, later once a minute, and the daemon
+// drops a staging slot after 30 s without a chunk: while hidden, send on.
+const tabHidden = (): boolean => typeof document !== 'undefined' && document.hidden;
 
 /**
  * One client upload at a time, sequenced against the daemon's replies.
@@ -90,6 +104,8 @@ export class PaneUploader {
   private sentBytes = 0;
   private staged: Uint8Array | null = null;
   private startAcked = false;
+  // Counts starts, so a loop asleep since an earlier one can tell.
+  private generation = 0;
 
   constructor(private readonly callbacks: PaneUploaderCallbacks) {}
 
@@ -124,6 +140,7 @@ export class PaneUploader {
       return;
     }
     this.active = true;
+    const generation = ++this.generation;
     this.uploadId = null;
     this.startAcked = false;
     this.filename = file.name;
@@ -139,8 +156,8 @@ export class PaneUploader {
       createUploadBeginMessage(this.filename, this.totalBytes),
     );
     void file.bytes().then(
-      (bytes) => this.onBytesLoaded(bytes),
-      (err: unknown) => this.onBytesFailed(err),
+      (bytes) => this.onBytesLoaded(bytes, generation),
+      (err: unknown) => this.onBytesFailed(err, generation),
     );
   }
 
@@ -152,7 +169,7 @@ export class PaneUploader {
     if (this.staged) {
       const data = this.staged;
       this.staged = null;
-      void this.streamStaged(data);
+      void this.streamStaged(data, this.generation);
     }
   }
 
@@ -213,17 +230,21 @@ export class PaneUploader {
     });
   }
 
-  private onBytesLoaded(bytes: Uint8Array): void {
-    if (!this.active) return;
+  private stale(generation: number): boolean {
+    return !this.active || generation !== this.generation;
+  }
+
+  private onBytesLoaded(bytes: Uint8Array, generation: number): void {
+    if (this.stale(generation)) return;
     this.staged = bytes;
     if (this.startAcked) {
       this.staged = null;
-      void this.streamStaged(bytes);
+      void this.streamStaged(bytes, generation);
     }
   }
 
-  private onBytesFailed(err: unknown): void {
-    if (!this.active) return;
+  private onBytesFailed(err: unknown, generation: number): void {
+    if (this.stale(generation)) return;
     // The begin already went out, so the daemon may hold a staging slot;
     // abort it rather than let it sit out the idle timeout.
     this.callbacks.send(createUploadAbortMessage());
@@ -237,15 +258,23 @@ export class PaneUploader {
   }
 
   /**
-   * Push the staged bytes as capped chunks, then commit. Chunks ride the
-   * socket back-to-back (the daemon serializes them through its single
-   * upload worker); the yield between sends lets the browser paint the
-   * progress the onState calls describe.
+   * Push the staged bytes as capped chunks, then commit. Chunks are not
+   * acknowledged (the daemon serializes them through its single upload
+   * worker), so the socket's own buffer paces them; the yield between sends
+   * lets the browser paint the progress the onState calls describe.
    */
-  private async streamStaged(data: Uint8Array): Promise<void> {
+  private async streamStaged(data: Uint8Array, generation: number): Promise<void> {
     const yieldFn = this.callbacks.yieldControl ?? defaultYield;
+    const wait = this.callbacks.wait ?? defaultWait;
     for (let offset = 0; offset < data.length; offset += MAX_UPLOAD_CHUNK_BYTES) {
-      if (!this.active) return; // aborted/failed mid-stream: stop sending
+      while (
+        !this.stale(generation) &&
+        !tabHidden() &&
+        (this.callbacks.bufferedAmount?.() ?? 0) > UPLOAD_BUFFER_LIMIT_BYTES
+      ) {
+        await wait(BUFFER_POLL_MS);
+      }
+      if (this.stale(generation)) return; // aborted/failed mid-stream: stop sending
       const chunk = data.subarray(offset, Math.min(offset + MAX_UPLOAD_CHUNK_BYTES, data.length));
       this.callbacks.send(createUploadChunkMessage(chunk));
       this.sentBytes = offset + chunk.length;
@@ -255,9 +284,9 @@ export class PaneUploader {
         sentBytes: this.sentBytes,
         totalBytes: this.totalBytes,
       });
-      await yieldFn();
+      if (!tabHidden()) await yieldFn();
     }
-    if (!this.active) return;
+    if (this.stale(generation)) return;
     this.callbacks.send(createUploadCommitMessage());
     this.callbacks.onState({
       phase: 'settling',

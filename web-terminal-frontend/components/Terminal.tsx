@@ -1525,6 +1525,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       uploaderRef.current = new PaneUploader({
         send: sendWrite,
         onState: setUploadState,
+        bufferedAmount: () => connectionRef.current?.bufferedAmount() ?? 0,
       });
     }
     return uploaderRef.current;

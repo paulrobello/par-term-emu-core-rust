@@ -442,6 +442,14 @@ describe('heartbeat', () => {
     expect(ws.sent).toHaveLength(2);
   });
 
+  it('reports what the live socket still holds', () => {
+    const { conn, ws } = openConnection();
+    ws.bufferedAmount = 1234;
+    expect(conn.bufferedAmount()).toBe(1234);
+    ws.simulateClose();
+    expect(conn.bufferedAmount()).toBe(0);
+  });
+
   it('waits while the send buffer drains, and closes once it stops', () => {
     const { conn, ws } = openConnection();
     // Random bytes: the frame must not compress away.

@@ -236,6 +236,11 @@ export class TerminalConnection {
     }
   }
 
+  /** Bytes the socket has accepted and not yet put on the network. */
+  bufferedAmount(): number {
+    return this.ws?.bufferedAmount ?? 0;
+  }
+
   /** Stop reconnecting and reset the backoff (does not close the socket). */
   cancelRetry(): void {
     if (this.retryTimeout) {

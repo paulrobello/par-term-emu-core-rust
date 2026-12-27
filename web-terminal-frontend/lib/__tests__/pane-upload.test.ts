@@ -225,6 +225,88 @@ describe('PaneUploader', () => {
     });
   });
 
+  // An uploader whose socket holds everything it is given.
+  function makeStuck() {
+    const sent: ClientMessage[] = [];
+    const sleepers: (() => void)[] = [];
+    let buffered = 0;
+    const uploader = new PaneUploader({
+      send: (msg) => {
+        sent.push(msg);
+        if (msg.message.case === 'uploadChunk') buffered += msg.message.value.data.length;
+      },
+      onState: () => {},
+      yieldControl: async () => {},
+      bufferedAmount: () => buffered,
+      wait: () => new Promise<void>((resolve) => sleepers.push(resolve)),
+    });
+    return {
+      uploader,
+      sent,
+      drain: () => { buffered = 0; },
+      wake: () => sleepers.splice(0).forEach((resolve) => resolve()),
+    };
+  }
+
+  const setHidden = (hidden: boolean) =>
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+
+  it('stops sending while the socket buffer does not drain', async () => {
+    const { uploader, sent, drain, wake } = makeStuck();
+    uploader.start(makeFile('big.bin', 1024 * KIB));
+    uploader.handleStarted(1n);
+    await flush();
+    expect(chunkSizes(sent)).toHaveLength(5); // the fifth passes 256 KiB
+    wake();
+    await flush();
+    expect(chunkSizes(sent)).toHaveLength(5);
+    drain();
+    wake();
+    await flush();
+    expect(chunkSizes(sent)).toHaveLength(10);
+  });
+
+  it('sends everything from a hidden tab', async () => {
+    setHidden(true);
+    try {
+      const { uploader, sent } = makeStuck();
+      uploader.start(makeFile('big.bin', 1024 * KIB));
+      uploader.handleStarted(1n);
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(16);
+      expect(sent.at(-1)?.message.case).toBe('uploadCommit');
+    } finally {
+      setHidden(false);
+    }
+  });
+
+  it('a loop asleep through abort and start sends no old chunk', async () => {
+    const { uploader, sent, drain, wake } = makeStuck();
+    uploader.start(makeFile('old.bin', 1024 * KIB));
+    uploader.handleStarted(1n);
+    await flush();
+    uploader.abort();
+    uploader.start(makeFile('new.bin', 64 * KIB));
+    drain();
+    const before = sent.length;
+    wake();
+    await flush();
+    expect(casesOf(sent.slice(before))).toEqual([]);
+  });
+
+  it('bytes read for an aborted upload are not staged under the next one', async () => {
+    const { uploader, sent } = makeUploader();
+    let finishRead: (bytes: Uint8Array) => void = () => {};
+    uploader.start({ name: 'slow.bin', size: 3, bytes: () => new Promise((resolve) => { finishRead = resolve; }) });
+    uploader.abort();
+    uploader.start({ name: 'next.bin', size: 2, bytes: () => new Promise(() => {}) });
+    finishRead(new Uint8Array(3));
+    await flush();
+    uploader.handleStarted(2n);
+    await flush();
+    expect(chunkSizes(sent)).toEqual([]);
+  });
+
   it('dismiss returns a settled state to idle', () => {
     const { uploader, states } = makeUploader();
     uploader.start(makeFile('ok.bin', 1024));
