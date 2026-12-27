@@ -307,3 +307,45 @@ fn a_command_that_printed_nothing_still_has_after_a_width_change() {
         assert_eq!(output(&t, 0).as_deref(), Some(""), "xterm {xterm}");
     }
 }
+
+#[test]
+fn a_space_at_a_soft_wrap_is_kept_by_every_joined_reader() {
+    let want = "hello world and more";
+    for (cols, rows) in [(6, 6), (6, 3), (5, 8), (40, 6)] {
+        let mut t = Terminal::with_scrollback(cols, rows, 50);
+        t.set_compact_scrollback(true);
+        t.start_command_execution("e".to_string());
+        t.process(format!("\x1b]133;C;e\x07{want}\r\n\x1b]133;D;0\x07").as_bytes());
+        t.end_command_execution(Some(0));
+        let what = format!("{cols}x{rows}");
+        let output = t.get_command_output(0).unwrap().output;
+        assert_eq!(output.trim_end(), want, "command output {what}");
+        let zone = t.get_zones()[0].abs_row_start;
+        assert_eq!(
+            t.get_zone_text(zone).unwrap().trim_end(),
+            want,
+            "zone {what}"
+        );
+        assert_eq!(t.export_text().trim_end(), want, "export_text {what}");
+        let buffer = t.grid().export_text_buffer();
+        assert_eq!(buffer.trim_end(), want, "export_text_buffer {what}");
+        // The screen readers see the whole line only while it is on screen.
+        if rows * cols > want.len() + cols {
+            assert_eq!(t.content().trim_end(), want, "content {what}");
+            assert_eq!(t.get_line_unwrapped(0).unwrap().trim_end(), want, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_character_at_the_wrap_adds_no_space_to_joined_text() {
+    let mut t = Terminal::with_scrollback(6, 2, 50);
+    t.process("abcde\u{4e2d}fghij\r\n\r\n".as_bytes());
+    assert_eq!(
+        t.grid().export_text_buffer().trim_end(),
+        "abcde\u{4e2d}fghij"
+    );
+    let mut t = Terminal::new(6, 3);
+    t.process("abcde\u{4e2d}f".as_bytes());
+    assert_eq!(t.get_logical_lines()[0], "abcde\u{4e2d}f");
+}

@@ -490,49 +490,43 @@ impl Grid {
     /// Export the entire buffer (scrollback + visible) as plain text
     pub fn export_text_buffer(&self) -> String {
         let mut result = String::new();
+        // Where the logical line being written starts: only its end is
+        // trimmed, so a space ahead of a wrap stays.
+        let mut line_start = 0;
+        let trim_line = |result: &mut String, start: usize| {
+            let kept = result[start..].trim_end().len();
+            result.truncate(start + kept);
+        };
 
         // Export scrollback
         for i in 0..self.scrollback_lines {
-            if let Some(line) = self.scrollback_line(i) {
-                let mut line_text = String::new();
-                for cell in line {
-                    if !cell.flags.wide_char_spacer() {
-                        line_text.push(cell.c);
-                        for &combining in cell.combining() {
-                            line_text.push(combining);
-                        }
-                    }
-                }
-                let trimmed = line_text.trim_end();
-                result.push_str(trimmed);
+            if let Some(line) = self.scrollback_line_without_pad(i) {
+                result.push_str(&crate::text_utils::cells_to_plain_text(line));
 
                 if !self.is_scrollback_wrapped(i) {
+                    trim_line(&mut result, line_start);
                     result.push('\n');
+                    line_start = result.len();
                 }
             }
         }
 
         // Export current screen
         for row in 0..self.rows {
-            if let Some(row_cells) = self.row(row) {
-                let mut line_text = String::new();
-                for cell in row_cells {
-                    if !cell.flags.wide_char_spacer() {
-                        line_text.push(cell.c);
-                        for &combining in cell.combining() {
-                            line_text.push(combining);
-                        }
-                    }
-                }
-                let trimmed = line_text.trim_end();
-                result.push_str(trimmed);
+            if let Some(row_cells) = self.row_without_pad(row) {
+                result.push_str(&crate::text_utils::cells_to_plain_text(row_cells));
 
                 if row < self.rows - 1 {
                     if !self.is_line_wrapped(row) {
+                        trim_line(&mut result, line_start);
+                        result.push('\n');
+                        line_start = result.len();
+                    }
+                } else {
+                    trim_line(&mut result, line_start);
+                    if result.len() > line_start {
                         result.push('\n');
                     }
-                } else if !trimmed.is_empty() {
-                    result.push('\n');
                 }
             }
         }

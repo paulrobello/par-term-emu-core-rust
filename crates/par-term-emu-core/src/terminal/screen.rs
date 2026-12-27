@@ -246,36 +246,22 @@ impl Terminal {
             return None;
         }
 
-        let mut lines = Vec::new();
+        // A row that continues below keeps its trailing blanks, which the
+        // program put there; only the column a wide character left free when
+        // it wrapped goes (tmux capture-pane -J parity).
+        let row_text = |row: usize| {
+            grid.row_without_pad(row)
+                .map(crate::text_utils::cells_to_plain_text)
+        };
+        let mut lines = vec![row_text(start_row)?];
         let mut current_row = start_row;
-
-        // Collect the first line
-        {
-            let line = grid.row(current_row)?;
-            let mut text = crate::text_utils::cells_to_plain_text(line);
-            if grid.is_line_wrapped(current_row) {
-                // PM-016: a row that continues below drops the pad cell(s)
-                // the terminal left at its end (the gap a wide character
-                // wrapped away from) — tmux capture-pane -J parity: the
-                // program never wrote them, so they must not surface as
-                // spaces in the middle of the joined line.
-                text = text.trim_end().to_string();
-            }
-            lines.push(text);
-        }
 
         // Follow wrapped lines
         while current_row < grid.rows() - 1 && grid.is_line_wrapped(current_row) {
             current_row += 1;
-            if let Some(line) = grid.row(current_row) {
-                let mut text = crate::text_utils::cells_to_plain_text(line);
-                if grid.is_line_wrapped(current_row) {
-                    // PM-016: same pad drop for every row that continues.
-                    text = text.trim_end().to_string();
-                }
-                lines.push(text);
-            } else {
-                break;
+            match row_text(current_row) {
+                Some(text) => lines.push(text),
+                None => break,
             }
         }
 
