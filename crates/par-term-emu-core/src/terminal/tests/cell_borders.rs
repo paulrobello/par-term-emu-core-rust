@@ -928,7 +928,7 @@ pub(crate) fn border_free_terminal() -> Terminal {
     for i in 0..3 {
         term.process(format!("l{i}\r\n").as_bytes());
     }
-    term.process(b"\x1b[?1049halt\x1b[?1049l");
+    term.process(b"\x1b[?1049h\x1b[Halt\x1b[?1049l");
     term
 }
 

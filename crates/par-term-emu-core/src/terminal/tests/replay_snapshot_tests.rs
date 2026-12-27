@@ -117,7 +117,7 @@ fn test_snapshot_alt_screen() {
     // Switch to alt screen
     term.process(b"\x1b[?1049h");
     assert!(term.alt_screen_active);
-    term.process(b"Alt");
+    term.process(b"\x1b[HAlt");
 
     let snap = term.capture_snapshot();
     assert!(snap.alt_screen_active);

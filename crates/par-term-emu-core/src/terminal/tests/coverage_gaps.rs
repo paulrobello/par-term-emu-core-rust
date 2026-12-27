@@ -94,7 +94,7 @@ fn count_non_whitespace_lines_uses_active_grid_on_alt_screen() {
                                   // On a freshly-entered alt screen there is no content.
     assert_eq!(term.count_non_whitespace_lines(), 0);
 
-    term.process(b"alt content");
+    term.process(b"\x1b[Halt content");
     assert_eq!(term.count_non_whitespace_lines(), 1);
 }
 

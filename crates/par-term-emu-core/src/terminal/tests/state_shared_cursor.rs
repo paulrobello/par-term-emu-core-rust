@@ -53,3 +53,14 @@ fn a_resize_under_the_alternate_screen_leaves_the_shared_cursor() {
     term.process(b"\x1b[?1049lX");
     assert_eq!(term.export_text().trim_end(), "0123456789X");
 }
+
+#[test]
+fn mode_1049_entry_leaves_the_cursor_where_it_is() {
+    let mut term = Terminal::new(20, 6);
+    term.process(b"\x1b[2;3H\x1b[?1049h");
+    assert_eq!(cursor(&term), (2, 1), "first entry");
+    term.process(b"\x1b[5;9H\x1b[?1049l\x1b[3;4H\x1b[?1049h");
+    assert_eq!(cursor(&term), (3, 2), "second entry");
+    term.process(b"\x1b[?1049l");
+    assert_eq!(cursor(&term), (3, 2), "leave");
+}

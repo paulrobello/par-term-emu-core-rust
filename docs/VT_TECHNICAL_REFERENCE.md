@@ -321,7 +321,7 @@ CSI 49 m    - Default background
 - No scrollback buffer in alternate screen
 - Commonly used by full-screen applications (vim, less, etc.)
 - Mode 1049 combines cursor save with screen switch
-- Modes 47 and 1047 keep one cursor for both screens: switching leaves it where it is
+- Modes 47, 1047 and 1049 keep one cursor for both screens on entry: switching leaves it where it is (1049 restores its saved cursor on exit)
 - Alt screens do not nest: setting 47/1047/1049 while already on the
   alternate screen is a no-op, and any of the three resets returns to primary
 

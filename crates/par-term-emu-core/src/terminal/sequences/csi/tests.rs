@@ -401,7 +401,7 @@ fn test_mode_47_no_nesting_with_1049() {
     term.process(b"primary");
 
     // Enter alt via 1049, write, then 47h must be a no-op (already alt)
-    term.process(b"\x1b[?1049h");
+    term.process(b"\x1b[?1049h\x1b[H");
     term.process(b"alt");
     term.process(b"\x1b[?47h");
     assert!(term.alt_screen_active);
