@@ -607,6 +607,7 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
 - `get_zone_text(abs_row: int) -> str | None`: Extracts text content from the zone containing the given absolute row. Returns `None` if no zone covers that row. Text is extracted from the grid rows spanned by the zone.
 
 **Notes:**
+- Absolute rows of zones, `zone_opened`/`zone_closed`/`zone_scrolled_out` events and `CommandExecution.output_start_row`/`output_end_row` count the lines since the start. The screen's first row is the number of lines scrolled so far, and the oldest stored line is that number minus `scrollback_len()`. Once the history has dropped a line, a row is no longer a buffer index: subtract the oldest stored row to get one. `cursor_line` of shell integration events stays a buffer index (`scrollback_len + cursor_row`).
 - Zones are only created on the primary screen buffer; alternate screen (e.g., vim, less) does not generate zones.
 - Zones are automatically evicted when their rows scroll out of the scrollback buffer.
 - Zones are cleared on terminal reset.

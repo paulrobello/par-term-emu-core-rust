@@ -91,7 +91,7 @@ impl Terminal {
             if execution.output_start_row.is_some() {
                 // At column 0 nothing is on the cursor row yet: it is where
                 // the next prompt goes, so the output ends on the row above.
-                let row = self.grid.total_lines_scrolled() + self.cursor.row;
+                let row = self.grid.screen_top_row() + self.cursor.row;
                 execution.output_end_row =
                     Some(row.saturating_sub(usize::from(self.cursor.col == 0)));
             }
@@ -226,11 +226,7 @@ impl Terminal {
         };
 
         // Check if output has been evicted from scrollback
-        let floor = self
-            .grid
-            .total_lines_scrolled()
-            .saturating_sub(self.grid.max_scrollback());
-        if start < floor {
+        if start < self.grid.oldest_row() {
             return None; // Output partially or fully evicted
         }
 

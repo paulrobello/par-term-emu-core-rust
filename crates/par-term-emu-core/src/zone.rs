@@ -27,7 +27,11 @@ impl std::fmt::Display for ZoneType {
 
 /// A semantic zone in the terminal buffer
 ///
-/// Zones track logical blocks of terminal content using absolute row numbers.
+/// Zones track logical blocks of terminal content using absolute row numbers:
+/// lines since the start of the primary screen, the screen's first row being
+/// [`Grid::total_lines_scrolled`](crate::grid::Grid::total_lines_scrolled). A
+/// row keeps its number while the history drops older lines, so it stops being
+/// a scrollback index once a line has been dropped.
 /// They are created by OSC 133 shell integration markers and stored in a
 /// Vec on the Grid, sorted by `abs_row_start`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +41,7 @@ pub struct Zone {
     pub id: usize,
     /// Type of this zone
     pub zone_type: ZoneType,
-    /// Absolute row where this zone starts (scrollback_len + cursor.row at creation)
+    /// Absolute row where this zone starts (lines since the start)
     pub abs_row_start: usize,
     /// Absolute row where this zone ends (inclusive). Updated as zone grows.
     /// Equal to abs_row_start when zone is first created; updated when zone is closed.

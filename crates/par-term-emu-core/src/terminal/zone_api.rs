@@ -43,20 +43,16 @@ impl Terminal {
     ) -> Option<String> {
         let scrollback_len = self.grid.scrollback_len();
 
-        // Check if the range is entirely evicted from the scrollback buffer
-        let total_scrolled = self.grid.total_lines_scrolled();
-        let max_sb = self.grid.max_scrollback();
-        if total_scrolled > max_sb {
-            let floor = total_scrolled - max_sb;
-            if abs_end < floor {
-                return None;
-            }
-        }
+        // Rows of the buffer (scrollback first) that hold the range.
+        let oldest = self.grid.oldest_row();
+        let last = (scrollback_len + self.grid.rows()).checked_sub(1)?;
+        let end = abs_end.checked_sub(oldest)?.min(last);
+        let start = abs_start.saturating_sub(oldest);
 
         let mut text = String::new();
         let mut found_any = false;
 
-        for row in abs_start..=abs_end {
+        for row in start..=end {
             if row < scrollback_len {
                 // Row is in scrollback
                 if let Some(line) = self.grid.scrollback_line(row) {
@@ -76,7 +72,7 @@ impl Terminal {
                     let trimmed = line_text.trim_end();
                     if !text.is_empty() {
                         // Check if previous line was wrapped
-                        if row > abs_start && self.grid.is_scrollback_wrapped(row - 1) {
+                        if row > start && self.grid.is_scrollback_wrapped(row - 1) {
                             // Wrapped line - no newline
                         } else {
                             text.push('\n');
@@ -102,7 +98,7 @@ impl Terminal {
                         })
                         .collect();
                     let trimmed = line_text.trim_end();
-                    if !text.is_empty() && row > abs_start {
+                    if !text.is_empty() && row > start {
                         let prev_row = row - 1;
                         if prev_row < scrollback_len {
                             if !self.grid.is_scrollback_wrapped(prev_row) {
