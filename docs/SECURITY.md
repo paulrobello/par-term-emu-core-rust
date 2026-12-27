@@ -1564,12 +1564,16 @@ privileges.
   are discarded (SEC-207), because the daemon's PTY session already
   answers the pane.
 - **Passthrough mode (`--mode passthrough`)** forwards the pane's bytes
-  to the host terminal verbatim. The host terminal is the pane's
-  emulator, so whatever runs in the pane gets the host's full
-  escape-sequence capability: OSC 52 clipboard writes, OSC 8 hyperlinks,
-  window-title changes, and queries whose replies the host types back
-  into the pane's input. This is by design, matching tmux's attach model.
-  Only the client's own status row is sanitized (SEC-209).
+  to the host terminal. The host terminal is the pane's emulator, so
+  whatever runs in the pane gets the host's escape-sequence capability:
+  OSC 52 clipboard writes, OSC 8 hyperlinks, window-title changes, and
+  the queries the daemon does not answer, whose replies the host types
+  back into the pane's input. This is by design, matching tmux's attach
+  model. Queries the daemon answers never reach the host (see
+  [MUX.md](MUX.md#passthrough-output)); this prevents a second reply and
+  is not a security filter. Only the client's own status row is sanitized
+  (SEC-209). `control-pane` and `observe-pane` streams shown on a terminal
+  drop the same queries.
 
 Use render mode when a pane displays untrusted output, such as a remote
 host, a downloaded file, or a log you did not write.

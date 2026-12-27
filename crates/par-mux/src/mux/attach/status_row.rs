@@ -63,6 +63,8 @@ impl Session {
             self.emulator.feed(UPDATE_END);
         }
         self.emulator.feed(ABORT);
+        // What the filter held never reached the host.
+        self.border_queries = Default::default();
         write_host(ABORT);
         if synchronized {
             write_host(UPDATE_END);
@@ -221,7 +223,16 @@ impl Session {
         }
         // ASCII for the text; the pane's set is put back below.
         draw.push_str("\x1b(B\x0f");
+        // The row is the client's own: outside any link the pane has open.
+        let linked = pane.open_hyperlink_id != 0;
+        if linked {
+            draw.push_str("\x1b]8;;\x1b\\");
+        }
         draw.push_str(&format!("\x1b[{bottom};1H\x1b[0m\x1b[7m{text}\x1b[0m"));
+        if linked {
+            let terminal = self.emulator.terminal();
+            draw.push_str(&link_sequence(terminal, pane.open_hyperlink_id));
+        }
         draw.push_str(&pen_and_charset(&pane));
         // DECSTBM, DECSLRM and origin mode home the cursor, so the cursor
         // is placed last.
@@ -274,6 +285,21 @@ impl Session {
     }
 }
 
+/// What opens link `id` of `terminal` on the host; for none, what closes it.
+fn link_sequence(terminal: &par_term_emu_core::terminal::Terminal, id: u32) -> String {
+    terminal
+        .get_hyperlink_url(id)
+        .filter(|uri| !uri.chars().any(char::is_control))
+        .map(|uri| format!("\x1b]8;;{uri}\x1b\\"))
+        .unwrap_or_else(|| "\x1b]8;;\x1b\\".to_string())
+}
+
+/// What opens again the link `terminal`'s program has open, if any.
+pub(super) fn open_link(terminal: &par_term_emu_core::terminal::Terminal) -> Option<String> {
+    let pane = terminal.try_capture_snapshot_capped(0).ok()?;
+    (pane.open_hyperlink_id != 0).then(|| link_sequence(terminal, pane.open_hyperlink_id))
+}
+
 /// Put the cursor back with its wrap pending, which a CUP cancels: print the
 /// pane's last cell again. `at` is the cell in the grid, `cup` the same cell as
 /// CUP addresses it.
@@ -294,13 +320,7 @@ fn wrapped_cell(
     } else {
         (&cells[at.0], cup.0)
     };
-    let link = |id: u32| {
-        terminal
-            .get_hyperlink_url(id)
-            .filter(|uri| !uri.chars().any(char::is_control))
-            .map(|uri| format!("\x1b]8;;{uri}\x1b\\"))
-            .unwrap_or_else(|| "\x1b]8;;\x1b\\".to_string())
-    };
+    let link = |id: u32| link_sequence(terminal, id);
     let cell_link = cell.flags().hyperlink_id.map_or(0, |id| id.get());
     let open_link = pane.open_hyperlink_id;
 

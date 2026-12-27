@@ -1,0 +1,468 @@
+//! What passthrough writes to the host for pane output that cannot go there
+//! verbatim, checked against a model of the host terminal.
+
+use super::*;
+use par_term_emu_core::terminal::Terminal;
+
+const PANE_ROWS: u16 = 23;
+
+fn session(tag: &str) -> Session {
+    let (_rx, mut session) = scripted_passthrough(tag, &[]);
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    session
+}
+
+fn send_to(session: &mut Session, pane: &str, data: &[u8]) {
+    let event = TmuxNotification::Output {
+        pane_id: pane.to_string(),
+        data: data.to_vec(),
+        generation: None,
+    };
+    assert!(session.handle_event(&event, &mut StatusDirty(false)));
+}
+
+fn send(session: &mut Session, data: &[u8]) {
+    send_to(session, "%0", data);
+}
+
+/// A host terminal as the attach finds it, then set up for the pane.
+fn host() -> Terminal {
+    let mut host = Terminal::new(80, usize::from(PANE_ROWS) + 1);
+    host.process(b"\x1b]2;OUTER\x07");
+    host.process(TITLE_SAVE);
+    host.process(format!("\x1b[1;{PANE_ROWS}r").as_bytes());
+    host
+}
+
+fn pane_rows_of(term: &Terminal) -> Vec<String> {
+    (0..usize::from(PANE_ROWS))
+        .map(|row| {
+            let cells = term.active_grid().row(row).expect("a row");
+            let text: String = cells.iter().map(|cell| cell.get_grapheme()).collect();
+            text.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// Feed `data` to the session in one chunk; the host and a pane of the same
+/// size must then show the same rows and cursor.
+fn assert_host_matches_pane(tag: &str, data: &[u8]) {
+    let mut session = session(tag);
+    let mut host = host();
+    let mut pane = Terminal::new(80, usize::from(PANE_ROWS));
+    send(&mut session, data);
+    host.process(&HOST_BYTES.take());
+    pane.process(data);
+    assert_eq!(pane_rows_of(&host), pane_rows_of(&pane), "{tag}");
+    assert_eq!(
+        (host.cursor().row, host.cursor().col),
+        (pane.cursor().row, pane.cursor().col),
+        "{tag}: cursor"
+    );
+}
+
+fn lines(count: usize) -> String {
+    (1..=count).map(|n| format!("\r\nline{n}")).collect()
+}
+
+/// Queries the daemon answers for every client.
+const ANSWERED: &[&[u8]] = &[
+    b"\x1b[c",
+    b"\x1b[0c",
+    b"\x1b[?c",
+    b"\x1b[>c",
+    b"\x1b[5n",
+    b"\x1b[6n",
+    b"\x1b[?5n",
+    b"\x1b[?6n",
+    b"\x1b[>q",
+    b"\x1b[x",
+    b"\x1b[1x",
+    b"\x1b[1;1;1;1;2;2*y",
+    b"\x1b[4$p",
+    b"\x1b[?2004$p",
+    b"\x1b[?u",
+    b"\x1b[?4m",
+    b"\x1b[#R",
+    b"\x1b[11t",
+    b"\x1b[13;2t",
+    b"\x1b[14t",
+    b"\x1b[16t",
+    b"\x1b[18t",
+    b"\x1b[19t",
+    b"\x1b]10;?\x07",
+    b"\x1b]11;?\x1b\\",
+    b"\x1b]12; ?\x07",
+    b"\x1bP+q544e\x1b\\",
+    b"\x1bP$qm\x1b\\",
+];
+
+/// Queries the daemon leaves alone, and sequences that only look like the
+/// ones above.
+const KEPT: &[&[u8]] = &[
+    b"\x1b]4;1;?\x07",
+    b"\x1b]52;c;?\x07",
+    b"\x1b]22;?\x07",
+    b"\x1b]11;#102030\x07",
+    b"\x1b]112\x07",
+    b"\x1b[=c",
+    b"\x1b[?996n",
+    b"\x1b[?1;1;0S",
+    b"\x1b[20t",
+    b"\x1b[21t",
+    b"\x1b[8;30;100t",
+    b"\x1b[0$x",
+    b"\x1b[?25h",
+    b"\x1b[31;1mX\x1b[0m",
+    b"\x1b[3\n1m",
+    b"\x1b[5;3H",
+    b"\x1b[u",
+    b"\x1b[>4;1m",
+    b"\x1b[#P",
+    b"\x1bPq#0;2;100;0;0#0~~\x1b\\",
+    b"\x1bP1+bcell-border;pen;3;16;fg;0;1\x1b\\",
+    b"\x1b_Ga=q,i=1,s=1,v=1,f=24;AAAA\x1b\\",
+    b"\x1b]0;a [6n title\x07",
+    b"\x1b(B\x1b7\x1b8",
+];
+
+fn assert_host_receives(sequence: &[u8], expected: &[u8]) {
+    let stream = [b"a".as_slice(), sequence, b"b"].concat();
+    let expected = [b"a".as_slice(), expected, b"b"].concat();
+    let mut session = session("hs-split");
+    for split in 0..=stream.len() {
+        send(&mut session, &stream[..split]);
+        send(&mut session, &stream[split..]);
+        assert_eq!(
+            HOST_BYTES.take().escape_ascii().to_string(),
+            expected.escape_ascii().to_string(),
+            "split at {split}"
+        );
+    }
+    for byte in &stream {
+        send(&mut session, std::slice::from_ref(byte));
+    }
+    assert_eq!(HOST_BYTES.take(), expected, "byte at a time: {sequence:?}");
+}
+
+#[test]
+fn a_query_the_daemon_answers_never_reaches_the_host() {
+    for query in ANSWERED {
+        assert_host_receives(query, b"");
+    }
+    // A control inside a dropped sequence still acts.
+    assert_host_receives(b"\x1b[6\nn", b"\n");
+}
+
+#[test]
+fn everything_else_passes_byte_for_byte() {
+    for sequence in KEPT {
+        assert_host_receives(sequence, sequence);
+    }
+}
+
+#[test]
+fn the_hosts_probe_and_graphics_replies_never_reach_the_pane() {
+    let replies: &[&[u8]] = &[
+        b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\",
+        b"\x1b]11;rgb:ff/ff/ff\x07",
+        b"\x1b[6;16;8t",
+        b"\x1b[?62;4c",
+    ];
+    let all = replies.concat();
+    for split in 0..=all.len() {
+        let mut filter = input::BorderProbeInput {
+            awaiting_da1: true,
+            ..Default::default()
+        };
+        let mut out = filter.feed(&all[..split]);
+        out.extend(filter.feed(&all[split..]));
+        out.extend(filter.feed(b"hi\x1b[6;5~"));
+        assert_eq!(out, b"hi\x1b[6;5~", "split at {split}");
+    }
+    // A graphics reply comes at any time. A split before the `G` passes: a
+    // lone Esc is never held.
+    let reply: &[u8] = b"\x1b_Gi=31;OK\x1b\\";
+    for split in [0].into_iter().chain(3..=reply.len()) {
+        let mut filter = input::BorderProbeInput::default();
+        let mut out = filter.feed(&reply[..split]);
+        out.extend(filter.feed(&reply[split..]));
+        out.extend(filter.feed(b"x"));
+        assert_eq!(out, b"x", "split at {split}");
+    }
+    let mut filter = input::BorderProbeInput::default();
+    for typed in [&b"\x1b"[..], b"\x1b_", b"\x1b_x"] {
+        assert_eq!(filter.feed(typed), typed, "{typed:?}");
+    }
+    // An opener whose terminator never comes is handed back.
+    assert!(filter.feed(b"\x1b_Gx").is_empty());
+    let later = std::time::Instant::now() + 2 * REPLY_WAIT;
+    assert_eq!(filter.expire(later), b"\x1b_Gx");
+    // Late probe replies still carry the host's answers.
+    let mut filter = input::BorderProbeInput {
+        awaiting_da1: true,
+        ..Default::default()
+    };
+    assert!(filter
+        .feed(b"\x1b]11;rgb:fafa/fbfb/fcfc\x07\x1b[6;18;9t")
+        .is_empty());
+    assert_eq!(filter.background, Some((0xfa, 0xfb, 0xfc)));
+    assert_eq!(filter.cell_pixels, Some((9, 18)));
+}
+
+/// The daemon answers the pane with what the last handshake or report said,
+/// so a new connection is told the host's values again.
+#[test]
+fn a_reconnect_reports_the_hosts_colors_again() {
+    let path = test_socket("hs-reconnect");
+    let listener = crate::mux::bind_local_listener(&path).expect("bind");
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok(stream) = listener.accept() else {
+                return;
+            };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let (named, lines) = channel();
+                std::thread::spawn(move || {
+                    for (_, line) in lines {
+                        let _ = tx.send(line);
+                    }
+                });
+                serve_one(stream, named, "list-commands\n");
+            });
+        }
+    });
+    let conn = conn::AttachConn::connect(&path).expect("connect");
+    let mut session = passthrough_session(conn, "@0", "%0");
+    session.socket_path = path;
+    session.conn.report_host(Some((1, 2, 3)), Some((9, 18)));
+    assert!(session.reconnect());
+    let told: Vec<String> =
+        std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_secs(1)).ok())
+            .filter(|line| line.contains("-b 010203") || line.contains("-p 9x18"))
+            .collect();
+    assert_eq!(told.len(), 4, "{told:?}");
+}
+
+#[test]
+fn a_region_reset_keeps_the_status_row_out_of_the_region() {
+    for (tag, head) in [
+        ("hs-r", "\x1b[r"),
+        ("hs-r00", "\x1b[0;0r"),
+        ("hs-r5", "\x1b[5r"),
+        ("hs-r999", "\x1b[1;999r"),
+        ("hs-str", "\x1b[!p"),
+        ("hs-ris", "\x1bc"),
+        ("hs-decaln", "\x1b#8"),
+    ] {
+        let data = format!("{head}\x1b[{PANE_ROWS};1H{}", lines(30));
+        assert_host_matches_pane(tag, data.as_bytes());
+    }
+    // A pair the pane refuses stays refused.
+    let data = format!("\x1b[23;24r\x1b[1;1Htop{}", lines(30));
+    assert_host_matches_pane("hs-invalid", data.as_bytes());
+}
+
+#[test]
+fn a_soft_reset_keeps_the_cursor() {
+    assert_host_matches_pane("hs-str-mid", b"\x1b[5;7Habc\x1b[!pdef");
+    assert_host_matches_pane(
+        "hs-str-sync",
+        b"\x1b[?2026h\x1b[5;7Habc\x1b[!pdef\x1b[?2026l",
+    );
+}
+
+#[test]
+fn a_cursor_move_past_the_last_row_stays_in_the_pane() {
+    for (tag, head) in [
+        ("hs-cup", "\x1b[999;1H"),
+        ("hs-hvp", "\x1b[999;999f"),
+        ("hs-vpa", "\x1b[999d"),
+    ] {
+        let data = format!("{head}BOTTOM{}", lines(3));
+        assert_host_matches_pane(tag, data.as_bytes());
+    }
+}
+
+/// The host's title after `steps`, and after the attach gives its title back.
+fn titles(steps: &[&[u8]]) -> (String, String) {
+    let mut session = session("hs-title");
+    let mut host = host();
+    for step in steps {
+        send(&mut session, step);
+    }
+    host.process(&HOST_BYTES.take());
+    let shown = host.title().to_string();
+    host.process(TITLE_RESTORE);
+    (shown, host.title().to_string())
+}
+
+#[test]
+fn the_attach_gives_back_the_title_it_found() {
+    const PUSH: &[u8] = b"\x1b[22;0;0t";
+    const POP: &[u8] = b"\x1b[23;0;0t";
+    const SHELL: &[u8] = b"\x1b]2;SHELL\x07";
+    const EDITOR: &[u8] = b"\x1b]2;EDITOR\x07";
+    let cases: &[(&str, &[&[u8]], &str)] = &[
+        ("no push", &[SHELL], "SHELL"),
+        ("one open", &[SHELL, PUSH, EDITOR], "EDITOR"),
+        ("two open", &[SHELL, PUSH, EDITOR, PUSH], "EDITOR"),
+        ("restored", &[SHELL, PUSH, EDITOR, POP], "SHELL"),
+        ("extra pop", &[SHELL, POP], "SHELL"),
+        ("push before any title", &[PUSH, EDITOR, POP], "OUTER"),
+        (
+            "push and pop at once",
+            &[SHELL, b"\x1b[22t\x1b]2;E\x07\x1b[23t"],
+            "SHELL",
+        ),
+    ];
+    for (name, steps, shown) in cases {
+        assert_eq!(
+            titles(steps),
+            (shown.to_string(), "OUTER".to_string()),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_return_to_a_pane_shows_the_title_it_restored() {
+    let mut session = session("hs-title-switch");
+    let mut host = host();
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07");
+    // A resize replaces the shadow between the save and the restore.
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"\x1b[23t");
+    session.switch_to_pane("%1");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+
+    // Saved and restored while hidden.
+    send(&mut session, b"\x1b[22t\x1b]2;EDITOR\x07");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%0", b"\x1b[23t");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+
+    // A save from before a resize, restored after it: a stop and `fg` show
+    // the restored title, not the one the new shadow last saw.
+    send(&mut session, b"\x1b[22t");
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"\x1b]2;EDITOR\x07\x1b[23t");
+    session.resume_after_stop();
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+}
+
+/// The link of each cell of `row` in `host`.
+fn links(host: &Terminal, row: usize) -> Vec<Option<String>> {
+    host.active_grid()
+        .row(row)
+        .expect("a row")
+        .iter()
+        .map(|cell| {
+            cell.flags()
+                .hyperlink_id
+                .and_then(|id| host.get_hyperlink_url(id.get()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_status_row_is_outside_the_panes_open_link() {
+    const URL: &str = "http://pane.example/";
+    let open = format!("\x1b]8;;{URL}\x1b\\");
+    for (tag, text) in [("hs-link", "ab"), ("hs-link-wrap", &"x".repeat(80))] {
+        let mut session = session(tag);
+        let mut host = host();
+        send(&mut session, format!("{open}{text}").as_bytes());
+        host.process(&HOST_BYTES.take());
+        host.process(&session.status_draw_bytes(PANE_ROWS + 1, 80));
+        let row = links(&host, usize::from(PANE_ROWS));
+        assert!(row.iter().all(Option::is_none), "{tag}: {row:?}");
+        send(&mut session, b"cd");
+        host.process(&HOST_BYTES.take());
+        let cursor = (host.cursor().row, host.cursor().col);
+        assert_eq!(
+            links(&host, cursor.0)[cursor.1 - 1].as_deref(),
+            Some(URL),
+            "{tag}: the pane's text lost its link"
+        );
+    }
+}
+
+#[test]
+fn a_redraw_is_not_printed_inside_the_panes_open_link() {
+    const URL: &str = "http://pane.example/";
+    let (_rx, mut session) =
+        scripted_passthrough("hs-link-redraw", &[("refresh-client -t %0", "replayed")]);
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    let mut host = host();
+    send(&mut session, format!("\x1b]8;;{URL}\x1b\\ab").as_bytes());
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"cd");
+    host.process(&HOST_BYTES.take());
+    let row = links(&host, 0);
+    assert_eq!(&row[..8], vec![None; 8].as_slice(), "the replay");
+    assert_eq!(row[8].as_deref(), Some(URL), "the pane's next text");
+}
+
+#[test]
+fn a_query_split_between_the_replay_and_the_output_is_dropped() {
+    let (_rx, mut session) = scripted_passthrough(
+        "hs-replay-split",
+        &[("refresh-client -t %0", "replayed\x1b[6")],
+    );
+    session.emulator = render::PaneEmulator::shadow(80, PANE_ROWS);
+    let _ = HOST_BYTES.take();
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"nafter");
+    let written = HOST_BYTES.take();
+    assert!(
+        written.ends_with(b"replayedafter"),
+        "{:?}",
+        written.escape_ascii().to_string()
+    );
+}
+
+#[test]
+fn a_return_to_a_pane_that_restored_no_title_gives_back_the_hosts() {
+    let mut session = session("hs-title-none");
+    let mut host = host();
+    send(&mut session, b"\x1b[22t\x1b]2;EDITOR\x07\x1b[23t");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%1", b"\x1b]2;OTHER\x07");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "OUTER");
+}
+
+#[test]
+fn a_pane_switch_with_an_open_title_push_leaves_the_hosts_to_give_back() {
+    let mut session = session("hs-title-open");
+    let mut host = host();
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%1", b"\x1b]2;OTHER\x07");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "EDITOR");
+    host.process(TITLE_RESTORE);
+    assert_eq!(host.title(), "OUTER");
+}
+
+#[test]
+fn a_full_reset_forgets_the_saved_titles() {
+    let mut session = session("hs-title-reset");
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1bc");
+    assert_eq!(session.reporting.shown.title(), None);
+    let _ = HOST_BYTES.take();
+    send(&mut session, b"\x1b[23t");
+    assert_eq!(HOST_BYTES.take(), b"");
+}

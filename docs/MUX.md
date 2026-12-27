@@ -392,6 +392,20 @@ and the daemon refuses `respawn-pane` of a running pane anyway). `C-b C-b` sends
 plain stdin bytes are dropped instead of forwarded — the daemon answers every `send-keys` to a dead pane with an error and the bytes would only echo into the pane's frozen screen — so the client stays quiet and the status cue explains why; prefix chords keep working. Every switch is daemon-side `select-*` followed by a `refresh-client` resync, so the redraw always shows the daemon's authoritative screen. The management chords (`%`,
 `"`, `x`, `c`, `W`, `C-w`) are settable per chord in the config file (see [Configuration file](#configuration-file)).
 
+#### Passthrough output
+
+Pane bytes go to the host terminal as they are, with these exceptions.
+
+The daemon's pane terminal answers queries, with or without a client attached, so the queries it answers are not passed to the host: `CSI c`, `? c`, `> c`; `CSI 5 n`, `6 n`, `? 5 n`, `? 6 n`; `CSI > q`; `CSI x`; `CSI * y`; `CSI $ p` and `? $ p`; `CSI ? u`; `CSI ? 4 m`; `CSI # R`; `CSI 11`, `13`, `14`, `16`, `18` and `19 t`; `OSC 10`, `11` and `12` with `?`; `DCS + q`; `DCS $ q`; and the cell border query. On Unix the host's background and cell size are read at attach and given to the daemon, so its answers are the host's; on Windows they are not read, and the daemon answers with its own defaults. The foreground it reports is white. A program that sets DEC modes 1016, 2031 or 2048 only after `DECRQM` says the terminal has them gets the daemon's "not recognized"; one that sets them without asking is not affected.
+
+Queries the daemon does not answer reach the host, and get one reply from each attached passthrough client and none when no client is attached: `OSC 4;n;?`, `OSC 52;c;?`, `OSC 22;?`, `CSI = c`, `CSI ? 996 n` and other `DSR` numbers, `CSI ? ... S`, `CSI 20 t` and `21 t`. Kitty graphics commands reach the host, which draws them; its replies are dropped, since the daemon replies too.
+
+The host has one row more than the pane, the status row, so passthrough keeps the pane's output off it. `CSI r` with a missing, zero or too large bottom row is given the pane's last row (`CSI ? r` and `CSI $ r` are not touched), and after `ESC c`, `ESC # 8` and `CSI ! p` the region is set again, the cursor kept where `CSI ! p` leaves it. A row past the pane's end in `CUP`, `HVP` or `VPA` is given the last row. Relative moves and line feeds that start below a scroll region the pane has set, and rectangle operations, can still write on the status row; its next draw puts the row and the cursor right.
+
+The pane's title saves and restores (`CSI 22 t`, `CSI 23 t`) are not passed on: the host's title stack holds the client's one entry, so a detach puts back the title from before the attach. After a restore the client writes the title it brought back. Attaching while a program runs and then quitting it keeps the program's title until the detach, since the replay does not carry the pane's saved titles.
+
+The raw `control-pane` and `observe-pane` streams drop the same queries and keep the title stack the same way when their output is a terminal; with `--no-seed` they follow no pane title, and a restore changes nothing. Redirected output is not filtered.
+
 #### Passthrough status line
 
 The bottom terminal row is reserved with DECSTBM (the scroll region shrinks to rows 1..N-1, so pane output scrolls above it), showing the workspace names in id order (the DISPLAYED session's workspace bracketed — the daemon's active one when the session carries none), session name, pane title, the pane's agent count, and, over a held-dead pane, an `(exited N — C-b r respawns)` cue naming the restart chord (spelled from the live prefix and `[client] respawn`).

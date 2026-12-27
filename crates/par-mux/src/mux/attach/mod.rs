@@ -76,6 +76,7 @@ use panels::*;
 use targets::*;
 
 use crate::mux::config::ChordKey;
+use crate::mux::host_stream::Step;
 use crate::mux::layout::LayoutPreset;
 use crate::mux::resolve_socket_path;
 use par_term_emu_core::tmux_control::TmuxNotification;
@@ -335,14 +336,20 @@ fn run_inner(
         TITLE_SAVED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    let probe = if guard.entered() && chords.cell_borders != "off" {
+    // The pane's queries never reach the host, so the daemon answers them
+    // with what the host says here.
+    let probe = if guard.entered() {
         conn::probe_host_terminal(conn::ProbeQueries {
-            cell_borders: true,
+            frame: true,
+            cell_borders: chords.cell_borders != "off",
             ..Default::default()
         })
     } else {
         conn::HostProbe::default()
     };
+    let mut conn = conn;
+    // Ahead of the session, whose first size report is the pane's own.
+    conn.report_host(probe.background, probe.cell_pixels);
     let session = match Session::new(
         conn,
         &path,
@@ -483,7 +490,7 @@ struct Session {
     history_shown: std::collections::HashSet<String>,
     /// The `%pane-exited` of the shown pane already reset the host.
     dead_reset: bool,
-    border_queries: pump::BorderQueryFilter,
+    border_queries: crate::mux::host_stream::HostFilter,
     /// The detach prefix byte.
     prefix: u8,
     /// The prefix byte arrived; the next stdin byte is the command key.
@@ -646,23 +653,11 @@ impl Session {
                 generation,
             } if *pane_id == self.pane => {
                 // A replay carries none of these, so covered output counts.
-                self.reporting.shown.feed(data);
                 if self.replay_covers(*generation) {
+                    self.reporting.shown.feed(data);
                     return true;
                 }
-                self.emulator.feed(data);
-                self.note_host_tabs();
-                let filtered;
-                let data = if self
-                    .conn
-                    .has_command_feature("set-client-cell-borders", "features")
-                {
-                    filtered = self.border_queries.feed(data);
-                    filtered.as_ref()
-                } else {
-                    data
-                };
-                write_host(data);
+                self.pass_output(data);
                 self.reporting.row.saw_output();
                 self.draw_owed_status();
                 // The startup repaint flood (the daemon's re-fit repaint
@@ -686,6 +681,7 @@ impl Session {
                 self.reset_dead_process();
                 self.emulator.feed(PANE_LOOKS_OFF);
                 self.reporting.shown = Default::default();
+                self.border_queries = Default::default();
                 self.dead_reset = true;
                 status_dirty.mark();
             }
@@ -740,6 +736,65 @@ impl Session {
             _ => {}
         }
         true
+    }
+
+    /// The shown pane's output: followed here, and written to the host as
+    /// the filter leaves it.
+    fn pass_output(&mut self, data: &[u8]) {
+        let target = self.filter_target();
+        let filtered = self.border_queries.feed(data, target);
+        let mut out = Vec::new();
+        let (mut followed, mut copied) = (0, 0);
+        for edit in &filtered.edits {
+            self.follow_output(&data[followed..edit.input]);
+            out.extend_from_slice(&filtered.bytes[copied..edit.output]);
+            (followed, copied) = (edit.input, edit.output);
+            match edit.step {
+                Step::SoftReset => self.region_after_soft_reset(&mut out),
+                Step::TitlePop => out.extend_from_slice(&self.reporting.shown.title_after_pop()),
+            }
+        }
+        self.follow_output(&data[followed..]);
+        self.note_host_tabs();
+        if filtered.edits.is_empty() {
+            write_host(&filtered.bytes);
+        } else {
+            out.extend_from_slice(&filtered.bytes[copied..]);
+            write_host(&out);
+        }
+    }
+
+    fn follow_output(&mut self, data: &[u8]) {
+        self.reporting.shown.feed(data);
+        self.emulator.feed(data);
+    }
+
+    /// A soft reset gives the whole host to the region and leaves the cursor,
+    /// which setting the region again moves: put it where the shadow has it.
+    fn region_after_soft_reset(&mut self, out: &mut Vec<u8>) {
+        // Inside an update the shadow only buffers, and its cursor is stale.
+        let synchronized = self.emulator.terminal().synchronized_updates();
+        if synchronized {
+            self.emulator.feed(b"\x1b[?2026l");
+        }
+        let pane = self.emulator.terminal();
+        let (rows, cursor) = (pane.size().1, pane.cursor());
+        out.extend_from_slice(
+            format!("\x1b[1;{rows}r\x1b[{};{}H", cursor.row + 1, cursor.col + 1).as_bytes(),
+        );
+        if synchronized {
+            self.emulator.feed(b"\x1b[?2026h");
+        }
+    }
+
+    /// What the pane's output is filtered for.
+    fn filter_target(&self) -> crate::mux::host_stream::Target {
+        crate::mux::host_stream::Target {
+            rows: Some(self.emulator.terminal().size().1),
+            cell_borders: self
+                .conn
+                .has_command_feature("set-client-cell-borders", "features"),
+        }
     }
 
     /// Turn off on the host what the shown pane's finished process turned on.

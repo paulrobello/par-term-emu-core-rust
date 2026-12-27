@@ -14,6 +14,7 @@
 //! notifications onto separate channels and loses that order, so this
 //! module reads the socket itself.
 
+use crate::mux::host_stream::{HostFilter, Target};
 use crate::mux::ipc::{connect_local_stream, LocalStream};
 use crate::mux::server::{fill_line_bounded, is_poll_wake, LineFill};
 use interprocess::TryClone as _;
@@ -349,6 +350,8 @@ struct HostRestore {
     /// reach a terminal: it says whether the pane moved the tab stops.
     shadow: Option<Terminal>,
     tabs_moved: bool,
+    /// What keeps the daemon's queries from the terminal.
+    filter: HostFilter,
 }
 
 /// A terminal that only follows modes. A temp-file image is read, and then
@@ -365,6 +368,7 @@ impl HostRestore {
             wrote: false,
             shadow: None,
             tabs_moved: false,
+            filter: HostFilter::default(),
         }
     }
 
@@ -375,6 +379,51 @@ impl HostRestore {
         self.shadow = Some(shadow_terminal(size.0.max(1).into(), size.1.max(1).into()));
         out.write_all(&crate::mux::host_reset::passthrough_host_reset(0, false))?;
         out.write_all(b"\x1b[2J\x1b[H")
+    }
+
+    /// Write the pane's bytes to a terminal. A control stream reads no list
+    /// of the daemon's features, so the cell border query is dropped for one
+    /// that does not answer it too.
+    fn pass(&mut self, bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
+        let target = Target {
+            rows: None,
+            cell_borders: true,
+        };
+        let filtered = self.filter.feed(bytes, target);
+        let (mut followed, mut copied) = (0, 0);
+        for edit in &filtered.edits {
+            let title = self.follow_to_pop(&bytes[followed..edit.input]);
+            out.write_all(&filtered.bytes[copied..edit.output])?;
+            out.write_all(&title)?;
+            (followed, copied) = (edit.input, edit.output);
+        }
+        self.follow(&bytes[followed..]);
+        out.write_all(&filtered.bytes[copied..])
+    }
+
+    /// Follow bytes that end in a title pop, and say what gives the terminal
+    /// the title it brought back.
+    fn follow_to_pop(&mut self, bytes: &[u8]) -> Vec<u8> {
+        // The final byte is held back to read the title before the pop.
+        let (head, last) = bytes.split_at(bytes.len().saturating_sub(1));
+        self.follow(head);
+        let Some(before) = self.shadow.as_ref().map(|s| s.title().to_string()) else {
+            return Vec::new();
+        };
+        self.follow(last);
+        let Some(shadow) = self.shadow.as_ref() else {
+            return Vec::new();
+        };
+        match shadow.title() {
+            title if title == before => Vec::new(),
+            // The title from before the stream, saved again for its end.
+            "" => [
+                crate::mux::host_reset::TITLE_RESTORE,
+                crate::mux::host_reset::TITLE_SAVE,
+            ]
+            .concat(),
+            title => format!("\x1b]2;{title}\x07").into_bytes(),
+        }
     }
 
     /// Follow bytes written to the terminal.
@@ -397,6 +446,7 @@ impl HostRestore {
         }
         out.write_all(&self.reset())?;
         out.write_all(b"\x1b[2J\x1b[H")?;
+        self.filter = HostFilter::default();
         if let Some(shadow) = self.shadow.as_mut() {
             let (cols, rows) = shadow.size();
             *shadow = shadow_terminal(cols, rows);
@@ -638,22 +688,19 @@ pub fn run(socket: &Path, target: &str, options: &StreamOptions) -> i32 {
                 if options.no_seed {
                     Ok(())
                 } else if terminal {
-                    let written = host
-                        .seed(size, &mut stdout)
-                        .and_then(|()| stdout.write_all(&seed));
-                    host.follow(&seed);
-                    written
+                    host.seed(size, &mut stdout)
+                        .and_then(|()| host.pass(&seed, &mut stdout))
                 } else {
                     stdout.write_all(&seed)
                 }
             }
-            StreamEvent::Output(bytes) => {
-                let written = host
-                    .enter(terminal, &mut stdout)
-                    .and_then(|()| stdout.write_all(&bytes));
-                host.follow(&bytes);
-                written
-            }
+            StreamEvent::Output(bytes) => host.enter(terminal, &mut stdout).and_then(|()| {
+                if terminal {
+                    host.pass(&bytes, &mut stdout)
+                } else {
+                    stdout.write_all(&bytes)
+                }
+            }),
             StreamEvent::Reply { ok: false, body } => {
                 eprintln!("par-mux: {}", body.join(" "));
                 if !seeded {
@@ -792,6 +839,36 @@ mod tests {
     use super::*;
 
     /// The terminal the bytes go to reads a temp-file image itself.
+    #[test]
+    fn a_terminal_gets_no_query_the_daemon_answers() {
+        let mut host = HostRestore::new();
+        let mut out = Vec::new();
+        host.seed((80, 24), &mut out).expect("a seed");
+        out.clear();
+        for part in [&b"a\x1b[c\x1b[6"[..], b"nb\x1b]11;?\x07\x1b[r\x1b[999;1H"] {
+            host.pass(part, &mut out).expect("a write");
+        }
+        // No row below the pane: regions and moves are the pane's own.
+        assert_eq!(out, b"ab\x1b[r\x1b[999;1H");
+
+        // The terminal's title stack holds the stream's own save alone.
+        out.clear();
+        let titles: &[u8] = b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07\x1b[23t\x1b[23t";
+        host.pass(titles, &mut out).expect("a write");
+        assert_eq!(
+            out.escape_ascii().to_string(),
+            b"\x1b]2;SHELL\x07\x1b]2;EDITOR\x07\x1b]2;SHELL\x07"
+                .escape_ascii()
+                .to_string()
+        );
+        // A save from before any title goes back to the terminal's own.
+        out.clear();
+        host.respawn(&mut Vec::new()).expect("a respawn");
+        host.pass(b"\x1b[22t\x1b]2;E\x07\x1b[23t", &mut out)
+            .expect("a write");
+        assert_eq!(out, b"\x1b]2;E\x07\x1b[23;0t\x1b[22;0t");
+    }
+
     #[test]
     fn following_the_stream_leaves_a_temp_file_image_alone() {
         use base64::Engine as _;

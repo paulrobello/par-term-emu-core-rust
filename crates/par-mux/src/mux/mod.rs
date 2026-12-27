@@ -38,6 +38,7 @@ pub mod hooks;
 #[path = "agent/host_probe.rs"]
 pub(crate) mod host_probe;
 pub(crate) mod host_reset;
+pub(crate) mod host_stream;
 pub mod ids;
 // The installers back the binary's one-shot flags only (ARC-143, the
 // ARC-106 binary-only rule).

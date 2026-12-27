@@ -1948,16 +1948,31 @@ pub(super) struct BorderProbeInput {
     /// Past that, an opener that could be typing is no longer held; a reply
     /// is still dropped whenever it comes.
     pub(super) late: bool,
+    /// The host's background and cell size, from replies read here.
+    pub(super) background: Option<(u8, u8, u8)>,
+    pub(super) cell_pixels: Option<(u16, u16)>,
+    /// A graphics reply in progress, and since when.
+    pub(super) graphics: Vec<u8>,
+    pub(super) graphics_since: Option<std::time::Instant>,
+    pub(super) paste: super::PasteTracker,
 }
+
+/// The longest kitty graphics reply held back.
+const MAX_GRAPHICS_REPLY: usize = 512;
 
 /// A reply's opener that is also a key: Esc, Alt+P, Alt+[ or a lone C1 byte.
 fn could_be_typed(held: &[u8]) -> bool {
-    matches!(held, [0x1b] | [0x1b, b'P' | b'['] | [0x90 | 0x9b])
+    matches!(held, [0x1b] | [0x1b, b'P' | b'[' | b']'] | [0x90 | 0x9b])
 }
 
 impl BorderProbeInput {
     /// Past the deadline, hand back what was held for the probe's replies.
     pub(super) fn expire(&mut self, now: std::time::Instant) -> Vec<u8> {
+        let overdue = |since| now.saturating_duration_since(since) >= super::REPLY_WAIT;
+        if self.graphics_since.is_some_and(overdue) {
+            self.graphics_since = None;
+            return std::mem::take(&mut self.graphics);
+        }
         if !self.until.is_some_and(|until| now >= until) {
             return Vec::new();
         }
@@ -1970,12 +1985,51 @@ impl BorderProbeInput {
         }
     }
 
+    /// Take out the host's kitty graphics replies, `ESC _ G ... ST`: the
+    /// daemon answers the pane's commands itself. A lone ESC or `ESC _` is
+    /// typing and is never held, and a paste is left alone.
+    fn drop_graphics_replies(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut data = std::mem::take(&mut self.graphics);
+        let held = data.len();
+        data.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        while i < data.len() {
+            let rest = &data[i..];
+            if !self.paste.in_paste && rest.starts_with(b"\x1b_G") {
+                match rest.windows(2).skip(3).position(|w| w == b"\x1b\\") {
+                    Some(at) => {
+                        i += at + 5;
+                        continue;
+                    }
+                    None if rest.len() <= MAX_GRAPHICS_REPLY => {
+                        self.graphics.extend_from_slice(rest);
+                        break;
+                    }
+                    None => {}
+                }
+            }
+            self.paste.observe(data[i]);
+            out.push(data[i]);
+            i += 1;
+        }
+        self.graphics_since = if self.graphics.is_empty() {
+            None
+        } else if held > 0 && i == 0 {
+            self.graphics_since
+        } else {
+            Some(std::time::Instant::now())
+        };
+        out
+    }
+
     pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let bytes = self.drop_graphics_replies(bytes);
         if !self.awaiting_da1 {
-            return bytes.to_vec();
+            return bytes;
         }
         let mut data = std::mem::take(&mut self.pending);
-        data.extend_from_slice(bytes);
+        data.extend_from_slice(&bytes);
         let mut out = Vec::new();
         let mut i = 0;
         while i < data.len() {
@@ -2004,6 +2058,8 @@ impl BorderProbeInput {
             const DA1: &[u8] = b"\x1b[?";
             const BORDER_C1: &[u8] = b"\x901+bcell-border;ok;";
             const DA1_C1: &[u8] = b"\x9b?";
+            const BACKGROUND: &[u8] = b"\x1b]11;rgb:";
+            const CELLS: &[u8] = b"\x1b[6;";
             let border = [BORDER, BORDER_C1]
                 .into_iter()
                 .find(|p| rest.starts_with(p));
@@ -2027,6 +2083,44 @@ impl BorderProbeInput {
                     self.pending.extend_from_slice(rest);
                     break;
                 }
+            } else if rest.starts_with(BACKGROUND) {
+                let value = &rest[BACKGROUND.len()..];
+                match value.iter().position(|&b| matches!(b, 0x07 | 0x1b)) {
+                    Some(end) if value[end] == 0x07 || value.get(end + 1) == Some(&b'\\') => {
+                        self.background = std::str::from_utf8(&value[..end])
+                            .ok()
+                            .and_then(super::conn::parse_rgb_spec);
+                        i += BACKGROUND.len() + end + if value[end] == 0x07 { 1 } else { 2 };
+                        continue;
+                    }
+                    end if rest.len() <= 64 && end.is_none_or(|end| end + 1 == value.len()) => {
+                        self.pending.extend_from_slice(rest);
+                        break;
+                    }
+                    _ => {}
+                }
+            } else if rest.starts_with(CELLS) {
+                let value = &rest[CELLS.len()..];
+                match value.iter().position(|b| !b.is_ascii_digit() && *b != b';') {
+                    Some(end) if value[end] == b't' => {
+                        let mut parts = std::str::from_utf8(&value[..end])
+                            .unwrap_or_default()
+                            .split(';')
+                            .map(|part| part.parse::<u16>().ok().filter(|&n| n > 0));
+                        if let (Some(Some(height)), Some(Some(width))) =
+                            (parts.next(), parts.next())
+                        {
+                            self.cell_pixels = Some((width, height));
+                        }
+                        i += CELLS.len() + end + 1;
+                        continue;
+                    }
+                    None if rest.len() <= 32 => {
+                        self.pending.extend_from_slice(rest);
+                        break;
+                    }
+                    _ => {}
+                }
             } else if let Some(da1) = da1 {
                 match rest[da1.len()..]
                     .iter()
@@ -2043,7 +2137,7 @@ impl BorderProbeInput {
                     }
                     _ => {}
                 }
-            } else if [BORDER, DA1, BORDER_C1, DA1_C1]
+            } else if [BORDER, DA1, BORDER_C1, DA1_C1, BACKGROUND, CELLS]
                 .iter()
                 .any(|p| p.starts_with(rest))
                 && !(self.late && could_be_typed(rest))

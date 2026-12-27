@@ -22,7 +22,16 @@ pub(super) struct HostModes {
     palette: BTreeMap<u8, Vec<u8>>,
     pointer: Option<Vec<u8>>,
     title: Option<Vec<u8>>,
+    /// Titles saved with `CSI 22 t`, the newest last.
+    saved_titles: Vec<Option<Vec<u8>>>,
+    /// The last `CSI 23 t` found a saved title.
+    popped: bool,
+    /// A pop went back to before the pane set any title.
+    pub(super) untitled: bool,
 }
+
+/// Titles one pane can have saved, as in xterm; the oldest is dropped.
+const MAX_SAVED_TITLES: usize = 10;
 
 /// cap: Bytes of one OSC the record reads; a longer one is skipped.
 const MAX_HOST_OSC: usize = 4096;
@@ -35,6 +44,8 @@ enum Scan {
     Ground,
     Escape,
     Csi,
+    /// A CSI without a private marker, in its parameters.
+    Params,
     Private,
     Osc,
     /// An ESC inside an OSC: the terminator, or a new sequence.
@@ -51,6 +62,8 @@ impl HostModes {
                 }
                 (Scan::Osc, 0x1b) => Scan::OscEscape,
                 (_, 0x18 | 0x1a) => Scan::Ground,
+                // A control inside a CSI runs, and the sequence goes on.
+                (state @ (Scan::Csi | Scan::Params), 0x00..=0x1a | 0x1c..=0x1f) => state,
                 (Scan::Osc, _) => {
                     if self.osc.len() <= MAX_HOST_OSC {
                         self.osc.push(byte);
@@ -67,11 +80,29 @@ impl HostModes {
                     self.on = Default::default();
                     self.palette.clear();
                     self.pointer = None;
+                    self.title = None;
+                    self.saved_titles.clear();
+                    self.untitled = false;
                     Scan::Ground
                 }
                 (Scan::Csi, b'?') => {
                     self.params.clear();
                     Scan::Private
+                }
+                (Scan::Csi, b'0'..=b'9' | b';') => {
+                    self.params.clear();
+                    self.params.push(byte);
+                    Scan::Params
+                }
+                (Scan::Params, b'0'..=b'9' | b';' | b':') => {
+                    if self.params.len() < 64 {
+                        self.params.push(byte);
+                    }
+                    Scan::Params
+                }
+                (Scan::Params, b't') => {
+                    self.title_stack_op();
+                    Scan::Ground
                 }
                 (Scan::Private, b'0'..=b'9' | b';') if self.params.len() < 64 => {
                     self.params.push(byte);
@@ -90,6 +121,48 @@ impl HostModes {
         }
     }
 
+    /// `CSI 22 t` and `CSI 23 t`, whose sub-parameters the core ignores too.
+    fn title_stack_op(&mut self) {
+        let first = self.params.split(|&b| b == b';' || b == b':').next();
+        let number = first
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| digits.parse::<u32>().ok());
+        match number {
+            Some(22) => {
+                if self.saved_titles.len() == MAX_SAVED_TITLES {
+                    self.saved_titles.remove(0);
+                }
+                self.saved_titles.push(self.title.clone());
+            }
+            Some(23) => {
+                let saved = self.saved_titles.pop();
+                self.popped = saved.is_some();
+                if let Some(title) = saved {
+                    self.untitled = title.is_none();
+                    self.title = title;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The title the pane has set and not taken back.
+    pub(super) fn title(&self) -> Option<&[u8]> {
+        self.title.as_deref()
+    }
+
+    /// What gives the host the title the last pop brought back; nothing
+    /// for a pop that found no saved one.
+    pub(super) fn title_after_pop(&self) -> Vec<u8> {
+        match (&self.title, self.popped) {
+            (Some(title), true) => [b"\x1b]2;".as_slice(), title, b"\x07"].concat(),
+            // From before the pane set one: the title from before the
+            // attach, saved again for the detach.
+            (None, true) => [TITLE_RESTORE, TITLE_SAVE].concat(),
+            (_, false) => Vec::new(),
+        }
+    }
+
     fn record_osc(&mut self) {
         if self.osc.len() > MAX_HOST_OSC {
             return;
@@ -99,7 +172,10 @@ impl HostModes {
         let body = fields.next();
         let index = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u8>().ok();
         match (command, body) {
-            (b"0" | b"2", Some(title)) => self.title = Some(title.to_vec()),
+            (b"0" | b"2", Some(title)) => {
+                self.title = Some(title.to_vec());
+                self.untitled = false;
+            }
             (b"4", Some(pairs)) => {
                 let mut pairs = pairs.split(|&b| b == b';');
                 while let (Some(at), Some(spec)) = (pairs.next(), pairs.next()) {
@@ -143,6 +219,11 @@ impl HostModes {
         }
         if let Some(title) = &self.title {
             osc("2", title, b"\x07");
+        }
+        if self.untitled {
+            // The host's title from before the attach, still saved after.
+            out.extend_from_slice(TITLE_RESTORE);
+            out.extend_from_slice(TITLE_SAVE);
         }
         out
     }
