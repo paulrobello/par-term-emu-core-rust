@@ -286,3 +286,34 @@ fn a_cursor_move_past_the_last_row_stays_in_the_pane() {
         assert_host_matches_pane(tag, data.as_bytes());
     }
 }
+
+#[test]
+fn a_return_to_a_pane_shows_the_title_it_restored() {
+    let mut session = session("hs-title-switch");
+    let mut host = host();
+    send(&mut session, b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07");
+    // A resize replaces the shadow between the save and the restore.
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"\x1b[23t");
+    session.switch_to_pane("%1");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+
+    // Saved and restored while hidden.
+    send(&mut session, b"\x1b[22t\x1b]2;EDITOR\x07");
+    session.switch_to_pane("%1");
+    send_to(&mut session, "%0", b"\x1b[23t");
+    session.switch_to_pane("%0");
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+
+    // A save from before a resize, restored after it: a stop and `fg` show
+    // the restored title, not the one the new shadow last saw.
+    send(&mut session, b"\x1b[22t");
+    session.redraw_at_grid((80, PANE_ROWS + 1), true);
+    send(&mut session, b"\x1b]2;EDITOR\x07\x1b[23t");
+    session.resume_after_stop();
+    host.process(&HOST_BYTES.take());
+    assert_eq!(host.title(), "SHELL");
+}

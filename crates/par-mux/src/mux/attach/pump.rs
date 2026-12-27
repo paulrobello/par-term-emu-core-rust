@@ -442,7 +442,12 @@ impl Session {
         let (cols, rows) = self.emulator.terminal().size();
         let fresh = render::PaneEmulator::shadow(cols as u16, rows as u16);
         let shadow = std::mem::replace(&mut self.emulator, fresh);
-        let title = shadow.terminal().title().to_string();
+        // The record outlives the shadow a resize replaced. A finished
+        // process has none, and its shadow still names it.
+        let title = match self.reporting.shown.title() {
+            Some(title) => title.to_vec(),
+            None => shadow.terminal().title().as_bytes().to_vec(),
+        };
         let modes = std::mem::take(&mut self.reporting.shown);
         // A finished process gets nothing back.
         if self.exited.is_none() {
@@ -453,7 +458,7 @@ impl Session {
         }
         self.redraw_at_grid(conn::terminal_grid(), false);
         if !title.is_empty() {
-            write_host(format!("\x1b]2;{title}\x07").as_bytes());
+            write_host(&[b"\x1b]2;".as_slice(), &title, b"\x07"].concat());
         }
     }
 
