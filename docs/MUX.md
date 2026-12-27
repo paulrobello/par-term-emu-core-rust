@@ -400,6 +400,8 @@ The daemon's pane terminal answers queries, with or without a client attached, s
 
 Queries the daemon does not answer reach the host, and get one reply from each attached passthrough client and none when no client is attached: `OSC 4;n;?`, `OSC 52;c;?`, `OSC 22;?`, `CSI = c`, `CSI ? 996 n` and other `DSR` numbers, `CSI ? ... S`, `CSI 20 t` and `21 t`. Kitty graphics commands reach the host, which draws them; its replies are dropped, since the daemon replies too.
 
+The host has one row more than the pane, the status row, so passthrough keeps the pane's output off it. `CSI r` with a missing, zero or too large bottom row is given the pane's last row (`CSI ? r` and `CSI $ r` are not touched), and after `ESC c`, `ESC # 8` and `CSI ! p` the region is set again, the cursor kept where `CSI ! p` leaves it.
+
 The raw `control-pane` and `observe-pane` streams drop the same queries when their output is a terminal. Redirected output is not filtered.
 
 #### Passthrough status line

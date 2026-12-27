@@ -26,6 +26,46 @@ fn send(session: &mut Session, data: &[u8]) {
     send_to(session, "%0", data);
 }
 
+/// A host terminal as the attach finds it, then set up for the pane.
+fn host() -> Terminal {
+    let mut host = Terminal::new(80, usize::from(PANE_ROWS) + 1);
+    host.process(b"\x1b]2;OUTER\x07");
+    host.process(TITLE_SAVE);
+    host.process(format!("\x1b[1;{PANE_ROWS}r").as_bytes());
+    host
+}
+
+fn pane_rows_of(term: &Terminal) -> Vec<String> {
+    (0..usize::from(PANE_ROWS))
+        .map(|row| {
+            let cells = term.active_grid().row(row).expect("a row");
+            let text: String = cells.iter().map(|cell| cell.get_grapheme()).collect();
+            text.trim_end().to_string()
+        })
+        .collect()
+}
+
+/// Feed `data` to the session in one chunk; the host and a pane of the same
+/// size must then show the same rows and cursor.
+fn assert_host_matches_pane(tag: &str, data: &[u8]) {
+    let mut session = session(tag);
+    let mut host = host();
+    let mut pane = Terminal::new(80, usize::from(PANE_ROWS));
+    send(&mut session, data);
+    host.process(&HOST_BYTES.take());
+    pane.process(data);
+    assert_eq!(pane_rows_of(&host), pane_rows_of(&pane), "{tag}");
+    assert_eq!(
+        (host.cursor().row, host.cursor().col),
+        (pane.cursor().row, pane.cursor().col),
+        "{tag}: cursor"
+    );
+}
+
+fn lines(count: usize) -> String {
+    (1..=count).map(|n| format!("\r\nline{n}")).collect()
+}
+
 /// Queries the daemon answers for every client.
 const ANSWERED: &[&[u8]] = &[
     b"\x1b[c",
@@ -205,4 +245,32 @@ fn a_reconnect_reports_the_hosts_colors_again() {
             .filter(|line| line.contains("-b 010203") || line.contains("-p 9x18"))
             .collect();
     assert_eq!(told.len(), 4, "{told:?}");
+}
+
+#[test]
+fn a_region_reset_keeps_the_status_row_out_of_the_region() {
+    for (tag, head) in [
+        ("hs-r", "\x1b[r"),
+        ("hs-r00", "\x1b[0;0r"),
+        ("hs-r5", "\x1b[5r"),
+        ("hs-r999", "\x1b[1;999r"),
+        ("hs-str", "\x1b[!p"),
+        ("hs-ris", "\x1bc"),
+        ("hs-decaln", "\x1b#8"),
+    ] {
+        let data = format!("{head}\x1b[{PANE_ROWS};1H{}", lines(30));
+        assert_host_matches_pane(tag, data.as_bytes());
+    }
+    // A pair the pane refuses stays refused.
+    let data = format!("\x1b[23;24r\x1b[1;1Htop{}", lines(30));
+    assert_host_matches_pane("hs-invalid", data.as_bytes());
+}
+
+#[test]
+fn a_soft_reset_keeps_the_cursor() {
+    assert_host_matches_pane("hs-str-mid", b"\x1b[5;7Habc\x1b[!pdef");
+    assert_host_matches_pane(
+        "hs-str-sync",
+        b"\x1b[?2026h\x1b[5;7Habc\x1b[!pdef\x1b[?2026l",
+    );
 }

@@ -262,10 +262,13 @@ impl HostFilter {
         }
         match self.state {
             State::Ground => out.push(byte),
-            State::Escape => return self.after_escape(byte, out),
+            State::Escape => return self.after_escape(byte, target, out),
             State::Hash => {
                 self.release(byte, out);
                 self.state = State::Ground;
+                if byte == b'8' {
+                    set_region(target, out);
+                }
             }
             State::Csi => return self.csi(byte, target, out),
             State::LongCsi => {
@@ -321,7 +324,7 @@ impl HostFilter {
         self.held.push(byte);
     }
 
-    fn after_escape(&mut self, byte: u8, out: &mut Vec<u8>) -> Option<Step> {
+    fn after_escape(&mut self, byte: u8, target: Target, out: &mut Vec<u8>) -> Option<Step> {
         let text = |bel_ends| {
             State::Text(Text {
                 bel_ends,
@@ -352,6 +355,7 @@ impl HostFilter {
             b'c' => {
                 self.release(byte, out);
                 self.state = State::Ground;
+                set_region(target, out);
             }
             // A control runs and the escape goes on.
             0x00..=0x1f => self.held.push(byte),
@@ -376,8 +380,22 @@ impl HostFilter {
                     out.extend_from_slice(&controls);
                     return None;
                 }
+                match target.rows {
+                    Some(rows) if csi.marks.is_empty() && byte == b'r' => {
+                        let bottom = csi.param(1);
+                        if bottom == 0 || bottom > rows {
+                            let top = csi.param(0).max(1);
+                            out.extend_from_slice(&controls);
+                            out.extend_from_slice(format!("\x1b[{top};{rows}r").as_bytes());
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+                let soft_reset = csi.marks == b"!" && byte == b'p';
                 out.extend_from_slice(&held);
                 out.push(byte);
+                return soft_reset.then_some(Step::SoftReset);
             }
             _ => {
                 self.held.push(byte);
@@ -460,6 +478,13 @@ impl HostFilter {
             bel_ends: false,
             dropped,
         });
+    }
+}
+
+/// Keep the host's scroll region on the pane's rows.
+fn set_region(target: Target, out: &mut Vec<u8>) {
+    if let Some(rows) = target.rows {
+        out.extend_from_slice(format!("\x1b[1;{rows}r").as_bytes());
     }
 }
 
