@@ -26,6 +26,10 @@ const READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(unix)]
 const RESTART_CLAIM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Where the app wrapper hand-off carries this restart's record across the exec.
+#[cfg(target_os = "macos")]
+const RESTART_MARK_FD: std::os::fd::RawFd = 198;
+
 /// A daemon start refused because the saved state is unusable and could not be
 /// moved out of the way: serving would overwrite it.
 fn state_unmovable(from: &std::path::Path, reason: &str) -> std::io::Error {
@@ -146,6 +150,91 @@ fn running_state_dir(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Where a restart of `socket` names the state directory it is going to. The
+/// file stays behind: only a held lock makes it count.
+fn restart_marker(socket: &std::path::Path) -> std::path::PathBuf {
+    let mut name = socket.file_name().unwrap_or_default().to_os_string();
+    name.push(".restarting");
+    // A bare pipe name is no directory, and callers differ in theirs.
+    #[cfg(windows)]
+    if socket.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return std::env::temp_dir().join(name);
+    }
+    socket.with_file_name(name)
+}
+
+/// Record that a restart of `socket` is going to `dir`. The record is believed
+/// only while the returned file, or a copy a fork inherited, stays open. Best
+/// effort: without it, an overlapping restart learns the directory only from a
+/// daemon.
+fn mark_restart(socket: &std::path::Path, dir: &str) -> Option<std::fs::File> {
+    let marker = restart_marker(socket);
+    let tmp = marker.with_extension(format!("restarting-{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    // `create_new` never follows a link someone else left in a shared /tmp.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&tmp).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, dir.as_bytes())?;
+        // A Windows exclusive lock would forbid reading the record.
+        #[cfg(windows)]
+        file.lock_shared()?;
+        #[cfg(not(windows))]
+        file.lock()?;
+        std::fs::rename(&tmp, &marker)?;
+        Ok(file)
+    });
+    written
+        .inspect_err(|err| {
+            let _ = std::fs::remove_file(&tmp);
+            note!("par-mux: cannot write {}: {err}", marker.display());
+        })
+        .ok()
+}
+
+/// The directory a restart of `socket` recorded, if that restart is still
+/// running and the record is this user's own file.
+fn marked_restart(socket: &std::path::Path) -> Option<String> {
+    let marker = restart_marker(socket);
+    let meta = std::fs::symlink_metadata(&marker).ok()?;
+    #[cfg(unix)]
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    if std::os::unix::fs::MetadataExt::uid(&meta) != unsafe { libc::geteuid() } {
+        return None;
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(&marker).ok()?;
+    // A lock that succeeds means nobody holds the record any more. Shared
+    // where it can be, so that two readers never take each other for a writer.
+    #[cfg(windows)]
+    let unheld = file.try_lock().is_ok();
+    #[cfg(not(windows))]
+    let unheld = file.try_lock_shared().is_ok();
+    if unheld {
+        return None;
+    }
+    let mut dir = String::new();
+    std::io::Read::read_to_string(&mut file, &mut dir).ok()?;
+    Some(dir).filter(|dir| std::path::Path::new(dir).is_absolute())
+}
+
+/// Own the record handed over on [`RESTART_MARK_FD`], if there is one. It must
+/// not reach the panes, or it would stay believed. Call before anything else
+/// is opened.
+#[cfg(target_os = "macos")]
+fn handed_restart_mark() -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: F_SETFD only; it fails on a descriptor that is not open.
+    if unsafe { libc::fcntl(RESTART_MARK_FD, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return None;
+    }
+    // SAFETY: open, and nothing in this process owns it.
+    Some(unsafe { std::fs::File::from_raw_fd(RESTART_MARK_FD) })
 }
 
 /// The control socket beside a `<stem>.pane-%N.sock` hook-only endpoint.
@@ -581,6 +670,9 @@ struct DaemonLaunch {
     /// The pane whose own command ran this restart: it comes back as a shell,
     /// or the restore would run the restart again, forever.
     restore_pane: Option<u32>,
+    /// Keeps this restart's record believed until the daemon has bound or
+    /// this process is gone.
+    restart_mark: Option<std::fs::File>,
     /// The old daemon's environment, for a restart run in one of its panes.
     #[cfg(unix)]
     daemon_env: Option<Environment>,
@@ -623,7 +715,16 @@ pub(super) fn run_daemon(
             )));
         }
     }
+    #[cfg(target_os = "macos")]
+    let handed = cli
+        .par_mux_in_app_wrapper
+        .then(handed_restart_mark)
+        .flatten();
     let mut launch = DaemonLaunch::new(cli, path);
+    #[cfg(target_os = "macos")]
+    {
+        launch.restart_mark = handed;
+    }
     if launch.cli.stop || launch.cli.restart {
         // macOS: a launchd-managed daemon restarts through its job, not
         // stop-and-fork (the route below refuses nothing — it declines and
@@ -836,36 +937,52 @@ impl DaemonLaunch {
             #[cfg(unix)]
             handed_over: false,
             restore_pane: None,
+            restart_mark: None,
             #[cfg(unix)]
             daemon_env: None,
         }
     }
 
     /// `--restart` without a `--state-dir` of its own continues in the
-    /// running daemon's, or refuses while that daemon is still up.
-    fn adopt_running_state_dir(&mut self) -> std::io::Result<()> {
+    /// running daemon's, or refuses while that daemon is still up. With no
+    /// daemon answering it takes the directory of a restart in progress.
+    /// `false`: neither was there.
+    fn adopt_running_state_dir(&mut self) -> std::io::Result<bool> {
         if self.state_dir_pinned {
-            return Ok(());
+            return Ok(true);
         }
         let deadline = std::time::Instant::now() + STOP_DEADLINE;
-        let dir = running_state_dir(|| super::runners::daemon_state_dir(&self.path), deadline)
-            .map_err(|err| {
-                std::io::Error::other(format!(
-                    "not restarting: the daemon on {} did not say which state directory it \
+        let mut marked = false;
+        let ask = || {
+            let answer = super::runners::daemon_state_dir(&self.path)?;
+            Ok(answer.or_else(|| {
+                let dir = marked_restart(&self.path);
+                marked = dir.is_some();
+                dir
+            }))
+        };
+        let dir = running_state_dir(ask, deadline).map_err(|err| {
+            std::io::Error::other(format!(
+                "not restarting: the daemon on {} did not say which state directory it \
                  uses ({err}); pass --state-dir <DIR>",
-                    self.path.display()
-                ))
-            })?;
+                self.path.display()
+            ))
+        })?;
+        let answered = dir.is_some();
         let Some(dir) = dir.filter(|dir| !dir.is_empty()) else {
-            return Ok(());
+            return Ok(answered);
         };
         let dir = self.resolve_running_state_dir(dir)?;
-        note!("par-mux: keeping the running daemon's state directory {dir}");
+        if marked {
+            note!("par-mux: another restart is in progress; keeping its state directory {dir}");
+        } else {
+            note!("par-mux: keeping the running daemon's state directory {dir}");
+        }
         self.state_path =
             par_mux::mux::persist::state_file_in(std::path::Path::new(&dir), &self.path);
         self.eff.state_dir = dir;
         self.state_dir_pinned = true;
-        Ok(())
+        Ok(true)
     }
 
     /// An older daemon answers with the `--state-dir` as typed. A relative
@@ -942,11 +1059,26 @@ impl DaemonLaunch {
             // the running one is still up.
             probe_state_dir(&self.state_path)
                 .map_err(|err| state_prepare_error(&self.state_path, err))?;
-            // Nobody answered, but another restart's daemon may have bound since.
-            if !self.state_dir_pinned && par_mux::mux::connect_local_stream(&self.path).is_ok() {
-                self.adopt_running_state_dir()?;
-                probe_state_dir(&self.state_path)
-                    .map_err(|err| state_prepare_error(&self.state_path, err))?;
+            // Nobody answered, but another restart's daemon may have bound
+            // since. The stop below must not end a daemon nobody asked.
+            if !self.state_dir_pinned {
+                let deadline = std::time::Instant::now() + STOP_DEADLINE;
+                while !self.adopt_running_state_dir()?
+                    && par_mux::mux::connect_local_stream(&self.path).is_ok()
+                {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(std::io::Error::other(format!(
+                            "not restarting: the daemon on {} did not say which state \
+                             directory it uses; pass --state-dir <DIR>",
+                            self.path.display()
+                        )));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if self.state_dir_pinned {
+                    probe_state_dir(&self.state_path)
+                        .map_err(|err| state_prepare_error(&self.state_path, err))?;
+                }
             }
         }
         // PM-029: the fallback pid source for a stop refused at the reader
@@ -981,6 +1113,11 @@ impl DaemonLaunch {
             }
             None => None,
         };
+        // Before the stop: from then on an overlapping restart may find no
+        // daemon to ask.
+        if self.cli.restart && self.state_dir_pinned {
+            self.restart_mark = mark_restart(&self.path, &self.eff.state_dir);
+        }
         let stop = stop_daemon_within(&self.path, STOP_DEADLINE, &at_capacity);
         #[cfg(unix)]
         if let Some(report) = report {
@@ -1217,6 +1354,15 @@ impl DaemonLaunch {
                     if self.cli.restart {
                         self.leave_state_to_another_process();
                     }
+                    // The record stays believed until the wrapper's daemon
+                    // binds, so its descriptor goes through the exec.
+                    if let Some(mark) = &self.restart_mark {
+                        // SAFETY: dup2 of a descriptor this struct owns; the
+                        // copy stays open across the exec.
+                        unsafe {
+                            libc::dup2(std::os::fd::AsRawFd::as_raw_fd(mark), RESTART_MARK_FD)
+                        };
+                    }
                     let mut cmd = std::process::Command::new(&launcher);
                     cmd.args(self.app_handoff_args(std::env::args_os().skip(1)));
                     let err = std::os::unix::process::CommandExt::exec(&mut cmd);
@@ -1346,6 +1492,10 @@ impl DaemonLaunch {
         let pre_stamp = query_daemon_stamp(&self.path);
         if let Some(code) = self.stop_phase()? {
             return Ok(Some(code));
+        }
+        // A directory learned only during the stop is on no job command line.
+        if !pinned && !adopted && self.state_dir_pinned {
+            return Ok(None);
         }
         self.leave_state_to_another_process();
         note!("par-mux: restarting the launchd-managed daemon via job {job}");
@@ -2489,6 +2639,7 @@ mod detached_start_tests {
 
     fn launch() -> DaemonLaunch {
         DaemonLaunch {
+            restart_mark: None,
             cli: Cli::parse_from(["par-mux", "--no-attach"]),
             path: "/unused/pm-026.sock".into(),
             eff: config::resolve(&Default::default(), &Default::default()),
@@ -2937,6 +3088,27 @@ mod stop_daemon_tests {
         let err = mid_stop_connection_error(&gone, socket_id(&gone), soon(), err)
             .expect_err("an unrelated error propagates untouched");
         assert_eq!(err.to_string(), "unrelated");
+    }
+}
+
+#[cfg(test)]
+mod restart_marker_tests {
+    use super::{mark_restart, marked_restart, restart_marker};
+
+    /// A record nobody holds is a restart that ended: it never moves a later
+    /// restart away from the default directory.
+    #[test]
+    fn a_restart_record_counts_only_while_its_writer_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("m.sock");
+        let target = dir.path().to_string_lossy().into_owned();
+        assert_eq!(marked_restart(&socket), None);
+        let held = mark_restart(&socket, &target).expect("written");
+        assert_eq!(marked_restart(&socket), Some(target.clone()));
+        assert_eq!(marked_restart(&socket), Some(target));
+        drop(held);
+        assert!(restart_marker(&socket).exists());
+        assert_eq!(marked_restart(&socket), None);
     }
 }
 

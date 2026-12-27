@@ -344,6 +344,102 @@ fn a_pane_command_restart_survives_a_failed_final_save() {
     assert_eq!(shell_echo(&fixture, "%1", "shell"), "shell");
 }
 
+/// A restart with no `--state-dir` that starts while another restart has no
+/// daemon bound waits for that one's daemon and keeps its directory. The test
+/// holds the successor's state claim, which holds the gap open.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_during_another_restart_does_not_take_the_default_directory() {
+    let fixture = MuxFixture::new("gap");
+    let held = par_mux::mux::persist::acquire_state_lock(&fixture.state_path()).unwrap();
+    let _stop = StopOnDrop(&fixture);
+    let spawn_piped = |command: &mut Command| {
+        let mut child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawns");
+        let stderr = BufReader::new(child.stderr.take().expect("piped"));
+        (child, stderr)
+    };
+    // Reads until `text` or until the process closes its stderr.
+    fn read_until(stderr: &mut impl BufRead, text: &str) -> (bool, String) {
+        let mut seen = String::new();
+        loop {
+            let start = seen.len();
+            if stderr.read_line(&mut seen).expect("stderr") == 0 {
+                return (false, seen);
+            }
+            if seen[start..].contains(text) {
+                return (true, seen);
+            }
+        }
+    }
+
+    let (mut first, mut first_err) = spawn_piped(&mut restart(&fixture));
+    let (found, seen) = read_until(&mut first_err, "no daemon running");
+    assert!(found, "{seen}");
+
+    let mut command = par_mux(&fixture);
+    command
+        .args(["--restart", "--no-attach", "--keep-alive"])
+        .env_remove("XDG_STATE_HOME");
+    let (mut second, mut second_err) = spawn_piped(&mut command);
+    let (waiting, seen) = read_until(&mut second_err, "another restart is in progress");
+    assert!(
+        waiting,
+        "the second restart did not join the first: {:?}\n{seen}",
+        second.wait()
+    );
+
+    drop(held);
+    for (child, stderr) in [(&mut first, &mut first_err), (&mut second, &mut second_err)] {
+        let mut rest = String::new();
+        std::io::Read::read_to_string(stderr, &mut rest).expect("stderr");
+        let status = child.wait().expect("exits");
+        assert!(status.success(), "{status:?} {rest}");
+    }
+    let options = ok(&mut connect(&fixture), "show-options");
+    let expected = format!("state-dir={}", fixture.state_dir().display());
+    assert!(options.contains(&expected), "{options:?}");
+}
+
+/// An overlapping restart can find no daemon from the moment this one asks the
+/// daemon to go, so the record is there and held by then.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_records_its_state_directory_before_it_stops_the_daemon() {
+    let fixture = MuxFixture::new("rec");
+    let listener = std::os::unix::net::UnixListener::bind(fixture.socket()).expect("bind");
+    let _stop = StopOnDrop(&fixture);
+    let child = restart(&fixture)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    let (mut stream, _) = listener.accept().expect("accept");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().expect("clone"))
+        .read_line(&mut line)
+        .expect("read");
+    assert_eq!(line, "kill-server\n");
+    let mut marker = fixture.socket().as_os_str().to_os_string();
+    marker.push(".restarting");
+    let record = std::fs::File::open(&marker).expect("the record is written");
+    assert!(record.try_lock_shared().is_err(), "the record is held");
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("read"),
+        fixture.state_dir().display().to_string()
+    );
+    drop(listener);
+    std::fs::remove_file(fixture.socket()).expect("unlink");
+    stream.write_all(b"%end 0 0 0\n").expect("reply");
+    drop(stream);
+    let out = child.wait_with_output().expect("exits");
+    assert!(out.status.success(), "{out:?}");
+    assert!(record.try_lock_shared().is_ok(), "the record was let go");
+}
+
 /// Three restarts at once, four times over. `pinned` passes `--state-dir`;
 /// without it each call has to learn the directory from a daemon that another
 /// call may be stopping.
