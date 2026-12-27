@@ -4005,6 +4005,20 @@ fn title_pointer_and_badge_changes_are_broadcast() {
     let rt = runtime();
     let _entered = rt.enter();
     let (_dir, socket, _serving, mut control, pane) = daemon();
+    // Some default shells put the title in the prompt (Debian's bash does),
+    // which replaces the one this test sets.
+    control
+        .send(&format!(
+            "respawn-pane -k -t {pane} sh -c 'echo PLAIN-SH; exec sh'"
+        ))
+        .expect("respawn");
+    wait("the plain shell", || {
+        let text = control
+            .send(&format!("capture-pane -t {pane}"))
+            .expect("capture")
+            .concat();
+        (!text.contains("PLAIN-SH")).then_some(text)
+    });
     let server = streaming(&socket);
     let session = mirror(&server, &pane);
     let mut updates = session.broadcast_tx.subscribe();
