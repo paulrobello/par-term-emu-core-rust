@@ -2,7 +2,7 @@
 
 Comprehensive internal architecture documentation for par-term-emu-core-rust, a high-performance terminal emulator library written in Rust with Python bindings.
 
-> **Last verified against v0.103.0 (2026-12-25).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary. The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
+> **Last verified against v0.104.0 (2026-12-27).** That pass covered the crate layout, the module lists, the dependency lists, and the CI summary, starting from what changed since v0.103.0 (the CI workflow did not). The banner is refreshed in a batch at each release cut, so between cuts it can trail the tree by a release; `make release-check` fails when it trails by more than one (DOC-003). Struct layouts, module lists, and file counts drift quickly; where a section could go stale, prefer the runnable commands given over hard-coded numbers.
 
 ## Table of Contents
 
@@ -183,18 +183,18 @@ When terminal width changes, only the visible screen is reflowed; scrollback lin
 - **The cursor follows its text** (`Grid::resize_with_cursor`): after a width change it sits on the same column of the same logical line, the saved cursor likewise when it was saved on the primary screen, or on the first row when the reflow pushed its own row into the scrollback. In a height-only shrink the cursor and the saved cursor move up with the rows that leave.
 - **The alternate screen is never reflowed** (`Grid::resize_without_reflow`): each row is truncated or padded in place, and row positions are kept unless a shorter screen would cut off the cursor's row, matching xterm. A full-screen TUI (ratatui, curses) redraws the alt screen itself on SIGWINCH, often only the cells it believes changed — reflowing those cells would leave them unrepainted and the layout scrambled.
 
-The grid uses a flat Vec for the visible screen and one boxed row per scrollback line. Every field is `pub(in crate::grid)`, so only the grid's own submodules touch them:
+The grid uses one boxed row per visible screen line and per scrollback line. Every field is `pub(in crate::grid)`, so only the grid's own submodules touch them:
 
 ```rust
 pub struct Grid {
     cols: usize,
     rows: usize,
-    cells: Vec<Cell>,              // Row-major order (visible screen)
-    scrollback_rows: Vec<Box<[Cell]>>, // Per-line scrollback, oldest first
+    screen: Vec<Box<[Cell]>>,      // Visible screen, top row first
+    scrollback_rows: VecDeque<Box<[Cell]>>, // Per-line scrollback, oldest first
     scrollback_lines: usize,       // Current scrollback count
     max_scrollback: usize,
     wrapped: Vec<bool>,            // Line wrap tracking
-    scrollback_wrapped: Vec<bool>, // Scrollback wrap tracking
+    scrollback_wrapped: VecDeque<bool>, // Scrollback wrap tracking
     zones: Vec<Zone>,              // Semantic zones
     evicted_zones: Vec<Zone>,      // Zones evicted from scrollback
     total_lines_scrolled: usize,   // Lifetime scroll count
@@ -203,6 +203,7 @@ pub struct Grid {
     scroll_ops: VecDeque<ScrollOp>, // Recorded scroll ops since the last invalidation (ENH-038)
     scroll_epoch: u64,             // Full-redraw floor (ENH-038)
     gen: u64,                      // Monotonic damage counter
+    // ...and bookkeeping fields; see grid/mod.rs
 }
 ```
 
@@ -240,6 +241,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - `recording.rs` - Session recording
 - `replay.rs` - Recording playback (Instant Replay)
 - `replay_snapshot.rs` - Snapshot capture used by replay
+- `respawn.rs` - What a new program on the same terminal does not inherit (unfinished sequences and synchronized updates)
 - `screen.rs` - Screen buffer management
 - `search.rs` - Text search functionality
 - `semantic_snapshot.rs` - Semantic (prompt/command/output) snapshot capture
@@ -274,6 +276,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - `kitty/` - Kitty graphics protocol: `mod.rs` (`KittyParser`), `parse.rs` (chunk accumulation, key/value parsing, payload assembly), `dispatch.rs` (delete/placement/transmit/frame/animation commands), `decode.rs` (transmission media with filesystem safety gates, pixel formats)
   - `iterm.rs` - iTerm2 inline images implementation
   - `placeholder.rs` - Placeholder character management
+  - `relative.rs` - Relative Kitty placements: a child is placed from, moved with and deleted with its parent
   - `frames.rs` - Kitty animation frames as the protocol defines them (frame 1 is the image; `a=f` with `r=N` composes on top)
   - `snapshot.rs` - Lock-light graphics capture (ARC-004 remainder): reads a terminal's graphics for a screenshot or export under one short capture instead of holding the lock for the whole render
   - `serialization.rs` - Graphics state serialization (snapshots/replay)
@@ -309,13 +312,13 @@ The main terminal emulator that ties everything together, organized into submodu
 **Multiplexer Daemon** (`crates/par-mux/src/mux/`, binary `crates/par-mux/src/bin/par_mux/`; the `par-mux` workspace member, re-exported by the root as `par_term_emu_core_rust::mux` behind the Rust `mux` feature)
 - A tmux-control-mode multiplexer: owns PTY-backed panes in a workspace/session/window/pane tree (workspaces are the first-class level above sessions; a workspace dies with its last session) and serves the control protocol over a local socket, with an agent layer (state hook reports, scrape tier, session resume) on top
 - Control plane:
-  - `server/` - the socket server: `mod.rs` (accept loop, one writer thread per client), `protocol.rs` (bounded line reads, eviction-aware writes, reply classification), `client.rs` (per-client registration and the read-dispatch-reply loop), `broadcast.rs` (client fan-out, pane output wiring, layout/exit replays), `reap.rs` (dead-pane reaping), `endpoint.rs` (hook-only per-pane endpoints, ENH-039)
+  - `server/` - the socket server: `mod.rs` (accept loop, one writer thread per client), `protocol.rs` (bounded line reads, eviction-aware writes, reply classification), `client.rs` (per-client registration and the read-dispatch-reply loop), `broadcast.rs` (client fan-out, pane output wiring, layout/exit replays), `reap.rs` (dead-pane reaping), `endpoint.rs` (hook-only per-pane endpoints, ENH-039), `admission.rs` (the optional connection limit), `wake.rs` (what lets the accept loop block instead of polling, and the shutdown signal), `accept.rs` (the Windows accept thread)
   - `command/` - control-command parsing (`parse_command` → `MuxCommand`), one file per verb group: `sessions.rs`, `windows.rs`, `panes.rs`, `keys.rs`, `buffers.rs`, `agents.rs`, `streams.rs`, `worktrees.rs`, `layouts.rs` (named layouts), `uploads.rs` (client file uploads); the `mutates()` persistence rule lives in `mod.rs`
   - `dispatch/` - private per-command handlers, one file per group (`sessions.rs`, `windows.rs`, `panes.rs`, `buffers.rs`, `agents.rs`, `worktrees.rs`, `layouts.rs`, `uploads.rs`, `client.rs`) plus the shared post-dispatch tail in `mod.rs`; the groups' unit tests sit beside them (`agents_tests.rs`, `worktrees/`); reached only through `server`
   - `emit.rs` (wire lines and `%`-notifications), `ids.rs` (`$N`/`@N`/`%N` ids and allocation), `ipc.rs` (Unix socket / Windows named pipe transport) plus `ipc/rows.rs` (typed reply rows for the fixed-shape listings, shared by the daemon's emitters and the clients that parse them, ARC-130), `handshake.rs` (the connect-time daemon version/feature exchange shared by every control client, including the attach client and the streamer's `MuxSessionFactory`), `client.rs` (`MuxClient`), `discovery.rs` (in `agent/`, registry of running daemons plus a stale-entry probe), `config/` (daemon/client settings, TOML parsing, reload reporting, chords; `<config dir>/par-mux/config.toml`)
 - State:
   - `tree/` - the session/window/pane tree, the server's single source of truth: `mod.rs` (types and lookups), `lock.rs` (ARC-005: the scoped tree-lock handle over the daemon's one global mutex; the `mux-lock-sites-check` gate bounds new raw lock sites), `lifecycle.rs` (creation, respawn, renames, session environment, kill cascades), `layout_ops.rs` (splits, selection, zoom, moves, resizes, and the `mutate_layout` choke point, ARC-090), `worktrees.rs` (git-worktree workspace grouping, derived from each link's repo key)
-  - `layout.rs` (a window's binary split tree and its geometry), `pane/` (PTY panes + env contract: `mod.rs`, `state.rs`, `lifecycle.rs`, `output.rs`, `snapshot.rs`, `error.rs`), `persist.rs` (save format, quarantine, restore, and the named-layout store), `uploads.rs` (bounded staging for client file uploads: `upload-commit` materializes the bytes under one staging directory and bracket-pastes the file's path into the target pane)
+  - `layout.rs` (a window's binary split tree and its geometry), `pane/` (PTY panes + env contract: `mod.rs`, `state.rs`, `lifecycle.rs`, `output.rs`, `snapshot.rs`, `error.rs`, `exit_wait.rs` (Windows process-exit wait)), `persist.rs` (save format, quarantine, restore, and the named-layout store), `uploads.rs` (bounded staging for client file uploads: `upload-commit` materializes the bytes under one staging directory and bracket-pastes the file's path into the target pane)
 - Agent layer: `hooks/` (hook-report grammar: `mod.rs` dispatch, `report.rs`, `telemetry.rs`, `seen.rs` (derived `done` state), `release.rs`), `scrape/` (fallback state tier, patterns in `patterns/*.toml`: `source.rs`, `matcher.rs`, `tick.rs`), `integrations/` (the agent-state integrations: claude/codex/grok/muse session hooks merged into config-entry agents' settings files without disturbing user bytes, config-entry hooks for droid/copilot/cursor/qwen/qodercli/devin/kimi/mastracode/agy, plus the pi/omp extension files — installed by the `--install-agent-*`/`--heal-agent-hooks` one-shot flags; compiled only with `mux-bin`), `skill_installer.rs` (`--install-skill` writes the SKILL.md embedded from `crates/par-mux/skills/par-mux/`; compiled only with `mux-bin`), and the `agent/` directory (ARC-008): ten files that stay at their published module paths through `#[path]` declarations in `mux/mod.rs` — `agent_resume.rs` (session resume for hook-reported agents), `discovery.rs` (registry of running daemons plus a stale-entry probe), `doctor.rs` (the macOS responsible-process attribution check behind the `doctor` control verb), `foreground.rs` (process-table snapshot for `pane-info cmd=` and hook-claim liveness), `git_status.rs` (the sidebar git badge's daemon-side resolver: one background `git status -sb` read per displayed chain, served from cache so the reply path never spawns git), `host_probe.rs` (30 s disk and git host-telemetry sweep, hardened git), `machine_config.rs` (saved machines: SSH profiles under `[machines.<label>]` and the ssh invocation a `--machine` relay runs; credentials never enter the file), `plugins.rs` (the plugin tier: manifests under `<state-dir>/par-mux/plugins/<name>/` whose hooks run shell commands when the daemon emits matching control notifications), `win_resume.rs` (Windows resume transport), `worktree.rs` (git plumbing for the `worktree-*` control commands: argv-only git runs, no shell)
 - Daemon services and client configuration:
   - `events.rs` - the durable pane lifecycle event ring (pushed notifications are lossy by design; the ring is not)
@@ -326,6 +329,10 @@ The main terminal emulator that ties everything together, organized into submodu
   - `shutdown_inhibit.rs` - logind shutdown inhibitor (Linux, `shutdown-inhibit` feature): holds a delay lock and requests an immediate state save when logind announces `PrepareForShutdown`
   - `theme.rs` - render-mode color themes (`[client] theme` / `theme-dark` / `theme-light`): built-in presets resolved to the colors the attach chrome paints with
   - `popup.rs` - the `[[client.popup]]` config shape, its validation, and the floating box geometry (the attach renderer's overlay lives in `attach/render/popup.rs`)
+  - `allocator.rs` - the daemon's glibc allocator settings
+  - `background.rs` - the alarm clock the idle background workers sleep on
+  - `subprocess.rs` - piped subprocess reads that end when the child exits
+  - `json_strict.rs` - duplicate-key-rejecting JSON parsing for hook frames
   - `fd_reserve.rs` - the file-descriptor reserve that keeps the accept loop alive under a low `RLIMIT_NOFILE`
   - `host_reset.rs` - what par-mux writes to a terminal to take back the modes a pane turned on there
   - `test_wait.rs` - load-independent test waits shared by the lib's unit tests and the `tests/` integration suites (test-only, never part of the published API)
@@ -360,7 +367,7 @@ The main terminal emulator that ties everything together, organized into submodu
 - **WebSocket-based terminal streaming with Protocol Buffers**
 - **Submodules**:
   - `mod.rs` - Core streaming types
-  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`), `page_session.rs` (the page-login session cookie for the WebSocket under HTTP Basic Auth), `busy_ids.rs` (session ids whose teardown is still pending), `stall.rs` (ends a connection whose socket makes no progress), `verify.rs` (password verification off the runtime workers, a bounded number at a time)
+  - `server/` - Axum-based WebSocket server with TLS support (ARC-003 split): `mod.rs` (`StreamingServer`), `http.rs` (WS accept config, API auth middleware, origin/CORS checks, security headers, route handlers), `listen.rs` (HTTP/HTTPS app and WebSocket-only accept loops), `ws_session.rs` (one client's handshake follow-up, session binding, and run loop), `messages.rs` (per-message client handlers, including subscription filtering), `sessions.rs` (admission counting, broadcasts, session resolution, idle reaper), `send.rs` (the `send_*` broadcast API embedders call, and `shutdown`), `page_session.rs` (the page-login session cookie for the WebSocket under HTTP Basic Auth), `busy_ids.rs` (session ids whose teardown is still pending), `stall.rs` (ends a connection whose socket makes no progress), `http2_idle.rs` (closes an HTTP/2 connection that is idle or whose response the client stops taking), `verify.rs` (password verification off the runtime workers, a bounded number at a time)
   - `config.rs` - `StreamingConfig` and TLS/auth configuration (ARC-004)
   - `session.rs` - Multi-session lifecycle management and idle-session reaping (ARC-004); `build_connect_message()` assembles `Connected`
   - `rate_limit.rs` - Per-session input rate limiting (ARC-004)
@@ -432,7 +439,7 @@ The main terminal emulator that ties everything together, organized into submodu
   - Pane output management
 
 **PTY Support**
-- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `sync_timer.rs` (wakes the release of an overdue synchronized update), `coprocess.rs` (forwarding to `CoprocessManager`), `tests.rs` (PTY unit tests)
+- `pty_session/` - PTY session management with portable-pty, split by concern (ARC-003): `mod.rs` (`PtySession`), `reader.rs` (the output reader thread), `io.rs` (output callbacks, input writes, the cloneable input handle mux uses, resize, SIGWINCH), `lifecycle.rs` (environment, spawn, process state, teardown), `preflight.rs` (on Unix, refuses a spawn whose `exec` is certain to fail), `query.rs` (terminal access, text export, screenshots, geometry), `updates.rs` (update generation counter and its waiters), `sync_timer.rs` (wakes the release of an overdue synchronized update), `coprocess.rs` (forwarding to `CoprocessManager`), `tests.rs` (PTY unit tests)
 - `pty_error.rs` - PTY-specific error types
 - `badge.rs` - iTerm2 OSC 1337 SetBadgeFormat parsing and badge format evaluation
 
@@ -1093,7 +1100,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `serde` + `serde_json` + `serde_yaml_ng` - Serialization support
 - `parking_lot` - Locks without poisoning (the PTY session's `RwLock<Terminal>`, the mux tree)
 - `log` - Logging facade
-- `lru`, `memchr`, `percent-encoding`, `smallvec`, `unicode-normalization`, `unicode-segmentation`, `url` - General-purpose helpers: LRU caches, fast substring search, URL parsing and percent-encoding, small-vector spill, and the Unicode segmentation/normalization behind the grapheme, width, and normalization config modules
+- `lru`, `memchr`, `percent-encoding`, `smallvec`, `unicode-normalization`, `url` - General-purpose helpers: LRU caches, fast substring search, URL parsing and percent-encoding, small-vector spill, and the Unicode normalization behind the normalization config module
 
 **Screenshot/rendering support:**
 - `image` - Image encoding/decoding (BMP, GIF, ICO, JPEG, PNG, PNM, QOI, TGA, TIFF, WebP)
@@ -1109,6 +1116,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `uuid` - UUID generation with v4 and serde support
 - `clap` - CLI parsing with derive feature (binary-only, via `streaming-bin`)
 - `anyhow` - Error handling (binary-only, via `streaming-bin`)
+- `shell-words` - Splits a `--preset` command into its arguments (binary-only, via `streaming-bin`)
 - `tracing` + `tracing-subscriber` - Logging (binary-only, via `streaming-bin`)
 - `reqwest` - HTTP client with rustls-tls, for frontend downloads (binary-only, via `streaming-bin`)
 - `flate2` + `tar` - zlib/gzip decompression for archive extraction (`tar` is binary-only, via `streaming-bin`) and Kitty graphics `o=z` payload decompression (core member)
@@ -1130,6 +1138,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `toml` + `dirs` - Config file and per-user directories (`mux`)
 - `toml_edit` - Comment-preserving in-place `config.toml` edits (`mux-bin`, `attach`)
 - `crossbeam-channel` - The daemon tick's click wake instead of riding out the poll remainder (`mux`)
+- `unicode-segmentation` - Grapheme boundaries in the attach client and popup titles
 - `jsonc-parser` - Lenient JSONC parsing for the agent-settings files the `integrations/` installers merge into (`mux-bin`)
 - `clap` + `clap_complete` - Daemon CLI and shell-completion generation (`mux-bin`)
 - `nix` (Unix) and `widestring` + `windows-sys` (Windows) - Platform process and terminal calls (`mux`)
@@ -1142,6 +1151,7 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `criterion` - Benchmarks (`make bench`)
 - `proptest` - Property-based testing framework
 - `tempfile` - Temporary file management for tests
+- `minisign` - Signs throwaway release artifacts in the self-update tests
 
 **Platform-specific:**
 - `libc` - Unix system calls (Unix only)
@@ -1162,6 +1172,8 @@ The lists below cover the workspace as a whole. The terminal-side crates (`vte`,
 - `pytest-timeout` - Test timeout protection (5-second default)
 - `pytest-asyncio` - Async test support
 - `pytest-cov` - Coverage reporting
+- `websockets` - Client for the streaming tests
+- `rich` - Terminal output in the development environment
 
 **Code quality:**
 - `ruff` - Linting and formatting

@@ -7,15 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.104.0] - 2026-12-27
+
 ### Breaking
 - par-mux on Windows: `mux::LocalStream` is now a par-mux type, not a
   re-export of `interprocess::local_socket::Stream`. It keeps the same read,
-  write, clone, timeout and peer-credential methods.
+  write, clone, timeout and peer-credential methods. (`622b373`)
 - Rust: `GraphicsError` gains `KittyParent` and `StreamingError` gains
   `SpawnFailed`, which breaks exhaustive matches. Add an arm or a wildcard.
+  (`bd36965`, `fa17c54`)
 - PTY: `spawn` fails for a missing or non-executable `#!` interpreter (on Linux
   also one further down a chain of `#!` scripts) and for oversized arguments,
-  where it used to report success. Handle the error from `spawn`.
+  where it used to report success. Handle the error from `spawn`. (`5abe87a`,
+  `d2cc301`, `9f85c71`)
 - Scrolls, inserted lines and characters, and deleted lines and characters fill
   the new blank cells with the current SGR background, as tmux does, where they
   used the default background. This covers LF, IND, NEL and autowrap scrolling
@@ -24,32 +28,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   apply to scroll. Embedders that read cells see different background values.
   Only the background is taken, and after `SGR 0` or `SGR 49` the new cells are
   default cells. Unlike tmux, a row an autowrap scrolls in takes the background
-  too.
+  too. (`4afea62`)
 - The semantic snapshot's `scrollback_text` is oldest line first, with wrapped
-  lines joined. It was newest first.
+  lines joined. It was newest first. (`2a12452`)
 - RIS and `reset()` restore the default tab stops, DECSTR leaves the cursor
   where it is, and modes 47 and 1047 share one cursor between the two screens.
+  (`3cc7e75`, `9632bb3`, `0295bb6`)
 - `par-term-streamer`: `--allowed-origins '*'` with `--enable-http` is refused
   with an error that asks for each origin by name. It used to panic at startup.
+  (`a0b7b0d`)
 - Streaming: `--csp-connect-origins` entries that name no host are refused at
   startup: a bare `*`, underscores, empty labels and malformed IPv6 literals.
-  Name each host, or use a `*.` subdomain wildcard.
+  Name each host, or use a `*.` subdomain wildcard. (`d7ca943`)
 - par-mux on Unix: killing a pane, and stopping the daemon, ends the pane's whole
   process group, a `nohup` child in it included. A job an interactive shell put in its
   own group survives. Start anything that must outlive the pane in its own
-  session.
+  session. (`4cf7146`)
 - par-mux: `send-keys` consumes a leading unquoted `--` as the end of the flags,
   and without `-l`, `-H` or `--` refuses a leading `-N`, `-X`, `-R`, `-K`, `-F`,
   `-M` or `-c`. Both used to be typed into the pane: send them with `-l`.
+  (`1c946a8`)
 - Shell integration stays off under any `TERM` starting with `screen` or `tmux`,
   such as `screen-256color`, unless
-  `ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX` is set.
+  `ITERM_ENABLE_SHELL_INTEGRATION_WITH_TMUX` is set. (`3bfaf00`, `91417e3`,
+  `0f6904e`)
 - par-mux: a saved state with colliding ids or a session in no workspace is
   quarantined instead of loaded, and the daemon restores the last good copy if
-  there is one.
+  there is one. (`0c2c15e`)
 - par-mux: a config path that is not a regular file or a character device, such
   as a pipe, is no longer read. A start uses the defaults with a warning, and
-  `reload-config` reports an error. Use a regular file.
+  `reload-config` reports an error. Use a regular file. (`a2a863d`)
 
 ### Security
 - Streaming: the HTTP and HTTPS listeners close a connection that has not
@@ -57,34 +65,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also close an HTTP/2 connection with no request in flight for 10 s. Any HTTP
   or HTTPS connection, HTTP/1.1 or HTTP/2, is also closed, whole, when the
   client stops taking a response for the send-stall limit (at most 60 s). A WSS
-  dial over the client cap is refused inside TLS.
+  dial over the client cap is refused inside TLS. (`4254209`, `c07236b`,
+  `494a149`, `2f7c791`, `8a2401d`, `0d1c7a6`)
 - Streaming: a WebSocket close by the server reads pending input away first, for
-  at most 1 s, so the client receives the close code.
+  at most 1 s, so the client receives the close code. (`c202547`, `0b0ca16`)
 - Streaming: a viewer's keepalive deadline is extended while output it has not
   acknowledged is in flight (one second per 64 KiB, at most 60 s), so a slow
   viewer that is still reading is not closed. A dead viewer with much unread
-  output can hold its slot up to 60 s longer.
+  output can hold its slot up to 60 s longer. (`9fa2101`)
 - Streaming: the loopback `Host` guard also applies to HTTP/2 requests, invalid
   `pane-` and `workspace-` session ids are refused instead of resolving to a
   default, and `--allowed-origins` entries are normalised. The page is now
-  served to the hosts of listed origins.
+  served to the hosts of listed origins. (`686a7d7`, `0b70206`, `4445797`,
+  `0000cfe`)
 - Streaming: the `Authorization` scheme is matched without case, non-ASCII API
   keys work, a `{SCHEME}` password value used as clear text logs a warning,
   control bytes in option values are escaped in output, and the startup terminal
-  size is held to the client limits.
+  size is held to the client limits. (`91a3495`, `37936fd`, `e67a541`,
+  `e08d95a`, `fb71347`)
 - A 16 KiB read of REP sequences or declared-size Sixels holds the terminal lock
   for far less time. REP's cap now counts cells: one sequence writes at most a
   screenful, the sequences of one read at most four screenfuls between them, and
-  past that each fills at most a row.
+  past that each fills at most a row. (`a8f1e7b`, `aa0d472`, `4de4b7f`)
 - `export_html` keeps colors and attributes and links only `http`, `https` and
-  `mailto`. SVG screenshots no longer contain concealed text.
-- `133;C` options are no longer reported as the command.
-- The PTY spawn log redacts secret assignments that follow a comma.
+  `mailto`. SVG screenshots no longer contain concealed text. (`d148000`,
+  `c9b3957`)
+- `133;C` options are no longer reported as the command. (`6d8a25e`)
+- The PTY spawn log redacts secret assignments that follow a comma. (`4639750`,
+  `1cca390`)
 - par-mux attach: a pipe at the config or client-state path no longer hangs it,
-  and `pane-hyperlinks = false` stays in force after a host resize.
+  and `pane-hyperlinks = false` stays in force after a host resize. (`261a292`,
+  `b29f63a`)
 - Web terminal: huge repeat, scroll, line and tab counts no longer freeze the
   page, refused sessions back off to 5 s, and the page no longer answers color
-  queries sent with a color set.
+  queries sent with a color set. (`445a916`, `c59dfc1`, `4f7b1df`, `c5279d1`)
 
 ### Changed
 - Building from source needs Rust 1.101 (was 1.100.1).
@@ -95,76 +109,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `typescript-eslint` does not accept 6.1 or later yet.
 - Streaming: a refused viewer is told `session is full`, `session limit reached`
   or `the session's command could not be started` where that is the reason, and
-  a server shutdown closes viewers with status 1001.
+  a server shutdown closes viewers with status 1001. (`1533222`, `bd36965`,
+  `0266846`)
 - Streaming: a `--preset` command takes arguments, and `--macro-file` playback
   uses the recorded environment variables, except those that change what the
   loader or shell runs, and the recorded terminal size when no size is given.
+  (`4b4b28c`, `880bf63`)
 - par-mux attach sends no Kitty graphics query under tmux or screen, so it draws
-  no images there.
+  no images there. (`bb05f86`, `af46951`)
 - par-mux: `load-layout` changes nothing when a stored pane cannot start beside
   live ones, `--restart` refuses an unusable state directory without stopping
   the daemon, and `--list-servers`, `--help` and `--version` exit 2 when their
-  output cannot be written.
+  output cannot be written. (`d23a218`, `014d339`, `9a04ad0`)
 - OSC 110-112 with no host color configured restore a new terminal's default
   colors, so embedders read named colors instead of fixed RGB values.
+  (`3672bdf`)
 - Screen replays carry the hidden alternate screen, so they are larger after a
-  full-screen program.
+  full-screen program. (`ac0b14a`)
 - Python `StreamingServer`: when the server's output queue is full, the
   terminal's output waits for it instead of being dropped. `send_output` still
-  raises on a full queue.
+  raises on a full queue. (`94f4f62`)
 
 ### Added
-- HPR (`CSI n a`) and VPR (`CSI n e`).
+- HPR (`CSI n a`) and VPR (`CSI n e`). (`7fd7f8e`)
 - Kitty relative placements: a child is placed from, moves with and is deleted
   with its parent, with `ENOPARENT`, `ECYCLE` and `ETOODEEP` replies. A virtual
-  placement that names a parent answers `EINVAL`.
+  placement that names a parent answers `EINVAL`. (`fa17c54`, `d700af7`)
 - Rust: `Terminal::render_snapshot_for`, `TerminalGraphic::visible_rgba` (the
   pixels of an image that the screen shows), and `keyboard()` on par-mux's
-  `StreamReader` and `StreamDecoder`.
-- par-mux: `status` and `show-options` report a failed state save.
+  `StreamReader` and `StreamDecoder`. (`b1bdc0e`, `b4660eb`, `54ea7b7`)
+- par-mux: `status` and `show-options` report a failed state save. (`bef1fc7`)
 
 ### Fixed
 - par-mux attach: a status-row message raised while another is showing is shown
-  for its full time.
+  for its full time. (`07d4bc1`)
 - par-mux on Windows: one peer that stopped reading could keep every later
   closed connection open, so their other ends never saw end of file. A
   connection now closes at once, and what it already sent stays readable.
+  (`622b373`, `7e90e88`)
 - par-mux on Windows: `pane-info` could hang for good, spinning a daemon
   thread, when a pane's process reused the pid of one of the daemon's dead
-  ancestors.
+  ancestors. (`a1d43c8`)
 - par-mux on Windows: a control client that was dropped stayed attached to a
-  quiet daemon and kept its size claim.
+  quiet daemon and kept its size claim. (`3d0a7cf`)
 - `par-term-streamer`: a burst of more than 256 input messages no longer loses
   input. The input queue is limited by size only (4 MiB per session), and a
   client whose input is dropped past that gets an `error` message with code
   `input_dropped`, at most one per second. Before, it was told nothing.
+  (`5e55750`)
 - Text: zero-width characters such as vowel signs, ZWNJ and tag characters are
   kept, an emoji after a ZWJ sequence takes its own cell, and a flag at the line
   end wraps whole. The screen replay keeps narrow emoji and regional indicators
-  narrow in history too.
+  narrow in history too. (`f807909`, `053aa39`, `bd8ebbb`, `4e34723`, `e470f79`)
 - A width change keeps colored blanks and marks at the end of a line, adds no
   spaces inside wrapped wide-character text, and leaves a cursor or saved cursor
-  after a full line waiting to wrap. Erases, line edits, region scrolls and
-  rectangle operations no longer leave lines joined to replaced rows, and
-  neither does a line feed or SU in a scroll region.
+  after a full line waiting to wrap. Text exports add no space where a wide
+  character wrapped. Erases, line edits, region scrolls and rectangle operations
+  no longer leave lines joined to replaced rows, and neither does a line feed or
+  SU in a scroll region. (`d7ecc05`, `17c7861`, `209fa9e`, `b112f67`, `0784cf9`,
+  `2b7ac2f`, `beb83f4`, `df465db`)
 - A resize keeps existing tab stops, and edits after a shrink are reported as
-  damage again.
+  damage again. (`c7188f1`, `d08dd07`)
 - Rectangle operations read an empty or zero bottom or right bound as the last
   line or column. `133;C` keeps any number of semicolons, decodes `cmdline_url=`
   and `cmdline=`, and empty text clears the command. A finished command no
   longer names later prompt, command and output marks. tmux control mode is
-  detected however reads are split.
+  detected however reads are split. (`1a74a9d`, `f053bfb`, `84f9f22`, `6d8a25e`,
+  `47e16fa`, `08f713a`, `bd03235`)
 - Images: Sixel and iTerm2 images advance the cursor as Kitty placements do.
   Images are dropped with lines lost to scroll-down, a resize or an absent
   scrollback, move with IL, DL and history reflow, stay beside their text when a
   width change rewraps it (lines above an image scroll into history to keep it
   on screen), cross between screen and history with their lines on a resize, and
-  no longer slow down scrolling.
+  no longer slow down scrolling. (`221c6ac`, `4e7abf9`, `f0c4ccb`, `47d69b4`,
+  `94d9e1b`, `1f51afd`, `5071955`, `d9b4d6e`, `0710f38`, `fa1952b`, `9f939a4`)
 - `include_scrollback` screenshots include the history; the flag was ignored.
   Screenshots no longer draw image rows cut at a scroll region's top margin or,
   without history, scrolled off the screen, and they draw a Kitty placement's
   source crop. SVG draws cell backgrounds and reverse video. A default
   screenshot no longer copies the scrollback under the terminal lock.
+  (`b1bdc0e`, `68363da`, `960c562`, `c9b3957`)
 - Shell integration: bash no longer exits under `set -eu`, works in POSIX mode
   and with `promptvars` or history off, marks `( )` commands before their output
   (bash 4.4 and newer), and reports each exit status once. zsh marks survive
@@ -173,46 +197,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `install.sh` follows `XDG_CONFIG_HOME` for fish and adds its block once. No
   shell reports an error without `hostname` or a finished command before its
   first prompt, bash leaves `PROMPT_COMMAND` text as it was, and its
-  `precmd`/`preexec` hooks see the real exit status.
+  `precmd`/`preexec` hooks see the real exit status. (`3bfaf00`, `f4eed99`,
+  `91417e3`, `21ba071`, `0f6904e`, `d9f0650`, `3659a00`)
 - par-mux: `new-window -t` accepts window names and pane titles. `--restart`
   keeps a relative state directory, and run inside one of the daemon's panes no
   longer leaves no daemon running (with `--foreground` it is refused there
   before anything stops). Endpoint remnants are swept before a restore, an
   unanswered pane count shows `?`, and a pane judged dead while its program runs
-  is logged.
+  is logged. (`c56d0cf`, `d6b33ec`, `fe56a21`, `0323c55`, `0b6ee9f`, `8d9f4a2`,
+  `4dfc050`, `b46a111`, `cb4cc97`)
 - par-mux attach: the passthrough status row no longer interrupts a pane's
   sequences or overwrites its saved cursor, switching panes or re-attaching
   keeps keyboard state, returning to a pane restores its title, palette and
   pointer, and split host replies are no longer typed into panes. The popup
-  takes its pane's keyboard state.
+  takes its pane's keyboard state. (`aeb727b`, `87cff16`, `5b9e6d8`, `a0ce106`,
+  `bf24120`, `948592f`, `54ea7b7`)
 - Web terminal: screens over 1 MiB are shown, session-end and error notices
   follow the output before them, and the page loads when site storage is blocked
-  or full.
-- C: `terminal_core.h` compiles as strict C++.
+  or full. (`875011b`, `776015a`, `dd5a696`, `a9890ec`)
+- C: `terminal_core.h` compiles as strict C++. (`4c691a4`)
 - PTY: `wait_for_text` keeps its timeout under continuous output and finds
   wrapped or multi-line text in history. Ctrl-C interrupts a blocked `write`, a
   respawn no longer continues an unfinished escape sequence, and `get_line`
   reads the alternate screen while it is shown. With SIGCHLD ignored, `wait`,
   `try_wait` and `kill` succeed, with exit code 0. Stopping a coprocess that
-  something else already reaped no longer signals its process id.
+  something else already reaped no longer signals its process id. (`940fc27`,
+  `1584257`, `4fa84d5`, `28e77ca`, `016b66e`, `6f9cd1c`, `617d305`, `2fa6bdd`)
 - PTY on macOS: opening a terminal could fail with error -6 when several were
   opened at the same moment. It is now tried up to 10 times, and any other error
-  is still reported at once.
+  is still reported at once. (`395f504`)
 - PTY: `read_coprocess_errors` reports dropped output, a coprocess thread that
   cannot start is an error, a manual flush wakes waiters, and recordings include
-  the automatic release of a synchronized update.
+  the automatic release of a synchronized update. (`045a274`, `64b8b9e`,
+  `24bbca3`, `0f98d76`)
 - Python: `encode_server_message` and `encode_client_message` document their
   `ValueError`.
 - Streaming: mux mirrors place images on the same rows as the pane, inline
   images leave out rows that scrolled off, a mirror that joins par-mux late gets
   only the visible rows of a partly scrolled image, both apply a Kitty
   placement's source crop, and viewers decode invalid UTF-8 as the terminal
-  does.
+  does. (`d6a49c2`, `bae4721`, `fcbb243`, `b4660eb`, `4c53782`)
 - Python `StreamingServer`: a viewer that joins while the program prints gets
   each byte of output once, and a sequence or character cut in two arrives
-  whole.
+  whole. (`94f4f62`, `63de443`, `8a920c5`)
 - Streaming: a WebSocket-only server that cannot listen no longer blocks PTY
-  output.
+  output. (`dfbf979`)
 
 ## [0.103.0] - 2026-12-25
 
@@ -4968,7 +4997,8 @@ hardening. No API, protocol, or FFI change against 0.100.0.
 - **Unicode Support**: Full Unicode including emoji and wide characters
 - **Python Integration**: PyO3 bindings for Python 3.12+
 
-[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.103.0...HEAD
+[Unreleased]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.104.0...HEAD
+[0.104.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.103.0...v0.104.0
 [0.103.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.102.0...v0.103.0
 [0.102.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.101.0...v0.102.0
 [0.101.0]: https://github.com/paulrobello/par-term-emu-core-rust/compare/v0.100.5...v0.101.0
