@@ -9,6 +9,7 @@ A comprehensive guide for using the par-term-emu-core-rust library in pure Rust 
   - [Feature Combinations](#feature-combinations)
   - [Build Commands](#build-commands)
 - [Basic Terminal Usage](#basic-terminal-usage)
+- [Default Colors](#default-colors)
 - [Cell Borders (Experimental)](#cell-borders-experimental)
 - [Resize and Scrollback Modes](#resize-and-scrollback-modes)
 - [PTY Session](#pty-session-shell-interaction)
@@ -190,6 +191,23 @@ fn main() {
 > **Note:** The `process()` method is thread-safe for reading but requires `&mut self` for modifications. For concurrent access, wrap `Terminal` in `Arc<Mutex<Terminal>>`.
 
 > **Resize Behavior:** When terminal width changes, the visible screen is reflowed--wrapped lines are unwrapped (width increase) or re-wrapped (width decrease). Stored scrollback lines keep the width they scrolled off at and are not rebuilt. All cell attributes are preserved. Height-only changes do not trigger reflow: a shrink keeps the cursor's line by dropping rows below it first, then scrolling rows off the top into scrollback (none for the alternate screen), and growing adds blank rows at the bottom. After a width change the cursor and the saved cursor sit on the same column of the same logical line (`Grid::resize_with_cursor`), or on the first row when the reflow pushed their own row into the scrollback, and a pending wrap survives only where the cursor lands in the last column. A cursor saved on the alternate screen is not moved. To reflow the scrollback together with the screen, see [Resize and Scrollback Modes](#resize-and-scrollback-modes).
+
+## Default Colors
+
+`set_default_fg` and `set_default_bg` set the colors that OSC 10/11 queries answer and that default text and blank cells are shown with. Cells and pens do not hold those values. They hold a marker: `Color::Named(NamedColor::White)` for the default foreground and `Color::Named(NamedColor::Black)` for the default background. A later call therefore changes every default cell, including those already written.
+
+A renderer that reads `cell.fg()` and `cell.bg()` itself must resolve those two values to its own default colors. `Terminal::resolve_cell_colors` does it and reports which colors were defaults:
+
+```rust
+let colors = terminal.resolve_cell_colors(cell);
+// colors.fg and colors.bg are RGB; colors.default_fg and colors.default_bg say which followed the default
+```
+
+SGR 37 and 40 store the same marker as SGR 39 and 49, so they follow the default too. An explicit 24-bit color (`38;2`, `48;2`) stays as written.
+
+A program's own OSC 10/11 value is stored by value. Cells written under it keep that color, and OSC 110/111 restore your colors for queries, the pen and new cells.
+
+`html_export::export_html` takes a bare grid, which has no configured colors, so it writes the marker's palette color. `Terminal::export_html` resolves your colors.
 
 ## Cell Borders (Experimental)
 
