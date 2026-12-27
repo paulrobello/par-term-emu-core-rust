@@ -151,13 +151,20 @@ impl MouseEvent {
         .into_bytes()
     }
 
+    /// Mode 1005: each of button, column and row is one UTF-8 character
+    /// holding the value plus 32, positions limited to 2015.
     fn encode_utf8(&self) -> Vec<u8> {
         let button_code = self.button | (self.modifiers << 2) | if self.pressed { 0 } else { 3 };
-        let mut bytes = vec![b'\x1b', b'[', b'M', button_code + 32];
-        let col = self.col.saturating_add(1).min(223) as u8 + 32;
-        let row = self.row.saturating_add(1).min(223) as u8 + 32;
-        bytes.extend(&[col, row]);
-        bytes
+        let mut text = String::from("\x1b[M");
+        let position = |at: usize| at.saturating_add(1).min(2015) as u32;
+        for value in [
+            u32::from(button_code),
+            position(self.col),
+            position(self.row),
+        ] {
+            text.extend(char::from_u32(value + 32));
+        }
+        text.into_bytes()
     }
 
     fn encode_default(&self) -> Vec<u8> {
@@ -289,19 +296,22 @@ mod tests {
         assert_eq!(default[5], 233); // row: (200 + 1).min(223) + 32 = 201 + 32 = 233
     }
 
+    /// Mode 1005: button, column and row each travel as one UTF-8 character
+    /// holding the value plus 32, positions up to 2015.
     #[test]
-    fn test_mouse_event_utf8_large_coordinates_clamped() {
-        // Large coordinates should be clamped similarly to default encoding
-        let event = MouseEvent::new(0, 250, 200, true, 0);
-        let encoded = event.encode(MouseMode::Normal, MouseEncoding::Utf8);
-
-        assert_eq!(encoded.len(), 6);
-        assert_eq!(encoded[0], b'\x1b');
-        assert_eq!(encoded[1], b'[');
-        assert_eq!(encoded[2], b'M');
-        assert_eq!(encoded[3], 32); // button code + 32
-        assert_eq!(encoded[4], 255); // col: (250 + 1).min(223) + 32 = 223 + 32 = 255
-        assert_eq!(encoded[5], 233); // row: (200 + 1).min(223) + 32 = 201 + 32 = 233
+    fn test_mouse_event_utf8_large_coordinates() {
+        let decode = |button: u8, position: usize| {
+            let event = MouseEvent::new(button, position - 1, position - 1, true, 0);
+            let encoded = event.encode(MouseMode::Normal, MouseEncoding::Utf8);
+            let text = std::str::from_utf8(&encoded[3..]).expect("valid UTF-8");
+            text.chars().map(|c| c as u32 - 32).collect::<Vec<_>>()
+        };
+        for position in [95, 96, 223, 224, 1000, 2015] {
+            let want = position as u32;
+            assert_eq!(decode(0, position), [0, want, want], "{position}");
+        }
+        assert_eq!(decode(0, 3000), [0, 2015, 2015]);
+        assert_eq!(decode(128, 1), [128, 1, 1]);
     }
 
     #[test]
