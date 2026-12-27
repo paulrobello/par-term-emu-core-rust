@@ -130,3 +130,18 @@ fn a_stop_right_after_a_kill_leaves_no_process() {
     let left = survivors(&pids, Duration::from_secs(2));
     assert!(left.is_empty(), "alive after the daemon exited: {left:?}");
 }
+
+/// m1-04: `load-layout -f` ends the replaced panes' programs as `kill-pane`
+/// does.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn load_layout_kills_the_replaced_panes_programs() {
+    let fixture = MuxFixture::new("ll");
+    let _guard = daemon(&fixture);
+    let mut client = MuxClient::connect(fixture.socket()).expect("connect");
+    let pids = stubborn_windows(&fixture, &mut client, 2);
+    ok(&mut client, "save-layout l");
+    ok(&mut client, "load-layout -f l");
+    let left = survivors(&pids, Duration::from_secs(5));
+    assert!(left.is_empty(), "alive after load-layout -f: {left:?}");
+}

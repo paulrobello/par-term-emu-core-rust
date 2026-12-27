@@ -112,7 +112,7 @@ impl MuxTree {
 
         check_unique_ids(state)?;
 
-        let mut panes = HashMap::new();
+        let mut panes: HashMap<PaneId, crate::mux::pane::MuxPane> = HashMap::new();
         let mut shortages = 0;
         // Each session with its windows in order; linked into the tree
         // through `MuxTree::insert_window` below, which maintains the
@@ -215,7 +215,7 @@ impl MuxTree {
                          superseded by another pane; restored as a shell\r\n"
                             .to_string()
                     });
-                    let mut created = spawn_restored_pane(
+                    let created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
                         window.id,
@@ -225,7 +225,18 @@ impl MuxTree {
                         agent_append,
                         agent_resume_prompt,
                         &mut cwd_fallbacks,
-                    )?;
+                    );
+                    let mut created = match created {
+                        Ok(created) => created,
+                        Err(err) => {
+                            // Dropping a pane leaves the rest of its
+                            // process group running.
+                            for pane in panes.values_mut() {
+                                let _ = pane.kill();
+                            }
+                            return Err(err);
+                        }
+                    };
                     if let Some(error) = created.restore_error.take() {
                         shortages += usize::from(is_resource_shortage(&error));
                         let error = error.to_string();
