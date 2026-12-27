@@ -272,7 +272,7 @@ fn is_default_color(color: &Color) -> bool {
     matches!(color, Color::Named(NamedColor::White))
 }
 
-/// Escape XML special characters
+/// Escape XML special characters and replace those XML 1.0 cannot hold.
 fn escape_xml(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for c in text.chars() {
@@ -282,7 +282,9 @@ fn escape_xml(text: &str) -> String {
             '>' => result.push_str("&gt;"),
             '"' => result.push_str("&quot;"),
             '\'' => result.push_str("&apos;"),
-            _ => result.push(c),
+            '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' => result.push(c),
+            '\u{10000}'.. => result.push(c),
+            _ => result.push('\u{FFFD}'),
         }
     }
     result
@@ -339,6 +341,14 @@ mod tests {
         let input = "Hello <world> & \"friends\"!";
         let expected = "Hello &lt;world&gt; &amp; &quot;friends&quot;!";
         assert_eq!(escape_xml(input), expected);
+    }
+
+    #[test]
+    fn escape_xml_replaces_what_xml_does_not_allow() {
+        assert_eq!(
+            escape_xml("a\u{FFFE}\u{FFFF}\u{1}b\t\u{1FFFE}"),
+            "a\u{FFFD}\u{FFFD}\u{FFFD}b\t\u{1FFFE}"
+        );
     }
 
     #[test]
