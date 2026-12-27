@@ -264,6 +264,135 @@ fn a_restart_serves_while_detached_children_hold_the_terminals() {
     }
 }
 
+/// m1-02: the successor waits out a state claim longer than a start's 5 s.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_outwaits_a_slow_claim_holder() {
+    let fixture = MuxFixture::new("claim");
+    let held = par_mux::mux::persist::acquire_state_lock(&fixture.state_path()).unwrap();
+    let _stop = StopOnDrop(&fixture);
+    let child = restart(&fixture)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawns");
+    // How long the stand-in holder takes to go away, not a synchronisation.
+    std::thread::sleep(Duration::from_secs(7));
+    drop(held);
+    let out = child.wait_with_output().expect("exits");
+    assert!(out.status.success(), "{out:?}");
+    wait_listening(fixture.socket());
+}
+
+/// m1-02: a final save that fails after the probe passed does not end the
+/// restart, and `--stop` still reports it.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_restart_goes_on_past_a_failed_final_save() {
+    let fixture = MuxFixture::new("save");
+    let mut daemon = started(&fixture, &[]);
+    ok(&mut connect(&fixture), "new-session -s older -- sleep 300");
+    wait_until_true("the tree is saved", || state_holds(&fixture, "older"));
+    let mut tmp = fixture.state_path().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::create_dir_all(tmp.join("x")).unwrap();
+    let _stop = StopOnDrop(&fixture);
+    let out = output(&mut restart(&fixture));
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("final state save failed"), "{stderr}");
+    let _ = daemon.wait();
+    wait_until_true("the older tree is served", || {
+        has_session(&fixture, "older")
+    });
+    let stop = output(par_mux(&fixture).arg("--stop"));
+    assert_eq!(stop.status.code(), Some(1), "{stop:?}");
+    std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// m1-02: the same from the pane's own command. The state file cannot be
+/// written, so the pane must come back as a shell without an edit on disk.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_pane_command_restart_survives_a_failed_final_save() {
+    let fixture = MuxFixture::new("savep");
+    let mut daemon = started(&fixture, &[]);
+    let go = fixture.dir().join("go");
+    let line = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; {}; true",
+        go.display(),
+        restart_line(&fixture)
+    );
+    let _stop = StopOnDrop(&fixture);
+    {
+        let mut client = connect(&fixture);
+        ok(&mut client, "new-session -s work");
+        ok(&mut client, &format!("split-window -t %0 -- {line}"));
+    }
+    wait_until_true("the pane command is saved", || {
+        state_holds(&fixture, "--restart")
+    });
+    let mut tmp = fixture.state_path().into_os_string();
+    tmp.push(".tmp");
+    std::fs::create_dir_all(PathBuf::from(tmp).join("x")).unwrap();
+    std::fs::write(&go, "").unwrap();
+    wait_until_true("the old daemon stops", || {
+        daemon.try_wait().expect("try_wait").is_some()
+    });
+    wait_until_true("a fresh daemon serves", || has_session(&fixture, "work"));
+    assert_eq!(shell_echo(&fixture, "%1", "shell"), "shell");
+}
+
+/// m1-10: overlapping restarts all succeed and leave one daemon with the tree.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn overlapping_restarts_all_succeed() {
+    let fixture = MuxFixture::new("over");
+    let _daemon = started(&fixture, &[]);
+    ok(&mut connect(&fixture), "new-session -s keep -- sleep 300");
+    let _stop = StopOnDrop(&fixture);
+    for round in 0..4 {
+        let calls: Vec<_> = [0, 100, 200]
+            .into_iter()
+            .map(|delay| {
+                let mut command = restart(&fixture);
+                std::thread::spawn(move || {
+                    // The overlap under test.
+                    std::thread::sleep(Duration::from_millis(delay));
+                    output(&mut command)
+                })
+            })
+            .collect();
+        for call in calls {
+            let out = call.join().expect("joins");
+            assert!(out.status.success(), "round {round}: {out:?}");
+        }
+        wait_until_true("one daemon serves the tree", || {
+            has_session(&fixture, "keep")
+        });
+    }
+}
+
+/// m1-07: a stop that finds the daemon already going down never reports the
+/// raw connection error.
+#[ignore = "load-sensitive: PTY/timing suite; run via make test-rust-sensitive or checkall-ci"]
+#[test]
+fn a_stop_during_a_shutdown_reports_no_raw_error() {
+    for round in 0..20 {
+        let fixture = MuxFixture::new("mid");
+        let _daemon = started(&fixture, &[]);
+        ok(&mut connect(&fixture), "new-session -s s -- sleep 300");
+        ok(&mut connect(&fixture), "kill-server");
+        let stop = output(par_mux(&fixture).arg("--stop"));
+        let stderr = String::from_utf8_lossy(&stop.stderr);
+        assert!(
+            stop.status.success() || stderr.contains("no daemon running"),
+            "round {round}: {stop:?}"
+        );
+    }
+}
+
 /// A stderr nobody can write to.
 fn closed_pipe() -> Stdio {
     let (read, write) = std::io::pipe().expect("pipe");
