@@ -4,8 +4,14 @@ use super::format::{PersistError, PersistState, FORMAT_VERSION};
 use super::save::{write_job, SaveOrigin};
 use super::state_file::platform_state_dir;
 use crate::mux::tree::MuxTree;
+use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// One writer or reader of a layouts store at a time: a save goes through a
+/// fixed temporary name and collects the sidecar files it does not name.
+/// Never take the tree lock while holding this.
+static STORE: Mutex<()> = Mutex::new(());
 
 /// Where named layouts live: `<base>/par-mux/layouts`. `base` is the same
 /// test seam as [`state_file_in`](super::state_file_in).
@@ -72,6 +78,7 @@ pub fn save_layout_state_in_dir(
     name: &str,
 ) -> Result<PathBuf, PersistError> {
     let target = layout_file_in_dir(dir, name)?;
+    let _store = STORE.lock();
     // `Reap` skips the last-good and snapshot-history siblings, which exist
     // for the daemon's boot state and would litter the layouts dir.
     write_job(SaveOrigin::Reap, state, &target)?;
@@ -129,6 +136,7 @@ fn corrupt_layout(reason: String) -> PersistError {
 /// not the daemon's boot state.
 pub fn load_layout_in_dir(dir: &Path, name: &str) -> Result<PersistState, PersistError> {
     let target = layout_file_in_dir(dir, name)?;
+    let _store = STORE.lock();
     let bytes = super::read::read_state_bytes(&target)?;
     let mut state: PersistState = super::read::parse_state_json(&bytes)?;
     if state.format_version != FORMAT_VERSION {
@@ -198,6 +206,7 @@ pub fn list_layouts_in(base: &Path) -> Vec<String> {
 /// directories go with it: they hold the captured screen content.
 pub fn kill_layout_in_dir(dir: &Path, name: &str) -> Result<(), PersistError> {
     let target = layout_file_in_dir(dir, name)?;
+    let _store = STORE.lock();
     fs::remove_file(&target)?;
     for sidecar in [
         super::grid_store::grid_store_dir(&target),
@@ -215,4 +224,42 @@ pub fn kill_layout_in_dir(dir: &Path, name: &str) -> Result<(), PersistError> {
 /// `<base>/par-mux/layouts`; a missing layout is the I/O not-found error.
 pub fn kill_layout_in(base: &Path, name: &str) -> Result<(), PersistError> {
     kill_layout_in_dir(&layouts_dir_in(base), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::tree::MuxTree;
+
+    /// adv4 m1-08: every client thread saves on its own, and the write goes
+    /// through one fixed temporary name.
+    #[test]
+    fn concurrent_saves_of_one_layout_all_succeed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tree = MuxTree::new(Box::new(crate::mux::pane::ShellPaneFactory::default()));
+        let state = tree.try_to_persist_state().expect("captures");
+        std::thread::scope(|scope| {
+            let savers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..100)
+                            .filter_map(|_| save_layout_state_in_dir(dir.path(), &state, "s").err())
+                            .map(|err| err.to_string())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let errors: Vec<String> = savers
+                .into_iter()
+                .flat_map(|saver| saver.join().expect("saver"))
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{} failed: {:?}",
+                errors.len(),
+                errors.first()
+            );
+        });
+        load_layout_in_dir(dir.path(), "s").expect("a complete layout");
+    }
 }
