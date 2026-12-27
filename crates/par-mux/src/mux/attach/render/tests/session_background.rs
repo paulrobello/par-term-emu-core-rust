@@ -106,22 +106,22 @@ fn background_color_outranks_the_host_until_cleared() {
     let mut rig = Rig::new("bg-set");
     assert_eq!(
         rig.reload("background-color = \"#102030\"\n"),
-        ["set-client-colors -b 102030"]
+        ["set-client-colors -f ffffff -b 102030"]
     );
     assert_eq!(
         rig.paint("a", 1),
-        vec![(RtColor::Indexed(7), c(0x10, 0x20, 0x30))]
+        vec![(c(255, 255, 255), c(0x10, 0x20, 0x30))]
     );
     assert_eq!(rig.host((1, 2, 3)), Vec::<String>::new());
     assert_eq!(
         rig.reload("background-color = \"#102030\"\n"),
-        ["set-client-colors -b 102030"],
+        ["set-client-colors -f ffffff -b 102030"],
         "every reload reports the setting again"
     );
     assert_eq!(rig.fill(), c(0x10, 0x20, 0x30));
     // A background the program set itself is its own.
     assert_eq!(rig.paint("\x1b[48;2;9;9;9ma", 1)[0].1, c(9, 9, 9));
-    assert_eq!(rig.reload(""), ["set-client-colors -b 010203"]);
+    assert_eq!(rig.reload(""), ["set-client-colors -f e5e5e5 -b 010203"]);
     assert_eq!(rig.paint("a", 1), vec![(RtColor::Indexed(7), c(1, 2, 3))]);
 }
 
@@ -136,6 +136,83 @@ fn an_invalid_background_color_warns_and_is_ignored() {
     assert_eq!(rig.fill(), c(1, 2, 3));
     let flash = rig.session.chrome.flash_text().unwrap_or_default();
     assert!(flash.contains("background-color"), "{flash}");
+}
+
+#[test]
+fn a_light_background_color_takes_black_text() {
+    let mut rig = Rig::new("bg-light");
+    assert_eq!(
+        rig.reload("background-color = \"#fafafa\"\n"),
+        ["set-client-colors -f 000000 -b fafafa"]
+    );
+}
+
+/// Setting, then theme, then host; a theme change repaints and reports, and
+/// default text takes the theme's text
+/// colour, and so does SGR 37, which the core stores as the same value.
+#[test]
+fn a_themes_background_outranks_the_host_and_changes_live() {
+    let mut rig = Rig::new("bg-theme");
+    rig.host((1, 2, 3));
+    assert_eq!(
+        rig.reload("theme = \"gruvbox-light\"\n"),
+        ["set-client-colors -f 3c3836 -b fbf1c7"]
+    );
+    let (text, paper) = (c(0x3c, 0x38, 0x36), c(0xfb, 0xf1, 0xc7));
+    assert_eq!(
+        rig.paint("a\x1b[37mw\x1b[39mb", 4),
+        vec![(text, paper), (text, paper), (text, paper), (text, paper)]
+    );
+    assert_eq!(
+        rig.reload("theme = \"nord\"\n"),
+        ["set-client-colors -f eceff4 -b 2e3440"]
+    );
+    assert_eq!(rig.fill(), c(0x2e, 0x34, 0x40));
+    assert_eq!(
+        rig.reload("theme = \"nord\"\nbackground-color = \"#000000\"\n"),
+        ["set-client-colors -f eceff4 -b 000000"]
+    );
+    assert_eq!(rig.fill(), c(0, 0, 0));
+    assert_eq!(
+        rig.reload("theme = \"default\"\n"),
+        ["set-client-colors -f e5e5e5 -b 010203"]
+    );
+    assert_eq!(rig.fill(), c(1, 2, 3));
+}
+
+/// A foreground or background a program set is painted as it is.
+#[test]
+fn a_programs_own_colors_stay_under_a_theme() {
+    let mut rig = Rig::new("bg-program");
+    rig.reload("theme = \"gruvbox-light\"\n");
+    assert_eq!(
+        rig.paint("\x1b[38;2;4;5;6;48;2;7;8;9ma\x1b[31;44mb", 2),
+        vec![
+            (c(4, 5, 6), c(7, 8, 9)),
+            (RtColor::Indexed(1), RtColor::Indexed(4))
+        ]
+    );
+}
+
+/// `auto` reads the setting, else the host, never the theme's own
+/// background.
+#[test]
+fn auto_never_follows_the_themes_own_background() {
+    let mut rig = Rig::new("bg-auto");
+    rig.host((1, 2, 3));
+    let keys = "theme = \"auto\"\ntheme-dark = \"gruvbox-light\"\ntheme-light = \"nord\"\n";
+    rig.reload(keys);
+    assert_eq!(rig.fill(), c(0xfb, 0xf1, 0xc7), "the dark host's pick");
+    rig.reload(keys);
+    assert_eq!(rig.fill(), c(0xfb, 0xf1, 0xc7), "and it stays");
+    rig.reload(&format!("{keys}background-color = \"#ffffff\"\n"));
+    assert_eq!(rig.session.theme.effective(), "nord");
+    // A host report does not outrank the setting.
+    rig.session
+        .observe_host_appearance(crate::mux::theme::Appearance::Dark);
+    assert_eq!(rig.session.theme.effective(), "nord");
+    rig.reload(keys);
+    assert_eq!(rig.session.theme.effective(), "gruvbox-light");
 }
 
 #[test]

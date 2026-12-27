@@ -830,11 +830,7 @@ impl WindowSession {
             }
             Err(err) => self.chrome.flash(format!("reload failed: {err}")),
         }
-        // Another client's report may have replaced this one's since.
-        if self.background.setting.is_some() {
-            conn.forget_color_report();
-        }
-        self.report_colors(conn);
+        self.report_colors(conn, self.overrides_colors());
         let _ = conn.send_forget("reload-config");
     }
 

@@ -21,6 +21,8 @@ pub type Rgb = (u8, u8, u8);
 /// The colors a preset supplies to the attach chrome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
+    /// The scheme's own editor background: what blank pane cells take.
+    pub bg: Rgb,
     /// Focused borders, the active tab block, overlay rings.
     pub accent: Rgb,
     /// The tab bar, and the text on accent-filled blocks.
@@ -276,6 +278,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "catppuccin",
         Palette {
+            bg: rgb(30, 30, 46),
             accent: rgb(137, 180, 250),
             panel_bg: rgb(24, 24, 37),
             active_row_bg: rgb(30, 30, 46),
@@ -291,6 +294,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "catppuccin-latte",
         Palette {
+            bg: rgb(239, 241, 245),
             accent: rgb(30, 102, 245),
             panel_bg: rgb(239, 241, 245),
             active_row_bg: rgb(230, 233, 239),
@@ -306,6 +310,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "tokyo-night",
         Palette {
+            bg: rgb(26, 27, 38),
             accent: rgb(122, 162, 247),
             panel_bg: rgb(26, 27, 38),
             active_row_bg: rgb(35, 38, 54),
@@ -321,6 +326,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "tokyo-night-day",
         Palette {
+            bg: rgb(225, 226, 231),
             accent: rgb(46, 125, 233),
             panel_bg: rgb(225, 226, 231),
             active_row_bg: rgb(210, 211, 218),
@@ -336,6 +342,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "dracula",
         Palette {
+            bg: rgb(40, 42, 54),
             accent: rgb(189, 147, 249),
             panel_bg: rgb(40, 42, 54),
             active_row_bg: rgb(55, 60, 82),
@@ -351,6 +358,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "nord",
         Palette {
+            bg: rgb(46, 52, 64),
             accent: rgb(136, 192, 208),
             panel_bg: rgb(46, 52, 64),
             active_row_bg: rgb(67, 76, 94),
@@ -366,6 +374,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "gruvbox",
         Palette {
+            bg: rgb(40, 40, 40),
             accent: rgb(215, 153, 33),
             panel_bg: rgb(40, 40, 40),
             active_row_bg: rgb(50, 49, 48),
@@ -381,6 +390,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "gruvbox-light",
         Palette {
+            bg: rgb(251, 241, 199),
             accent: rgb(7, 102, 120),
             panel_bg: rgb(251, 241, 199),
             active_row_bg: rgb(242, 229, 188),
@@ -396,6 +406,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "one-dark",
         Palette {
+            bg: rgb(40, 44, 52),
             accent: rgb(97, 175, 239),
             panel_bg: rgb(40, 44, 52),
             active_row_bg: rgb(49, 54, 64),
@@ -411,6 +422,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "one-light",
         Palette {
+            bg: rgb(250, 250, 250),
             accent: rgb(64, 120, 242),
             panel_bg: rgb(250, 250, 250),
             active_row_bg: rgb(216, 219, 226),
@@ -426,6 +438,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "solarized",
         Palette {
+            bg: rgb(0, 43, 54),
             accent: rgb(38, 139, 210),
             panel_bg: rgb(0, 43, 54),
             active_row_bg: rgb(22, 75, 87),
@@ -441,6 +454,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "solarized-light",
         Palette {
+            bg: rgb(253, 246, 227),
             accent: rgb(38, 139, 210),
             panel_bg: rgb(253, 246, 227),
             active_row_bg: rgb(238, 232, 213),
@@ -456,6 +470,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "kanagawa",
         Palette {
+            bg: rgb(31, 31, 40),
             accent: rgb(126, 156, 216),
             panel_bg: rgb(31, 31, 40),
             active_row_bg: rgb(54, 54, 70),
@@ -471,6 +486,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "kanagawa-lotus",
         Palette {
+            bg: rgb(242, 236, 188),
             accent: rgb(77, 105, 155),
             panel_bg: rgb(242, 236, 188),
             active_row_bg: rgb(213, 206, 163),
@@ -486,6 +502,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "rose-pine",
         Palette {
+            bg: rgb(25, 23, 36),
             accent: rgb(196, 167, 231),
             panel_bg: rgb(25, 23, 36),
             active_row_bg: rgb(38, 35, 58),
@@ -501,6 +518,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "rose-pine-dawn",
         Palette {
+            bg: rgb(250, 244, 237),
             accent: rgb(144, 122, 169),
             panel_bg: rgb(250, 244, 237),
             active_row_bg: rgb(227, 217, 207),
@@ -516,6 +534,7 @@ const PRESETS: &[(&str, Palette)] = &[
     (
         "vesper",
         Palette {
+            bg: rgb(16, 16, 16),
             accent: rgb(255, 199, 153),
             panel_bg: rgb(26, 26, 26),
             active_row_bg: rgb(16, 16, 16),
@@ -578,6 +597,8 @@ mod tests {
                 Appearance::Dark
             };
             assert_eq!(appearance_of(palette.panel_bg), want, "{name}");
+            assert_eq!(appearance_of(palette.bg), want, "{name}");
+            assert_ne!(appearance_of(palette.text), want, "{name}");
         }
     }
 

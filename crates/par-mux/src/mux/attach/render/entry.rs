@@ -152,7 +152,7 @@ fn render_session_inner(
     if let Some((r, g, b)) = probe.background {
         session.observe_host_background((r, g, b));
     }
-    session.report_colors(&mut conn);
+    session.report_colors(&mut conn, false);
     if let Some((cw, ch)) = probe.cell_pixels {
         let (cols, rows) = crate::mux::attach::conn::terminal_grid();
         let _ = conn.send_checked(&format!("refresh-client -C {cols}x{rows} -p {cw}x{ch}"));

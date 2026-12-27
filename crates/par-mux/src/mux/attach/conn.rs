@@ -47,6 +47,7 @@ pub struct AttachConn {
     /// What the host terminal reported: its background and its cell size in
     /// pixels.
     host_background: Option<(u8, u8, u8)>,
+    host_foreground: Option<(u8, u8, u8)>,
     host_cell_pixels: Option<(u16, u16)>,
 }
 
@@ -83,6 +84,7 @@ impl AttachConn {
             unwaited: 0,
             owed_mark: None,
             host_background: None,
+            host_foreground: None,
             host_cell_pixels: None,
         };
         conn.run_handshake()?;
@@ -201,16 +203,31 @@ impl AttachConn {
         format!("set-client-colors -b {r:02x}{g:02x}{b:02x}")
     }
 
-    /// The report for the render client's background in force, or `None`
-    /// when this connection already holds it or there is none to give.
-    pub(crate) fn color_report(&mut self, bg: Option<(u8, u8, u8)>) -> Option<String> {
-        bg.filter(|bg| self.host_background != Some(*bg))
-            .map(|bg| self.background_report(bg))
-    }
-
-    /// Let the next [`Self::color_report`] send what the daemon already has.
-    pub(crate) fn forget_color_report(&mut self) {
-        self.host_background = None;
+    /// The report for the render client's colours in force, or `None` when
+    /// this connection already holds them (`again` sends them anyway). A
+    /// foreground no longer in force goes back to the daemon's own white,
+    /// since there is no command that withdraws one.
+    pub(crate) fn color_report(
+        &mut self,
+        fg: Option<(u8, u8, u8)>,
+        bg: Option<(u8, u8, u8)>,
+        again: bool,
+    ) -> Option<String> {
+        const BUILT_IN_FG: (u8, u8, u8) = (0xe5, 0xe5, 0xe5);
+        let told = self.host_foreground;
+        let fg = fg
+            .or_else(|| told.map(|_| BUILT_IN_FG))
+            .filter(|fg| again || told != Some(*fg));
+        let bg = bg.filter(|bg| again || self.host_background != Some(*bg));
+        let mut report = String::from("set-client-colors");
+        for (flag, color) in [("-f", fg), ("-b", bg)] {
+            if let Some((r, g, b)) = color {
+                report.push_str(&format!(" {flag} {r:02x}{g:02x}{b:02x}"));
+            }
+        }
+        self.host_foreground = fg.or(told);
+        self.host_background = bg.or(self.host_background);
+        (fg.is_some() || bg.is_some()).then_some(report)
     }
 
     /// Report to this daemon what `old` was told.
