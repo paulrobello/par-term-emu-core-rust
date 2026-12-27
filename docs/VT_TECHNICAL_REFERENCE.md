@@ -1079,7 +1079,7 @@ DCS (Device Control String) sequences follow: `ESC P ... ESC \`
 
 **Raster Attributes:**
 - `Pa` - Pixel aspect ratio
-- `Pb` - Background mode (1=leave current, 2=use background color)
+- `Pb` - Background mode (1=leave current, 2=use background color). Every value behaves the same here: a pixel nothing drew is transparent, so the terminal background shows through. No background fill is added, which would cost the declared image size. Pixels drawn with color 0 are opaque
 - `Ph` - Horizontal grid size
 
 **Placement:** `CSI ? 80 h/l` (DECSDM) selects the placement mode — set (display): the image paints at the home position and the cursor stays put; reset (scrolling, the default): the image paints at the cursor and the cursor advances below it. DECRQM reports mode 80.

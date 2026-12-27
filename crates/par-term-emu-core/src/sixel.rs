@@ -370,7 +370,9 @@ impl SixelParser {
                 }
 
                 while self.image_data[y].len() <= x {
-                    self.image_data[y].push(0); // Background color
+                    // No palette holds this index, so the pixel stays
+                    // transparent.
+                    self.image_data[y].push(usize::MAX);
                 }
 
                 self.image_data[y][x] = self.current_color;

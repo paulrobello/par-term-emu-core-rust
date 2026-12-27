@@ -1068,3 +1068,16 @@ fn sixel_commands_survive_wrapped_data() {
         }
     }
 }
+
+/// g-19: a pixel nothing drew is transparent for every P2, left and right of
+/// the drawn ones; colour 0 itself still paints.
+#[test]
+fn undrawn_sixel_pixels_are_transparent() {
+    for p2 in [0, 1, 2] {
+        let image = sixel_image(p2, "#0;2;100;0;0#0??~??$-?????~");
+        assert_eq!(rgba(&image, 2, 0), [255, 0, 0, 255], "P2={p2} drawn");
+        for (x, y) in [(0, 0), (1, 5), (3, 0), (4, 5), (0, 6), (4, 11)] {
+            assert_eq!(rgba(&image, x, y)[3], 0, "P2={p2} undrawn ({x},{y})");
+        }
+    }
+}
