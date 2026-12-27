@@ -23,14 +23,11 @@ use std::time::{Duration, Instant};
 /// terminal-dead condition as EOF, not a retryable error — retrying it
 /// busy-spins the reader on a dead pty.
 fn read_error_is_terminal(err: &std::io::Error) -> bool {
-    if err.kind() == std::io::ErrorKind::BrokenPipe {
-        return true;
-    }
     #[cfg(unix)]
-    if err.raw_os_error() == Some(libc::EIO) {
-        return true;
-    }
-    false
+    let eio = err.raw_os_error() == Some(libc::EIO);
+    #[cfg(not(unix))]
+    let eio = false;
+    err.kind() == std::io::ErrorKind::BrokenPipe || eio
 }
 
 /// Drop every XTWINOPS reply (`CSI … t`) from a drained device-query

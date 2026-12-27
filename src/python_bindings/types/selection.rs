@@ -119,9 +119,10 @@ pub struct PyRegexMatch {
     pub row: isize,
     /// Column where the match starts (0-indexed)
     pub col: usize,
-    /// Row where the match ends (0-indexed; negative in scrollback)
+    /// Row where the match ends (0-indexed; negative in scrollback).
+    /// A match can cross a soft wrap, so this can be greater than `row`
     pub end_row: isize,
-    /// Column just past the end of the match
+    /// Column just past the end of the match, on `end_row`
     pub end_col: usize,
     /// The matched text
     pub text: String,

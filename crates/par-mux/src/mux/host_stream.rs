@@ -13,6 +13,7 @@ use std::borrow::Cow;
 /// The cell border capability query, `DCS 1 + b cell-border;q ST`.
 pub(crate) const CELL_BORDER_QUERY: &[u8] = b"\x1bP1+bcell-border;q\x1b\\";
 
+/// cap: Bytes of one undecided sequence the pane output filter holds back.
 /// Bytes of an undecided sequence held back. A longer one is no sequence
 /// this filter looks for, and passes.
 const MAX_HELD: usize = 128;

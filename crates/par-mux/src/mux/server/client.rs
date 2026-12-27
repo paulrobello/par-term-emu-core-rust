@@ -405,13 +405,15 @@ fn spawn_writer(
     #[cfg(unix)]
     use interprocess::local_socket::traits::Stream as _;
 
-    let mut writer = stream.try_clone().or_else(|err| {
-        #[cfg(unix)]
+    let writer = stream.try_clone();
+    #[cfg(unix)]
+    let writer = writer.or_else(|err| {
         if crate::mux::fd_reserve::release() {
             return stream.try_clone();
         }
         Err(err)
-    })?;
+    });
+    let mut writer = writer?;
     let _ = writer.set_send_timeout(Some(EVICTION_POLL));
     std::thread::Builder::new()
         .stack_size_opt(CLIENT_WRITER_STACK)

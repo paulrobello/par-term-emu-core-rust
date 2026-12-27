@@ -95,16 +95,16 @@ impl PyTerminal {
     /// Get the semantic zone containing the given absolute row
     ///
     /// Args:
-    ///     abs_row: Absolute row number (scrollback_len + visible_row)
+    ///     abs_row: Absolute row: lines since the start, as in get_zones()
     ///
     /// Returns:
     ///     Zone dictionary or None if no zone contains this row
     ///
     /// Example:
     ///     ```python
-    ///     zone = term.get_zone_at(term.scrollback_len() + 0)
-    ///     if zone:
-    ///         print(f"Row 0 is in a {zone['zone_type']} zone")
+    ///     for z in term.get_zones():
+    ///         zone = term.get_zone_at(z["abs_row_start"])
+    ///         print(f"Row {z['abs_row_start']} is in a {zone['zone_type']} zone")
     ///     ```
     fn get_zone_at(&self, abs_row: usize) -> PyResult<Option<pyo3::Py<pyo3::types::PyDict>>> {
         use pyo3::types::PyDict;
@@ -130,7 +130,7 @@ impl PyTerminal {
     /// trimming trailing whitespace. Returns None if no zone contains this row.
     ///
     /// Args:
-    ///     abs_row: Absolute row number (scrollback_len + visible_row)
+    ///     abs_row: Absolute row: lines since the start, as in get_zones()
     ///
     /// Returns:
     ///     Zone text content as a string, or None

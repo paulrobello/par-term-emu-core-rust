@@ -69,6 +69,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('a frame wider than the screen', () => {
+  const wide = { width: 8, height: 2, data: new Uint8Array(64), cols: 40, rows: 2 };
+
+  it('is cut in columns, its pixels in the same proportion', () => {
+    stubCanvas();
+    const seq = inlineImageSequence(makeFrame(wide), 1000, 24, 1000, 10);
+    expect(seq).toContain('width=10;height=2;preserveAspectRatio=0:');
+    expect(drawn?.width).toBe(2);
+    expect(drawn?.height).toBe(2);
+  });
+
+  it('is cut in pixels when it has no cell size', () => {
+    stubCanvas();
+    const seq = inlineImageSequence(makeFrame({ ...wide, cols: 0, rows: 0 }), 1000, 24, 3, 80);
+    expect(seq).toContain('width=3px;height=2px:');
+  });
+
+  it('is not drawn past the right edge', () => {
+    stubCanvas();
+    expect(inlineImageSequence(makeFrame(wide), 1000, 24, 0, 0)).toBeNull();
+  });
+});
+
 describe('a frame with a cell size', () => {
   const tall = { width: 2, height: 8, data: new Uint8Array(64), cols: 20, rows: 4 };
 

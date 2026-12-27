@@ -1957,7 +1957,8 @@ pub(super) struct BorderProbeInput {
     pub(super) paste: super::PasteTracker,
 }
 
-/// The longest kitty graphics reply held back.
+/// cap: Bytes of an unfinished kitty graphics reply held back from the pane.
+/// A longer one is passed on as input.
 const MAX_GRAPHICS_REPLY: usize = 512;
 
 /// A reply's opener that is also a key: Esc, Alt+P, Alt+[ or a lone C1 byte.

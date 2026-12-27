@@ -244,7 +244,7 @@ These settings control potentially sensitive or insecure terminal features at th
 |---------|------|---------|-------------|
 | `allow_clipboard_read` | `bool` | `false` | Allow OSC 52 clipboard queries (security risk) |
 | `accept_osc7` | `bool` | `false` | Accept OSC 7 directory tracking |
-| `disable_insecure_sequences` | `bool` | `false` | Block OSC 8, 52, 9, 99, 777, and Sixel graphics |
+| `disable_insecure_sequences` | `bool` | `false` | Block OSC 8, 52, 9, 99, 777, color changes (OSC 4, 10-12, 104, 110-112), and Sixel graphics |
 | `max_osc_data_length` | `usize` | `1048576` (1 MiB) | Cap on a single OSC sequence's payload (`DEFAULT_MAX_OSC_DATA_LENGTH`, QA-012/SEC-003); enforced incrementally — bytes past the cap never reach the parser and the sequence is dropped at dispatch |
 | `answerback_string` | `Option<String>` | `None` | Optional ENQ answerback payload returned via response buffer |
 
@@ -279,6 +279,7 @@ term.set_answerback_string(None)  # Disable (default, recommended for security)
   - OSC 9 (iTerm2 notifications)
   - OSC 99 (kitty notifications)
   - OSC 777 (urxvt notifications)
+  - OSC 4, 10-12, 104 and 110-112 color changes (OSC 10-12 queries are still answered)
   - Sixel graphics
 - Use in untrusted/sandboxed environments
 

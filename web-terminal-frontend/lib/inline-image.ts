@@ -26,13 +26,17 @@ export const INLINE_IMAGE_FORMAT = 'rgba';
  *
  * `maxHeight` is the pixels left below that cell, and `maxRows` the rows: the
  * addon line-feeds once a row, so a taller image would scroll the screen, which
- * no restore undoes. A frame with a cell size fills those cells and is cut in
- * rows, its pixels in the same proportion; one without is cut in pixels.
+ * no restore undoes. `maxWidth` and `maxCols` are what is left to its right: the
+ * addon drops an image over its pixel limit. A frame with a cell size fills
+ * those cells and is cut in rows and columns, its pixels in the same proportion;
+ * one without is cut in pixels.
  */
 export function inlineImageSequence(
   frame: InlineImage,
   maxHeight = Infinity,
   maxRows = Infinity,
+  maxWidth = Infinity,
+  maxCols = Infinity,
 ): string | null {
   const expected = frame.width * frame.height * 4;
   if (frame.format !== INLINE_IMAGE_FORMAT) {
@@ -54,10 +58,15 @@ export function inlineImageSequence(
     return null;
   }
   const { cols = 0, rows = 0 } = frame;
-  const cells = cols > 0 && rows > 0 ? { cols, rows: Math.min(rows, maxRows) } : undefined;
-  if (cells ? cells.rows < 1 : maxHeight < 1) return null;
+  const cells =
+    cols > 0 && rows > 0
+      ? { cols: Math.min(cols, maxCols), rows: Math.min(rows, maxRows) }
+      : undefined;
+  if (cells ? cells.rows < 1 || cells.cols < 1 : maxHeight < 1 || maxWidth < 1) return null;
   const canvas = document.createElement('canvas');
-  canvas.width = frame.width;
+  canvas.width = cells
+    ? Math.max(1, Math.round((frame.width * cells.cols) / cols))
+    : Math.min(frame.width, maxWidth);
   canvas.height = cells
     ? Math.max(1, Math.round((frame.height * cells.rows) / rows))
     : Math.min(frame.height, maxHeight);
