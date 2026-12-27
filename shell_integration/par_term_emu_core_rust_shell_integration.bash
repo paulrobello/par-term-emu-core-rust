@@ -38,6 +38,20 @@ if shopt extdebug | grep on > /dev/null; then
   return 0
 fi
 
+# Read the attribute: a trial assignment ends a sourced script on bash 3.2
+__par_term_emu_readonly_prompt() {
+    local attr
+    attr=$(declare -p PROMPT_COMMAND 2>/dev/null)
+    attr="${attr#declare }"
+    [[ "${attr%% *}" == -*r* ]]
+}
+if __par_term_emu_readonly_prompt; then
+  echo "par-term-emu-core-rust Shell Integration not installed."
+  echo ""
+  echo "PROMPT_COMMAND is readonly, so the prompt cannot be marked."
+  return 0
+fi
+
 PAR_TERM_EMU_SHELL_INTEGRATION_INSTALLED=Yes
 # These stay shell variables, so a nested shell keeps the prompt of its own
 # startup files. One inherited from an older integration is still exported.
@@ -159,6 +173,11 @@ __bp_arrange_prompt_command() {
     if [[ "$joined" == "${__bp_arranged-}" ]]; then
         return 0
     fi
+    # A readonly PROMPT_COMMAND keeps the layout it has
+    if __par_term_emu_readonly_prompt; then
+        return 0
+    fi
+
     users=()
     appended=()
     for i in ${entries[@]+"${!entries[@]}"}; do
@@ -279,6 +298,10 @@ __bp_trap_enter() {
     return "$1"
 }
 
+__bp_trap_done() {
+    [[ -n "${__bp_trap_installed-}" ]]
+}
+
 # Runs once, at the first prompt: only a top-level command can read the DEBUG
 # trap the user's startup files set.
 __bp_install_trap() {
@@ -291,6 +314,7 @@ __bp_install_trap() {
         ours='__bp_trap_enter "$?" "$_" && : "$__bp_trap_last_arg"'$'\n'"$3"$'\n''__bp_preexec_invoke_exec "$__bp_trap_last_arg"'
     fi
     unset __bp_saved_trap
+    __bp_trap_installed="yes"
     # Loaded from HISTFILE by now; none of it ran in this shell
     __bp_last_history=$(__bp_history_entry)
     trap "$ours" DEBUG
@@ -306,11 +330,12 @@ __bp_install() {
 
     __bp_arrange_prompt_command
 
-    __bp_trap_installer='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'
+    # Once: it stays in a PROMPT_COMMAND made readonly before the first prompt
+    __bp_trap_installer='__bp_trap_done || { __bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap; }'
     if __bp_runs_array; then
-        PROMPT_COMMAND=("$__bp_trap_installer" "${PROMPT_COMMAND[@]}")
+        PROMPT_COMMAND=("$__bp_first_line" "$__bp_trap_installer" "${PROMPT_COMMAND[@]:1}")
     else
-        PROMPT_COMMAND="${__bp_trap_installer}"$'\n'"${PROMPT_COMMAND}"
+        PROMPT_COMMAND="$__bp_first_line"$'\n'"$__bp_trap_installer${PROMPT_COMMAND#"$__bp_first_line"}"
     fi
 }
 

@@ -171,3 +171,35 @@ def test_bash_errexit_prompt_command_sees_the_status(bash: str, tmp_path: Path) 
 
     assert b"A:1\r\n" in failed, failed
     assert b"\x1b]133;D;1\x07" in failed, failed
+
+
+# f-24
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_prompt_command_made_readonly_later(bash: str, tmp_path: Path) -> None:
+    before = "PROMPT_COMMAND=true"
+    start, (failed, again, _) = _run(
+        bash,
+        tmp_path,
+        _bash_rc(before, "readonly PROMPT_COMMAND"),
+        ["(exit 7)", "(exit 8)"],
+    )
+
+    assert b"readonly" not in start + failed + again, start + failed + again
+    assert b"\x1b]133;D;7\x07" in failed, failed
+    assert b"\x1b]133;D;8\x07" in again, again
+
+
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_readonly_prompt_command_is_not_installed(
+    bash: str, tmp_path: Path
+) -> None:
+    rc = _bash_rc("PROMPT_COMMAND=true\nreadonly PROMPT_COMMAND")
+    sh = Shell(bash, tmp_path, rc)
+    try:
+        os.write(sh.fd, b"trap -p DEBUG; echo AL''IVE\n")
+        seen = sh.read_until(b"ALIVE\r\n")
+    finally:
+        sh.close()
+
+    assert b"Shell Integration not installed" in seen, seen
+    assert b"\x1b]133;" not in seen and b"trap --" not in seen, seen
