@@ -305,8 +305,16 @@ fn resize_records_one_recording_event_per_call() {
 /// Poll `export_text()` until `marker` appears (5s deadline), then
 /// return the final text — the shared shape for spawn-then-assert tests.
 fn wait_for_text(session: &PtySession, marker: &str) -> String {
+    wait_for_text_within(session, marker, std::time::Duration::from_secs(5))
+}
+
+/// [`wait_for_text`] with its own deadline.
+fn wait_for_text_within(
+    session: &PtySession,
+    marker: &str,
+    timeout: std::time::Duration,
+) -> String {
     let start_wait = std::time::Instant::now();
-    let timeout = std::time::Duration::from_secs(5);
     loop {
         let content = session.export_text();
         if content.contains(marker) || start_wait.elapsed() > timeout {
@@ -3215,7 +3223,9 @@ mod blocked_input {
     use std::sync::mpsc::{channel, Receiver};
     use std::time::{Duration, Instant};
 
-    const HELD_TTY: &str = "stty raw -echo; trap '' HUP; sleep 20 & printf ready; wait";
+    const HELD_TTY: &str = "stty raw -echo; trap '' HUP; sleep 40 & printf ready; wait";
+    /// The bound of the queue in `pty_session/io.rs`.
+    const INPUT_QUEUE_CHUNKS: usize = 16;
 
     /// A session whose input queue is full, and the thread blocked on it.
     fn blocked_session() -> (PtySession, u32, Receiver<usize>, usize) {
@@ -3246,10 +3256,21 @@ mod blocked_input {
                 counter.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let (mut seen, deadline) = (usize::MAX, Instant::now() + Duration::from_secs(5));
-        while seen != sent.load(Ordering::SeqCst) && Instant::now() < deadline {
-            seen = sent.load(Ordering::SeqCst);
+        // A starved thread also holds the count still, so it counts only once
+        // the queue is full and the writer holds one chunk more.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = sent.load(Ordering::SeqCst);
+        loop {
             std::thread::sleep(Duration::from_millis(300));
+            let now = sent.load(Ordering::SeqCst);
+            if now == seen && now > INPUT_QUEUE_CHUNKS {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the input queue did not fill and block: {now} writes accepted"
+            );
+            seen = now;
         }
         assert!(seen < 200, "the write never blocked");
         (session, pid, failure, seen)
@@ -3301,7 +3322,7 @@ mod blocked_input {
     #[test]
     fn an_exit_nobody_asked_for_releases_a_blocked_write() {
         let (session, pid, failure, _) =
-            blocked_session_of("stty raw -echo; printf ready; exec sleep 4");
+            blocked_session_of("stty raw -echo; printf ready; exec sleep 10");
         let result = failure.recv_timeout(Duration::from_secs(15));
         kill_group(pid);
         result.expect("the blocked write never returned");
@@ -3437,7 +3458,7 @@ fn a_query_behind_blocked_host_input_does_not_stop_output() {
         .expect("spawn");
     assert!(wait_for_text(&session, "ready").contains("ready"));
     session.write(&vec![b'y'; 200_000]).expect("write");
-    let content = wait_for_text(&session, "ALLREAD");
+    let content = wait_for_text_within(&session, "ALLREAD", std::time::Duration::from_secs(20));
     assert!(content.contains("ALLREAD"), "the child never finished");
 }
 
