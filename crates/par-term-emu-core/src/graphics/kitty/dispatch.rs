@@ -9,6 +9,34 @@ fn one_based_cell(x: u32, y: u32) -> Option<(usize, usize)> {
     Some(((x as usize).checked_sub(1)?, (y as usize).checked_sub(1)?))
 }
 
+/// Whether the cells `g` shows include column `col` and row `row`, `None` for
+/// any. Rows that scrolled off the top are not shown.
+fn covers(g: &TerminalGraphic, col: Option<usize>, row: Option<usize>) -> bool {
+    let (cols, rows) = g.cell_span(1, 2);
+    let (left, top) = g.position;
+    let rows = rows.saturating_sub(g.scroll_offset_rows);
+    col.is_none_or(|col| col >= left && col - left < cols)
+        && row.is_none_or(|row| row >= top && row - top < rows)
+}
+
+/// Delete the Kitty placements of the screen in use that `matches` takes,
+/// noting their image ids in `affected`.
+fn delete_on_screen(
+    store: &mut GraphicsStore,
+    affected: &mut Vec<u32>,
+    matches: impl Fn(&TerminalGraphic) -> bool,
+) {
+    let screen = store.active_buffer();
+    store.placements.retain(|g| {
+        let deleted =
+            g.placement.buffer == screen && g.protocol == GraphicProtocol::Kitty && matches(g);
+        if deleted {
+            affected.extend(g.kitty_image_id);
+        }
+        !deleted
+    });
+}
+
 impl KittyParser {
     /// Handle `a=d` (delete): resolve the delete target against the
     /// graphics store and remove matching placements/images. Follows the
@@ -62,17 +90,8 @@ impl KittyParser {
                 store.virtual_placements.clear();
             }
             KittyDeleteTarget::AtCursor => {
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| g.position == position && g.protocol == GraphicProtocol::Kitty)
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store.placements.retain(|g| {
-                    g.placement.buffer != screen
-                        || g.position != position
-                        || g.protocol != GraphicProtocol::Kitty
+                delete_on_screen(store, &mut affected, |g| {
+                    covers(g, Some(position.0), Some(position.1))
                 });
             }
             KittyDeleteTarget::Frames => {
@@ -118,92 +137,26 @@ impl KittyParser {
                     .retain(|(iid, _), _| !in_range(*iid));
             }
             KittyDeleteTarget::ByCell(x, y) => {
-                let cell = one_based_cell(x, y);
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| {
-                            Some(g.position) == cell && g.protocol == GraphicProtocol::Kitty
-                        })
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store.placements.retain(|g| {
-                    g.placement.buffer != screen
-                        || Some(g.position) != cell
-                        || g.protocol != GraphicProtocol::Kitty
-                });
+                if let Some((col, row)) = one_based_cell(x, y) {
+                    delete_on_screen(store, &mut affected, |g| covers(g, Some(col), Some(row)));
+                }
             }
             KittyDeleteTarget::ByCellZ(x, y, z) => {
-                let cell = one_based_cell(x, y);
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| {
-                            Some(g.position) == cell
-                                && g.protocol == GraphicProtocol::Kitty
-                                && g.placement.z_index == z
-                        })
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store.placements.retain(|g| {
-                    g.placement.buffer != screen
-                        || Some(g.position) != cell
-                        || g.protocol != GraphicProtocol::Kitty
-                        || g.placement.z_index != z
-                });
+                if let Some((col, row)) = one_based_cell(x, y) {
+                    delete_on_screen(store, &mut affected, |g| {
+                        g.placement.z_index == z && covers(g, Some(col), Some(row))
+                    });
+                }
             }
             KittyDeleteTarget::ByColumn(col) => {
-                // `usize::MAX` is past every placement.
-                let target_col = (col as usize).checked_sub(1).unwrap_or(usize::MAX);
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| g.protocol == GraphicProtocol::Kitty)
-                        .filter(|g| {
-                            let start_col = g.position.0;
-                            let cell_width =
-                                g.cell_dimensions.map(|(w, _)| w as usize).unwrap_or(1);
-                            let end_col = start_col + g.width.div_ceil(cell_width);
-                            !(target_col < start_col || target_col >= end_col)
-                        })
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store.placements.retain(|g| {
-                    g.placement.buffer != screen || g.protocol != GraphicProtocol::Kitty || {
-                        let start_col = g.position.0;
-                        let cell_width = g.cell_dimensions.map(|(w, _)| w as usize).unwrap_or(1);
-                        let end_col = start_col + g.width.div_ceil(cell_width);
-                        target_col < start_col || target_col >= end_col
-                    }
-                });
+                if let Some(col) = (col as usize).checked_sub(1) {
+                    delete_on_screen(store, &mut affected, |g| covers(g, Some(col), None));
+                }
             }
             KittyDeleteTarget::ByRow(row) => {
-                let target_row = (row as usize).checked_sub(1).unwrap_or(usize::MAX);
-                affected.extend(
-                    store
-                        .placements
-                        .iter()
-                        .filter(|g| g.protocol == GraphicProtocol::Kitty)
-                        .filter(|g| {
-                            let start_row = g.position.1;
-                            let cell_height =
-                                g.cell_dimensions.map(|(_, h)| h as usize).unwrap_or(2);
-                            let end_row = start_row + g.height.div_ceil(cell_height);
-                            !(target_row < start_row || target_row >= end_row)
-                        })
-                        .filter_map(|g| g.kitty_image_id),
-                );
-                store.placements.retain(|g| {
-                    g.placement.buffer != screen || g.protocol != GraphicProtocol::Kitty || {
-                        let start_row = g.position.1;
-                        let cell_height = g.cell_dimensions.map(|(_, h)| h as usize).unwrap_or(2);
-                        let end_row = start_row + g.height.div_ceil(cell_height);
-                        target_row < start_row || target_row >= end_row
-                    }
-                });
+                if let Some(row) = (row as usize).checked_sub(1) {
+                    delete_on_screen(store, &mut affected, |g| covers(g, None, Some(row)));
+                }
             }
             KittyDeleteTarget::ByZIndex(z) => {
                 affected.extend(

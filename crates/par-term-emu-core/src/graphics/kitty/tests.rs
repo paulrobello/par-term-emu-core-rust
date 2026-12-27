@@ -3092,3 +3092,78 @@ fn negative_z_makes_a_frame_gapless_and_zero_is_ignored() {
         88
     );
 }
+
+/// g-11: every delete by cell, cursor, column or row takes each placement
+/// that covers the cell, however its size was given.
+#[test]
+fn test_delete_by_position_takes_every_placement_that_covers_it() {
+    // Cell 10x20, so 40x60 px and c=4,r=3 are both 4x3 cells at (2, 1).
+    let place = |by_cells: bool, scrolled: usize| {
+        let mut store = GraphicsStore::new();
+        let mut g = TerminalGraphic::new(
+            1,
+            GraphicProtocol::Kitty,
+            (2, 1),
+            if by_cells { 1 } else { 40 },
+            if by_cells { 1 } else { 60 },
+            vec![0; if by_cells { 4 } else { 40 * 60 * 4 }],
+        );
+        g.set_cell_dimensions(10, 20);
+        if by_cells {
+            g.placement.columns = Some(4);
+            g.placement.rows = Some(3);
+        }
+        g.kitty_image_id = Some(1);
+        g.placement.z_index = 0;
+        g.scroll_offset_rows = scrolled;
+        store.add_graphic(g);
+        store
+    };
+    for by_cells in [false, true] {
+        // The covered range, then one past each side. Protocol keys count from 1.
+        let removes = |scrolled, command: String, cursor| {
+            let mut store = place(by_cells, scrolled);
+            let mut parser = KittyParser::new();
+            parser.parse_chunk(&format!("{command};")).unwrap();
+            parser.build_graphic(cursor, &mut store).unwrap();
+            store.placements.is_empty()
+        };
+        for scrolled in [0, 2] {
+            let rows = 3 - scrolled;
+            for row in 0..6 {
+                let in_rows = (1..1 + rows).contains(&row);
+                for col in 0..8 {
+                    let inside = in_rows && (2..6).contains(&col);
+                    let (x, y) = (col + 1, row + 1);
+                    let what = format!("by_cells={by_cells} scrolled={scrolled} ({col},{row})");
+                    let c = removes(scrolled, "a=d,d=c".into(), (col, row));
+                    assert_eq!(c, inside, "d=c {what}");
+                    let p = removes(scrolled, format!("a=d,d=p,x={x},y={y}"), (0, 0));
+                    assert_eq!(p, inside, "d=p {what}");
+                    let q = removes(scrolled, format!("a=d,d=q,x={x},y={y},z=0"), (0, 0));
+                    assert_eq!(q, inside, "d=q {what}");
+                    let other = removes(scrolled, format!("a=d,d=q,x={x},y={y},z=1"), (0, 0));
+                    assert!(!other, "d=q z=1 {what}");
+                }
+                let y = removes(scrolled, format!("a=d,d=y,y={}", row + 1), (0, 0));
+                assert_eq!(
+                    y, in_rows,
+                    "d=y by_cells={by_cells} scrolled={scrolled} {row}"
+                );
+            }
+            for col in 0..8 {
+                let x = removes(scrolled, format!("a=d,d=x,x={}", col + 1), (0, 0));
+                assert_eq!(x, (2..6).contains(&col), "d=x by_cells={by_cells} {col}");
+            }
+        }
+        // 0 names no cell (RC-120).
+        for command in [
+            "a=d,d=p,x=0,y=2",
+            "a=d,d=p,x=3,y=0",
+            "a=d,d=x,x=0",
+            "a=d,d=y,y=0",
+        ] {
+            assert!(!removes(0, command.into(), (0, 0)), "{command}");
+        }
+    }
+}
