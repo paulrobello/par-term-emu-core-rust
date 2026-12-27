@@ -75,8 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/RUST_USAGE.md`. (`0f65eae6`, `85d10b7c`)
 - A Kitty query (`a=q`) for a file medium (`t=f`, `t=t`) answers an error unless
   `allow_file_media` is `all`, so `kitten icat` streams the data instead. This
-  departs from the protocol. Set `allow_file_media` to `all` to answer the
-  queries as before. (`f5598c37`)
+  departs from the protocol. Set `allow_file_media` to `all` to have file
+  queries answered. (`f5598c37`)
 - Web page consumers must take the new
   `web-terminal-frontend/lib/proto/terminal_pb.ts`: `InlineImage` has the
   optional `cols` and `rows` fields. (`fc82d3ce`)
