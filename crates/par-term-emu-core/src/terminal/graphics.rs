@@ -195,6 +195,7 @@ impl Terminal {
     /// Supports:
     /// - Single-sequence: `File=name=<b64>;size=<bytes>;inline=1:<base64 data>`
     /// - Multi-part: `MultipartFile=...` followed by `FilePart=<chunk>` sequences
+    ///   and `FileEnd`
     /// - File downloads (inline=0 or absent): tracked via FileTransferManager
     pub(crate) fn handle_iterm_image(&mut self, data: &str) {
         // Handle MultipartFile (start of chunked transfer)
@@ -206,6 +207,13 @@ impl Terminal {
         // Handle FilePart (chunk of data in multipart transfer)
         if let Some(chunk) = data.strip_prefix("FilePart=") {
             self.handle_file_part(chunk);
+            return;
+        }
+
+        // FileEnd closes the open transfer. A sized one has already finished
+        // by now, and then there is nothing to do.
+        if data == "FileEnd" {
+            self.finalize_multipart_transfer();
             return;
         }
 
@@ -501,25 +509,27 @@ impl Terminal {
         // Check if adding this chunk would exceed size limit (inline images only)
         let new_accumulated = state.accumulated_size + decoded_size;
         if !state.is_file_transfer {
-            if let Some(expected_size) = state.total_size {
-                if new_accumulated > expected_size {
-                    crate::debug_log!(
-                        "ITERM",
-                        "FilePart rejected: accumulated {} + chunk {} > expected {}",
-                        state.accumulated_size,
-                        decoded_size,
-                        expected_size
-                    );
-                    self.events
-                        .push(crate::terminal::TerminalEvent::InlineImageDropped {
-                            reason: format!(
-                                "FilePart rejected: accumulated {} + chunk {} > expected {}",
-                                state.accumulated_size, decoded_size, expected_size
-                            ),
-                        });
-                    self.clear_multipart_buffer();
-                    return;
-                }
+            // An unsized transfer is bounded by what the store could hold.
+            let expected_size = state
+                .total_size
+                .unwrap_or_else(|| self.graphics.graphics_store.limits().max_total_memory);
+            if new_accumulated > expected_size {
+                crate::debug_log!(
+                    "ITERM",
+                    "FilePart rejected: accumulated {} + chunk {} > expected {}",
+                    state.accumulated_size,
+                    decoded_size,
+                    expected_size
+                );
+                self.events
+                    .push(crate::terminal::TerminalEvent::InlineImageDropped {
+                        reason: format!(
+                            "FilePart rejected: accumulated {} + chunk {} > expected {}",
+                            state.accumulated_size, decoded_size, expected_size
+                        ),
+                    });
+                self.clear_multipart_buffer();
+                return;
             }
         }
 
@@ -535,42 +545,11 @@ impl Terminal {
         }
         state.accumulated_size = new_accumulated;
 
-        // Check if transfer is complete
-        let is_complete = if let Some(expected_size) = state.total_size {
-            state.accumulated_size >= expected_size
-        } else {
-            // Without size parameter, we can't determine completion automatically
-            debug::log(
-                debug::DebugLevel::Debug,
-                "ITERM",
-                "MultipartFile missing size parameter - cannot determine completion",
-            );
-            // If file transfer, fail it
-            if state.is_file_transfer {
-                if let Some(transfer_id) = state.transfer_id {
-                    let _ = self
-                        .graphics
-                        .file_transfer_manager
-                        .fail_transfer(transfer_id, "missing size parameter".to_string());
-                    self.events
-                        .push(crate::terminal::TerminalEvent::FileTransferFailed {
-                            id: transfer_id,
-                            reason: "missing size parameter".to_string(),
-                        });
-                }
-            } else {
-                self.events
-                    .push(crate::terminal::TerminalEvent::InlineImageDropped {
-                        reason:
-                            "MultipartFile missing size parameter - cannot determine completion"
-                                .to_string(),
-                    });
-            }
-            self.clear_multipart_buffer();
-            return;
-        };
-
-        if is_complete {
+        // Without size= only FileEnd completes the transfer.
+        if state
+            .total_size
+            .is_some_and(|expected| state.accumulated_size >= expected)
+        {
             self.finalize_multipart_transfer();
         }
     }
@@ -1479,18 +1458,15 @@ mod tests {
     }
 
     #[test]
-    fn test_file_part_missing_size_clears_state() {
+    fn test_file_part_missing_size_keeps_collecting() {
         let mut term = create_test_terminal();
         // inline=1 with NO size param
         term.handle_iterm_image("MultipartFile=inline=1");
-        assert!(term.graphics.iterm_multipart_buffer.is_some());
-
-        // Without a size parameter, completion can't be determined -> cleared
         term.handle_iterm_image("FilePart=AAAA");
-        assert!(
-            term.graphics.iterm_multipart_buffer.is_none(),
-            "Missing size param must clear state after a FilePart"
-        );
+        // Without a size parameter only FileEnd completes the transfer.
+        assert!(term.graphics.iterm_multipart_buffer.is_some());
+        term.handle_iterm_image("FileEnd");
+        assert!(term.graphics.iterm_multipart_buffer.is_none());
     }
 
     // ====================================================================

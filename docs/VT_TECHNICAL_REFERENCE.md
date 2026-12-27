@@ -992,7 +992,7 @@ OSC 133 ; D ; 0 ST       # Command finished with exit code 0
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `name` | No | Filename (base64-encoded) |
-| `size` | No | File size in bytes |
+| `size` | No | File size in bytes. A multipart transfer with `size=` completes when that many bytes have arrived; without it `FileEnd` completes it |
 | `width` | No | Display width (auto, Npx, N%, Ncells) |
 | `height` | No | Display height (auto, Npx, N%, Ncells) |
 | `preserveAspectRatio` | No | 0=stretch, 1=preserve (default=1) |
@@ -1014,6 +1014,8 @@ OSC 133 ; D ; 0 ST       # Command finished with exit code 0
 ```text
 OSC 1337 ; File=inline=1:iVBORw0KGgoAAAA... ST
 ```
+
+**Multipart transfers:** `MultipartFile=<args>`, then one or more `FilePart=<base64>`, then `FileEnd`. `FileEnd` closes an open transfer and does nothing when none is open. Without `size=`, an inline image is bounded by the graphics memory limit and a download by the maximum transfer size.
 
 **Malformed input:** iTerm2 ends the parameter section at the *first* `:`
 (`VT100XtermParser.m` in the iTerm2 sources treats it as the header end for

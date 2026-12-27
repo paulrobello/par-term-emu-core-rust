@@ -2485,3 +2485,89 @@ fn a_ris_ahead_of_an_osc_keeps_the_guard_in_step() {
         assert_eq!(term.shell_integration().command(), None, "{head:?}");
     }
 }
+
+fn png_b64(width: u32, height: u32) -> String {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+
+fn osc_1337(term: &mut Terminal, body: &str) {
+    term.process(format!("\x1b]1337;{body}\x07").as_bytes());
+}
+
+fn drop_reasons(events: &[crate::terminal::TerminalEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            crate::terminal::TerminalEvent::InlineImageDropped { reason } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// g-22: FileEnd closes a multipart transfer, with or without `size=`.
+#[test]
+fn iterm_file_end_completes_a_multipart_image() {
+    let data = png_b64(4, 4);
+    let size = base64::engine::general_purpose::STANDARD
+        .decode(&data)
+        .unwrap()
+        .len();
+    for size_param in [format!(";size={size}"), String::new()] {
+        let mut term = Terminal::new(80, 24);
+        osc_1337(&mut term, &format!("MultipartFile=inline=1{size_param}"));
+        let (head, tail) = data.split_at(16);
+        osc_1337(&mut term, &format!("FilePart={head}"));
+        osc_1337(&mut term, &format!("FilePart={tail}"));
+        osc_1337(&mut term, "FileEnd");
+        assert_eq!(term.graphics_count(), 1, "{size_param:?}");
+        let dropped = drop_reasons(&term.poll_events());
+        assert!(dropped.is_empty(), "{size_param:?}: {dropped:?}");
+    }
+}
+
+/// g-22: a download without `size=` collects until FileEnd.
+#[test]
+fn iterm_file_end_completes_an_unsized_download() {
+    let mut term = Terminal::new(80, 24);
+    osc_1337(&mut term, "MultipartFile=name=YQ==");
+    osc_1337(&mut term, "FilePart=aGVsbG8g");
+    osc_1337(&mut term, "FilePart=d29ybGQ=");
+    osc_1337(&mut term, "FileEnd");
+    let events = term.poll_events();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        crate::terminal::TerminalEvent::FileTransferCompleted { size: 11, .. }
+    )));
+    assert!(drop_reasons(&events).is_empty());
+}
+
+/// g-22: without `size=` the store and transfer limits still bound what is
+/// collected, and the reservation is returned.
+#[test]
+fn iterm_unsized_transfers_over_the_limit_are_dropped() {
+    let mut term = Terminal::new(80, 24);
+    let mut limits = *term.graphics.graphics_store.limits();
+    limits.max_total_memory = 8;
+    term.graphics.graphics_store = crate::graphics::GraphicsStore::with_limits(limits);
+    let idle = term.output_budget.budget.used();
+    osc_1337(&mut term, "MultipartFile=inline=1");
+    osc_1337(&mut term, "FilePart=aGVsbG8g");
+    osc_1337(&mut term, "FilePart=d29ybGQ=");
+    assert_eq!(drop_reasons(&term.poll_events()).len(), 1);
+    assert!(term.graphics.iterm_multipart_buffer.is_none());
+    assert_eq!(term.output_budget.budget.used(), idle);
+
+    term.set_max_transfer_size(8);
+    osc_1337(&mut term, "MultipartFile=name=YQ==");
+    osc_1337(&mut term, "FilePart=aGVsbG8g");
+    osc_1337(&mut term, "FilePart=d29ybGQ=");
+    assert!(term
+        .poll_events()
+        .iter()
+        .any(|e| matches!(e, crate::terminal::TerminalEvent::FileTransferFailed { .. })));
+    assert!(term.graphics.iterm_multipart_buffer.is_none());
+}

@@ -88,6 +88,8 @@ fn check_invariants(terminal: &Terminal) {
         "retained bytes {} exceed the (active + ring) x per-transfer bound",
         retained
     );
+    // An unsized transfer has no declared size; libFuzzer's input length is
+    // what keeps it under this bound.
     assert!(
         buffer_bytes <= 2 * FUZZ_MAX_DECLARED_SIZE + 8192,
         "inline multipart buffer retains {} bytes, past the declared-size clamp slack",
@@ -114,8 +116,8 @@ fn fuzz(data: &[u8]) {
 
         match op & 0x07 {
             // MultipartFile start with sub-cap or missing size: half the
-            // derived sizes pass admission, absent size hits the
-            // missing-size fail path on the first FilePart.
+            // derived sizes pass admission, absent size collects
+            // until FileEnd or a limit.
             0 | 1 => {
                 let inline = payload.first().is_some_and(|b| b & 1 == 1);
                 let size = payload
@@ -171,6 +173,8 @@ fn fuzz(data: &[u8]) {
                 terminal.process(b"\x1bc");
                 terminal.process(b"noise after reset ");
             }
+            // FileEnd, with a transfer open or not.
+            _ if op & 0x08 != 0 => terminal.process(b"\x1b]1337;FileEnd\x07"),
             // Raw garbage as the OSC 1337 payload: unknown commands, split
             // colons, unicode, junk — the router's fallthrough.
             _ => {
