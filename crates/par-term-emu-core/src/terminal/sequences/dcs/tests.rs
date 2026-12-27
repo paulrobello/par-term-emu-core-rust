@@ -1027,3 +1027,44 @@ fn a_declared_but_undrawn_sixel_is_not_copied_pixel_by_pixel() {
         crate::sixel::LAST_BUILT_PIXELS.get()
     );
 }
+
+/// The image of one sixel sequence, as (width, height, RGBA pixels).
+fn sixel_image(p2: u8, body: &str) -> (usize, usize, Vec<u8>) {
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1bP0;{p2};0q{body}\x1b\\").as_bytes());
+    let image = term
+        .all_graphics()
+        .last()
+        .or_else(|| term.all_scrollback_graphics().last())
+        .expect("one image");
+    (image.width, image.height, image.pixels.to_vec())
+}
+
+fn rgba(image: &(usize, usize, Vec<u8>), x: usize, y: usize) -> [u8; 4] {
+    let at = (y * image.0 + x) * 4;
+    image.2[at..at + 4].try_into().unwrap()
+}
+
+/// g-08: a line break or space inside sixel data must not eat the command
+/// before it.
+#[test]
+fn sixel_commands_survive_wrapped_data() {
+    let plain = "\"1;1;8;6#1;2;100;0;0#2;2;0;100;0#1~~#2!3~#1~";
+    let wanted = sixel_image(0, plain);
+    assert_eq!(rgba(&wanted, 0, 0), [255, 0, 0, 255]);
+    let breaks = [
+        ("raster attributes", "8;6"),
+        ("palette entry", "#2;2;0;100;0"),
+        ("colour select", "~~#2"),
+        ("repeat count", "!3"),
+    ];
+    for gap in ["\n", "\r\n", " "] {
+        for (name, after) in breaks {
+            let wrapped = plain.replacen(after, &format!("{after}{gap}"), 1);
+            assert!(
+                sixel_image(0, &wrapped) == wanted,
+                "{gap:?} after the {name} changed the image"
+            );
+        }
+    }
+}

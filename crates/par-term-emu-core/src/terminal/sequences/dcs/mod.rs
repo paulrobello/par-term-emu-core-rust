@@ -178,8 +178,9 @@ pub(in crate::terminal) fn dcs_put(dcs_state: &mut DcsState, byte: u8) {
             if let Some(p) = &mut dcs_state.sixel_parser {
                 p.carriage_return();
             }
-        } else {
-            // Control chars or parameters (#, ", !, digits)
+        } else if byte.is_ascii_digit() || matches!(byte, b';' | b'#' | b'"' | b'!') {
+            // Every other byte is dropped: a line break kept in the buffer
+            // would spoil the command before it.
             // If starting a new command, process previous one
             if (byte == b'#' || byte == b'"' || byte == b'!') && !dcs_state.dcs_buffer.is_empty() {
                 sixel::process_sixel_command(dcs_state);
