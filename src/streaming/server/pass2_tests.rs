@@ -1765,3 +1765,29 @@ async fn unread_input_does_not_cost_a_refused_client_the_close_code() {
         assert_eq!(code, 1013, "http={enable_http} {path}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_keeps_sending_after_the_close_loses_the_connection() {
+    for enable_http in [false, true] {
+        let running = start(|c| c.enable_http = enable_http);
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        // An unmasked frame: a protocol violation.
+        stream.write_all(&[0x82, 0x01, 0x00]).await.expect("send");
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1002, "http={enable_http}");
+        // Never close this side. A send fails once the server drops it.
+        let lost = tokio::time::timeout(Duration::from_secs(5), async {
+            while stream
+                .write_all(&followed_by_input(&[])[..600])
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(lost.is_ok(), "http={enable_http}: still open");
+        settles_at(&running.server, 0, Duration::from_secs(5)).await;
+    }
+}
