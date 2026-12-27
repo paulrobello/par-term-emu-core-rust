@@ -42,6 +42,16 @@ def _read_prompt(fd: int) -> bytes:
     return out
 
 
+def _write_bash_rc(path: Path, home: Path, text: str) -> None:
+    """Write an rc for a test bash, undoing what the host's system rc did.
+
+    Debian and Ubuntu read /etc/bash.bashrc before ``--rcfile``: it may set a
+    PROMPT_COMMAND, and prints a sudo hint when HOME has no .hushlogin.
+    """
+    (home / ".hushlogin").touch()
+    path.write_text(f"unset PROMPT_COMMAND\n{text}")
+
+
 def _session(
     bash: str,
     home: Path,
@@ -57,7 +67,7 @@ def _session(
     import pty
 
     rc = home / "rc"
-    rc.write_text(f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
+    _write_bash_rc(rc, home, f'PS1="$ "\n{before}\nsource "{SCRIPT}"\n{after}\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(
@@ -277,7 +287,8 @@ def test_existing_debug_trap_keeps_running(
 
 @pytest.mark.parametrize("bash", BASHES)
 def test_nested_shell_keeps_its_own_prompt(bash: str, tmp_path: Path) -> None:
-    (tmp_path / "inner").write_text(f'PS1="INNER> "\nsource "{SCRIPT}"\n')
+    inner = f'PS1="INNER> "\nsource "{SCRIPT}"\n'
+    _write_bash_rc(tmp_path / "inner", tmp_path, inner)
     # An outer shell running an older copy of the script exports these.
     stale = {"PAR_TERM_EMU_ORIG_PS1": "STALE> ", "PAR_TERM_EMU_PREV_PS1": "$ "}
     nested, env = _session(
