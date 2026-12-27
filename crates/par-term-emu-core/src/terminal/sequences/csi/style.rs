@@ -118,10 +118,7 @@ fn apply_sgr_param(
             attrs.flags.set_dim(false);
         }
         23 => attrs.flags.set_italic(false),
-        24 => {
-            attrs.flags.set_underline(false);
-            attrs.flags.underline_style = crate::cell::UnderlineStyle::None;
-        }
+        24 => attrs.flags.set_straight_underline(false),
         25 => attrs.flags.set_blink(false),
         27 => attrs.flags.set_reverse(false),
         28 => attrs.flags.set_hidden(false),

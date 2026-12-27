@@ -231,7 +231,7 @@ fn a_height_change_alone_and_a_shorter_screen_clamp_as_before() {
 fn the_cursor_of_the_hidden_primary_screen_follows_its_line() {
     let mut term = Terminal::with_scrollback(10, 5, 100);
     term.process(b"abcdefghijklmn\r\n$ ");
-    term.process(b"\x1b[?1049hxy");
+    term.process(b"\x1b[?1049h\x1b[Hxy");
     assert_eq!(cursor(&term), (2, 0));
     assert_eq!(screen(term.active_grid())[0], "xy");
 

@@ -225,3 +225,64 @@ fn leaving_the_mode_and_homing() {
     term.resize(10, 4);
     assert_eq!(term.left_right_margins(), (2, 5));
 }
+
+#[test]
+fn a_margin_scroll_matches_moving_the_region_cell_by_cell() {
+    use crate::cell::Cell;
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for round in 0..600 {
+        let (cols, rows) = (2 + next(12), 2 + next(7));
+        let mut term = crate::terminal::Terminal::new(cols, rows);
+        for row in 0..rows {
+            for col in 0..cols {
+                let c = (b'a' + next(26) as u8) as char;
+                term.process(format!("\x1b[{};{}H{c}", row + 1, col + 1).as_bytes());
+            }
+        }
+        let cells = |term: &crate::terminal::Terminal| -> Vec<Vec<Cell>> {
+            (0..rows)
+                .map(|r| term.active_grid().row(r).unwrap().to_vec())
+                .collect()
+        };
+        let mut want = cells(&term);
+        let left = next(cols - 1);
+        let right = left + 1 + next(cols - 1 - left);
+        let top = next(rows - 1);
+        let bottom = top + 1 + next(rows - 1 - top);
+        let (n, up) = (1 + next(rows), next(2) == 0);
+        let moved = n.min(bottom - top + 1);
+        let before = want.clone();
+        for (row, line) in want.iter_mut().enumerate().take(bottom + 1).skip(top) {
+            let from = if up {
+                (row + moved <= bottom).then_some(row + moved)
+            } else {
+                (row >= top + moved).then(|| row - moved)
+            };
+            for col in left..=right {
+                line[col] = from.map_or_else(Cell::default, |f| before[f][col].clone());
+            }
+        }
+        let verb = if up { 'S' } else { 'T' };
+        term.process(
+            format!(
+                "\x1b[?69h\x1b[{};{}s\x1b[{};{}r\x1b[{n}{verb}",
+                left + 1,
+                right + 1,
+                top + 1,
+                bottom + 1
+            )
+            .as_bytes(),
+        );
+        assert_eq!(
+            cells(&term),
+            want,
+            "round {round}: {cols}x{rows} {left}..{right} {top}..{bottom} {n}{verb}"
+        );
+    }
+}

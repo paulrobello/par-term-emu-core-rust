@@ -23,7 +23,8 @@ impl Terminal {
     }
 
     /// Switch to alternate screen. It gets back the cursor position it was
-    /// left with, as mode 1049 and the screen API do.
+    /// left with. This is the screen API's behavior; the escape sequences
+    /// leave the cursor in place.
     pub fn use_alt_screen(&mut self) {
         if !self.alt_screen_active {
             let kept = self.alt_cursor;

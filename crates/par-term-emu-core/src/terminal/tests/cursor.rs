@@ -178,3 +178,39 @@ fn test_cursor_style_saved_restored() {
     term.process(b"\x1b8");
     assert_eq!(term.cursor().style(), CursorStyle::SteadyUnderline);
 }
+
+#[test]
+fn a_joiner_widens_only_an_emoji() {
+    let cases = [
+        ("\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}", 2),
+        ("\u{915}\u{94d}\u{200d}\u{937}", 2),
+        ("\u{9b0}\u{200d}\u{9cd}\u{9af}", 2),
+        ("\u{647}\u{200d}", 1),
+        ("a\u{200d}b", 2),
+        ("a\u{200d}\u{1f468}", 3),
+        ("\u{1f468}\u{200d}\u{1f469}", 2),
+        ("\u{2764}\u{200d}\u{1f525}", 2),
+    ];
+    for (text, width) in cases {
+        let mut term = crate::terminal::Terminal::new(20, 2);
+        term.process(text.as_bytes());
+        assert_eq!(term.cursor().col, width, "{text:?}");
+
+        let mut copy = crate::terminal::Terminal::new(20, 2);
+        copy.process(term.export_visible_screen_styled().as_bytes());
+        for col in 0..20 {
+            assert_eq!(
+                copy.active_grid().get(col, 0),
+                term.active_grid().get(col, 0),
+                "{text:?} column {col}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_joiner_written_after_a_letter_keeps_the_next_one() {
+    let mut term = crate::terminal::Terminal::new(20, 2);
+    term.process("abc\x1b[1;2H\u{200d}".as_bytes());
+    assert_eq!(term.active_grid().get(1, 0).unwrap().base_char(), 'b');
+}

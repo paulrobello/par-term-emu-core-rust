@@ -155,8 +155,8 @@ pub struct TriggerMatch {
     pub trigger_id: TriggerId,
     /// Visible row the matched text occupied when it was scanned. A row
     /// scanned as it scrolled off the screen (ARC-091) reports the row it
-    /// occupied just before leaving, so a `MarkLine` bookmark or highlight
-    /// for it points at that pre-scroll index.
+    /// occupied just before leaving. This value does not change afterwards;
+    /// highlights and bookmarks made from the match move with the line.
     pub row: usize,
     /// Column where match starts
     pub col: usize,
@@ -173,7 +173,9 @@ pub struct TriggerMatch {
 /// A highlight overlay created by a trigger action
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriggerHighlight {
-    /// Row of the highlight
+    /// Screen row of the highlight. It moves with its line when the screen
+    /// or a scroll region scrolls, and the highlight is dropped when the
+    /// line leaves the screen.
     pub row: usize,
     /// Start column (inclusive)
     pub col_start: usize,
@@ -191,7 +193,11 @@ pub struct TriggerHighlight {
 /// (Feature 18: Triggers & Automation).
 pub(crate) struct TriggerState {
     trigger_registry: TriggerRegistry,
-    trigger_highlights: Vec<TriggerHighlight>,
+    /// Each with whether it was made on the alternate screen.
+    trigger_highlights: Vec<(bool, TriggerHighlight)>,
+    /// Ids of the bookmarks made on the alternate screen. A scroll moves
+    /// only the marks of the screen it happens on.
+    alt_bookmarks: HashSet<usize>,
     trigger_action_results: Vec<ActionResult>,
     max_action_results: usize,
     pending_trigger_rows: HashSet<usize>,
@@ -202,6 +208,7 @@ impl Default for TriggerState {
         Self {
             trigger_registry: TriggerRegistry::default(),
             trigger_highlights: Vec::new(),
+            alt_bookmarks: HashSet::new(),
             trigger_action_results: Vec::new(),
             max_action_results: 100,
             pending_trigger_rows: HashSet::new(),
@@ -292,6 +299,16 @@ impl TriggerState {
         departing
     }
 
+    /// Record that bookmark `id` was made on the alternate screen.
+    pub(crate) fn note_alt_bookmark(&mut self, id: usize, bookmarks: &BookmarksState) {
+        self.alt_bookmarks.insert(id);
+        // Forget ids whose bookmarks are gone, seldom enough to stay cheap.
+        if self.alt_bookmarks.len() > 2 * MAX_BOOKMARKS {
+            let live: HashSet<usize> = bookmarks.bookmarks.iter().map(|b| b.id).collect();
+            self.alt_bookmarks.retain(|id| live.contains(id));
+        }
+    }
+
     /// Whether any written row is waiting to be scanned.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending_trigger_rows.is_empty()
@@ -326,6 +343,7 @@ impl TriggerState {
     }
 }
 
+use super::semantic_snapshot::MAX_BOOKMARKS;
 use super::{BadgeState, BookmarksState, EventBroker, NotificationState, Terminal};
 use crate::grid::Grid;
 
@@ -335,6 +353,62 @@ pub(super) struct TriggerScanCtx<'a> {
     pub(super) notifications: &'a mut NotificationState,
     pub(super) bookmarks: &'a mut BookmarksState,
     pub(super) badge: &'a mut BadgeState,
+    /// Whether the grid in hand is the alternate screen's.
+    pub(super) alt_screen: bool,
+}
+
+impl TriggerScanCtx<'_> {
+    /// Move highlights and bookmarks with a region scroll of `n` rows.
+    /// `saved` is how many lines the scroll put into the scrollback: a
+    /// bookmark follows its line there (negative row), and the ones already
+    /// in the history move further back. A highlight is a screen overlay,
+    /// so it is dropped when its line leaves the screen.
+    pub(super) fn shift_marks(
+        &mut self,
+        down: bool,
+        n: usize,
+        top: usize,
+        bottom: usize,
+        saved: usize,
+    ) {
+        let alt = self.alt_screen;
+        // `None` when the line left the region.
+        let moved = |row: usize| {
+            if row < top || row > bottom {
+                Some(row)
+            } else if down {
+                Some(row.saturating_add(n)).filter(|r| *r <= bottom)
+            } else {
+                row.checked_sub(n).filter(|r| *r >= top)
+            }
+        };
+
+        self.triggers
+            .trigger_highlights
+            .retain_mut(|(on_alt, highlight)| {
+                if *on_alt != alt {
+                    return true;
+                }
+                moved(highlight.row)
+                    .map(|row| highlight.row = row)
+                    .is_some()
+            });
+
+        let alt_bookmarks = &self.triggers.alt_bookmarks;
+        self.bookmarks.bookmarks.retain_mut(|bookmark| {
+            if alt_bookmarks.contains(&bookmark.id) != alt {
+                return true;
+            }
+            if saved > 0 && bookmark.row <= bottom as isize {
+                bookmark.row = bookmark.row.saturating_sub(saved as isize);
+                return true;
+            }
+            match usize::try_from(bookmark.row) {
+                Ok(row) => moved(row).map(|row| bookmark.row = row as isize).is_some(),
+                Err(_) => true,
+            }
+        });
+    }
 }
 
 /// Trigger & automation operations on a [`Terminal`] (ARC-039).
@@ -406,6 +480,7 @@ impl TriggerEngine {
                 notifications: &mut term.notifications_state,
                 bookmarks: &mut term.bookmarks_state,
                 badge: &mut term.badge_state,
+                alt_screen: term.alt_screen_active,
             },
             rows_to_scan,
         );
@@ -481,14 +556,17 @@ impl TriggerEngine {
                     } else {
                         now.saturating_add(*duration_ms)
                     };
-                    ctx.triggers.trigger_highlights.push(TriggerHighlight {
+                    let highlight = TriggerHighlight {
                         row: trigger_match.row,
                         col_start: trigger_match.col,
                         col_end: trigger_match.end_col,
                         fg: *fg,
                         bg: *bg,
                         expiry,
-                    });
+                    };
+                    ctx.triggers
+                        .trigger_highlights
+                        .push((ctx.alt_screen, highlight));
                     // Permanent highlights (duration_ms == 0, expiry u64::MAX)
                     // never age out, so the buffer is bounded by evicting the
                     // oldest instead (QA-197).
@@ -520,8 +598,12 @@ impl TriggerEngine {
                     // Apply immediately to terminal bookmark state so `get_bookmarks()`
                     // reflects trigger-driven marks, consistent with SetVariable/Highlight.
                     // The ActionResult below is retained for host-side polling.
-                    ctx.bookmarks
+                    let id = ctx
+                        .bookmarks
                         .add_bookmark(trigger_match.row as isize, label.clone());
+                    if ctx.alt_screen {
+                        ctx.triggers.note_alt_bookmark(id, ctx.bookmarks);
+                    }
                     ctx.triggers.push_action_result(ActionResult::MarkLine {
                         trigger_id: trigger_match.trigger_id,
                         row: trigger_match.row,
@@ -590,6 +672,7 @@ impl TriggerEngine {
         term.triggers
             .trigger_highlights
             .iter()
+            .map(|(_, h)| h)
             .filter(|h| h.expiry > now)
             .cloned()
             .collect()
@@ -603,7 +686,9 @@ impl TriggerEngine {
     /// Remove expired trigger highlights
     pub fn clear_expired_highlights(term: &mut Terminal) {
         let now = crate::text_utils::unix_millis();
-        term.triggers.trigger_highlights.retain(|h| h.expiry > now);
+        term.triggers
+            .trigger_highlights
+            .retain(|(_, h)| h.expiry > now);
     }
 
     /// Drain pending action results for frontend consumption.

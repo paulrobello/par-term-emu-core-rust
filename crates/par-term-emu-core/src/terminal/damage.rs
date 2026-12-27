@@ -75,6 +75,7 @@ pub(super) fn row_operation_ctx(term: &mut Terminal) -> RowOperationCtx<'_> {
                 notifications: notifications_state,
                 bookmarks: bookmarks_state,
                 badge: badge_state,
+                alt_screen: *alt_screen_active,
             },
             graphics: &mut graphics.graphics_store,
             bg: blank_bg(attrs.bg, theme.default_bg),
@@ -98,9 +99,12 @@ impl ScrollCtx<'_> {
             return;
         }
         self.rows.scan_departing_trigger_rows(false, n, top, bottom);
+        let history = self.rows.grid.total_lines_scrolled();
         self.rows
             .grid
             .scroll_region_up_with_pen(n, top, bottom, self.rows.bg, self.rows.border_id);
+        let saved = self.rows.grid.total_lines_scrolled() - history;
+        self.rows.scan.shift_marks(false, n, top, bottom, saved);
         adjust_graphics_for_scroll_up(self.rows.grid, self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(false, n, top, bottom);
     }
@@ -132,6 +136,7 @@ impl ScrollCtx<'_> {
         );
         adjust_graphics_for_scroll_down(self.rows.graphics, n, top, bottom);
         self.rows.scan.triggers.shift_pending(true, n, top, bottom);
+        self.rows.scan.shift_marks(true, n, top, bottom, 0);
     }
 }
 
@@ -176,6 +181,7 @@ impl TrackedRows<'_> {
             .insert_lines_with_pen(n, row, bottom, self.bg, self.border_id);
         adjust_graphics_for_scroll_down(self.graphics, n, row, bottom);
         self.scan.triggers.shift_pending(true, n, row, bottom);
+        self.scan.shift_marks(true, n, row, bottom, 0);
     }
 
     pub(super) fn delete_lines_tracked(&mut self, n: usize, row: usize, bottom: usize) {
@@ -188,6 +194,7 @@ impl TrackedRows<'_> {
         // Deleted lines go nowhere, so their images enter no history.
         self.graphics.scroll_up(n, row, bottom, None);
         self.scan.triggers.shift_pending(false, n, row, bottom);
+        self.scan.shift_marks(false, n, row, bottom, 0);
     }
 
     pub(super) fn blank_pen(&self) -> (Color, u32) {

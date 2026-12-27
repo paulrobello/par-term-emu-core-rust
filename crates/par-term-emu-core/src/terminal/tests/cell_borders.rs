@@ -928,7 +928,7 @@ pub(crate) fn border_free_terminal() -> Terminal {
     for i in 0..3 {
         term.process(format!("l{i}\r\n").as_bytes());
     }
-    term.process(b"\x1b[?1049halt\x1b[?1049l");
+    term.process(b"\x1b[?1049h\x1b[Halt\x1b[?1049l");
     term
 }
 
@@ -977,7 +977,9 @@ fn a_border_free_snapshot_serializes_exactly_as_before() {
     // The link table is the one key added since (CORE-17).
     let table = r#""hyperlinks":[[1,"https://e.x"]],"#;
     assert!(json.contains(table));
-    assert_eq!(json.replace(table, ""), fixture);
+    // So is the character REP would repeat (v-06).
+    let rep = r#""rep_char":"0","#;
+    assert_eq!(json.replace(table, "").replace(rep, ""), fixture);
     assert!(term.border_store().is_empty());
 
     // The pre-border bytes still load, with no borders anywhere, and a

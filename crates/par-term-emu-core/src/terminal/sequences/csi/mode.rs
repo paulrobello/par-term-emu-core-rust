@@ -215,7 +215,9 @@ impl Terminal {
                         self.pending_wrap = false;
                         self.invalidate_visible_screen();
                     } else {
-                        self.use_alt_screen();
+                        // Not `use_alt_screen`: the sequence leaves the
+                        // cursor where it is, as modes 47 and 1047 do.
+                        self.enter_alt_screen(true);
                     }
                 } else {
                     self.use_primary_screen();

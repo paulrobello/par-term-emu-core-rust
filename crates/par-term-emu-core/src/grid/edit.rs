@@ -16,6 +16,26 @@ fn blank_with_pen(cell: &mut Cell, bg: Color, border_id: u32) {
     cell.border_id = border_id;
 }
 
+/// Rotate the cells of `columns` up `rows` by `n` (at most `rows.len()`),
+/// leaving the other columns where they are. Three reversals, so nothing is
+/// allocated or cloned.
+fn rotate_columns(rows: &mut [Box<[Cell]>], columns: std::ops::Range<usize>, n: usize) {
+    if columns.is_empty() {
+        return;
+    }
+    let reverse = |rows: &mut [Box<[Cell]>]| {
+        let mut rest = rows;
+        while let [first, middle @ .., last] = rest {
+            first[columns.clone()].swap_with_slice(&mut last[columns.clone()]);
+            rest = middle;
+        }
+    };
+    let (head, tail) = rows.split_at_mut(n);
+    reverse(head);
+    reverse(tail);
+    reverse(rows);
+}
+
 impl Grid {
     /// Insert n blank lines at row
     pub fn insert_lines(&mut self, n: usize, row: usize, scroll_bottom: usize) {
@@ -230,6 +250,7 @@ impl Grid {
             return;
         }
         let height = bottom - top + 1;
+        let width = right - left + 1;
         let n = n.min(height);
         if n == 0 {
             return;
@@ -238,25 +259,31 @@ impl Grid {
             self.cut_wide_pair(row, left, bg, border_id);
             self.cut_wide_pair(row, right + 1, bg, border_id);
         }
-        for step in 0..height {
-            let row = if up { top + step } else { bottom - step };
-            let cells: Vec<Cell> = if step + n < height {
-                let from = if up { row + n } else { row - n };
-                self.row(from)
-                    .map_or_else(Vec::new, |c| c[left..=right].to_vec())
+        // This runs at every line feed inside margins, so the work follows
+        // the narrower side of the margin: either the inside columns move, or
+        // whole rows move by pointer and the outside columns move back.
+        let region = &mut self.screen[top..=bottom];
+        if n < height {
+            let turn = if up { n } else { height - n };
+            if width <= self.cols - width {
+                rotate_columns(region, left..right + 1, turn);
             } else {
-                let blank = Cell {
-                    bg: PackedColor::pack(bg),
-                    border_id,
-                    ..Cell::default()
-                };
-                vec![blank; right - left + 1]
-            };
-            if let Some(target) = self.row_mut(row) {
-                if cells.len() == right - left + 1 {
-                    target[left..=right].clone_from_slice(&cells);
-                }
+                region.rotate_left(turn);
+                rotate_columns(region, 0..left, height - turn);
+                rotate_columns(region, right + 1..self.cols, height - turn);
             }
+        }
+        let blank = Cell {
+            bg: PackedColor::pack(bg),
+            border_id,
+            ..Cell::default()
+        };
+        let vacated = if up { height - n..height } else { 0..n };
+        for row in &mut region[vacated] {
+            row[left..=right].fill(blank.clone());
+        }
+        for row in top..=bottom {
+            self.row_used[row] = self.cols;
             self.set_line_wrapped(row, false);
         }
         self.mark_rows_content(top, bottom);

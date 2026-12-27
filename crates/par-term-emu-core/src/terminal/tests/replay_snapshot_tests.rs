@@ -117,7 +117,7 @@ fn test_snapshot_alt_screen() {
     // Switch to alt screen
     term.process(b"\x1b[?1049h");
     assert!(term.alt_screen_active);
-    term.process(b"Alt");
+    term.process(b"\x1b[HAlt");
 
     let snap = term.capture_snapshot();
     assert!(snap.alt_screen_active);
@@ -266,4 +266,40 @@ fn restore_for_new_process_reports_every_row_dirty() {
 
     assert!(!live.is_alt_screen_active());
     assert_eq!(live.dirty_rows_since(gen).count(), 24);
+}
+
+#[test]
+fn rep_and_the_keyboard_stack_survive_a_snapshot() {
+    let cases: [(&[u8], &[u8]); 2] = [(b"ab", b"\x1b[3b"), (b"\x1b[>5u\x1b[>1u", b"\x1b[<u")];
+    for (before, after) in cases {
+        let mut live = crate::terminal::Terminal::new(10, 3);
+        live.process(before);
+        let snap = live.capture_snapshot();
+        let mut used = crate::terminal::Terminal::new(10, 3);
+        used.process(b"z\x1b[>7u\x1b[>7u\x1b[>7u");
+        used.restore_from_snapshot(snap);
+        live.process(after);
+        used.process(after);
+        assert_eq!(used.export_text(), live.export_text());
+        assert_eq!(used.keyboard_flags(), live.keyboard_flags());
+        live.process(b"\x1b[<u");
+        used.process(b"\x1b[<u");
+        assert_eq!(used.keyboard_flags(), live.keyboard_flags());
+    }
+}
+
+#[test]
+fn a_snapshot_cut_through_a_wide_character_leaves_no_half() {
+    let mut term = crate::terminal::Terminal::with_scrollback(8, 2, 10);
+    term.process("abc\u{4e2d}d\r\n\r\n\r\n".as_bytes());
+    term.resize(4, 2);
+    let full = term.capture_snapshot();
+    let capped = term.try_capture_snapshot_capped(1000).unwrap();
+    for snap in [full, capped] {
+        let cells = &snap.grid.scrollback_cells;
+        assert_eq!(cells[0].c, 'a');
+        for row in cells.chunks(4) {
+            assert!(!row[3].flags.wide_char(), "{row:?}");
+        }
+    }
 }

@@ -828,13 +828,28 @@ impl Grid {
     ) -> Vec<Cell> {
         let mut flat = Vec::with_capacity(rows.len() * cols);
         for row in rows {
-            // A row pushed before the grid narrowed is wider than `cols`:
-            // the flat format is fixed-width, so it truncates.
-            let start = flat.len();
-            flat.extend_from_slice(&row[..row.len().min(cols)]);
-            flat.resize(start + cols, Cell::default());
+            Self::push_fixed_row(&mut flat, row, cols);
         }
         flat
+    }
+
+    /// Append `row` to a flat snapshot payload as exactly `cols` cells. A row
+    /// pushed before the grid narrowed is wider: the format is fixed-width,
+    /// so it truncates, and a wide character cut from its spacer is blanked.
+    pub(in crate::grid) fn push_fixed_row(flat: &mut Vec<Cell>, row: &[Cell], cols: usize) {
+        let start = flat.len();
+        flat.extend_from_slice(&row[..row.len().min(cols)]);
+        if let Some(last) = flat[start..].last_mut() {
+            if row.len() > cols && last.flags.wide_char() {
+                *last = Cell {
+                    fg: last.fg,
+                    bg: last.bg,
+                    border_id: last.border_id,
+                    ..Cell::default()
+                };
+            }
+        }
+        flat.resize(start + cols, Cell::default());
     }
 
     /// Rebuild per-line rows from a flat snapshot payload. Lines shorter

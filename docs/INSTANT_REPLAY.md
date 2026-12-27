@@ -385,6 +385,8 @@ Detailed contents:
 - **Tab Stops**: Per-column tab positions
 - **Hyperlinks**: The OSC 8 link table the cells refer to, and the link still open
 - **Character Sets**: The designated and active character sets
+- **Repeat Character**: What `CSI b` (REP) would repeat
+- **Keyboard Stack**: The kitty keyboard flags pushed with `CSI > u`
 - **Unfinished Input**: An escape sequence or UTF-8 character split at the capture point (output held in a synchronized update is not captured)
 - **Metadata**: Timestamp, terminal dimensions, estimated size
 
@@ -421,6 +423,7 @@ mgr.record_input(bytes);
 - **No Python bindings for ReplaySession**: Full timeline navigation API is Rust-only (planned for future release)
 - **No session save/load**: The snapshot types (`TerminalSnapshot`, `GridSnapshot`) serialize via the `serde` feature (par-mux uses this for on-disk pane persistence), but `SnapshotManager` and `ReplaySession` expose no save/load API yet — a session cannot be written to or restored from disk as a whole
 - **No compression**: Input bytes are stored raw; future versions may add compression for long input streams
+- **Scrollback wider than the screen is cut**: the snapshot format has one width per grid. History lines stored while the terminal was wider (a narrowing without reflow) keep only their first `cols` columns in a snapshot, so a replayed frame shows less of them than the live terminal. A wide character on the cut is dropped whole
 - **Clone overhead**: `ReplaySession::new()` clones the entire `SnapshotManager` state (necessary for frozen timelines)
 
 ## Future Enhancements

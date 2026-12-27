@@ -74,7 +74,7 @@ fn attach_role(c: char, codepoint_widths: bool) -> AttachRole {
     }
     // Only emoji-range characters can continue a ZWJ sequence; most text
     // never reaches the previous-cell lookup.
-    if matches!(c as u32, 0x2600..=0x27BF | 0x1F000..=0x1FFFF) {
+    if grapheme::is_emoji_base(c) {
         AttachRole::ZwjContinuation
     } else {
         AttachRole::Standalone
@@ -825,11 +825,15 @@ impl Terminal {
 
         if let Some((target_col, target_row)) = self.last_written_cell(cols) {
             // Only a ZWJ that ends the cell joins: an earlier one already
-            // has its continuation.
-            let continues_zwj = self
-                .active_grid()
-                .get(target_col, target_row)
-                .is_some_and(|cell| cell.combining().last() == Some(&'\u{200D}'));
+            // has its continuation. Only an emoji takes one, or the joined
+            // cell would not widen.
+            let continues_zwj =
+                self.active_grid()
+                    .get(target_col, target_row)
+                    .is_some_and(|cell| {
+                        cell.combining().last() == Some(&'\u{200D}')
+                            && grapheme::is_emoji_base(cell.c)
+                    });
             if !continues_zwj {
                 return false;
             }

@@ -1314,3 +1314,38 @@ fn explicit_control_mode_skips_the_dcs_opener() {
         "{notifications:?}"
     );
 }
+
+#[test]
+fn an_unended_line_is_bounded_and_the_next_line_parses() {
+    let mut parser = TmuxControlParser::new(true);
+    let chunk = vec![b'x'; 1 << 20];
+    for _ in 0..17 {
+        assert!(parser.parse(&chunk).is_empty());
+        assert!(parser.buffer_len() <= 16 << 20, "{}", parser.buffer_len());
+    }
+    let got = parser.parse(b"tail\n%exit\n");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(matches!(got[0], TmuxNotification::Exit), "{got:?}");
+
+    // A line that arrives whole is not held, so no limit applies.
+    let mut line = b"%output %1 ".to_vec();
+    line.resize(17 << 20, b'x');
+    line.push(b'\n');
+    let got = parser.parse(&line);
+    assert!(matches!(got[0], TmuxNotification::Output { .. }));
+}
+
+#[test]
+fn control_output_split_anywhere_gives_the_same_notifications() {
+    let input: &[u8] = b"%begin 1 2 0\r\nreply\n%end 1 2 0\n%output %1 hi\\015\n%exit\n";
+    let whole = format!("{:?}", TmuxControlParser::new(true).parse(input));
+    for at in 0..input.len() {
+        for second in at..input.len() {
+            let mut parser = TmuxControlParser::new(true);
+            let mut got = parser.parse(&input[..at]);
+            got.extend(parser.parse(&input[at..second]));
+            got.extend(parser.parse(&input[second..]));
+            assert_eq!(format!("{got:?}"), whole, "{at} {second}");
+        }
+    }
+}

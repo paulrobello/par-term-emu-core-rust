@@ -321,7 +321,7 @@ CSI 49 m    - Default background
 - No scrollback buffer in alternate screen
 - Commonly used by full-screen applications (vim, less, etc.)
 - Mode 1049 combines cursor save with screen switch
-- Modes 47 and 1047 keep one cursor for both screens: switching leaves it where it is
+- Modes 47, 1047 and 1049 keep one cursor for both screens on entry: switching leaves it where it is (1049 restores its saved cursor on exit)
 - Alt screens do not nest: setting 47/1047/1049 while already on the
   alternate screen is a no-op, and any of the three resets returns to primary
 
@@ -1534,10 +1534,11 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 
 **Zero Width Joiner (ZWJ) Sequences:**
 - U+200D combines multiple emoji into single glyphs
+- In text such as Sinhala, Hindi, Bengali and Persian the joiner adds no column, and it joins no following emoji to a letter
 - Examples:
   - 👨‍👩‍👧‍👦 = MAN + ZWJ + WOMAN + ZWJ + GIRL + ZWJ + BOY
   - 🏳️‍🌈 = WHITE FLAG + VS16 + ZWJ + RAINBOW
-- Always rendered as wide (2 cells)
+- Joined emoji are always rendered as wide (2 cells)
 
 **Skin Tone Modifiers (Fitzpatrick):**
 - U+1F3FB through U+1F3FF (5 skin tone levels)
@@ -1561,7 +1562,7 @@ The terminal provides comprehensive support for complex Unicode grapheme cluster
 
 **Grapheme Width Determination:**
 - Regional indicator pairs: always 2 cells
-- ZWJ sequences: always 2 cells
+- ZWJ sequences on an emoji base (U+2600-U+27BF, U+1F000-U+1FFFF): always 2 cells
 - Emoji with skin tone modifiers: always 2 cells
 - Emoji with variation selector U+FE0F: typically 2 cells
 - Fallback to `unicode-width` crate for other cases
