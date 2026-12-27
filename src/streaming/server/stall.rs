@@ -53,6 +53,10 @@ impl Progress {
     /// A second handle on the socket, to take before the server closes a
     /// WebSocket. Call it only while the connection is held: the noted handle
     /// is not valid after it.
+    ///
+    /// [`Linger::finish`] ends the whole TCP stream's output, so a WebSocket
+    /// must have its connection to itself: do not enable HTTP/2 extended
+    /// CONNECT (RFC 8441) on either listener.
     pub(super) fn linger(&self) -> Linger {
         Linger(self.3.get().and_then(|&raw| {
             // SAFETY: by this method's contract the connection, which owns
