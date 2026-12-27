@@ -328,9 +328,8 @@ function par_term_emu_print_state_data() {
   # Send current directory (OSC 7)
   local __par_term_emu_clean
   __par_term_emu_urlencode "$PWD" 2>/dev/null
-  par_term_emu_begin_osc
-  printf "7;file://%s%s" "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
-  par_term_emu_end_osc
+  # One printf per sequence: xtrace writes between commands
+  printf '\033]7;file://%s%s\007' "${_hostname//[^a-zA-Z0-9._-]/}" "$__par_term_emu_clean"
 
   # Send custom user vars if defined
   par_term_emu_print_user_vars
@@ -352,40 +351,30 @@ fi
 function par_term_emu_set_user_var() {
   local __par_term_emu_clean
   __par_term_emu_strip_controls "$1" 2>/dev/null
-  par_term_emu_begin_osc
-  printf "1337;SetUserVar=%s=%s" "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
-  par_term_emu_end_osc
+  printf '\033]1337;SetUserVar=%s=%s\007' "$__par_term_emu_clean" $(printf "%s" "$2" | base64 | tr -d '\n')
 }
 
 # OSC 133 ; A - Mark prompt start
 function par_term_emu_prompt_mark() {
-  par_term_emu_begin_osc
-  printf "133;A"
-  par_term_emu_end_osc
+  printf '\033]133;A\007'
 }
 
 # OSC 133 ; B - Mark prompt end (command input starts)
 function par_term_emu_prompt_suffix() {
-  par_term_emu_begin_osc
-  printf "133;B"
-  par_term_emu_end_osc
+  printf '\033]133;B\007'
 }
 
 # OSC 133 ; D ; exit_code - Report last command exit code
 function par_term_emu_prompt_prefix() {
   local code="${1-$?}"
-  par_term_emu_begin_osc
-  printf "133;D;%s" "$code"
-  par_term_emu_end_osc
+  printf '\033]133;D;%s\007' "$code"
 }
 
 # OSC 133 ; C - Mark command execution start, $1 is the command line
 __par_term_emu_mark_executed() {
     local __par_term_emu_clean
     __par_term_emu_strip_controls "$1" 2>/dev/null
-    par_term_emu_begin_osc
-    printf "133;C;%s" "$__par_term_emu_clean"
-    par_term_emu_end_osc
+    printf '\033]133;C;%s\007' "$__par_term_emu_clean"
 }
 
 # PS0 (bash 4.4) is printed before anything runs, a ( ) command included, which
@@ -517,8 +506,6 @@ fi
 par_term_emu_print_state_data
 
 # Identify shell integration version
-par_term_emu_begin_osc
-printf "1337;ShellIntegrationVersion=1;shell=bash"
-par_term_emu_end_osc
+printf '\033]1337;ShellIntegrationVersion=1;shell=bash\007'
 
 fi  # End of installation guard
