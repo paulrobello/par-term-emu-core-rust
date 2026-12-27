@@ -1,5 +1,8 @@
 //! The session/window/pane tree: the server's single source of truth.
 
+mod kill;
+#[cfg(test)]
+mod kill_tests;
 mod layout_ops;
 mod lifecycle;
 mod lock;
@@ -7,6 +10,7 @@ mod lock;
 mod tests;
 mod worktrees;
 
+pub(crate) use kill::Kills;
 pub(crate) use lock::{with_tree, with_tree_mut};
 
 use crate::mux::ids::{AnyTarget, IdAllocator, PaneId, SessionId, Target, WindowId, WorkspaceId};
@@ -73,22 +77,6 @@ pub(crate) struct SeenFocus {
     pub window: WindowId,
     /// What placed it.
     pub source: FocusSource,
-}
-
-/// Kill a pane the tree has already removed, off the tree lock: killing is
-/// signal-then-reap with a bounded wait (portable-pty polls its SIGHUP
-/// grace for ~200 ms before SIGKILL, and the reap adds a short wait after),
-/// and running that under the tree mutex would stall every command for the
-/// duration. The thread always exits — SIGKILL cannot be trapped — and the
-/// pane it owns is dropped reaped.
-fn kill_detached(mut pane: MuxPane) {
-    // Stop forwarding before the SIGHUP, on this thread: the pane's id may
-    // already belong to a replacement (respawn), and the reader can deliver
-    // bytes before the kill thread first runs (ARC-089).
-    pane.detach_output();
-    std::thread::spawn(move || {
-        let _ = pane.kill();
-    });
 }
 
 /// One window: an interior split structure (Task 2.1) with one pane active.
@@ -489,6 +477,8 @@ pub struct MuxTree {
     pub(crate) panes: HashMap<PaneId, MuxPane>,
     pub(crate) ids: IdAllocator,
     factory: Arc<dyn PaneFactory>,
+    /// Where removed panes go to be killed.
+    pub(crate) kills: Arc<Kills>,
     /// Named paste buffers (`set-buffer`/`show-buffer`). A single value per
     /// name, not tmux's numbered stack — the Phase 2 non-goal in par-mux.md D3.
     pub(crate) buffers: HashMap<String, String>,
@@ -610,6 +600,7 @@ impl MuxTree {
             panes: HashMap::new(),
             ids: IdAllocator::new(),
             factory: Arc::from(factory),
+            kills: Arc::default(),
             buffers: HashMap::new(),
             client_cell_pixels: None,
             client_fg: None,
@@ -653,6 +644,7 @@ impl MuxTree {
             live.3.max(stored.3),
         ));
         self.events = std::mem::take(&mut old.events);
+        self.kills = Arc::clone(&old.kills);
         // The persist worker holds this one.
         self.save_error = Arc::clone(&old.save_error);
         self.restored_at_boot = old.restored_at_boot;

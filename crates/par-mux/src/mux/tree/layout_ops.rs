@@ -2,7 +2,7 @@
 //! moves, resizes, client metrics, and the `mutate_layout` choke point
 //! every layout-shape edit goes through (ARC-090).
 
-use super::{kill_detached, ClientView, FocusSource, MuxTree, MuxWindow, SeenFocus, SplitSpawn};
+use super::{ClientView, FocusSource, MuxTree, MuxWindow, SeenFocus, SplitSpawn};
 use crate::mux::ids::{PaneId, SessionId, WindowId, WorkspaceId};
 use crate::mux::layout::{
     LayoutPreset, LayoutTree, PaneChrome, ResizeDirection, SplitDirection, MAX_LAYOUT_DEPTH,
@@ -127,12 +127,12 @@ impl MuxTree {
         // The target (or its window) may be gone: validate before the
         // insert so a failure leaves the tree untouched.
         if self.window_of_pane(target) != Some(window_id) {
-            kill_detached(pane);
+            self.kills.kill(pane);
             return Err(MuxError::NoSuchPane(target));
         }
         // Another split may have deepened the target since the plan.
         if let Err(err) = self.check_split_depth(window_id, target, None) {
-            kill_detached(pane);
+            self.kills.kill(pane);
             return Err(err);
         }
         self.panes.insert(pane_id, pane);

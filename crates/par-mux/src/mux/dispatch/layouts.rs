@@ -121,7 +121,8 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
             tree.panes.values().any(|pane| !pane.dead())
         })
     {
-        std::thread::spawn(move || drop(fresh));
+        // A failed spawn drops the closure, and the tree with it, here.
+        let _ = std::thread::Builder::new().spawn(move || drop(fresh));
         return Outcome::err(
             ctx,
             &format!(
@@ -166,7 +167,7 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
     // death (a pane trapping SIGHUP) must not delay the reply past the
     // client's reply timeout, so the drop runs on a detached thread that
     // owns the tree; nothing on this thread references it afterwards.
-    std::thread::spawn(move || drop(old));
+    let _ = std::thread::Builder::new().spawn(move || drop(old));
     // The inherited cell size re-fit the new panes under the lock.
     crate::mux::tree::deliver_pending_observer_events(ctx.tree);
     Outcome::ok(ctx, &format!("layout loaded: {name}")).notifying(TmuxNotification::SessionsChanged)

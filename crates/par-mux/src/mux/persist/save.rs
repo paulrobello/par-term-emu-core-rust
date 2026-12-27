@@ -446,16 +446,23 @@ impl MuxTree {
             sessions: self
                 .sessions
                 .values()
-                .map(|session| SessionCapture {
-                    id: session.id,
-                    name: session.name.clone(),
-                    active: session.active,
-                    env: session.env.clone(),
-                    windows: session
-                        .windows
-                        .iter()
-                        .map(|window_id| self.capture_window(*window_id))
-                        .collect(),
+                .filter_map(|session| {
+                    let mut active = session.active;
+                    let mut windows = Vec::with_capacity(session.windows.len());
+                    for (index, window_id) in session.windows.iter().enumerate() {
+                        match self.capture_window(*window_id) {
+                            Some(window) => windows.push(window),
+                            None if index < session.active => active -= 1,
+                            None => {}
+                        }
+                    }
+                    (!windows.is_empty()).then(|| SessionCapture {
+                        id: session.id,
+                        name: session.name.clone(),
+                        active: active.min(windows.len() - 1),
+                        env: session.env.clone(),
+                        windows,
+                    })
                 })
                 .collect(),
             buffers: self.buffers.clone(),
@@ -463,33 +470,42 @@ impl MuxTree {
     }
 
     /// Collect one window and its panes; panes serialize in layout order.
-    fn capture_window(&self, window_id: WindowId) -> WindowCapture {
+    /// PM-008: a layout leaf with no pane is dropped from the saved layout,
+    /// since restore refuses the whole file for one. `None` when no leaf
+    /// has a pane.
+    fn capture_window(&self, window_id: WindowId) -> Option<WindowCapture> {
         let window = self
             .windows
             .get(&window_id)
             .expect("session window lists only hold live windows");
-        WindowCapture {
+        let mut layout = window.layout.clone();
+        for pane_id in window.panes() {
+            if !self.panes.contains_key(&pane_id) {
+                log::warn!(
+                    "par-mux: save skipped pane {}: its window layout names a pane that is not live",
+                    pane_id.0
+                );
+                // Refused only for the last leaf.
+                layout.remove_pane(pane_id).ok()?;
+            }
+        }
+        let leaves = layout.pane_ids();
+        let active_pane = if leaves.contains(&window.active) {
+            window.active
+        } else {
+            leaves[0]
+        };
+        Some(WindowCapture {
             id: window.id,
             name: window.name.clone(),
             cols: window.cols,
             rows: window.rows,
-            active_pane: window.active,
-            layout: window.layout.clone(),
-            panes: window
-                .panes()
+            active_pane,
+            layout,
+            panes: leaves
                 .into_iter()
                 .filter_map(|pane_id| {
-                    // PM-008: a broken invariant must not turn every save
-                    // into a client-thread panic; skip the pane with a
-                    // warning (the restore-side validation keeps new
-                    // trees honest).
-                    let Some(pane) = self.panes.get(&pane_id) else {
-                        log::warn!(
-                            "par-mux: save skipped pane {} — its window layout                              names a pane that is not live",
-                            pane_id.0
-                        );
-                        return None;
-                    };
+                    let pane = self.panes.get(&pane_id)?;
                     Some(PaneCapture {
                         id: pane_id,
                         parts: pane.snapshot_capture_parts(),
@@ -507,7 +523,7 @@ impl MuxTree {
                     })
                 })
                 .collect(),
-        }
+        })
     }
 }
 
