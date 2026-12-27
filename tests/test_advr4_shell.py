@@ -132,3 +132,22 @@ def test_bash_array_entries_run_once_over_several_prompts(
     names = "fgh" if after else "fg"
     ran = (tmp_path / "ran").read_text()
     assert sorted(ran) == sorted(names * 4), ran
+
+
+# f-03
+@pytest.mark.parametrize("bash", ARRAY_BASHES)
+def test_bash_prompt_command_sees_the_pipestatus(bash: str, tmp_path: Path) -> None:
+    before = "PROMPT_COMMAND='echo \"PS:$?:${PIPESTATUS[*]}\"'"
+    _, (ran, _) = _run(bash, tmp_path, _bash_rc(before), ["false | true | (exit 3)"])
+
+    assert b"PS:3:1 0 3\r\n" in ran, ran
+
+
+# bash 3.2 loses PIPESTATUS under any DEBUG trap.
+@pytest.mark.parametrize("bash", [b for b in ALL_BASHES if _major_minor(b) >= (4, 0)])
+def test_bash_bp_pipestatus(bash: str, tmp_path: Path) -> None:
+    before = "PROMPT_COMMAND='echo \"BP:${BP_PIPESTATUS[*]}\"'"
+    _, (ran, _) = _run(bash, tmp_path, _bash_rc(before), ["false | true | (exit 3)"])
+
+    assert b"BP:1 0 3\r\n" in ran, ran
+    assert "BP_PIPESTATUS" in (SI / "README.md").read_text()
