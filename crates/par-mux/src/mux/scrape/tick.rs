@@ -436,7 +436,14 @@ mod tests {
     use crate::mux::scrape::IDLE_FALLBACK_RULE;
 
     fn tree_with_pane() -> (Arc<Mutex<MuxTree>>, PaneId) {
-        let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
+        // These tests paint the title and screen they classify, so the pane
+        // runs a silent child where there is one: a login shell's prompt can
+        // set a title of its own (Debian's bash does), which replaces the fed
+        // one.
+        let mut tree = MuxTree::new(Box::new(ShellPaneFactory {
+            default_command: cfg!(unix).then(|| "sleep 300".to_string()),
+            ..Default::default()
+        }));
         let session = tree.new_session("scrape", 80, 24).expect("session spawns");
         let pane_id = tree
             .session(session)
@@ -1548,21 +1555,8 @@ mod tests {
     /// roster-visible on its resume hook alone.
     #[test]
     fn a_session_report_classifies_a_stateless_claim_immediately() {
-        let mut tree = MuxTree::new(Box::new(ShellPaneFactory::default()));
-        tree.scrape_engine = Some(ScrapeEngine::load(None).into());
-        let session = tree
-            .new_session("resume-roster", 80, 24)
-            .expect("session spawns");
-        let pane_id = tree
-            .session(session)
-            .expect("session exists")
-            .windows
-            .iter()
-            .filter_map(|window| tree.window(*window))
-            .flat_map(|window| window.panes())
-            .next()
-            .expect("a new session has a pane");
-        let tree = Arc::new(Mutex::new(tree));
+        let (tree, pane_id) = tree_with_pane();
+        tree.lock().scrape_engine = Some(ScrapeEngine::load(None).into());
 
         // Claude's idle title matches the bundled `osc_title_idle` rule.
         feed(&tree, pane_id, b"\x1b]2;\xe2\x9c\xb3 resuming\x07");
