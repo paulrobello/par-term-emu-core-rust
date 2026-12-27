@@ -782,6 +782,8 @@ fn apply_workspace_target(
         ingested = ingest_graphics_seed(&mut term, &target.graphics);
         link.seeded_on_alt
             .store(term.is_alt_screen_active(), Ordering::Relaxed);
+        // The new seed is drawn at its own width.
+        link.reflowed_images.store(false, Ordering::Relaxed);
         // What the replay raised is not news to anyone.
         term.poll_events();
         // The re-seed's export generation re-arms the fence: chunks the
