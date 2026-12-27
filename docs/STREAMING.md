@@ -1636,7 +1636,7 @@ Client input can be dropped before it reaches the PTY. Every input drop incremen
 
 | Cause | Behavior |
 |-------|----------|
-| Input or Paste payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`) | That message is dropped |
+| Input or Paste payload over its size cap (`MAX_INPUT_PAYLOAD_BYTES`, `MAX_PASTE_PAYLOAD_BYTES`) | That message is dropped, and the client that sent it gets an `error` with code `payload_too_large` naming the kind and the cap in bytes, at most one per second. The connection stays open |
 | Client over its `--input-rate-limit` budget | That message is dropped |
 | Session input queue over its byte budget (`MAX_QUEUED_INPUT_BYTES`, in `src/streaming/session.rs`; each queued message also costs 64 bytes), because the child is not reading stdin | That message is dropped, and the client that sent it gets an `error` with code `input_dropped`, at most one per second. The connection stays open |
 | Session has no PTY writer | That message is dropped; the connection stays open (see below) |

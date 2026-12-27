@@ -1956,6 +1956,84 @@ async fn dropped_input_is_reported_to_the_client_that_sent_it() {
     }
 }
 
+/// An Input or Paste over its size cap is dropped and reported to the
+/// connection that sent it as `payload_too_large`, at most once a second.
+/// That report and `input_dropped` do not use up each other's slot.
+#[tokio::test]
+async fn oversize_input_and_paste_are_reported_to_the_client_that_sent_it() {
+    use crate::streaming::protocol::ClientMessage;
+
+    let server = Arc::new(StreamingServer::new(
+        Arc::new(RwLock::new(Terminal::new(80, 24))),
+        "127.0.0.1:0".to_string(),
+    ));
+    let session = server.get_session("default").expect("default session");
+    let (writer, captured) = capture_writer();
+    session.set_pty_writer(writer);
+
+    let oversize_input = || ClientMessage::Input {
+        data: "x".repeat(super::MAX_INPUT_PAYLOAD_BYTES + 1),
+    };
+    let oversize_paste = || ClientMessage::Paste {
+        content: "x".repeat(super::MAX_PASTE_PAYLOAD_BYTES + 1),
+    };
+    let cases: [(&dyn Fn() -> ClientMessage, &str, usize); 2] = [
+        (&oversize_input, "Input", super::MAX_INPUT_PAYLOAD_BYTES),
+        (&oversize_paste, "Paste", super::MAX_PASTE_PAYLOAD_BYTES),
+    ];
+    for (message, kind, cap) in cases {
+        // An `input_dropped` just sent does not hide this report.
+        let mut notices = super::ConnNotices {
+            input_dropped: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+        let just_told = notices.input_dropped;
+        let mut told = Vec::new();
+        for _ in 0..32 {
+            told.extend(
+                server
+                    .handle_client_message(
+                        &session,
+                        super::ConnCtx {
+                            transport_label: "ws-test",
+                            client_id: uuid::Uuid::new_v4(),
+                            read_only: false,
+                        },
+                        &mut None,
+                        &mut None,
+                        &mut notices,
+                        message(),
+                    )
+                    .await,
+            );
+        }
+        assert!(
+            !told.is_empty() && told.len() < 10,
+            "{kind}: one report a second, not one per frame: {}",
+            told.len()
+        );
+        for reply in &told {
+            assert!(
+                matches!(reply, ServerMessage::Error { message, code: Some(c) }
+                    if c == "payload_too_large"
+                        && message.contains(kind)
+                        && message.contains(&cap.to_string())),
+                "{kind}: {reply:?}"
+            );
+        }
+        assert_eq!(
+            notices.input_dropped, just_told,
+            "{kind}: the size report must not use up the input_dropped slot"
+        );
+    }
+    assert_eq!(session.metrics.dropped_messages.load(Ordering::Relaxed), 64);
+    assert_eq!(session.metrics.input_bytes.load(Ordering::Relaxed), 0);
+    assert!(
+        captured.lock().is_empty(),
+        "the oversize payload is dropped"
+    );
+}
+
 // ─── InputRateLimiter tests ─────────────────────────────────────────────
 
 // ─── handle_paste bracketed-paste breakout hardening ────────────────────
