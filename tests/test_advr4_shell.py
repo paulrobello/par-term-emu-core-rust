@@ -394,3 +394,59 @@ def test_zsh_debug_trap_does_not_flood(trap: str, tmp_path: Path) -> None:
 
     for ran in (first, second):
         assert 1 <= ran.count(b"DBG") <= 11, ran
+
+
+def _fish(home: Path, command: str) -> bytes:
+    assert FISH
+    env = {"HOME": str(home), "TERM": "xterm-256color", "PATH": "/usr/bin:/bin"}
+    return subprocess.run(
+        [str(FISH), "--no-config", "-i", "-c", command],
+        env=env,
+        capture_output=True,
+        timeout=15,
+        check=True,
+    ).stdout
+
+
+# f-08
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+@pytest.mark.parametrize(
+    "mode",
+    ["function fish_mode_prompt; end", "function fish_mode_prompt; echo -n M; end"],
+    ids=["no-mode-prompt", "mode-prompt"],
+)
+def test_fish_prompt_sees_the_pipestatus(mode: str, tmp_path: Path) -> None:
+    prompt = (
+        "function fish_prompt; set -l p $pipestatus; set -l s $status; "
+        'echo "one $s"; echo -n "[$p] > "; end'
+    )
+    out = _fish(
+        tmp_path,
+        f"{mode}; {prompt}; source '{SCRIPTS['fish']}'; "
+        "false | true; fish_prompt; true | false; fish_prompt",
+    )
+
+    assert b"one 0\n[1 0] > " in out, out
+    assert b"one 1\n[0 1] > " in out, out
+
+
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_fish_mode_prompt_sees_the_pipestatus(tmp_path: Path) -> None:
+    mode = 'function fish_mode_prompt; echo -n "{$pipestatus}"; end'
+    out = _fish(
+        tmp_path,
+        f"{mode}; source '{SCRIPTS['fish']}'; false | true; fish_mode_prompt",
+    )
+
+    assert b"{1 0}" in out, out
+
+
+@pytest.mark.skipif(FISH is None, reason="needs fish")
+def test_fish_empty_prompt(tmp_path: Path) -> None:
+    out = _fish(
+        tmp_path,
+        "function fish_mode_prompt; end; function fish_prompt; end; "
+        f"source '{SCRIPTS['fish']}'; fish_prompt",
+    )
+
+    assert PROMPT_END in out, out
