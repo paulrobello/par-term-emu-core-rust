@@ -74,6 +74,7 @@ __bp_last_ret_value="$?"
 BP_PIPESTATUS=("${PIPESTATUS[@]}")
 __bp_last_argument_prev_command="$_"
 
+__bp_first_line=__bp_precmd_invoke_cmd
 __bp_inside_precmd=0
 __bp_inside_preexec=0
 __bp_preexec_interactive_mode=""
@@ -113,57 +114,96 @@ __bp_precmd_invoke_cmd() {
     return "$__bp_last_ret_value"
 }
 
-# The DEBUG trap takes the first command after __bp_interactive_mode for the
-# user's, so that must stay the last entry. Entries can be added at any time and
-# as array elements, so this folds them into element 0 again at every prompt.
-__bp_arrange_prompt_command() {
-    local first="${PROMPT_COMMAND:-}" text="${PROMPT_COMMAND:-}" after="" i extra=""
-    if [[ "$first" == *__bp_interactive_mode* ]]; then
-        after="${first##*__bp_interactive_mode}"
-    fi
-    # bash before 5.1 runs element 0 only
-    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
-        for i in "${!PROMPT_COMMAND[@]}"; do
-            if (( i > 0 )); then
-                text+=$'\n'"${PROMPT_COMMAND[i]}"
-                after+=$'\n'"${PROMPT_COMMAND[i]}"
-                unset "PROMPT_COMMAND[$i]"
-                extra="yes"
-            fi
-        done
-    fi
+# Whether bash runs every element of a PROMPT_COMMAND array
+__bp_runs_array() {
+    (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))
+}
 
-    __bp_trailing=()
-    if [[ -z "$extra" && -n "$text" && "$text" == "${__bp_arranged-}" ]]; then
-        return 0
-    fi
-
-    # Take out our own lines and nothing else: the user's text can hold blank
-    # lines inside a quoted string or a here-document.
-    local nl=$'\n' marker
-    text="$nl$text$nl"
-    for marker in "${__bp_trap_installer:-}" __bp_precmd_invoke_cmd \
+# Take our own lines out of $1, into __bp_stripped, and nothing else: the
+# user's text can hold blank lines inside a quoted string or a here-document.
+__bp_strip_own() {
+    local nl=$'\n' text marker
+    text="$nl$1$nl"
+    for marker in "${__bp_trap_installer:-}" "$__bp_first_line" __bp_precmd_invoke_cmd \
         __par_term_emu_prompt_command __bp_interactive_mode; do
         [[ -n "$marker" ]] || continue
         while [[ "$text" == *"$nl$marker$nl"* ]]; do
             text=${text//"$nl$marker$nl"/$nl}
         done
-        # A marker joined to other code on one line: keep the syntax valid
+        # Joined to the user's code with ;, which keeps their $? this way
+        text=${text//"$nl$marker;"/$nl}
+        text=${text//";$marker$nl"/$nl}
+        # Joined some other way: keep the syntax valid
         text=${text//"$marker"/:}
     done
     text="${text#"$nl"}"
-    text="${text%"$nl"}"
-    PROMPT_COMMAND="__bp_precmd_invoke_cmd$nl${text:+$text$nl}__par_term_emu_prompt_command${nl}__bp_interactive_mode"
-    __bp_arranged="$PROMPT_COMMAND"
+    __bp_stripped="${text%"$nl"}"
+}
 
-    # What still runs behind __bp_interactive_mode at this prompt
+# The DEBUG trap takes the first command after __bp_interactive_mode for the
+# user's, so that must stay the last entry. Entries can be added at any time and
+# as array elements, so this lays them out again at every prompt. An element
+# each, because bash restores $? and PIPESTATUS before every element.
+__bp_arrange_prompt_command() {
+    local nl=$'\n' joined="" i entry after="" behind="" array=""
+    local -a entries users appended
+    __bp_trailing=()
+    # bash before 5.1 runs element 0 only
+    if __bp_runs_array; then
+        array="yes"
+        entries=(${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"})
+    else
+        entries=("${PROMPT_COMMAND:-}")
+    fi
+    printf -v joined '%s\001' ${entries[@]+"${entries[@]}"}
+    if [[ "$joined" == "${__bp_arranged-}" ]]; then
+        return 0
+    fi
+    users=()
+    appended=()
+    for i in ${entries[@]+"${!entries[@]}"}; do
+        entry="${entries[i]}"
+        # What still runs behind __bp_interactive_mode at this prompt
+        if [[ -n "$behind" ]]; then
+            after+="$nl$entry"
+        elif [[ "$entry" == *__bp_interactive_mode* ]]; then
+            behind="yes"
+            after+="$nl${entry##*__bp_interactive_mode}"
+        fi
+        # Text appended to our first element runs behind the other entries
+        if [[ -n "$array" && $i == 0 && "$entry" == "$__bp_first_line"?* ]]; then
+            __bp_strip_own "$entry"
+            [[ -z "$__bp_stripped" ]] || appended+=("$__bp_stripped")
+            continue
+        fi
+        __bp_strip_own "$entry"
+        [[ -z "$__bp_stripped" ]] || users+=("$__bp_stripped")
+    done
+
+    if [[ -n "$array" ]]; then
+        entries=("$__bp_first_line" ${users[@]+"${users[@]}"} ${appended[@]+"${appended[@]}"}
+            __par_term_emu_prompt_command __bp_interactive_mode)
+        # By index: bash may be running these elements right now
+        for i in "${!entries[@]}"; do
+            PROMPT_COMMAND[i]="${entries[i]}"
+        done
+        for i in "${!PROMPT_COMMAND[@]}"; do
+            (( i < ${#entries[@]} )) || unset "PROMPT_COMMAND[$i]"
+        done
+    else
+        entry="${users[0]-}"
+        PROMPT_COMMAND="$__bp_first_line$nl${entry:+$entry$nl}__par_term_emu_prompt_command${nl}__bp_interactive_mode"
+        entries=("$PROMPT_COMMAND")
+    fi
+    printf -v __bp_arranged '%s\001' "${entries[@]}"
+
     local line
     while IFS= read -r line; do
         __bp_trim_whitespace line "${line:- }"
         if [[ -n "$line" ]]; then
             __bp_trailing+=("$line")
         fi
-    done <<< "${after//;/$'\n'}"
+    done <<< "${after//;/$nl}"
 }
 
 __bp_set_ret_value() {
@@ -257,7 +297,7 @@ __bp_install_trap() {
 }
 
 __bp_install() {
-    if [[ "${PROMPT_COMMAND:-}" == *"__bp_precmd_invoke_cmd"* ]]; then
+    if [[ "${PROMPT_COMMAND[*]:-}" == *"__bp_precmd_invoke_cmd"* ]]; then
         return 1;
     fi
 
@@ -267,7 +307,11 @@ __bp_install() {
     __bp_arrange_prompt_command
 
     __bp_trap_installer='__bp_saved_trap="$(trap -p DEBUG)"; trap - DEBUG; __bp_install_trap'
-    PROMPT_COMMAND="${__bp_trap_installer}"$'\n'"${PROMPT_COMMAND}"
+    if __bp_runs_array; then
+        PROMPT_COMMAND=("$__bp_trap_installer" "${PROMPT_COMMAND[@]}")
+    else
+        PROMPT_COMMAND="${__bp_trap_installer}"$'\n'"${PROMPT_COMMAND}"
+    fi
 }
 
 __bp_install
@@ -423,8 +467,18 @@ __par_term_emu_restore_ps1() {
 
 # Runs before prompt display
 function __par_term_emu_prompt_command () {
+    local status="$?" pipes=("${PIPESTATUS[@]}")
+
+    # PROMPT_COMMAND=foo replaced our first element, so nothing saved this
+    # status. bash 5.1+ restored it for us.
+    if [[ "${PROMPT_COMMAND[*]-}" != *__bp_precmd_invoke_cmd* ]] &&
+        declare -F __bp_arrange_prompt_command > /dev/null && __bp_runs_array; then
+        __bp_last_ret_value="$status" BP_PIPESTATUS=("${pipes[@]}")
+        __bp_arrange_prompt_command
+    fi
+
     # The user's PROMPT_COMMAND entries have run since, so prefer the saved one
-    local code="${__bp_last_ret_value-$?}"
+    local code="${__bp_last_ret_value-$status}"
 
     # A new shell has run no command: a mark here would finish the one that
     # started it

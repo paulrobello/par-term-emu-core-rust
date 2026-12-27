@@ -85,3 +85,50 @@ def test_user_var_is_not_split_on_ifs(shell: str, tmp_path: Path) -> None:
     _, outs = _run(shell, tmp_path, rc, ["IFS=':='; par_term_emu_set_user_var k abcd"])
 
     assert b"\x1b]1337;SetUserVar=k=YWJjZA==\x07" in outs[0], outs[0]
+
+
+# f-04
+@pytest.mark.parametrize("bash", ARRAY_BASHES)
+@pytest.mark.parametrize("opts", ["", "set -e", "set -eu"])
+def test_bash_every_prompt_command_element_sees_the_status(
+    bash: str, opts: str, tmp_path: Path
+) -> None:
+    before = f"{opts}\nPROMPT_COMMAND=('echo A:$?' 'echo B:$?')"
+    _, (failed, _) = _run(bash, tmp_path, _bash_rc(before), ["(exit 7) && :"])
+
+    assert b"A:7\r\n" in failed and b"B:7\r\n" in failed, failed
+    assert b"\x1b]133;D;7\x07" in failed, failed
+
+
+# Below 5.1 the assignment replaces the integration as a whole.
+@pytest.mark.parametrize("bash", ARRAY_BASHES)
+def test_bash_prompt_command_replaced_later(bash: str, tmp_path: Path) -> None:
+    new = "PROMPT_COMMAND='echo F:$?'"
+    _, (_, first, second, _) = _run(
+        bash, tmp_path, _bash_rc(), [new, "(exit 3)", "(exit 4)"]
+    )
+
+    assert first.count(b"F:3\r\n") == 1 and second.count(b"F:4\r\n") == 1
+    assert b"\x1b]133;D;3\x07" in first, first
+    assert b"\x1b]133;D;4\x07" in second, second
+
+
+@pytest.mark.parametrize("bash", ARRAY_BASHES)
+@pytest.mark.parametrize(
+    "after", ["", 'PROMPT_COMMAND="$PROMPT_COMMAND;h"', "PROMPT_COMMAND+=(h)"]
+)
+def test_bash_array_entries_run_once_over_several_prompts(
+    bash: str, after: str, tmp_path: Path
+) -> None:
+    hooks = "; ".join(f'{n}() {{ printf {n} >>"$HOME/ran"; }}' for n in "fgh")
+    _run(
+        bash,
+        tmp_path,
+        _bash_rc(f"{hooks}\nPROMPT_COMMAND=(f g)", after),
+        [": >$HOME/ran", "", ""],
+    )
+
+    # Truncated by the first line, so it holds four prompts' worth.
+    names = "fgh" if after else "fg"
+    ran = (tmp_path / "ran").read_text()
+    assert sorted(ran) == sorted(names * 4), ran
