@@ -301,3 +301,41 @@ def test_bash_user_ps0_sees_the_status(bash: str, opts: str, tmp_path: Path) -> 
     assert b"ps0:0|" in again and again.count(b"ps0:") == 1, again
     assert b"ERR" not in ran + again, ran + again
     assert _marks(ran, b"C") == [b"true"], ran
+
+
+# f-06
+@pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
+@pytest.mark.parametrize("bash", ALL_BASHES)
+@pytest.mark.parametrize("prompt", ["", "PROMPT_COMMAND=true", "PROMPT_COMMAND=(true)"])
+def test_bash_first_command_beside_bash_preexec(
+    bash: str, prompt: str, tmp_path: Path
+) -> None:
+    before = (
+        f'{prompt}\nsource "{BASH_PREEXEC}"\n'
+        'pe() { echo "PE:$1"; }\npreexec_functions+=(pe)'
+    )
+    start, (one, two, _) = _run(
+        bash, tmp_path, _bash_rc(before), ["echo one", "echo two"]
+    )
+
+    assert b"PE:" not in start, start
+    for ran, name in ((one, b"one"), (two, b"two")):
+        hook = b"PE:echo " + name + b"\r\n"
+        assert hook in ran and _marks(ran, b"C") == [b"echo " + name], ran
+        printed = re.search(rb"[\n\x07]" + name + rb"\r\n", ran)
+        assert printed, ran
+        output = printed.start()
+        assert ran.index(hook) < output and ran.index(b"133;C") < output, ran
+    assert b"\x1b]133;D;0\x07" in two, two
+
+
+@pytest.mark.skipif(not os.path.exists(BASH_PREEXEC), reason="needs bash-preexec")
+@pytest.mark.parametrize("bash", ALL_BASHES)
+def test_bash_preexec_loaded_after_the_integration(bash: str, tmp_path: Path) -> None:
+    after = f'source "{BASH_PREEXEC}"\npreexec() {{ echo "PE:$1"; }}'
+    _, (one, failed, _) = _run(
+        bash, tmp_path, _bash_rc(after=after), ["echo one", "(exit 6)"]
+    )
+
+    assert b"PE:echo one\r\n" in one and _marks(one, b"C") == [b"echo one"], one
+    assert b"\x1b]133;D;6\x07" in failed, failed

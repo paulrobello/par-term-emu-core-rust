@@ -590,8 +590,24 @@ preexec_functions+=(__par_term_emu_preexec)
 # A bash-preexec that was already loaded keeps its own PROMPT_COMMAND, so add the
 # prompt function to it, ahead of __bp_interactive_mode.
 if ! declare -F __bp_arrange_prompt_command > /dev/null; then
+    # Not installed yet: its installer turns interactive mode on, so anything
+    # behind it would be taken for the first command.
+    __par_term_emu_placed=""
+    if [[ -n "${__bp_install_string-}" ]]; then
+        for __par_term_emu_i in ${PROMPT_COMMAND[@]+"${!PROMPT_COMMAND[@]}"}; do
+            __par_term_emu_tail="${PROMPT_COMMAND[__par_term_emu_i]}"
+            [[ "$__par_term_emu_tail" == *"$__bp_install_string"* ]] || continue
+            __par_term_emu_head="${__par_term_emu_tail%%"$__bp_install_string"*}"
+            __par_term_emu_tail="${__par_term_emu_tail#"$__par_term_emu_head"}"
+            PROMPT_COMMAND[__par_term_emu_i]="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"$__par_term_emu_tail"
+            __par_term_emu_placed="yes"
+            break
+        done
+    fi
     __par_term_emu_head="${PROMPT_COMMAND%__bp_interactive_mode*}"
-    if [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
+    if [[ -n "$__par_term_emu_placed" ]]; then
+        :
+    elif [[ "$__par_term_emu_head" != "${PROMPT_COMMAND:-}" ]]; then
         __par_term_emu_tail="${PROMPT_COMMAND#"$__par_term_emu_head"}"
         PROMPT_COMMAND="${__par_term_emu_head}__par_term_emu_prompt_command"$'\n'"${__par_term_emu_tail}"
     else
@@ -600,7 +616,7 @@ if ! declare -F __bp_arrange_prompt_command > /dev/null; then
         fi
         PROMPT_COMMAND+='__par_term_emu_prompt_command'
     fi
-    unset __par_term_emu_head __par_term_emu_tail
+    unset __par_term_emu_head __par_term_emu_tail __par_term_emu_placed __par_term_emu_i
 fi
 
 # Send initial state
