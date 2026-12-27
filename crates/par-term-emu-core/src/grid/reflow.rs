@@ -6,15 +6,16 @@
 //! xterm.js keeps the scrollback and the screen in one list of lines and resizes that list as a
 //! whole: rows added at the bottom pull lines back from the scrollback while the cursor sits on
 //! the last line, rows removed take the blank lines below the cursor first and then push the top
-//! lines into the scrollback, and a width change rewraps every logical line except the one the
-//! cursor is on (xterm.js's `reflowCursorLine` option, off by default, is not ported), moving
-//! the cursor, the saved cursor and the viewport with the lines. [`XtermBuffer`] is that list;
+//! lines into the scrollback, and a width change rewraps every logical line, moving the cursor,
+//! the saved cursor and the viewport with the lines. [`XtermBuffer`] is that list;
 //! [`super::Grid::resize_xterm`] builds it from a grid, resizes it and stores it back.
 //!
 //! The port keeps xterm.js's statements and their order, including its edge cases (a cursor that
 //! moves up when lines below it unwrap, lines dropped from the bottom when the screen is not
-//! full), so the result matches xterm.js line for line. Where xterm.js would index past an array
-//! (and throw) the port stops instead.
+//! full), so the result matches xterm.js line for line, except for the cursor's line: xterm.js
+//! leaves it unwrapped unless `reflowCursorLine` is set and only clamps the column, while here it
+//! rewraps like any other and the cursor stays on its text. Where xterm.js would index past an
+//! array (and throw) the port stops instead.
 
 // The resize and reflow in this file are ported from xterm.js
 // (https://github.com/xtermjs/xterm.js), which is under the MIT License:
@@ -143,7 +144,7 @@ impl Grid {
     /// and the screen are one list of lines, so a taller screen pulls lines back from the
     /// scrollback, a shorter one drops the blank lines below the cursor before it pushes lines
     /// into the scrollback, and on a width change (`normal`, the buffer with scrollback) every
-    /// logical line but the cursor's is rewrapped across the scrollback and the screen alike.
+    /// logical line is rewrapped across the scrollback and the screen alike.
     /// `positions` (the cursor, the saved cursor and the viewport) move with their lines. Where
     /// every line went is kept for [`Grid::take_buffer_reflow`]. A no-op when the size is
     /// unchanged or either dimension is zero.
@@ -995,7 +996,7 @@ impl XtermBuffer {
         self.saved_y = self.saved_y.saturating_sub(removed);
     }
 
-    /// `_reflowSmaller` (with `reflowCursorLine` off).
+    /// `_reflowSmaller` (with `reflowCursorLine` on).
     fn reflow_smaller(&mut self, new_cols: usize, new_rows: usize) {
         let old_cols = self.cols;
         // The rows to insert, gathered so the list is rebuilt once: (the last row of the wrapped
