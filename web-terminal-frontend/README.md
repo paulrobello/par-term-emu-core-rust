@@ -23,11 +23,10 @@ images (`OSC 1337`) in the raw output stream render inline in the browser. The
 server already forwards output bytes unchanged, so no streaming protocol change
 is required for these two formats.
 
-Kitty graphics (`APC G`) are not rendered as pixel images by xterm.js. Kitty
-virtual placements may still appear as placeholder cells, but pixel-backed Kitty
-placements require a future overlay transport because xterm.js has no official
-Kitty image addon.
-
+xterm.js ignores Kitty graphics (`APC G`). The page draws those images from the
+server's `inline_image` frames, and after a Kitty delete (`a=d`) it asks for the
+screen, which drops the deleted picture. Kitty virtual placements may still
+appear as placeholder cells.
 
 ### Keyboard protocols
 

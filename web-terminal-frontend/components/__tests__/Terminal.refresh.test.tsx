@@ -365,3 +365,52 @@ describe('a selection the server reports', () => {
     expect(rows.join('\n')).toBe(text);
   });
 });
+
+// The pane removes images; only a refresh shows that.
+describe('images in the output', () => {
+  const settle = () => act(() => { vi.advanceTimersByTime(3000); });
+  const refreshes = () => sent.filter((c) => c === 'refresh').length;
+  const after = (act_: () => void) => {
+    settle();
+    sent.length = 0;
+    act_();
+    settle();
+    return refreshes();
+  };
+  const kitty = (keys: string, payload = '') => `\x1b_G${keys}${payload && `;${payload}`}\x1b\\`;
+  const frame = () =>
+    act(() => {
+      cb().onInlineImage?.({ imageId: 1n, format: 'rgba', width: 1, height: 1, col: 0, row: 0, data: new Uint8Array(4) } as never);
+    });
+  // A 3 MiB image: two of them are past what the page holds for output.
+  const mockCanvas = () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: () => {},
+    } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(`data:image/png;base64,${'A'.repeat(3 * 1024 * 1024)}`);
+  };
+
+  it.each([
+    ['a Kitty delete', [kitty('a=d,d=A')]],
+    ['a Kitty delete split over two chunks', ['\x1b_Ga=', 'd,d=A\x1b\\']],
+    ['a delete split inside its introducer', ['text\x1b', '_Ga=d\x1b\\']],
+    ['a burst of deletes', Array(20).fill(kitty('a=d'))],
+  ])('asks once for %s', (_, chunks) => {
+    expect(after(() => chunks.forEach(output))).toBe(1);
+  });
+
+  it('does not ask again for a refresh or the frames that follow it', () => {
+    mockCanvas();
+    settle();
+    sent.length = 0;
+    refresh('SCREEN');
+    frame();
+    frame();
+    frame();
+    output('after');
+    for (let i = 0; i < 8; i += 1) settle();
+    expect(refreshes()).toBe(0);
+    expect(lines()).toContain('after');
+  });
+});

@@ -1866,7 +1866,7 @@ Phones apply the same deliberate-only rule to plain (non-mux) sessions: they ope
 
 **Pastes.** The page does not send a paste over 256 KiB, the server's limit; it shows a notice with the size.
 
-**What the page cannot draw itself.** xterm.js has no left/right margins (DECLRMM, DECSLRM) and no rectangle commands (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA). When the output contains one, the page asks the server for the screen, at most once a second. It does the same when it cuts a `CSI b` repeat shorter than the server's terminal does. A program that keeps margins on and goes on scrolling is shown wrongly until the next refresh. A refresh moves a viewer who scrolled up back to the bottom.
+**What the page cannot draw itself.** xterm.js has no left/right margins (DECLRMM, DECSLRM) and no rectangle commands (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA). When the output contains one, the page asks the server for the screen, at most once a second. It does the same when it cuts a `CSI b` repeat shorter than the server's terminal does. A program that keeps margins on and goes on scrolling is shown wrongly until the next refresh. A Kitty delete (`a=d`), which xterm.js ignores, is followed the same way, and the refresh brings the images that are left. A refresh moves a viewer who scrolled up back to the bottom.
 
 #### Pane process lifecycle
 
