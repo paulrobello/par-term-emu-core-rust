@@ -429,6 +429,20 @@ fn kill_child(child: &mut (dyn Child + Send + Sync), _owner: u32) -> std::io::Re
     child.kill()
 }
 
+/// `command` as portable-pty must be given it. On Unix a relative name with a
+/// slash is a pathname (`execvp`), but portable-pty searches `PATH` for any
+/// that does not start with `./` or `../`.
+fn program_argument(command: &str) -> std::borrow::Cow<'_, str> {
+    let pathname = cfg!(unix)
+        && command.contains('/')
+        && !["/", "./", "../"].iter().any(|p| command.starts_with(p));
+    if pathname {
+        format!("./{command}").into()
+    } else {
+        command.into()
+    }
+}
+
 /// Kill and reap a child whose session never finished starting, so a failed
 /// `spawn()` leaves no orphan. Best effort: the child may already be gone.
 fn reap_failed_child(mut child: Box<dyn Child + Send + Sync>) {
@@ -832,7 +846,7 @@ impl PtySession {
         );
 
         // Build the command
-        let mut cmd = CommandBuilder::new(command);
+        let mut cmd = CommandBuilder::new(program_argument(command).as_ref());
         for arg in args {
             cmd.arg(arg);
         }
@@ -929,7 +943,12 @@ impl PtySession {
 
         // Set working directory
         if let Some(ref cwd) = effective_cwd {
-            cmd.cwd(cwd);
+            // portable-pty joins a relative program to the cwd and then runs
+            // it from inside that directory, so a relative cwd counts twice.
+            match std::path::absolute(cwd) {
+                Ok(absolute) if cfg!(unix) => cmd.cwd(absolute),
+                _ => cmd.cwd(cwd),
+            }
         }
 
         // Spawn the child process using the slave side. Off macOS, drop our handle

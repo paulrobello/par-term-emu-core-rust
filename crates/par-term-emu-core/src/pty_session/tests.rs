@@ -3884,3 +3884,60 @@ mod openpty_retry {
         }
     }
 }
+
+/// A script at `dir/name` that prints `marker`.
+#[cfg(unix)]
+fn write_script(dir: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&path, text).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// A relative command with a slash is a pathname, as for `execvp`: it is
+/// found from the child's directory and never searched in `PATH`.
+#[cfg(unix)]
+#[test]
+fn a_command_with_a_slash_is_a_path_not_a_path_lookup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = "#!/bin/sh\necho RAN-$1\n";
+    write_script(dir.path(), "sub/tool", script);
+    write_script(dir.path(), ".hidden/tool", script);
+    write_script(dir.path(), "plain", script);
+    let cwd = dir.path().to_str().expect("utf-8");
+    let env = HashMap::from([("PATH".to_string(), format!("{cwd}:/usr"))]);
+    for command in ["sub/tool", ".hidden/tool", "plain"] {
+        let mut session = new_test_session(80, 24, 100);
+        session
+            .spawn_with_env(command, &["ok"], Some(&env), Some(cwd))
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(wait_for_text(&session, "RAN-ok").contains("RAN-ok"));
+    }
+    // Without a cwd the child starts in its HOME.
+    let home = HashMap::from([("HOME".to_string(), cwd.to_string())]);
+    let mut session = new_test_session(80, 24, 100);
+    session
+        .spawn_with_env("sub/tool", &["home"], Some(&home), None)
+        .expect("from HOME");
+    assert!(wait_for_text(&session, "RAN-home").contains("RAN-home"));
+    // A relative cwd is relative to this process's directory, once.
+    let here = std::env::current_dir().expect("cwd");
+    let under = tempfile::tempdir_in(&here).expect("tempdir");
+    write_script(under.path(), "sub/tool", script);
+    let relative = under.path().strip_prefix(&here).unwrap_or(under.path());
+    for command in ["sub/tool", "./sub/tool"] {
+        let mut session = new_test_session(80, 24, 100);
+        session
+            .spawn_with_env(command, &["rel"], None, relative.to_str())
+            .unwrap_or_else(|e| panic!("{command} in {relative:?}: {e}"));
+        assert!(wait_for_text(&session, "RAN-rel").contains("RAN-rel"));
+    }
+    // /usr/bin/env exists and ./bin/env does not.
+    let mut session = new_test_session(80, 24, 100);
+    let error = session
+        .spawn_with_env("bin/env", &[], Some(&env), Some(cwd))
+        .expect_err("another program ran");
+    assert!(error.to_string().contains("bin/env"), "{error}");
+}
