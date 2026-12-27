@@ -386,14 +386,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
     [],
   );
 
-  // A read-only desktop draws with a smaller font; a session this viewer can
-  // size gets the configured one back before the grid is fitted to it.
-  const restoreDesktopFont = (): void => {
-    const term = xtermRef.current;
-    if (!term || !sendsResizeOnFit()) return;
-    const size = fontSizeRef.current ?? getResponsiveFontSize();
-    if (term.options.fontSize !== size) term.options.fontSize = size;
-  };
+  // The mount effect's restoreFontAndFit, for the connection's callbacks.
+  const restoreFontAndFitRef = useRef<() => void>(() => {});
 
   // Track user vars: Map<name, value>
   const userVarsRef = useRef<Map<string, string>>(new Map());
@@ -588,7 +582,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       uploaderRef.current = new PaneUploader({
         send: sendWrite,
         onState: setUploadState,
-        bufferedAmount: () => connectionRef.current?.bufferedAmount() ?? 0,
+        ping: () => connectionRef.current?.ping(),
+        unackedBytes: () => connectionRef.current?.unackedBytes() ?? 0,
       });
     }
     return uploaderRef.current;
@@ -1130,6 +1125,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
       if (fontSize !== undefined && term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
       if (fitsPane()) fitAddon.fit();
     };
+    restoreFontAndFitRef.current = restoreFontAndFit;
 
     // Debounced resize handler for better performance
     let resizeTimeout: NodeJS.Timeout;
@@ -1383,10 +1379,8 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onOpen: () => {
           // Fit terminal to container (a phone takes the pane's size instead)
-          if (fitsPane()) {
-            restoreDesktopFont();
-            fitAddonRef.current?.fit();
-          }
+          // A read-only session before this one left a smaller font.
+          if (fitsPane()) restoreFontAndFitRef.current();
           // Note: resize and refresh are sent after receiving 'connected' message
         },
         onOutput: (data) => {
@@ -1465,8 +1459,7 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
           // Send our size to server (desktop only), then request a fresh snapshot
           if (connectionRef.current?.isOpen()) {
             if (fitsPane()) {
-              restoreDesktopFont();
-              fitAddonRef.current?.fit();
+              restoreFontAndFitRef.current();
               const cols = term.cols;
               const rows = term.rows;
               debugLog(`Sending resize after connect: ${cols}x${rows}`);
@@ -1661,6 +1654,9 @@ export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onTh
         },
         onPointerShapeChanged: (shape) => {
           applyCursor(shape);
+        },
+        onPong: () => {
+          uploaderRef.current?.handlePong();
         },
         onUploadStarted: (started) => {
           uploaderRef.current?.handleStarted(started.uploadId);

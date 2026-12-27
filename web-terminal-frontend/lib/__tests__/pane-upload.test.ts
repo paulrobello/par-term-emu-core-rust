@@ -225,73 +225,68 @@ describe('PaneUploader', () => {
     });
   });
 
-  // An uploader whose socket holds everything it is given.
-  function makeStuck() {
+  // An uploader whose server answers no ping until asked to.
+  function makeUnanswered() {
     const sent: ClientMessage[] = [];
-    const sleepers: (() => void)[] = [];
-    let buffered = 0;
+    let unacked = 0;
+    let pings = 0;
     const uploader = new PaneUploader({
       send: (msg) => {
         sent.push(msg);
-        if (msg.message.case === 'uploadChunk') buffered += msg.message.value.data.length;
+        if (msg.message.case === 'uploadChunk') unacked += msg.message.value.data.length;
       },
       onState: () => {},
       yieldControl: async () => {},
-      bufferedAmount: () => buffered,
-      wait: () => new Promise<void>((resolve) => sleepers.push(resolve)),
+      ping: () => { pings += 1; },
+      unackedBytes: () => unacked,
     });
     return {
       uploader,
       sent,
-      drain: () => { buffered = 0; },
-      wake: () => sleepers.splice(0).forEach((resolve) => resolve()),
+      pings: () => pings,
+      pong: () => {
+        unacked = 0;
+        uploader.handlePong();
+      },
     };
   }
 
   const setHidden = (hidden: boolean) =>
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
 
-  it('stops sending while the socket buffer does not drain', async () => {
-    const { uploader, sent, drain, wake } = makeStuck();
-    uploader.start(makeFile('big.bin', 1024 * KIB));
-    uploader.handleStarted(1n);
-    await flush();
-    expect(chunkSizes(sent)).toHaveLength(5); // the fifth passes 256 KiB
-    wake();
-    await flush();
-    expect(chunkSizes(sent)).toHaveLength(5);
-    drain();
-    wake();
-    await flush();
-    expect(chunkSizes(sent)).toHaveLength(10);
-  });
-
-  it('sends everything from a hidden tab', async () => {
-    setHidden(true);
+  it.each([false, true])('waits for the server, woken by its pong (hidden tab: %s)', async (hidden) => {
+    setHidden(hidden);
     try {
-      const { uploader, sent } = makeStuck();
-      uploader.start(makeFile('big.bin', 1024 * KIB));
+      const { uploader, sent, pings, pong } = makeUnanswered();
+      uploader.start(makeFile('big.bin', 3 * 1024 * KIB));
       uploader.handleStarted(1n);
       await flush();
-      expect(chunkSizes(sent)).toHaveLength(16);
+      expect(chunkSizes(sent)).toHaveLength(17); // the 17th passes 1 MiB
+      expect(pings()).toBe(4);
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(17);
+      pong();
+      await flush();
+      expect(chunkSizes(sent)).toHaveLength(34);
+      pong();
+      await flush();
       expect(sent.at(-1)?.message.case).toBe('uploadCommit');
     } finally {
       setHidden(false);
     }
   });
 
-  it('a loop asleep through abort and start sends no old chunk', async () => {
-    const { uploader, sent, drain, wake } = makeStuck();
-    uploader.start(makeFile('old.bin', 1024 * KIB));
+  it('a loop waiting through abort and start sends no old chunk', async () => {
+    const { uploader, sent, pong } = makeUnanswered();
+    uploader.start(makeFile('old.bin', 3 * 1024 * KIB));
     uploader.handleStarted(1n);
     await flush();
+    const before = sent.length;
     uploader.abort();
     uploader.start(makeFile('new.bin', 64 * KIB));
-    drain();
-    const before = sent.length;
-    wake();
+    pong();
     await flush();
-    expect(casesOf(sent.slice(before))).toEqual([]);
+    expect(casesOf(sent.slice(before))).toEqual(['uploadAbort', 'uploadBegin']);
   });
 
   it('bytes read for an aborted upload are not staged under the next one', async () => {

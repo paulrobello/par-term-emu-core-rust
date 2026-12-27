@@ -31,10 +31,10 @@ export const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024;
 /** The largest file an upload may claim; the daemon's staging cap. */
 export const MAX_UPLOAD_TOTAL_BYTES = 100 * 1024 * 1024;
 
-// Chunks wait while the socket still holds more than this: the heartbeat ping
-// and the keystrokes queue behind whatever it holds.
-export const UPLOAD_BUFFER_LIMIT_BYTES = 256 * 1024;
-const BUFFER_POLL_MS = 50;
+// Chunks wait while the server has this much left to acknowledge: the
+// heartbeat ping and the keystrokes queue behind it.
+export const UPLOAD_WINDOW_BYTES = 1024 * 1024;
+const UPLOAD_PING_BYTES = 256 * 1024;
 
 /**
  * The file-shaped surface PaneUploader needs; a browser File satisfies it
@@ -76,18 +76,17 @@ export interface PaneUploaderCallbacks {
    * to a macrotask. Tests pass an immediately-resolved promise.
    */
   yieldControl?(): Promise<void>;
-  /** Bytes the live socket has accepted and not yet sent; 0 when unknown. */
-  bufferedAmount?(): number;
-  /** The pause between two looks at a full buffer; tests replace it. */
-  wait?(ms: number): Promise<void>;
+  /** Ping the server; `handlePong` reports the answer. */
+  ping?(): void;
+  /** Bytes sent on the live socket that no pong has acknowledged. */
+  unackedBytes?(): number;
 }
 
 /** Default inter-chunk yield: one macrotask, so the UI paints progress. */
 const defaultYield = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-const defaultWait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A hidden tab's timers run once a second, later once a minute, and the daemon
-// drops a staging slot after 30 s without a chunk: while hidden, send on.
+// drops a staging slot after 30 s without a chunk: while hidden, do not yield.
 const tabHidden = (): boolean => typeof document !== 'undefined' && document.hidden;
 
 /**
@@ -110,6 +109,8 @@ export class PaneUploader {
   // in order and answers each abort with one upload_finished without a path,
   // so until then every reply belongs to an earlier upload.
   private abortsPending = 0;
+  // Loops waiting for an acknowledgement.
+  private waiting: (() => void)[] = [];
 
   constructor(private readonly callbacks: PaneUploaderCallbacks) {}
 
@@ -177,6 +178,11 @@ export class PaneUploader {
     }
   }
 
+  /** The server answered a ping: there may be room to send again. */
+  handlePong(): void {
+    this.wake();
+  }
+
   /** An upload settled: committed (path set) or failed/aborted (error set). */
   handleFinished(finished: UploadSettlement): void {
     if (this.abortsPending > 0) {
@@ -214,6 +220,7 @@ export class PaneUploader {
     this.active = false;
     this.staged = null;
     this.sendAbort();
+    this.wake();
     this.callbacks.onState({
       phase: 'failed',
       filename: this.filename,
@@ -230,12 +237,17 @@ export class PaneUploader {
     this.abortsPending = 0; // those replies will not come
     if (!this.active) return;
     this.active = false;
+    this.wake();
     this.staged = null;
     this.callbacks.onState({
       phase: 'failed',
       filename: this.filename,
       message: 'connection closed during upload',
     });
+  }
+
+  private wake(): void {
+    for (const resume of this.waiting.splice(0)) resume();
   }
 
   private sendAbort(): void {
@@ -273,24 +285,26 @@ export class PaneUploader {
   /**
    * Push the staged bytes as capped chunks, then commit. Chunks are not
    * acknowledged (the daemon serializes them through its single upload
-   * worker), so the socket's own buffer paces them; the yield between sends
+   * worker), so pings between them pace the stream; the yield between sends
    * lets the browser paint the progress the onState calls describe.
    */
   private async streamStaged(data: Uint8Array, generation: number): Promise<void> {
     const yieldFn = this.callbacks.yieldControl ?? defaultYield;
-    const wait = this.callbacks.wait ?? defaultWait;
+    let sinceLastPing = 0;
     for (let offset = 0; offset < data.length; offset += MAX_UPLOAD_CHUNK_BYTES) {
-      while (
-        !this.stale(generation) &&
-        !tabHidden() &&
-        (this.callbacks.bufferedAmount?.() ?? 0) > UPLOAD_BUFFER_LIMIT_BYTES
-      ) {
-        await wait(BUFFER_POLL_MS);
+      // Woken by a message, which a hidden tab is not slow to get.
+      while (!this.stale(generation) && (this.callbacks.unackedBytes?.() ?? 0) > UPLOAD_WINDOW_BYTES) {
+        await new Promise<void>((resume) => this.waiting.push(resume));
       }
       if (this.stale(generation)) return; // aborted/failed mid-stream: stop sending
       const chunk = data.subarray(offset, Math.min(offset + MAX_UPLOAD_CHUNK_BYTES, data.length));
       this.callbacks.send(createUploadChunkMessage(chunk));
       this.sentBytes = offset + chunk.length;
+      sinceLastPing += chunk.length;
+      if (sinceLastPing >= UPLOAD_PING_BYTES) {
+        sinceLastPing = 0;
+        this.callbacks.ping?.();
+      }
       this.callbacks.onState({
         phase: 'uploading',
         filename: this.filename,

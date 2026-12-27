@@ -42,6 +42,8 @@ export interface TerminalConnectionCallbacks {
   onInvalidUrl?(url: string): void;
   /** Socket opened (after fitting the terminal, etc.). */
   onOpen?(): void;
+  /** The server answered a ping. */
+  onPong?(): void;
   /** Decoded terminal output text. */
   onOutput?(data: string): void;
   onConnected?(connected: ServerCase<'connected'>): void;
@@ -98,6 +100,11 @@ export class TerminalConnection {
   // buffer at the last heartbeat tick.
   private sentBytes = 0;
   private drainedBytes = 0;
+  // `sentBytes` as each unanswered ping went out, and up to where the server
+  // has answered: it reads one connection in order, so a pong acknowledges
+  // everything sent before its ping.
+  private pingMarks: number[] = [];
+  private ackedBytes = 0;
   private disposed = false;
   // Output is a byte stream whose frames can split a character: one streaming
   // decoder per socket holds the partial sequence.
@@ -161,6 +168,8 @@ export class TerminalConnection {
     this.decoder = new TextDecoder();
     this.sentBytes = 0;
     this.drainedBytes = 0;
+    this.pingMarks = [];
+    this.ackedBytes = 0;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -236,9 +245,19 @@ export class TerminalConnection {
     }
   }
 
-  /** Bytes the socket has accepted and not yet put on the network. */
-  bufferedAmount(): number {
-    return this.ws?.bufferedAmount ?? 0;
+  /** Send a ping; its pong acknowledges what was sent before it. */
+  ping(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.send(createPingMessage());
+    this.pingMarks.push(this.sentBytes);
+  }
+
+  /**
+   * Bytes sent that no pong has acknowledged. `bufferedAmount` cannot say:
+   * WebKit reports 0 while it holds megabytes.
+   */
+  unackedBytes(): number {
+    return this.ws ? this.sentBytes - this.ackedBytes : 0;
   }
 
   /** Stop reconnecting and reset the backoff (does not close the socket). */
@@ -323,7 +342,7 @@ export class TerminalConnection {
       }
 
       try {
-        this.send(createPingMessage());
+        this.ping();
         this.pingSentAt = Date.now();
         debugLog('Heartbeat ping sent');
       } catch (err) {
@@ -403,6 +422,8 @@ export class TerminalConnection {
         break;
 
       case 'pong':
+        this.ackedBytes = this.pingMarks.shift() ?? this.ackedBytes;
+        this.callbacks.onPong?.();
         debugLog('Heartbeat pong received');
         break;
 

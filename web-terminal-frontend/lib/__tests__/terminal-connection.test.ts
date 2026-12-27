@@ -146,6 +146,7 @@ function createCallbacks() {
     onInlineImage: vi.fn(),
     onUploadStarted: vi.fn(),
     onUploadFinished: vi.fn(),
+    onPong: vi.fn(),
   };
 }
 
@@ -442,12 +443,26 @@ describe('heartbeat', () => {
     expect(ws.sent).toHaveLength(2);
   });
 
-  it('reports what the live socket still holds', () => {
-    const { conn, ws } = openConnection();
-    ws.bufferedAmount = 1234;
-    expect(conn.bufferedAmount()).toBe(1234);
+  it('credits each pong with what was sent before its ping', () => {
+    const { conn, cbs, ws } = openConnection();
+    const input = () => conn.send(createInputBytesMessage(new Uint8Array([1, 2, 3])));
+    const size = (i: number) => ws.sent[i].byteLength;
+
+    input();
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS); // the heartbeat's ping
+    input();
+    conn.ping();
+    input();
+    const total = ws.sent.reduce((sum, data) => sum + data.byteLength, 0);
+    expect(conn.unackedBytes()).toBe(total);
+
+    ws.simulateMessage(pongFrame());
+    expect(conn.unackedBytes()).toBe(total - size(0) - size(1));
+    ws.simulateMessage(pongFrame());
+    expect(conn.unackedBytes()).toBe(size(4));
+    expect(cbs.onPong).toHaveBeenCalledTimes(2);
     ws.simulateClose();
-    expect(conn.bufferedAmount()).toBe(0);
+    expect(conn.unackedBytes()).toBe(0);
   });
 
   it('waits while the send buffer drains, and closes once it stops', () => {
