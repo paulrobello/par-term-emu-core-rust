@@ -611,6 +611,7 @@ Semantic buffer zoning powered by OSC 133 FinalTerm shell integration markers. Z
 - `get_zone_text(abs_row: int) -> str | None`: Extracts text content from the zone containing the given absolute row. Returns `None` if no zone covers that row. Text is extracted from the grid rows spanned by the zone.
 
 **Notes:**
+- Absolute rows of zones, `zone_opened`/`zone_closed`/`zone_scrolled_out` events and `CommandExecution.output_start_row`/`output_end_row` count the lines since the start. The screen's first row is the number of lines scrolled so far, and the oldest stored line is that number minus `scrollback_len()`. Once the history has dropped a line, a row is no longer a buffer index: subtract the oldest stored row to get one. `cursor_line` of shell integration events stays a buffer index (`scrollback_len + cursor_row`).
 - Zones are only created on the primary screen buffer; alternate screen (e.g., vim, less) does not generate zones.
 - Zones are automatically evicted when their rows scroll out of the scrollback buffer.
 - Zones are cleared on terminal reset.
@@ -1027,7 +1028,7 @@ The three `detect_*` methods and `get_url_at` read a soft-wrapped line as one li
 #### Selection Management
 - `set_selection(start: tuple[int, int], end: tuple[int, int], mode: str)`: Set text selection. `start`/`end` are `(col, row)` tuples. Mode: "character", "line", or "block" (required — no default)
 - `get_selection() -> Selection | None`: Get current selection
-- `get_selected_text() -> str | None`: Get text content of current selection
+- `get_selected_text() -> str | None`: Get text content of current selection. Character and line selections put no line break inside a soft-wrapped line; a block selection has one line per row
 - `clear_selection()`: Clear current selection
 - `select_word_at(col: int, row: int)`: Select word at position
 - `select_line(row: int)`: Select entire line

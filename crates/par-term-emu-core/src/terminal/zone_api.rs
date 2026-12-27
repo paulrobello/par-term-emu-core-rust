@@ -43,80 +43,46 @@ impl Terminal {
     ) -> Option<String> {
         let scrollback_len = self.grid.scrollback_len();
 
-        // Check if the range is entirely evicted from the scrollback buffer
-        let total_scrolled = self.grid.total_lines_scrolled();
-        let max_sb = self.grid.max_scrollback();
-        if total_scrolled > max_sb {
-            let floor = total_scrolled - max_sb;
-            if abs_end < floor {
-                return None;
-            }
-        }
+        // Rows of the buffer (scrollback first) that hold the range.
+        let oldest = self.grid.oldest_row();
+        let last = (scrollback_len + self.grid.rows()).checked_sub(1)?;
+        let end = abs_end.checked_sub(oldest)?.min(last);
+        let start = abs_start.saturating_sub(oldest);
 
         let mut text = String::new();
         let mut found_any = false;
+        // Where the logical line being read starts in `text`.
+        let mut line_start = 0;
+        let mut continues = false;
 
-        for row in abs_start..=abs_end {
-            if row < scrollback_len {
-                // Row is in scrollback
-                if let Some(line) = self.grid.scrollback_line(row) {
-                    found_any = true;
-                    let line_text: String = line
-                        .iter()
-                        .filter(|c| !c.flags.wide_char_spacer())
-                        .map(|c| {
-                            let mut s = String::new();
-                            s.push(c.c);
-                            for &combining in c.combining() {
-                                s.push(combining);
-                            }
-                            s
-                        })
-                        .collect();
-                    let trimmed = line_text.trim_end();
-                    if !text.is_empty() {
-                        // Check if previous line was wrapped
-                        if row > abs_start && self.grid.is_scrollback_wrapped(row - 1) {
-                            // Wrapped line - no newline
-                        } else {
-                            text.push('\n');
-                        }
-                    }
-                    text.push_str(trimmed);
+        for row in start..=end {
+            let (cells, wrapped) = match row.checked_sub(scrollback_len) {
+                None => (
+                    self.grid.scrollback_line_without_pad(row),
+                    self.grid.is_scrollback_wrapped(row),
+                ),
+                Some(screen) => (
+                    self.grid.row_without_pad(screen),
+                    self.grid.is_line_wrapped(screen),
+                ),
+            };
+            let Some(cells) = cells else {
+                continue;
+            };
+            found_any = true;
+            if !continues {
+                if !text.is_empty() {
+                    text.push('\n');
                 }
-            } else {
-                // Row is in main grid
-                let grid_row = row - scrollback_len;
-                if let Some(line) = self.grid.row(grid_row) {
-                    found_any = true;
-                    let line_text: String = line
-                        .iter()
-                        .filter(|c| !c.flags.wide_char_spacer())
-                        .map(|c| {
-                            let mut s = String::new();
-                            s.push(c.c);
-                            for &combining in c.combining() {
-                                s.push(combining);
-                            }
-                            s
-                        })
-                        .collect();
-                    let trimmed = line_text.trim_end();
-                    if !text.is_empty() && row > abs_start {
-                        let prev_row = row - 1;
-                        if prev_row < scrollback_len {
-                            if !self.grid.is_scrollback_wrapped(prev_row) {
-                                text.push('\n');
-                            }
-                        } else {
-                            let prev_grid_row = prev_row - scrollback_len;
-                            if !self.grid.is_line_wrapped(prev_grid_row) {
-                                text.push('\n');
-                            }
-                        }
-                    }
-                    text.push_str(trimmed);
-                }
+                line_start = text.len();
+            }
+            text.push_str(&crate::text_utils::cells_to_plain_text(cells));
+            // Only the end of a logical line is trimmed: a space ahead of a
+            // wrap is part of the text.
+            continues = wrapped;
+            if !wrapped {
+                let kept = text[line_start..].trim_end().len();
+                text.truncate(line_start + kept);
             }
         }
 

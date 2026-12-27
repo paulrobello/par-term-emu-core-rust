@@ -336,7 +336,8 @@ impl Grid {
     /// pending wrap. `saved_wrap` says whether it does, and on a width change
     /// comes back saying whether it still does; otherwise it is left as it
     /// was. After a reflow, returns the row each old screen row's first cell
-    /// moved to, negative for one that left the screen at the top.
+    /// moved to and the row its last cell moved to, negative for one that left
+    /// the screen at the top. Zones move with their rows here.
     ///
     /// `covered` holds `(row, rows)` spans something besides text occupies;
     /// a reflow counts them as content, so they stay on the screen.
@@ -347,7 +348,7 @@ impl Grid {
         positions: &mut ScreenPositions,
         saved_wrap: &mut bool,
         covered: &[(usize, usize)],
-    ) -> Option<Vec<isize>> {
+    ) -> Option<(Vec<isize>, Vec<isize>)> {
         self.resize_inner(cols, rows, Some(positions), saved_wrap, covered)
     }
 
@@ -358,7 +359,7 @@ impl Grid {
         positions: Option<&mut ScreenPositions>,
         saved_wrap: &mut bool,
         covered: &[(usize, usize)],
-    ) -> Option<Vec<isize>> {
+    ) -> Option<(Vec<isize>, Vec<isize>)> {
         if self.cols == cols && self.rows == rows {
             return None;
         }
@@ -446,7 +447,7 @@ impl Grid {
         positions: Option<&ScreenPositions>,
         saved_wrap: &mut bool,
         covered: &[(usize, usize)],
-    ) -> (Option<ScreenPositions>, Vec<isize>) {
+    ) -> (Option<ScreenPositions>, (Vec<isize>, Vec<isize>)) {
         let (old_cols, old_rows) = (self.cols, self.rows);
         let positions = positions.copied();
         let tracked = positions.map(|positions| {
@@ -466,6 +467,7 @@ impl Grid {
         });
         let (logical_lines, row_starts) = self.extract_main_grid_logical_lines(old_cols, old_rows);
         let mut moved_rows = Vec::with_capacity(old_rows);
+        let mut moved_ends = Vec::with_capacity(old_rows);
         let mut all_cells = Vec::new();
         let mut all_wrapped = Vec::new();
         let mut all_used = Vec::new();
@@ -495,6 +497,20 @@ impl Grid {
             }
 
             let (cells, rows) = self.rewrap_logical_line(logical_line, new_cols);
+
+            // An old row ends where the next one of its line starts, or with
+            // the line.
+            while moved_ends.len() < moved_rows.len() {
+                let old = moved_ends.len();
+                let end = match row_starts.get(old + 1) {
+                    Some(&(index, column)) if index == line_index => {
+                        let last = column.saturating_sub(1).max(row_starts[old].1);
+                        all_wrapped.len() + place_in_line(logical_line, new_cols, last).0
+                    }
+                    _ => all_wrapped.len() + rows.len().saturating_sub(1),
+                };
+                moved_ends.push((end as isize).max(moved_rows[old]));
+            }
 
             if cells.is_empty() {
                 for _ in 0..new_cols {
@@ -530,6 +546,7 @@ impl Grid {
 
         // A blank last row that says it wraps belongs to no line.
         moved_rows.resize(old_rows, all_wrapped.len() as isize);
+        moved_ends.resize(old_rows, all_wrapped.len() as isize);
         let effective_lines = covered
             .iter()
             .filter_map(|&(row, rows)| Some(*moved_rows.get(row)? as usize + rows))
@@ -541,7 +558,9 @@ impl Grid {
             all_used.resize(effective_lines, 0);
         }
         let excess_lines = effective_lines.saturating_sub(new_rows);
-        for row in &mut moved_rows {
+        // Zones move before the push, which evicts by their rows.
+        self.reflow_zones(&moved_rows, &moved_ends, excess_lines + new_rows);
+        for row in moved_rows.iter_mut().chain(&mut moved_ends) {
             *row -= excess_lines as isize;
         }
         if excess_lines > 0 {
@@ -550,6 +569,9 @@ impl Grid {
             all_cells = all_cells[keep_start..].to_vec();
             all_wrapped = all_wrapped[excess_lines..].to_vec();
             all_used.drain(..excess_lines);
+            if self.max_scrollback == 0 {
+                self.drop_zone_rows(excess_lines);
+            }
         }
 
         // A position whose own row left for the scrollback lands on the
@@ -566,17 +588,17 @@ impl Grid {
                 }
             })
         });
+        // No wrap is pending for a position whose row left the screen.
+        let stayed = |slot: usize| tracked_screen[slot].filter(|(row, _)| *row >= excess_lines);
         // Still pending only past a full row, not on a free last column.
         let still_wraps = |slot: usize, wrapped: bool, col: usize| {
-            wrapped
-                && col == new_cols - 1
-                && tracked_screen[slot].is_some_and(|(_, col)| col >= new_cols)
+            wrapped && col == new_cols - 1 && stayed(slot).is_some_and(|(_, col)| col >= new_cols)
         };
         // A position also starts to wrap when the reflow leaves it past a
         // row that its own text fills.
         let wraps_now = |slot: usize, wrapped: bool, follows_text: bool, col: usize| {
             still_wraps(slot, wrapped, col)
-                || (follows_text && tracked_screen[slot].is_some_and(|(_, col)| col == new_cols))
+                || (follows_text && stayed(slot).is_some_and(|(_, col)| col == new_cols))
         };
         if let (Some(tracked), Some((col, _))) = (&tracked, landed[1]) {
             *saved_wrap = tracked[1]
@@ -607,7 +629,7 @@ impl Grid {
         all_used.resize(new_rows, new_cols);
         self.row_used = all_used;
         self.wrapped = new_wrapped;
-        (moved, moved_rows)
+        (moved, (moved_rows, moved_ends))
     }
 
     /// Whether `col` of screen row `row` is directly after what was printed

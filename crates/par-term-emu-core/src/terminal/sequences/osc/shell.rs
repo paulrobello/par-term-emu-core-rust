@@ -12,6 +12,7 @@ pub(super) struct ShellCtx<'a> {
     grid: &'a mut Grid,
     alt_screen_active: bool,
     active_scrollback_len: usize,
+    primary_screen_top: usize,
     cursor_row: usize,
     accept_osc7: bool,
 }
@@ -26,6 +27,7 @@ pub(super) fn shell_ctx(term: &mut Terminal) -> ShellCtx<'_> {
             &mut term.command_history_state,
             term.host.max_cwd_history,
         ),
+        primary_screen_top: term.grid.screen_top_row(),
         grid: &mut term.grid,
         alt_screen_active: term.alt_screen_active,
         active_scrollback_len,
@@ -47,14 +49,17 @@ pub(super) fn handle_osc_shell(mut ctx: ShellCtx<'_>, command: &str, params: &[&
         "133"
             // Shell integration (iTerm2/VSCode)
             if params.len() >= 2 => {
-                let abs_line = ctx.active_scrollback_len + ctx.cursor_row;
+                // Two numberings: the events report the cursor's line in the
+                // buffer, zones and command rows count lines since the start.
+                let cursor_line = ctx.active_scrollback_len + ctx.cursor_row;
+                let abs_line = ctx.primary_screen_top + ctx.cursor_row;
                 handle_osc133(
                     ctx.cwd.shell,
                     ctx.grid,
                     ctx.cwd.events,
                     ctx.cwd.history,
                     ctx.alt_screen_active,
-                    abs_line,
+                    (cursor_line, abs_line),
                     params,
                 );
             }
@@ -254,14 +259,15 @@ fn printable_command(command: &str) -> Option<String> {
 ///
 /// Capability boundary (ARC-002): takes the shell state, primary grid, event
 /// broker, and command history explicitly rather than `&mut Terminal`.
-/// `abs_line` is the cursor's absolute line on the active grid.
+/// `cursor_line` is the cursor's line in the active grid's buffer (scrollback
+/// length plus cursor row); `abs_line` is its absolute row on the primary grid.
 fn handle_osc133(
     shell_state: &mut ShellState,
     grid: &mut Grid,
     events: &mut EventBroker,
     command_history: &mut CommandHistoryState,
     alt_screen_active: bool,
-    abs_line: usize,
+    (cursor_line, abs_line): (usize, usize),
     params: &[&[u8]],
 ) {
     if let Ok(marker) = std::str::from_utf8(params[1]) {
@@ -276,7 +282,7 @@ fn handle_osc133(
                     command: None,
                     exit_code: None,
                     timestamp: Some(ts),
-                    cursor_line: Some(abs_line),
+                    cursor_line: Some(cursor_line),
                 });
                 if shell_state.in_command_output && shell_state.shell_depth > 0 {
                     shell_state.shell_depth += 1;
@@ -317,7 +323,7 @@ fn handle_osc133(
                         .map(|s| s.to_string()),
                     exit_code: None,
                     timestamp: Some(ts),
-                    cursor_line: Some(abs_line),
+                    cursor_line: Some(cursor_line),
                 });
                 if !alt_screen_active {
                     let close_row = if abs_line > 0 { abs_line - 1 } else { 0 };
@@ -373,7 +379,7 @@ fn handle_osc133(
                         .map(|s| s.to_string()),
                     exit_code: None,
                     timestamp: Some(ts),
-                    cursor_line: Some(abs_line),
+                    cursor_line: Some(cursor_line),
                 });
 
                 // Record output start row in current command execution
@@ -424,7 +430,7 @@ fn handle_osc133(
                     command: None,
                     exit_code: parsed_code,
                     timestamp: Some(ts),
-                    cursor_line: Some(abs_line),
+                    cursor_line: Some(cursor_line),
                 });
                 if !alt_screen_active {
                     let closed_info = grid

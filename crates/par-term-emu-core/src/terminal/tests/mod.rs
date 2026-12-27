@@ -165,3 +165,5 @@ mod state_ris_tabs;
 mod state_semantic_scrollback;
 mod state_shared_cursor;
 mod state_tab_resize;
+#[cfg(test)]
+mod zone_rows;

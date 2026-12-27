@@ -565,6 +565,19 @@ impl Grid {
         self.total_lines_scrolled
     }
 
+    /// The absolute row of the screen's first row. Absolute rows count the
+    /// lines since the start, so a row keeps its number while the history
+    /// drops older lines.
+    pub(crate) fn screen_top_row(&self) -> usize {
+        self.total_lines_scrolled
+    }
+
+    /// The absolute row of the oldest line still stored.
+    pub(crate) fn oldest_row(&self) -> usize {
+        self.total_lines_scrolled
+            .saturating_sub(self.scrollback_lines)
+    }
+
     /// Get maximum scrollback capacity
     pub fn max_scrollback(&self) -> usize {
         self.max_scrollback

@@ -55,6 +55,71 @@ pub struct ShellIntegrationStats {
 
 use crate::terminal::{BadgeState, CommandHistoryState, EventBroker, ShellState, Terminal};
 
+impl CommandHistoryState {
+    /// Move or forget the output rows of the commands: `map` gets a command's
+    /// start and end (`None` while it runs) and returns where they are now,
+    /// or `None` when its output is gone. A start past its end means the
+    /// command printed nothing.
+    pub(crate) fn map_output_rows(
+        &mut self,
+        mut map: impl FnMut(usize, Option<usize>) -> Option<(usize, Option<usize>)>,
+    ) {
+        for execution in self
+            .command_history
+            .iter_mut()
+            .chain(self.current_command.as_mut())
+        {
+            let Some(start) = execution.output_start_row else {
+                continue;
+            };
+            let rows = map(start, execution.output_end_row);
+            (execution.output_start_row, execution.output_end_row) = match rows {
+                Some((start, end)) => (Some(start), end),
+                None => (None, None),
+            };
+        }
+    }
+
+    /// Move the output rows through a resize: `first` says where a row's
+    /// first cell went, `None` when it is gone, and `last` where its last did.
+    pub(crate) fn move_output_rows(
+        &mut self,
+        first: impl Fn(usize) -> Option<usize>,
+        last: impl Fn(usize) -> Option<usize>,
+    ) {
+        self.map_output_rows(|start, end| {
+            let new_start = first(start)?;
+            let new_end = match end {
+                // Printed nothing: the end stays above the start.
+                Some(end) if start > end => Some(new_start.checked_sub(1)?),
+                Some(end) => Some(last(end)?),
+                None => None,
+            };
+            Some((new_start, new_end))
+        });
+    }
+
+    /// Forget the output of every command.
+    pub(crate) fn forget_output_rows(&mut self) {
+        self.map_output_rows(|_, _| None);
+    }
+
+    /// Forget the output of the commands whose output reaches row `top` or
+    /// below, which an erase of the screen removed. A running command's output
+    /// reaches the screen; `finished_only` keeps it.
+    pub(crate) fn forget_output_rows_from(&mut self, top: usize, finished_only: bool) {
+        self.map_output_rows(|start, end| {
+            let erased = match end {
+                // Printed nothing: nothing to lose above the screen.
+                Some(end) if start > end => start >= top,
+                Some(end) => end >= top,
+                None => !finished_only,
+            };
+            (!erased).then_some((start, end))
+        });
+    }
+}
+
 impl Terminal {
     // === Feature 31: Shell Integration++ ===
 
@@ -91,7 +156,7 @@ impl Terminal {
             if execution.output_start_row.is_some() {
                 // At column 0 nothing is on the cursor row yet: it is where
                 // the next prompt goes, so the output ends on the row above.
-                let row = self.grid.total_lines_scrolled() + self.cursor.row;
+                let row = self.grid.screen_top_row() + self.cursor.row;
                 execution.output_end_row =
                     Some(row.saturating_sub(usize::from(self.cursor.col == 0)));
             }
@@ -226,11 +291,7 @@ impl Terminal {
         };
 
         // Check if output has been evicted from scrollback
-        let floor = self
-            .grid
-            .total_lines_scrolled()
-            .saturating_sub(self.grid.max_scrollback());
-        if start < floor {
+        if start < self.grid.oldest_row() {
             return None; // Output partially or fully evicted
         }
 

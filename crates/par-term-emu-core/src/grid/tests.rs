@@ -756,8 +756,8 @@ fn test_export_text_buffer_handles_wrapped_lines() {
 
     let text = grid.export_text_buffer();
 
-    // Should not have newline between wrapped lines
-    assert!(text.starts_with("ABCD"));
+    // No newline between wrapped rows, and the blanks ahead of the wrap stay
+    assert_eq!(text, "AB        CD\n");
 }
 
 #[test]

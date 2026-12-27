@@ -608,7 +608,15 @@ impl Terminal {
         let old_rows = self.grid.rows().max(1);
 
         let viewport_top = if self.host.xterm_resize {
-            self.resize_screens_xterm(cols, rows, viewport_top)
+            let resizes =
+                cols > 0 && rows > 0 && (self.grid.cols(), self.grid.rows()) != (cols, rows);
+            let oldest = self.grid.oldest_row();
+            let viewport_top = self.resize_screens_xterm(cols, rows, viewport_top);
+            // A reflow kept from an earlier resize must not be applied twice.
+            if resizes {
+                self.reflow_command_rows(oldest);
+            }
+            viewport_top
         } else {
             // The primary cursor follows its line through the reflow
             // (Grid::resize_with_cursor). While the alternate screen is shown
@@ -644,6 +652,7 @@ impl Terminal {
             let same_width = cols == self.grid.cols();
             let mut saved_wrap = self.saved_state[0].saved_dec.pending_wrap;
             let covered = self.graphics.graphics_store.primary_rows(old_rows);
+            let screen_top = self.grid.screen_top_row();
             let moved_rows = self.grid.resize_with_saved_wrap(
                 cols,
                 rows,
@@ -652,8 +661,18 @@ impl Terminal {
                 &covered,
             );
             self.scroll_images_off(PlacementBuffer::Primary, pushed, old_rows, history);
-            if let Some(moved_rows) = moved_rows {
+            if let Some((moved_rows, moved_ends)) = moved_rows {
                 self.reflow_images(&moved_rows);
+                let new_top = self.grid.screen_top_row() as isize;
+                let moved = |abs: usize, map: &[isize]| {
+                    let Some(index) = abs.checked_sub(screen_top) else {
+                        return Some(abs);
+                    };
+                    let row = map.get(index).map_or(rows as isize, |&row| row);
+                    usize::try_from(new_top + row.min(rows as isize - 1)).ok()
+                };
+                self.command_history_state
+                    .move_output_rows(|abs| moved(abs, &moved_rows), |abs| moved(abs, &moved_ends));
             }
             let (col, row, pending_wrap) = positions.cursor;
             if primary_active {
@@ -828,6 +847,30 @@ impl Terminal {
                 .graphics_store
                 .rebase_scrollback_after_shrink(evicted);
         }
+    }
+
+    /// Move the command rows through the reflow of an xterm.js resize, which
+    /// moves the zones itself. `oldest` was the oldest stored row before it.
+    fn reflow_command_rows(&mut self, oldest: usize) {
+        let grid = &self.grid;
+        let Some(reflow) = grid.buffer_reflow() else {
+            return;
+        };
+        let history = grid.scrollback_len();
+        let len = history + grid.rows();
+        let wraps = |line: usize| match line.checked_sub(history) {
+            Some(row) => grid.is_line_wrapped(row),
+            None => grid.is_scrollback_wrapped(line),
+        };
+        self.command_history_state.move_output_rows(
+            |abs| {
+                let trimmed = abs
+                    .checked_sub(oldest)
+                    .is_some_and(|line| reflow.follow(line).is_none());
+                (!trimmed).then(|| reflow.start_row(oldest, len, abs))
+            },
+            |abs| Some(reflow.end_row(oldest, len, abs, wraps)),
+        );
     }
 
     /// Resize both screens as xterm.js resizes its normal and
