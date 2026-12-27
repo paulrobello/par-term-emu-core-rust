@@ -113,7 +113,7 @@ impl MuxTree {
         check_unique_ids(state)?;
 
         let mut panes: HashMap<PaneId, crate::mux::pane::MuxPane> = HashMap::new();
-        let mut shortages = 0;
+        let mut failures = 0;
         // Each session with its windows in order; linked into the tree
         // through `MuxTree::insert_window` below, which maintains the
         // reverse indexes (ARC-096).
@@ -238,7 +238,7 @@ impl MuxTree {
                         }
                     };
                     if let Some(error) = created.restore_error.take() {
-                        shortages += usize::from(is_resource_shortage(&error));
+                        failures += 1;
                         let error = error.to_string();
                         log::warn!(
                             "par-mux: pane %{} could not be restored ({error}); it is held \
@@ -311,7 +311,7 @@ impl MuxTree {
             saved.3.max(max_pane_id.saturating_add(1)),
         ));
         tree.panes = panes;
-        tree.restore_shortages = shortages;
+        tree.restore_failures = failures;
         tree.buffers = state.buffers.clone();
         for (session, windows) in sessions {
             let session_id = session.id;

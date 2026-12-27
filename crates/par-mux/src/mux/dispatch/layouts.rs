@@ -113,9 +113,9 @@ fn cmd_load_layout(ctx: &Ctx<'_>, name: &str, force: bool) -> Outcome {
         Err(err) => return Outcome::err(ctx, &err.to_string()),
     };
     // The restore holds a pane it cannot spawn as a dead placeholder, the
-    // right thing at boot. Here the live panes would be killed for it, and
-    // both trees exist at once, so a shortage is likely: keep the live tree.
-    let unstarted = fresh.restore_shortages;
+    // right thing at boot. Here the live panes would be killed for it, so keep
+    // the live tree.
+    let unstarted = fresh.restore_failures;
     if unstarted > 0
         && crate::mux::tree::with_tree(ctx.tree, |tree| {
             tree.panes.values().any(|pane| !pane.dead())

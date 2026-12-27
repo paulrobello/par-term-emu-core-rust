@@ -184,3 +184,14 @@ fn a_refused_load_kills_the_panes_it_started() {
     *fixture.refusal.0.lock() = Some((PaneId(0), || MuxError::FdReserveSpent));
     fixture.assert_load_refused();
 }
+
+#[test]
+fn a_pane_that_fails_for_any_reason_refuses_the_load() {
+    let fixture = Fixture::new();
+    *fixture.refusal.0.lock() = Some((PaneId(0), || {
+        MuxError::Pty(par_term_emu_core::pty_error::PtyError::ProcessSpawnError(
+            "Argument list too long (os error 7)".to_string(),
+        ))
+    }));
+    fixture.assert_load_refused();
+}
