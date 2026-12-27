@@ -523,7 +523,7 @@ impl Session {
         // command table: it is configurable, so it cannot be a
         // static table arm, and the default (C-r, 0x12) does not
         // collide with respawn (`r`, 0x72).
-        if byte == self.reload_key {
+        if byte == self.reload_key && byte != b'd' {
             self.reload_config();
             return false;
         }

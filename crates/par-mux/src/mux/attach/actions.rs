@@ -318,7 +318,7 @@ impl Session {
                 self.reload_key = new_chords.reload;
                 self.management = new_chords.management;
                 self.resize_step = new_chords.resize_step;
-                self.flash = Some(super::Flash::new("config reloaded"));
+                self.flash = Some(super::Flash::new(reload_cue(&new_chords)));
             }
             Err(err) => {
                 self.flash = Some(super::Flash::new(format!("reload failed: {err}")));
@@ -348,4 +348,13 @@ impl Session {
             }
         }
     }
+}
+
+/// The status cue a successful reload shows: the first chord warning, else
+/// the plain confirmation.
+pub(super) fn reload_cue(chords: &crate::mux::config::Chords) -> String {
+    crate::mux::config::chord_warnings(chords)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "config reloaded".to_string())
 }

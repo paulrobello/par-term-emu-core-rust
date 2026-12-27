@@ -662,3 +662,29 @@ fn pane_clipboard_and_hyperlinks_default_on_and_resolve_from_the_file() {
     let kept = reload_client_chords(&ConfigFile::default(), &off).unwrap();
     assert!(!kept.pane_clipboard && !kept.pane_hyperlinks);
 }
+
+/// Chords that take `d` or each other's key warn; the defaults do not.
+#[test]
+fn chords_that_collide_warn() {
+    let warnings = |toml_text: &str| {
+        let file: ConfigFile = toml::from_str(toml_text).unwrap();
+        let chords = reload_client_chords(&file, &Chords::with_defaults()).expect("never an error");
+        display_option_warnings(&chords)
+    };
+    let detach = warnings("[client]\nsplit-right = \"d\"\n");
+    assert_eq!(detach.len(), 1, "{detach:?}");
+    assert!(detach[0].contains("split-right takes d"), "{detach:?}");
+    let shared = warnings("[client]\nsplit-right = \"v\"\nsplit-down = \"v\"\n");
+    assert_eq!(shared.len(), 1, "{shared:?}");
+    assert!(shared[0].contains("split-down never runs"), "{shared:?}");
+    // The dispatch order picks the loser: zoom is matched before resize.
+    let order = warnings("[client]\nresize = \"z\"\n");
+    assert!(order[0].contains("resize never runs"), "{order:?}");
+    let reload = warnings("[client]\nreload = \"C-b d\"\n");
+    assert_eq!(reload.len(), 1, "{reload:?}");
+    let prefix = warnings("[client]\nzoom = \"C-b\"\n");
+    assert!(prefix[0].contains("zoom and prefix"), "{prefix:?}");
+    assert!(!warnings("[client]\nzoom = \"M-1\"\n").is_empty());
+    assert!(warnings("[client]\nzoom = \"M-d\"\n").is_empty());
+    assert!(warnings("[client]\n").is_empty());
+}

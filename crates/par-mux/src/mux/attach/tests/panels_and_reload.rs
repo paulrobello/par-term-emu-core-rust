@@ -484,3 +484,50 @@ fn reload_client_chords_errors_on_malformed_chords() {
         }
     );
 }
+
+/// Passthrough, like render mode, keeps `d` for detach when the reload chord
+/// names it, and shows the chord warning as the reload's cue.
+#[test]
+fn a_reload_chord_on_d_still_detaches() {
+    let (_daemon, path) = FakeDaemon::bind("reload-d");
+    let mut session = Session {
+        conn: conn::AttachConn::connect(&path).expect("connect"),
+        socket_path: path.clone(),
+        pane: "%0".to_string(),
+        emulator: render::PaneEmulator::new(80, 24),
+        window: String::new(),
+        session_id: None,
+        session_name: String::new(),
+        workspaces: Vec::new(),
+        active_workspace: None,
+        session_workspace: None,
+        pane_title: String::new(),
+        agents: 0,
+        exited: None,
+        drawn_size: None,
+        settling: false,
+        prefix: 0x02,
+        prefix_pending: false,
+        prefix_utf8: None,
+        reload_key: b'd',
+        management: crate::mux::config::Management::default(),
+        resize_step: 1,
+        resize_mode: false,
+        flash: None,
+        paste: PasteTracker::default(),
+        keys: Default::default(),
+        reporting: Default::default(),
+        output_fence: None,
+        history_shown: Default::default(),
+        dead_reset: false,
+        border_queries: Default::default(),
+    };
+    assert!(session.route_bytes(&[0x02, b'd']), "prefix d detaches");
+    let mut chords = crate::mux::config::Chords::with_defaults();
+    assert_eq!(
+        super::super::actions::reload_cue(&chords),
+        "config reloaded"
+    );
+    chords.management.split_right = chords.management.split_down;
+    assert!(super::super::actions::reload_cue(&chords).contains("split-down never runs"));
+}
