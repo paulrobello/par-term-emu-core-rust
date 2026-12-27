@@ -14,6 +14,7 @@ use super::error::{ScreenshotError, ScreenshotResult};
 use super::font_cache::{BitmapFormat, FontCache};
 use super::shaper::{ShapedGlyphWithFont, TextShaper};
 use super::utils::{blend_grayscale_pixel, blend_rgba_pixel};
+use super::{cell_colors, DefaultColors};
 
 /// A graphic, the image row of its top edge (negative when its top is above
 /// the image) and how many of its cell rows, from that edge, are not drawn.
@@ -59,6 +60,8 @@ pub struct Renderer {
     canvas_height: u32,
     /// Text shaper for handling multi-codepoint emoji (like flags)
     shaper: Option<TextShaper>,
+    /// The rendered terminal's default colours.
+    defaults: Option<DefaultColors>,
 }
 
 impl Renderer {
@@ -95,7 +98,13 @@ impl Renderer {
             canvas_width,
             canvas_height,
             shaper,
+            defaults: None,
         })
+    }
+
+    /// Resolve cells' default colours as these from now on.
+    pub(super) fn set_default_colors(&mut self, defaults: Option<DefaultColors>) {
+        self.defaults = defaults;
     }
 
     /// Create and configure a TextShaper with fonts from FontCache
@@ -535,8 +544,9 @@ impl Renderer {
 
     /// Resolve effective foreground and background colors
     fn resolve_colors(&self, cell: &Cell) -> ((u8, u8, u8), (u8, u8, u8)) {
-        let mut fg = cell.fg();
-        let mut bg = cell.bg().to_rgb();
+        let background = self.config.background_color.unwrap_or((0, 0, 0));
+        let (mut fg, bg) = cell_colors(cell, self.defaults, background);
+        let mut bg = bg.to_rgb();
 
         // Apply bold brightening: if bold and color is ANSI 0-7, use bright variant 8-15
         if self.config.bold_brightening && cell.flags.bold() {

@@ -151,3 +151,88 @@ fn each_half_of_a_cell_keeps_its_own_transparency() {
         }
     }
 }
+
+/// Screens that give the default background the colour [`THEME_BG`] in each
+/// of the three ways there are, fed with `input`.
+fn themed(input: &str) -> Vec<(&'static str, Terminal, ScreenshotConfig)> {
+    let [r, g, b] = THEME_BG;
+    let mut set = Terminal::new(COLS, ROWS);
+    set.set_default_bg(Color::Rgb(r, g, b));
+    set.process(input.as_bytes());
+    let config = ScreenshotConfig {
+        background_color: Some((r, g, b)),
+        ..ScreenshotConfig::default()
+    };
+    vec![
+        (
+            "OSC 11",
+            term_with(&format!("\x1b]11;#c8d2dc\x07{input}")),
+            ScreenshotConfig::default(),
+        ),
+        ("set_default_bg", set, ScreenshotConfig::default()),
+        ("background_color", term_with(input), config),
+    ]
+}
+
+fn svg_of(term: &Terminal, config: ScreenshotConfig) -> String {
+    let config = ScreenshotConfig {
+        format: ImageFormat::Svg,
+        ..config
+    };
+    String::from_utf8(render_terminal(term, config, 0).unwrap()).unwrap()
+}
+
+#[test]
+fn default_background_cells_take_the_colour_of_the_padding() {
+    let input = "a\r\n\x1b[41m \x1b[0m\x1b[48;2;0;0;0m \x1b[0m\x1b[40m \x1b[0m";
+    for (what, term, config) in themed(input) {
+        let shot = Shot::take(&term, config.clone());
+        assert_eq!(shot.padding(), THEME_BG, "{what}");
+        assert_eq!(shot.top(3, 3), THEME_BG, "{what}: empty cell");
+        assert_eq!(shot.top(2, 1), THEME_BG, "{what}: SGR 40 follows");
+        assert_ne!(shot.top(0, 1), THEME_BG, "{what}: SGR 41");
+        assert!(shot.top(0, 1)[0] > shot.top(0, 1)[1], "{what}: SGR 41 red");
+        assert_eq!(shot.top(1, 1), BLACK, "{what}: explicit black");
+
+        let svg = svg_of(&term, config);
+        assert!(svg.contains(r#"fill="rgb(200,210,220)""#), "{what}: {svg}");
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect x=")).collect();
+        assert_eq!(rects.len(), 2, "{what}: red and black only: {rects:?}");
+        assert!(rects[0].contains("rgb(128,0,0)"), "{what}: {rects:?}");
+        assert!(rects[1].contains("rgb(0,0,0)"), "{what}: {rects:?}");
+    }
+}
+
+#[test]
+fn history_rows_take_the_default_background() {
+    let input = "old\r\n".repeat(ROWS + 1);
+    for (what, term, config) in themed(&input) {
+        let config = ScreenshotConfig {
+            include_scrollback: true,
+            ..config
+        };
+        let shot = Shot::take(&term, config);
+        assert!(shot.rows_above > 0);
+        assert_eq!(shot.top(5, 0), THEME_BG, "{what}");
+    }
+}
+
+#[test]
+fn default_text_uses_the_default_foreground_and_reverse_swaps() {
+    let mut term = Terminal::new(COLS, ROWS);
+    term.set_default_fg(Color::Rgb(0, 0, 0));
+    term.set_default_bg(Color::Rgb(255, 255, 255));
+    term.process("\u{2588}\x1b[1m\u{2588}\x1b[0;7m \u{2588}".as_bytes());
+    let shot = Shot::take(&term, ScreenshotConfig::default());
+    assert_eq!(shot.top(0, 0), BLACK, "default text");
+    assert_eq!(shot.top(1, 0), BLACK, "bold default text");
+    assert_eq!(shot.top(2, 0), BLACK, "reversed blank");
+    assert_eq!(shot.top(3, 0), WHITE, "reversed block");
+    let svg = svg_of(&term, ScreenshotConfig::default());
+    let text: Vec<&str> = svg.lines().filter(|l| l.starts_with("<text")).collect();
+    assert!(!text.is_empty());
+    assert!(
+        text[..2].iter().all(|l| l.contains(r#"fill="rgb(0,0,0)""#)),
+        "{svg}"
+    );
+}

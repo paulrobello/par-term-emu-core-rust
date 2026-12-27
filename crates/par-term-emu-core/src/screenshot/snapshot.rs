@@ -11,11 +11,12 @@
 #[cfg(test)]
 use super::with_border_ids;
 use super::{
-    render_view, wanted_history, Borders, History, ScreenshotConfig, ScreenshotResult,
-    SixelRenderMode,
+    render_view, wanted_history, Borders, DefaultColors, History, ScreenshotConfig,
+    ScreenshotResult, SixelRenderMode,
 };
 use crate::cell::Cell;
 use crate::cell_borders::{BorderSet, BorderStore, MAX_BORDER_SETS};
+use crate::color::Color;
 use crate::cursor::Cursor;
 use crate::graphics::{GraphicsStoreSnapshot, TerminalGraphic};
 use crate::grid::Grid;
@@ -33,8 +34,8 @@ struct RenderTheme {
     use_bold_color: bool,
     bold_brightening: bool,
     faint_text_alpha: f32,
-    default_fg: (u8, u8, u8),
-    default_bg: (u8, u8, u8),
+    default_fg: Color,
+    default_bg: Color,
 }
 
 /// The terminal state a screenshot render reads, detached from the live
@@ -127,7 +128,7 @@ impl TerminalRenderSnapshot {
         config.bold_brightening = self.theme.bold_brightening;
         config.faint_text_alpha = self.theme.faint_text_alpha;
         if config.background_color.is_none() {
-            config.background_color = Some(self.theme.default_bg);
+            config.background_color = Some(self.theme.default_bg.to_rgb());
         }
     }
 }
@@ -198,8 +199,8 @@ impl Terminal {
                 use_bold_color: self.theme.use_bold_color,
                 bold_brightening: self.host.bold_brightening,
                 faint_text_alpha: self.theme.faint_text_alpha,
-                default_fg: self.theme.default_fg.to_rgb(),
-                default_bg: self.theme.default_bg.to_rgb(),
+                default_fg: self.theme.default_fg,
+                default_bg: self.theme.default_bg,
             },
         }
     }
@@ -238,8 +239,12 @@ pub fn render_terminal_from_snapshot(
         graphics,
         Some(Borders {
             store: &borders,
-            default_fg: snap.theme.default_fg,
+            default_fg: snap.theme.default_fg.to_rgb(),
             remap: &remap,
+        }),
+        Some(DefaultColors {
+            fg: snap.theme.default_fg,
+            bg: snap.theme.default_bg,
         }),
         config,
     )
@@ -261,9 +266,8 @@ pub fn save_terminal_from_snapshot(
 mod tests {
     use super::*;
     use crate::cell_borders::{BorderColor, BorderSegments, BorderStroke};
-    use crate::color::Color;
     use crate::graphics::{next_graphic_id, GraphicProtocol};
-    use crate::screenshot::{render_grid_with_borders, render_terminal};
+    use crate::screenshot::render_terminal;
     use std::sync::Arc;
 
     /// A terminal with scrollback, themed colors, and two on-screen graphics
@@ -344,12 +348,23 @@ mod tests {
             } else {
                 &[]
             };
-        render_grid_with_borders(
+        let history = History::of_grid(&grid, &config);
+        let borders = Borders {
+            store: term.border_store(),
+            default_fg: term.theme.default_fg.to_rgb(),
+            remap: &[],
+        };
+        let defaults = DefaultColors {
+            fg: term.theme.default_fg,
+            bg: term.theme.default_bg,
+        };
+        render_view(
             &grid,
+            &history,
             cursor,
             graphics,
-            term.border_store(),
-            term.theme.default_fg.to_rgb(),
+            Some(borders),
+            Some(defaults),
             config,
         )
     }
