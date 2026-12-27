@@ -747,7 +747,7 @@ impl Session {
             (followed, copied) = (edit.input, edit.output);
             match edit.step {
                 Step::SoftReset => self.region_after_soft_reset(&mut out),
-                Step::TitlePop => {}
+                Step::TitlePop => out.extend_from_slice(&self.reporting.shown.title_after_pop()),
             }
         }
         self.follow_output(&data[followed..]);

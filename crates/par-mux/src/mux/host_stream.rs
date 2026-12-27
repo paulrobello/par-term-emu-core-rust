@@ -380,6 +380,18 @@ impl HostFilter {
                     out.extend_from_slice(&controls);
                     return None;
                 }
+                // The host's title stack holds the client's entry alone.
+                match (byte, csi.param(0)) {
+                    (b't', 22) if csi.marks.is_empty() => {
+                        out.extend_from_slice(&controls);
+                        return None;
+                    }
+                    (b't', 23) if csi.marks.is_empty() => {
+                        out.extend_from_slice(&controls);
+                        return Some(Step::TitlePop);
+                    }
+                    _ => {}
+                }
                 match target.rows {
                     Some(rows) if csi.marks.is_empty() && byte == b'r' => {
                         let bottom = csi.param(1);

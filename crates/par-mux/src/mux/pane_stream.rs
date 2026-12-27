@@ -389,9 +389,41 @@ impl HostRestore {
             rows: None,
             cell_borders: true,
         };
-        let written = out.write_all(&self.filter.feed(bytes, target).bytes);
-        self.follow(bytes);
-        written
+        let filtered = self.filter.feed(bytes, target);
+        let (mut followed, mut copied) = (0, 0);
+        for edit in &filtered.edits {
+            let title = self.follow_to_pop(&bytes[followed..edit.input]);
+            out.write_all(&filtered.bytes[copied..edit.output])?;
+            out.write_all(&title)?;
+            (followed, copied) = (edit.input, edit.output);
+        }
+        self.follow(&bytes[followed..]);
+        out.write_all(&filtered.bytes[copied..])
+    }
+
+    /// Follow bytes that end in a title pop, and say what gives the terminal
+    /// the title it brought back.
+    fn follow_to_pop(&mut self, bytes: &[u8]) -> Vec<u8> {
+        // The final byte is held back to read the title before the pop.
+        let (head, last) = bytes.split_at(bytes.len().saturating_sub(1));
+        self.follow(head);
+        let Some(before) = self.shadow.as_ref().map(|s| s.title().to_string()) else {
+            return Vec::new();
+        };
+        self.follow(last);
+        let Some(shadow) = self.shadow.as_ref() else {
+            return Vec::new();
+        };
+        match shadow.title() {
+            title if title == before => Vec::new(),
+            // The title from before the stream, saved again for its end.
+            "" => [
+                crate::mux::host_reset::TITLE_RESTORE,
+                crate::mux::host_reset::TITLE_SAVE,
+            ]
+            .concat(),
+            title => format!("\x1b]2;{title}\x07").into_bytes(),
+        }
     }
 
     /// Follow bytes written to the terminal.
@@ -818,6 +850,23 @@ mod tests {
         }
         // No row below the pane: regions and moves are the pane's own.
         assert_eq!(out, b"ab\x1b[r\x1b[999;1H");
+
+        // The terminal's title stack holds the stream's own save alone.
+        out.clear();
+        let titles: &[u8] = b"\x1b]2;SHELL\x07\x1b[22t\x1b]2;EDITOR\x07\x1b[23t\x1b[23t";
+        host.pass(titles, &mut out).expect("a write");
+        assert_eq!(
+            out.escape_ascii().to_string(),
+            b"\x1b]2;SHELL\x07\x1b]2;EDITOR\x07\x1b]2;SHELL\x07"
+                .escape_ascii()
+                .to_string()
+        );
+        // A save from before any title goes back to the terminal's own.
+        out.clear();
+        host.respawn(&mut Vec::new()).expect("a respawn");
+        host.pass(b"\x1b[22t\x1b]2;E\x07\x1b[23t", &mut out)
+            .expect("a write");
+        assert_eq!(out, b"\x1b]2;E\x07\x1b[23;0t\x1b[22;0t");
     }
 
     #[test]

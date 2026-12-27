@@ -151,6 +151,18 @@ impl HostModes {
         self.title.as_deref()
     }
 
+    /// What gives the host the title the last pop brought back; nothing
+    /// for a pop that found no saved one.
+    pub(super) fn title_after_pop(&self) -> Vec<u8> {
+        match (&self.title, self.popped) {
+            (Some(title), true) => [b"\x1b]2;".as_slice(), title, b"\x07"].concat(),
+            // From before the pane set one: the title from before the
+            // attach, saved again for the detach.
+            (None, true) => [TITLE_RESTORE, TITLE_SAVE].concat(),
+            (_, false) => Vec::new(),
+        }
+    }
+
     fn record_osc(&mut self) {
         if self.osc.len() > MAX_HOST_OSC {
             return;

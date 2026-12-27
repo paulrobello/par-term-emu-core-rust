@@ -287,6 +287,47 @@ fn a_cursor_move_past_the_last_row_stays_in_the_pane() {
     }
 }
 
+/// The host's title after `steps`, and after the attach gives its title back.
+fn titles(steps: &[&[u8]]) -> (String, String) {
+    let mut session = session("hs-title");
+    let mut host = host();
+    for step in steps {
+        send(&mut session, step);
+    }
+    host.process(&HOST_BYTES.take());
+    let shown = host.title().to_string();
+    host.process(TITLE_RESTORE);
+    (shown, host.title().to_string())
+}
+
+#[test]
+fn the_attach_gives_back_the_title_it_found() {
+    const PUSH: &[u8] = b"\x1b[22;0;0t";
+    const POP: &[u8] = b"\x1b[23;0;0t";
+    const SHELL: &[u8] = b"\x1b]2;SHELL\x07";
+    const EDITOR: &[u8] = b"\x1b]2;EDITOR\x07";
+    let cases: &[(&str, &[&[u8]], &str)] = &[
+        ("no push", &[SHELL], "SHELL"),
+        ("one open", &[SHELL, PUSH, EDITOR], "EDITOR"),
+        ("two open", &[SHELL, PUSH, EDITOR, PUSH], "EDITOR"),
+        ("restored", &[SHELL, PUSH, EDITOR, POP], "SHELL"),
+        ("extra pop", &[SHELL, POP], "SHELL"),
+        ("push before any title", &[PUSH, EDITOR, POP], "OUTER"),
+        (
+            "push and pop at once",
+            &[SHELL, b"\x1b[22t\x1b]2;E\x07\x1b[23t"],
+            "SHELL",
+        ),
+    ];
+    for (name, steps, shown) in cases {
+        assert_eq!(
+            titles(steps),
+            (shown.to_string(), "OUTER".to_string()),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn a_return_to_a_pane_shows_the_title_it_restored() {
     let mut session = session("hs-title-switch");

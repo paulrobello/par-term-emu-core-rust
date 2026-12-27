@@ -402,7 +402,9 @@ Queries the daemon does not answer reach the host, and get one reply from each a
 
 The host has one row more than the pane, the status row, so passthrough keeps the pane's output off it. `CSI r` with a missing, zero or too large bottom row is given the pane's last row (`CSI ? r` and `CSI $ r` are not touched), and after `ESC c`, `ESC # 8` and `CSI ! p` the region is set again, the cursor kept where `CSI ! p` leaves it. A row past the pane's end in `CUP`, `HVP` or `VPA` is given the last row. Relative moves and line feeds that start below a scroll region the pane has set, and rectangle operations, can still write on the status row; its next draw puts the row and the cursor right.
 
-The raw `control-pane` and `observe-pane` streams drop the same queries when their output is a terminal. Redirected output is not filtered.
+The pane's title saves and restores (`CSI 22 t`, `CSI 23 t`) are not passed on: the host's title stack holds the client's one entry, so a detach puts back the title from before the attach. After a restore the client writes the title it brought back. Attaching while a program runs and then quitting it keeps the program's title until the detach, since the replay does not carry the pane's saved titles.
+
+The raw `control-pane` and `observe-pane` streams drop the same queries and keep the title stack the same way when their output is a terminal; with `--no-seed` they follow no pane title, and a restore changes nothing. Redirected output is not filtered.
 
 #### Passthrough status line
 
