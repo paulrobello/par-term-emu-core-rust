@@ -69,6 +69,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('a frame with a cell size', () => {
+  const tall = { width: 2, height: 8, data: new Uint8Array(64), cols: 20, rows: 4 };
+
+  it('fills its cells, stretched', () => {
+    stubCanvas();
+    const seq = inlineImageSequence(makeFrame(tall), 1000, 24);
+    expect(seq).toContain('width=20;height=4;preserveAspectRatio=0:');
+    expect(drawn?.height).toBe(8);
+  });
+
+  it('is cut in cells past the last row, with the picture in proportion', () => {
+    stubCanvas();
+    // 1 pixel of room would cut a frame that had no cell size.
+    const seq = inlineImageSequence(makeFrame(tall), 1, 3);
+    expect(seq).toContain('width=20;height=3;preserveAspectRatio=0:');
+    expect(drawn?.height).toBe(6);
+  });
+
+  it('keeps a pixel row of a picture cut to less than one', () => {
+    stubCanvas();
+    const frame = makeFrame({ width: 1, height: 1, data: new Uint8Array(4), cols: 20, rows: 3 });
+    expect(inlineImageSequence(frame, 1000, 1)).toContain('width=20;height=1;');
+    expect(drawn?.height).toBe(1);
+  });
+
+  it('draws nothing with no row left', () => {
+    stubCanvas();
+    expect(inlineImageSequence(makeFrame(tall), 1000, 0)).toBeNull();
+  });
+});
+
 describe('inlineImageSequence', () => {
   it('turns an rgba frame into the iTerm2 sequence the ImageAddon decodes', () => {
     stubCanvas();

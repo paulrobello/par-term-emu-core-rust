@@ -922,6 +922,14 @@ pub enum ServerMessage {
         /// Serving session id (`pane-12`); absent = no pane attribution
         #[serde(skip_serializing_if = "Option::is_none")]
         pane: Option<String>,
+        /// Cell columns the picture fills, when a display size was asked for
+        /// (Kitty `c=`/`r=`, iTerm2 `width=`/`height=`); `None` = it is drawn
+        /// at its pixel size
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cols: Option<u32>,
+        /// Cell rows the picture fills from `row`; set and `None` with `cols`
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rows: Option<u32>,
     },
 
     /// A client upload began staging daemon-side; `upload_id` keys the
@@ -1096,6 +1104,8 @@ impl From<InlineImageFrame> for ServerMessage {
             col: frame.col,
             row: frame.row,
             pane: frame.pane,
+            cols: frame.cols,
+            rows: frame.rows,
         }
     }
 }
@@ -1688,6 +1698,8 @@ impl ServerMessage {
             col,
             row,
             pane,
+            cols: None,
+            rows: None,
         }
     }
 

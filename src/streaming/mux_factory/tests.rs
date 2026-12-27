@@ -961,6 +961,7 @@ fn a_pane_graphic_streams_as_an_inline_image_frame() {
         row,
         data,
         pane,
+        ..
     } = &frames[0]
     else {
         panic!("not an InlineImage frame");

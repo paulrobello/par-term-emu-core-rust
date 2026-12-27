@@ -295,7 +295,8 @@ const modeResetSequence = (mode: string): string =>
 const frameSequence = (term: XTerm, frame: InlineImage): string | null => {
   const height = term.element?.querySelector('.xterm-screen')?.clientHeight;
   const cell = height ? height / term.rows : 0;
-  return inlineImageSequence(frame, cell ? Math.floor((term.rows - frame.row) * cell) : undefined);
+  const rows = term.rows - frame.row;
+  return inlineImageSequence(frame, cell ? Math.floor(rows * cell) : undefined, rows);
 };
 
 export default function Terminal({ wsUrl, apiKey, fontSize, onStatusChange, onThemeChange, onRefit, onFocus, onZoomStep, onRetryingChange, onConnectControl, onSendInput, onHyperlinkAdded, onUserVarChanged, onSelectionChanged, onPointerShapeChanged, onSessionChange }: TerminalProps) {

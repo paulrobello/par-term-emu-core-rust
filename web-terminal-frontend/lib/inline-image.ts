@@ -24,10 +24,16 @@ export const INLINE_IMAGE_FORMAT = 'rgba';
  * 1-indexed), draws, and restores: the addon draws at the current cursor,
  * and the save/restore pair leaves the live cursor where the stream had it.
  *
- * `maxHeight` is the pixels left below that cell: the addon line-feeds once a
- * row, so a taller image would scroll the screen, which no restore undoes.
+ * `maxHeight` is the pixels left below that cell, and `maxRows` the rows: the
+ * addon line-feeds once a row, so a taller image would scroll the screen, which
+ * no restore undoes. A frame with a cell size fills those cells and is cut in
+ * rows, its pixels in the same proportion; one without is cut in pixels.
  */
-export function inlineImageSequence(frame: InlineImage, maxHeight = Infinity): string | null {
+export function inlineImageSequence(
+  frame: InlineImage,
+  maxHeight = Infinity,
+  maxRows = Infinity,
+): string | null {
   const expected = frame.width * frame.height * 4;
   if (frame.format !== INLINE_IMAGE_FORMAT) {
     console.warn(
@@ -47,10 +53,14 @@ export function inlineImageSequence(frame: InlineImage, maxHeight = Infinity): s
     );
     return null;
   }
-  if (maxHeight < 1) return null;
+  const { cols = 0, rows = 0 } = frame;
+  const cells = cols > 0 && rows > 0 ? { cols, rows: Math.min(rows, maxRows) } : undefined;
+  if (cells ? cells.rows < 1 : maxHeight < 1) return null;
   const canvas = document.createElement('canvas');
   canvas.width = frame.width;
-  canvas.height = Math.min(frame.height, maxHeight);
+  canvas.height = cells
+    ? Math.max(1, Math.round((frame.height * cells.rows) / rows))
+    : Math.min(frame.height, maxHeight);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     console.warn(`Inline image ${frame.imageId}: no 2d context; not rendered`);
@@ -61,7 +71,7 @@ export function inlineImageSequence(frame: InlineImage, maxHeight = Infinity): s
   ctx.putImageData(imageData, 0, 0);
   return (
     `\x1b7\x1b[${frame.row + 1};${frame.col + 1}H` +
-    canvasToItermSequence(canvas) +
+    canvasToItermSequence(canvas, cells) +
     '\x1b8'
   );
 }
@@ -70,16 +80,21 @@ export function inlineImageSequence(frame: InlineImage, maxHeight = Infinity): s
  * Encode a canvas as the iTerm2 inline-image sequence — ESC ] 1337 ; File=
  * name=...;size=N;inline=1;width=Wpx;height=Hpx:<base64 png> BEL — which the
  * ImageAddon's iipSupport path decodes exactly like a locally placed image.
+ * With `cells` the size is in cells, and the picture is stretched over them.
  */
-export function canvasToItermSequence(canvas: HTMLCanvasElement): string {
+export function canvasToItermSequence(
+  canvas: HTMLCanvasElement,
+  cells?: { cols: number; rows: number },
+): string {
   const base64 = canvas
     .toDataURL('image/png')
     .slice('data:image/png;base64,'.length);
   const size = atob(base64).length; // the addon ignores a File= without it
-  return (
-    `\x1b]1337;File=name=${btoa('inline.png')};size=${size};inline=1;` +
-    `width=${canvas.width}px;height=${canvas.height}px:${base64}\x07`
-  );
+  // Without preserveAspectRatio=0 the addon drops the height.
+  const extent = cells
+    ? `width=${cells.cols};height=${cells.rows};preserveAspectRatio=0`
+    : `width=${canvas.width}px;height=${canvas.height}px`;
+  return `\x1b]1337;File=name=${btoa('inline.png')};size=${size};inline=1;${extent}:${base64}\x07`;
 }
 
 // Image introducers in the output: Sixel, a complete iTerm2 File= header with

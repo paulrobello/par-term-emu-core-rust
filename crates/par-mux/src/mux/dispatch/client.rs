@@ -247,7 +247,10 @@ const GRAPHICS_SEED_END: &str = "%graphics-end";
 /// nothing so a pane without graphics seeds byte-identical to before.
 /// One line per placement: `%gfx <id> <col> <row> <width> <height>
 /// <base64-rgba>` — the shape `apply_inline_image` ingests, so a mirror
-/// reconstructs every placement without re-decoding an image format.
+/// reconstructs every placement without re-decoding an image format. A
+/// placement with a display size is followed by `%gfxcells <id> <cols>
+/// <rows>`, the cells it still shows. It is a line of its own because a
+/// streamer takes a `%gfx` line only with exactly those seven fields.
 pub(crate) fn replay_reply_body(
     terminal: &par_term_emu_core::terminal::Terminal,
     graphics: bool,
@@ -269,6 +272,7 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         return None;
     }
     let mut lines: Vec<String> = Vec::new();
+    let mut images = 0usize;
     let mut aggregate = 0usize;
     for graphic in store.iter().rev() {
         // The line has no field for a source crop or for rows above the
@@ -276,11 +280,11 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
         let Some((width, height, pixels)) = graphic.visible_rgba(terminal.cell_dimensions()) else {
             continue;
         };
-        if lines.len() >= SEED_GRAPHICS_MAX_FRAMES
-            || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
+        if images >= SEED_GRAPHICS_MAX_FRAMES || aggregate + pixels.len() > SEED_GRAPHICS_MAX_BYTES
         {
             break;
         }
+        images += 1;
         aggregate += pixels.len();
         lines.push(format!(
             "%gfx {} {} {} {} {} {}",
@@ -291,6 +295,9 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
             height,
             base64::engine::general_purpose::STANDARD.encode(pixels),
         ));
+        if let Some((cols, rows)) = sized_span(graphic, terminal.cell_dimensions()) {
+            lines.push(format!("%gfxcells {} {cols} {rows}", graphic.id));
+        }
     }
     if lines.is_empty() {
         return None;
@@ -303,6 +310,22 @@ fn graphics_seed_section(terminal: &par_term_emu_core::terminal::Terminal) -> Op
     section.push('\n');
     section.push_str(GRAPHICS_SEED_END);
     Some(section)
+}
+
+/// The cells a placement with a display size still shows, as `(cols, rows)`.
+/// `None` for one drawn at its pixel size: a span would change how a mirror
+/// cuts the rows that scroll off it.
+fn sized_span(
+    graphic: &par_term_emu_core::graphics::TerminalGraphic,
+    cell: (u32, u32),
+) -> Option<(usize, usize)> {
+    let sized = |axis: Option<u32>| axis.is_some_and(|cells| cells > 0);
+    if !sized(graphic.placement.columns) && !sized(graphic.placement.rows) {
+        return None;
+    }
+    let (cols, rows) = graphic.cell_span(cell.0, cell.1);
+    let rows = rows.saturating_sub(graphic.scroll_offset_rows);
+    (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
 /// The issuing connection selected `window` for itself (`select-window`,
@@ -793,6 +816,64 @@ mod graphics_seed_tests {
             .decode(line[6])
             .expect("base64");
         assert_eq!(sent, &pixels[20..28]);
+    }
+}
+
+#[cfg(test)]
+mod seed_cell_tests {
+    use super::*;
+
+    fn pane(keys: &str) -> par_term_emu_core::terminal::Terminal {
+        let mut terminal = par_term_emu_core::terminal::Terminal::new(20, 12);
+        terminal.set_cell_dimensions(10, 20);
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 30 * 30 * 4]);
+        terminal.process(format!("\x1b_Ga=T,f=32,s=30,v=30{keys};{data}\x1b\\").as_bytes());
+        terminal
+    }
+
+    fn cell_lines(section: &str) -> Vec<Vec<&str>> {
+        section
+            .lines()
+            .filter(|line| line.starts_with("%gfxcells "))
+            .map(|line| line.split(' ').skip(2).collect())
+            .collect()
+    }
+
+    /// s3-03: a placement with a display size is seeded with its visible cell
+    /// span on a line of its own; the `%gfx` line keeps its seven fields.
+    #[test]
+    fn a_sized_image_is_seeded_with_its_visible_cells() {
+        for (keys, cells) in [(",c=10,r=8", ["10", "8"]), (",c=10", ["10", "5"])] {
+            let terminal = pane(keys);
+            let section = graphics_seed_section(&terminal).expect("an image");
+            assert_eq!(cell_lines(&section), [cells], "{keys}: {section}");
+            let lines: Vec<&str> = section.lines().collect();
+            assert_eq!(lines[1].split(' ').count(), 7, "{keys}");
+            assert!(lines[2].starts_with("%gfxcells "), "{keys}");
+            assert_eq!(lines[1].split(' ').nth(1), lines[2].split(' ').nth(1));
+        }
+        let mut scrolled = pane(",c=10,r=8");
+        scrolled.process(b"\x1b[12;1H\n\n\n");
+        let section = graphics_seed_section(&scrolled).expect("an image");
+        assert_eq!(cell_lines(&section), [["10", "5"]], "{section}");
+    }
+
+    #[test]
+    fn an_image_without_a_display_size_is_seeded_as_before() {
+        let section = graphics_seed_section(&pane("")).expect("an image");
+        assert_eq!(section.lines().count(), 3, "{section}");
+        assert!(cell_lines(&section).is_empty());
+    }
+
+    /// The span lines do not count towards the frame cap.
+    #[test]
+    fn the_frame_cap_counts_images() {
+        let mut terminal = pane(",c=2,r=1,C=1");
+        for _ in 0..SEED_GRAPHICS_MAX_FRAMES + 3 {
+            terminal.process(b"\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1;AAAA\x1b\\");
+        }
+        let section = graphics_seed_section(&terminal).expect("images");
+        assert_eq!(cell_lines(&section).len(), SEED_GRAPHICS_MAX_FRAMES);
     }
 }
 
