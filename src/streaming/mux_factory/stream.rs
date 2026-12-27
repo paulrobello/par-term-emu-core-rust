@@ -248,6 +248,13 @@ impl Reseed {
         })
     }
 
+    /// The pane shows its main screen again and the mirror lacks what was on
+    /// it: ask at once. A request already out keeps its reply.
+    fn screen_shown(&mut self, now: Instant) {
+        self.due = Some((now, now));
+        self.at_once = true;
+    }
+
     /// A replay arrived: `true` when it is to be applied. One that a later
     /// resize or its own deadline overtook still is: the daemon now sends what
     /// it does not show ahead of the next chunk, so dropping it would feed
@@ -672,8 +679,16 @@ impl Drain {
         let damage = take_adjacent_damage(&mut self.parser, queue, id, |timeout| {
             rx.recv_timeout(timeout)
         });
-        let (dispatch_batch, events, chunk) = {
+        // Taken before the terminal is locked.
+        let session = self
+            .link
+            .session
+            .read()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let (dispatch_batch, events, chunk, images, left_alt) = {
             let mut term = self.link.terminal.write();
+            let was_alt = term.is_alt_screen_active();
             let batch = term.process_deferred(data);
             term.drain_responses();
             // The chunk is cut and counted under the same lock that
@@ -684,11 +699,28 @@ impl Drain {
             // The events the batch raised drain under the same
             // lock: a GraphicsAdded fetches its pixels here,
             // once, never per subscriber.
-            (batch, term.poll_events(), chunk)
+            let images = match &session {
+                Some(session) if session.take_hidden_images(&term) => {
+                    session.graphics_replay(&term, usize::MAX)
+                }
+                _ => Vec::new(),
+            };
+            let left_alt = was_alt && !term.is_alt_screen_active();
+            (batch, term.poll_events(), chunk, images, left_alt)
         };
         dispatch_batch.deliver();
         send_chunk(&self.link, chunk);
+        for image in images.into_iter().rev() {
+            send_chunk(&self.link, OutputChunk::event(ServerMessage::from(image)));
+        }
         forward_pane_events(&self.link, &self.server, &self.session_id, events);
+        // A daemon that stamps no replay cannot be asked safely.
+        if left_alt
+            && self.link.seeded_on_alt.load(Ordering::Relaxed)
+            && self.link.output_fence.lock().is_some()
+        {
+            self.reseed.screen_shown(Instant::now());
+        }
     }
 
     /// Ask for the pane's size after a layout change, or mark the link dead
@@ -1100,6 +1132,7 @@ pub(super) mod tests {
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
             reflowed_images: AtomicBool::new(false),
+            seeded_on_alt: AtomicBool::new(false),
         })
     }
 
@@ -1275,6 +1308,7 @@ pub(super) mod tests {
             output_fence: Mutex::new(None),
             output_applied: Arc::new(AtomicU64::new(0)),
             reflowed_images: AtomicBool::new(false),
+            seeded_on_alt: AtomicBool::new(false),
             session: RwLock::new(None),
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
