@@ -46,6 +46,7 @@ impl Grid {
             self.row_content_gen[region].rotate_right(n);
             top..=(top + n - 1)
         };
+        let unkept = up && to_scrollback && self.max_scrollback == 0;
         let to_scrollback = to_scrollback && self.max_scrollback > 0 && self.cols > 0;
         // Lines that leave for the scrollback take their wrap with them.
         // Otherwise the line above the region lost its continuation, and so
@@ -81,14 +82,20 @@ impl Grid {
             // The floor is computed after the pushes, so a batch that
             // crosses the cap mid-way still evicts zones in the rows it
             // dropped.
-            let floor = self
-                .total_lines_scrolled
-                .saturating_sub(self.scrollback_lines);
-            self.evict_zones(floor);
+            self.evict_zones(self.oldest_row());
             n
+        } else if unkept {
+            self.drop_unkept_lines(n);
+            0
         } else {
             0
         }
+    }
+
+    /// Count `count` lines that left the top of a screen without history.
+    fn drop_unkept_lines(&mut self, count: usize) {
+        self.unkept_lines += count;
+        self.evict_zones(self.oldest_row());
     }
 
     /// Move screen row `row` (with `used` written cells) into the scrollback
@@ -430,10 +437,7 @@ impl Grid {
         self.total_lines_scrolled += count;
         // The floor is computed after the pushes, so a batch that crosses
         // the cap mid-way still evicts zones in the rows it dropped.
-        let floor = self
-            .total_lines_scrolled
-            .saturating_sub(self.scrollback_lines);
-        self.evict_zones(floor);
+        self.evict_zones(self.oldest_row());
     }
 
     /// Rewrap the visible screen at `new_cols` × `new_rows` from the first row.
@@ -570,7 +574,7 @@ impl Grid {
             all_wrapped = all_wrapped[excess_lines..].to_vec();
             all_used.drain(..excess_lines);
             if self.max_scrollback == 0 {
-                self.drop_zone_rows(excess_lines);
+                self.drop_unkept_lines(excess_lines);
             }
         }
 

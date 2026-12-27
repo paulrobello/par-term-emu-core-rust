@@ -105,7 +105,7 @@ impl Grid {
         let zones = if skip == 0 {
             self.zones.clone()
         } else {
-            let floor = self.total_lines_scrolled.saturating_sub(keep);
+            let floor = self.screen_top_row().saturating_sub(keep);
             self.zones
                 .iter()
                 .filter(|zone| zone.abs_row_end >= floor)
@@ -134,7 +134,7 @@ impl Grid {
             rows: self.rows,
             wrapped: self.wrapped.clone(),
             scrollback_wrapped,
-            zones,
+            zones: self.snapshot_zones(zones),
             total_lines_scrolled: self.total_lines_scrolled,
         })
     }

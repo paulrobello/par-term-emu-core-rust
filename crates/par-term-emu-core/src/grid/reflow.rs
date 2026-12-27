@@ -160,9 +160,7 @@ impl Grid {
         }
         let scrollback = self.scrollback_rows.len();
         let old_len = scrollback + self.rows;
-        let floor = self
-            .total_lines_scrolled
-            .saturating_sub(self.scrollback_lines);
+        let floor = self.oldest_row();
 
         // One list, xterm.js's way round: a line's flag says it continues the line above.
         let mut lines = Vec::with_capacity(old_len + rows);
@@ -260,7 +258,8 @@ impl Grid {
         self.rows = rows;
         self.scrollback_lines = self.scrollback_rows.len();
         let trimmed = buffer.trimmed;
-        self.total_lines_scrolled = floor + trimmed + self.scrollback_lines;
+        self.total_lines_scrolled =
+            (floor + trimmed + self.scrollback_lines).saturating_sub(self.unkept_lines);
 
         let reflow = BufferReflow {
             lines: moved,

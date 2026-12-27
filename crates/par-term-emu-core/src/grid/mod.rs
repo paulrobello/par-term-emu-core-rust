@@ -99,6 +99,10 @@ pub struct Grid {
     pub(in crate::grid) evicted_zones: Vec<Zone>,
     /// Total number of lines that have ever been scrolled into scrollback.
     pub(in crate::grid) total_lines_scrolled: usize,
+    /// Lines that left the top of a screen that keeps no history. They are
+    /// not scrollback entries, so `total_lines_scrolled` leaves them out, but
+    /// absolute rows count them.
+    pub(in crate::grid) unkept_lines: usize,
     /// Per-row damage generations over `rows` (ENH-025). Mutators stamp the
     /// rows they change with the grid's monotonic counter so the damage
     /// contract cannot be forgotten at a call site; `get_mut`/`row_mut`
@@ -164,6 +168,7 @@ impl Grid {
             zones: Vec::new(),
             evicted_zones: Vec::new(),
             total_lines_scrolled: 0,
+            unkept_lines: 0,
             row_gen: vec![0u64; rows],
             all_rows_gen: 0,
             row_content_gen: vec![0u64; rows],
@@ -560,6 +565,16 @@ impl Grid {
         self.scrollback_lines
     }
 
+    /// `zones` as a snapshot stores them: it numbers rows by
+    /// `total_lines_scrolled` alone.
+    fn snapshot_zones(&self, mut zones: Vec<Zone>) -> Vec<Zone> {
+        for zone in &mut zones {
+            zone.abs_row_start = zone.abs_row_start.saturating_sub(self.unkept_lines);
+            zone.abs_row_end = zone.abs_row_end.saturating_sub(self.unkept_lines);
+        }
+        zones
+    }
+
     /// Get total number of lines that have ever been scrolled
     pub fn total_lines_scrolled(&self) -> usize {
         self.total_lines_scrolled
@@ -569,13 +584,12 @@ impl Grid {
     /// lines since the start, so a row keeps its number while the history
     /// drops older lines.
     pub(crate) fn screen_top_row(&self) -> usize {
-        self.total_lines_scrolled
+        self.total_lines_scrolled + self.unkept_lines
     }
 
     /// The absolute row of the oldest line still stored.
     pub(crate) fn oldest_row(&self) -> usize {
-        self.total_lines_scrolled
-            .saturating_sub(self.scrollback_lines)
+        self.screen_top_row().saturating_sub(self.scrollback_lines)
     }
 
     /// Get maximum scrollback capacity
@@ -599,10 +613,7 @@ impl Grid {
         self.scrollback_rows.drain(..excess);
         self.scrollback_wrapped.drain(..excess);
         self.scrollback_lines = self.scrollback_rows.len();
-        let floor = self
-            .total_lines_scrolled
-            .saturating_sub(self.scrollback_lines);
-        self.evict_zones(floor);
+        self.evict_zones(self.oldest_row());
         // The buffer's lines moved under every remembered position.
         self.invalidate_scroll_log();
         self.mark_rows_content(0, self.rows.saturating_sub(1));
@@ -715,7 +726,7 @@ impl Grid {
             rows: self.rows,
             wrapped: self.wrapped.clone(),
             scrollback_wrapped: self.scrollback_wrapped.iter().copied().collect(),
-            zones: self.zones.clone(),
+            zones: self.snapshot_zones(self.zones.clone()),
             total_lines_scrolled: self.total_lines_scrolled,
         }
     }
@@ -736,6 +747,7 @@ impl Grid {
         self.restore_zones(&snap.zones);
         self.evicted_zones.clear();
         self.total_lines_scrolled = snap.total_lines_scrolled;
+        self.unkept_lines = 0;
         // `gen` is kept, never lowered: the fresh stamps land above every
         // generation this grid handed out before the restore. The other
         // grid's generations are the owning Terminal's to sync (ARC-092).

@@ -406,3 +406,43 @@ fn a_wrap_is_not_pending_on_a_row_the_reflow_pushed_off() {
         assert!(row0.starts_with('X'), "{first:?} saved {save}: {row0:?}");
     }
 }
+
+/// v-17: a grid that keeps no history does not count its scrolls, so the rows
+/// of zones and commands move up with the text instead.
+#[test]
+fn zones_and_outputs_follow_scrolls_without_a_history() {
+    for region in ["", "\x1b[1;5r"] {
+        let mut t = Terminal::with_scrollback(40, 6, 0);
+        t.process(region.as_bytes());
+        for i in 0..10 {
+            cycle(&mut t, i);
+        }
+        assert_newest(&t, 9, &format!("no history {region:?}"));
+        assert_own_outputs(&t, "no history");
+    }
+}
+
+/// v-17: the rows stay right through a resize and a snapshot, and the count
+/// of scrollback entries stays at none.
+#[test]
+fn zones_and_outputs_without_a_history_follow_resizes() {
+    for xterm in [false, true] {
+        let mut t = Terminal::with_scrollback(40, 6, 0);
+        t.set_xterm_resize(xterm);
+        for i in 0..10 {
+            cycle(&mut t, i);
+        }
+        for (cols, rows) in [(40, 4), (3, 4), (40, 6)] {
+            t.resize(cols, rows);
+            assert_own_outputs(&t, &format!("xterm {xterm} {cols}x{rows}"));
+        }
+        cycle(&mut t, 10);
+        assert_newest(&t, 10, &format!("resized, xterm {xterm}"));
+        if !xterm {
+            assert_eq!(t.grid().total_lines_scrolled(), 0);
+        }
+        let mut restored = Terminal::with_scrollback(40, 6, 0);
+        restored.restore_from_snapshot(t.capture_snapshot());
+        assert_eq!(zone_texts(&restored), zone_texts(&t), "xterm {xterm}");
+    }
+}

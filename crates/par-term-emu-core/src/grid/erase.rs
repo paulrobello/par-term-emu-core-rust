@@ -413,6 +413,7 @@ impl Grid {
         self.scrollback_wrapped.clear();
         // Reset floor for zones
         self.total_lines_scrolled = 0;
+        self.unkept_lines = 0;
         // Re-evict zones (effectively clears all zones that started in scrollback)
         self.evict_zones(0);
         // ENH-038: a cleared scrollback cannot be reconciled with the scroll
