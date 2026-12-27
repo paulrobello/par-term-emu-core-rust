@@ -1346,3 +1346,39 @@ fn an_interrupted_chunked_upload_does_not_swallow_later_images() {
         }
     }
 }
+
+// --- commands that name no image are not answered ---
+
+fn reply_to(command: &str) -> Vec<u8> {
+    let mut term = Terminal::new(80, 24);
+    term.process(format!("\x1b_G{command}\x1b\\").as_bytes());
+    term.drain_responses()
+}
+
+#[test]
+fn commands_without_an_image_id_are_not_answered() {
+    for command in [
+        "a=T,s=1,v=1;/wAA/w==",
+        "a=T,i=0,s=1,v=1;/wAA/w==",
+        "a=T,s=9,v=9;/wAA/w==",
+        "a=T,s=1,v=1;!!!!",
+        "a=d",
+        "a=d,d=A",
+    ] {
+        assert_eq!(reply_to(command), b"", "{command}");
+    }
+    assert_eq!(reply_to("a=T,i=3,s=1,v=1;/wAA/w=="), b"\x1b_Gi=3;OK\x1b\\");
+    assert!(reply_to("a=T,i=3,s=9,v=9;/wAA/w==").starts_with(b"\x1b_Gi=3;EINVAL"));
+    assert!(reply_to("a=T,i=3,s=1,v=1;!!!!").starts_with(b"\x1b_Gi=3;EINVAL"));
+    assert_eq!(reply_to("a=d,d=I,i=3"), b"");
+    assert!(reply_to("a=d,d=f").is_empty());
+}
+
+/// The chunks left over from a failed first chunk carry neither q= nor i=.
+#[test]
+fn later_chunks_of_a_quiet_failed_upload_are_silent() {
+    let mut term = Terminal::new(80, 24);
+    term.process(b"\x1b_Ga=T,q=2,s=2,v=2,m=1;!!!!\x1b\\");
+    term.process(b"\x1b_Gm=1;/wAA/w==\x1b\\\x1b_Gm=0;/wAA/w==\x1b\\");
+    assert_eq!(term.drain_responses(), b"");
+}

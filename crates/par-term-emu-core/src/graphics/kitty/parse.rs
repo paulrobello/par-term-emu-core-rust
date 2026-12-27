@@ -318,7 +318,10 @@ impl KittyParser {
             // Over the cap: drop this transmission entirely, so a later
             // chunk of it starts from zero rather than the overflow, and
             // its bytes return to the budget the others still share.
-            self.reset();
+            // The keys stay, so the error reply can name the image.
+            self.data_chunks.clear();
+            self.data_bytes = 0;
+            self.more_chunks = false;
             return Err(GraphicsError::KittyError(format!(
                 "payload exceeds {} bytes",
                 MAX_KITTY_PAYLOAD_BYTES

@@ -1302,37 +1302,39 @@ impl Terminal {
                     // ENOENT for unknown ids and EINVAL for malformed
                     // commands; the response echoes the command's
                     // i=/p= keys (see KittyParser::response_id_prefix).
-                    let quietness = self.kitty_parser.quietness;
-                    let reply = if quietness < 2 {
-                        match failure {
-                            Some(err) => Some(
-                                self.kitty_parser
-                                    .error_response(err.kitty_code(), &err.kitty_message()),
-                            ),
-                            None if quietness == 0 => Some(self.kitty_parser.ok_response()),
-                            None => None,
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(reply) = reply {
-                        self.response_buffer.extend_from_slice(reply.as_bytes());
-                    }
+                    self.reply_to_kitty_command(failure.as_ref());
                     self.kitty_parser.reset();
                 }
             }
             Err(err) => {
                 // Malformed chunk: EINVAL reply per the q= matrix (q=2
                 // suppresses), then reset and continue.
-                if self.kitty_parser.quietness < 2 {
-                    let response = self
-                        .kitty_parser
-                        .error_response(err.kitty_code(), &err.kitty_message());
-                    self.response_buffer.extend_from_slice(response.as_bytes());
-                }
+                self.reply_to_kitty_command(Some(&err));
                 self.kitty_parser.reset();
             }
         }
+    }
+
+    /// Answer the live kitty command as kitty does: only one that names an
+    /// image, and never an OK for a delete. An unwanted answer reaches the
+    /// program's input, where a shell shows it as typed text.
+    fn reply_to_kitty_command(&mut self, failure: Option<&crate::graphics::GraphicsError>) {
+        let parser = &self.kitty_parser;
+        if parser.image_id.is_none_or(|id| id == 0) {
+            return;
+        }
+        let reply = match failure {
+            Some(err) if parser.quietness < 2 => {
+                parser.error_response(err.kitty_code(), &err.kitty_message())
+            }
+            None if parser.quietness == 0
+                && parser.action != crate::graphics::kitty::KittyAction::Delete =>
+            {
+                parser.ok_response()
+            }
+            _ => return,
+        };
+        self.response_buffer.extend_from_slice(reply.as_bytes());
     }
 
     /// Feed output bytes to the parser, never splitting a UTF-8 character
