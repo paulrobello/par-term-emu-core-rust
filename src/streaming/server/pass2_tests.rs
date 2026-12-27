@@ -1445,6 +1445,7 @@ async fn a_slowly_moving_http2_download_survives_the_stall_limit() {
 }
 
 /// The idle limit holds over TLS too.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_http2_connection_over_tls_is_closed() {
     let (tls, connector) = tls_pair();
