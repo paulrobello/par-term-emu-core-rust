@@ -194,8 +194,8 @@ fn pane_view_cell_maps_live_rows_under_scroll() {
 
 /// A character selection extracts exactly the swept text — reading
 /// order between anchor and head whichever way the drag ran, the first
-/// and last rows sliced at its cells, one trailing newline like the
-/// line selection's payload.
+/// and last rows sliced at its cells, rows joined by newlines with none at
+/// the end.
 #[test]
 fn char_selection_text_slices_rows_in_reading_order() {
     let (_rx, _conn, mut session) = two_pane_session("m-selt", FakeScript::default());
@@ -212,7 +212,7 @@ fn char_selection_text_slices_rows_in_reading_order() {
     }));
     assert_eq!(
         session.renderer.selection_text().as_deref(),
-        Some(" line 1\npane one line 2\npan\n")
+        Some(" line 1\npane one line 2\npan")
     );
 }
 

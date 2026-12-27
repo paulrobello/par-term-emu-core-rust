@@ -4068,7 +4068,7 @@ fn drag_selects_and_copies_over_a_non_tracking_pane() {
         .expect("base64 payload");
     assert_eq!(
         String::from_utf8_lossy(&decoded),
-        "ne one line 1\npane one line 2\npan\n",
+        "ne one line 1\npane one line 2\npan",
         "the copy is exactly the swept text"
     );
     assert!(session.renderer.selection.is_none(), "release clears");

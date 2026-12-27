@@ -288,8 +288,8 @@ fn search_lands_on_the_match_cell_for_non_ascii_text() {
 fn yank_clips_each_visual_mode_like_its_highlight() {
     const PANE: &str = "abcdefghij\r\nABCDEFGHIJ\r\n0123456789";
     for (keys, want) in [
-        (&b"v2j2ly"[..], "defghij\nABCDEFGHIJ\n012345\n"),
-        (b"\x162j2ly", "def\nDEF\n345\n"),
+        (&b"v2j2ly"[..], "defghij\nABCDEFGHIJ\n012345"),
+        (b"\x162j2ly", "def\nDEF\n345"),
         (b"V2j2ly", "abcdefghij\nABCDEFGHIJ\n0123456789\n"),
         (b"y", "abcdefghij\n"),
     ] {
@@ -298,6 +298,53 @@ fn yank_clips_each_visual_mode_like_its_highlight() {
         session.route_plain(keys, &mut conn);
         assert_eq!(yanked(&session), [want], "{keys:?}");
     }
+}
+
+/// A copied word carries no newline, whole lines end with one, and the flash
+/// counts what was copied.
+#[test]
+fn a_copied_word_ends_without_a_newline() {
+    for (keys, want, flash) in [
+        (&b"ve"[..], "beta", "4 chars yanked"),
+        (b"V", "alpha beta gamma\n", "17 chars yanked"),
+    ] {
+        let (_rx, mut conn, mut session) = copying("cm-word", "alpha beta gamma");
+        session.modals.copy_mode_auto_exit = true;
+        session.route_plain(b"gg06l", &mut conn);
+        session.route_plain(keys, &mut conn);
+        session.route_plain(b"y", &mut conn);
+        assert_eq!(yanked(&session), [want], "{keys:?}");
+        assert_eq!(session.chrome.flash_text(), Some(flash), "{keys:?}");
+    }
+    let (_rx, _conn, mut session) = copying("cm-drag", "alpha beta gamma");
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (0, 6),
+        head: (0, 9),
+    }));
+    session.copy_selection();
+    assert_eq!(yanked(&session), ["beta"]);
+}
+
+/// A selection over blank cells leaves the clipboard alone, and still ends
+/// the highlight and copy mode.
+#[test]
+fn a_blank_selection_sends_no_clipboard_write() {
+    let (_rx, mut conn, mut session) = copying("cm-blank", "x");
+    session.modals.copy_mode_auto_exit = true;
+    session.route_plain(b"gg05lv3ly", &mut conn);
+    assert!(yanked(&session).is_empty(), "{:?}", yanked(&session));
+    assert!(!session.is_copy(), "copy mode is left");
+    assert!(session.renderer.selection.is_none());
+
+    session.renderer.set_selection(Some(Selection::Chars {
+        pane: 1,
+        anchor: (0, 3),
+        head: (0, 9),
+    }));
+    session.copy_selection();
+    assert!(yanked(&session).is_empty(), "{:?}", yanked(&session));
+    assert!(session.renderer.selection.is_none());
 }
 
 /// The plain control bytes a legacy terminal sends run their motions.
@@ -335,7 +382,7 @@ fn scrollback_copies_wide_and_combined_text_intact() {
     }));
     assert_eq!(
         session.renderer.selection_text().as_deref(),
-        Some("\u{6f22}\u{5b57}\n")
+        Some("\u{6f22}\u{5b57}")
     );
     session.renderer.set_selection(None);
 
