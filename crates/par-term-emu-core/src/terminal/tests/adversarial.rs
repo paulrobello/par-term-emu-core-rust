@@ -300,7 +300,35 @@ fn default_colour_queries_report_the_painted_colours() {
     term.process(b"\x1b]10;?\x07\x1b]11;?\x07");
     let reply = String::from_utf8(term.drain_responses()).unwrap();
     assert!(reply.contains("]10;rgb:e5e5/e5e5/e5e5"), "{reply:?}");
-    assert!(reply.contains("]11;rgb:1414/1919/1e1e"), "{reply:?}");
+    assert!(reply.contains("]11;rgb:0000/0000/0000"), "{reply:?}");
+    // Entry 0 equals the fixed black table, so set it to tell them apart.
+    term.process(b"\x1b]4;0;rgb:01/02/03\x07\x1b]11;?\x07");
+    let reply = String::from_utf8(term.drain_responses()).unwrap();
+    assert!(reply.contains("]11;rgb:0101/0202/0303"), "{reply:?}");
+}
+
+/// A terminal with no theme has a #000000 default background, before and
+/// after the resets.
+#[test]
+fn unthemed_default_background_is_pure_black() {
+    let mut term = Terminal::new(10, 3);
+    let mut background = |sequence: &str| {
+        term.process(format!("{sequence}\x1b]11;?\x07").as_bytes());
+        String::from_utf8(term.drain_responses()).unwrap()
+    };
+    let black = "]11;rgb:0000/0000/0000";
+    let set = "]11;rgb:0101/0202/0303";
+    for (change, reset) in [
+        ("\x1b]11;rgb:01/02/03\x07", "\x1b]111\x07"),
+        ("\x1b]4;0;rgb:01/02/03\x07", "\x1b]104\x07"),
+    ] {
+        let reply = background("");
+        assert!(reply.contains(black), "{change:?}: {reply:?}");
+        let reply = background(change);
+        assert!(reply.contains(set), "{change:?}: {reply:?}");
+        let reply = background(reset);
+        assert!(reply.contains(black), "{reset:?}: {reply:?}");
+    }
 }
 
 /// RC-046: every stored wide cell has its spacer and every spacer its cell.

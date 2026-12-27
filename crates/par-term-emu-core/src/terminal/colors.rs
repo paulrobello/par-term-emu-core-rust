@@ -33,7 +33,7 @@ impl Terminal {
     pub(super) fn default_ansi_palette() -> [Color; 16] {
         [
             // Standard colors (0-7)
-            Color::Rgb(0x14, 0x19, 0x1E), // 0: Black
+            Color::Rgb(0x00, 0x00, 0x00), // 0: Black
             Color::Rgb(0xB4, 0x3C, 0x2A), // 1: Red
             Color::Rgb(0x00, 0x81, 0x5B), // 2: Green
             Color::Rgb(0xCF, 0xA5, 0x18), // 3: Yellow
@@ -475,7 +475,7 @@ mod tests {
         let palette = Terminal::default_ansi_palette();
 
         // Test standard colors (0-7)
-        assert_eq!(palette[0], Color::Rgb(0x14, 0x19, 0x1E)); // Black
+        assert_eq!(palette[0], Color::Rgb(0x00, 0x00, 0x00)); // Black
         assert_eq!(palette[1], Color::Rgb(0xB4, 0x3C, 0x2A)); // Red
         assert_eq!(palette[2], Color::Rgb(0x00, 0x81, 0x5B)); // Green
         assert_eq!(palette[3], Color::Rgb(0xCF, 0xA5, 0x18)); // Yellow
@@ -951,8 +951,16 @@ mod tests {
 
         let plain = term.resolve_cell_colors(&cells[1]);
         assert_eq!(plain.fg, (0xE5, 0xE5, 0xE5), "default fg → palette[7]");
-        assert_eq!(plain.bg, (0x14, 0x19, 0x1E), "default bg → palette[0]");
+        assert_eq!(plain.bg, (0, 0, 0), "default bg");
         assert!(plain.default_fg && plain.default_bg);
+
+        // Entry 0 equals the fixed black table, so set it to tell them apart.
+        let mut themed = create_test_terminal();
+        themed
+            .set_ansi_palette_color(0, Color::Rgb(1, 2, 3))
+            .unwrap();
+        let bg = themed.resolve_cell_colors(&cells[1]).bg;
+        assert_eq!(bg, (1, 2, 3), "default bg → palette[0]");
 
         let bold_red = term.resolve_cell_colors(&cells[2]);
         assert_eq!(bold_red.fg, (0xFF, 0x61, 0x48), "bold SGR 31 → palette[9]");
