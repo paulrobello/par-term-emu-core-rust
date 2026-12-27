@@ -99,3 +99,26 @@ fn huge_il_and_dl_counts_do_not_panic() {
     let text: String = line0.iter().take(4).map(|c| c.c).collect();
     assert_eq!(text.trim(), "");
 }
+
+/// w-07: IL and DL move the cursor to the start of its line, as ECMA-48 and
+/// xterm do, when they act.
+#[test]
+fn insert_and_delete_line_move_the_cursor_to_the_line_start() {
+    for op in ['L', 'M'] {
+        let after = |setup: &str| {
+            let mut term = Terminal::new(10, 6);
+            term.process(format!("{setup}\x1b[{op}").as_bytes());
+            (term.cursor().col, term.cursor().row, term.pending_wrap)
+        };
+        assert_eq!(after("\x1b[2;5H"), (0, 1, false), "{op}");
+        // A pending wrap ends.
+        assert_eq!(after("\x1b[2;1Habcdefghij"), (0, 1, false), "{op}");
+        // Inside left/right margins it is the left margin.
+        assert_eq!(after("\x1b[?69h\x1b[3;8s\x1b[2;5H"), (2, 1, false), "{op}");
+        // Outside the margins or the scroll region nothing happens.
+        assert_eq!(after("\x1b[?69h\x1b[3;8s\x1b[2;10H"), (9, 1, false), "{op}");
+        assert_eq!(after("\x1b[?69h\x1b[3;8s\x1b[2;2H"), (1, 1, false), "{op}");
+        assert_eq!(after("\x1b[3;5r\x1b[2;5H"), (4, 1, false), "{op}");
+        assert_eq!(after("\x1b[3;5r\x1b[6;5H"), (4, 5, false), "{op}");
+    }
+}

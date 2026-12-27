@@ -148,7 +148,8 @@ impl Terminal {
         if let Some(mut execution) = self.command_history_state.current_command.take() {
             let now = crate::text_utils::unix_millis();
             execution.end_time = Some(now);
-            execution.duration_ms = Some(now - execution.start_time);
+            // `start_time` is wall-clock time, which can be set back.
+            execution.duration_ms = Some(now.saturating_sub(execution.start_time));
             execution.exit_code = exit_code;
             execution.success = exit_code.map(|c| c == 0);
 
@@ -407,5 +408,22 @@ pub(crate) fn record_cwd_change(
     history.cwd_changes.push(change);
     if history.cwd_changes.len() > max_cwd_history {
         history.cwd_changes.remove(0);
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use crate::terminal::Terminal;
+
+    /// v2-12: the wall clock can be set back while a command runs.
+    #[test]
+    fn a_command_started_in_the_future_has_no_duration() {
+        let mut term = Terminal::new(10, 3);
+        term.start_command_execution("x".to_string());
+        if let Some(running) = term.command_history_state.current_command.as_mut() {
+            running.start_time += 60_000;
+        }
+        term.end_command_execution(Some(0));
+        assert_eq!(term.get_command_history()[0].duration_ms, Some(0));
     }
 }

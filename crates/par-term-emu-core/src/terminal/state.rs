@@ -280,8 +280,9 @@ pub(crate) struct RecordingState {
     /// identity must stay stable for the Terminal's lifetime — the RIS
     /// path swaps the payload fields around it.
     pub(crate) is_recording: Arc<AtomicBool>,
-    /// Recording start timestamp (for relative timing)
-    pub(crate) recording_start_time: u64,
+    /// When the recording started. Monotonic, so event times never run
+    /// backwards; the session's `created_at` holds the wall-clock time.
+    pub(crate) recording_start: std::time::Instant,
 }
 
 impl Default for RecordingState {
@@ -289,7 +290,7 @@ impl Default for RecordingState {
         Self {
             recording_session: None,
             is_recording: Arc::new(AtomicBool::new(false)),
-            recording_start_time: 0,
+            recording_start: std::time::Instant::now(),
         }
     }
 }

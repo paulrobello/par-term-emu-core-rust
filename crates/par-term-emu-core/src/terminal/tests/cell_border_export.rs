@@ -511,3 +511,38 @@ fn a_terminal_without_borders_exports_the_border_free_bytes() {
         )
     );
 }
+
+/// v2-05: a wrap pending on a wide character is replayed by printing that
+/// character again, so its border repaint starts from the pending-wrap column.
+#[test]
+fn a_pending_wrap_on_a_wide_character_replays_its_halves_in_place() {
+    let paint = dcs("set;768;64;p3;1;1;1;1");
+    // The border on the right half, on the left half, on both. DECSC and
+    // DECRC carry the pending wrap over the move to the left half.
+    let right = paint.clone();
+    let left = format!("\x1b7\x1b[1;3H{paint}\x1b8");
+    let both = format!("{right}{left}");
+    for (cols, margins) in [(4, ""), (6, "\x1b[?69h\x1b[1;4s")] {
+        for (borders, keeps_wrap) in [(&right, true), (&left, false), (&both, false)] {
+            let mut source = enabled(cols, 3, 0);
+            source.process(format!("{margins}世界{borders}").as_bytes());
+            assert!(source.pending_wrap);
+            let mut replayed = enabled(cols, 3, 0);
+            replayed.process(source.export_screen_restore_sequence().as_bytes());
+            assert_same_screen_borders(&source, &replayed);
+            // A repaint of a bordered left half moves the cursor, which
+            // ends the wrap.
+            if keeps_wrap {
+                assert!(replayed.pending_wrap, "{cols} columns");
+            }
+        }
+    }
+    // A saved cursor with a pending wrap goes through the same replay.
+    for borders in [&right, &left, &both] {
+        let mut source = enabled(4, 3, 0);
+        source.process(format!("世界{borders}\x1b7\x1b[3;1H").as_bytes());
+        let mut replayed = enabled(4, 3, 0);
+        replayed.process(source.export_screen_restore_sequence().as_bytes());
+        assert_same_screen_borders(&source, &replayed);
+    }
+}

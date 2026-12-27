@@ -348,7 +348,7 @@ fn main() {
 By default a resize reflows only the visible screen and leaves stored scrollback lines at the width they scrolled off with (see the Resize Behavior note under [Basic Terminal Usage](#basic-terminal-usage)). With `set_xterm_resize(true)`:
 
 - The primary screen and its scrollback are one list of lines. A taller screen pulls lines back from the scrollback, and a shorter one drops blank rows below the cursor before it pushes rows into the scrollback.
-- On a width change every logical line except the cursor's is rewrapped across the scrollback and the screen.
+- On a width change every logical line is rewrapped across the scrollback and the screen, the cursor's line too. xterm.js leaves that line unwrapped by default (its `reflowCursorLine` option).
 - The cursor, the saved cursor, and the viewport follow their lines. A pending wrap ends on resize.
 - Images on the primary screen keep their lines. The alternate screen has no scrollback and resizes without reflow.
 

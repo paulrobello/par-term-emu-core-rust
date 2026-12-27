@@ -261,6 +261,20 @@ impl Terminal {
             'L' | 'M' | '@' => {
                 let ctx = crate::terminal::damage::row_operation_ctx(self);
                 edit::handle_csi_edit(ctx.scroll.rows, ctx.cursor, ctx.margins, action, params);
+                // IL and DL, when they act, leave the cursor at the start of
+                // the line (ECMA-48, xterm).
+                let region = self.margins.scroll_region_top..=self.margins.scroll_region_bottom;
+                if action != '@'
+                    && !self.margins.excludes_col(self.cursor.col)
+                    && region.contains(&self.cursor.row)
+                {
+                    self.cursor.col = if self.margins.use_lr_margins {
+                        self.margins.left_margin
+                    } else {
+                        0
+                    };
+                    self.pending_wrap = false;
+                }
             }
             'P' if !intermediates.contains(&b'#') => {
                 // Bare P is DCH (delete chars)

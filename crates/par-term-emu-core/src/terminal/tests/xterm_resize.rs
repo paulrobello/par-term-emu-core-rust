@@ -29,13 +29,13 @@ fn a_pending_wrap_ends_with_the_cursor_past_the_text() {
     term.process(b"X");
     assert_eq!(screen(term.grid())[..2], ["0123456789X", ""]);
 
-    // Narrower, the cursor's line is cut and the cursor clamped into the last column.
+    // Narrower, the line rewraps and the cursor stays behind its text.
     let mut term = terminal(10, 3, 100);
     term.process(b"0123456789");
     term.resize(8, 3);
-    assert_eq!((term.cursor().col, term.cursor().row), (7, 0));
+    assert_eq!((term.cursor().col, term.cursor().row), (2, 1));
     term.process(b"X");
-    assert_eq!(screen(term.grid())[0], "0123456X");
+    assert_eq!(screen(term.grid())[..2], ["01234567", "89X"]);
 }
 
 #[test]
@@ -293,6 +293,225 @@ proptest! {
             term.resize(cols, rows);
             assert_invariants(&term);
             term.process(b"x\r\n");
+        }
+    }
+}
+
+/// Where `text` ends at `cols`: the row below its first and the column behind
+/// its last character, `cols` when it fills the row.
+fn end_of(text: &str, cols: usize) -> (usize, usize) {
+    let (mut row, mut col) = (0, 0);
+    for c in text.chars() {
+        let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(1);
+        if col > 0 && col + width > cols {
+            row += 1;
+            col = 0;
+        }
+        col += width;
+    }
+    (row, col)
+}
+
+/// `history` numbered lines and then `text`, left with the cursor behind it,
+/// on a screen of 6 rows.
+fn typed(cols: usize, history: usize, text: &str) -> Terminal {
+    let mut term = terminal(cols, 6, 100);
+    for line in 0..history {
+        term.process(format!("h{line}\r\n").as_bytes());
+    }
+    term.process(text.as_bytes());
+    term
+}
+
+/// After `from` -> `to`, what is typed goes behind `text` and the spaces typed
+/// after it. Where those reach the end of their last row, the cursor is on the
+/// last column instead: a pending wrap ends on resize.
+fn assert_typing_goes_behind(from: usize, to: usize, history: usize, text: &str) {
+    let mut term = typed(from, history, text);
+    term.resize(to, 6);
+    // Spaces on an earlier row at `from` are part of the line; the ones typed
+    // on its last row are free cells the cursor stands past.
+    let (mut before, mut used) = (0, 0);
+    for (index, c) in text.char_indices() {
+        let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(1);
+        if used > 0 && used + width > from {
+            (before, used) = (index, 0);
+        }
+        used += width;
+    }
+    let written = &text[..text.trim_end_matches(' ').len().max(before)];
+    let gap = text.len() - written.len();
+    let col = end_of(written, to).1 + gap;
+    let context = format!("{text:?} {from} -> {to}, {history} history lines");
+    if col >= to {
+        assert_eq!(term.cursor().col, to - 1, "{context}");
+        return;
+    }
+    assert_eq!(term.cursor().col, col, "{context}");
+    term.process(b"Q");
+    let lines: String = (0..history).map(|line| format!("h{line}\n")).collect();
+    assert_eq!(
+        term.grid().export_text_buffer().trim_end(),
+        format!("{lines}{text}Q"),
+        "{context}"
+    );
+}
+
+/// v2-01
+#[test]
+fn typing_after_a_width_change_goes_behind_the_wrapped_line() {
+    for text in [
+        "abcdefghijkl",
+        "\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}\u{754c}",
+        "ab\u{4e16}cd\u{754c}efg\u{4e16}h",
+        "abcdefghijkl ",
+        "abcdefghi   ",
+        "\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16} ",
+    ] {
+        for from in [7, 10] {
+            for to in 4..=30 {
+                for history in [0, 8] {
+                    if from != to {
+                        assert_typing_goes_behind(from, to, history, text);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// v2-02
+#[test]
+fn a_narrowing_below_the_cursor_column_keeps_it_behind_the_line() {
+    for to in 5..20 {
+        if to == 6 || to == 12 {
+            continue;
+        }
+        assert_typing_goes_behind(20, to, 0, "abcdefghijkl");
+    }
+    // The head of the cursor's line is trimmed off a full history.
+    let mut term = terminal(10, 3, 1);
+    term.process("abcdefghij".repeat(6).as_bytes());
+    term.resize(4, 3);
+    assert_invariants(&term);
+}
+
+/// v2-03
+#[test]
+fn a_resize_to_the_length_of_the_line_keeps_the_cursor_at_its_end() {
+    for text in ["abcdefghijkl", "abcdefghij\u{4e16}"] {
+        for from in [10, 20] {
+            for to in [11, 12, 13] {
+                let mut term = typed(from, 0, text);
+                term.resize(to, 6);
+                let (row, col) = end_of(text, to);
+                assert_eq!(
+                    (term.cursor().col, term.cursor().row),
+                    (col.min(to - 1), row),
+                    "{text:?} {from} -> {to}"
+                );
+            }
+        }
+    }
+}
+
+fn char_under_cursor(term: &Terminal) -> char {
+    let cursor = term.cursor();
+    term.grid()
+        .get(cursor.col, cursor.row)
+        .map_or('\0', |c| c.c)
+}
+
+/// v2-14
+#[test]
+fn a_cursor_inside_its_wrapped_line_stays_on_its_character() {
+    let text = "abcdefghijklmnopqrstuvwxy";
+    for history in [0, 8] {
+        for (up, col) in [(2, 3), (1, 3), (0, 3), (2, 0)] {
+            for to in [7, 14, 30] {
+                let mut term = typed(10, history, text);
+                if up > 0 {
+                    term.process(format!("\x1b[{up}A").as_bytes());
+                }
+                term.process(format!("\x1b[{}G", col + 1).as_bytes());
+                let under = char_under_cursor(&term);
+                term.resize(to, 6);
+                assert_eq!(
+                    char_under_cursor(&term),
+                    under,
+                    "{up} up, column {col}, 10 -> {to}, {history} history lines"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_height_change_leaves_the_cursor_of_a_wrapped_line() {
+    let mut term = typed(
+        10,
+        0,
+        "\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}\x1b[3G",
+    );
+    let before = (term.cursor().col, term.cursor().row);
+    term.resize(10, 8);
+    assert_eq!((term.cursor().col, term.cursor().row), before);
+}
+
+#[test]
+fn one_column_keeps_the_line_and_its_cursor() {
+    for text in ["abcdefgh", "a\u{4e16}b\u{754c}c"] {
+        let mut term = typed(6, 0, text);
+        term.resize(1, 6);
+        assert_invariants(&term);
+        term.resize(20, 6);
+        assert_eq!(term.grid().export_text_buffer().trim_end(), text);
+        assert_eq!(char_under_cursor(&term), text.chars().last().unwrap());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(600))]
+
+    #[test]
+    fn the_cursors_character_stays_under_it(
+        wide in proptest::collection::vec(proptest::bool::ANY, 1..40),
+        from in 2usize..20,
+        to in 1usize..25,
+        history in 0usize..8,
+        scrollback in proptest::sample::select(vec![0usize, 3, 100]),
+        pick in 0usize..40,
+    ) {
+        // Every character of the line is its own.
+        let text: Vec<char> = wide
+            .iter()
+            .enumerate()
+            .map(|(i, &wide)| {
+                let base = if wide { 0x4e00 } else { 0x100 };
+                char::from_u32(base + i as u32).unwrap()
+            })
+            .collect();
+        let mut term = terminal(from, 6, scrollback);
+        for line in 0..history {
+            term.process(format!("{line}\r\n").as_bytes());
+        }
+        term.process(text.iter().collect::<String>().as_bytes());
+        let find = |term: &Terminal, c: char| {
+            (0..6).find_map(|row| {
+                (0..term.size().0)
+                    .find(|&col| term.grid().get(col, row).is_some_and(|cell| cell.c == c))
+                    .map(|col| (col, row))
+            })
+        };
+        let target = text[pick % text.len()];
+        if let Some((col, row)) = find(&term, target) {
+            term.process(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+            term.resize(to, 6);
+            assert_invariants(&term);
+            let whole = term.grid().export_text_buffer().contains(text[0]);
+            if let Some(at) = find(&term, target).filter(|_| whole) {
+                prop_assert_eq!((term.cursor().col, term.cursor().row), at);
+            }
         }
     }
 }

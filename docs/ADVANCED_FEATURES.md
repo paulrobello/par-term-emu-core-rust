@@ -2184,7 +2184,7 @@ The modes combine freely. Compact storage is orthogonal to the resize mode, and 
 **When to choose each:**
 
 - **Default** for a host that renders history at each line's stored width and wants resize cost bounded by the viewport rows.
-- **xterm.js reflow** for a host that mirrors xterm.js behavior or needs history to rewrap to the new width. Resize cost grows with scrollback depth, because every logical line except the cursor's is rewrapped across the scrollback and the screen.
+- **xterm.js reflow** for a host that mirrors xterm.js behavior or needs history to rewrap to the new width. Resize cost grows with scrollback depth, because every logical line is rewrapped across the scrollback and the screen.
 - **Compact storage** for deep scrollback of mostly short lines, where full-width rows waste memory and copy time. It costs nothing on the read side because a short line reads like one padded with default cells. Wrapped lines keep their full width.
 
 Two further settings are independent of the resize mode. `set_max_scrollback(n)` changes the scrollback capacity of a running terminal and drops the oldest lines like a scroll at capacity when it shrinks. `set_codepoint_widths(true)` counts emoji sequences per code point (`wcwidth`-style) instead of per grapheme cluster, so the grid agrees with hosts that measure text with `wcwidth`.

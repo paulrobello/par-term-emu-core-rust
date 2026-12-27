@@ -581,6 +581,10 @@ impl Terminal {
         snap.unfinished_input.clear();
         snap.rep_char = None;
         snap.keyboard_stack.clear();
+        // A wrap pending on the main screen's last column is the saved line's:
+        // without it the new process would print over its last character.
+        let wrap =
+            !snap.alt_screen_active && snap.pending_wrap && snap.cursor.col + 1 == snap.grid.cols;
         self.restore_from_snapshot(snap);
         self.use_primary_screen();
         self.clear_alternate_screen();
@@ -598,7 +602,7 @@ impl Terminal {
         self.keyboard_state.modify_other_keys_mode = 0;
         self.cursor.visible = true;
         self.cursor.style = Default::default();
-        self.pending_wrap = false;
+        self.pending_wrap = wrap;
         self.modes.auto_wrap = true;
         self.modes.line_feed_new_line_mode = false;
         self.modes.reverse_video = false;

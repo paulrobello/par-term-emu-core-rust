@@ -715,7 +715,7 @@ impl Grid {
     /// One row's cells with ANSI styling: SGR-diffed text up to the last
     /// significant cell, then a reset. No cursor movement or line ending.
     /// Cell borders are not carried; see
-    /// [`Self::export_row_styled_with_borders_and_links`], which every producer uses.
+    /// [`Self::push_standalone_row`], which every producer uses.
     /// The border-free bytes are pinned by `test_styled_exports_golden_bytes`.
     #[cfg(test)]
     pub(crate) fn export_row_styled(&self, row_cells: &[Cell]) -> String {
@@ -733,19 +733,40 @@ impl Grid {
         self.export_row_styled_inner(row_cells, Some(borders), None)
     }
 
-    /// [`Self::export_row_styled_with_borders`] also carrying OSC 8
-    /// hyperlinks: a linked run is bracketed by the open and close
-    /// sequences, resolved against `links` (the terminal's id-to-URI table).
-    /// A row without links exports byte-identically.
-    pub(crate) fn export_row_styled_with_borders_and_links(
+    /// The styled bytes, borders and OSC 8 links of the cell that is printed
+    /// again to leave a wrap pending. `cells` is a slice of a row, so `stays`
+    /// says whether the print leaves the cursor on its last column.
+    pub(crate) fn export_wrap_cell(
         &self,
-        row_cells: &[Cell],
+        cells: &[Cell],
         borders: &BorderStore,
         links: &HashMap<u32, String>,
+        stays: bool,
     ) -> String {
-        self.export_row_styled_inner(row_cells, Some(borders), Some(links))
+        let mut result = String::new();
+        let last_sig = self.find_last_significant(cells);
+        if last_sig == 0 {
+            return result;
+        }
+        let mut state = SgrState::reset();
+        let emitted = push_styled_cells_inner(
+            &mut result,
+            cells,
+            last_sig,
+            &mut state,
+            Some(borders),
+            Some(links),
+            if stays { cells.len() } else { usize::MAX },
+            false,
+        );
+        end_link(&mut result, &mut state);
+        if end_border_pen(&mut result, &mut state) || emitted {
+            result.push_str("\x1b[0m");
+        }
+        result
     }
 
+    #[cfg(test)]
     fn export_row_styled_inner(
         &self,
         row_cells: &[Cell],
@@ -794,8 +815,8 @@ impl Grid {
         Some(end_border_pen(result, &mut state) || emitted)
     }
 
-    /// [`Self::export_row_styled_with_borders_and_links`] for a whole history
-    /// line, replayed from the start of a blank row: a cluster keeps the width
+    /// [`Self::push_standalone_row`] with borders and links for a whole
+    /// history line, replayed from the start of a blank row: a cluster keeps the width
     /// it has here. A line wider than the grid wraps in the replay, where
     /// there is no one row to keep it on.
     pub(crate) fn export_history_line_styled(

@@ -146,17 +146,6 @@ impl Grid {
         self.forget_zone_order();
     }
 
-    /// The top `count` rows of the screen left a grid that keeps no history,
-    /// which does not count them as scrolled: the rows below move up.
-    pub(in crate::grid) fn drop_zone_rows(&mut self, count: usize) {
-        self.evict_zones(self.screen_top_row() + count);
-        for zone in &mut self.zones {
-            zone.abs_row_start = zone.abs_row_start.saturating_sub(count);
-            zone.abs_row_end = zone.abs_row_end.saturating_sub(count);
-        }
-        self.forget_zone_order();
-    }
-
     /// Clear all zones
     pub fn clear_zones(&mut self) {
         self.zones.clear();
