@@ -48,7 +48,7 @@ const WS_MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const WS_MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 /// Maximum accepted `Input` message payload (SEC-005). Larger payloads are
-/// logged and dropped — the WS frame cap (16 MiB) bounds transport memory,
+/// dropped and reported — the WS frame cap (16 MiB) bounds transport memory,
 /// this bounds how much a single message can push at the PTY.
 /// cap: Bytes accepted in one Input message payload from a streaming client.
 const MAX_INPUT_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -401,6 +401,8 @@ struct ConnNotices {
     read_only: bool,
     /// When the last `input_dropped` error was sent.
     input_dropped: Option<std::time::Instant>,
+    /// When the last `payload_too_large` error was sent.
+    payload_too_large: Option<std::time::Instant>,
 }
 
 /// The fields of a decoded `ClientMessage::Mouse` that
