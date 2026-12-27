@@ -1668,3 +1668,100 @@ async fn a_slow_viewer_behind_a_large_backlog_is_kept() {
         assert_eq!(running.server.client_count(), 1, "http={enable_http}");
     }
 }
+
+/// The server's close code, read to a clean end of stream. A socket dropped
+/// with input unread ends in a reset instead, and a Windows client then
+/// loses the Close frame.
+async fn close_code_then_end(stream: &mut TcpStream) -> u16 {
+    let mut all = Vec::new();
+    tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut all))
+        .await
+        .expect("the end of the stream")
+        .expect("a clean end of stream");
+    let mut at = 0;
+    loop {
+        let (header, len) = match all[at + 1] {
+            126 => (4, u16::from_be_bytes([all[at + 2], all[at + 3]]) as usize),
+            127 => {
+                let len = all[at + 2..at + 10].try_into().expect("8 bytes");
+                (10, u64::from_be_bytes(len) as usize)
+            }
+            len => (2, usize::from(len)),
+        };
+        if all[at] & 0x0f == 8 {
+            return u16::from_be_bytes([all[at + header], all[at + header + 1]]);
+        }
+        at += header + len;
+    }
+}
+
+/// `first` and then far more pongs than the server reads at once, so that
+/// input is unread when the server closes.
+fn followed_by_input(first: &[u8]) -> Vec<u8> {
+    let mut bytes = first.to_vec();
+    for _ in 0..40_000 {
+        bytes.extend_from_slice(&[0x8a, 0x80, 0, 0, 0, 0]);
+    }
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_the_client_the_close_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws")] {
+        // An unmasked frame: a protocol violation.
+        let running = start(|c| c.enable_http = enable_http);
+        let mut stream = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        let input = followed_by_input(&[0x82, 0x01, 0x00]);
+        stream.write_all(&input).await.expect("send");
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1002, "http={enable_http} {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_the_client_the_shutdown_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws"), (true, "/stats")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.enable_system_stats = true;
+        });
+        let (head, mut stream) = open(&running, upgrade(path, running.port, "")).await;
+        assert_eq!(status(&head), "101", "{head}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        running.server.shutdown("bye".to_string());
+        stream
+            .write_all(&followed_by_input(&[]))
+            .await
+            .expect("send");
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1001, "http={enable_http} {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_input_does_not_cost_a_refused_client_the_close_code() {
+    for (enable_http, path) in [(false, "/ws"), (true, "/ws")] {
+        let running = start(|c| {
+            c.enable_http = enable_http;
+            c.max_clients = 1;
+        });
+        let _first = stalled_viewer(&running, "").await;
+        settles_at(&running.server, 1, Duration::from_secs(5)).await;
+        let mut request = upgrade(path, running.port, "").into_bytes();
+        request = followed_by_input(&request);
+        let mut stream = TcpStream::connect(("127.0.0.1", running.port))
+            .await
+            .expect("connect");
+        stream.write_all(&request).await.expect("send");
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.expect("head"));
+        }
+        if !head.starts_with(b"HTTP/1.1 101") {
+            continue; // the websocket-only listener refuses before upgrading
+        }
+        let code = close_code_then_end(&mut stream).await;
+        assert_eq!(code, 1013, "http={enable_http} {path}");
+    }
+}

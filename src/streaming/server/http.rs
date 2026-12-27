@@ -1361,9 +1361,12 @@ pub(super) async fn stats_ws_handler(
     headers: axum::http::HeaderMap,
     connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     axum::extract::State(server): axum::extract::State<Arc<StreamingServer>>,
+    progress: Option<axum::Extension<super::stall::Progress>>,
 ) -> impl axum::response::IntoResponse {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
+
+    let progress = progress.map(|axum::Extension(progress)| progress);
 
     // Check if system stats are enabled
     if !server.config.enable_system_stats {
@@ -1428,6 +1431,11 @@ pub(super) async fn stats_ws_handler(
                         },
                     )))
                     .await;
+                let linger = progress.as_ref().map(|p| p.linger());
+                drop(socket);
+                if let Some(linger) = linger {
+                    linger.finish().await;
+                }
                 return;
             }
             // Only after the slot is taken: the guard's drop gives it back.
@@ -1446,7 +1454,15 @@ pub(super) async fn stats_ws_handler(
                         code: 1001,
                         reason: "server shutting down".into(),
                     }));
-                let _ = tokio::time::timeout(Duration::from_secs(2), socket.send(close)).await;
+                let sent = tokio::time::timeout(Duration::from_secs(1), socket.send(close)).await;
+                let linger = progress
+                    .as_ref()
+                    .filter(|_| sent.is_ok())
+                    .map(|p| p.linger());
+                drop(socket);
+                if let Some(linger) = linger {
+                    linger.finish().await;
+                }
             }
         })
         .into_response()

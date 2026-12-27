@@ -65,20 +65,23 @@ impl StreamingServer {
                     message: short,
                     code: Some("session_refused".to_string()),
                 };
-                self.send_bounded(&progress, async {
-                    if let Ok(bytes) = encode_server_message(&refusal) {
-                        let _ = ws_stream.send(Message::Binary(bytes.into())).await;
-                    }
-                    let _ = ws_stream
-                        .send(Message::Close(Some(
-                            tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                                code: CloseCode::Iana(1013),
-                                reason: "session refused".into(),
-                            },
-                        )))
-                        .await;
-                })
-                .await;
+                let linger = self
+                    .send_bounded(&progress, async {
+                        if let Ok(bytes) = encode_server_message(&refusal) {
+                            let _ = ws_stream.send(Message::Binary(bytes.into())).await;
+                        }
+                        let _ = ws_stream
+                            .send(Message::Close(Some(
+                                tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                                    code: CloseCode::Iana(1013),
+                                    reason: "session refused".into(),
+                                },
+                            )))
+                            .await;
+                    })
+                    .await;
+                drop(ws_stream);
+                Self::linger(linger).await;
                 return Err(prepare_err);
             }
         };
@@ -295,6 +298,7 @@ impl StreamingServer {
         // ST-018: the RFC 6455 close status carried by the closing
         // handshake, set by the loop arm that ends the session.
         let mut close_code: Option<(u16, &'static str)> = None;
+        let mut peer_closed = false;
         let mut subscriptions: Option<
             std::collections::HashSet<crate::streaming::protocol::EventType>,
         > = None;
@@ -399,6 +403,7 @@ impl StreamingServer {
                         }
                         None => {
                             crate::debug_info!("STREAMING", "{} {} disconnected from session {}", transport_label, client_id, session.id);
+                            peer_closed = true;
                             break;
                         }
                         }
@@ -582,7 +587,13 @@ impl StreamingServer {
         if self.shutdown_reason().is_some() {
             close_code = Some((1001, "server shutting down"));
         }
-        if let Err(e) = client.close(close_code).await {
+        // A close the peer started has nothing left to wait for.
+        let linger = client.linger().filter(|_| !peer_closed);
+        let closed = client.close(close_code).await;
+        if let Some(linger) = linger {
+            linger.finish().await;
+        }
+        if let Err(e) = closed {
             let text = e.to_string();
             if text.contains("Connection reset by peer") || text.contains("Broken pipe") {
                 log::debug!(
@@ -622,14 +633,17 @@ impl StreamingServer {
             // over-cap refusal is a close frame with a status, not a TCP
             // reset.
             use axum::extract::ws::Message as AxumMessage;
-            self.send_bounded(
-                &progress,
-                socket.send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1013,
-                    reason: "server full".into(),
-                }))),
-            )
-            .await;
+            let linger = self
+                .send_bounded(
+                    &progress,
+                    socket.send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                        code: 1013,
+                        reason: "server full".into(),
+                    }))),
+                )
+                .await;
+            drop(socket);
+            Self::linger(linger).await;
             return Err(StreamingError::MaxClientsReached);
         }
         let prepared = self
@@ -644,18 +658,21 @@ impl StreamingServer {
                     message: refusal_reason(&prepare_err),
                     code: Some("session_refused".to_string()),
                 };
-                self.send_bounded(&progress, async {
-                    if let Ok(bytes) = encode_server_message(&refusal) {
-                        let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
-                    }
-                    let _ = socket
-                        .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1013,
-                            reason: "session refused".into(),
-                        })))
-                        .await;
-                })
-                .await;
+                let linger = self
+                    .send_bounded(&progress, async {
+                        if let Ok(bytes) = encode_server_message(&refusal) {
+                            let _ = socket.send(AxumMessage::Binary(bytes.into())).await;
+                        }
+                        let _ = socket
+                            .send(AxumMessage::Close(Some(axum::extract::ws::CloseFrame {
+                                code: 1013,
+                                reason: "session refused".into(),
+                            })))
+                            .await;
+                    })
+                    .await;
+                drop(socket);
+                Self::linger(linger).await;
                 return Err(prepare_err);
             }
         };
@@ -676,11 +693,28 @@ impl StreamingServer {
         .await
     }
 
-    /// The stall bound for the frames sent outside the session loop.
-    pub(super) async fn send_bounded<F: std::future::Future>(&self, progress: &Progress, send: F) {
+    /// The stall bound for the frames sent outside the session loop, which
+    /// end in a Close frame. The connection must be held by the caller, which
+    /// drops it and then awaits [`Self::linger`] on the result: `None` after
+    /// a stall.
+    pub(super) async fn send_bounded<F: std::future::Future>(
+        &self,
+        progress: &Progress,
+        send: F,
+    ) -> Option<stall::Linger> {
         let limit =
             stall::send_stall_limit(Keepalive::new(self.config.keepalive_interval).deadline());
-        let _ = stall::while_progressing(send, progress, limit, &self.shutdown.subscribe()).await;
+        let linger = progress.linger();
+        stall::while_progressing(send, progress, limit, &self.shutdown.subscribe())
+            .await
+            .map(|_| linger)
+    }
+
+    /// Wait out a refused connection's input, so the refusal reaches it.
+    pub(super) async fn linger(linger: Option<stall::Linger>) {
+        if let Some(linger) = linger {
+            linger.finish().await;
+        }
     }
 }
 
