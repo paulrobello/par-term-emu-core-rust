@@ -271,6 +271,7 @@ impl RespawnSpawn {
             env: Some(&self.env),
             cwd: self.cwd.as_deref(),
             output: None,
+            seed: None,
         }
     }
 }
@@ -302,6 +303,7 @@ impl SessionSpawn {
             env: Some(&self.env),
             cwd: self.cwd.as_deref(),
             output: None,
+            seed: None,
         }
     }
 }
@@ -337,6 +339,7 @@ impl WindowSpawn {
             env: Some(&self.env),
             cwd: self.cwd.as_deref(),
             output: None,
+            seed: None,
         }
     }
 }
@@ -379,6 +382,7 @@ impl SplitSpawn {
             env: self.env.as_ref(),
             cwd: self.cwd.as_deref(),
             output: None,
+            seed: None,
         }
     }
 }

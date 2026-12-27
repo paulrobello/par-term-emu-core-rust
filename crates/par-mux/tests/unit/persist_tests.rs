@@ -4626,6 +4626,113 @@ fn an_absent_agent_binary_degrades_inside_the_pane_not_the_restore() {
     );
 }
 
+/// A factory that returns a pane only after its child has printed the failed
+/// resume's notice: the order in which a child is quicker than the restore.
+#[cfg(unix)]
+struct OutputBeforeReturnFactory(ShellPaneFactory);
+
+#[cfg(unix)]
+impl OutputBeforeReturnFactory {
+    fn wait_for_notice(pane: MuxPane) -> MuxPane {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !history_text(&pane).contains("par-mux: agent resume failed") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child never printed its notice"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        pane
+    }
+}
+
+#[cfg(unix)]
+impl PaneFactory for OutputBeforeReturnFactory {
+    fn create_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        self.0
+            .create_pane(id, cols, rows, command, context)
+            .map(Self::wait_for_notice)
+    }
+
+    fn create_argv_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        argv: &[String],
+        context: &SpawnContext<'_>,
+    ) -> Result<MuxPane, MuxError> {
+        self.0
+            .create_argv_pane(id, cols, rows, argv, context)
+            .map(Self::wait_for_notice)
+    }
+
+    fn create_dead_pane(
+        &self,
+        id: PaneId,
+        cols: u16,
+        rows: u16,
+        command: Option<&str>,
+        exit_code: Option<i32>,
+    ) -> Result<MuxPane, MuxError> {
+        self.0.create_dead_pane(id, cols, rows, command, exit_code)
+    }
+}
+
+/// A pane's scrollback and screen as one string.
+#[cfg(unix)]
+fn history_text(pane: &MuxPane) -> String {
+    let snapshot = pane.terminal().read().capture_snapshot();
+    let mut text: String = snapshot
+        .grid
+        .scrollback_cells
+        .iter()
+        .map(|c| c.c())
+        .collect();
+    text.extend(snapshot.grid.cells.iter().map(|c| c.c()));
+    text
+}
+
+/// What a restored pane's child prints before the restore is finished stays,
+/// after the restored history.
+#[test]
+#[cfg(unix)]
+fn output_printed_before_the_restore_returns_is_kept() {
+    let (tree, pane_id) = tree_with_metadata(&[
+        ("agent", "pi"),
+        ("agent_session_id", "s-1"),
+        (
+            "agent_resume_argv",
+            r#"["par-mux-test-no-such-binary","--resume","s-1"]"#,
+        ),
+    ]);
+    tree.pane(pane_id)
+        .unwrap()
+        .terminal()
+        .write()
+        .process(b"ON-SCREEN-MARK\r\n");
+    let state = capture_with_alive_agent(&tree, pane_id);
+
+    let factory = OutputBeforeReturnFactory(ShellPaneFactory::default());
+    let restored =
+        MuxTree::from_persist_state(&state, Box::new(factory)).expect("restore completes");
+
+    let text = history_text(restored.pane(pane_id).unwrap());
+    let history = text.find("ON-SCREEN-MARK");
+    let notice = text.find("par-mux: agent resume failed");
+    assert!(
+        history.is_some() && notice.is_some() && history < notice,
+        "history then the child's notice: history={history:?} notice={notice:?}"
+    );
+}
+
 /// The D6.3 promise behind degradation 3: a restored agent pane whose
 /// resume invocation exits non-zero must stay ALIVE — the reaper never
 /// gets a dead pane, so the restored screen, scrollback, and agent

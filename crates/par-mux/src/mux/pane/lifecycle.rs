@@ -292,6 +292,25 @@ pub struct SpawnContext<'a> {
     /// build their own `PtySession` must do the same, or they lose the
     /// first output (the dispatcher re-installs it after the spawn).
     pub output: Option<&'a OutputSink>,
+    /// Content the pane's terminal holds before its child starts, so that
+    /// nothing the child prints is written over. Factories that build their
+    /// own `PtySession` apply it before the spawn; a caller sees an unapplied
+    /// one by its closure never having run.
+    pub seed: Option<TerminalSeed<'a>>,
+}
+
+/// [`SpawnContext::seed`]: fills a new pane's terminal. The second argument is
+/// the scrollback depth the daemon's budget granted the pane, `None` when no
+/// budget issued one.
+#[derive(Clone, Copy)]
+pub struct TerminalSeed<'a>(
+    pub &'a dyn Fn(&mut par_term_emu_core::terminal::Terminal, Option<usize>),
+);
+
+impl std::fmt::Debug for TerminalSeed<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminalSeed(..)")
+    }
 }
 
 /// Creates panes on demand — extension seam S1.
@@ -510,6 +529,10 @@ impl ShellPaneFactory {
         // first read(), so no output can precede the sink.
         if let Some(OutputSink(sink)) = context.output {
             session.set_output_callback_with_damage(Arc::clone(sink));
+        }
+        if let Some(TerminalSeed(seed)) = context.seed {
+            let granted = grant.is_budgeted().then(|| grant.lines());
+            session.with_terminal_mut(|terminal| seed(terminal, granted));
         }
         (session, grant)
     }
@@ -1078,6 +1101,7 @@ mod tests {
             env: None,
             cwd: None,
             output: None,
+            seed: None,
         };
         #[cfg(windows)]
         let echo_env =

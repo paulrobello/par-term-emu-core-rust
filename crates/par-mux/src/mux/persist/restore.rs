@@ -1,6 +1,6 @@
 //! Restoring: reading the state file through its recovery tiers
 //! (quarantine, last-good, snapshot history) and rebuilding a tree from it
-//! (D3.5: spawn first, restore second).
+//! (D3.5: a pane's terminal is restored before its process starts).
 
 use super::format::{
     clamp_restored_cell_clusters, clamp_restored_grid_dims, clamp_restored_window_size, unix_ms,
@@ -11,17 +11,20 @@ use super::read::{parse_state_json, read_state_bytes};
 use super::save::{kept_snapshots, lastgood_path, state_has_panes};
 use crate::mux::agent_resume::resume_invocation;
 use crate::mux::ids::{IdAllocator, PaneId, SessionId, WindowId, WorkspaceId};
-use crate::mux::pane::{PaneFactory, SpawnContext};
+use crate::mux::pane::{PaneFactory, SpawnContext, TerminalSeed};
 use crate::mux::tree::{MuxSession, MuxTree, MuxWindow, MuxWorkspace};
+use par_term_emu_core::terminal::{ObserverDispatchBatch, Terminal};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 impl MuxTree {
-    /// Rebuild a tree from persisted state (D3.5): spawn each live pane's
-    /// replacement process first (a pane persisted held-dead gets a
-    /// processless pane instead, ARC-114), then restore its terminal from the
-    /// snapshot, so process startup bytes never overwrite restored content.
+    /// Rebuild a tree from persisted state (D3.5): each live pane's terminal
+    /// is restored from the snapshot before its replacement process starts, so
+    /// process startup bytes never overwrite restored content and are not
+    /// overwritten by it. A pane persisted held-dead gets a processless pane
+    /// (ARC-114), restored after it is built.
     ///
     /// Held-dead entries are honored against the daemon's CURRENT
     /// `remain-on-exit` setting (`crate::mux::config::daemon_remain_on_exit`):
@@ -122,6 +125,8 @@ impl MuxTree {
         // home and get a visible note after their content is restored.
         let mut cwd_fallbacks: HashMap<u32, String> = HashMap::new();
         let mut note_batches = Vec::new();
+        // Panes restored before their process started, and what that deferred.
+        let mut seeded = HashMap::new();
         // The live conversations already resumed by an earlier pane of this
         // restore, keyed by agent and conversation, with the pane that won.
         let mut resumed_in: HashMap<(String, String), u32> = HashMap::new();
@@ -215,6 +220,13 @@ impl MuxTree {
                          superseded by another pane; restored as a shell\r\n"
                             .to_string()
                     });
+                    let late_note = [
+                        demoted.as_ref().map(|(_, note)| note.as_str()),
+                        superseded_note.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<String>();
                     let created = spawn_restored_pane(
                         factory.as_ref(),
                         session,
@@ -225,6 +237,7 @@ impl MuxTree {
                         agent_append,
                         agent_resume_prompt,
                         &mut cwd_fallbacks,
+                        &late_note,
                     );
                     let mut created = match created {
                         Ok(created) => created,
@@ -260,11 +273,17 @@ impl MuxTree {
                     if let Some(note) = superseded_note {
                         cwd_fallbacks.entry(pane.id).or_default().push_str(&note);
                     }
+                    if let Some(batches) = created.seeded.take() {
+                        seeded.insert(PaneId(pane.id), batches);
+                    }
                     panes.insert(PaneId(pane.id), created.pane);
                 }
                 for pane in &window.panes {
                     let restored = panes.get(&PaneId(pane.id)).expect("just inserted above");
-                    note_batches.extend(restore_pane_screen(restored, pane, &cwd_fallbacks));
+                    note_batches.extend(match seeded.remove(&PaneId(pane.id)) {
+                        Some(batches) => batches,
+                        None => restore_pane_screen(restored, pane, &cwd_fallbacks),
+                    });
                 }
                 session_windows.push(restored_window(window, cols, rows));
             }
@@ -543,6 +562,9 @@ fn demote_duplicate_claim(pane: &PersistPane, winner: u32) -> (PersistPane, Stri
 struct Restored {
     pane: crate::mux::pane::MuxPane,
     restore_error: Option<crate::mux::pane::MuxError>,
+    /// Set when the pane was restored before its process started: what that
+    /// restore deferred.
+    seeded: Option<Vec<ObserverDispatchBatch>>,
 }
 
 /// Whether a spawn failed for want of a host resource. Such a failure says
@@ -576,6 +598,7 @@ fn spawn_restored_pane(
     agent_append: &crate::mux::config::AgentAppend,
     agent_resume_prompt: &str,
     cwd_fallbacks: &mut HashMap<u32, String>,
+    late_note: &str,
 ) -> Result<Restored, PersistError> {
     // The effective command (D6.3): a resumable agent session rewrites
     // what the pane respawns as. The start-command choice (the pane's own
@@ -700,6 +723,11 @@ fn spawn_restored_pane(
         None
     };
     let cwd = restored_spawn_cwd(pane, cwd_fallbacks);
+    let note = cwd_fallbacks.get(&pane.id).cloned().unwrap_or_default() + late_note;
+    let seeded = RefCell::new(None);
+    let seed = |terminal: &mut Terminal, granted: Option<usize>| {
+        *seeded.borrow_mut() = Some(restore_terminal(terminal, pane, false, granted, &note));
+    };
     let context = SpawnContext {
         session: Some((SessionId(session.id), &session.name)),
         window: Some(WindowId(window_id)),
@@ -709,6 +737,7 @@ fn spawn_restored_pane(
         // wires after the tree is built (`MuxServer::bind_with_tree`); the
         // bytes land in the grid that clients seed from.
         output: None,
+        seed: Some(TerminalSeed(&seed)),
     };
     let mut restore_error = None;
     let mut created = if pane.dead {
@@ -737,6 +766,8 @@ fn spawn_restored_pane(
                      original command",
                     pane.id
                 );
+                // The failed attempt's terminal is gone with it.
+                seeded.take();
                 original()
             }
             Some(outcome) => outcome,
@@ -745,6 +776,7 @@ fn spawn_restored_pane(
             Ok(created) => created,
             Err(err) => {
                 restore_error = Some(err);
+                seeded.take();
                 factory.create_dead_pane(PaneId(pane.id), cols, rows, spawn_command, None)?
             }
         }
@@ -809,6 +841,7 @@ fn spawn_restored_pane(
     Ok(Restored {
         pane: created,
         restore_error,
+        seeded: seeded.into_inner(),
     })
 }
 
@@ -942,60 +975,75 @@ fn restore_agent_claim(
     }
 }
 
-/// Restore one pane's screen from its snapshot, then print its
-/// cwd-fallback note when it has one; returns the deferred observer
-/// batches.
+/// Restore a built pane's screen, for the panes not restored before their
+/// process started; returns the deferred observer batches.
 fn restore_pane_screen(
     restored_pane: &crate::mux::pane::MuxPane,
     pane: &PersistPane,
     cwd_fallbacks: &HashMap<u32, String>,
-) -> Vec<par_term_emu_core::terminal::ObserverDispatchBatch> {
+) -> Vec<ObserverDispatchBatch> {
     // Through the geometry-publishing path (QA-195): the restored cursor
     // and note are what `cursor_position()` serves before the new process
     // prints anything.
     restored_pane.with_terminal_mut(|restored| {
-        // A pane whose grid file was missing at load (v4) carries no
-        // snapshot: nothing to re-hang — the pane keeps its freshly
-        // spawned empty terminal rather than failing the boot.
-        restored.set_cell_borders(true);
-        let Some(mut snapshot) = pane.terminal.clone() else {
-            return Vec::new();
-        };
-        // ARC-113c2: the snapshot's grid dims are state-file input exactly
-        // like the window size, so clamp them before
-        // `restore_for_new_process` adopts them.
-        clamp_restored_grid_dims(&mut snapshot);
-        clamp_restored_cell_clusters(&mut snapshot);
-        if pane.dead || restored_pane.unrestored.is_some() {
-            // No new process to protect: the frozen screen returns exactly
-            // as the client saw it, modes and alt screen included.
-            restored.restore_from_snapshot(snapshot);
-        } else {
-            restored.restore_for_new_process(snapshot);
-        }
-        // The snapshot carries the depth the pane had when it was saved; the
-        // daemon's scrollback budget granted this pane its own, and that
-        // wins, so a restore cannot put every pane back at full depth
-        // outside the budget. A pane no budget issued keeps the saved depth.
-        if let Some(granted) = restored_pane.budgeted_scrollback() {
-            if restored.grid().max_scrollback() != granted {
-                restored.set_max_scrollback(granted);
-            }
-        }
-        // After the snapshot re-hangs, so the note is the last thing on
-        // screen rather than scrolled away. Its observer events wait for
-        // the terminal lock to drop and go out with the re-fits'.
-        let mut batches: Vec<_> = cwd_fallbacks
-            .get(&pane.id)
-            .map(|note| restored.process_deferred(note.as_bytes()))
-            .into_iter()
-            .collect();
-        let live = !pane.dead && restored_pane.unrestored.is_none();
-        if cfg!(windows) && live {
-            batches.push(move_screen_to_history(restored));
-        }
-        batches
+        restore_terminal(
+            restored,
+            pane,
+            pane.dead || restored_pane.unrestored.is_some(),
+            restored_pane.budgeted_scrollback(),
+            cwd_fallbacks.get(&pane.id).map_or("", String::as_str),
+        )
     })
+}
+
+/// Restore `restored` from the pane's snapshot, then print `note`; returns the
+/// deferred observer batches. `frozen` is a pane with no new process.
+fn restore_terminal(
+    restored: &mut Terminal,
+    pane: &PersistPane,
+    frozen: bool,
+    granted_scrollback: Option<usize>,
+    note: &str,
+) -> Vec<ObserverDispatchBatch> {
+    // A pane whose grid file was missing at load (v4) carries no
+    // snapshot: nothing to re-hang — the pane keeps its empty terminal
+    // rather than failing the boot.
+    restored.set_cell_borders(true);
+    let Some(mut snapshot) = pane.terminal.clone() else {
+        return Vec::new();
+    };
+    // ARC-113c2: the snapshot's grid dims are state-file input exactly
+    // like the window size, so clamp them before
+    // `restore_for_new_process` adopts them.
+    clamp_restored_grid_dims(&mut snapshot);
+    clamp_restored_cell_clusters(&mut snapshot);
+    if frozen {
+        // No new process to protect: the frozen screen returns exactly
+        // as the client saw it, modes and alt screen included.
+        restored.restore_from_snapshot(snapshot);
+    } else {
+        restored.restore_for_new_process(snapshot);
+    }
+    // The snapshot carries the depth the pane had when it was saved; the
+    // daemon's scrollback budget granted this pane its own, and that
+    // wins, so a restore cannot put every pane back at full depth
+    // outside the budget. A pane no budget issued keeps the saved depth.
+    if let Some(granted) = granted_scrollback {
+        if restored.grid().max_scrollback() != granted {
+            restored.set_max_scrollback(granted);
+        }
+    }
+    // After the snapshot re-hangs, so the note is the last thing on
+    // screen rather than scrolled away. Its observer events wait for
+    // the terminal lock to drop and go out with the re-fits'.
+    let mut batches: Vec<_> = (!note.is_empty())
+        .then(|| restored.process_deferred(note.as_bytes()))
+        .into_iter()
+        .collect();
+    if cfg!(windows) && !frozen {
+        batches.push(move_screen_to_history(restored));
+    }
+    batches
 }
 
 /// Scroll the screen's text into the scrollback and home the cursor.
