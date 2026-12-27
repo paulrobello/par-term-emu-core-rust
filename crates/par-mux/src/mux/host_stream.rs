@@ -390,6 +390,22 @@ impl HostFilter {
                             return None;
                         }
                     }
+                    Some(rows)
+                        if csi.marks.is_empty()
+                            && matches!(byte, b'H' | b'f' | b'd')
+                            && csi.param(0) > rows =>
+                    {
+                        let rest = csi
+                            .params
+                            .iter()
+                            .position(|&b| b == b';')
+                            .map_or(&[][..], |at| &csi.params[at..]);
+                        out.extend_from_slice(&controls);
+                        out.extend_from_slice(format!("\x1b[{rows}").as_bytes());
+                        out.extend_from_slice(rest);
+                        out.push(byte);
+                        return None;
+                    }
                     _ => {}
                 }
                 let soft_reset = csi.marks == b"!" && byte == b'p';
@@ -518,6 +534,16 @@ mod tests {
         let mut filter = HostFilter::default();
         let output = filter.feed(CELL_BORDER_QUERY, Target::default());
         assert_eq!(&*output.bytes, CELL_BORDER_QUERY);
+    }
+
+    /// Without a row below the pane, only queries and title operations are
+    /// touched.
+    #[test]
+    fn a_host_of_the_panes_size_keeps_its_regions_and_moves() {
+        let stream: &[u8] = b"\x1b[r\x1b[999;1H\x1b[999d\x1bc\x1b#8\x1b[!p";
+        let mut filter = HostFilter::default();
+        let output = filter.feed(stream, Target::default());
+        assert_eq!(&*output.bytes, stream);
     }
 
     #[test]

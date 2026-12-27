@@ -274,3 +274,15 @@ fn a_soft_reset_keeps_the_cursor() {
         b"\x1b[?2026h\x1b[5;7Habc\x1b[!pdef\x1b[?2026l",
     );
 }
+
+#[test]
+fn a_cursor_move_past_the_last_row_stays_in_the_pane() {
+    for (tag, head) in [
+        ("hs-cup", "\x1b[999;1H"),
+        ("hs-hvp", "\x1b[999;999f"),
+        ("hs-vpa", "\x1b[999d"),
+    ] {
+        let data = format!("{head}BOTTOM{}", lines(3));
+        assert_host_matches_pane(tag, data.as_bytes());
+    }
+}
